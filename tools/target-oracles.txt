@@ -20,8 +20,6 @@
 #   hardware's (it answered 22 of the NaN probe's x87 results
 #   differently). aarch64 runs under qemu-aarch64 (its FPU emulation is
 #   architectural; there is no native aarch64 CI runner).
-# A line for a triple the registry does not know yet (aarch64, until #2300
-# T6 S5) serves tools/nan-oracle.sh's model leg only.
 x86_64-unknown-linux-gnu|GXX||
 i386-unknown-linux-gnu|i686-linux-gnu-g++|g++-i686-linux-gnu libc6-dev-i386-cross|/usr/i686-linux-gnu/lib/ld-linux.so.2 --library-path /usr/i686-linux-gnu/lib
 aarch64-unknown-linux-gnu|aarch64-linux-gnu-g++|g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user|qemu-aarch64 -L /usr/aarch64-linux-gnu

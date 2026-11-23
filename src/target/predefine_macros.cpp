@@ -212,6 +212,16 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
         em.num("__i686__", 1);
         em.num("__i686", 1);
         break;
+    case Arch::AArch64:
+        // The architecture family as both g++ and clang publish it for
+        // aarch64-linux-gnu (armv8-a, the AAPCS64 PCS, little-endian).
+        em.num("__aarch64__", 1);
+        em.num("__AARCH64EL__", 1);
+        em.num("__ARM_64BIT_STATE", 1);
+        em.num("__ARM_ARCH", 8);
+        em.num("__ARM_ARCH_ISA_A64", 1);
+        em.num("__ARM_PCS_AAPCS64", 1);
+        break;
     }
     switch (os) {
     case OS::Linux:

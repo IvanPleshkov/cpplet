@@ -107,8 +107,8 @@ struct FieldShape {
     // >= 0: a bit-field of that many bits ([class.bit]; 0 is the
     // zero-width unit break).
     std::int32_t bit_width = -1;
-    // An unnamed bit-field pads but does not raise the record's
-    // alignment.
+    // An unnamed bit-field: under the SysV policy it pads but does not
+    // raise the record's alignment (`BitFieldPolicy`).
     bool unnamed_bit_field = false;
     // `[[no_unique_address]]` ([dcl.attr.nouniqueaddr]): a potentially-
     // overlapping subobject — an EMPTY record member takes no storage, a
@@ -192,6 +192,15 @@ struct RecordLayout {
     // Itanium 2.4 "empty class": no data, no vptr, only empty bases —
     // eligible for the empty-base optimisation.
     bool empty = false;
+    // The class's alignment comes from a USER request: its own `alignas`,
+    // a member's, or a base's / member type's that is itself so (g++'s
+    // TYPE_USER_ALIGN). g++ lets an EMPTY base or `[[no_unique_address]]`
+    // member raise the enclosing record's alignment only then: invisible
+    // under SysV, where an empty class is 1-aligned unless asked, but under
+    // AAPCS64 `union { int : 0; }` is 4-aligned and `struct { [[no_unique_
+    // address]] U u; char d; }` still 1-aligned (aarch64 g++; clang says
+    // 4 — a documented divergence, #2300 T6 S5).
+    bool user_aligned = false;
     // The ABI's "POD for the purpose of layout" verdict
     // (`itanium_pod_for_layout`) — read by an enclosing record (a member of non-POD type makes it
     // non-POD).
@@ -483,7 +492,8 @@ public:
 class ItaniumCXXABI final : public CXXABI {
 public:
     // `info` must outlive the ABI (the owning `Target` holds both).
-    explicit ItaniumCXXABI(const TargetInfo& info) : info_(info) {}
+    ItaniumCXXABI(const TargetInfo& info, ItaniumVariant variant)
+        : info_(info), variant_(variant) {}
 
     RecordLayout layout(const RecordShape& shape) const override;
     ScalarRep member_pointer_rep(MemberKind kind) const override;
@@ -504,6 +514,7 @@ public:
 
 private:
     const TargetInfo& info_;
+    const ItaniumVariant variant_;
 };
 
 }  // namespace target

@@ -27,6 +27,9 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 #elif defined(__i386__)
 #define T_WIDE long long
 #define T_UWIDE unsigned long long
+#elif defined(__aarch64__)
+#define T_WIDE long                  // first signed kind past 32 bits
+#define T_UWIDE unsigned long
 #else
 #error "target corpus: unknown triple"
 #endif

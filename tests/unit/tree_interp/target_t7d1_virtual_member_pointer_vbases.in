@@ -22,7 +22,28 @@ struct V2 { virtual int f() { return 9; } long v = 0; };
 struct L2 : virtual V2 { long l = 0; };
 struct R2 : virtual V2 { int f() override { return 10; } };
 struct DD2 : L2, R2 {};
-std::ptrdiff_t word(const void* p, int i) { std::ptrdiff_t w[2]; std::memcpy(w, p, sizeof w); return w[i]; }
+// The words are read in the GENERIC Itanium form (`ptr` 1 + the slot's
+// offset for a virtual function, `adj` the adjustment). aarch64 encodes
+// the ARM form (#2300 T6 S5: `ptr` the plain offset, `adj` 2 * adjustment
+// + 1 for virtual) — `word` decodes it to the generic form there, and
+// `raw_word` / the check below pin the ARM bytes themselves.
+std::ptrdiff_t raw_word(const void* p, int i) {
+    std::ptrdiff_t w[2];
+    std::memcpy(w, p, sizeof w);
+    return w[i];
+}
+std::ptrdiff_t word(const void* p, int i) {
+    std::ptrdiff_t w[2];
+    std::memcpy(w, p, sizeof w);
+#if defined(__aarch64__)
+    if (i == 1) return w[1] >> 1;
+    return (w[1] & 1) ? 1 + w[0] : w[0];
+#elif defined(__x86_64__) || defined(__i386__)
+    return w[i];
+#else
+#error "target corpus: unknown triple"
+#endif
+}
 const std::ptrdiff_t P = sizeof(void*);
 int main() {
     int (D::*pk)() = &D::k;

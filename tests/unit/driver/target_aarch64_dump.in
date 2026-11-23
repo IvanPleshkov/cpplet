@@ -1,0 +1,5 @@
+// #2300 T6 S5 — --target=aarch64-linux-gnu (an alias) selects the
+// aarch64-unknown-linux-gnu description: LP64, unsigned char / wchar_t,
+// binary128 long double, AAPCS64 bit-fields. tools/target-oracle.sh checks
+// the same text against clang++ and aarch64-linux-gnu-g++. The invocation
+// is the .args; this file is never read.

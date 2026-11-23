@@ -165,7 +165,14 @@ SoftFloat fmod_rem(::target::FloatFormat f, const SoftParams& P,
     if (quo) *quo = 0;
     if (soft_nan_or_invalid(a) || soft_nan_or_invalid(b))
         return soft_lib_nan2(nearest ? fn : ::target::LibmFn::Fmod, f, P, a, b);
-    if (a.cls == SoftClass::Inf || b.cls == SoftClass::Zero) return dnan(f, P);
+    if (a.cls == SoftClass::Inf || b.cls == SoftClass::Zero) {
+        // remquo (`quo`) is computed apart and generates its NaN; fmod and
+        // remainder follow the target's library
+        if (quo || ::target::nan_fact(soft_nan_rules(P).libm_fmod_remainder_nan_generated,
+                                      "libm_fmod_remainder_nan_generated"))
+            return dnan(f, P);
+        return soft_glibc_nan_constant(f, P);
+    }
     if (a.cls == SoftClass::Zero || b.cls == SoftClass::Inf)
         return soft_from_unpacked(f, P, a);
     const bool qneg = a.neg != b.neg;
@@ -263,18 +270,46 @@ SoftFloat minmax23(::target::FloatFormat f, const SoftParams& P,
 // Integer conversion of an integral-valued x to an n-bit signed integer;
 // outside the range (or NaN / infinity): the x86 "integer indefinite",
 // the most negative value.
-std::int64_t to_int_bits(const SoftFloat& x, const SoftParams& P, std::int64_t bits) {
+// `x` (integral already, or a NaN / infinity) as a `bits`-bit integer;
+// out of range, the target's choice (`NanRules::libm_lrint_out_of_range`).
+// `x_in` is the value BEFORE rounding: SaturateBySign tells a value that
+// was already >= 2^(bits-1) from one that only rounded there.
+std::int64_t to_int_bits(const SoftFloat& x, const SoftFloat& x_in, const SoftParams& P,
+                         std::int64_t bits, const ::target::NanRules& nan) {
     if (bits <= 0 || bits > 64) bits = 64;
-    const std::int64_t indefinite = bits == 64 ? (-9223372036854775807LL - 1)
-                                               : -(std::int64_t{1} << (bits - 1));
+    const std::int64_t lo = bits == 64 ? (-9223372036854775807LL - 1)
+                                       : -(std::int64_t{1} << (bits - 1));
+    const std::int64_t hi = bits == 64 ? 9223372036854775807LL
+                                       : (std::int64_t{1} << (bits - 1)) - 1;
     const SoftUnpacked u = soft_unpack(x, P);
     if (u.cls == SoftClass::Zero) return 0;
-    if (u.cls != SoftClass::Finite) return indefinite;
-    // |x| >= 2^(bits-1): out of range, except -2^(bits-1) itself, which
-    // IS the indefinite value.
-    if (u.exp >= bits - 1) return indefinite;
+    // |x| >= 2^(bits-1) (-2^(bits-1) itself fits), a NaN or an infinity
+    const bool out = u.cls != SoftClass::Finite
+                     || (u.exp >= bits - 1
+                         && !(u.neg && u.exp == bits - 1 && u.sig == soft_bit(127)));
+    if (out) {
+        const bool is_nan = u.cls == SoftClass::NaN || u.cls == SoftClass::Invalid;
+        switch (nan.libm_lrint_out_of_range) {
+        case ::target::IntOutOfRange::Indefinite:
+            return lo;
+        case ::target::IntOutOfRange::Saturate:
+            if (is_nan) return 0;
+            return u.neg ? lo : hi;
+        case ::target::IntOutOfRange::SaturateBySign: {
+            if (is_nan || u.neg) return u.neg ? lo : hi;
+            // positive: past the bound before rounding saturates; a value
+            // that only rounded there wraps
+            const SoftUnpacked v = soft_unpack(x_in, P);
+            const bool was_out = v.cls != SoftClass::Finite || v.exp >= bits - 1;
+            return was_out ? hi : lo;
+        }
+        case ::target::IntOutOfRange::Unset:
+            break;
+        }
+        throw std::logic_error("soft <cmath>: lrint's out-of-range result is unset (a description bug)");
+    }
     const std::uint64_t mag = u.exp < 0 ? 0 : wide_lshr(u.sig, static_cast<unsigned>(127 - u.exp)).lo;
-    return u.neg ? -static_cast<std::int64_t>(mag) : static_cast<std::int64_t>(mag);
+    return u.neg ? static_cast<std::int64_t>(0 - mag) : static_cast<std::int64_t>(mag);
 }
 
 // The two-NaN <cmath> entry of an op (`NanRules::libm`), if it has one.
@@ -355,10 +390,10 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
     case SoftMathOp::Rint:  out.f = round_int(f, P, a, RMode::Even); return true;
     case SoftMathOp::Lrint:
     case SoftMathOp::Lround: {
-        if (soft_nan_or_invalid(u)) { out.i = to_int_bits(a, P, n); return true; }
+        if (soft_nan_or_invalid(u)) { out.i = to_int_bits(a, a, P, n, nan); return true; }
         const SoftFloat r = round_int(f, P, a, op == SoftMathOp::Lrint ? RMode::Even
                                                                       : RMode::Away);
-        out.i = to_int_bits(r, P, n);
+        out.i = to_int_bits(r, a, P, n, nan);
         return true;
     }
     case SoftMathOp::Ldexp: {
@@ -412,7 +447,11 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
     case SoftMathOp::Sqrt:
         if (soft_nan_or_invalid(u)) { out.f = quiet(f, P, u); return true; }
         if (u.cls == SoftClass::Zero) { out.f = a; return true; }
-        if (u.neg) { out.f = dnan(f, P); return true; }
+        if (u.neg) {
+            out.f = ::target::nan_fact(nan.libm_sqrt_nan_generated, "libm_sqrt_nan_generated")
+                        ? dnan(f, P) : soft_glibc_nan_constant(f, P);
+            return true;
+        }
         if (u.cls == SoftClass::Inf) { out.f = a; return true; }
         out.f = xf_round(xf_sqrt(xf_from_unpacked(u)), f);
         return true;
@@ -579,7 +618,8 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
     case SoftMathOp::GammaSign: out.i = soft_gamma_sign(a); return true;
     case SoftMathOp::TowardSignaling:
         // (soft_math quieted x first when the entry says it arrives quiet)
-        out.i = (u.cls == SoftClass::NaN && is_snan(u)) ? 1 : 0;
+        out.i = ((u.cls == SoftClass::NaN && is_snan(u)) ? 1 : 0)
+                | (static_cast<std::int64_t>(nan.fn(::target::LibmFn::NextToward).two_nan) << 1);
         return true;
     case SoftMathOp::TowardNan: {
         SoftUnpacked x = u;
@@ -587,7 +627,10 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
         // the widening quieted x; put back the signalling bit it kept
         if ((n & 1) && x.cls == SoftClass::NaN)
             x.sig = wide_and(x.sig, wide_not(soft_bit(126)));
-        out.f = soft_lib_nan2(::target::LibmFn::NextToward, f, P, x, y);
+        static_assert(static_cast<int>(::target::LibmTwoNan::SignalingArithmeticElseFirst) < 8,
+                      "TowardSignaling carries the entry in 3 bits");
+        out.f = soft_lib_nan2_by(static_cast<::target::LibmTwoNan>((n >> 1) & 7),
+                                 ::target::LibmFn::NextToward, f, P, x, y);
         return true;
     }
     case SoftMathOp::Fmaximum: out.f = minmax23(f, P, a, b, true, false, false); return true;

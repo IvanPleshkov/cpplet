@@ -16,10 +16,18 @@
 // was given a second vptr, an anonymous struct's members were laid out
 // as the enclosing class's). Returns 42; a failing run-time check its
 // number (50 upward).
+// aarch64 (#2300 T6 S5) is LP64 with x86_64's scalar alignments, so it
+// reads the x86_64 column of T4; T6(x86_64, i386, aarch64) spells the
+// facts where it differs (AAPCS64's bit-fields).
 #if defined(__x86_64__)
 #define T4(x86_64, i386) (x86_64)
+#define T6(x86_64, i386, aarch64) (x86_64)
 #elif defined(__i386__)
 #define T4(x86_64, i386) (i386)
+#define T6(x86_64, i386, aarch64) (i386)
+#elif defined(__aarch64__)
+#define T4(x86_64, i386) (x86_64)
+#define T6(x86_64, i386, aarch64) (aarch64)
 #else
 #error "target corpus: unknown triple"
 #endif
@@ -165,8 +173,8 @@ static_assert(sizeof(BF2) == T4(8, 8), "");
 static_assert(alignof(BF2) == T4(4, 4), "");
 static_assert(sizeof(BF3) == T4(8, 8), "");
 static_assert(alignof(BF3) == T4(8, 4), "");
-static_assert(sizeof(BF4) == T4(3, 3), "");
-static_assert(alignof(BF4) == T4(1, 1), "");
+static_assert(sizeof(BF4) == T6(3, 3, 4), "");
+static_assert(alignof(BF4) == T6(1, 1, 4), "");
 static_assert(sizeof(BF5) == T4(4, 4), "");
 static_assert(alignof(BF5) == T4(2, 2), "");
 static_assert(sizeof(BF6) == T4(8, 8), "");
@@ -355,8 +363,8 @@ int main() {
     if (sizeof(BF3) != T4(8, 8)) return 76;
     if (alignof(BF3) != T4(8, 4)) return 76;
     // 77: BF4
-    if (sizeof(BF4) != T4(3, 3)) return 77;
-    if (alignof(BF4) != T4(1, 1)) return 77;
+    if (sizeof(BF4) != T6(3, 3, 4)) return 77;
+    if (alignof(BF4) != T6(1, 1, 4)) return 77;
     // 78: BF5
     if (sizeof(BF5) != T4(4, 4)) return 78;
     if (alignof(BF5) != T4(2, 2)) return 78;

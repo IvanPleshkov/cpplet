@@ -431,21 +431,10 @@ template <class T> static long exact_ops(long cases) {
             bool ok;
             // llrint / llround whose correctly rounded value does not fit
             // `long long` (a NaN, an infinity, or |round(a)| > 2^63): C
-            // leaves the value unspecified (7.12.9.5). glibc's binary128
-            // code saturates by sign — except that a value which only
-            // rounds past 2^63 wraps to LLONG_MIN — where x87's integer
-            // indefinite is always LLONG_MIN; which a target gives is
-            // T6 S5's per-target fact. Every result that fits, LLONG_MIN
-            // and LLONG_MAX themselves included, is compared.
-            bool unspecified_int = false;
-            if (Fmt<T>::f == FloatFormat::IEEEQuad
-                && (e.op == SoftMathOp::Lrint || e.op == SoftMathOp::Lround)) {
-                const T r = e.op == SoftMathOp::Lrint ? std::rint(a) : std::round(a);
-                unspecified_int = !std::isfinite(a) || r < -std::ldexp(T(1), 63)
-                                  || r >= std::ldexp(T(1), 63);
-            }
-            if (unspecified_int) ok = true;
-            else if (e.int_result) ok = hi == si;
+            // leaves the value unspecified (7.12.9.5), and since #2300 T6
+            // S5 it is the target's fact (`NanRules::libm_lrint_out_of_
+            // range`) — compared like every other result.
+            if (e.int_result) ok = hi == si;
             else ok = agrees(h, s, a, b, c) && (e.op != SoftMathOp::Frexp || std::isnan(a) || std::isinf(a) || a == 0 || hi == si)
                       && (e.op != SoftMathOp::Remquo || std::isnan(h) || hi == si);
             if (!ok) {

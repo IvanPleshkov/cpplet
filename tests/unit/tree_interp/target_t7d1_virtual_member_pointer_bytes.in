@@ -61,10 +61,27 @@ struct VC : VB { RW* get() override { return &grw; } virtual int z() { return 14
 
 template <class T> struct TT { virtual int a() { return 17; } virtual int b() { return 18; } };
 
-std::ptrdiff_t word(const void* p, int i) {
+// The words are read in the GENERIC Itanium form (`ptr` 1 + the slot's
+// offset for a virtual function, `adj` the adjustment). aarch64 encodes
+// the ARM form (#2300 T6 S5: `ptr` the plain offset, `adj` 2 * adjustment
+// + 1 for virtual) — `word` decodes it to the generic form there, and
+// `raw_word` / the check below pin the ARM bytes themselves.
+std::ptrdiff_t raw_word(const void* p, int i) {
     std::ptrdiff_t w[2];
     std::memcpy(w, p, sizeof w);
     return w[i];
+}
+std::ptrdiff_t word(const void* p, int i) {
+    std::ptrdiff_t w[2];
+    std::memcpy(w, p, sizeof w);
+#if defined(__aarch64__)
+    if (i == 1) return w[1] >> 1;
+    return (w[1] & 1) ? 1 + w[0] : w[0];
+#elif defined(__x86_64__) || defined(__i386__)
+    return w[i];
+#else
+#error "target corpus: unknown triple"
+#endif
 }
 const std::ptrdiff_t P = sizeof(void*);   // one vtable slot
 
@@ -75,6 +92,11 @@ int main() {
     int (A::*pb)() = &A::b;
     int (A::*pc)() = &A::c;
     if (word(&pa, 0) != 1 || word(&pa, 1) != 0) return 50;
+#if defined(__aarch64__)
+    if (raw_word(&pb, 0) != P || raw_word(&pb, 1) != 1) return 77;   // ARM: {offset, 2*0 + 1}
+#else
+    if (raw_word(&pb, 0) != 1 + P || raw_word(&pb, 1) != 0) return 77;
+#endif
     if (word(&pb, 0) != 1 + P || word(&pb, 1) != 0) return 51;
     if (word(&pc, 0) == 0 || (word(&pc, 0) & 1) != 0) return 52;   // a code address
     if ((oa.*pa)() != 1 || (oa.*pb)() != 2 || (oa.*pc)() != 3) return 53;

@@ -273,14 +273,39 @@ void print_target_as_cpp(const Target& tgt, std::ostream& out) {
           "max_atomic_inline_width");
     check(out, "!__atomic_always_lock_free(" + std::to_string(2 * atomic_bytes) + ", 0)",
           "max_atomic_inline_width");
-    // SysV packs `b` into the `int` unit that already holds `a`;
-    // Microsoft starts a new unit when the declared type changes.
-    out << "struct tgt_bitfield { char a; int b : 4; };\n";
+    // SysV and AAPCS64 pack `b` into the `int` unit that already holds
+    // `a`; Microsoft starts a new unit when the declared type changes.
+    // An unnamed bit-field raises the record's alignment under AAPCS64
+    // only: `{ char; int : 0; char; }` is 5 bytes aligned 1 under SysV
+    // (the `: 0` moves `b` to the next `int` boundary), 8 aligned 4 under
+    // AAPCS64.
+    out << "struct tgt_bitfield { char a; int b : 4; };\n"
+           "struct tgt_bitfield_unnamed { char a; int : 0; char b; };\n";
     const unsigned int_size = t.int_rep(IntKind::Int).size;
-    check(out, "sizeof(tgt_bitfield) == "
-                   + std::to_string(t.bitfield_policy == BitFieldPolicy::SysV ? int_size
-                                                                              : 2 * int_size),
-          "bitfield_policy");
+    const unsigned int_align = t.int_rep(IntKind::Int).align;
+    unsigned packed = 0, unnamed_size = 0, unnamed_align = 0;
+    switch (t.bitfield_policy) {
+        case BitFieldPolicy::SysV:
+            packed = int_size;
+            unnamed_size = int_size + 1;
+            unnamed_align = 1;
+            break;
+        case BitFieldPolicy::AAPCS64:
+            packed = int_size;
+            unnamed_size = 2 * int_align;
+            unnamed_align = int_align;
+            break;
+        case BitFieldPolicy::Microsoft:
+            packed = 2 * int_size;
+            break;
+    }
+    check(out, "sizeof(tgt_bitfield) == " + std::to_string(packed), "bitfield_policy");
+    if (unnamed_size) {
+        check(out, "sizeof(tgt_bitfield_unnamed) == " + std::to_string(unnamed_size),
+              "bitfield_policy");
+        check(out, "alignof(tgt_bitfield_unnamed) == " + std::to_string(unnamed_align),
+              "bitfield_policy");
+    }
     // [dcl.enum]/7 — the underlying type of an enumeration with no fixed
     // type (`EnumUnderlyingPolicy`), read with the `__underlying_type`
     // builtin both oracles provide (no <type_traits> here).

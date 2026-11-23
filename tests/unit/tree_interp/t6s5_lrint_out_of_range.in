@@ -1,0 +1,55 @@
+// #2300 T6 S5 — lrint / llrint / lround / llround of a value whose
+// rounded result does not fit (C 7.12.9.5: unspecified) is the TARGET's
+// fact, per format (`NanRules::libm_lrint_out_of_range`), measured with
+// each triple's g++ and glibc (natively, the i686 sysroot, qemu-aarch64):
+//   x86, every format: the integer indefinite, LLONG_MIN (i386's 32-bit
+//     lrint: INT_MIN);
+//   aarch64 float / double: FCVTZS saturates, a NaN is 0;
+//   aarch64 long double (binary128, glibc's ldbl-128 code): saturates by
+//     sign, a NaN's included, and a value that only ROUNDS to 2^63 wraps
+//     to LLONG_MIN.
+// g++ (x86_64), i686 g++, aarch64 g++ under qemu: 42.
+#include <cmath>
+#include <limits>
+const long long MAX = 9223372036854775807LL, MIN = -MAX - 1;
+template <class T> int check(int base, long long nan_v, long long pinf, long long ninf, long long big, long long nbig,
+                             long long rounds_past) {
+    volatile T nan = std::numeric_limits<T>::quiet_NaN();
+    volatile T inf = std::numeric_limits<T>::infinity();
+    volatile T b = (T)1e30;
+    if (std::llrint(nan) != nan_v || std::llround(nan) != nan_v) return base;
+    if (std::llrint(inf) != pinf || std::llround(inf) != pinf) return base + 1;
+    if (std::llrint(-inf) != ninf || std::llround(-inf) != ninf) return base + 2;
+    if (std::llrint(b) != big || std::llround(b) != big) return base + 3;
+    if (std::llrint(-b) != nbig || std::llround(-b) != nbig) return base + 4;
+    // the largest value below 2^63: rounds to 2^63 where the format has
+    // the digits to sit between (binary128); exactly representable as an
+    // integer below LLONG_MAX in float / double
+    volatile T below = std::nextafter((T)9223372036854775808.0L, (T)0);
+    if (rounds_past != 0 && std::llrint(below) != rounds_past) return base + 5;
+    // fits: -2^63 itself
+    volatile T m = (T)-9223372036854775808.0L;
+    if (std::llrint(m) != MIN || std::llround(m) != MIN) return base + 6;
+    return 0;
+}
+int main() {
+    int r;
+#if defined(__x86_64__) || defined(__i386__)
+    if ((r = check<float>(50, MIN, MIN, MIN, MIN, MIN, 0))) return r;
+    if ((r = check<double>(60, MIN, MIN, MIN, MIN, MIN, 0))) return r;
+    if ((r = check<long double>(70, MIN, MIN, MIN, MIN, MIN, 0))) return r;
+#if defined(__i386__)
+    volatile double d = 4294967296.0;
+    if (std::lrint(d) != -2147483647L - 1) return 80;   // long is 32 bits
+#endif
+#elif defined(__aarch64__)
+    if ((r = check<float>(50, 0, MAX, MIN, MAX, MIN, 0))) return r;
+    if ((r = check<double>(60, 0, MAX, MIN, MAX, MIN, 0))) return r;
+    if ((r = check<long double>(70, MAX, MAX, MIN, MAX, MIN, MIN))) return r;
+    volatile long double nn = -std::numeric_limits<long double>::quiet_NaN();
+    if (std::llrint(nn) != MIN) return 81;   // a NaN by its sign
+#else
+#error "t6s5_lrint_out_of_range: unknown triple"
+#endif
+    return 42;
+}

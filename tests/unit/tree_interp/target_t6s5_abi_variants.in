@@ -1,0 +1,96 @@
+// #2300 T6 S5 — the two C++ ABI facts aarch64 does not share with x86,
+// each a stated part of its description (measured with each triple's g++,
+// aarch64 under qemu):
+//   * bit-fields (`BitFieldPolicy`): AAPCS64 places them as SysV does,
+//     but EVERY bit-field — unnamed, zero-width — raises the record's
+//     alignment to its declared type's;
+//   * member function pointers (`ItaniumVariant::VirtualBit`): x86's
+//     generic Itanium form marks a virtual function in `ptr` (1 + the
+//     vtable offset), aarch64's ARM form in `adj` (2 * adjustment + 1,
+//     `ptr` the plain offset).
+// The array cookie is the generic one on all three ({sizeof, count},
+// measured; reading it from a program is undefined, so not here).
+// g++, i686 g++, aarch64 g++ + qemu: 42.
+#include <cstring>
+struct A { char a; unsigned : 0; char b; };
+struct G { char a; int : 3; };
+struct F { int : 0; };
+struct J { char a; long long : 0; char b; };
+union U { char a; int : 0; };
+struct K { char c; unsigned : 0; unsigned short s; };
+struct L { char a; int b : 31; int c : 2; };
+#if defined(__x86_64__)
+static_assert(sizeof(A) == 5 && alignof(A) == 1, "SysV: an unnamed bit-field does not align");
+static_assert(sizeof(G) == 2 && alignof(G) == 1, "SysV");
+static_assert(sizeof(F) == 1, "SysV");
+static_assert(sizeof(J) == 9 && alignof(J) == 1, "SysV");
+static_assert(sizeof(U) == 1, "SysV");
+static_assert(sizeof(K) == 6 && alignof(K) == 2, "SysV");
+#elif defined(__i386__)
+static_assert(sizeof(A) == 5 && alignof(A) == 1, "SysV: an unnamed bit-field does not align");
+static_assert(sizeof(G) == 2 && alignof(G) == 1, "SysV");
+static_assert(sizeof(F) == 1, "SysV");
+static_assert(sizeof(J) == 5 && alignof(J) == 1, "SysV: long long is 4-aligned here");
+static_assert(sizeof(U) == 1, "SysV");
+static_assert(sizeof(K) == 6 && alignof(K) == 2, "SysV");
+#elif defined(__aarch64__)
+static_assert(sizeof(A) == 8 && alignof(A) == 4, "AAPCS64: every bit-field aligns the record");
+static_assert(sizeof(G) == 4 && alignof(G) == 4, "AAPCS64");
+static_assert(sizeof(F) == 4 && alignof(F) == 4, "AAPCS64");
+static_assert(sizeof(J) == 16 && alignof(J) == 8, "AAPCS64");
+static_assert(sizeof(U) == 4, "AAPCS64");
+static_assert(sizeof(K) == 8 && alignof(K) == 4, "AAPCS64");
+#else
+#error "target corpus: unknown triple"
+#endif
+static_assert(sizeof(L) == 12 && alignof(L) == 4, "a named bit-field aligns everywhere");
+// An EMPTY base or `[[no_unique_address]]` member raises the enclosing
+// record's alignment only when its own alignment is a user request (g++'s
+// TYPE_USER_ALIGN): under AAPCS64 `union { int : 0; }` is 4-aligned and
+// yet leaves `DM` 1-aligned. clang 18 raises it to 4 — a divergence;
+// cpplet follows g++ (§0 decision 3).
+union UBf { int : 0; UBf() {} };
+struct alignas(8) SA { int : 0; };
+template <class P> struct DM { [[no_unique_address]] P p; char d; };
+template <class P> struct DB : P { char d; };
+#if defined(__aarch64__)
+#if !defined(__clang__)
+static_assert(sizeof(DM<UBf>) == 4 && alignof(DM<UBf>) == 1, "AAPCS64, g++");
+static_assert(sizeof(DB<F>) == 4 && alignof(DB<F>) == 1, "AAPCS64, g++");
+#endif
+static_assert(sizeof(DM<SA>) == 8 && alignof(DM<SA>) == 8, "user-aligned: raises");
+#else
+static_assert(sizeof(DM<UBf>) == 1 && alignof(DM<UBf>) == 1, "SysV");
+static_assert(sizeof(DM<SA>) == 8 && alignof(DM<SA>) == 8, "SysV, user-aligned");
+#endif
+
+struct B { virtual int v() { return 1; } virtual int w() { return 2; } int f() { return 3; } };
+struct S { int x; ~S() {} };
+int main() {
+    int (B::*pv)() = &B::w;
+    int (B::*pf)() = &B::f;
+    int (B::*pn)() = nullptr;
+    unsigned char bytes[sizeof(pv)];
+    std::memcpy(bytes, &pv, sizeof pv);
+    const unsigned w = sizeof(void*);
+    unsigned long long ptr = 0, adj = 0;
+    std::memcpy(&ptr, bytes, w);
+    std::memcpy(&adj, bytes + w, w);
+#if defined(__aarch64__)
+    if (ptr != 8 || adj != 1) return 50;         // ARM: offset 8, adj 2*0 + 1
+#else
+    if (ptr != 1 + w || adj != 0) return 50;     // generic: 1 + offset
+#endif
+    std::memcpy(bytes, &pf, sizeof pf);
+    std::memcpy(&ptr, bytes, w);
+    std::memcpy(&adj, bytes + w, w);
+    if (ptr == 0 || adj != 0) return 51;         // a function's address, adj 0 (2*0)
+    std::memcpy(bytes, &pn, sizeof pn);
+    for (unsigned i = 0; i < sizeof pn; ++i)
+        if (bytes[i] != 0) return 52;            // null: all zero bytes
+    B b;
+    if ((b.*pv)() != 2 || (b.*pf)() != 3) return 53;
+    S* p = new S[3];
+    delete[] p;
+    return 42;
+}

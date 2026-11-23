@@ -17,6 +17,8 @@
 #define T4(x86_64, i386) (x86_64)
 #elif defined(__i386__)
 #define T4(x86_64, i386) (i386)
+#elif defined(__aarch64__)
+#define T4(x86_64, i386) (x86_64)
 #else
 #error "target corpus: unknown triple"
 #endif

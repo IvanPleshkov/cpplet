@@ -8,9 +8,8 @@
 //   conversions: the host's, as interp_ops does.
 // Its output is compared with the probe run on the target's own hardware.
 // The rule set is NAN_ORACLE_RULES: a canonical triple of the registry
-// (`target::lookup`), or `aarch64-candidate` — the AArch64 rules measured
-// under qemu, which move into the aarch64-unknown-linux-gnu description
-// with T6 S5 (and are then read from it). Only FLT_EVAL_METHOD 0 targets:
+// (`target::lookup`; the AArch64 candidate rules S2 measured under qemu
+// are aarch64-unknown-linux-gnu's own since T6 S5). Only FLT_EVAL_METHOD 0 targets:
 // i386's float / double are evaluated in x87 by the executor, a path this
 // model does not reproduce — its leg is cpplet itself
 // (`cpplet --target=i386-unknown-linux-gnu --execute`).
@@ -29,45 +28,17 @@ namespace model {
 using target::FloatFormat;
 using target::NanRules;
 
-inline NanRules aarch64_candidate() {
-    // Measured under qemu-aarch64 (FPCR.DN = 0) with glibc 2.39's aarch64
-    // libm; tools/nan-oracle.sh's aarch64 leg holds them to it.
-    NanRules r;
-    r.propagation = target::NanPropagation::SignalingFirst;
-    r.default_negative = false;
-    r.fma = target::FmaNanOrder::AddendFirst;
-    // glibc's generic `x op y` for every two-NaN function, atan2's `y op x`
-    for (target::LibmNanFn& e : r.libm) e = target::LibmNanFn{target::LibmTwoNan::Arithmetic, false};
-    r.fn(target::LibmFn::Atan2).two_nan = target::LibmTwoNan::Swapped;
-    r.libm_minmax_equal = target::MinMaxEqual::OrderedZeros;
-    r.libm_x87 = false;
-    r.libm_quiets_args = false;
-    r.libm_log_nan_generated = true;     // the default NaN: positive here
-    r.libm_log10_nan_generated = false;
-    r.libm_asin_acos_nan_generated = false;   // positive either way here
-    r.libm_tgamma_nan_generated = false;
-    r.libm_log1p_nan_unsigned = false;
-    return r;
-}
-
 inline const NanRules& rules(FloatFormat f) {
     static NanRules table[target::kFloatFormatCount];
     static bool init = false;
     if (!init) {
         const char* sel = std::getenv("NAN_ORACLE_RULES");
         const std::string name = sel ? sel : "";
-        if (name == "aarch64-candidate") {
-            for (auto& r : table) r = aarch64_candidate();
-            if (const char* unset = table[0].first_unset()) {
-                std::cerr << "nan-oracle model: the aarch64 candidate rules leave '" << unset
-                          << "' unset\n";
-                std::exit(2);
-            }
-        } else {
+        {
             const target::Target* t = target::lookup(name);
             if (!t) {
                 std::cerr << "nan-oracle model: NAN_ORACLE_RULES='" << name
-                          << "' is neither a registered triple nor aarch64-candidate\n";
+                          << "' is not a registered triple\n";
                 std::exit(2);
             }
             if (t->info.flt_eval_method != 0) {

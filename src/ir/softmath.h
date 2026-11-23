@@ -73,10 +73,14 @@ enum class SoftMathOp : int {
     GammaSign = 37,        // i: sign reported by lgamma_r
     // nexttoward(x, y) of a NaN operand (std/cmath): glibc's `x + y` in
     // long double, whose NaN the target picks (`LibmFn::NextToward`).
-    TowardSignaling = 38,  // i, in x's format: x is a signalling NaN AS THE
-                           // LIBRARY SEES IT (the entry's quiets_args)
-    TowardNan = 39,        // in long double: a = x widened, b = y, n = 1 when
-                           // x still signals; the NaN result
+    // Both halves of the function's entry are x's format's: nexttoward
+    // and nexttowardf are distinct functions (aarch64's double one returns
+    // y's NaN where its float one returns x's — measured, #2300 T6 S5).
+    TowardSignaling = 38,  // i, in x's format: bit 0, x is a signalling NaN
+                           // AS THE LIBRARY SEES IT (the entry's
+                           // quiets_args); bits 1-3, the entry's two_nan
+    TowardNan = 39,        // in long double: a = x widened, b = y, n the
+                           // TowardSignaling word; the NaN result
     // transcendental
     Exp = 50,
     Exp2 = 51,
@@ -130,15 +134,18 @@ bool soft_math(int op, const SoftFloat& a, const SoftFloat& b,
 // (measured: tools/nan-oracle.sh pins it bit for bit, except for the five
 // functions whose choice varies by glibc build or CPU). The ARITHMETIC
 // operators are different: see soft_propagate_nan.
-inline SoftFloat soft_lib_nan2(::target::LibmFn fn, ::target::FloatFormat f,
-                               const SoftParams& P, const SoftUnpacked& a,
-                               const SoftUnpacked& b) {
+// `choice` is the function's own entry: the format's for every function
+// but nexttoward, whose entry is its x's format's (nexttoward and
+// nexttowardf are two functions computing in `long double`).
+inline SoftFloat soft_lib_nan2_by(::target::LibmTwoNan choice, ::target::LibmFn fn,
+                                  ::target::FloatFormat f, const SoftParams& P,
+                                  const SoftUnpacked& a, const SoftUnpacked& b) {
     if (!soft_nan_or_invalid(a) || !soft_nan_or_invalid(b))
         return soft_propagate_nan(f, P, a, b);
     // glibc's `x op y`: fdim's is `x - y`; every other function's NaN
     // path is `x + y` or `(x * y) / (x * y)`, which choose alike
     const char op = fn == ::target::LibmFn::Fdim ? '-' : '+';
-    switch (soft_nan_rules(P).fn(fn).two_nan) {
+    switch (choice) {
     case ::target::LibmTwoNan::Arithmetic: return soft_propagate_nan(f, P, a, b, op);
     case ::target::LibmTwoNan::Swapped: return soft_propagate_nan(f, P, b, a, op);
     case ::target::LibmTwoNan::First: return soft_propagate_nan(f, P, a, a);
@@ -152,6 +159,11 @@ inline SoftFloat soft_lib_nan2(::target::LibmFn fn, ::target::FloatFormat f,
         break;
     }
     throw std::logic_error("soft <cmath>: unset two-NaN rule (a description bug)");
+}
+inline SoftFloat soft_lib_nan2(::target::LibmFn fn, ::target::FloatFormat f,
+                               const SoftParams& P, const SoftUnpacked& a,
+                               const SoftUnpacked& b) {
+    return soft_lib_nan2_by(soft_nan_rules(P).fn(fn).two_nan, fn, f, P, a, b);
 }
 
 // The transcendental ops alone (softtrans.cpp).

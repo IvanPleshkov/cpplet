@@ -117,6 +117,20 @@ enum class FmaNanOrder : std::uint8_t {
     // quiet NaN addend of an `inf * 0` product gives the DEFAULT NaN.
     AddendFirst,
 };
+// lrint / llrint / lround / llround of a value whose rounded result does
+// not fit the destination (a NaN, an infinity, |result| >= 2^(N-1)): the
+// C standard leaves the result unspecified, the targets differ (#2300 T6
+// S5, measured with each triple's g++ and glibc, every format):
+//   Indefinite      the integer indefinite, -2^(N-1), whatever the value
+//                   (x86: cvtsd2si / fistp, every format).
+//   Saturate        the nearest bound by sign, a NaN 0 (AArch64's FCVTZS:
+//                   binary32 / binary64).
+//   SaturateBySign  the nearest bound by sign, a NaN's included; a
+//                   positive value that only ROUNDS to 2^(N-1) wraps to
+//                   -2^(N-1) (glibc's ldbl-128 code: its integer path
+//                   overflows, |x| >= 2^(N-1) goes through the soft-fp
+//                   conversion — binary128, x86 and aarch64 alike).
+enum class IntOutOfRange : std::uint8_t { Unset, Indefinite, Saturate, SaturateBySign };
 // fmin / fmax of two EQUAL operands (`fmax(+0, -0)`): a C-library fact.
 enum class MinMaxEqual : std::uint8_t {
     Unset,
@@ -190,11 +204,19 @@ struct NanRules {
     // inf`, `0 * inf`, `sqrt(-1)`): x86's "real indefinite" is negative,
     // AArch64's default NaN positive.
     std::optional<bool> default_negative;
+    // The default NaN's payload: the quiet bit alone (the hardware units
+    // measured: SSE, x87, the AArch64 FPU — and x86's libgcc soft-fp), or
+    // EVERY fraction bit set (AArch64's libgcc soft-fp, `_FP_NANFRAC_Q`:
+    // aarch64's binary128 `inf - inf` is 7fff ffff … ffff, measured under
+    // qemu-aarch64; #2300 T6 S5).
+    std::optional<bool> default_payload_all_ones;
     FmaNanOrder fma = FmaNanOrder::Unset;
     // ---- the C library's <cmath> in this format (glibc's code for the
     // target; tools/nan-oracle.sh)
     LibmNanFn libm[kLibmFnCount];
     MinMaxEqual libm_minmax_equal = MinMaxEqual::Unset;
+    // lrint / llrint / lround / llround out of range (`IntOutOfRange`).
+    IntOutOfRange libm_lrint_out_of_range = IntOutOfRange::Unset;
     // glibc computes this format's functions with x87 code: the x87
     // `long double` on x86, and binary32 / binary64 on i386. Its NaN and
     // special-value choices are x87's (floor / ceil / trunc / rint quiet a
@@ -220,6 +242,17 @@ struct NanRules {
     // so on x86 binary128's is NEGATIVE (#2300 T6 S3 review, measured).
     std::optional<bool> libm_asin_acos_nan_generated;
     std::optional<bool> libm_tgamma_nan_generated;
+    // Likewise for sqrt of a negative, acosh / atanh out of domain, fmod /
+    // remainder of an infinity or by zero (remquo is computed apart and
+    // always generates), and pow of a negative to a non-integer: true on
+    // x86 in every format (measured, the default NaN negative); false for
+    // aarch64's binary128 `long double`, whose glibc wrappers return the
+    // positive `NAN` constant there while its soft-fp default NaN has
+    // every fraction bit set (#2300 T6 S5, measured under qemu).
+    std::optional<bool> libm_sqrt_nan_generated;
+    std::optional<bool> libm_acosh_atanh_nan_generated;
+    std::optional<bool> libm_fmod_remainder_nan_generated;
+    std::optional<bool> libm_pow_nan_generated;
     // log1p of a NaN returns it WITHOUT its sign (glibc's ldbl-128 log1p;
     // its other formats' keep the sign — measured).
     std::optional<bool> libm_log1p_nan_unsigned;
@@ -269,8 +302,9 @@ FormatParams format_params(FloatFormat f);
 enum class Endian : std::uint8_t { Little, Big };
 // The architecture and operating system of a triple: what the arch/OS
 // macros (`__x86_64__`, `__linux__`, …) are derived from. `X86` is the
-// 32-bit i386/i686 description (§7).
-enum class Arch : std::uint8_t { X86, X86_64 };
+// 32-bit i386/i686 description (§7); `AArch64` the 64-bit Arm
+// architecture's A64 state (#2300 T6 S5).
+enum class Arch : std::uint8_t { X86, X86_64, AArch64 };
 // The ONE macro that names the architecture, the one GCC and Clang both
 // define (`__x86_64__`, `__i386__`): what `--dump-target` asserts. The
 // whole family (`__amd64__`, `__i686__`, …) is `predefine_macros`'.
@@ -284,7 +318,20 @@ enum class AddressSpace : std::uint8_t { Data, Code };
 constexpr std::size_t kAddressSpaceCount = 2;
 static_assert(kAddressSpaceCount == static_cast<std::size_t>(AddressSpace::Code) + 1,
               "the AddressSpace table is sized by kAddressSpaceCount");
-enum class BitFieldPolicy : std::uint8_t { SysV, Microsoft };
+// How a bit-field is placed and what it contributes to its record:
+//   * `SysV` — the x86 psABIs (g++ / clang on x86_64 and i386): a
+//     bit-field packs at the next bit unless it would cross a boundary of
+//     its declared type's size from an offset aligned to that type, width
+//     0 closes the unit, and an UNNAMED bit-field pads without raising the
+//     record's alignment.
+//   * `AAPCS64` — the Arm 64-bit procedure call standard (§10.1.8 / C++
+//     ABI for AArch64; g++ and clang): the same placement, but every
+//     bit-field, named or not and of any width, raises the record's
+//     alignment to its declared type's (`struct { char a; int : 0; char
+//     b; }` is 8 bytes aligned 4, SysV's 5 aligned 1 — measured under
+//     qemu-aarch64 with aarch64-linux-gnu-g++).
+//   * `Microsoft` — named for a description to come; no layout yet.
+enum class BitFieldPolicy : std::uint8_t { SysV, Microsoft, AAPCS64 };
 // [dcl.enum]/7 leaves the underlying type of an enumeration with no fixed
 // type to the implementation, as long as it holds every enumerator. The
 // choice is an ABI fact (it is `sizeof` and `std::underlying_type` of the
@@ -487,6 +534,27 @@ struct TargetInfo {
 
 class CXXABI;
 
+// The documented variants of the Itanium C++ ABI a description selects —
+// parameters of the family's one implementation (`ItaniumCXXABI`), never
+// a subclass per triple. Every field is stated by each description
+// (`Target::Target` refuses an unset one).
+struct ItaniumVariant {
+    // Where a pointer to member function `{ptr, adj}` marks its VIRTUAL
+    // form:
+    //   InPtr  the generic ABI (§2.3): `ptr` is 1 + the slot's vtable
+    //          offset (odd), `adj` the `this` adjustment; a non-virtual
+    //          `ptr` is the function's address (even).
+    //   InAdj  the ARM variant (C++ ABI for the Arm 64-bit Architecture
+    //          §3.2.1; GCC `ptrmemfunc_vbit_in_delta`, clang
+    //          `UseARMMethodPtrABI`): `ptr` is the vtable offset itself
+    //          and `adj` is 2 * adjustment + 1; a non-virtual `adj` is
+    //          2 * adjustment. Code addresses need no free low bit.
+    // Measured: `&B::w` (the second virtual) is {9, 0} under x86_64 g++
+    // and {8, 1} under aarch64-linux-gnu-g++ + qemu.
+    enum class VirtualBit : std::uint8_t { Unset, InPtr, InAdj };
+    VirtualBit member_function_virtual_bit = VirtualBit::Unset;
+};
+
 // What a compilation selects: the language-neutral description and the
 // C++ ABI built on it (cxx_abi.h, #2300 T4). The `Target` OWNS its
 // `CXXABI`, which reads `info` — so a `Target` is built in place by the
@@ -495,10 +563,10 @@ class CXXABI;
 class Target {
 public:
     // The C++ ABI family of a description; its variants are parameters of
-    // the family's implementation (`ItaniumCXXABI::Params`).
+    // the family's implementation (`ItaniumVariant`).
     enum class CXXABIKind : std::uint8_t { Itanium };
 
-    Target(TargetInfo ti, CXXABIKind abi_kind);
+    Target(TargetInfo ti, CXXABIKind abi_kind, ItaniumVariant itanium);
     ~Target();
     Target(const Target&) = delete;
     Target& operator=(const Target&) = delete;
@@ -520,6 +588,8 @@ private:
 //   x86_64-pc-linux-gnu, x86_64-linux-gnu
 //   i386-unknown-linux-gnu     (canonical; the ILP32 leak detector, §7)
 //   i386-pc-linux-gnu, i386-linux-gnu, and the same three with i686
+//   aarch64-unknown-linux-gnu  (canonical; binary128 `long double`, #2300 T6)
+//   aarch64-pc-linux-gnu, aarch64-linux-gnu
 //
 // i386 and i686 name ONE description: no fact in `TargetInfo` differs
 // between them (the oracles' i386 default is already an i686 baseline —

@@ -1,0 +1,97 @@
+// #2300 T6 S5 target corpus — aarch64's `long double` is IEEE binary128
+// (a 113-bit significand with a hidden bit, a 15-bit exponent), computed
+// EXACTLY by the executor's soft engine, never as x87 or binary64: the
+// counterpart of target_t5_x87_long_double. Each check has a different
+// answer in x87 and in binary64: literals, ties to even at the 113th bit,
+// subnormals down to LDBL_TRUE_MIN = 2^-16494, overflow to infinity, NaN,
+// every 64-bit integer exact, conversions to double / float rounded once,
+// ++ and compound assignment. On the x86 triples (x87 `long double`) the
+// same file checks the binary128 type they have, `_Float128`, through the
+// one alias T (its arithmetic is the same engine's). Expected values:
+// aarch64-linux-gnu-g++ 13 under qemu-aarch64, g++ 13 and i686 g++ 13
+// (compiled and run). No header. Returns 42 when every check held; a
+// failing check returns its number (50 upward).
+
+#if defined(__aarch64__)
+typedef long double T;
+static_assert(sizeof(long double) == 16 && alignof(long double) == 16, "binary128 storage");
+static_assert(__LDBL_MANT_DIG__ == 113, "binary128: 113 significand digits");
+#elif (defined(__x86_64__) || defined(__i386__)) && defined(__clang__)
+typedef __float128 T;   // clang 18 has no `_Float128` in C++; GNU's type is the same format
+static_assert(sizeof(T) == 16 && alignof(T) == 16, "binary128 storage");
+#elif defined(__x86_64__) || defined(__i386__)
+typedef _Float128 T;
+static_assert(sizeof(_Float128) == 16 && alignof(_Float128) == 16, "binary128 storage");
+#else
+#error "target corpus: unknown triple"
+#endif
+
+static_assert((T)1 + (T)0x1p-113L == 1, "half an ulp: tie to even (down)");
+static_assert(((T)1 + (T)0x1p-112L) + (T)0x1p-113L == (T)1 + (T)0x1p-111L, "tie to even (up)");
+static_assert((T)18446744073709551615ull + 1 == (T)0x1p64L, "2^64 - 1 exact, + 1 exact");
+static_assert((unsigned long long)(T)18446744073709551615ull == 18446744073709551615ull, "");
+static_assert((T)0x1p-16382L / 0x1p112L > 0, "LDBL_TRUE_MIN = 2^-16494 is representable");
+static_assert((T)0x1p-16382L / 0x1p112L / 2 == 0, "half of it ties to zero");
+
+T rt_add(T a, T b) { return a + b; }
+T rt_mul(T a, T b) { return a * b; }
+T rt_div(T a, T b) { return a / b; }
+T rt_sub(T a, T b) { return a - b; }
+
+int main() {
+    volatile T one = 1;
+    // Ties to even at the 113th significand bit.
+    const T half_ulp = rt_div(1, rt_mul(0x1p56L, 0x1p57L));    // 2^-113
+    if (rt_add(one, half_ulp) != 1) return 50;
+    if (rt_add(rt_add(one, 2 * half_ulp), half_ulp) != rt_add(one, 4 * half_ulp)) return 51;
+    if (rt_add(one, half_ulp * 1.5) == 1) return 52;            // above the tie
+    // 1 + 2^-64 is exact here (x87 would tie it away, binary64 drop it).
+    const T x = rt_add(one, 0x1p-64L);
+    if (x == 1) return 53;
+    if ((double)x != 1.0) return 54;
+    // Subnormals and underflow.
+    const T min_normal = rt_div(1, rt_mul(0x1p16000L, 0x1p382L));   // 2^-16382
+    const T true_min = rt_div(min_normal, rt_mul(0x1p56L, 0x1p56L)); // 2^-16494
+    if (!(true_min > 0)) return 55;
+    if (rt_div(true_min, 2) != 0) return 56;
+    if (rt_mul(true_min, 1.5) != 2 * true_min) return 57;      // 1.5 ulp ties to even
+    if (rt_div(min_normal, 2) * 2 != min_normal) return 58;
+    // Overflow to infinity.
+    const T big = rt_mul(rt_sub(2, rt_div(1, rt_mul(0x1p56L, 0x1p56L))), rt_mul(0x1p16000L, 0x1p383L));
+    const T inf = rt_mul(big, 2);
+    if (!(inf > big)) return 59;
+    if (rt_sub(inf, 1) != inf) return 60;
+    // NaN: invalid operations produce one, and it propagates.
+    const T nan = rt_sub(inf, inf);
+    if (nan == nan) return 61;
+    if (nan < 1 || nan > 1 || nan == 1) return 62;
+    if (rt_add(nan, 1) == rt_add(nan, 1)) return 63;
+    // Every 64-bit integer is exact.
+    volatile unsigned long long umax = 18446744073709551615ull;
+    T lu = umax;
+    if ((unsigned long long)lu != umax) return 64;
+    if (lu + 1 != rt_mul(0x1p32L, 0x1p32L)) return 65;
+    volatile long long smin = -9223372036854775807ll - 1;
+    T ls = smin;
+    if ((long long)ls != smin) return 66;
+    if ((long long)(T)(-2.75L) != -2) return 67;   // (`(T)-2.75L` is #1298)
+    // Conversions to binary64 / binary32 are rounded once.
+    const T t = rt_div(one, 3);
+    // (through stored binary64 / binary32 objects: i386 evaluates `1.0 / 3`
+    // in x87 — FLT_EVAL_METHOD 2)
+    volatile double d3 = 1.0 / 3;
+    volatile float f3 = 1.0f / 3;
+    if ((double)t != d3) return 68;
+    if ((float)t != f3) return 69;
+    if (t == (T)d3) return 70;
+    // ++ and compound assignment.
+    T acc = rt_mul(0x1p56L, 0x1p56L);                           // 2^112
+    ++acc;
+    if (acc == rt_mul(0x1p56L, 0x1p56L)) return 71;
+    acc += 0.5;                                                  // 2^112 + 1.5: not representable
+    if (acc != rt_mul(0x1p56L, 0x1p56L) + 2) return 72;         // tie to even
+    T s = 0;
+    for (int i = 0; i < 10; ++i) s += (T)0.1L;
+    if ((double)s != 1.0) return 73;
+    return 42;
+}

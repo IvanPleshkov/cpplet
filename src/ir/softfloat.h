@@ -299,12 +299,28 @@ inline SoftFloat soft_zero(::target::FloatFormat f, bool neg) {
     return r;
 }
 // The NaN an invalid operation produces (`inf - inf`, `0 * inf`,
-// `0 / 0`): quiet, no payload, the sign the TARGET gives it — x86's "real
-// indefinite" is negative, aarch64's default NaN positive.
+// `0 / 0`): quiet, with the sign and the payload the TARGET gives it —
+// x86's "real indefinite" is negative, aarch64's default NaN positive; its
+// binary128 one (libgcc soft-fp) has every fraction bit set.
 inline SoftFloat soft_default_nan(::target::FloatFormat f,
                                   const SoftParams& P) {
-    SoftFloat r = soft_inf(f, P, ::target::nan_fact(soft_nan_rules(P).default_negative,
-                                                    "default_negative"));
+    const ::target::NanRules& rules = soft_nan_rules(P);
+    SoftFloat r = soft_inf(f, P, ::target::nan_fact(rules.default_negative, "default_negative"));
+    if (::target::nan_fact(rules.default_payload_all_ones, "default_payload_all_ones")) {
+        // Every fraction bit below the leading (explicit or implied) one.
+        Wide all = Wide::from_u64(0);
+        for (int i = 0; i < P.p - 1; ++i) all = wide_or(all, soft_bit(i));
+        r.sig = wide_or(r.sig, all);
+    } else {
+        r.sig = wide_or(r.sig, soft_bit(P.p - 2));
+    }
+    return r;
+}
+// glibc's `NAN` constant in format f: positive, quiet, no payload — what
+// its wrappers return for some domain errors instead of generating the
+// default NaN (`NanRules::libm_*_nan_generated`).
+inline SoftFloat soft_glibc_nan_constant(::target::FloatFormat f, const SoftParams& P) {
+    SoftFloat r = soft_inf(f, P, false);
     r.sig = wide_or(r.sig, soft_bit(P.p - 2));
     return r;
 }

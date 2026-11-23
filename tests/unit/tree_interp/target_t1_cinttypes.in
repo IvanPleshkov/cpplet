@@ -20,6 +20,10 @@ constexpr bool streq(const char* a, const char* b) {
 #define T_64 "ll"
 #define T_PTR ""
 #define T_FAST ""
+#elif defined(__aarch64__)
+#define T_64 "l"     // int64_t, intmax_t: long
+#define T_PTR "l"    // intptr_t: long
+#define T_FAST "l"   // int_fast16_t / int_fast32_t: long
 #else
 #error "target corpus: unknown triple"
 #endif

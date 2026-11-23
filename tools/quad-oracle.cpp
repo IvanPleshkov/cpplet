@@ -573,12 +573,17 @@ static void domain_cases() {
         }
 }
 
-// llrint / llround where the result still fits `long long`: around
-// ±2^63, LLONG_MIN and values that round to LLONG_MAX included; past it
-// the value is unspecified (C 7.12.9.5) and not compared.
+// llrint / llround around ±2^63: LLONG_MIN and values that round to
+// LLONG_MAX, and past it — C leaves those unspecified (7.12.9.5); since
+// #2300 T6 S5 they are the target's fact (`NanRules::libm_lrint_out_of_
+// range`, SaturateBySign here): a NaN and an infinity by sign, a value
+// that only ROUNDS to 2^63 wrapped to LLONG_MIN.
 static void llrint_edges() {
+    const Q inf = __builtin_inff128(), qnan = __builtin_nanf128("");
     const Q xs[] = {-0x1p63Q, -0x1p63Q + 0.25Q, -0x1p63Q + 0.5Q, -0x1p63Q + 1, 0x1p63Q - 1, 0x1p63Q - 1.25Q,
-                    0x1p63Q - 1.5Q, 0x1p63Q - 1 + 0.25Q, 0x1p63Q - 2, 0.5Q, -0.5Q, 1.5Q, 2.5Q, -2.5Q};
+                    0x1p63Q - 1.5Q, 0x1p63Q - 1 + 0.25Q, 0x1p63Q - 2, 0.5Q, -0.5Q, 1.5Q, 2.5Q, -2.5Q,
+                    0x1p63Q, -0x1p63Q - 1, 0x1p63Q - 0.5Q, 0x1p63Q - 0x1p-49Q, -0x1p63Q - 0.5Q, -0x1p63Q - 0.25Q,
+                    0x1p64Q, -0x1p64Q, 1e30Q, -1e30Q, inf, -inf, qnan, -qnan};
     for (Q x : xs)
         for (int op : {static_cast<int>(SoftMathOp::Lrint), static_cast<int>(SoftMathOp::Lround)}) {
             SoftMathResult r;

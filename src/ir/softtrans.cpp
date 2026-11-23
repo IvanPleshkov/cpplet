@@ -857,9 +857,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
     // aarch64); otherwise the constant glibc returns (`NAN`, positive on
     // every target).
     auto dnan = [&](bool generated) {
-        SoftFloat r = soft_default_nan(f, P);
-        if (!generated) r.se = static_cast<std::uint16_t>(r.se & 0x7fff);
-        return r;
+        return generated ? soft_default_nan(f, P) : soft_glibc_nan_constant(f, P);
     };
     auto inf = [&](bool neg) { return soft_inf(f, P, neg); };
     auto zero = [&](bool neg) { return soft_zero(f, neg); };
@@ -968,7 +966,9 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         }
         bool rneg = false;
         if (u.neg) {
-            if (!yint) return dnan(true);
+            if (!yint)
+                return dnan(::target::nan_fact(soft_nan_rules(P).libm_pow_nan_generated,
+                                               "libm_pow_nan_generated"));
             rneg = yodd;
         }
         const XF y = X(v);
@@ -1146,7 +1146,9 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         if (nan_in) return qnan(u);
         if (isinf && !u.neg) return a;
         const int c1 = xf_cmp(xa, xf_one());
-        if (u.neg || c1 < 0) return dnan(true);
+        if (u.neg || c1 < 0)
+            return dnan(::target::nan_fact(soft_nan_rules(P).libm_acosh_atanh_nan_generated,
+                                           "libm_acosh_atanh_nan_generated"));
         if (c1 == 0) return zero(false);
         const XF t = xf_sub(xa, xf_one());
         return R(xf_log1p(xf_add(t, xf_sqrt(xf_add(xf_ldexp(t, 1), xf_mul(t, t))))));
@@ -1155,7 +1157,9 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         if (nan_in) return qnan(u);
         if (isz) return a;
         const int c1 = xf_cmp(ax, xf_one());
-        if (isinf || c1 > 0) return dnan(true);
+        if (isinf || c1 > 0)
+            return dnan(::target::nan_fact(soft_nan_rules(P).libm_acosh_atanh_nan_generated,
+                                           "libm_acosh_atanh_nan_generated"));
         if (c1 == 0) return inf(u.neg);
         XF r = xf_ldexp(xf_log1p(xf_div(xf_ldexp(ax, 1), xf_sub(xf_one(), ax))), -1);
         r.neg = u.neg;

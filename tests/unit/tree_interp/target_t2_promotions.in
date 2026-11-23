@@ -20,10 +20,17 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 #define T_L_PLUS_U long                     // long holds every unsigned int
 #define T_LL_PLUS_UL unsigned long long     // long long does not hold unsigned long
 #define T_UL_MINUS 18446744073709551615ull  // (unsigned long)-1
+#define T_WCHAR_PROMOTED int                // wchar_t is 32-bit signed
 #elif defined(__i386__)
 #define T_L_PLUS_U unsigned long            // same width: the unsigned type wins
 #define T_LL_PLUS_UL long long              // long long holds every unsigned long
 #define T_UL_MINUS 4294967295ull
+#define T_WCHAR_PROMOTED int                // wchar_t is 32-bit signed
+#elif defined(__aarch64__)
+#define T_L_PLUS_U long                     // long holds every unsigned int
+#define T_LL_PLUS_UL unsigned long long     // long long does not hold unsigned long
+#define T_UL_MINUS 18446744073709551615ull  // (unsigned long)-1
+#define T_WCHAR_PROMOTED unsigned           // wchar_t is 32-bit UNSIGNED (AAPCS64)
 #else
 #error "target corpus: unknown triple"
 #endif
@@ -52,13 +59,13 @@ static_assert(same<decltype(+sc), int>::value, "signed char");
 static_assert(same<decltype(+uc), int>::value, "unsigned char");
 static_assert(same<decltype(+s), int>::value, "short");
 static_assert(same<decltype(+us), int>::value, "unsigned short: int holds it");
-static_assert(same<decltype(+w), int>::value, "wchar_t (32-bit signed)");
+static_assert(same<decltype(+w), T_WCHAR_PROMOTED>::value, "wchar_t: its first promotion holding it");
 static_assert(same<decltype(+c8), int>::value, "char8_t");
 static_assert(same<decltype(+c16), int>::value, "char16_t");
 static_assert(same<decltype(+c32), unsigned>::value, "char32_t: int cannot hold it");
 static_assert(same<decltype(-u), unsigned>::value, "unsigned is not promoted");
 static_assert(same<decltype(~l), long>::value, "long is not promoted");
-static_assert(same<decltype(L'a' + 0), int>::value, "wchar_t literal + int");
+static_assert(same<decltype(L'a' + 0), T_WCHAR_PROMOTED>::value, "wchar_t literal + int");
 static_assert(same<decltype(U'a' + 0), unsigned>::value, "char32_t literal + int");
 static_assert(same<decltype(c16 + c16), int>::value, "char16_t + char16_t");
 
@@ -109,7 +116,7 @@ int main() {
     auto lc = l < u;     // -1 < 1 in the common type
     if (lc != (sizeof(long) > sizeof(unsigned))) return 53;
     auto wp = w + 0;
-    constexpr bool wp_int = same<decltype(wp), int>::value;
+    constexpr bool wp_int = same<decltype(wp), T_WCHAR_PROMOTED>::value;
     if (!wp_int) return 54;
     auto sh = 1 << 2L;
     if (sizeof(sh) != sizeof(int)) return 55;

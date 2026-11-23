@@ -13,6 +13,8 @@
 #define T_UL64 unsigned long          // a 64-bit unsigned type
 #elif defined(__i386__)
 #define T_UL64 unsigned long long
+#elif defined(__aarch64__)
+#define T_UL64 unsigned long          // a 64-bit unsigned type
 #else
 #error "target corpus: unknown triple"
 #endif

@@ -68,6 +68,19 @@ clang|i386-unknown-linux-gnu|*|max_align|clang 18 max_align_t has no __float128 
 clang|i386-unknown-linux-gnu|*|max_align_size|clang 18 max_align_t {long long, long double}: 24; g++ (+ __float128): 48
 clang|i386-unknown-linux-gnu|*|default_new_align|clang 18: 8; g++ and glibc >= 2.26 malloc: 16
 clang|i386-unknown-linux-gnu|*|typedef:wchar_t(C)|clang 18 __WCHAR_TYPE__: int; g++ and glibc i386: long
+clang|x86_64-unknown-linux-gnu|*|size:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|x86_64-unknown-linux-gnu|*|align:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|x86_64-unknown-linux-gnu|*|field:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|x86_64-unknown-linux-gnu|*|format:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|i386-unknown-linux-gnu|*|size:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|i386-unknown-linux-gnu|*|align:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|i386-unknown-linux-gnu|*|field:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|i386-unknown-linux-gnu|*|format:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|aarch64-unknown-linux-gnu|*|size:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|aarch64-unknown-linux-gnu|*|align:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|aarch64-unknown-linux-gnu|*|field:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|aarch64-unknown-linux-gnu|*|format:_Float128|clang 18 has no _Float128 in C++ (g++ 13 has it, a type distinct from __float128 / long double)
+clang|aarch64-unknown-linux-gnu|*|max_atomic_inline_width|clang 18: 16-byte atomics always lock-free (128 bits); g++ 13: through libatomic (64)
 '
 
 tmp=$(mktemp -d)

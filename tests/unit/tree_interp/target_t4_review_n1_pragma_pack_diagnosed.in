@@ -8,7 +8,7 @@
 // (tools/target-corpus-oracle.sh checks them); cpplet rejects the program
 // (tools/target-corpus-cpplet.sh expects this `_diagnosed` file's exit
 // under --dump-tree-ir). Fails on 1da59a74 (wrong numbers).
-#if !defined(__x86_64__) && !defined(__i386__)
+#if !defined(__x86_64__) && !defined(__i386__) && !defined(__aarch64__)
 #error "target corpus: unknown triple"
 #endif
 
