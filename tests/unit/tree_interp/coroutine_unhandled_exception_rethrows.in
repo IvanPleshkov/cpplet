@@ -1,0 +1,67 @@
+// #2493 — an exception leaving `promise.unhandled_exception()` (a
+// `throw;` of the body's exception, or a new one) propagates to the
+// caller / resumer, and the coroutine is suspended at its final suspend
+// point: an eager coroutine throws out of its call, a lazy one out of
+// the `resume()` that ran the throwing body.
+// Returns 42; a failing check returns 50+.
+#include <coroutine>
+#include <exception>
+struct Eager {
+    struct promise_type {
+        Eager get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+};
+struct Bump {
+    struct promise_type {
+        Bump get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {
+            try { throw; } catch (int i) { throw i + 1; }
+        }
+    };
+};
+struct Lazy {
+    struct promise_type {
+        Lazy get_return_object() {
+            return Lazy{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+int step = 0;
+Eager eager() { throw 7; co_return; }
+Bump bump() { throw 7; co_return; }
+Lazy lazy() {
+    step = 1;
+    std::suspend_always sa;
+    co_await sa;
+    step = 2;
+    throw 8;
+    co_return;
+}
+int main() {
+    try { eager(); return 50; }                          // 50: rethrow swallowed
+    catch (int i) { if (i != 7) return 51; }             // 51: wrong object
+    try { bump(); return 52; }                           // 52: new throw swallowed
+    catch (int i) { if (i != 8) return 53; }             // 53: wrong object
+    Lazy t = lazy();
+    t.h.resume();
+    if (step != 1) return 54;                            // 54: first resume
+    try { t.h.resume(); return 55; }                     // 55: resumer saw nothing
+    catch (int i) { if (i != 8) return 56; }             // 56: wrong object
+    if (step != 2) return 57;                            // 57: body did not run
+    if (!t.h.done()) return 58;                          // 58: not at final suspend
+    t.h.destroy();
+    if (std::uncaught_exceptions() != 0) return 59;      // 59: count leaked
+    return 42;
+}

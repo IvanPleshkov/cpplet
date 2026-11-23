@@ -397,7 +397,7 @@ struct ExcObject {
     GuestAddr at;
     TypePtr type = nullptr;     // its dynamic type
     long refs = 0;              // holders: activations + unwind + exception_ptrs
-    long handle = 0;            // 1-based `captured_exceptions_` slot, 0 = none
+    long handle = 0;            // 1-based `exc().captured` slot, 0 = none
     // (The temporary a `catch (B* const& e)` binds is the HANDLER's, not
     // the object's: #2300 T7d-4 review r1 S2, `KPopException`.)
 };
@@ -473,6 +473,18 @@ struct Unwind {
     // catches it; null for a fresh `throw x;`, whose object the
     // handler activation creates.
     ExcObject* exc = nullptr;
+};
+
+// #2508 — a guest exception that escaped a NESTED Machine (one evaluating
+// a default member initializer for its parent, …), carried as a host
+// exception from `Machine::propagate_nested_throw` to the parent's
+// `trampoline`, which resumes it as its own unwind. The exception state
+// it refers to (the object, the uncaught count) is the guest thread's,
+// shared by both Machines (`Machine::exc`). Deliberately NOT a
+// `std::exception`: no `catch (const std::exception&)` guarding a host
+// operation may swallow a guest throw.
+struct NestedThrow {
+    Unwind uw;
 };
 
 // #2300 T7b — one entry of the host handle table (`Shared::host_handles`).
@@ -1073,37 +1085,55 @@ private:
     Value coro_field_ptr(const CoroFrame& f, std::size_t i) {
         return gptr_val(nullptr, coro_field_at(f, i));
     }
-    // #1149/#1155 — the exception objects this Machine has alive; the
-    // record and its refcount contract live at file scope (`ExcObject`).
-    // Stable addresses (a `catch (S& r)` binds the object's address),
-    // so the slots are `unique_ptr`s and a released one is
-    // NULLED and reused rather than erased — `i_loop`'s 2500 throws
-    // must not grow this vector by 2500 entries.
-    std::vector<std::unique_ptr<ExcObject>> exception_objects_;
-    std::vector<std::size_t> free_exception_objects_;
-    // The exception objects being HANDLED, innermost activation last.
-    // A rethrow chain repeats the SAME pointer, once per activation
-    // holding it ([except.throw]/4) — the object outlives every
-    // activation but the last, which is what makes an outer
-    // `catch (S& r)` still valid after an inner `catch` for the same
-    // object exits (#1155).
-    std::vector<ExcObject*> active_exceptions_;
-    // [except.uncaught]/1 — an exception is UNCAUGHT from the moment
-    // its object is initialised until a handler for it is activated;
-    // a rethrown exception is uncaught again. This counts exactly
-    // those, and backs `std::uncaught_exceptions()` through the
-    // `__cpplet_uncaught_exceptions` intrinsic. It is NOT the depth of
-    // `active_exceptions_`, which counts the opposite population (the
-    // exceptions currently BEING HANDLED, for `throw;`).
-    int uncaught_count_ = 0;
-    // `std::exception_ptr` backing store: a handle is a 1-based index
-    // into this vector (0 == null) and names an `ExcObject` the ptr
-    // holds a REFERENCE on. A slot whose last reference died is nulled
-    // and reused. The guest side is std/exception's `exception_ptr`,
-    // whose copy constructor / assignment / destructor call
-    // `__cpplet_exception_ptr_addref` / `_release`.
-    std::vector<ExcObject*> captured_exceptions_;
-    std::vector<std::size_t> free_captured_slots_;
+    // The exception state of a guest THREAD (#2508): every Machine of the
+    // thread — its entry / scheduled Machine and each nested sub-Machine
+    // that evaluates a default member initializer, a destructor, a
+    // coroutine body … for it — reads and writes the ONE record of its
+    // `tls_host()` through `exc()`, exactly as it shares the thread's
+    // `thread_local`s (#450). A sub-Machine is a host-side recursion of
+    // the same thread, not another thread: a `throw;` or
+    // `std::current_exception()` in it sees the handler its parent is
+    // in, `std::uncaught_exceptions()` counts the parent's in-flight
+    // exception, and the object of an exception escaping it outlives it
+    // (`propagate_nested_throw`).
+    struct ExcState {
+        // #1149/#1155 — the exception objects alive; the record and its
+        // refcount contract live at file scope (`ExcObject`). Stable
+        // addresses (a `catch (S& r)` binds the object's address), so
+        // the slots are `unique_ptr`s and a released one is NULLED and
+        // reused rather than erased — `i_loop`'s 2500 throws must not
+        // grow this vector by 2500 entries.
+        std::vector<std::unique_ptr<ExcObject>> objects;
+        std::vector<std::size_t> free_objects;
+        // The exception objects being HANDLED, innermost activation
+        // last. A rethrow chain repeats the SAME pointer, once per
+        // activation holding it ([except.throw]/4) — the object outlives
+        // every activation but the last, which is what makes an outer
+        // `catch (S& r)` still valid after an inner `catch` for the same
+        // object exits (#1155).
+        std::vector<ExcObject*> active;
+        // [except.uncaught]/1 — an exception is UNCAUGHT from the moment
+        // its object is initialised until a handler for it is activated;
+        // a rethrown exception is uncaught again. This counts exactly
+        // those, and backs `std::uncaught_exceptions()` through the
+        // `__cpplet_uncaught_exceptions` intrinsic. It is NOT the depth
+        // of `active`, which counts the opposite population (the
+        // exceptions currently BEING HANDLED, for `throw;`).
+        int uncaught = 0;
+        // `std::exception_ptr` backing store: a handle is a 1-based
+        // index into this vector (0 == null) and names an `ExcObject`
+        // the ptr holds a REFERENCE on. A slot whose last reference died
+        // is nulled and reused. The guest side is std/exception's
+        // `exception_ptr`, whose copy constructor / assignment /
+        // destructor call `__cpplet_exception_ptr_addref` / `_release`.
+        std::vector<ExcObject*> captured;
+        std::vector<std::size_t> free_captured;
+    };
+    ExcState exc_state_;   // only ever touched through `exc()`
+    ExcState& exc() { return tls_host().exc_state_; }
+    const ExcState& exc() const {
+        return tls_host_ ? tls_host_->exc_state_ : exc_state_;
+    }
     Value reg_;
     Place reg_place_;
     bool unwinding_ = false;
@@ -1476,7 +1506,7 @@ private:
         }
         out = byte_place(it->second, g->type);
         if (fresh && !g->init && !global_is_reference(g))   // #2300 T7c
-            init_bytes_nsdmi(out.gaddr(), g->type, NsdmiMode::Eager);
+            init_bytes_nsdmi_static(out.gaddr(), g->type);
         if (g->init && h.thread_local_global_inited_.insert(g).second) {
             Machine sub(*this, Nested{});
             if (g->is_constinit) sub.set_constant_evaluation(true);
@@ -1547,11 +1577,86 @@ private:
     // the thrown object, which must never become the variable's value.
     // (A block-scope `static`'s initialiser is not evaluated here: it runs
     // in its function's frame and propagates to the caller, [stmt.dcl].)
+    // The default member initialisers of a namespace-scope / thread_local
+    // variable with no initializer: one that throws terminates as its
+    // initializer would (#2508 — whether this runs before `main` or on
+    // a first use inside a guest evaluation, the exception never reaches
+    // a guest handler).
+    // [stmt.dcl]/4 (#651) — the initialisation of a block-scope `static` /
+    // `thread_local` exited by an exception: the variable is NOT
+    // initialised and the next pass through its declaration retries. Its
+    // first-reach gate went up BEFORE the initialisation (what stops a
+    // recursive re-entry from constructing twice); it comes down here —
+    // the per-thread gate for a `thread_local` (also when it is `static`
+    // too), the shared one and the exit-destruction record otherwise.
+    void undo_block_scope_init(const Variable* v) {
+        if (v->is_thread_local) {
+            tls_host().thread_local_inited_.erase(v);
+        } else if (v->is_static) {
+            shared_->static_inited.erase(v);
+            auto& ord = shared_->static_init_order;
+            ord.erase(std::remove(ord.begin(), ord.end(), v), ord.end());
+        }
+    }
+    // The default member initialisers of a block-scope `static` /
+    // `thread_local` declared with no initializer (#2508 review): one
+    // that throws leaves the declaration exactly as a throwing
+    // initializer does (`KVarBind`'s unwind arm) — gate down, the
+    // exception on to the caller, retried on the next pass.
+    void init_bytes_nsdmi_block_scope(const IrNode& n, GuestAddr g, TypePtr t) {
+        try {
+            init_bytes_nsdmi(g, t, n.ctor_init_storage ? NsdmiMode::CtorOwned
+                                                       : NsdmiMode::Eager);
+        } catch (const NestedThrow&) {
+            undo_block_scope_init(n.var_ref);
+            throw;
+        }
+    }
+    void init_bytes_nsdmi_static(GuestAddr g, TypePtr t) {
+        try {
+            init_bytes_nsdmi(g, t, NsdmiMode::Eager);
+        } catch (const NestedThrow& e) {
+            terminate_after_throw(e.uw.thrown_type);
+        }
+    }
     static void terminate_if_init_threw(const Machine& sub) {
-        if (sub.terminated_by_throw())
-            throw std::runtime_error(
-                "terminate called after throwing an instance of '"
-                + render_type_or_unknown(sub.uncaught_throw_type()) + "'");
+        if (sub.terminated_by_throw()) terminate_after_throw(sub.uncaught_throw_type());
+    }
+    [[noreturn]] static void terminate_after_throw(TypePtr thrown) {
+        throw std::runtime_error("terminate called after throwing an instance of '"
+                                 + render_type_or_unknown(thrown) + "'");
+    }
+
+    // #2508 — THE funnel for a sub-evaluation that a nested Machine ran
+    // for this one (a default member initializer, …): an exception that
+    // escaped it is THIS Machine's exception, thrown at the point of the
+    // sub-evaluation — the enclosing constructor / aggregate
+    // initialisation / new-expression exits via it and the caller's
+    // handler sees it ([except.ctor]/1). The host exception unwinds the
+    // host frames of the step that started the sub-evaluation (nothing
+    // after it in that step runs: the member is never stored) and the
+    // trampoline resumes it as `uw_`. The exception object and the
+    // uncaught count already belong to the thread (`exc()`), so the
+    // unwind moves over as it is. A sub-evaluation that a host caller
+    // runs OUTSIDE a guest evaluation (a namespace-scope variable's
+    // initialisation) catches `NestedThrow` itself and terminates.
+    static void propagate_nested_throw(Machine& sub) {
+        if (!sub.terminated_by_throw()) return;
+        NestedThrow t{std::move(sub.uw_)};
+        sub.uw_ = Unwind{};
+        sub.unwinding_ = false;
+        throw t;
+    }
+    // A sub-evaluation run only to be ABANDONED (a constant evaluation
+    // redone the run-time way): an exception that escaped it was never
+    // thrown as far as the program is concerned — it is no longer
+    // uncaught, and the object its unwind held dies.
+    void discard_nested_throw(Machine& sub) {
+        if (!sub.terminated_by_throw()) return;
+        if (exc().uncaught > 0) --exc().uncaught;
+        if (sub.uw_.exc) exc_release(sub.uw_.exc);
+        sub.uw_ = Unwind{};
+        sub.unwinding_ = false;
     }
 
     // The initialiser of a namespace-scope global, stored into its
@@ -1563,7 +1668,7 @@ private:
             // initialisers ([dcl.init]/7 over [basic.start.static]/2).
             Place pl;
             if (global_place(g, pl))
-                init_bytes_nsdmi(pl.gaddr(), pl.btype(), NsdmiMode::Eager);
+                init_bytes_nsdmi_static(pl.gaddr(), pl.btype());
             return;
         }
         if (g && g->init) {
@@ -1833,6 +1938,7 @@ private:
                                                c->field_init_this, &g,
                                                f.bit_width < 0 ? &fg : nullptr,
                                                f.type);
+                propagate_nested_throw(sub);   // #2508
                 Place fp = byte_place(fg, f.type);
                 if (f.bit_width > 0) {
                     fp.bit_shift = static_cast<std::uint8_t>(
@@ -2992,11 +3098,11 @@ private:
             // outside a handler ([propagation]/current_exception
             // returns a null exception_ptr there).
             out = Value{};
-            if (active_exceptions_.empty()) {
+            if (exc().active.empty()) {
                 out.payload = Wide::from_i64(0);
                 return true;
             }
-            ExcObject* o = active_exceptions_.back();
+            ExcObject* o = exc().active.back();
             // #1149 — a handle is a REFERENCE on the exception object
             // itself, not a copy of its bits: the `exception_ptr` the
             // guest builds from it adopts that reference and releases
@@ -3011,13 +3117,13 @@ private:
             exc_addref(o);
             if (o->handle == 0) {
                 std::size_t slot;
-                if (!free_captured_slots_.empty()) {
-                    slot = free_captured_slots_.back();
-                    free_captured_slots_.pop_back();
-                    captured_exceptions_[slot] = o;
+                if (!exc().free_captured.empty()) {
+                    slot = exc().free_captured.back();
+                    exc().free_captured.pop_back();
+                    exc().captured[slot] = o;
                 } else {
-                    slot = captured_exceptions_.size();
-                    captured_exceptions_.push_back(o);
+                    slot = exc().captured.size();
+                    exc().captured.push_back(o);
                 }
                 o->handle = static_cast<long>(slot) + 1;
             }
@@ -3041,7 +3147,7 @@ private:
             // unwind is still looking for a handler.
             exc_addref(e);
             uw_.exc = e;
-            ++uncaught_count_;
+            ++exc().uncaught;
             return true;
         }
         if (nm == "__cpplet_exception_ptr_addref") {
@@ -3070,7 +3176,7 @@ private:
             // signature: int __cpplet_uncaught_exceptions().
             // Backs `std::uncaught_exceptions()` ([except.uncaught]).
             out = Value{};
-            out.payload = Wide::from_i64(static_cast<std::int64_t>(uncaught_count_));
+            out.payload = Wide::from_i64(static_cast<std::int64_t>(exc().uncaught));
             return true;
         }
         // ---- Phase 6 cooperative-scheduler intrinsics ----
@@ -3257,24 +3363,45 @@ private:
             bool uncaught = sub.run_entry_uncaught(*rf, std::move(rargs), sout);
             if (uncaught) {
                 // Standard's implicit `catch (...) { promise.
-                // unhandled_exception(); }` around the coroutine body.
+                // unhandled_exception(); }` around the coroutine body
+                // ([dcl.fct.def.coroutine]/5). #2493 — the handler is
+                // ACTIVATED exactly as a matching `catch (...)` is in
+                // `unwind_one`: the escaped exception gets its object,
+                // is no longer uncaught, and is the currently handled
+                // one while `unhandled_exception` runs — its
+                // `std::current_exception()` names it and its `throw;`
+                // re-raises it. The handler then exits as any handler
+                // does (`pop_handler_exception`), normally or by the
+                // exception `unhandled_exception` let out, which the
+                // coroutine is suspended at its final suspend point
+                // for and which propagates to the resumer
+                // ([dcl.fct.def.coroutine], `propagate_nested_throw`).
+                ExcObject* o = sub.uw_.exc ? sub.uw_.exc
+                    : new_exception_object(sub.uw_.value, sub.uw_.thrown_type);
+                sub.uw_ = Unwind{};
+                sub.unwinding_ = false;
+                exc().active.push_back(o);
+                if (exc().uncaught > 0) --exc().uncaught;
                 const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);
+                Function* ueh = nullptr;
                 if (pf != static_cast<std::size_t>(-1)) {
                     const auto& pft = fr.cls->fields[pf].type;
-                    Function* ueh = nullptr;
                     if (pft && pft->kind == TypeKind::Struct && pft->class_def)
                         for (Function* m : pft->class_def->methods)
                             if (m && m->name == "unhandled_exception"
                                 && m->owning_class == pft->class_def) { ueh = m; break; }
-                    if (ueh && ueh->body) {
-                        Value ta = coro_field_ptr(fr, pf);
-                        if (!ueh->params.empty())
-                            ta.type = ueh->params.front()->type;
-                        Machine s2(*this, Nested{});
-                        s2.run_entry(*ueh, {std::move(ta)});
-                    }
-                    set_coro_done(fr);
                 }
+                Machine s2(*this, Nested{});
+                if (ueh && ueh->body) {
+                    Value ta = coro_field_ptr(fr, pf);
+                    if (!ueh->params.empty())
+                        ta.type = ueh->params.front()->type;
+                    Value ignored;
+                    (void)s2.run_entry_uncaught(*ueh, {std::move(ta)}, ignored);
+                }
+                pop_handler_exception();
+                if (pf != static_cast<std::size_t>(-1)) set_coro_done(fr);
+                propagate_nested_throw(s2);
             }
             out = sout;
             return true;
@@ -4771,6 +4898,7 @@ private:
                     Value fv = sub.eval_standalone(
                         *own_init, cls->field_init_this, &self_at,
                         bit ? nullptr : &fat, cls->fields[i].type);
+                    propagate_nested_throw(sub);   // #2508
                     store_member(i, std::move(fv));
                 } else {
                     value_init_member(i, /*as_base=*/false);
@@ -4846,7 +4974,7 @@ private:
             ms.live += e.live.size();
             ms.constructed += e.constructed.size();
         }
-        for (const auto& eo : exception_objects_)
+        for (const auto& eo : exc().objects)
             if (eo) ++ms.exc_objects;
         return ms;
     }
@@ -5739,15 +5867,15 @@ private:
     // value carries the static image the unwind register held.
     ExcObject* new_exception_object(const Value& v, TypePtr dyn_t) {
         std::size_t idx;
-        if (!free_exception_objects_.empty()) {
-            idx = free_exception_objects_.back();
-            free_exception_objects_.pop_back();
-            exception_objects_[idx] = std::make_unique<ExcObject>();
+        if (!exc().free_objects.empty()) {
+            idx = exc().free_objects.back();
+            exc().free_objects.pop_back();
+            exc().objects[idx] = std::make_unique<ExcObject>();
         } else {
-            idx = exception_objects_.size();
-            exception_objects_.push_back(std::make_unique<ExcObject>());
+            idx = exc().objects.size();
+            exc().objects.push_back(std::make_unique<ExcObject>());
         }
-        ExcObject* o = exception_objects_[idx].get();
+        ExcObject* o = exc().objects[idx].get();
         o->type = dyn_t;
         o->refs = 1;
         // #2300 T7d-4 — an exception object of a scalar type (an
@@ -5804,17 +5932,17 @@ private:
         // one moment at which nothing can name the object any more.
         if (o->handle != 0) {
             const std::size_t slot = static_cast<std::size_t>(o->handle) - 1;
-            if (slot < captured_exceptions_.size()
-                && captured_exceptions_[slot] == o) {
-                captured_exceptions_[slot] = nullptr;
-                free_captured_slots_.push_back(slot);
+            if (slot < exc().captured.size()
+                && exc().captured[slot] == o) {
+                exc().captured[slot] = nullptr;
+                exc().free_captured.push_back(slot);
             }
             o->handle = 0;
         }
-        for (std::size_t i = 0; i < exception_objects_.size(); ++i) {
-            if (exception_objects_[i].get() == o) {
-                exception_objects_[i].reset();
-                free_exception_objects_.push_back(i);
+        for (std::size_t i = 0; i < exc().objects.size(); ++i) {
+            if (exc().objects[i].get() == o) {
+                exc().objects[i].reset();
+                exc().free_objects.push_back(i);
                 break;
             }
         }
@@ -5834,15 +5962,15 @@ private:
     // the object it holds a reference on, or null for a handle that is
     // null, out of range, or already released.
     ExcObject* captured_object(std::int64_t h) const {
-        if (h <= 0 || static_cast<std::size_t>(h) > captured_exceptions_.size())
+        if (h <= 0 || static_cast<std::size_t>(h) > exc().captured.size())
             return nullptr;
-        return captured_exceptions_[static_cast<std::size_t>(h) - 1];
+        return exc().captured[static_cast<std::size_t>(h) - 1];
     }
 
     void pop_handler_exception() {
-        if (active_exceptions_.empty()) return;
-        ExcObject* o = active_exceptions_.back();
-        active_exceptions_.pop_back();
+        if (exc().active.empty()) return;
+        ExcObject* o = exc().active.back();
+        exc().active.pop_back();
         exc_release(o);
     }
 
@@ -6127,6 +6255,10 @@ private:
         // join) sets it and the loop exits; the scheduler can then schedule
         // another thread or resume this one later.
         const FailFn& fail = boom_fail();
+        // #2508 — the outer loop re-enters the stepping loop after a
+        // `NestedThrow` turned into this Machine's own unwind.
+        for (;;) {
+        try {
         while (!ctrl_.empty() && !suspended_) {
             // #906 — the one liveness probe. Counted here because this is
             // THE step of the machine: nothing the guest does advances
@@ -7571,7 +7703,7 @@ private:
                         uw_ = Unwind{Unwind::Throw, Value{}, {}, c.type};
                         uw_.exc = o;   // the unwind is its holder (refs = 1)
                         unwinding_ = true;
-                        ++uncaught_count_;
+                        ++exc().uncaught;
                         break;
                     }
                     // #2300 T7d-4 — a scalar operand: `new_exception_object`
@@ -7582,7 +7714,7 @@ private:
                     // object went with the cells.
                     uw_ = Unwind{Unwind::Throw, reg_, {}, c.type};
                     unwinding_ = true;
-                    ++uncaught_count_;
+                    ++exc().uncaught;
                     break;
                 case Ctrl::KRestoreConstantEvaluation:
                     const_eval_ = c.flag;
@@ -7684,6 +7816,16 @@ private:
                     break;
             }
         }
+        break;
+        } catch (NestedThrow& t) {
+            // #2508 — a guest exception that escaped a nested Machine
+            // this step ran (`propagate_nested_throw`): it unwinds HERE,
+            // from the step that started the sub-evaluation, exactly as
+            // if that step had thrown it itself.
+            uw_ = std::move(t.uw);
+            unwinding_ = true;
+        }
+        }
     }
 
     void unwind_one() {
@@ -7761,17 +7903,8 @@ private:
                 // is both `static` and `thread_local` went up on the
                 // per-thread set only, so it must come down there.
                 if (uw_.kind == Unwind::Throw && c.node
-                    && c.node->kind == IrKind::VarDecl && c.node->var_ref) {
-                    const Variable* v = c.node->var_ref;
-                    if (v->is_thread_local) {
-                        tls_host().thread_local_inited_.erase(v);
-                    } else if (v->is_static) {
-                        shared_->static_inited.erase(v);
-                        auto& ord = shared_->static_init_order;
-                        ord.erase(std::remove(ord.begin(), ord.end(), v),
-                                  ord.end());
-                    }
-                }
+                    && c.node->kind == IrKind::VarDecl && c.node->var_ref)
+                    undo_block_scope_init(c.node->var_ref);
                 break;
             }
             case Ctrl::FScope: {
@@ -7943,11 +8076,11 @@ private:
                              " bytes (no exception object is a host cell since #2300"
                              " T7d-4; report the program)");
                     }
-                    active_exceptions_.push_back(exc_rec);
+                    exc().active.push_back(exc_rec);
                     unwinding_ = false;
                     // Handler activated — the exception is no longer
                     // uncaught ([except.uncaught]/1).
-                    if (uncaught_count_ > 0) --uncaught_count_;
+                    if (exc().uncaught > 0) --exc().uncaught;
                     {
                         Ctrl pop = mk(Ctrl::KPopException);
                         if (handler_object.btype()) pop.place = handler_object;
@@ -7968,7 +8101,7 @@ private:
                     // The contract guard swallows the throw the same
                     // way a handler does — keep the uncaught count
                     // balanced.
-                    if (uncaught_count_ > 0) --uncaught_count_;
+                    if (exc().uncaught > 0) --exc().uncaught;
                     finish_contract(*c.node, false, true);
                 }
                 break;
@@ -8013,7 +8146,7 @@ private:
                 // catch block, or a throw from inside one. The pop is
                 // an ordinary continuation, so discarding it (what the
                 // default arm below used to do) left the exception on
-                // `active_exceptions_` forever: a later bare `throw;`
+                // `exc().active` forever: a later bare `throw;`
                 // would re-raise a stale exception, and
                 // `current_exception()` outside any handler answered
                 // non-null. #568 stage E.
@@ -8410,9 +8543,9 @@ private:
     // continuations are discarded by the unwinder.
     void begin_throw(const IrNode& n) {
         if (n.children.empty() || !n.children[0]) {
-            if (active_exceptions_.empty())
+            if (exc().active.empty())
                 boom("`throw;` outside an active exception handler");
-            ExcObject* o = active_exceptions_.back();
+            ExcObject* o = exc().active.back();
             uw_ = Unwind{Unwind::Throw, Value{}, {},
                          o ? o->type : nullptr};
             // #1155 — [except.throw]/8: `throw;` re-raises THE
@@ -8429,7 +8562,7 @@ private:
             uw_.exc = o;
             unwinding_ = true;
             // A rethrown exception is uncaught again ([except.uncaught]/1).
-            ++uncaught_count_;
+            ++exc().uncaught;
         } else {
             Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
             // #2300 T7c-2c review r1 F2 — a thrown object of a class in
@@ -8620,9 +8753,7 @@ private:
                         // initializer (`KVarBind`); nothing else lacks bytes.
                         if (!is_binding(n.var_ref)) refuse_variable(n.var_ref);
                     } else if (n.children.empty() || !n.children[0])
-                        init_bytes_nsdmi(bp.gaddr(), bp.btype(),   // #2300 T7c
-                                         n.ctor_init_storage ? NsdmiMode::CtorOwned
-                                                             : NsdmiMode::Eager);
+                        init_bytes_nsdmi_block_scope(n, bp.gaddr(), bp.btype());   // #2300 T7c
                     if (!n.children.empty() && n.children[0]) {
                         // The Ctrl is ALWAYS pushed: its unwind arm resets `static_inited` /
                         // `thread_local_inited_` when the initializer throws ([stmt.dcl]/4,
@@ -8651,9 +8782,7 @@ private:
                     if (Place bp; !var_bytes(n.var_ref, bp)) {   // #2300 T7b
                         if (!is_binding(n.var_ref)) refuse_variable(n.var_ref);
                     } else if (n.children.empty() || !n.children[0])
-                        init_bytes_nsdmi(bp.gaddr(), bp.btype(),   // #2300 T7c
-                                         n.ctor_init_storage ? NsdmiMode::CtorOwned
-                                                             : NsdmiMode::Eager);
+                        init_bytes_nsdmi_block_scope(n, bp.gaddr(), bp.btype());   // #2300 T7c
                     if (!n.children.empty() && n.children[0]) {
                         // The Ctrl is ALWAYS pushed: its unwind arm resets `static_inited` /
                         // `thread_local_inited_` when the initializer throws ([stmt.dcl]/4,
@@ -8700,6 +8829,7 @@ private:
                         // running to completion.
                         if (sub.terminated_by_throw()
                             || !sub.finished_ok()) ok = false;
+                        discard_nested_throw(sub);   // #2508
                     } catch (const std::exception&) {
                         // Not actually a constant expression after all
                         // — fall back to the runtime descent, which
@@ -8873,6 +9003,7 @@ private:
                                                    c->field_init_this, &g,
                                                    fpl.bit_width ? nullptr : &fat,
                                                    c->fields[fi].type);
+                    propagate_nested_throw(sub);   // #2508
                     store_place(fpl, std::move(fv));
                     break;
                 }

@@ -1,0 +1,21 @@
+// #2508 review — [stmt.dcl]/4: a block-scope `static` / `thread_local`
+// declared with no initializer whose default member initializer throws
+// is NOT initialised: the exception reaches the caller and the next pass
+// through the declaration initialises it again.
+// Returns 42; a failing check returns 50+.
+int cnt = 0, tcnt = 0;
+int f() { if (cnt++ == 0) throw 1; return 7; }
+int tf() { if (tcnt++ == 0) throw 2; return 9; }
+struct S { int a = f(); };
+struct T { int a = tf(); };
+int g() { static S s; return s.a; }
+int h() { thread_local T t; return t.a; }
+int main() {
+    try { g(); return 50; } catch (int e) { if (e != 1) return 51; }   // 50/51: first pass throws
+    if (g() != 7) return 52;                                           // 52: retried
+    if (g() != 7 || cnt != 2) return 53;                               // 53: once more only
+    try { h(); return 54; } catch (int e) { if (e != 2) return 55; }   // 54/55: thread_local
+    if (h() != 9) return 56;                                           // 56: retried
+    if (h() != 9 || tcnt != 2) return 57;                              // 57: once more only
+    return 42;
+}

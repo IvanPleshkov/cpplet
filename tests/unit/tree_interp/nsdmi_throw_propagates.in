@@ -1,0 +1,45 @@
+// #2508 — an exception thrown by a default member initializer leaves the
+// initialization that evaluates it and reaches the caller's handler: an
+// aggregate temporary, a by-value argument, a member of a member, a base,
+// a constructor (with a function-try-block too). Members whose
+// initialization completed are destroyed ([except.ctor]/3).
+// Returns 42; a failing check returns 50+.
+int dtors = 0;
+int seen = 0;
+int thrower() { throw 5; }
+struct E { int v; };
+int throw_e() { throw E{7}; }
+int maybe(int k) { if (k == 2) throw k; return k; }
+struct D { ~D() { ++dtors; } };
+struct A { int x; int y = thrower(); };
+struct AE { int x; int y = throw_e(); };
+struct In { int y = thrower(); };
+struct Out { int a; In in; };
+struct B { int y = thrower(); };
+struct Dv : B { int z = 3; };
+struct C { D d; int y = thrower(); C() {} };
+struct F { int y = thrower(); F() try {} catch (int) { seen = 1; } };
+struct G { int x; int y = thrower(); G(int v) : x(v) {} };
+struct H { int x; int y = maybe(x); };
+int use(A a) { return a.x; }
+A make() { return A{1}; }
+int main() {
+    try { (void)A{1}; return 50; } catch (int) {}             // 50: aggregate temporary
+    try { return 51 + use(A{1}); } catch (int) {}             // 51: by-value argument
+    try { (void)AE{1}; return 52; }                           // 52: class exception
+    catch (E& e) { if (e.v != 7) return 53; }                 // 53: wrong object
+    try { Out o{1}; (void)o; return 54; } catch (int) {}      // 54: member of a member
+    try { Dv d; (void)d; return 55; } catch (int) {}          // 55: in a base
+    try { C c; return 56; } catch (int) {}                    // 56: in a constructor
+    if (dtors != 1) return 57;                                // 57: built member destroyed
+    try { F f; return 58; } catch (int) {}                    // 58: function-try-block
+    if (seen != 1) return 59;                                 // 59: its handler ran
+    try { (void)G(1); return 60; } catch (int) {}             // 60: ctor temporary
+    try { A a = make(); (void)a; return 61; } catch (int) {}  // 61: returned prvalue
+    int n = 0;
+    for (int i = 0; i < 4; ++i) {
+        try { n += H{i}.y; } catch (int e) { n += 100 * e; }
+    }
+    if (n != 204) return 62;                                  // 62: only i == 2 throws
+    return 42;
+}

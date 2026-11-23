@@ -1,0 +1,38 @@
+// #2493 — `promise.unhandled_exception()` runs as the handler of the
+// coroutine body's implicit `catch (...)` ([dcl.fct.def.coroutine]/5):
+// the escaped exception is the currently handled one
+// (`std::current_exception()` names it, `throw;` re-raises it), it is no
+// longer uncaught, and the handler can use try/catch of its own.
+// Returns 42; a failing check returns 50+.
+#include <coroutine>
+#include <exception>
+struct E { int v; };
+std::exception_ptr ex;
+int unc = -1, inner = 0, val = 0;
+struct T {
+    struct promise_type {
+        T get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {
+            ex = std::current_exception();
+            unc = std::uncaught_exceptions();
+            try { throw 3; } catch (int i) { inner = i; }
+            try { throw; } catch (E& e) { val = e.v; }
+        }
+    };
+};
+T co() { throw E{9}; co_return; }
+int main() {
+    co();
+    if (!ex) return 50;                                  // 50: no current exception
+    if (unc != 0) return 51;                             // 51: still counted uncaught
+    if (inner != 3) return 52;                           // 52: nested try inside
+    if (val != 9) return 53;                             // 53: `throw;` re-raise
+    try { std::rethrow_exception(ex); return 54; }       // 54: rethrow_exception
+    catch (E& e) { if (e.v != 9) return 55; }            // 55: wrong object
+    if (std::uncaught_exceptions() != 0) return 56;      // 56: count leaked
+    if (std::current_exception()) return 57;             // 57: handler not left
+    return 42;
+}

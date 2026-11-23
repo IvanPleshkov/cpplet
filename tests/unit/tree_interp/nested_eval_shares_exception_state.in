@@ -1,0 +1,24 @@
+// #2508 — a default member initializer evaluated for an object is part of
+// the same guest thread as the code creating the object: it sees the
+// exception being handled (`throw;` rethrows it) and the exceptions in
+// flight (`std::uncaught_exceptions()` during stack unwinding).
+// Returns 42; a failing check returns 50+.
+#include <exception>
+int rethrow() { throw; }
+struct R { int x; int y = rethrow(); };
+struct U { int n = std::uncaught_exceptions(); };
+int during = -1;
+struct W { ~W() { U u; during = u.n; } };
+int main() {
+    try {
+        try { throw 9; } catch (int) { (void)R{1}; }
+        return 50;                                    // 50: `throw;` swallowed
+    } catch (int i) {
+        if (i != 9) return 51;                        // 51: wrong object rethrown
+    }
+    try { W w; throw 1; } catch (int) {}
+    if (during != 1) return 52;                       // 52: uncaught count unseen
+    U after;
+    if (after.n != 0) return 53;                      // 53: count leaked
+    return 42;
+}
