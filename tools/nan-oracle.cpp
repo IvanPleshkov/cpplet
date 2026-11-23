@@ -36,8 +36,14 @@ inline NanRules aarch64_candidate() {
     r.propagation = target::NanPropagation::SignalingFirst;
     r.default_negative = false;
     r.fma = target::FmaNanOrder::AddendFirst;
-    r.libm_two_nan = target::LibmTwoNan::Arithmetic;
+    // glibc's generic `x op y` for every two-NaN function, atan2's `y op x`
+    for (target::LibmNanFn& e : r.libm) e = target::LibmNanFn{target::LibmTwoNan::Arithmetic, false};
+    r.fn(target::LibmFn::Atan2).two_nan = target::LibmTwoNan::Swapped;
     r.libm_minmax_equal = target::MinMaxEqual::OrderedZeros;
+    r.libm_x87 = false;
+    r.libm_quiets_args = false;
+    r.libm_log_nan_generated = true;     // the default NaN: positive here
+    r.libm_log10_nan_generated = false;
     return r;
 }
 
@@ -49,6 +55,11 @@ inline const NanRules& rules(FloatFormat f) {
         const std::string name = sel ? sel : "";
         if (name == "aarch64-candidate") {
             for (auto& r : table) r = aarch64_candidate();
+            if (const char* unset = table[0].first_unset()) {
+                std::cerr << "nan-oracle model: the aarch64 candidate rules leave '" << unset
+                          << "' unset\n";
+                std::exit(2);
+            }
         } else {
             const target::Target* t = target::lookup(name);
             if (!t) {

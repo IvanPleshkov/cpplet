@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -76,12 +78,18 @@ enum class NanPropagation : std::uint8_t {
     // positive; an invalid encoding is an invalid operand.
     X87,
 };
-// The NaN operand a fused multiply-add's result carries.
+// The NaN operand a fused multiply-add's result carries — `fma(a, b, c)`
+// with a NaN among its operands (a C-library fact: which code runs is
+// glibc's choice, per CPU on x86_64).
 enum class FmaNanOrder : std::uint8_t {
     Unset,
-    // glibc's x86 fma: the product's operands first (by `propagation`),
-    // then the addend.
+    // glibc's x87 fmal: `propagation` over the product's operands (a, b),
+    // then over that and the addend.
     ProductFirst,
+    // glibc's binary32 / binary64 fma on x86 (x86_64 with FMA3, and
+    // i386; measured): the first NaN of b, a, c, quieted — signalling or
+    // not (the FMA3 instruction's operand order).
+    FirstOfBAC,
     // AArch64 FMADD (FPProcessNaNs3 over addend, op1, op2): the first
     // signalling NaN of addend, op1, op2, else the first quiet one; and a
     // quiet NaN addend of an `inf * 0` product gives the DEFAULT NaN.
@@ -95,36 +103,99 @@ enum class MinMaxEqual : std::uint8_t {
     X87Fcmov,       // glibc's x86_64 fmaxl / fminl (fcmov): fmax y, fmin x
     OrderedZeros,   // AArch64 FMAXNM / FMINNM: -0 < +0
 };
-// What a two-operand <cmath> function returns when both operands are
-// NaNs (nextafter, remainder, fmod, …): a C-library fact.
+// The two-operand <cmath> functions whose NaN result, when both operands
+// are NaNs, is the C library's choice — one entry each in
+// `NanRules::libm` (#2300 T6 S2 review F1: glibc chooses PER FUNCTION;
+// i386's fmax returns the first NaN where its fmod follows x87).
+enum class LibmFn : std::uint8_t {
+    NextAfter,   // nextafter, nexttoward
+    Fmod,
+    Remainder,   // remainder, remquo
+    Atan2,
+    Pow,
+    Hypot,       // the two-operand hypot (C++17's three-operand one is
+                 // libstdc++'s arithmetic: `propagation`)
+    FminFmax,
+    Fdim,
+    MinMax23,    // the eight C23 fmaximum / fminimum functions
+};
+constexpr std::size_t kLibmFnCount = 9;
+// Which NaN such a function returns when BOTH operands are NaNs (one NaN
+// operand is always that NaN, quieted).
 enum class LibmTwoNan : std::uint8_t {
     Unset,
-    SecondOperand,   // glibc on x86: the second NaN, quieted
-    Arithmetic,      // glibc's generic `x op y`: `propagation` over (x, y)
+    // glibc's `x op y`: `propagation` over (x, y).
+    Arithmetic,
+    // `propagation` over (y, x): glibc's `y op x` (atan2 everywhere;
+    // nextafter and binary64 remainder on x86_64 — under SSE's rule the
+    // second NaN, quieted).
+    Swapped,
+    // the first operand, quieted (glibc's i386 fmax / fmin / pow).
+    First,
+    // x87 over (x quieted, y as it is): glibc's i386 hypotf / nextafterf,
+    // which load x into x87 (quieting it) and add y from memory — a
+    // signalling y loses to the quiet x.
+    X87LoadedFirst,
 };
+struct LibmNanFn {
+    LibmTwoNan two_nan = LibmTwoNan::Unset;
+    // A signalling NaN argument reaches this function QUIET (as
+    // `NanRules::libm_quiets_args`; i386's binary32 powf / hypotf read
+    // their operands' bits, so `powf(sNaN, 0)` is a NaN there).
+    std::optional<bool> quiets_args;
+};
+// Every field is a FACT the description states: an unset one is a loud
+// internal error wherever it is read (`nan_fact`, the enums' Unset arms),
+// and the registry refuses a description whose rules for a format it
+// uses are incomplete (`Target::Target`) — no field silently means "what
+// x86 does" (#2300 T6 S2 review F4).
 struct NanRules {
     NanPropagation propagation = NanPropagation::Unset;
     // The sign of the default NaN an invalid operation produces (`inf -
     // inf`, `0 * inf`, `sqrt(-1)`): x86's "real indefinite" is negative,
     // AArch64's default NaN positive.
-    bool default_negative = false;
+    std::optional<bool> default_negative;
     FmaNanOrder fma = FmaNanOrder::Unset;
     // ---- the C library's <cmath> in this format (glibc's code for the
     // target; tools/nan-oracle.sh)
-    LibmTwoNan libm_two_nan = LibmTwoNan::Unset;
+    LibmNanFn libm[kLibmFnCount];
     MinMaxEqual libm_minmax_equal = MinMaxEqual::Unset;
     // glibc computes this format's functions with x87 code: the x87
     // `long double` on x86, and binary32 / binary64 on i386. Its NaN and
     // special-value choices are x87's (floor / ceil / trunc / rint quiet a
     // signalling NaN, acos drops a NaN's sign, log of a negative is +NaN,
     // a signalling NaN beats a number in fmaximum_num, …).
-    bool libm_x87 = false;
-    // A binary32 / binary64 argument reaches the function through the x87
-    // stack (i386's calling convention returns, and glibc's i386 code
-    // loads, every float in x87): a signalling NaN argument arrives QUIET.
-    bool libm_quiets_args = false;
+    std::optional<bool> libm_x87;
+    // A binary32 / binary64 argument reaches a function with no `libm`
+    // entry through the x87 stack (glibc's i386 code loads, and returns,
+    // every float in x87): a signalling NaN argument arrives QUIET.
+    std::optional<bool> libm_quiets_args;
+    // The domain error of log / log2 (and, apart, of log10) of a negative
+    // number: true when the library GENERATES it (`(x - x) / 0`: the
+    // default NaN, of `default_negative`'s sign), false when it returns
+    // the positive `NAN` constant. glibc's binary32 / binary64 log and
+    // log2 generate it; its log10 and its x87 code return the constant
+    // (measured).
+    std::optional<bool> libm_log_nan_generated;
+    std::optional<bool> libm_log10_nan_generated;
+
+    // The format has rules at all (a format the target never names has
+    // none, and an operation that needs them is refused).
     bool set() const { return propagation != NanPropagation::Unset; }
+    // The first field left unset, or nullptr — what `Target::Target`
+    // checks for every format the description uses.
+    const char* first_unset() const;
+    const LibmNanFn& fn(LibmFn f) const { return libm[static_cast<std::size_t>(f)]; }
+    LibmNanFn& fn(LibmFn f) { return libm[static_cast<std::size_t>(f)]; }
 };
+// A boolean NaN fact, or a loud internal error when the description left
+// it unset (`what` names it).
+inline bool nan_fact(const std::optional<bool>& v, const char* what) {
+    if (!v)
+        throw std::logic_error(std::string("target NaN rules: '") + what
+                               + "' is unset (a description bug)");
+    return *v;
+}
 // The value bits of a format (80 for x87: sign, 15 exponent bits, a 64-bit
 // significand with its explicit integer bit). The ONE source of a floating
 // kind's `width_bits`: the registry derives it, so a description cannot
@@ -306,7 +377,7 @@ struct TargetInfo {
     // (the soft engine and the host arithmetic both ask by format). A
     // format the target never names has no rules (`!set()`), and an
     // operation that needs them is refused.
-    NanRules nan_rules(FloatFormat f) const {
+    const NanRules& nan_rules(FloatFormat f) const {
         return nan_rules_by_format[static_cast<std::size_t>(f)];
     }
 

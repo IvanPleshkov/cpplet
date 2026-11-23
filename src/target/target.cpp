@@ -52,6 +52,14 @@ void set_pointers(TargetInfo& t, std::uint16_t width, std::uint16_t size,
 // `wchar_t`'s signedness, byte order, the extended floating kinds, the
 // alignment and atomics facts and the bit-field rules are the psABI's
 // (`set_x86_psabi`), and the data model is each description's own.
+// Every two-NaN <cmath> entry of `r` at once (a description then states
+// the functions that differ).
+void set_libm(NanRules& r, LibmTwoNan pick, bool quiets_args) {
+    // An index loop: a range-for over this member array (its bound a
+    // named constant) does not lower under cpplet yet (#2570).
+    for (std::size_t i = 0; i < kLibmFnCount; ++i) r.libm[i] = LibmNanFn{pick, quiets_args};
+}
+
 void set_linux_glibc(TargetInfo& t) {
     t.os = OS::Linux;
     t.environment = Environment::GNU;
@@ -96,31 +104,47 @@ void set_x86_psabi(TargetInfo& t) {
     t.max_atomic_inline_width = 64;  // 16-byte atomics need -mcx16
     t.bitfield_policy = BitFieldPolicy::SysV;
     // #2300 T6 S2 — NaN results and the C library's choices
-    // (tools/nan-oracle.sh: measured natively, compared bit for bit).
-    // binary32 / binary64 on x86_64 are SSE's and glibc's SSE code;
-    // binary16 / bfloat16 are computed in SSE `float` and narrowed, so
-    // they answer as binary32. The x87 format is the x87 unit's and
-    // glibc's x87 code. `__float128` is libgcc soft-fp's (`_FP_CHOOSENAN`:
-    // a signalling second operand wins), measured through libquadmath once
-    // the engine computes binary128 (T6 S3). i386 overrides binary32 /
-    // binary64 (make_i386_linux_gnu).
+    // (tools/nan-oracle.sh: measured natively, compared bit for bit; every
+    // field set, `NanRules`). binary32 / binary64 on x86_64 are SSE's and
+    // glibc's SSE code; binary16 / bfloat16 are computed in SSE `float`
+    // and narrowed, so they answer as binary32. The x87 format is the x87
+    // unit's and glibc's x87 code. `__float128` is libgcc soft-fp's
+    // (`_FP_CHOOSENAN`: a signalling second operand wins), measured
+    // through libquadmath once the engine computes binary128 (T6 S3).
+    // i386 overrides binary32 / binary64 (make_i386_linux_gnu).
     NanRules sse;
     sse.propagation = NanPropagation::FirstNaN;
     sse.default_negative = true;
-    sse.fma = FmaNanOrder::ProductFirst;
-    sse.libm_two_nan = LibmTwoNan::SecondOperand;
+    // glibc's ifunc picks the FMA3 code on a CPU that has it (measured);
+    // the soft path's order differs — nan-oracle.py's two-NaN allowance.
+    sse.fma = FmaNanOrder::FirstOfBAC;
+    // Both NaNs: glibc's `x op y` (SSE's rule: the first) for most; `y op
+    // x` for atan2 and nextafter. fmod and remainder vary by glibc build
+    // (nan-oracle.py: their two-NaN allowance); here glibc 2.39's.
+    set_libm(sse, LibmTwoNan::Arithmetic, false);
+    sse.fn(LibmFn::Atan2).two_nan = LibmTwoNan::Swapped;
+    sse.fn(LibmFn::NextAfter).two_nan = LibmTwoNan::Swapped;
     sse.libm_minmax_equal = MinMaxEqual::Second;
+    sse.libm_x87 = false;
+    sse.libm_quiets_args = false;
+    sse.libm_log_nan_generated = true;
+    sse.libm_log10_nan_generated = false;
+    NanRules sse64 = sse;
+    sse64.fn(LibmFn::Remainder).two_nan = LibmTwoNan::Swapped;   // binary32's: the first
     NanRules x87 = sse;
     x87.propagation = NanPropagation::X87;
-    x87.libm_two_nan = LibmTwoNan::Arithmetic;   // glibc's x87 code: `x op y`
+    x87.fma = FmaNanOrder::ProductFirst;
+    set_libm(x87, LibmTwoNan::Arithmetic, false);   // glibc's x87 code: `x op y`
     x87.libm_minmax_equal = MinMaxEqual::X87Fcmov;
     x87.libm_x87 = true;
+    x87.libm_log_nan_generated = false;
+    x87.libm_log10_nan_generated = false;
     NanRules softfp = sse;
     softfp.propagation = NanPropagation::SignalingFirst;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = sse;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = sse;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = sse;
-    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = sse;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = sse64;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::X87DoubleExtended)] = x87;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEQuad)] = softfp;
 }
@@ -219,12 +243,26 @@ TargetInfo make_i386_linux_gnu() {
     t.flt_eval_method = 2;
     // binary32 / binary64 on i386 live in x87 registers: every operation
     // is the x87 unit's (FLT_EVAL_METHOD 2), and glibc computes <cmath>
-    // with x87 code, its arguments loaded through the x87 stack (a
-    // signalling NaN arrives quiet) — measured natively (tools/nan-oracle.sh).
+    // with x87 code, which loads its arguments into x87 (a signalling NaN
+    // arrives quiet) — measured natively, the operands passed bit for bit
+    // (tools/nan-oracle.sh). Per function (review F1): fmax / fmin / pow
+    // return the FIRST of two NaNs, the rest follow x87 over the quieted
+    // pair; binary32's powf / hypotf / nextafterf are generic C code that
+    // reads the operands' bits (a signalling NaN stays signalling), and
+    // hypotf / nextafterf add y from memory to x loaded into x87.
     NanRules x87f = t.nan_rules(FloatFormat::X87DoubleExtended);
+    x87f.fma = FmaNanOrder::FirstOfBAC;
+    set_libm(x87f, LibmTwoNan::Arithmetic, true);
+    x87f.fn(LibmFn::FminFmax).two_nan = LibmTwoNan::First;
+    x87f.fn(LibmFn::Pow).two_nan = LibmTwoNan::First;
     x87f.libm_minmax_equal = MinMaxEqual::First;   // glibc's i386 fmax / fmin
     x87f.libm_quiets_args = true;
-    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = x87f;
+    x87f.libm_log_nan_generated = true;   // the generic code (measured)
+    NanRules x87s = x87f;
+    x87s.fn(LibmFn::Pow).quiets_args = false;
+    x87s.fn(LibmFn::Hypot) = LibmNanFn{LibmTwoNan::X87LoadedFirst, false};
+    x87s.fn(LibmFn::NextAfter) = LibmNanFn{LibmTwoNan::X87LoadedFirst, false};
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = x87s;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = x87f;
     return t;
 }
@@ -358,7 +396,35 @@ const char* float_spelling(FloatKind k) {
     return "?";
 }
 
+const char* NanRules::first_unset() const {
+    if (propagation == NanPropagation::Unset) return "propagation";
+    if (!default_negative) return "default_negative";
+    if (fma == FmaNanOrder::Unset) return "fma";
+    static const char* const fn_names[kLibmFnCount] = {
+        "libm[NextAfter]", "libm[Fmod]", "libm[Remainder]", "libm[Atan2]", "libm[Pow]",
+        "libm[Hypot]", "libm[FminFmax]", "libm[Fdim]", "libm[MinMax23]"};
+    for (std::size_t i = 0; i < kLibmFnCount; ++i)
+        if (libm[i].two_nan == LibmTwoNan::Unset || !libm[i].quiets_args) return fn_names[i];
+    if (libm_minmax_equal == MinMaxEqual::Unset) return "libm_minmax_equal";
+    if (!libm_x87) return "libm_x87";
+    if (!libm_quiets_args) return "libm_quiets_args";
+    if (!libm_log_nan_generated) return "libm_log_nan_generated";
+    if (!libm_log10_nan_generated) return "libm_log10_nan_generated";
+    return nullptr;
+}
+
 Target::Target(TargetInfo ti, CXXABIKind abi_kind) : info(std::move(ti)) {
+    // Every floating format the description uses has COMPLETE NaN rules
+    // (#2300 T6 S2 review F4): a missing fact is a description bug, found
+    // here when the registry is built, never a silent x86 default later.
+    for (std::size_t k = 0; k < kFloatKindCount; ++k) {
+        const FloatFormat f = info.float_formats[k];
+        const char* unset = info.nan_rules(f).first_unset();
+        if (unset)
+            throw std::logic_error(std::string("target description: the NaN rules of ")
+                                   + float_spelling(static_cast<FloatKind>(k))
+                                   + "'s format leave '" + unset + "' unset");
+    }
     switch (abi_kind) {
         case CXXABIKind::Itanium:
             cxx_abi_ = new ItaniumCXXABI(info);

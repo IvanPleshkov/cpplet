@@ -15,6 +15,28 @@
 //     ir/nan_result.h under each triple's NaN rules — the model.
 // Plain C++17 over <cmath> / <cstring> / <iostream> / <string>, so cpplet
 // compiles it too; under cpplet the C library's names are std::'s.
+//
+// What the operator lines measure is THIS code pattern (`r = a op b`
+// over two locals read from volatiles, g++ -O0): which of two NaN
+// operands of `+` or `*` survives depends on the order the compiler
+// hands the operands to the unit, and that is the compiler's choice for
+// a commutative operator (g++ -O2 and clang may swap them; SSE's and
+// x87's rules are not symmetric). The oracle has no allowance for the
+// operators because, for this pattern, both g++ and cpplet give the
+// unit `a` first; it pins the target's rule over (a, b), not every
+// compiler's operand order.
+//
+// Every operand reaches the operation as its exact bits (#2300 T6 S2
+// review F5): the volatiles are written with memcpy, never through a
+// function returning a float — on i386 that return comes back in x87's
+// st(0), and loading a binary32 / binary64 signalling NaN into x87
+// quiets it. For the same reason i386 calls the C library through a
+// pointer typed with the operands' BITS (`CALL_*`): its convention
+// passes a float on the stack, where an integer of the same width lies
+// bit for bit, while `f(vd[i])` would `fld` / `fstp` it through x87 on
+// the way. So a signalling NaN really reaches the i386 library, and what
+// the library does with it (glibc's i386 code loads every operand into
+// x87) is what the probe measures.
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -71,16 +93,9 @@ static void hex(u64 v, int digits) {
 }
 static u64 bd(double d) { u64 u; std::memcpy(&u, &d, 8); return u; }
 static u32 bf(float f) { u32 u; std::memcpy(&u, &f, 4); return u; }
-static double dd(u64 u) { double d; std::memcpy(&d, &u, 8); return d; }
-static float ff(u32 u) { float f; std::memcpy(&f, &u, 4); return f; }
 
 #if PROBE_X87
 // x87 bits: the 64-bit significand, then sign and exponent.
-static long double ldv(unsigned short se, u64 sig) {
-    unsigned char b[sizeof(long double)] = {0};
-    std::memcpy(b, &sig, 8); std::memcpy(b + 8, &se, 2);
-    long double v; std::memcpy(&v, b, sizeof v); return v;
-}
 static void hex_l(long double v) {
     unsigned char b[sizeof(long double)];
     std::memcpy(b, &v, sizeof v);
@@ -151,24 +166,60 @@ static volatile long double vl[N];
 #define LTWO(name)
 #endif
 
+// A C library call with the operands i, j, k of the tables (see the
+// header: on i386 through a pointer typed with the operands' bits).
+#if defined(__i386__) && !defined(__cpplet__) && !defined(NAN_ORACLE_MODEL)
+#define CALL_D1(name, i) \
+    (reinterpret_cast<double (*)(u64)>(static_cast<double (*)(double)>(&CD(name)))(dv[i]))
+#define CALL_F1(name, i) \
+    (reinterpret_cast<float (*)(u32)>(static_cast<float (*)(float)>(&CF(name)))(fv[i]))
+#define CALL_D2(name, i, j) \
+    (reinterpret_cast<double (*)(u64, u64)>( \
+        static_cast<double (*)(double, double)>(&CD(name)))(dv[i], dv[j]))
+#define CALL_F2(name, i, j) \
+    (reinterpret_cast<float (*)(u32, u32)>( \
+        static_cast<float (*)(float, float)>(&CF(name)))(fv[i], fv[j]))
+#define CALL_D3(name, i, j, k) \
+    (reinterpret_cast<double (*)(u64, u64, u64)>( \
+        static_cast<double (*)(double, double, double)>(&CD(name)))(dv[i], dv[j], dv[k]))
+#define CALL_F3(name, i, j, k) \
+    (reinterpret_cast<float (*)(u32, u32, u32)>( \
+        static_cast<float (*)(float, float, float)>(&CF(name)))(fv[i], fv[j], fv[k]))
+#else
+#define CALL_D1(name, i) CD(name)(vd[i])
+#define CALL_F1(name, i) CF(name)(vf[i])
+#define CALL_D2(name, i, j) CD(name)(vd[i], vd[j])
+#define CALL_F2(name, i, j) CF(name)(vf[i], vf[j])
+#define CALL_D3(name, i, j, k) CD(name)(vd[i], vd[j], vd[k])
+#define CALL_F3(name, i, j, k) CF(name)(vf[i], vf[j], vf[k])
+#endif
+
 #define ONE(name)                                                               \
     for (int i = 0; i < N; ++i) {                                                \
-        line_d(#name, i, -1, -1, CD(name)(vd[i]));                               \
-        line_f(#name, i, -1, -1, CF(name)(vf[i]));                               \
+        line_d(#name, i, -1, -1, CALL_D1(name, i));                              \
+        line_f(#name, i, -1, -1, CALL_F1(name, i));                              \
         LONE(name)                                                               \
     }
 #define TWO(name)                                                               \
     for (int i = 0; i < N; ++i)                                                  \
         for (int j = 0; j < N; ++j) {                                            \
-            line_d(#name, i, j, -1, CD(name)(vd[i], vd[j]));                     \
-            line_f(#name, i, j, -1, CF(name)(vf[i], vf[j]));                     \
+            line_d(#name, i, j, -1, CALL_D2(name, i, j));                        \
+            line_f(#name, i, j, -1, CALL_F2(name, i, j));                        \
             LTWO(name)                                                           \
         }
 
 int main() {
-    for (int i = 0; i < N; ++i) { vd[i] = dd(dv[i]); vf[i] = ff(fv[i]); }
+    // The bits, by memcpy (header: never through a returned float).
+    for (int i = 0; i < N; ++i) {
+        std::memcpy(const_cast<double*>(&vd[i]), &dv[i], 8);
+        std::memcpy(const_cast<float*>(&vf[i]), &fv[i], 4);
+    }
 #if PROBE_X87
-    for (int i = 0; i < N; ++i) vl[i] = ldv(lse[i], lsig[i]);
+    for (int i = 0; i < N; ++i) {
+        unsigned char b[sizeof(long double)] = {0};
+        std::memcpy(b, &lsig[i], 8); std::memcpy(b + 8, &lse[i], 2);
+        std::memcpy(const_cast<long double*>(&vl[i]), b, sizeof b);
+    }
 #endif
     // The operators.
     for (int i = 0; i < N; ++i)
@@ -217,12 +268,15 @@ int main() {
     for (int i = 0; i < N; ++i)
         for (int j = 0; j < N; ++j)
             for (int k = 0; k < N; ++k) {
-                line_d("fma", i, j, k, CD(fma)(vd[i], vd[j], vd[k]));
-                line_f("fma", i, j, k, CF(fma)(vf[i], vf[j], vf[k]));
+                line_d("fma", i, j, k, CALL_D3(fma, i, j, k));
+                line_f("fma", i, j, k, CALL_F3(fma, i, j, k));
 #if PROBE_X87
                 line_l("fma", i, j, k, CL(fma)(vl[i], vl[j], vl[k]));
 #endif
             }
+    // The end mark: a run that stopped early (a trap, a crash after a
+    // flush) cannot pass as a complete one (review F3).
+    out += "end\n";
     std::cout << out;
     return 0;
 }

@@ -75,8 +75,10 @@ struct SoftParams {
     // operand survives. Unset in a layout-only `soft_params(f)`: an
     // operation that needs them throws (`soft_nan_rules`) rather than
     // guess. Never derived from the format: aarch64 and x86 compute the
-    // same binary64 with different rules.
-    ::target::NanRules nan;
+    // same binary64 with different rules. A pointer, not a copy: the
+    // parameters are built per operation, and the rules (a target's, or
+    // the caller's for the call) outlive them.
+    const ::target::NanRules* nan = nullptr;
 };
 
 inline int soft_bits_for(std::uint64_t v) {   // bit length
@@ -100,18 +102,20 @@ inline SoftParams soft_params(::target::FloatFormat f) {
 // operation that can produce a NaN takes.
 inline SoftParams soft_params(::target::FloatFormat f, const ::target::NanRules& nan) {
     SoftParams s = soft_params(f);
-    s.nan = nan;
+    s.nan = &nan;
     return s;
 }
+// (never from a temporary: the parameters keep a pointer to the rules)
+SoftParams soft_params(::target::FloatFormat f, const ::target::NanRules&& nan) = delete;
 
 // The NaN rules of P, or a loud internal error: a NaN-producing operation
 // reached with layout-only parameters (a call site that forgot the
 // target), never a silently chosen sign.
 inline const ::target::NanRules& soft_nan_rules(const SoftParams& P) {
-    if (!P.nan.set())
+    if (!P.nan || !P.nan->set())
         throw std::logic_error("soft float: a NaN result without the target's NaN rules"
                                " (internal: soft_params(f) where soft_params(f, nan) was needed)");
-    return P.nan;
+    return *P.nan;
 }
 
 // A format the engine implements: binary, at most 64 significand digits,
@@ -205,7 +209,8 @@ inline SoftFloat soft_zero(::target::FloatFormat f, bool neg) {
 // indefinite" is negative, aarch64's default NaN positive.
 inline SoftFloat soft_default_nan(::target::FloatFormat f,
                                   const SoftParams& P) {
-    SoftFloat r = soft_inf(f, P, soft_nan_rules(P).default_negative);
+    SoftFloat r = soft_inf(f, P, ::target::nan_fact(soft_nan_rules(P).default_negative,
+                                                    "default_negative"));
     r.sig |= std::uint64_t{1} << (P.p - 2);
     return r;
 }
@@ -396,8 +401,9 @@ inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P
         return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
     }
     case ::target::NanPropagation::X87:
-    case ::target::NanPropagation::Unset:
         break;
+    case ::target::NanPropagation::Unset:
+        throw std::logic_error("soft float: unset NaN propagation rule");
     }
     if (soft_is_nan(a) && soft_is_nan(b)) {
         if (soft_is_quiet(a) != soft_is_quiet(b))

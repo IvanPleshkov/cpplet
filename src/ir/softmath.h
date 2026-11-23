@@ -114,21 +114,32 @@ bool soft_math(int op, const SoftFloat& a, const SoftFloat& b,
                const SoftFloat& c, std::int64_t n, const ::target::NanRules& nan,
                SoftMathResult& out);
 
-// The NaN a two-operand <cmath> function returns when an operand is a
-// NaN, by the target's C library (`NanRules::libm_two_nan`): glibc's
-// generic `x op y` — the arithmetic propagation rule over (x, y): the x87
-// format's (glibc's x87 code, bit-exact) and aarch64's; or glibc on x86
-// for binary32 / binary64: the second if it is a NaN, else the first.
-// Which one is not a rule IEEE 754 fixes (6.2.3), and glibc varies by
-// function, build and version (fmod returns the first on glibc 2.39, the
-// second on the build the oracle first measured; fma, pow and remainder
-// differ again), so the oracle only checks that the payload is an
-// input's. The ARITHMETIC operators are different: see soft_propagate_nan.
-inline SoftFloat soft_lib_nan2(::target::FloatFormat f, const SoftParams& P,
-                               const SoftUnpacked& a, const SoftUnpacked& b) {
-    if (soft_nan_rules(P).libm_two_nan == ::target::LibmTwoNan::Arithmetic)
+// The NaN the two-operand <cmath> function `fn` returns when an operand
+// is a NaN (a, b the operands as the function sees them: quieted first
+// where the target's library quiets its arguments). One NaN operand: it,
+// quieted, by the format's propagation (an invalid x87 encoding gives
+// the default NaN). Two: the target's C library's choice for THIS
+// function (`NanRules::libm`, `target::LibmTwoNan`) — IEEE 754 leaves it
+// open (6.2.3) and glibc chooses per function, per format and per target
+// (measured: tools/nan-oracle.sh pins it bit for bit, except for the five
+// functions whose choice varies by glibc build or CPU). The ARITHMETIC
+// operators are different: see soft_propagate_nan.
+inline SoftFloat soft_lib_nan2(::target::LibmFn fn, ::target::FloatFormat f,
+                               const SoftParams& P, const SoftUnpacked& a,
+                               const SoftUnpacked& b) {
+    if (!soft_nan_or_invalid(a) || !soft_nan_or_invalid(b))
         return soft_propagate_nan(f, P, a, b);
-    return soft_pack_nan(f, P, soft_nan_or_invalid(b) ? b : a);
+    switch (soft_nan_rules(P).fn(fn).two_nan) {
+    case ::target::LibmTwoNan::Arithmetic: return soft_propagate_nan(f, P, a, b);
+    case ::target::LibmTwoNan::Swapped: return soft_propagate_nan(f, P, b, a);
+    case ::target::LibmTwoNan::First: return soft_propagate_nan(f, P, a, a);
+    case ::target::LibmTwoNan::X87LoadedFirst:
+        if (a.cls == SoftClass::Invalid) return soft_propagate_nan(f, P, a, b);
+        return soft_propagate_nan(f, P, soft_unpack(soft_pack_nan(f, P, a), P), b);
+    case ::target::LibmTwoNan::Unset:
+        break;
+    }
+    throw std::logic_error("soft <cmath>: unset two-NaN rule (a description bug)");
 }
 
 // The transcendental ops alone (softtrans.cpp).

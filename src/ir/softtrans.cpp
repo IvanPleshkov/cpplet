@@ -852,12 +852,15 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
     case SoftMathOp::Log2: {
         if (nan_in) return qnan(u);
         if (isz) return inf(true);
-        // the domain error's NaN: +nan from glibc's x87 logl / log10l /
-        // log2l and binary32 / binary64 log10; -nan (the default NaN)
-        // from binary32 / binary64 log and log2 (measured)
-        // (a fact of the FORMAT's glibc code: i386's binary32 / binary64
-        // log is the generic code too, measured — tools/nan-oracle.sh)
-        if (u.neg) return dnan(!P.explicit_lead && op != SoftMathOp::Log10);
+        // the domain error's NaN: generated (the default NaN) or glibc's
+        // positive `NAN` constant — a fact of the target's library per
+        // function (`NanRules::libm_log_nan_generated`; tools/nan-oracle.sh)
+        if (u.neg)
+            return dnan(op == SoftMathOp::Log10
+                            ? ::target::nan_fact(soft_nan_rules(P).libm_log10_nan_generated,
+                                                 "libm_log10_nan_generated")
+                            : ::target::nan_fact(soft_nan_rules(P).libm_log_nan_generated,
+                                                 "libm_log_nan_generated"));
         if (isinf) return a;
         XF l = xf_log(xa);
         if (op == SoftMathOp::Log10) l = xf_div(l, xf_ln10());
@@ -882,11 +885,11 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         };
         // pow(x, ±0) = pow(1, y) = 1 even for a quiet NaN; a signalling
         // NaN operand propagates (glibc).
-        if (snan(u) || snan(v)) return soft_propagate_nan(f, P, u, v);
+        if (snan(u) || snan(v)) return soft_lib_nan2(::target::LibmFn::Pow, f, P, u, v);
         if (v.cls == SoftClass::Zero) return one(false);
         if (fin && !u.neg && u.exp == 0 && u.sig == (std::uint64_t{1} << 63))
             return one(false);
-        if (nan_in || soft_nan_or_invalid(v)) return soft_propagate_nan(f, P, u, v);
+        if (nan_in || soft_nan_or_invalid(v)) return soft_lib_nan2(::target::LibmFn::Pow, f, P, u, v);
         bool yodd = false, yint = false;
         XF yfr;
         split_nearest(v, yodd, yfr, yint);
@@ -962,7 +965,10 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
                              || (three && soft_nan_or_invalid(w));
         if (any_inf && !any_snan) return inf(false);
         if (any_nan) {
-            SoftFloat r = soft_propagate_nan(f, P, u, v);
+            // hypot(x, y) is the C library's (its two-NaN choice); C++17's
+            // hypot(x, y, z) is libstdc++'s arithmetic in the format
+            SoftFloat r = three ? soft_propagate_nan(f, P, u, v)
+                                : soft_lib_nan2(::target::LibmFn::Hypot, f, P, u, v);
             if (three) {
                 const SoftUnpacked ur = soft_unpack(r, P);
                 if (soft_nan_or_invalid(ur) || soft_nan_or_invalid(w))
@@ -1000,7 +1006,8 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
             // glibc's acosl returns a NaN operand without its sign
             SoftFloat r = qnan(u);
             // glibc's x87 acosl returns a NaN without its sign
-            if (op == SoftMathOp::Acos && u.cls == SoftClass::NaN && soft_nan_rules(P).libm_x87)
+            if (op == SoftMathOp::Acos && u.cls == SoftClass::NaN
+                && ::target::nan_fact(soft_nan_rules(P).libm_x87, "libm_x87"))
                 r.se = static_cast<std::uint16_t>(r.se & 0x7fff);
             return r;
         }
@@ -1024,7 +1031,7 @@ SoftFloat soft_transcendental(SoftMathOp op, const SoftFloat& a,
         return R(xf_atan(xa));
     case SoftMathOp::Atan2: {
         // atan2(y = a, x = b)
-        if (nan_in || soft_nan_or_invalid(v)) return soft_lib_nan2(f, P, u, v);
+        if (nan_in || soft_nan_or_invalid(v)) return soft_lib_nan2(::target::LibmFn::Atan2, f, P, u, v);
         const bool yn = u.neg, xn = v.neg;
         auto sgn = [&](const XF& t) { return R(yn ? xf_neg(t) : t); };
         if (isz) {

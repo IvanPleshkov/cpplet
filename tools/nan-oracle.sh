@@ -20,9 +20,12 @@
 #           description lands (T6 S5); its x86_64 output must also equal
 #           cpplet's, line for line, or the model does not model cpplet.
 #
-# Compared by tools/nan-oracle.py (two documented allowances: a
-# transcendental's finite value, and the choice between two NaN operands
-# of a <cmath> function). A missing toolchain or emulator FAILS under CI
+# Compared by tools/nan-oracle.py: every output must be complete (the
+# probe's own line count, its `end` mark; every leg's exit status 0), then
+# bit for bit with two documented, bounded allowances — a transcendental's
+# last bits (same sign, at most 4 ulps), and which of two NaN operands
+# fma / fmod / remainder / nextafter / atan2 return (glibc varies it by
+# build and CPU). A missing toolchain or emulator FAILS under CI
 # ($CI / $GITHUB_ACTIONS: the workflow installs the packages the table
 # names) and is a loud NOT-CHECKED elsewhere.
 # Env: CPPLET (./cpplet), GXX (g++), CXX (the host compiler for the model,
@@ -79,21 +82,38 @@ for t in $(table_triples); do
     if ! "${gxx_argv[@]}" "${flags[@]}" "$probe" -o "$tmp/probe-$t" 2>"$tmp/build.log"; then
         echo "  FAIL: the probe does not build with ${gxx_argv[*]}"; head -10 "$tmp/build.log"; status=1; continue
     fi
-    if ! "${run_argv[@]}" "$tmp/probe-$t" >"$tmp/hw-$t.txt" 2>"$tmp/run.log"; then
-        echo "  FAIL: the probe does not run (${run_argv[*]:-natively})"; head -5 "$tmp/run.log"; status=1; continue
+    "${run_argv[@]}" "$tmp/probe-$t" >"$tmp/hw-$t.txt" 2>"$tmp/run.log"
+    rc=$?
+    if [ $rc -ne 0 ]; then
+        echo "  FAIL: the probe does not run (${run_argv[*]:-natively}): exit status $rc"
+        head -5 "$tmp/run.log"; status=1; continue
     fi
+    # Whether the probe prints the x87 `long double` lines: the target
+    # compiler's own `long double`, never the output under test (an empty
+    # or truncated run must not pick the line count it is checked against).
     x87=0
-    grep -q '^l ' "$tmp/hw-$t.txt" && x87=1
+    ldig=$(echo | "${gxx_argv[@]}" -dM -E -x c++ - 2>/dev/null | sed -n 's/^#define __LDBL_MANT_DIG__ //p')
+    [ "$ldig" = 64 ] && x87=1
+    shape=nox87; [ $x87 -eq 1 ] && shape=x87
     case "$registry" in
     *" $t "*)
         # cpplet itself
         "$cpplet" --target="$t" --execute -I std "$probe" >"$tmp/cp-$t.txt" 2>&1
-        python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/cp-$t.txt" "cpplet --target=$t" || status=1
+        rc=$?
+        if [ $rc -ne 0 ]; then
+            echo "  FAIL cpplet --target=$t: exit status $rc"
+            tail -5 "$tmp/cp-$t.txt" | sed 's/^/      /'; status=1; continue
+        fi
+        python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/cp-$t.txt" "cpplet --target=$t" "$probe" $shape || status=1
         fem=$("$cpplet" --target="$t" --dump-predefined-macros | sed -n 's/^#define __FLT_EVAL_METHOD__ //p')
         if [ "$fem" = 0 ]; then
             m="$tmp/model"; [ $x87 -eq 1 ] && m="$tmp/model-x87"
             NAN_ORACLE_RULES="$t" "$m" >"$tmp/mo-$t.txt"
-            python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/mo-$t.txt" "model ($t's rules)" || status=1
+            rc=$?
+            if [ $rc -ne 0 ]; then
+                echo "  FAIL model ($t's rules): exit status $rc"; status=1; continue
+            fi
+            python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/mo-$t.txt" "model ($t's rules)" "$probe" $shape || status=1
             if cmp -s "$tmp/mo-$t.txt" "$tmp/cp-$t.txt"; then
                 echo "  ok — the model's $t output IS cpplet's, line for line"
             else
@@ -112,7 +132,11 @@ for t in $(table_triples); do
         esac
         m="$tmp/model"; [ $x87 -eq 1 ] && m="$tmp/model-x87"
         NAN_ORACLE_RULES="$rules" "$m" >"$tmp/mo-$t.txt"
-        python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/mo-$t.txt" "model ($rules rules)" || status=1 ;;
+        rc=$?
+        if [ $rc -ne 0 ]; then
+            echo "  FAIL model ($rules rules): exit status $rc"; status=1; continue
+        fi
+        python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/mo-$t.txt" "model ($rules rules)" "$probe" $shape || status=1 ;;
     esac
 done
 exit $status

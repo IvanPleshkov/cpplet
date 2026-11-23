@@ -37,7 +37,8 @@ U target_nan_bits(const ::target::NanRules& rules, U a, U b, U host) {
     const bool bn = (b & exp_mask) == exp_mask && (b & frac_mask) != 0;
     if (!an && !bn) {   // an invalid operation: the default NaN
         U r = static_cast<U>(exp_mask | quiet);
-        if (rules.default_negative) r = static_cast<U>(r | sign);
+        if (::target::nan_fact(rules.default_negative, "default_negative"))
+            r = static_cast<U>(r | sign);
         return r;
     }
     const bool as = an && !(a & quiet), bs = bn && !(b & quiet);

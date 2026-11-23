@@ -920,7 +920,7 @@ Value apply_bin_op(const ::target::Target& tg, BinOp op, const Value& l,
         if (!eval_float_format(ti, lt, rt, l, r, fmt, refuse_k))
             refuse_float_kind(ti, refuse_k, fail);
         bool done;
-        const ::target::NanRules rules = ti.nan_rules(fmt);
+        const ::target::NanRules& rules = ti.nan_rules(fmt);
         if (float_carrier(fmt) == FloatCarrier::Soft) {
             done = soft_bin_op(rules, op, fmt, operand_as_soft(ti, l, lt, fmt),
                                operand_as_soft(ti, r, rt, fmt), out, fail,
