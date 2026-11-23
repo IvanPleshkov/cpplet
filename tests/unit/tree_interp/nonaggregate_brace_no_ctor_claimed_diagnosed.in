@@ -1,0 +1,11 @@
+// #2532 — a class with a user-declared constructor is never an
+// aggregate ([dcl.init.aggr]/1), so when no constructor route claims a
+// brace list the block builder must refuse, as the prvalue builder has
+// since #1271. Here the two candidates reach their parameters through
+// two DIFFERENT user-defined conversions, which [over.ics.rank]/3.3
+// cannot order: the program is ill-formed (g++/clang: ambiguous). The
+// old block route stored the literal into `O::h` and ran (exit 32).
+struct A1 { int n; A1(const char*) : n(1) {} };
+struct B1 { int n; B1(const char*) : n(2) {} };
+struct O { int h; O(A1&&) : h(1) {} O(const B1&) : h(2) {} };
+int main() { O o{"x"}; return o.h + 40; }

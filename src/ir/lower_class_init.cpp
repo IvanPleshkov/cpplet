@@ -445,6 +445,23 @@ bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list) {
     return live > 0;
 }
 
+// The refusal both decomposition routes (the prvalue builder
+// `lower_class_construct` and the block builder
+// `emit_class_aggregate_assigns`) emit when the predicate above says
+// yes and no constructor route claimed the list — one spelling, so the
+// two routes cannot drift.
+static std::string nonaggregate_refusal_reason(const Class* cls,
+                                               const Node& init_list) {
+    std::string why = "aggregate route on a class with constructors: '";
+    why.append(cls->name.data(), cls->name.size());
+    why += "' has a user-declared constructor, so the brace list of ";
+    why += std::to_string(init_list.children.size());
+    why += " element(s) is constructor overload resolution"
+           " ([dcl.init.list]/3), not a member-wise write;"
+           " no constructor claimed it here";
+    return why;
+}
+
 // #1488 — see lower_internal.h. A stamped verdict past `Aggregate` is
 // a proof (leg 1 `DeclaredCtor`, or a later leg); verdict 0 (unstamped)
 // is not, so an unstamped class keeps the aggregate reading of braces.
@@ -904,14 +921,8 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     if (brace_list_is_ctor_selection(cls, init_list)) {
         trace_aggregate_gate("value", cls, init_list.children.size(),
                              "refused-nonaggregate");
-        std::string why = "aggregate route on a class with constructors: '";
-        why.append(cls->name.data(), cls->name.size());
-        why += "' has a user-declared constructor, so the brace list of ";
-        why += std::to_string(init_list.children.size());
-        why += " element(s) is constructor overload resolution"
-               " ([dcl.init.list]/3), not a member-wise write;"
-               " no constructor claimed it here";
-        return hard_placeholder(init_list, why);
+        return hard_placeholder(init_list,
+                                nonaggregate_refusal_reason(cls, init_list));
     }
     trace_aggregate_gate("value", cls, init_list.children.size(),
                          "positional");
@@ -5518,8 +5529,27 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             return true;
         }
     }
-    // The block route has no #882 step-5 diversion yet — every
-    // engagement it traces is a positional decomposition.
+    // #2532 — the block twin of `lower_class_construct`'s #1271
+    // refusal: everything below is the AGGREGATE reading of the list
+    // (fields written in declaration order), and a class with a
+    // user-declared constructor is not an aggregate ([dcl.init.aggr]/1
+    // leg 1). Reaching here with one means every constructor route of
+    // the caller declined — the program is ill-formed (no viable or no
+    // best constructor) or cpplet could not select — and the old
+    // behaviour was a SILENT positional write: `O o{"x"}` over
+    // `O(const Str&)` + `O(Str&&)` stored the literal into `O`'s
+    // leading `bool` and default-constructed the `Str`. Same predicate
+    // and same exemptions (an empty list, a nested brace element) as
+    // the prvalue route, same hard Placeholder: loud where it runs.
+    if (brace_list_is_ctor_selection(cls, init_list)) {
+        trace_aggregate_gate("block", cls, init_list.children.size(),
+                             "refused-nonaggregate");
+        auto stmt = make_node(IrKind::ExprStmt, init_list);
+        stmt->children.push_back(hard_placeholder(
+            init_list, nonaggregate_refusal_reason(cls, init_list)));
+        block.children.push_back(std::move(stmt));
+        return true;
+    }
     trace_aggregate_gate("block", cls, init_list.children.size(),
                          "positional");
     // Own slots this list actually writes — the complement drives the

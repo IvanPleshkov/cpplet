@@ -1,0 +1,22 @@
+// #2532 review r3 (g3) — a `const volatile Str&` cannot bind the
+// prvalue of the `Str(const char*)` conversion ([dcl.init.ref]/5: only
+// a const, NON-volatile lvalue reference binds an rvalue), so neither
+// constructor is viable at position 1: ill-formed (g++/clang CE). The
+// two declarations there are identical, so the [over.ics.rank]/3.3
+// tie-break used to accept position 1 as a tie and pick `O(Str&&, …)`
+// (42). It now refuses any position that binds a conversion's prvalue
+// to a non-const or volatile lvalue reference, so the program stays
+// LOUD, as it was on the prefix.
+struct Str {
+    int n;
+    Str() : n(-7) {}
+    Str(const char* p) : n(0) { while (p[n]) ++n; }
+    Str(const Str& o) : n(o.n) {}
+    Str(Str&& o) : n(o.n) { o.n = -1; }
+};
+struct O {
+    int k;
+    O(const Str&, const volatile Str&) : k(1) {}
+    O(Str&&, const volatile Str&) : k(2) {}
+};
+int main() { O o{"x", "y"}; return 40 + o.k; }

@@ -1,0 +1,60 @@
+// #2532 — [over.ics.rank]/3.3 with /3.2.3: two constructors that each
+// reach their parameter through the SAME user-defined conversion
+// (`Str(const char*)`) are ranked by the second standard conversion,
+// where binding an rvalue reference to the conversion's prvalue beats
+// binding `const Str&` to it. cpplet found the pair ambiguous and wrote
+// the argument POSITIONALLY into `O`'s leading `bool` (exit 53 on the
+// first check). std/optional's `optional(const T&)` / `optional(T&&)`
+// is this pair. g++/clang: 42.
+struct Str {
+    int n;
+    Str() : n(-7) {}
+    Str(const char* p) : n(0) { while (p[n]) ++n; }
+    Str(const Str& o) : n(o.n) {}
+    Str(Str&& o) : n(o.n) { o.n = -1; }
+};
+struct O {
+    bool h; Str s;
+    O(const Str& v) : h(false), s(v) {}
+    O(Str&& v) : h(true), s(static_cast<Str&&>(v)) {}
+};
+// Three candidates, one of them a different-arity non-class one.
+struct B {
+    int k; Str s;
+    B(const Str& v) : k(2), s(v) {}
+    B(Str&& v) : k(3), s(static_cast<Str&&>(v)) {}
+    B(int) : k(4) {}
+};
+// A by-value parameter alone stays the one viable candidate.
+struct A { int k; Str s; A(Str v) : k(1), s(v) {} };
+// The same rule through a conversion FUNCTION to a scalar.
+struct S { operator int() const { return 9; } };
+struct X { int k; int v; X(const int& a) : k(1), v(a) {} X(int&& a) : k(2), v(a) {} };
+// A derived-to-base reference binding keeps its own ranking.
+struct Base { int n; Base(const char* p) : n(0) { while (p[n]) ++n; } };
+struct Der : Base { Der(const char* p) : Base(p) {} };
+struct D { int k; int n; D(const Base& b) : k(1), n(b.n) {} D(Base&& b) : k(2), n(b.n) {} };
+O make() { return {"abcd"}; }
+struct H { O m; O n{"xy"}; H() : m{"xyz"} {} };
+O g{"globl"};
+int main() {
+    O o{"x"};             if (!o.h || o.s.n != 1) return 50;
+    O p("xy");            if (!p.h || p.s.n != 2) return 51;
+    O q = O{"abc"};       if (!q.h || q.s.n != 3) return 52;
+    O r = make();         if (!r.h || r.s.n != 4) return 53;
+    O* np = new O{"pp"};  int nn = np->h ? np->s.n : -1; delete np;
+                          if (nn != 2) return 54;
+    H h;                  if (!h.m.h || h.m.s.n != 3) return 55;
+                          if (!h.n.h || h.n.s.n != 2) return 56;
+    if (!g.h || g.s.n != 5) return 57;
+    O e = {"copyl"};      if (!e.h || e.s.n != 5) return 58;
+    B b("xyz");           if (b.k != 3 || b.s.n != 3) return 59;
+    Str ls("ab"); B b2(ls); if (b2.k != 2) return 60;
+    B b3{7};              if (b3.k != 4) return 61;
+    A a{"xy"};            if (a.k != 1 || a.s.n != 2) return 62;
+    S sv; X x(sv);        if (x.k != 2 || x.v != 9) return 63;
+    X y{sv};              if (y.k != 2) return 64;
+    Der dd("abc"); D d1(dd); if (d1.k != 1 || d1.n != 3) return 65;
+    D d2{"ab"};           if (d2.k != 2 || d2.n != 2) return 66;
+    return 42;
+}

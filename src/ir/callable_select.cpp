@@ -1496,6 +1496,176 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
     return 30;
 }
 
+// #2532 — the user-defined conversion a REFERENCE parameter of `ctor`
+// at `param_idx` is reached through, for [over.ics.rank]/3.3: `via`
+// names the conversion (null = this position is not a user-defined
+// conversion to a reference, or one this file cannot name), and
+// `to_rvalue` says the conversion's result is a prvalue, which an
+// rvalue reference binds ([over.ics.rank]/3.2.3). The two arms are
+// exactly `ctor_param_score`'s user-defined tiers that can feed a
+// reference: #544's converting constructor of the parameter's class
+// (always a prvalue of that class — the same class and the same
+// argument type name the same constructor, so the class IS its
+// identity) and #2160's conversion function to a scalar (`p.fn`
+// itself, a prvalue unless it returns a reference).
+struct UdcRefBinding {
+    const void* via = nullptr;
+    const Type* target = nullptr;   // the referent, or the by-value type
+    bool to_rvalue = false;
+    bool is_ref = false;            // false: a by-value parameter
+    bool rvalue_ref = false;
+};
+
+static UdcRefBinding udc_ref_binding(const ::target::TargetInfo& ti,
+                                     const Function& ctor,
+                                     std::size_t param_idx,
+                                     const TypePtr& arg_type,
+                                     bool arg_is_const) {
+    UdcRefBinding out;
+    if (param_idx + 1 >= ctor.params.size() || !ctor.params[param_idx + 1]) {
+        return out;
+    }
+    const Variable& pv = *ctor.params[param_idx + 1];
+    if (!pv.type) return out;
+    out.is_ref = pv.type->kind == TypeKind::Reference;
+    TypePtr pt = out.is_ref ? pv.type->pointee : pv.type;
+    if (!pt) return out;
+    TypePtr at = arg_type;
+    if (at && at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at) return out;
+    out.target = pt;
+    out.rvalue_ref = out.is_ref && pv.type->ref_is_rvalue;
+    if (pt->kind == TypeKind::Struct && at->kind != TypeKind::Struct) {
+        if (has_converting_ctor(ti, pt->class_def, at)) {
+            out.via = pt->class_def;
+            out.to_rvalue = true;
+        }
+        return out;
+    }
+    if (at->kind == TypeKind::Struct && at->class_def
+        && pt->kind != TypeKind::Struct) {
+        const ScalarConversionPick p = pick_scalar_conversion(
+            ti, at->class_def, pt, /*allow_explicit=*/false, arg_is_const);
+        if (p.fn && p.fn->return_type) {
+            out.via = p.fn;
+            out.to_rvalue = p.fn->return_type->kind != TypeKind::Reference;
+        }
+    }
+    return out;
+}
+
+// #2532 — [over.ics.rank]/3.3 with /3.2.3, for two candidates whose
+// every argument scored the SAME: is `a` better than `b`? Per position,
+// two user-defined conversion sequences through the SAME conversion
+// (`udc_ref_binding`'s `via`) to the same referent are compared by
+// their second standard conversion, where binding an rvalue reference
+// to the conversion's prvalue beats binding an lvalue reference to it
+// (`O(Str&&)` beats `O(const Str&)` from a `const char*`, both through
+// `Str(const char*)` — std/optional's `optional(const T&)` /
+// `optional(T&&)` pair). Every other position must declare the SAME
+// parameter in both (`same_declared_param`) — an equal score there is
+// no proof, the scorer being cv-blind — or the pair stays a tie; two
+// DIFFERENT conversions never compare (/3.3 — `O(A&&)` vs
+// `O(const B&)` stays ambiguous).
+// Do `a` and `b` declare the SAME parameter at `param_idx`? The
+// scorer cannot be trusted to have told two different ones apart: it
+// peels the reference and the IR type carries no cv, so `int&` and
+// `const int&` from an `int` lvalue score alike although
+// [over.ics.rank]/3.2.6 orders them (#2532 review, b17). Same IR type
+// (the reference form included) and the same cv on the declared
+// referent (`is_cv_qualified_type`, read off the declaration's own
+// type node); a parameter without one is not provably the same.
+// The declared type node of `fn`'s parameter at `param_idx` (the AST
+// spelling, cv included), or null.
+static const Node* declared_param_type(const Function& fn,
+                                       std::size_t param_idx) {
+    const std::size_t k = param_idx + 1;
+    if (k >= fn.params.size() || !fn.params[k]) return nullptr;
+    const Variable& pv = *fn.params[k];
+    return pv.ast_back && !pv.ast_back->children.empty()
+               ? pv.ast_back->children[0].get() : nullptr;
+}
+
+static bool same_declared_param(const Function& a, const Function& b,
+                                std::size_t param_idx) {
+    const std::size_t k = param_idx + 1;
+    const bool ha = k < a.params.size() && a.params[k];
+    const bool hb = k < b.params.size() && b.params[k];
+    if (!ha || !hb) return !ha && !hb;    // both in an ellipsis
+    const Variable& pa = *a.params[k];
+    const Variable& pb = *b.params[k];
+    if (!pa.type || pa.type != pb.type) return false;
+    if (pa.type->kind == TypeKind::Reference
+        && pa.type->ref_is_rvalue != pb.type->ref_is_rvalue) {
+        return false;
+    }
+    const Node* ta = declared_param_type(a, param_idx);
+    const Node* tb = declared_param_type(b, param_idx);
+    if (!ta || !tb) return false;
+    for (KeywordId q : {KeywordId::Const, KeywordId::Volatile}) {
+        if (value_category::is_cv_qualified_type(ta, q, {})
+            != value_category::is_cv_qualified_type(tb, q, {})) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Does `fn` bind the user-defined conversion's prvalue `u` at
+// `param_idx` to an lvalue reference that cannot take it — one that is
+// not const, or is volatile ([dcl.init.ref]/5: only a `const`,
+// non-`volatile` lvalue reference binds an rvalue)? Unknown cv (no
+// declared type node) answers yes: not provably viable.
+static bool udc_binds_nonconst_lvalue_ref(const UdcRefBinding& u,
+                                          const Function& fn,
+                                          std::size_t param_idx) {
+    if (!u.via || !u.to_rvalue || !u.is_ref || u.rvalue_ref) return false;
+    const Node* t = declared_param_type(fn, param_idx);
+    return !t
+        || !value_category::is_cv_qualified_type(t, KeywordId::Const, {})
+        || value_category::is_cv_qualified_type(t, KeywordId::Volatile, {});
+}
+
+static bool udc_ref_binding_better(const ::target::TargetInfo& ti,
+                                   const Function& a, const Function& b,
+                                   const std::vector<TypePtr>& arg_types,
+                                   const std::vector<bool>* arg_is_const) {
+    bool better = false;
+    for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        const bool is_const =
+            arg_is_const && i < arg_is_const->size() && (*arg_is_const)[i];
+        const UdcRefBinding ua = udc_ref_binding(ti, a, i, arg_types[i], is_const);
+        const UdcRefBinding ub = udc_ref_binding(ti, b, i, arg_types[i], is_const);
+        // A NON-const (or volatile) lvalue reference cannot bind the
+        // conversion's prvalue ([dcl.init.ref]/5), so such a candidate is not
+        // viable at all — a fact the scorer cannot see (it scores the
+        // reference like `const T&`). Ordering against it would crown
+        // or keep a candidate on a non-viable binding (review r2: e1,
+        // e11 picked the wrong ctor), so the tie-break refuses and the
+        // pair stays a loud tie. One-sided: `O(Str&)` + `O(Str&&)` is
+        // loud too, where only `O(Str&&)` is viable.
+        if (udc_binds_nonconst_lvalue_ref(ua, a, i)
+            || udc_binds_nonconst_lvalue_ref(ub, b, i)) {
+            return false;
+        }
+        const bool same_udc = ua.via && ua.via == ub.via
+            && ua.target == ub.target && ua.to_rvalue && ub.to_rvalue;
+        if (same_udc && ua.is_ref && ub.is_ref
+            && ua.rvalue_ref != ub.rvalue_ref) {
+            // The compared pair: /3.2.3.
+            if (ua.rvalue_ref) better = true;
+            else return false;
+            continue;
+        }
+        // Any other position may decide nothing, which only two
+        // identical declarations prove. An equal score is no proof —
+        // the scorer is cv-blind (review r1: `O(const Str&, int&)` vs
+        // `O(Str&&, const int&)` is ambiguous, never a pick).
+        if (!same_declared_param(a, b, i)) return false;
+    }
+    return better;
+}
+
 // Type-aware ctor pick. Filters by arg count (with the
 // `ctor_trailing_defaults` window) then scores each candidate
 // against the supplied arg types; picks the strict best.
@@ -1509,6 +1679,10 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
+    // #2532 — every viable candidate's per-argument scores, for the
+    // [over.ics.rank]/3.3 tie-break below.
+    struct Scored { Function* fn; int sum; std::vector<int> per_arg; };
+    std::vector<Scored> viable;
     for (Function* m : cls->methods) {
         if (!m->is_constructor) continue;
         if (m->owning_class != cls) continue;
@@ -1536,6 +1710,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         if (!ctor_accepts_arity(*m, arg_types.size())) continue;
         int sum = 0;
         bool reject = false;
+        std::vector<int> per_arg(arg_types.size(), 0);
         for (std::size_t i = 0; i < arg_types.size(); ++i) {
             // Ellipsis arguments rank below every fixed-parameter match.
             if (i >= user_params) continue;
@@ -1583,6 +1758,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             if (m->is_template_instance && s != 0) {
                 reject = true; break;
             }
+            per_arg[i] = s;
             sum += s;
         }
         if (reject) continue;
@@ -1591,6 +1767,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         // [over.match] favours the more specialised concrete
         // signature. Cheap tiebreak: bonus for exact arity.
         if (arg_types.size() == user_params) sum += 1;
+        if (allow_udc) viable.push_back({m, sum, std::move(per_arg)});
         if (sum > best_score) {
             best = m;
             best_score = sum;
@@ -1598,6 +1775,34 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         } else if (sum == best_score) {
             ambiguous = true;
         }
+    }
+    if (ambiguous && allow_udc) {
+        // #2532 — [over.ics.rank]/3.3: the tie may be two user-defined
+        // conversion sequences through the SAME conversion, which their
+        // second standard conversion orders (`O(Str&&)` over
+        // `O(const Str&)` from a `const char*`). Only candidates whose
+        // every argument scored identically are compared — a tie the
+        // sum reached by compensation stays a tie — and the winner must
+        // beat EVERY other tied candidate ([over.match.best]/2).
+        std::vector<const Scored*> tied;
+        for (const Scored& c : viable) {
+            if (c.sum == best_score) tied.push_back(&c);
+        }
+        const Scored* winner = nullptr;
+        for (const Scored* a : tied) {
+            bool beats_all = true;
+            for (const Scored* b : tied) {
+                if (a == b) continue;
+                if (a->per_arg != b->per_arg
+                    || !udc_ref_binding_better(ti, *a->fn, *b->fn, arg_types,
+                                               arg_is_const)) {
+                    beats_all = false;
+                    break;
+                }
+            }
+            if (beats_all) { winner = a; break; }
+        }
+        if (winner) return winner->fn;
     }
     if (ambiguous) return nullptr;
     return best;

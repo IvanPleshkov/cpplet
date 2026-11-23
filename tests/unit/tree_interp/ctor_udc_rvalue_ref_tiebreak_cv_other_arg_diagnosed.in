@@ -1,0 +1,18 @@
+// #2532 review r1 — the [over.ics.rank]/3.3 + /3.2.3 tie-break may
+// order two constructors only when every OTHER argument position
+// declares the same parameter. Here position 0 prefers `O(Str&&, …)`
+// (same `Str(const char*)` conversion, rvalue reference), but position
+// 1 prefers `O(…, int&)` over `const int&` for an `int` lvalue
+// (/3.2.6), so neither is better: ill-formed, ambiguous (g++/clang
+// CE). cpplet's scorer cannot see cv, so the two scores at position 1
+// are equal; trusting that, round 1 picked the second ctor silently
+// (exit 42). The program must stay loud.
+struct Str {
+    int n;
+    Str() : n(-7) {}
+    Str(const char* p) : n(0) { while (p[n]) ++n; }
+    Str(const Str& o) : n(o.n) {}
+    Str(Str&& o) : n(o.n) { o.n = -1; }
+};
+struct O { int k; O(const Str&, int&) : k(1) {} O(Str&&, const int&) : k(2) {} };
+int main() { int i = 0; O o{"x", i}; return 40 + o.k; }

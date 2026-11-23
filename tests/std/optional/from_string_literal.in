@@ -1,0 +1,20 @@
+// #2532 — `optional<string>` from a string literal / `const char*`
+// reaches `optional(const T&)` and `optional(T&&)` through the SAME
+// converting constructor `string(const char*)`; [over.ics.rank]/3.3 +
+// /3.2.3 pick `optional(T&&)`. cpplet tied them and wrote the literal
+// into `has_value_`, leaving the string empty (exit 51). g++/clang: 42.
+#include <optional>
+#include <string>
+int main() {
+    std::optional<std::string> o{"x"};
+    if (!o) return 50;                       // 50: engaged
+    if (o->size() != 1) return 51;           // 51: holds "x"
+    std::optional<std::string> o2("abc");
+    if (!o2 || *o2 != "abc") return 52;      // 52: paren form
+    const char* p = "hello";
+    std::optional<std::string> o3{p};
+    if (!o3 || *o3 != "hello") return 53;    // 53: from a const char*
+    std::optional<std::string> o4 = std::optional<std::string>{"yz"};
+    if (!o4 || o4->size() != 2) return 54;   // 54: prvalue form
+    return 42;
+}

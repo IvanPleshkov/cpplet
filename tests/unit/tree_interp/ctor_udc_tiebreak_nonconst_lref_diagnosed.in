@@ -1,0 +1,18 @@
+// #2532 review r2 (e1) — a NON-const `Str&` cannot bind the prvalue of
+// the `Str(const char*)` conversion ([dcl.init.ref]/5), so
+// `O(Str&&, Str&)` is not viable and g++/clang pick `O(const Str&, Str)`
+// (42). cpplet's scorer cannot see that (it scores `Str&` like
+// `const Str&`), and round 2's tie-break crowned the non-viable ctor
+// silently (41). The tie-break now refuses any position that binds a
+// conversion's prvalue to a non-const lvalue reference, so the program
+// stays LOUD, as it was on the prefix. When the scorer learns that
+// viability, this test should become a 42 test.
+struct Str {
+    int n;
+    Str() : n(-7) {}
+    Str(const char* p) : n(0) { while (p[n]) ++n; }
+    Str(const Str& o) : n(o.n) {}
+    Str(Str&& o) : n(o.n) { o.n = -1; }
+};
+struct O { int k; O(Str&&, Str&) : k(1) {} O(const Str&, Str) : k(2) {} };
+int main() { O o{"x", "y"}; return 40 + o.k; }

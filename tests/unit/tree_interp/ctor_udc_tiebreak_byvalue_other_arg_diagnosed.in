@@ -1,0 +1,20 @@
+// #2532 review r1 (a11) — a VALID program (g++/clang: 42) that cpplet
+// keeps LOUD by design. Position 0 orders `V(Str&&, …)` over
+// `V(const Str&, …)` (same `Str(const char*)` conversion, rvalue
+// reference); position 1 ties (`Str` by value vs `Str&&` from the same
+// conversion — [over.ics.rank]/3.2.3 orders two reference bindings
+// only). The [over.ics.rank]/3.3 tie-break only accepts an OTHER
+// position whose two parameters are the same declaration, because a
+// looser proof picked wrong ctors (review r2: e1, e11). So this pair
+// stays a tie, which is loud, never a silent wrong pick. The prefix was
+// loud too. When the tie-break learns per-position viability, this test
+// should become a 42 test.
+struct Str {
+    int n;
+    Str() : n(-7) {}
+    Str(const char* p) : n(0) { while (p[n]) ++n; }
+    Str(const Str& o) : n(o.n) {}
+    Str(Str&& o) : n(o.n) { o.n = -1; }
+};
+struct V { int k; V(const Str&, Str) : k(1) {} V(Str&&, Str&&) : k(2) {} };
+int main() { V v{"x", "yy"}; return 40 + v.k; }
