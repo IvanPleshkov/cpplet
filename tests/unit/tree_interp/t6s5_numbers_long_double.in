@@ -1,0 +1,41 @@
+// #2300 T6 S5 — std::numbers' `long double` constants are the
+// mathematical constants rounded ONCE to the target's `long double`: x87
+// on x86, binary128 on aarch64. The 34 digits std/numbers spelled before
+// were enough for x87 but rounded 10 of the 13 wrongly in binary128; the
+// header now spells libstdc++'s 37. The expected values are exact hex
+// literals of mpmath's constants rounded to each format (no decimal
+// rounding involved). g++ (x86_64), i686 g++, aarch64 g++ + qemu: 42.
+#include <numbers>
+int main() {
+    namespace n = std::numbers;
+    const long double got[] = {n::e_v<long double>, n::log2e_v<long double>, n::log10e_v<long double>,
+                               n::pi_v<long double>, n::inv_pi_v<long double>, n::inv_sqrtpi_v<long double>,
+                               n::ln2_v<long double>, n::ln10_v<long double>, n::sqrt2_v<long double>,
+                               n::sqrt3_v<long double>, n::inv_sqrt3_v<long double>, n::egamma_v<long double>,
+                               n::phi_v<long double>};
+#if __LDBL_MANT_DIG__ == 113
+    const long double want[] = {
+        0x1.5bf0a8b1457695355fb8ac404e7ap+1L, 0x1.71547652b82fe1777d0ffda0d23ap+0L,
+        0x1.bcb7b1526e50e32a6ab7555f5a68p-2L, 0x1.921fb54442d18469898cc51701b8p+1L,
+        0x1.45f306dc9c882a53f84eafa3ea6ap-2L, 0x1.20dd750429b6d11ae3a914fed7fep-1L,
+        0x1.62e42fefa39ef35793c7673007e6p-1L, 0x1.26bb1bbb5551582dd4adac5705a6p+1L,
+        0x1.6a09e667f3bcc908b2fb1366ea95p+0L, 0x1.bb67ae8584caa73b25742d7078b8p+0L,
+        0x1.279a74590331c4d218f81e4afb25p-1L, 0x1.2788cfc6fb618f49a37c7f0202a6p-1L,
+        0x1.9e3779b97f4a7c15f39cc0605ceep+0L};
+#elif __LDBL_MANT_DIG__ == 64
+    const long double want[] = {
+        0x1.5bf0a8b145769536p+1L, 0x1.71547652b82fe178p+0L, 0x1.bcb7b1526e50e32ap-2L,
+        0x1.921fb54442d1846ap+1L, 0x1.45f306dc9c882a54p-2L, 0x1.20dd750429b6d11ap-1L,
+        0x1.62e42fefa39ef358p-1L, 0x1.26bb1bbb5551582ep+1L, 0x1.6a09e667f3bcc908p+0L,
+        0x1.bb67ae8584caa73cp+0L, 0x1.279a74590331c4d2p-1L, 0x1.2788cfc6fb618f4ap-1L,
+        0x1.9e3779b97f4a7c16p+0L};
+#else
+#error "t6s5_numbers_long_double: unknown long double format"
+#endif
+    for (int i = 0; i < 13; ++i)
+        if (got[i] != want[i]) return 50 + i;
+    // float / double round the long double once more (libstdc++'s
+    // spelling): pi in binary64 is its own correctly rounded value here
+    if (n::pi != 0x1.921fb54442d18p+1) return 70;
+    return 42;
+}

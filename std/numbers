@@ -4,23 +4,27 @@
 // https://en.cppreference.com/w/cpp/numeric/constants
 
 // The constants are spelled as `long double` literals (#2300 T5 review
-// round 2, B2), as libstdc++ spells them: `pi_v<long double>` is the x87
-// value of pi, and float / double round that once.
+// round 2, B2), digit for digit as libstdc++ spells them: `pi_v<long
+// double>` is pi rounded once to the target's `long double`, and float /
+// double round that. 37 significant digits: binary128 (aarch64's `long
+// double`, #2300 T6 S5) needs 36 to round correctly from decimal; each
+// one is checked against mpmath at binary128, x87, binary64 and binary32
+// precision.
 namespace std::numbers {
 
-template<class T> inline constexpr T e_v          = T(2.718281828459045235360287471352662L);
-template<class T> inline constexpr T log2e_v      = T(1.442695040888963407359924681001892L);
-template<class T> inline constexpr T log10e_v     = T(0.434294481903251827651128918916605L);
-template<class T> inline constexpr T pi_v         = T(3.141592653589793238462643383279502L);
-template<class T> inline constexpr T inv_pi_v     = T(0.318309886183790671537767526745028L);
-template<class T> inline constexpr T inv_sqrtpi_v = T(0.564189583547756286948079451560772L);
-template<class T> inline constexpr T ln2_v        = T(0.693147180559945309417232121458176L);
-template<class T> inline constexpr T ln10_v       = T(2.302585092994045684017991454684364L);
-template<class T> inline constexpr T sqrt2_v      = T(1.414213562373095048801688724209698L);
-template<class T> inline constexpr T sqrt3_v      = T(1.732050807568877293527446341505872L);
-template<class T> inline constexpr T inv_sqrt3_v  = T(0.577350269189625764509148780501957L);
-template<class T> inline constexpr T egamma_v     = T(0.577215664901532860606512090082402L);
-template<class T> inline constexpr T phi_v        = T(1.618033988749894848204586834365638L);
+template<class T> inline constexpr T e_v          = T(2.718281828459045235360287471352662498L);
+template<class T> inline constexpr T log2e_v      = T(1.442695040888963407359924681001892137L);
+template<class T> inline constexpr T log10e_v     = T(0.434294481903251827651128918916605082L);
+template<class T> inline constexpr T pi_v         = T(3.141592653589793238462643383279502884L);
+template<class T> inline constexpr T inv_pi_v     = T(0.318309886183790671537767526745028724L);
+template<class T> inline constexpr T inv_sqrtpi_v = T(0.564189583547756286948079451560772586L);
+template<class T> inline constexpr T ln2_v        = T(0.693147180559945309417232121458176568L);
+template<class T> inline constexpr T ln10_v       = T(2.302585092994045684017991454684364208L);
+template<class T> inline constexpr T sqrt2_v      = T(1.414213562373095048801688724209698079L);
+template<class T> inline constexpr T sqrt3_v      = T(1.732050807568877293527446341505872367L);
+template<class T> inline constexpr T inv_sqrt3_v  = T(0.577350269189625764509148780501957456L);
+template<class T> inline constexpr T egamma_v     = T(0.577215664901532860606512090082402431L);
+template<class T> inline constexpr T phi_v        = T(1.618033988749894848204586834365638118L);
 
 inline constexpr double e          = e_v<double>;
 inline constexpr double log2e      = log2e_v<double>;
