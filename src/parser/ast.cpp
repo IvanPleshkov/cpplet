@@ -5,6 +5,7 @@
 #include "text_format.h"
 
 #include <ostream>
+#include <stdexcept>
 #include <variant>
 
 // CB-215: monotonic per-process Node identity counter.
@@ -499,8 +500,20 @@ std::string_view keyword_spelling(KeywordId id) {
         case KeywordId::Export:  return "export";
         case KeywordId::ContractAssert: return "contract_assert";
         case KeywordId::StaticAssert: return "static_assert";
-        default: return "<kw>";
+        // The extended floating types: each its own spelling, because a
+        // template key is spelled from it (canonical_name.cpp) — before
+        // #2300 T6 S4's review they all read "<kw>", one key for six types.
+        case KeywordId::Float16: return "_Float16";
+        case KeywordId::Float32: return "_Float32";
+        case KeywordId::Float64: return "_Float64";
+        case KeywordId::Float128: return "_Float128";
+        case KeywordId::BFloat16: return "__bf16";
+        case KeywordId::GnuFloat128: return "__float128";
+        case KeywordId::Invalid: return "<kw>";
     }
+    // Exhaustive above (no `default`: -Wswitch names a new keyword that
+    // has no spelling); a value outside the enumeration is a bug.
+    throw std::logic_error("keyword_spelling: not a KeywordId");
 }
 
 std::string_view punct_spelling(PunctuatorId id) {
@@ -999,6 +1012,14 @@ bool spell_conversion_target(const Node& target, std::string& out) {
         case KeywordId::Char:     out += "char"; return true;
         case KeywordId::Float:    out += "float"; return true;
         case KeywordId::Double:   out += "double"; return true;
+        case KeywordId::Float16:
+        case KeywordId::Float32:
+        case KeywordId::Float64:
+        case KeywordId::Float128:
+        case KeywordId::BFloat16:
+        case KeywordId::GnuFloat128:
+            out += keyword_spelling(t->keyword_id);
+            return true;
         case KeywordId::Void:     out += "void"; return true;
         case KeywordId::WCharT:   out += "wchar_t"; return true;
         case KeywordId::Char8T:   out += "char8_t"; return true;

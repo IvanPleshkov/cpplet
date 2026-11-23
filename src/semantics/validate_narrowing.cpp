@@ -48,8 +48,13 @@ int floating_conversion_rank(target::FloatKind f) {
         case target::FloatKind::Float:      return 0;
         case target::FloatKind::Double:     return 1;
         case target::FloatKind::LongDouble: return 2;
-        default:                            return -1;
+        case target::FloatKind::Float16:
+        case target::FloatKind::BFloat16:
+        case target::FloatKind::Float128:
+        case target::FloatKind::GnuFloat128:
+            return -1;   // extended: not judged by this one-sided pass
     }
+    return -1;
 }
 
 // T2 (#2300) — through the ONE mapping (`int_kind_of` / `float_kind_of`,

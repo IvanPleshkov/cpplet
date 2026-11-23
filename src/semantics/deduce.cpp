@@ -4045,6 +4045,19 @@ NodePtr infer_type(const Node& expr,
             const std::optional<target::FloatKind> k =
                 semantics::floating_literal_kind_of(expr, st.target_info());
             if (!k) return nullptr;
+            // The literal's TYPE is its suffix's keyword (`1.0f32` is a
+            // `_Float32`, not the `float` of its format — #2300 T6 S4
+            // review B1): an extended keyword is spelled as such; the
+            // standard three through their kind.
+            if (expr.keyword_id != KeywordId::Float && expr.keyword_id != KeywordId::Double
+                && semantics::is_floating_type_keyword(expr.keyword_id)) {
+                auto t = std::make_unique<Node>();
+                t->kind = NodeKind::BuiltinType;
+                t->keyword_id = expr.keyword_id;
+                t->start_loc = expr.start_loc;
+                t->end_loc = expr.end_loc;
+                return t;
+            }
             return semantics::float_kind_type_node(*k, expr);
         }
         case NodeKind::TemplateId: {
@@ -5836,9 +5849,7 @@ NodePtr infer_type(const Node& expr,
                     }
                     NodePtr u = usual_arith_result_type(*l, *r, expr, st.target_info());
                     if (!u) return nullptr;
-                    const bool floating =
-                        u->keyword_id == KeywordId::Float
-                        || u->keyword_id == KeywordId::Double;
+                    const bool floating = semantics::is_floating_type_keyword(u->keyword_id);
                     return std_comparison_category_type(st, floating, expr);
                 }
                 // Pointer arithmetic — `p + i`, `p - i`, `p - q`:
@@ -8227,6 +8238,12 @@ bool denotes_arithmetic(const Node& n) {
         case KeywordId::Unsigned:
         case KeywordId::Float:
         case KeywordId::Double:
+        case KeywordId::Float16:
+        case KeywordId::Float32:
+        case KeywordId::Float64:
+        case KeywordId::Float128:
+        case KeywordId::BFloat16:
+        case KeywordId::GnuFloat128:
             return true;
         default:
             return false;

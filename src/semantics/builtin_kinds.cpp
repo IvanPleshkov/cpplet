@@ -548,11 +548,18 @@ int standard_floating_rank(FloatKind k) {
         case FloatKind::Float:      return 0;
         case FloatKind::Double:     return 1;
         case FloatKind::LongDouble: return 2;
-        default:                    return -1;
+        case FloatKind::Float16:
+        case FloatKind::BFloat16:
+        case FloatKind::Float128:
+        case FloatKind::GnuFloat128:
+            return -1;
     }
+    throw std::logic_error("standard_floating_rank: not a FloatKind");
 }
 
 bool is_standard_floating(FloatKind k) { return standard_floating_rank(k) >= 0; }
+
+
 
 bool format_values_within(target::FloatFormat a, target::FloatFormat b) {
     if (a == b) return true;
@@ -673,6 +680,22 @@ std::int64_t builtin_sizeof_or_alignof(const Node& n, const TargetInfo& ti) {
     return n.keyword_id == KeywordId::Alignof
                ? builtin_alignof(*n.children[0], ti)
                : builtin_sizeof(*n.children[0], ti);
+}
+
+bool is_floating_type_keyword(KeywordId k) {
+    switch (k) {
+        case KeywordId::Float:
+        case KeywordId::Double:
+        case KeywordId::Float16:
+        case KeywordId::Float32:
+        case KeywordId::Float64:
+        case KeywordId::Float128:
+        case KeywordId::BFloat16:
+        case KeywordId::GnuFloat128:
+            return true;
+        default:
+            return false;
+    }
 }
 
 }  // namespace semantics

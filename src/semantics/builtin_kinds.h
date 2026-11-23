@@ -40,6 +40,13 @@ namespace semantics {
 // peeled — the caller's type reader does that.
 std::optional<target::IntKind> int_kind_of(const Node& t);
 
+// Does the keyword name a floating TYPE ([basic.fundamental]/12): `float`,
+// `double` (with `long`, `long double`) and every extended floating type
+// (`_Float16`, `_Float32`, `_Float64`, `_Float128`, `__bf16`,
+// `__float128`). A type-classification question, target-independent;
+// one predicate so no trait lists the standard three alone.
+bool is_floating_type_keyword(KeywordId k);
+
 // The floating kind a `BuiltinType` names (`long double` arrives as
 // `double` + `long`, or `float` + `long`). `std::float32_t` /
 // `std::float64_t` (`_Float32` / `_Float64`) are distinct TYPES with no

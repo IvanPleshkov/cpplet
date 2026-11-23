@@ -1548,7 +1548,7 @@ bool is_integer_builtin(const Node& t) {
 bool is_numeric_builtin(const Node& t) {
     if (is_integer_builtin(t)) return true;
     if (t.kind != NodeKind::BuiltinType) return false;
-    return t.keyword_id == KeywordId::Float || t.keyword_id == KeywordId::Double;
+    return semantics::is_floating_type_keyword(t.keyword_id);
 }
 
 bool is_bool_builtin(const Node& t) {
@@ -15846,7 +15846,7 @@ void resolve_operator(SymbolTable& st,
                 || arg_category(*args[0], lhs.get(), st, scope) != refbind::Category::LValue
                 || value_category::is_const_qualified_type(lhs.get(), {})) return false;
             const auto li = semantics::int_kind_of(*l);
-            const bool lf = l->keyword_id == KeywordId::Float || l->keyword_id == KeywordId::Double;
+            const bool lf = semantics::is_floating_type_keyword(l->keyword_id);
             if (!li && (!lf || integral_only)) return false;
             int right_rank = kRankIncompat;
             if (const Declaration* ed = enum_decl_of_type_node(r, true, st, scope)) {

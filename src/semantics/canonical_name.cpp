@@ -1191,6 +1191,7 @@ bool spell_builtin_type(const Node& n, std::string& out) {
     // arithmetic primitives. The earlier 9-entry switch in the
     // duplicate spell helpers silently mis-keyed instances whose
     // template arg used `wchar_t`-family types.
+    if (n.keyword_id == KeywordId::Invalid) return false;   // no identity to spell
     const std::string_view kw = keyword_spelling(n.keyword_id);
     if (kw.empty()) return false;
     // w12-r3 — spell the IDENTITY, not the keyword run: `signed int`

@@ -637,6 +637,12 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                                 case KeywordId::Unsigned:
                                 case KeywordId::Float:
                                 case KeywordId::Double:
+                                case KeywordId::Float16:
+                                case KeywordId::Float32:
+                                case KeywordId::Float64:
+                                case KeywordId::Float128:
+                                case KeywordId::BFloat16:
+                                case KeywordId::GnuFloat128:
                                 case KeywordId::Auto:
                                     return true;
                                 default: return false;

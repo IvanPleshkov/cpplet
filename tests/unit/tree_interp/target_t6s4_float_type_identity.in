@@ -1,0 +1,87 @@
+// #2300 T6 S4 review B1 — every floating type is its own type: a template
+// instantiated for each has its own static, `is_same` tells each pair
+// apart, and overload resolution picks each one's own overload. Before
+// the fix the extended types (`_Float16`, `_Float32`, `_Float64`,
+// `_Float128`, `__bf16`, `__float128`) all spelled their template key
+// "<kw>": `count<__float128>()` then `count<_Float128>()` returned 2, and
+// `half<_Float32>` followed by `half<_Float128>` ran the binary32 body on
+// the binary128 value. The types a target has (measured with each g++):
+// x86_64 all of them, i386 none of `_Float16` / `__bf16`, aarch64 no
+// `__float128`. g++ (x86_64), i686 g++, aarch64 g++ + qemu: 42.
+template <class A, class B> struct is_same_t { static constexpr bool value = false; };
+template <class A> struct is_same_t<A, A> { static constexpr bool value = true; };
+template <class T> int count() { static int n = 0; return ++n; }
+template <class T> T half(T x) { return x / 2; }
+#if defined(__x86_64__)
+#define HAS_F16 1
+#define HAS_GNU128 1
+#elif defined(__i386__)
+#define HAS_F16 0
+#define HAS_GNU128 1
+#elif defined(__aarch64__)
+#define HAS_F16 1
+#define HAS_GNU128 0
+#else
+#error "target corpus: unknown triple"
+#endif
+int f(float) { return 1; }
+int f(double) { return 2; }
+int f(long double) { return 3; }
+int f(_Float32) { return 4; }
+int f(_Float64) { return 5; }
+int f(_Float128) { return 6; }
+#if HAS_F16
+int f(_Float16) { return 7; }
+int f(__bf16) { return 8; }
+#endif
+#if HAS_GNU128
+int f(__float128) { return 9; }
+#endif
+// every distinct pair of types: distinct
+#define DISTINCT(A, B) static_assert(!is_same_t<A, B>::value && !is_same_t<B, A>::value, #A " vs " #B);
+DISTINCT(float, _Float32) DISTINCT(double, _Float64) DISTINCT(_Float32, _Float64)
+DISTINCT(_Float32, _Float128) DISTINCT(_Float64, _Float128) DISTINCT(long double, _Float128)
+DISTINCT(long double, _Float64) DISTINCT(float, _Float128)
+#if HAS_F16
+DISTINCT(_Float16, __bf16) DISTINCT(_Float16, _Float32) DISTINCT(_Float16, _Float64)
+DISTINCT(_Float16, _Float128) DISTINCT(__bf16, _Float32) DISTINCT(__bf16, _Float64)
+DISTINCT(__bf16, _Float128) DISTINCT(_Float16, float) DISTINCT(__bf16, float)
+#endif
+#if HAS_GNU128
+DISTINCT(__float128, _Float128) DISTINCT(__float128, _Float32) DISTINCT(__float128, _Float64)
+DISTINCT(__float128, long double) DISTINCT(__float128, double)
+#endif
+#if HAS_F16 && HAS_GNU128
+DISTINCT(__float128, _Float16) DISTINCT(__float128, __bf16)
+#endif
+int main() {
+    // one static per type: each first call is 1
+    if (count<float>() != 1 || count<double>() != 1 || count<long double>() != 1) return 50;
+    if (count<_Float32>() != 1 || count<_Float64>() != 1 || count<_Float128>() != 1) return 51;
+#if HAS_F16
+    if (count<_Float16>() != 1 || count<__bf16>() != 1) return 52;
+#endif
+#if HAS_GNU128
+    if (count<__float128>() != 1) return 53;
+#endif
+    // each type's own overload
+    if (f(1.0f) != 1 || f(1.0) != 2 || f(1.0L) != 3) return 54;
+    if (f(1.0f32) != 4 || f(1.0f64) != 5 || f(1.0f128) != 6) return 55;
+#if HAS_F16
+    if (f(1.0f16) != 7 || f(1.0bf16) != 8) return 56;
+#endif
+#if HAS_GNU128
+    if (f((__float128)1) != 9) return 57;
+#endif
+    // a body per type, in that type's format: 1 + 2^-112 halves exactly
+    // in binary128, whatever ran before it
+    _Float32 a = half((_Float32)3);
+    if (a != 1.5f32) return 58;
+    _Float128 q = half((_Float128)1 + 0x1p-112f128);
+    if (q != (_Float128)0.5 + 0x1p-113f128) return 59;
+#if HAS_GNU128
+    __float128 g = half((__float128)1 + (__float128)0x1p-112f128);
+    if (g != (__float128)0.5 + (__float128)0x1p-113f128) return 60;
+#endif
+    return 42;
+}
