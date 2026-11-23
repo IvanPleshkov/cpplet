@@ -127,17 +127,46 @@ template <> struct Fmt<std::float128_t> {
 };
 #endif
 
+// The C library's fma, called through a volatile pointer: `std::fma`
+// lets the compiler swap the two factors (multiplication commutes — g++
+// -O2 does for binary128), and of two NaN factors with equal payloads
+// the library returns the FIRST, so the swap changes the answer. The
+// oracle measures the library, not the compiler's operand order.
+static float host_fma(float a, float b, float c) {
+    static float (*volatile f)(float, float, float) = ::fmaf;
+    return f(a, b, c);
+}
+static double host_fma(double a, double b, double c) {
+    static double (*volatile f)(double, double, double) = ::fma;
+    return f(a, b, c);
+}
+static long double host_fma(long double a, long double b, long double c) {
+    static long double (*volatile f)(long double, long double, long double) = ::fmal;
+    return f(a, b, c);
+}
+#ifdef SOFTMATH_Q128
+static std::float128_t host_fma(std::float128_t a, std::float128_t b, std::float128_t c) {
+    static _Float128 (*volatile f)(_Float128, _Float128, _Float128) = ::fmaf128;
+    return f(a, b, c);
+}
+#endif
+
 template <class T> static bool same(T a, T b) {
     const SoftFloat x = Fmt<T>::S(a), y = Fmt<T>::S(b);
     return x.se == y.se && x.sig == y.sig;
 }
-// The fraction of a NaN below its quiet bit (its payload).
-template <class T> static uint64_t payload(T v) {
+// The fraction of a NaN below its quiet bit (its payload), every width
+// (binary128's is 111 bits: a 64-bit mask would be a shift past its width).
+template <class T> static Wide payload(T v) {
     const SoftFloat x = Fmt<T>::S(v);
     const int p = std::numeric_limits<T>::digits;
-    return x.sig.lo & ((1ull << (p - 2)) - 1);
+    return wide_and(x.sig, soft_mask(p - 2));
 }
-// A result agrees with glibc's. x87: bit for bit. binary32 / binary64: bit
+// A result agrees with glibc's. x87 and binary128: bit for bit, a NaN's
+// sign, quietness and payload included — glibc's x87 code and its ldbl-128
+// *f128 code are the C library each target's description states
+// (target::NanRules; binary128's measured against glibc by
+// tools/quad-oracle.sh). binary32 / binary64: bit
 // for bit unless glibc's result is a NaN — glibc's SSE code picks a NaN's
 // sign, its quietness and which of two NaN operands survives by the
 // compiled operand order (pow keeps or drops the sign by path, nearbyint
@@ -146,12 +175,14 @@ template <class T> static uint64_t payload(T v) {
 // carrying the payload of one NaN operand (0 when none was a NaN).
 template <class T> static bool agrees(T h, T s, T a, T b, T c) {
     if (same(h, s)) return true;
-    if (Fmt<T>::f == FloatFormat::X87DoubleExtended || !std::isnan(h) || !std::isnan(s)) return false;
-    const uint64_t ps = payload(s);
+    if (Fmt<T>::f == FloatFormat::X87DoubleExtended || Fmt<T>::f == FloatFormat::IEEEQuad
+        || !std::isnan(h) || !std::isnan(s))
+        return false;
+    const Wide ps = payload(s);
     bool any = false;
     for (T in : {a, b, c})
         if (std::isnan(in)) { any = true; if (payload(in) == ps) return true; }
-    return !any && ps == 0;
+    return !any && ps.is_zero();
 }
 
 static std::mt19937_64 rng(2346);
@@ -359,7 +390,7 @@ template <class T> static long exact_ops(long cases) {
         {"frexp", SoftMathOp::Frexp, false, [](T a, T, T, int64_t* i) { int e = 0; T r = std::frexp(a, &e); *i = e; return r; }},
         {"ilogb", SoftMathOp::Ilogb, true, [](T a, T, T, int64_t* i) { *i = std::ilogb(a); return T(0); }},
         {"modf", SoftMathOp::ModfFrac, false, [](T a, T, T, int64_t*) { T ip; return std::modf(a, &ip); }},
-        {"fma", SoftMathOp::Fma, false, [](T a, T b, T c, int64_t*) { return std::fma(a, b, c); }},
+        {"fma", SoftMathOp::Fma, false, [](T a, T b, T c, int64_t*) { return host_fma(a, b, c); }},
         {"remquo", SoftMathOp::Remquo, false, [](T a, T b, T, int64_t* i) { int q = 0; T r = std::remquo(a, b, &q); *i = q; return r; }},
         {"fpclassify", SoftMathOp::Fpclassify, true, [](T a, T, T, int64_t* i) {
              int c = std::fpclassify(a); *i = c == FP_ZERO ? 0 : c == FP_INFINITE ? 1 : c == FP_NAN ? 2 : c == FP_SUBNORMAL ? 3 : 4; return T(0); }},
@@ -398,22 +429,28 @@ template <class T> static long exact_ops(long cases) {
             const T h = e.host(a, b, c, &hi);
             const T s = soft<T>(e.op, a, b, c, 64, &si);
             bool ok;
-            // llrint / llround of a NaN, an infinity or a value past
-            // long long: an unspecified value (C 7.12.9.5). x87's
-            // conversion gives the "integer indefinite", which the x87 /
-            // SSE comparisons pin; binary128's is a software conversion
-            // whose value is each target's (#2300 T6 S5, nan-oracle).
-            const bool unspecified_int =
-                Fmt<T>::f == FloatFormat::IEEEQuad
-                && (e.op == SoftMathOp::Lrint || e.op == SoftMathOp::Lround)
-                && (!std::isfinite(a) || std::fabs(a) >= std::ldexp(T(1), 63) - 1);
+            // llrint / llround whose correctly rounded value does not fit
+            // `long long` (a NaN, an infinity, or |round(a)| > 2^63): C
+            // leaves the value unspecified (7.12.9.5). glibc's binary128
+            // code saturates by sign — except that a value which only
+            // rounds past 2^63 wraps to LLONG_MIN — where x87's integer
+            // indefinite is always LLONG_MIN; which a target gives is
+            // T6 S5's per-target fact. Every result that fits, LLONG_MIN
+            // and LLONG_MAX themselves included, is compared.
+            bool unspecified_int = false;
+            if (Fmt<T>::f == FloatFormat::IEEEQuad
+                && (e.op == SoftMathOp::Lrint || e.op == SoftMathOp::Lround)) {
+                const T r = e.op == SoftMathOp::Lrint ? std::rint(a) : std::round(a);
+                unspecified_int = !std::isfinite(a) || r < -std::ldexp(T(1), 63)
+                                  || r >= std::ldexp(T(1), 63);
+            }
             if (unspecified_int) ok = true;
             else if (e.int_result) ok = hi == si;
             else ok = agrees(h, s, a, b, c) && (e.op != SoftMathOp::Frexp || std::isnan(a) || std::isinf(a) || a == 0 || hi == si)
                       && (e.op != SoftMathOp::Remquo || std::isnan(h) || hi == si);
             if (!ok) {
-                if (nb < 6) std::printf("%s %s(%La, %La, %La): soft %s [%" PRId64 "] host %s [%" PRId64 "]\n", Fmt<T>::tag, e.name,
-                                        (long double)a, (long double)b, (long double)c,
+                if (nb < 6) std::printf("%s %s(%s, %s, %s): soft %s [%" PRId64 "] host %s [%" PRId64 "]\n", Fmt<T>::tag, e.name,
+                                        Fmt<T>::hex(a).c_str(), Fmt<T>::hex(b).c_str(), Fmt<T>::hex(c).c_str(),
                                         Fmt<T>::hex(s).c_str(), si, Fmt<T>::hex(h).c_str(), hi);
                 ++nb;
             }

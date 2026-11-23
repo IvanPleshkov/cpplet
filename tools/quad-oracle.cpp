@@ -114,10 +114,152 @@ static void check(const char* what, Q got, Q want, Q a, Q b, Q c = 0) {
     ++bad;
 }
 
+// A binary128 from its fields (fraction masked to 112 bits).
+static Q mk(int sign, int E, Wide frac) {
+    frac.hi &= (std::uint64_t{1} << 48) - 1;
+    frac.hi |= (static_cast<std::uint64_t>(E) << 48) | (static_cast<std::uint64_t>(sign) << 63);
+    return qof(frac);
+}
+// A random fraction, often with structured low bits (zero, all-ones,
+// a set last bit): where rounding and sticky bits are decided.
+static Wide rfrac() {
+    Wide w = Wide::from_words(rng(), rng());
+    switch (rng() % 6) {
+    case 0: w.lo = 0; break;
+    case 1: w.lo &= ~0xffffffffull; break;
+    case 2: w.lo |= 1; break;
+    case 3: w = Wide::from_words(rng() % 4 ? ~0ull : 0, ~0ull); break;
+    default: break;
+    }
+    return w;
+}
+// The same NaN with its sign and / or quiet bit changed: two NaN operands
+// of EQUAL payload, where the propagation rule's tie decides (#2300 T6
+// S3 review: random payloads never tie, and the tie rule went unchecked).
+static Q nan_twin(Q a) {
+    Wide w = qbits(a);
+    if (rng() & 1) w.hi ^= std::uint64_t{1} << 63;
+    if (rng() & 1) w.hi ^= std::uint64_t{1} << 47;
+    if ((w.hi & ((std::uint64_t{1} << 48) - 1)) == 0 && w.lo == 0) w.hi |= std::uint64_t{1} << 47;
+    return qof(w);
+}
+static void check_bits(const char* what, std::uint64_t got, std::uint64_t want, Q a) {
+    ++cases;
+    if (got == want) return;
+    if (bad_by_op[what]++ < 3)
+        std::printf("  %s(%s): engine %016" PRIx64 ", host %016" PRIx64 "\n", what, hx(a).c_str(), got, want);
+    ++bad;
+}
+
+// The exact truncation of a finite a and whether it fits 128 bits of the
+// signedness — the contract of soft_to_wide ([conv.fpint]/1), computed
+// from the encoding, not through a host conversion (UB out of range).
+static bool trunc_fits(Q a, bool sgn, Wide& out) {
+    const Wide w = qbits(a);
+    const int E = static_cast<int>((w.hi >> 48) & 0x7fff);
+    const bool neg = (w.hi >> 63) != 0;
+    if (E < 16383) { out = Wide{}; return true; }   // |a| < 1
+    const int e = E - 16383;                         // the leading bit's weight
+    if (e > 127) return false;
+    Wide m = Wide::from_words(w.lo, (w.hi & ((std::uint64_t{1} << 48) - 1)) | (std::uint64_t{1} << 48));
+    m = e >= 112 ? wide_shl(m, static_cast<unsigned>(e - 112)) : wide_lshr(m, static_cast<unsigned>(112 - e));
+    if (neg) {
+        if (!sgn) return false;                        // |a| >= 1, negative
+        const Wide lim = Wide::from_words(0, std::uint64_t{1} << 63);
+        if (wide_ult(lim, m)) return false;
+        out = wide_neg(m);
+        return true;
+    }
+    if (sgn && m.is_negative()) return false;
+    out = m;
+    return true;
+}
+
+static int run_conv(long n) {
+    for (long i = 0; i < n; ++i) {
+        // a binary128 of any class, NaNs one draw in five
+        volatile Q a = (rng() % 5 == 0) ? mk(rng() & 1, 0x7fff, rfrac()) : any();
+        if (rng() % 3 == 0) a = mk(rng() & 1, static_cast<int>(rng() % 0x7fff), rfrac());
+        const SoftFloat sa = S(a);
+        // to binary64 / binary32 / x87, rounded once — every bit, NaNs
+        // (sign, quiet bit, payload) included
+        const double d = (double)a;
+        std::uint64_t db; std::memcpy(&db, &d, 8);
+        check_bits("to_double", soft_to_ieee(sa, FloatFormat::IEEEDouble), db, a);
+        const float f = (float)a;
+        std::uint32_t fb; std::memcpy(&fb, &f, 4);
+        check_bits("to_float", soft_to_ieee(sa, FloatFormat::IEEESingle), fb, a);
+        const long double ld = (long double)a;
+        unsigned char lb[16] = {0}; std::memcpy(lb, &ld, 10);
+        std::uint64_t lsig; std::uint16_t lse; std::memcpy(&lsig, lb, 8); std::memcpy(&lse, lb + 8, 2);
+        const SoftFloat sx = soft_convert(sa, FloatFormat::X87DoubleExtended);
+        check_bits("to_x87.sig", sx.sig.lo, lsig, a);
+        check_bits("to_x87.se", sx.se, lse, a);
+        // from binary32 / binary64: any bits, NaNs included (exact)
+        const std::uint32_t r32 = static_cast<std::uint32_t>(rng()) | ((rng() % 4 == 0) ? 0x7f800000u : 0u);
+        float f2; std::memcpy(&f2, &r32, 4);
+        check("from_float", L(soft_from_ieee(QF, r32, soft_binary32_params(), FloatFormat::IEEESingle)), (Q)f2, 0, 0);
+        std::uint64_t r64 = rng();
+        if (rng() % 4 == 0) r64 |= 0x7ff0000000000000ull;
+        double d2; std::memcpy(&d2, &r64, 8);
+        check("from_double", L(soft_from_ieee(QF, r64, soft_binary64_params(), FloatFormat::IEEEDouble)), (Q)d2, 0, 0);
+        // from x87: every VALID encoding — normals (J set), denormals and
+        // zeros (E 0, J clear), infinities and NaNs. The invalid ones
+        // (unnormal, pseudo-NaN / -infinity) are the engine's "real
+        // indefinite", which the x87 unit raises on; a pseudo-denormal
+        // (E 0, J set) is read as the hardware reads it, where libgcc's
+        // __extendxftf2 differs — an S4 decision (target-abi.md §8.1).
+        std::uint64_t xs = rng() | (std::uint64_t{1} << 63);
+        std::uint16_t xe = static_cast<std::uint16_t>(rng());
+        if (rng() % 5 == 0) xe = static_cast<std::uint16_t>((xe & 0x8000) | 0x7fff);
+        if (rng() % 5 == 0 || (xe & 0x7fff) == 0) { xe &= 0x8000; xs &= ~(std::uint64_t{1} << 63); }
+        long double x; unsigned char xb[16] = {0};
+        std::memcpy(xb, &xs, 8); std::memcpy(xb + 8, &xe, 2); std::memcpy(&x, xb, 16);
+        SoftReg xr; xr.sig = xs; xr.se = xe; xr.fmt = FloatFormat::X87DoubleExtended;
+        check("from_x87", L(soft_convert(soft_of_reg(xr), QF)), (Q)x, 0, 0);
+        // integers -> binary128, every width and signedness (rounded once)
+        const std::int64_t i64 = (std::int64_t)rng() >> (rng() % 64);
+        check("from_i64", L(soft_from_wide(QF, Wide::from_i64(i64), true)), (Q)i64, 0, 0);
+        const std::uint64_t u64 = rng() >> (rng() % 64);
+        check("from_u64", L(soft_from_wide(QF, Wide::from_u64(u64), false)), (Q)u64, 0, 0);
+        const __int128 i128 = (__int128)(((unsigned __int128)rng() << 64) | rng()) >> (rng() % 128);
+        Wide wi; std::memcpy(&wi, &i128, 16);
+        check("from_i128", L(soft_from_wide(QF, wi, true)), (Q)i128, 0, 0);
+        const unsigned __int128 u128 = (((unsigned __int128)rng() << 64) | rng()) >> (rng() % 128);
+        Wide wu; std::memcpy(&wu, &u128, 16);
+        check("from_u128", L(soft_from_wide(QF, wu, false)), (Q)u128, 0, 0);
+        // binary128 -> integers: the exact truncation where it fits, a
+        // refusal where it does not (NaN, infinity, out of range), both
+        // signednesses; the 64-bit conversions are the 128-bit one's low
+        // word where the value fits 64 bits (checked against the host)
+        const Q t = (rng() % 3 == 0) ? (Q)(rng() % 2 ? 1 : -1) * ldexpq(1, (int)(rng() % 130)) + (Q)((int)(rng() % 5) - 2)
+                                     : (Q)a;
+        const SoftFloat st = S(t);
+        for (int sg = 0; sg < 2; ++sg) {
+            Wide want, got;
+            const bool fin = !is_nan(t) && !__builtin_isinf(t);
+            const bool fits = fin && trunc_fits(t, sg != 0, want);
+            const bool ok = soft_to_wide(st, sg != 0, got);
+            ++cases;
+            if (ok != fits || (fits && got != want)) {
+                if (bad_by_op[sg ? "to_i128" : "to_u128"]++ < 3)
+                    std::printf("  %s(%s): engine %s %016" PRIx64 "%016" PRIx64 ", want %s %016" PRIx64 "%016" PRIx64 "\n",
+                                sg ? "to_i128" : "to_u128", hx(t).c_str(), ok ? "ok" : "refused", got.hi, got.lo,
+                                fits ? "ok" : "refused", want.hi, want.lo);
+                ++bad;
+            }
+            if (fits && sg && fabsq(t) < 0x1p63Q) check_bits("to_i64", got.lo, (std::uint64_t)(long long)t, t);
+            if (fits && !sg && t < 0x1p64Q) check_bits("to_u64", got.lo, (unsigned long long)t, t);
+        }
+    }
+    return 0;
+}
+
 static int run_arith(long n) {
     const target::NanRules R = rules(QF);
     for (long i = 0; i < n; ++i) {
         volatile Q a = any(), b = any();
+        if (is_nan(a) && rng() % 3 == 0) b = nan_twin(a);   // a payload tie
         const SoftFloat sa = S(a), sb = S(b);
         check("add", L(soft_add(QF, R, sa, sb, false)), a + b, a, b);
         check("sub", L(soft_add(QF, R, sa, sb, true)), a - b, a, b);
@@ -127,65 +269,6 @@ static int run_arith(long n) {
         const int h = a < b ? -1 : a > b ? 1 : a == b ? 0 : 2;
         ++cases;
         if (c != h) { if (bad < 25) std::printf("  cmp(%s, %s): %d vs %d\n", hx(a).c_str(), hx(b).c_str(), c, h); ++bad; }
-    }
-    return 0;
-}
-
-static int run_conv(long n) {
-    for (long i = 0; i < n; ++i) {
-        volatile Q a = any();
-        const SoftFloat sa = S(a);
-        // to binary64 / binary32 / x87 (rounded once)
-        const double d = (double)a;
-        std::uint64_t db; std::memcpy(&db, &d, 8);
-        ++cases;
-        if (soft_to_ieee(sa, FloatFormat::IEEEDouble) != db && !(is_nan(a) && std::isnan(d)
-                && (soft_to_ieee(sa, FloatFormat::IEEEDouble) | (1ull << 51)) == (db | (1ull << 51)))) {
-            if (bad < 25) std::printf("  to_double(%s): %016" PRIx64 " vs %016" PRIx64 "\n", hx(a).c_str(),
-                                      soft_to_ieee(sa, FloatFormat::IEEEDouble), db);
-            ++bad;
-        }
-        const float f = (float)a;
-        std::uint32_t fb; std::memcpy(&fb, &f, 4);
-        ++cases;
-        if ((std::uint32_t)soft_to_ieee(sa, FloatFormat::IEEESingle) != fb && !(is_nan(a))) {
-            if (bad < 25) std::printf("  to_float(%s)\n", hx(a).c_str());
-            ++bad;
-        }
-        const long double ld = (long double)a;
-        const SoftFloat sx = soft_convert(sa, FloatFormat::X87DoubleExtended);
-        unsigned char lb[16] = {0}; std::memcpy(lb, &ld, 10);
-        std::uint64_t lsig; std::uint16_t lse; std::memcpy(&lsig, lb, 8); std::memcpy(&lse, lb + 8, 2);
-        ++cases;
-        if ((sx.sig.lo != lsig || sx.se != lse) && !is_nan(a)) {
-            if (bad < 25) std::printf("  to_x87(%s)\n", hx(a).c_str());
-            ++bad;
-        }
-        // from binary64 / x87 (exact)
-        std::uint64_t r = rng();
-        double d2; std::memcpy(&d2, &r, 8);
-        if (!std::isnan(d2)) {
-            check("from_double", L(soft_from_ieee(QF, r, soft_binary64_params(), FloatFormat::IEEEDouble)),
-                  (Q)d2, (Q)d2, 0);
-        }
-        // integers
-        const std::int64_t i64 = (std::int64_t)rng() >> (rng() % 64);
-        check("from_i64", L(soft_from_wide(QF, Wide::from_i64(i64), true)), (Q)i64, 0, 0);
-        const __int128 i128 = (__int128)(((unsigned __int128)rng() << 64) | rng()) >> (rng() % 128);
-        Wide wi; std::memcpy(&wi, &i128, 16);
-        check("from_i128", L(soft_from_wide(QF, wi, true)), (Q)i128, 0, 0);
-        const unsigned __int128 u128 = (((unsigned __int128)rng() << 64) | rng()) >> (rng() % 128);
-        Wide wu; std::memcpy(&wu, &u128, 16);
-        check("from_u128", L(soft_from_wide(QF, wu, false)), (Q)u128, 0, 0);
-        // to integers (truncation), in range only (out of range is UB)
-        if (!is_nan(a) && !__builtin_isinf(a) && fabsq(a) < 1.0e38Q) {
-            Wide out;
-            const bool ok = soft_to_wide(sa, true, out);
-            const __int128 want = (__int128)a;
-            __int128 got; std::memcpy(&got, &out, 16);
-            ++cases;
-            if (!ok || got != want) { if (bad < 25) std::printf("  to_i128(%s)\n", hx(a).c_str()); ++bad; }
-        }
     }
     return 0;
 }
@@ -245,7 +328,10 @@ static void check_lib(const char* what, Q got, Q glibc, Q quadmath, Q a, Q b, Q 
 
 static int run_math(long n) {
     for (long i = 0; i < n; ++i) {
-        const Q a = any(), b = any(), c = any();
+        const Q a = any();
+        Q b = any(), c = any();
+        if (is_nan(a) && rng() % 3 == 0) b = nan_twin(a);   // a payload tie
+        if (is_nan(a) && rng() % 3 == 0) c = nan_twin(a);
         const G ga = g(a), gb = g(b), gc = g(c);
         check_lib("sqrt", soft1(SoftMathOp::Sqrt, a), q(sqrtf128(ga)), sqrtq(a), a, 0);
         check_lib("fma", soft3(SoftMathOp::Fma, a, b, c), q(fmaf128(ga, gb, gc)), fmaq(a, b, c), a, b, c);
@@ -369,13 +455,267 @@ static int run_text(long n) {
     return 0;
 }
 
+// ---- targeted cases (#2300 T6 S3 review: the reviewer's probe, folded
+// in — random operands of every class rarely reach a sticky bit 200
+// binades down, a subnormal boundary or an fma midpoint)
+
+// + - * / where rounding is decided: exponent differences 0..261 (every
+// alignment shift, past the 113-bit significand and its guard bits),
+// operands near the subnormal range, products and quotients whose result
+// exponent sits at the subnormal and overflow boundaries, exact
+// quotients, and sqrt of the same operands against glibc.
+static void arith_edges(long n) {
+    const target::NanRules& R = rules(QF);
+    for (long i = 0; i < n; ++i) {
+        int Ea = 1 + static_cast<int>(rng() % 0x7ffe);
+        if (rng() % 4 == 0) Ea = 1 + static_cast<int>(rng() % 300);   // near subnormal
+        const int d = static_cast<int>(rng() % 262);
+        int Eb = Ea - d; if (Eb < 0) Eb = 0;
+        volatile Q a = mk(rng() & 1, Ea, rfrac()), b = mk(rng() & 1, Eb, rfrac());
+        if (rng() & 1) { volatile Q t = a; a = b; b = t; }
+        check("add.edge", L(soft_add(QF, R, S(a), S(b), false)), a + b, a, b);
+        check("sub.edge", L(soft_add(QF, R, S(a), S(b), true)), a - b, a, b);
+    }
+    for (long i = 0; i < n; ++i) {
+        const int target = (rng() & 1) ? static_cast<int>(rng() % 260) - 130 : 0x7ffe - static_cast<int>(rng() % 6) + 3;
+        const int Ea = 1 + static_cast<int>(rng() % 0x7ffe);
+        int Eb = target - Ea + 16383; if (Eb < 0) Eb = 0; if (Eb > 0x7ffe) Eb = 0x7ffe;
+        volatile Q a = mk(rng() & 1, Ea, rfrac()), b = mk(rng() & 1, Eb, rfrac());
+        check("mul.edge", L(soft_mul(QF, R, S(a), S(b))), a * b, a, b);
+        int Ec = Ea + 16383 - target; if (Ec < 0) Ec = 0; if (Ec > 0x7ffe) Ec = 0x7ffe;
+        volatile Q c = mk(rng() & 1, Ec, rfrac());
+        check("div.edge", L(soft_div(QF, R, S(a), S(c))), a / c, a, c);
+        volatile Q p = a * b;
+        check("div.exact", L(soft_div(QF, R, S(p), S(b))), p / b, p, b);
+        SoftMathResult r;
+        soft_math(static_cast<int>(SoftMathOp::Sqrt), S(a), S(a), S(a), 0, R, r);
+        G ga; std::memcpy(&ga, (const void*)&a, 16);
+        G gs = sqrtf128(ga); Q qs; std::memcpy(&qs, &gs, 16);
+        check("sqrt.edge", L(r.f), qs, a, 0);
+    }
+}
+
+// fma: x * y an exact midpoint between two binary128 values (x = 1 +
+// 2^-k, y = 1 + 2^-(113-k)) with an addend of ±tiny or 0, and products
+// nearly cancelled by the addend; against glibc's fmaf128, through a
+// volatile pointer (the compiler may swap a commutative call's factors).
+static void fma_edges(long n) {
+    static _Float128 (*volatile fmaf)(_Float128, _Float128, _Float128) = ::fmaf128;
+    for (long i = 0; i < n; ++i) {
+        const int k = 1 + static_cast<int>(rng() % 111);
+        volatile Q x = 1 + ldexpq(1, -k), y = 1 + ldexpq(1, -(113 - k));
+        if (rng() & 1) x = -x;
+        x = ldexpq(x, static_cast<int>(rng() % 200) - 100);
+        volatile Q z = (rng() % 3 == 0) ? (Q)0
+                                        : ldexpq((Q)(1 + rng() % 1000), -static_cast<int>(rng() % 400) - 150);
+        if (rng() & 1) z = -z;
+        G gx, gy, gz; std::memcpy(&gx, (const void*)&x, 16); std::memcpy(&gy, (const void*)&y, 16);
+        std::memcpy(&gz, (const void*)&z, 16);
+        check("fma.midpoint", soft3(SoftMathOp::Fma, x, y, z), q(fmaf(gx, gy, gz)), x, y, z);
+        volatile Q a = mk(rng() & 1, 16383 + static_cast<int>(rng() % 64), rfrac());
+        volatile Q b = mk(rng() & 1, 16383 - static_cast<int>(rng() % 64), rfrac());
+        volatile Q pr = a * b;
+        volatile Q c = -pr + ((rng() & 1) ? ldexpq(1, -static_cast<int>(rng() % 260)) : (Q)0);
+        G ga, gb, gc; std::memcpy(&ga, (const void*)&a, 16); std::memcpy(&gb, (const void*)&b, 16);
+        std::memcpy(&gc, (const void*)&c, 16);
+        check("fma.cancel", soft3(SoftMathOp::Fma, a, b, c), q(fmaf(ga, gb, gc)), a, b, c);
+    }
+}
+
+// Every domain error and special operand of the <cmath> functions, bit
+// for bit against glibc's *f128: which NaN, its sign (glibc's ldbl-128
+// code GENERATES the default NaN — negative on x86 — where its other
+// formats return the positive constant), its quietness.
+static void domain_cases() {
+    const Q inf = __builtin_infq(), z = 0;
+    const Q snan = qof(Wide::from_words(1, 0x7fff000000000000ull));
+    const Q qnan = qof(Wide::from_words(5, 0x7fff800000000000ull));
+    // `NAN` itself (payload 0): where an invalid operation's default NaN
+    // meets a NaN operand of the SAME payload, the tie rule decides
+    const Q nan0 = qof(Wide::from_words(0, 0x7fff800000000000ull));
+    const Q xs[] = {-1, -2, 2, -inf, inf, z, -z, snan, -snan, qnan, -qnan, nan0, -nan0, 0.5Q, -0.5Q, -1.5Q};
+    struct F1 { const char* name; SoftMathOp op; _Float128 (*f)(_Float128); };
+    const F1 fs[] = {{"log", SoftMathOp::Log, logf128}, {"log2", SoftMathOp::Log2, log2f128},
+                     {"log10", SoftMathOp::Log10, log10f128}, {"log1p", SoftMathOp::Log1p, log1pf128},
+                     {"sqrt", SoftMathOp::Sqrt, sqrtf128}, {"asin", SoftMathOp::Asin, asinf128},
+                     {"acos", SoftMathOp::Acos, acosf128}, {"acosh", SoftMathOp::Acosh, acoshf128},
+                     {"atanh", SoftMathOp::Atanh, atanhf128}, {"sin", SoftMathOp::Sin, sinf128},
+                     {"cos", SoftMathOp::Cos, cosf128}, {"tan", SoftMathOp::Tan, tanf128},
+                     {"tgamma", SoftMathOp::Tgamma, tgammaf128}, {"lgamma", SoftMathOp::Lgamma, lgammaf128},
+                     {"exp", SoftMathOp::Exp, expf128}, {"erf", SoftMathOp::Erf, erff128},
+                     {"atan", SoftMathOp::Atan, atanf128}, {"cbrt", SoftMathOp::Cbrt, cbrtf128}};
+    for (const F1& f : fs)
+        for (Q x : xs) {
+            const Q want = q(f.f(g(x)));
+            const Q got = soft1(f.op, x);
+            // a finite value is the softmath oracle's (ulps against mpmath);
+            // a special result — NaN, infinity, zero — is exact
+            if (!is_nan(want) && !__builtin_isinf(want) && want != 0 && !is_nan(got)) continue;
+            check((std::string("domain.") + f.name).c_str(), got, want, x, 0);
+        }
+    const Q ys[] = {-2, 0.5Q, 2, z, -z, inf, -inf, snan, qnan, -qnan, nan0, -nan0};
+    for (Q x : xs)
+        for (Q y : ys) {
+            check("domain.pow", soft2(SoftMathOp::Pow, x, y), q(powf128(g(x), g(y))), x, y);
+            check("domain.fmod", soft2(SoftMathOp::Fmod, x, y), q(fmodf128(g(x), g(y))), x, y);
+            check("domain.remainder", soft2(SoftMathOp::Remainder, x, y), q(remainderf128(g(x), g(y))), x, y);
+            if (is_nan(x) || is_nan(y) || __builtin_isinf(x) || __builtin_isinf(y))
+                check("domain.atan2", soft2(SoftMathOp::Atan2, x, y), q(atan2f128(g(x), g(y))), x, y);
+            for (Q w : {(Q)1, z, inf, -inf, qnan, snan, nan0, -nan0})
+                check("domain.fma", soft3(SoftMathOp::Fma, x, y, w), q(fmaf128(g(x), g(y), g(w))), x, y, w);
+        }
+}
+
+// llrint / llround where the result still fits `long long`: around
+// ±2^63, LLONG_MIN and values that round to LLONG_MAX included; past it
+// the value is unspecified (C 7.12.9.5) and not compared.
+static void llrint_edges() {
+    const Q xs[] = {-0x1p63Q, -0x1p63Q + 0.25Q, -0x1p63Q + 0.5Q, -0x1p63Q + 1, 0x1p63Q - 1, 0x1p63Q - 1.25Q,
+                    0x1p63Q - 1.5Q, 0x1p63Q - 1 + 0.25Q, 0x1p63Q - 2, 0.5Q, -0.5Q, 1.5Q, 2.5Q, -2.5Q};
+    for (Q x : xs)
+        for (int op : {static_cast<int>(SoftMathOp::Lrint), static_cast<int>(SoftMathOp::Lround)}) {
+            SoftMathResult r;
+            soft_math(op, S(x), S(x), S(x), 64, rules(QF), r);
+            const long long want = op == static_cast<int>(SoftMathOp::Lrint) ? llrintf128(g(x)) : llroundf128(g(x));
+            ++cases;
+            if (r.i != want) {
+                if (bad_by_op["llrint.edge"]++ < 3)
+                    std::printf("  %s(%s): engine %" PRId64 ", glibc %lld\n",
+                                op == static_cast<int>(SoftMathOp::Lrint) ? "llrint" : "llround", hx(x).c_str(),
+                                r.i, want);
+                ++bad;
+            }
+        }
+}
+
+// Decimal and hexadecimal spellings at the edges: the subnormal and
+// overflow boundaries, exact halfway points (decimal and hex), long
+// digit strings, NaN payloads; and the printf forms of the special and
+// boundary values at every precision class.
+static void text_edges() {
+    const char* strs[] = {
+        "1e-4966", "6.4751751194380251109244389582276465524996e-4966", "3.2375875597190125554622194791138232762e-4966",
+        "3.2375875597190125554622194791138232763e-4966", "1.18973149535723176508575932662800702e4932",
+        "1.189731495357231765085759326628007016196e4932", "1.1897314953572317650857593266280071308e4932",
+        "0x1.ffffffffffffffffffffffffffff8p16383", "0x1.ffffffffffffffffffffffffffff7ffffp16383", "0x1p-16494",
+        "0x1p-16495", "0x1.0000000000000000000000000000000001p-16495", "0x0.8p-16494",
+        "3.36210314311209350626267781732175260e-4932", "0.1", "1.000000000000000000000000000000000096296",
+        "1.0000000000000000000000000000000000962964972193617926527988971292463659",
+        "1.00000000000000000000000000000000009629649721936179265279889712924636592690955115", "-0", "inf", "-nan",
+        "nan(0x1234)", "nan(0xffffffffffffffffffffffffffff)", "123456789012345678901234567890123456789",
+        "340282366920938463463374607431768211455", "1e400", "1e-400", "2.5", "0x1.8p0",
+        "0x1.00000000000000000000000000008p0", "0x1.000000000000000000000000000080000001p0",
+        "0x1.00000000000000000000000000018p0", "0x0.000000000000000000000000000000000000001p0",
+        "0x00000.0000000000000000000000000000000000000000000000000000000000000000001ffffffffffffffffffffffffffff8p0",
+        "0x0.00008000000000000000000000000000000004p0", "0x0.0000800000000000000000000000000000000p0",
+        "0x123456789abcdef0123456789abcdef0123456789p0", "0x0.0000000000000000000000000000000000000000000000000001p-16380",
+        "0x1.ffffffffffffffffffffffffffff7p-16383", "0x1.ffffffffffffffffffffffffffff8p-16383",
+        "0.000000000000000000000000000000000000000001e-4900"};
+    for (const char* s : strs) {
+        SoftFloat v;
+        const bool ok = soft_parse(s, QF, v);
+        const Q want = strtoflt128(s, nullptr);
+        ++cases;
+        if (!ok || !same(L(v), want)) {
+            if (bad_by_op["parse.edge"]++ < 3)
+                std::printf("  parse(%s): %s vs %s\n", s, ok ? hx(L(v)).c_str() : "refused", hx(want).c_str());
+            ++bad;
+        }
+    }
+    const Q vs[] = {0, -0.0Q, __builtin_infq(), -__builtin_infq(), __builtin_nanq(""), -__builtin_nanq(""),
+                    ldexpq(1, -16494), ldexpq(3, -16494), FLT128_MAX, FLT128_MIN, 0.1Q, 1e4000Q, 9.5Q, 0.5Q, 1.5Q, 2.5Q};
+    for (Q v : vs)
+        for (const char* fm : {"e", "f", "g", "a"})
+            for (int p : {0, 1, 3, 17, 33, 36, 40, 60}) {
+                if (fm[0] == 'f' && fabsq(v) > 1e60Q && !__builtin_isinf(v)) continue;
+                char spec[32];
+                std::snprintf(spec, sizeof spec, "%%.%dQ%s", p, fm);
+                const std::string want = qfmt(spec, v);
+                const std::string got = soft_format(S(v), fm[0], p, fm[0] == 'a' ? kSoftFmtHexPrefix | kSoftFmtHexRaw : 0);
+                ++cases;
+                if (got != want) {
+                    if (bad_by_op["format.edge"]++ < 3)
+                        std::printf("  %s of %s: '%s' vs '%s'\n", spec, hx(v).c_str(), got.c_str(), want.c_str());
+                    ++bad;
+                }
+            }
+}
+
+// Exact decimal halfway points: for a binary128 a and its successor b,
+// the exact decimal (a + b) / 2, and the same a unit in its last place
+// above and below. Where rounding is decided by a sticky bit hundreds of
+// digits down (#2300 T6 S3 review: random 40-digit strings never land
+// there). a's exponent stays within ±60, so %.Ne prints a and b exactly.
+static bool digits_of(Q v, std::string& mant, int& exp10) {
+    const std::string t = qfmt("%.220Qe", v);          // d.ddd…e±XX, exact
+    const std::size_t e = t.find('e');
+    if (e == std::string::npos || t.size() < 4) return false;
+    mant = t.substr(0, 1) + t.substr(2, e - 2);           // drop the point
+    exp10 = std::atoi(t.c_str() + e + 1);
+    return true;
+}
+static void text_ties(long n) {
+    for (long i = 0; i < n; ++i) {
+        Q a = mk(0, 16383 + static_cast<int>(rng() % 121) - 60, rfrac());
+        const Q b = nextafterq(a, __builtin_infq());
+        std::string ma, mb;
+        int ea, eb;
+        if (!digits_of(a, ma, ea) || !digits_of(b, mb, eb) || ea != eb || ma.size() != mb.size()) continue;
+        // (A + B) / 2 on the digit strings: the sum, then halved
+        std::string sum(ma.size() + 1, '0');
+        int carry = 0;
+        for (std::size_t k = ma.size(); k-- > 0;) {
+            const int d = (ma[k] - '0') + (mb[k] - '0') + carry;
+            sum[k + 1] = static_cast<char>('0' + d % 10);
+            carry = d / 10;
+        }
+        sum[0] = static_cast<char>('0' + carry);
+        std::string half;
+        int rem = 0;
+        for (char c : sum) {
+            const int d = rem * 10 + (c - '0');
+            half.push_back(static_cast<char>('0' + d / 2));
+            rem = d % 2;
+        }
+        if (rem) half.push_back('5');
+        // half holds the digits of (A + B) / 2 with one leading position
+        // for the sum's carry: its value is 0.half * 10^(ea + 1) * … — spell
+        // it as an integer digit string times a power of ten
+        const int scale = ea - static_cast<int>(ma.size()) + 1;   // A = ma * 10^scale
+        std::string mid = half;
+        int mid_scale = scale;
+        if (static_cast<int>(half.size()) > static_cast<int>(sum.size())) --mid_scale;   // the appended 5
+        // above and below: one more digit, ±1
+        std::string up = mid + "1", down = mid;
+        int k = static_cast<int>(down.size()) - 1;
+        while (k >= 0 && down[k] == '0') { down[k] = '9'; --k; }
+        if (k < 0) continue;
+        down[k] = static_cast<char>(down[k] - 1);
+        down += "9";
+        const std::string forms[3] = {mid + "e" + std::to_string(mid_scale), up + "e" + std::to_string(mid_scale - 1),
+                                      down + "e" + std::to_string(mid_scale - 1)};
+        for (const std::string& s : forms) {
+            SoftFloat v;
+            const bool ok = soft_parse(s, QF, v);
+            const Q want = strtoflt128(s.c_str(), nullptr);
+            ++cases;
+            if (!ok || !same(L(v), want)) {
+                if (bad_by_op["parse.tie"]++ < 3)
+                    std::printf("  parse(%s…): %s vs %s\n", s.substr(0, 60).c_str(), ok ? hx(L(v)).c_str() : "refused",
+                                hx(want).c_str());
+                ++bad;
+            }
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "arith";
     const long n = argc > 2 ? std::atol(argv[2]) : 100000;
-    if (mode == "arith") run_arith(n);
+    if (mode == "arith") { run_arith(n); arith_edges(n); }
     else if (mode == "conv") run_conv(n);
-    else if (mode == "math") run_math(n);
-    else if (mode == "text") run_text(n);
+    else if (mode == "math") { run_math(n); fma_edges(n / 4); domain_cases(); llrint_edges(); }
+    else if (mode == "text") { run_text(n); text_edges(); text_ties(n / 10); }
     else { std::printf("unknown mode %s\n", mode.c_str()); return 2; }
     for (const auto& kv : bad_by_op) std::printf("  %-10s %ld disagree\n", kv.first.c_str(), kv.second);
     long differs = 0;
