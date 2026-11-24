@@ -315,6 +315,27 @@ bool class_has_declared_ctor(const Class* c);
 // element) — see the definition in lower_class_init.cpp.
 bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list);
 
+// #2300 T7d-2a review r5 / #2283 — the three facts the class-into-slot
+// checks are one-sided on, shared by the post-lowering verifier
+// (`verify_class_into_scalar_stores`, lower_byval.cpp) and the
+// no-viable-constructor proof (`no_ctor_provably_viable`,
+// lower_class_init.cpp) so the two cannot disagree (#1052).
+// `ir_value_type_is_certain`: the node's own shape fixes its type (a
+// construction, or a read of a variable / global / member / element
+// declared with it) — a call result's declared type is never trusted
+// (#2462). `class_converts_somehow`: the class has ANY conversion
+// function, own, inherited or a template, to any type.
+// `class_is_lambda_closure`: a lambda's closure type.
+bool ir_value_type_is_certain(const IrNode* v);
+bool class_converts_somehow(const Class* c);
+bool class_is_lambda_closure(const Class* c);
+// #2283 — no implicit conversion sequence takes an object of class `c`
+// (the caller has checked `c` has no conversion function) to class `p`:
+// unrelated by derivation, `p` declares no constructor template, and
+// none of `p`'s non-explicit converting constructors takes a `c` by a
+// standard conversion ([over.best.ics]/4: no second user-defined one).
+bool class_unreachable_from(Class* p, const Class* c);
+
 // #1488 — may the direct-initialisation whose argument holder is
 // `holder` (`T(e)` / `T t(e)`: an ArgList / ParenExpr; `T{e}` /
 // `T t{e}`: an InitList) reach `T`'s copy/move constructor through the
@@ -2142,6 +2163,15 @@ private:
     Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types);
     Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types,
                                const std::vector<const Node*>& arg_asts);
+    // #2283 — the same pick, with the refbind S5 [dcl.init.ref]/5 veto
+    // built from the lowered arguments (`arg_irs` lines up with
+    // `arg_asts`; a braced or null slot vetoes nothing), exactly as
+    // `select_init_ctor` builds it — so a heap `new T(…)` and a member
+    // constructor call order a `T(int&)` / `T(const int&)` tie by
+    // [over.ics.rank]/3.2.6 like a declared object does.
+    Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types,
+                               const std::vector<const Node*>& arg_asts,
+                               const std::vector<IrNodePtr>& arg_irs);
     static std::vector<std::size_t> brace_elem_counts(
         const std::vector<const Node*>& arg_asts);
 
@@ -2844,6 +2874,25 @@ private:
     // (`deleted_call_reported_`). One body for the ctor-call route and
     // the funnel (#1050 B5).
     void report_deleted_ctor_pick(const Node& site, const Function& ctor);
+    // #2283 / #2081 — every constructor route that found NO constructor
+    // for a non-aggregate used to fall back to something silent (a
+    // member-wise write, a forced wrong call, a bare `New`, a dropped
+    // mem-initializer). Where it is PROVABLE that no constructor of
+    // `cls` is viable for the lowered arguments (`no_ctor_provably_
+    // viable`), report "no matching constructor" once per `site` —
+    // deferred to the driver, so a body [temp.inst]/3 never
+    // instantiates is not blamed. Returns whether it reported.
+    bool report_no_viable_ctor(Class* cls,
+                               const std::vector<IrNodePtr>& arg_irs,
+                               const std::vector<const Node*>& arg_asts,
+                               const Node& site);
+    bool report_no_viable_copy_init(Class* cls, const IrNode& arg,
+                                    const Node& arg_ast, InitCategory cat,
+                                    const Node& site);
+    bool lowering_template_instance_body() const;
+    bool no_ctor_provably_viable(Class* cls,
+                                 const std::vector<IrNodePtr>& arg_irs,
+                                 const std::vector<const Node*>& arg_asts);
     // #1337 — the assignment twin of `report_deleted_ctor_pick`: report
     // the use of a deleted `operator=` (user `= delete` or the
     // [class.copy.assign]/7 deletion the synthesis recorded) and answer

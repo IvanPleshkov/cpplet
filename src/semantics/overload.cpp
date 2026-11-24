@@ -5256,6 +5256,49 @@ refbind::Category proven_rvalue_category(const Node& arg,
         && inferred->kind == NodeKind::PointerType) {
         return refbind::Category::PRValue;
     }
+    // #2283 — a BUILT-IN arithmetic, comparison, logical, bitwise or
+    // shift operator, unary `+ - ! ~` and postfix `++ --` yield a
+    // prvalue ([expr.arith.conv], [expr.add] … [expr.post.incr]). Asked
+    // only when no user-defined operator is pinned (the switch above
+    // answered `Builtin`) and the result type is a fundamental or a
+    // pointer, so a class operand an unresolved operator would have
+    // reached is never judged. `i + 1` must not bind `int&`.
+    if (!e->resolved_decl && inferred
+        && ((inferred->kind == NodeKind::BuiltinType
+             && inferred->keyword_id != KeywordId::Auto
+             && inferred->keyword_id != KeywordId::Decltype)
+            || inferred->kind == NodeKind::PointerType)) {
+        auto prvalue_binary = [](PunctuatorId p) {
+            switch (p) {
+            case PunctuatorId::Plus: case PunctuatorId::Minus:
+            case PunctuatorId::Star: case PunctuatorId::Slash:
+            case PunctuatorId::Percent: case PunctuatorId::Amp:
+            case PunctuatorId::Pipe: case PunctuatorId::Caret:
+            case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+            case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+            case PunctuatorId::Less: case PunctuatorId::Greater:
+            case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+            case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
+                return true;
+            default:
+                return false;
+            }
+        };
+        if (e->kind == NodeKind::BinaryOp && e->children.size() == 2
+            && prvalue_binary(e->punct_id)) {
+            return refbind::Category::PRValue;
+        }
+        if (e->kind == NodeKind::PostfixUnaryOp) {
+            return refbind::Category::PRValue;
+        }
+        if (e->kind == NodeKind::UnaryOp && e->children.size() == 1
+            && (e->punct_id == PunctuatorId::Plus
+                || e->punct_id == PunctuatorId::Minus
+                || e->punct_id == PunctuatorId::LogicalNot
+                || e->punct_id == PunctuatorId::Tilde)) {
+            return refbind::Category::PRValue;
+        }
+    }
     // The call node may carry the class (or the picked constructor) as
     // its pin; a FUNCTION pin that is not a constructor is a real call,
     // answered above.

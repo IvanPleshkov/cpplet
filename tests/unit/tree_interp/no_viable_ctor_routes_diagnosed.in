@@ -1,0 +1,26 @@
+// #2283 / #2081 — every construction route of a NON-aggregate `X` from
+// a `Y` that no constructor of `X` accepts (and that converts to
+// nothing) is ill-formed. Each route used to do something silent: a
+// forced call of the only arity-fitting constructor with the raw `Y`
+// (functional cast — 43, a non-null "pointer"), a bare allocation that
+// constructed nothing (`new`), a dropped mem-initializer, a relabelled
+// operand (`static_cast`). Each line below is one route and must be
+// diagnosed (clang rejects each).
+struct Y { int a; };
+struct X { int* p; X(int* q) : p(q) {} };
+struct H { X x; H(Y y) : x(y) {} };               // mem-initializer
+struct Z : X { Z(Y y) : X(y) {} };                // base mem-initializer
+X g(Y{7});                                        // namespace scope
+
+int main() {
+    Y y{7};
+    int r = 0;
+    r += X(y).p ? 1 : 0;                          // functional cast
+    X* h = new X(y);                              // new-expression
+    r += h->p ? 1 : 0;
+    r += static_cast<X>(y).p ? 1 : 0;             // static_cast
+    X d(y, 1);                                    // arity no ctor takes
+    H hh(y);
+    Z z(y);
+    return r + (d.p ? 1 : 0) + (hh.x.p ? 1 : 0) + (z.p ? 1 : 0) + (g.p ? 1 : 0);
+}

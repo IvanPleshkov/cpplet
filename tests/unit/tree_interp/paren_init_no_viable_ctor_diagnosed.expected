@@ -1,0 +1,1 @@
+<unknown>:9:5: error: no matching constructor for initialization of 'X' with argument types (Y): no constructor of 'X' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate

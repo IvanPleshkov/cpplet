@@ -1115,6 +1115,25 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                   ConvInit::Direct)) {
                     return conv;
                 }
+                // #2283 — neither conversion claimed an UNRELATED class
+                // operand (a base / derived pair keeps the restamp
+                // below): with no viable constructor of the target the
+                // cast is ill-formed, not a relabel of the operand.
+                if (conv && n.keyword_id != KeywordId::ReinterpretCast
+                    && n.keyword_id != KeywordId::ConstCast
+                    && !callable_select::class_is_base_of(
+                           target_type->class_def, inner_struct_t->class_def)
+                    && !callable_select::class_is_base_of(
+                           inner_struct_t->class_def, target_type->class_def)) {
+                    std::vector<IrNodePtr> one;
+                    one.push_back(std::move(conv));
+                    if (report_no_viable_ctor(target_type->class_def, one,
+                                              {n.children[1].get()}, n)) {
+                        return placeholder(n, "cast to class: no viable "
+                                              "constructor for the operand");
+                    }
+                    conv = std::move(one[0]);
+                }
             }
             // #2024 — a NON-class operand cast to a class:
             // `static_cast<C>(e)` is `C t(e);` ([expr.static.cast]/4)

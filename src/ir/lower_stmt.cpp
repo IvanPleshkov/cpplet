@@ -1951,8 +1951,33 @@ InitCategory Lowerer::implicit_move_category(const IrNode& expr,
                    ? InitCategory::Rvalue
                    : InitCategory::AsWritten;
     }
+    // #2283 r2 — an rvalue reference to a non-volatile SCALAR is an
+    // implicitly movable entity as well ([class.copy.elision]/3, P1825 /
+    // P2266): `R f(int&& r) { return r; }` binds `R(int&&)`. The arm used
+    // to admit a class referent only, so the operand read as an lvalue
+    // and `R(int&&)` was vetoed.
+    const auto referent_movable = [](const Variable& var) {
+        const TypePtr pt = var.type->pointee;
+        if (!pt) return false;
+        if (pt->kind == TypeKind::Struct) return true;
+        if (pt->kind != TypeKind::Int && pt->kind != TypeKind::Bool
+            && pt->kind != TypeKind::Float && pt->kind != TypeKind::Pointer) {
+            return false;
+        }
+        const Node* t = var.ast_back && !var.ast_back->children.empty()
+            ? var.ast_back->children[0].get() : nullptr;
+        if (!t) return false;
+        if (t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+            t = t->children[0].get();
+        }
+        for (const Node* q = t; q && q->kind == NodeKind::QualifiedType;
+             q = q->children.empty() ? nullptr : q->children[0].get()) {
+            if (q->keyword_id == KeywordId::Volatile) return false;
+        }
+        return true;
+    };
     if (v->type->kind == TypeKind::Reference && v->type->pointee
-        && v->type->pointee->kind == TypeKind::Struct
+        && referent_movable(*v)
         && callable_select::param_is_rvalue_ref(*v)
         && !(v->ast_back && !v->ast_back->children.empty()
              && value_category::is_const_qualified_type(
@@ -2309,6 +2334,13 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                        ConvInit::Copy,
                                        &operand,
                                        conv_cat);
+            // #2283 — still the raw operand where a class object belongs:
+            // ill-formed when no converting constructor can take it.
+            if (expr && ret_t->kind == TypeKind::Struct && ret_t->class_def
+                && expr->type && expr->type->kind != TypeKind::Struct) {
+                report_no_viable_copy_init(ret_t->class_def, *expr, operand,
+                                           conv_cat, n);
+            }
         }
         if (ret_t && ret_t->kind == TypeKind::Reference) {
             // C11 / P2748 / C++26 — diagnose when the returned

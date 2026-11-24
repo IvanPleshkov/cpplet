@@ -1,0 +1,35 @@
+// #2283 — [over.ics.rank]/4.4.4: of two derived-to-base conversions of
+// the same argument, the one to the MORE derived base is better. The
+// ctor scorer gives every base the same band, so `T(B)` and `T(M)` from
+// a `D : M : B` tied, NO constructor ran and the `D` image was written
+// into `T::k`. By value and by reference alike.
+struct B { int b = 1; };
+struct M : B { int m = 2; };
+struct D : M { int d = 3; };
+
+struct TV { int k; TV(B) : k(1) {} TV(M) : k(2) {} };
+struct TR { int k; TR(const B&) : k(1) {} TR(const M&) : k(2) {} };
+struct TX { int k; TX(B&&) : k(1) {} TX(M&&) : k(2) {} };
+struct T2 {
+    int k;
+    T2(const B&, int) : k(1) {}
+    T2(const M&, int) : k(2) {}
+};
+
+int main() {
+    D d;
+    TV a(d);
+    if (a.k != 2) return 50;
+    TR b(d);
+    if (b.k != 2) return 51;
+    TX c(static_cast<D&&>(d));
+    if (c.k != 2) return 52;
+    T2 e(d, 7);
+    if (e.k != 2) return 53;
+    TR* h = new TR(d);
+    int hk = h->k;
+    delete h;
+    if (hk != 2) return 54;
+    if (TV(d).k != 2) return 55;
+    return 42;
+}

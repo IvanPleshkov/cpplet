@@ -1,0 +1,15 @@
+// #2283 — the [over.ics.rank] tie-breaks must not crown a candidate
+// where the program is AMBIGUOUS: `P(int&, const int&)` vs
+// `P(const int&, int&)` from two `int` lvalues is better in one
+// position and worse in the other (clang: "call to constructor of 'P'
+// is ambiguous"). Loud, never a pick and never a member-wise write.
+struct P {
+    int k;
+    P(int&, const int&) : k(1) {}
+    P(const int&, int&) : k(2) {}
+};
+int main() {
+    int i = 0;
+    P p(i, i);
+    return p.k;
+}

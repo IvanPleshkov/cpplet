@@ -1,0 +1,41 @@
+// #2283 r3 — the "no matching constructor" proof must never fire on an
+// argument type it cannot pin. In the instance `A<A<int>>`, the
+// mem-initializer `t(T{})` initialises an `A<int>` from a prvalue
+// `A<int>` (a copy / move — valid; clang 42), but cpplet's substituted
+// AST lowers `T{}` as the enclosing `A<A<int>>`, and the proof reported
+// "no matching constructor for initialization of 'A<int>' with argument
+// types (A<A<int>>)". The proof now declines inside every template
+// instance body. (The mis-typed `T{}` itself is pre-existing: that
+// member is not initialised, which this test does not read.)
+// Corpus rows run/local/1192rv-base{,2,3}.cpp.
+struct B { int x; B() : x(1) {} B(int v) : x(v) {} };
+struct D : B { B make() { return B(3); } B b{7}; B c = B{9}; };
+template<class T> struct A { T t; A() : t(T{}) {} A(T v) : t(v) {} };
+template<class T> struct Idof { static int id() { return sizeof(T); } };
+struct E : A<int> {
+    using A::A;
+    A<int> f() { return A<int>(5); }
+    A<int> g() { return A<int>{}; }
+    int f2() { A<int> r(5); return r.t; }
+};
+struct E2 : A<A<int>> { int n() { return Idof<A<int>>::id(); } };
+struct Hid : B { int B() { return 11; } };
+int main() {
+    D d;
+    if (d.b.x != 7) return 50;
+    if (d.c.x != 9) return 51;
+    B mk = d.make();
+    if (mk.x != 3) return 52;
+    E e1;
+    if (e1.t != 0) return 53;
+    E e2(4);
+    if (e2.t != 4) return 54;               // inheriting ctor
+    if (e1.f().t != 5) return 55;
+    if (e1.g().t != 0) return 56;
+    if (e1.f2() != 5) return 57;
+    E2 z;
+    if (z.n() != (int)sizeof(A<int>)) return 58;
+    Hid h;
+    if (h.B() != 11) return 59;
+    return 42;
+}

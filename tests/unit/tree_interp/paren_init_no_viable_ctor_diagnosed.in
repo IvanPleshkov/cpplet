@@ -1,0 +1,11 @@
+// #2081 — direct-initialisation `X x(y)` with NO viable constructor (no
+// constructor of X takes a Y, Y converts to nothing) is ill-formed. It
+// used to be accepted silently and `y` was written member-wise into
+// `x.p`. clang: "no matching constructor for initialization of 'X'".
+struct Y { int a; };
+struct X { int* p; explicit X(int* q) : p(q) {} };
+int main() {
+    Y y{7};
+    X x(y);
+    return x.p ? 42 : 43;
+}

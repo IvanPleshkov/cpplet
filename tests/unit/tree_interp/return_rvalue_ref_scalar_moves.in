@@ -1,0 +1,17 @@
+// #2283 r2 — [class.copy.elision]/3 (P1825, P2266): a returned
+// id-expression naming an rvalue reference to a non-volatile object is
+// implicitly movable, a SCALAR referent included. `R f(int&& r) {
+// return r; }` binds `R(int&&)` (clang 42); cpplet read `r` as an lvalue,
+// vetoed `R(int&&)` and reported "no viable conversion".
+struct R { int v; R(int&& r) : v(r) {} };
+struct S { int v; };
+struct Q { int v; Q(S&& s) : v(s.v) {} };
+R f1(int&& r) { return r; }
+R f2() { int&& r = 42; return r; }
+Q g(S&& s) { return s; }
+int main() {
+    if (f1(42).v != 42) return 50;
+    if (f2().v != 42) return 51;
+    if (g(S{42}).v != 42) return 52;
+    return 42;
+}

@@ -1,0 +1,24 @@
+// #2283 — the valid neighbours of return_xvalue_nonconst_ref_ctor_
+// diagnosed: a static (not implicitly movable, an lvalue) binds
+// `R(int&)`, and a `const int&` constructor takes the xvalue.
+struct R {
+    int v;
+    R(int& r) : v(r) {}
+};
+struct C {
+    int v;
+    C(const int& r) : v(r + 1) {}
+};
+R f() {
+    static int i = 3;
+    return i;
+}
+C g() {
+    int i = 4;
+    return i;
+}
+int main() {
+    if (f().v != 3) return 50;
+    if (g().v != 5) return 51;
+    return 42;
+}

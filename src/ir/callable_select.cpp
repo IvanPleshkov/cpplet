@@ -1626,10 +1626,142 @@ static bool udc_binds_nonconst_lvalue_ref(const UdcRefBinding& u,
         || value_category::is_cv_qualified_type(t, KeywordId::Volatile, {});
 }
 
+// #2283 — the cv-qualifiers the declared referent of `fn`'s reference
+// parameter at `param_idx` carries, as a two-bit set (1 = const,
+// 2 = volatile), or -1 when the parameter is no reference or its
+// declaration is unreadable.
+static int declared_referent_cv(const Function& fn, std::size_t param_idx) {
+    const std::size_t k = param_idx + 1;
+    if (k >= fn.params.size() || !fn.params[k] || !fn.params[k]->type
+        || fn.params[k]->type->kind != TypeKind::Reference) {
+        return -1;
+    }
+    const Node* t = declared_param_type(fn, param_idx);
+    if (!t) return -1;
+    int cv = 0;
+    if (value_category::is_cv_qualified_type(t, KeywordId::Const, {})) cv |= 1;
+    if (value_category::is_cv_qualified_type(t, KeywordId::Volatile, {})) cv |= 2;
+    return cv;
+}
+
+// #2283 — does the [dcl.init.ref]/5 veto PROVE that `fn`'s parameter at
+// `param_idx` binds argument `param_idx`? The two rules below order two
+// bindings; they may only do so between two VIABLE ones, a fact the
+// cv-blind scorer cannot supply (`int&` from a prvalue scores like
+// `const int&`).
+static bool veto_proves_binding(const BindingVeto* veto, const Function& fn,
+                                std::size_t param_idx) {
+    return veto
+        && veto->answer(fn, param_idx, param_idx + 1) == BindingAnswer::Binds;
+}
+
+// #2283 — one argument position of two tied candidates, ordered by the
+// two [over.ics.rank] rules the scorer's bands cannot see: /3.2.6 (two
+// reference bindings to the same type, the less cv-qualified referent
+// is better — `P(int&)` over `P(const int&)` from a non-const `int`
+// lvalue) and /4.4.4 (two derived-to-base conversions of the same
+// argument class, the nearer base is better — `T(P)` over `T(B)` from
+// a `D : P : B`, by value or by reference alike, never mixed). +1: `a`
+// is better here, -1: `b` is, 0: neither rule decides (the caller then
+// needs the two declarations to be identical).
+static int ics_rank_position(const Function& a, const Function& b,
+                             std::size_t i, const TypePtr& arg_type,
+                             const BindingVeto* veto) {
+    const std::size_t k = i + 1;
+    if (k >= a.params.size() || k >= b.params.size() || !a.params[k]
+        || !b.params[k] || !a.params[k]->type || !b.params[k]->type) {
+        return 0;
+    }
+    const TypePtr ta = a.params[k]->type;
+    const TypePtr tb = b.params[k]->type;
+    const bool ra = ta->kind == TypeKind::Reference;
+    const bool rb = tb->kind == TypeKind::Reference;
+    if (ra != rb) return 0;
+    if (ra && ta->ref_is_rvalue != tb->ref_is_rvalue) return 0;
+    const TypePtr pa = ra ? ta->pointee : ta;
+    const TypePtr pb = rb ? tb->pointee : tb;
+    if (!pa || !pb) return 0;
+    // A reference binding is ordered only between two PROVEN bindings.
+    if (ra && (!veto_proves_binding(veto, a, i)
+               || !veto_proves_binding(veto, b, i))) {
+        return 0;
+    }
+    if (ra && pa == pb) {
+        // /3.2.6 — same referent type, differing cv: the referent of
+        // the better one is the strictly LESS qualified.
+        const int ca = declared_referent_cv(a, i);
+        const int cb = declared_referent_cv(b, i);
+        if (ca < 0 || cb < 0 || ca == cb) return 0;
+        if ((ca & cb) == ca) return 1;
+        if ((ca & cb) == cb) return -1;
+        return 0;
+    }
+    TypePtr at = arg_type;
+    if (at && at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at || at->kind != TypeKind::Struct || !at->class_def
+        || pa->kind != TypeKind::Struct || pb->kind != TypeKind::Struct
+        || !pa->class_def || !pb->class_def || pa->class_def == pb->class_def
+        || at->class_def == pa->class_def || at->class_def == pb->class_def
+        || !class_has_base(at->class_def, pa->class_def)
+        || !class_has_base(at->class_def, pb->class_def)) {
+        return 0;
+    }
+    // /4.4.4 — both are derived-to-base conversions of the argument's
+    // class; the one to the MORE derived base is better.
+    if (class_has_base(pa->class_def, pb->class_def)) return 1;
+    if (class_has_base(pb->class_def, pa->class_def)) return -1;
+    return 0;
+}
+
+// #2283 r2 — may the /3.2.6 + /4.4.4 orderings below decide a tie at
+// all? They compare the candidates `pick_constructor_by_types` scored,
+// and those are the class's constructor `Function`s; the implicitly
+// declared copy / move constructors are candidates too
+// ([class.copy.ctor]/6-8) but have NO `Function` when the synthesis kept
+// none (a trivial one). For a single argument of `cls` or of a class
+// derived from it, that missing candidate binds `const cls&` / `cls&&`
+// to the argument — an identity or the NEAREST base — and may beat
+// every tied one (`T(B&)` vs `T(const B&)` for a `T` lvalue: the
+// implicit `T(const T&)` wins). So the orderings are only allowed when
+// the set is complete for that argument: the class has a copy
+// constructor `Function` and either a move constructor `Function` or a
+// USER-declared copy constructor (which suppresses the implicit move,
+// [class.copy.ctor]/8). Otherwise the tie stays a tie (null), exactly as
+// before #2283, and the copy route decides.
+static bool special_ctor_may_be_missing(const Class* cls,
+                                        const std::vector<TypePtr>& arg_types) {
+    if (!cls || arg_types.size() != 1 || !arg_types[0]) return false;
+    TypePtr at = arg_types[0];
+    if (at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at || at->kind != TypeKind::Struct || !at->class_def) return false;
+    if (at->class_def != cls && !class_has_base(at->class_def, cls)) return false;
+    const Function* copy = nullptr;
+    const Function* move = nullptr;
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls) continue;
+        if (!ctor_accepts_arity(*m, 1) || m->params.size() < 2 || !m->params[1]
+            || !m->params[1]->type) {
+            continue;
+        }
+        const TypePtr pt = m->params[1]->type;
+        if (pt->kind != TypeKind::Reference || !pt->pointee
+            || pt->pointee->kind != TypeKind::Struct
+            || pt->pointee->class_def != cls) {
+            continue;
+        }
+        if (pt->ref_is_rvalue) { if (!move) move = m; }
+        else if (!copy) copy = m;
+    }
+    if (!copy) return true;
+    return !move && copy->implicitly_declared;
+}
+
 static bool udc_ref_binding_better(const ::target::TargetInfo& ti,
                                    const Function& a, const Function& b,
                                    const std::vector<TypePtr>& arg_types,
-                                   const std::vector<bool>* arg_is_const) {
+                                   const std::vector<bool>* arg_is_const,
+                                   const BindingVeto* veto,
+                                   bool standard_orderings) {
     bool better = false;
     for (std::size_t i = 0; i < arg_types.size(); ++i) {
         const bool is_const =
@@ -1657,11 +1789,19 @@ static bool udc_ref_binding_better(const ::target::TargetInfo& ti,
             else return false;
             continue;
         }
+        if (same_declared_param(a, b, i)) continue;
+        // #2283 — /3.2.6 and /4.4.4, the orderings of two STANDARD
+        // conversion sequences the scorer's bands flatten.
+        if (standard_orderings && !ua.via && !ub.via) {
+            const int r = ics_rank_position(a, b, i, arg_types[i], veto);
+            if (r > 0) { better = true; continue; }
+            if (r < 0) return false;
+        }
         // Any other position may decide nothing, which only two
         // identical declarations prove. An equal score is no proof —
         // the scorer is cv-blind (review r1: `O(const Str&, int&)` vs
         // `O(Str&&, const int&)` is ambiguous, never a pick).
-        if (!same_declared_param(a, b, i)) return false;
+        return false;
     }
     return better;
 }
@@ -1767,7 +1907,7 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         // [over.match] favours the more specialised concrete
         // signature. Cheap tiebreak: bonus for exact arity.
         if (arg_types.size() == user_params) sum += 1;
-        if (allow_udc) viable.push_back({m, sum, std::move(per_arg)});
+        viable.push_back({m, sum, std::move(per_arg)});
         if (sum > best_score) {
             best = m;
             best_score = sum;
@@ -1776,11 +1916,15 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             ambiguous = true;
         }
     }
-    if (ambiguous && allow_udc) {
+    if (ambiguous) {
         // #2532 — [over.ics.rank]/3.3: the tie may be two user-defined
         // conversion sequences through the SAME conversion, which their
         // second standard conversion orders (`O(Str&&)` over
-        // `O(const Str&)` from a `const char*`). Only candidates whose
+        // `O(const Str&)` from a `const char*`). #2283 — or two standard
+        // sequences that /3.2.6 (cv of the referent) or /4.4.4 (the
+        // nearer base) orders, in either pass: `P(int&)` over
+        // `P(const int&)` from an `int` lvalue, `T(P)` over `T(B)` from
+        // a `D : P : B`. Only candidates whose
         // every argument scored identically are compared — a tie the
         // sum reached by compensation stays a tie — and the winner must
         // beat EVERY other tied candidate ([over.match.best]/2).
@@ -1788,6 +1932,8 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         for (const Scored& c : viable) {
             if (c.sum == best_score) tied.push_back(&c);
         }
+        const bool standard_orderings =
+            !special_ctor_may_be_missing(cls, arg_types);
         const Scored* winner = nullptr;
         for (const Scored* a : tied) {
             bool beats_all = true;
@@ -1795,7 +1941,8 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                 if (a == b) continue;
                 if (a->per_arg != b->per_arg
                     || !udc_ref_binding_better(ti, *a->fn, *b->fn, arg_types,
-                                               arg_is_const)) {
+                                               arg_is_const, veto,
+                                               standard_orderings)) {
                     beats_all = false;
                     break;
                 }

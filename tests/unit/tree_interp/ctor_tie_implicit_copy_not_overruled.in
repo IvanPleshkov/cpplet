@@ -1,0 +1,53 @@
+// #2283 r2 — the [over.ics.rank]/3.2.6 and /4.4.4 tie-breaks may only
+// order a tie when every candidate is in the set. The implicit copy /
+// move constructors are candidates even when the synthesis keeps no
+// `Function` for them (a trivial one): for a `T` (or a class derived
+// from `T`) argument, `T(const T&)` is the identity / nearest-base
+// binding and beats `T(B&)` and `T(const B&)`. Crowning `T(B&)` by
+// /3.2.6 ran the wrong constructor on a plain copy.
+struct B { int b = 1; };
+struct T : B {
+    int k = 0;
+    T() {}
+    T(B&) : k(1) {}
+    T(const B&) : k(2) {}
+};
+struct D : T {};
+struct H {
+    T m;
+    H(T& t) : m(t) {}
+};
+int byval(T t) { return t.k; }
+// The non-trivial twin: the implicit copy constructor IS a Function.
+struct S { int x = 0; S() {} S(const S& o) : x(o.x) {} };
+struct U : B {
+    S s;
+    int k = 0;
+    U() {}
+    U(B&) : k(1) {}
+    U(const B&) : k(2) {}
+};
+
+int main() {
+    T s;
+    s.k = 42;
+    T t(s);
+    if (t.k != 42) return 50;              // declared object
+    T* p = new T(s);
+    int pk = p->k;
+    delete p;
+    if (pk != 42) return 51;               // new-expression
+    H h(s);
+    if (h.m.k != 42) return 52;            // mem-initializer
+    if (T(s).k != 42) return 53;           // functional cast
+    if (byval(s) != 42) return 54;         // by-value argument
+    D d;
+    d.k = 42;
+    T sl(d);
+    if (sl.k != 42) return 55;             // derived argument: slice copy
+    U u;
+    u.k = 42;
+    U v(u);
+    if (v.k != 42) return 56;
+    return 42;
+}

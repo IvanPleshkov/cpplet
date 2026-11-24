@@ -1,2 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "new: no matching constructor for P" (at 10:12)
-  #0 main called from <entry>
+<unknown>:10:12: error: no matching constructor for initialization of 'P' with argument types ((Int int), (Int int), (Int int)): no constructor of 'P' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate

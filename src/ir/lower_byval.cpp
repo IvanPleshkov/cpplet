@@ -2971,6 +2971,40 @@ struct DynImageCensus {
 // rule): a rejection there would refuse a program clang accepts.
 // Bodies of uninstantiated primaries are exempt, as in the untyped
 // census: they are lowered speculatively and never run.
+// See lower_internal.h (#2283: shared with `no_ctor_provably_viable`).
+bool class_converts_somehow(const Class* c) {
+    return !callable_select::conversion_functions_in_hierarchy(c).empty()
+        || callable_select::class_declares_conversion_template(c);
+}
+
+bool class_is_lambda_closure(const Class* c) {
+    return c && c->ast_back
+        && c->ast_back->lambda_pointer_conversion
+               != LambdaPointerConversion::NotClosure;
+}
+
+bool ir_value_type_is_certain(const IrNode* v) {
+    for (int depth = 0; v && depth < 16; ++depth) {
+        switch (v->kind) {
+            case IrKind::Construct:
+            case IrKind::VarRef:
+            case IrKind::GlobalRef:
+            case IrKind::FieldAccess:
+            case IrKind::Subscript:
+                return true;
+            case IrKind::LValueToRValue:
+                v = v->children.empty() ? nullptr : v->children[0].get();
+                break;
+            case IrKind::ExprBlock:
+                v = v->children.empty() ? nullptr : v->children.back().get();
+                break;
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
 namespace {
 struct ClassIntoScalarCheck {
     std::vector<Module::UntypedSite>* out = nullptr;
@@ -2979,8 +3013,7 @@ struct ClassIntoScalarCheck {
     // `C::operator Base()` brace-elides `q` into `Base::a` today (the
     // pinned gap), and that program is valid C++.
     static bool converts_somehow(const Class* c) {
-        return !callable_select::conversion_functions_in_hierarchy(c).empty()
-            || callable_select::class_declares_conversion_template(c);
+        return class_converts_somehow(c);
     }
     // A CLOSURE's one conversion ([expr.prim.lambda.closure]/8, a generic
     // one through a template, /9) is to a pointer to FUNCTION, and on to
@@ -2991,9 +3024,7 @@ struct ClassIntoScalarCheck {
     // `int`, a `long`, a pointer to member function — is ILL-FORMED, so
     // it is reported as the program's error, not as a lowering bug.
     static bool is_closure(const Class* c) {
-        return c->ast_back
-            && c->ast_back->lambda_pointer_conversion
-                   != LambdaPointerConversion::NotClosure;
+        return class_is_lambda_closure(c);
     }
     // Review r5 — a value's type is CERTAIN only when its node's own
     // shape fixes it: a construction of the class, or a read of a
@@ -3005,25 +3036,7 @@ struct ClassIntoScalarCheck {
     // rejected as "no viable conversion from a lambda". So a call result
     // (or any other shape) is never judged: one-sided.
     static bool type_is_certain(const IrNode* v) {
-        for (int depth = 0; v && depth < 16; ++depth) {
-            switch (v->kind) {
-                case IrKind::Construct:
-                case IrKind::VarRef:
-                case IrKind::GlobalRef:
-                case IrKind::FieldAccess:
-                case IrKind::Subscript:
-                    return true;
-                case IrKind::LValueToRValue:
-                    v = v->children.empty() ? nullptr : v->children[0].get();
-                    break;
-                case IrKind::ExprBlock:
-                    v = v->children.empty() ? nullptr : v->children.back().get();
-                    break;
-                default:
-                    return false;
-            }
-        }
-        return false;
+        return ir_value_type_is_certain(v);
     }
     static bool closure_destination(TypePtr dt) {
         return dt->kind == TypeKind::Bool

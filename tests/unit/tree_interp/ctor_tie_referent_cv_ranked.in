@@ -1,0 +1,60 @@
+// #2283 — [over.ics.rank]/3.2.6: of two reference bindings to the same
+// type, the one whose referent is LESS cv-qualified is better. The ctor
+// scorer is cv-blind, so `P(int&)` and `P(const int&)` from a non-const
+// `int` lvalue tied, NO constructor ran and the argument was written
+// into `P::k` member-wise. Every construction route must pick `P(int&)`.
+// A prvalue (`i + 1`, `i++`) binds only `P(const int&)`: `int&` is not
+// viable for it ([dcl.init.ref]/5), whatever the arity bonus says.
+struct P {
+    int k;
+    P(int&) : k(1) {}
+    P(const int&) : k(2) {}
+};
+struct R {
+    int k;
+    R(int&&) : k(1) {}
+    R(const int&&) : k(2) {}
+};
+struct V {
+    int k;
+    V(volatile int&) : k(1) {}
+    V(const volatile int&) : k(2) {}
+};
+struct Q {
+    int k;
+    Q(int&) : k(1) {}
+    Q(const int&, int = 0) : k(2) {}
+};
+struct H {
+    P p;
+    H(int& i) : p(i) {}
+};
+
+int main() {
+    int i = 0;
+    const int ci = 0;
+    P a(i);
+    if (a.k != 1) return 50;            // declared object
+    if (P(i).k != 1) return 51;         // functional cast
+    P* h = new P(i);
+    int hk = h->k;
+    delete h;
+    if (hk != 1) return 52;             // new-expression
+    H m(i);
+    if (m.p.k != 1) return 53;          // mem-initializer
+    P c(ci);
+    if (c.k != 2) return 54;            // a const lvalue: only P(const int&)
+    R r(static_cast<int&&>(i));
+    if (r.k != 1) return 55;            // rvalue references alike
+    V v(i);
+    if (v.k != 1) return 56;            // volatile vs const volatile
+    P s(i + 1);
+    if (s.k != 2) return 57;            // a prvalue cannot bind `int&`
+    P t(i++);
+    if (t.k != 2) return 58;            // postfix ++ is a prvalue too
+    Q q(i + 1);
+    if (q.k != 2) return 59;            // ... even with the exact arity
+    Q q2(i);
+    if (q2.k != 1) return 60;
+    return 42;
+}

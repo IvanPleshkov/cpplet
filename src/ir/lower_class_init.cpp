@@ -1369,6 +1369,33 @@ Function* Lowerer::pick_constructor(Class* cls,
         elems.size() == arg_types.size() ? &elems : nullptr);
 }
 
+Function* Lowerer::pick_constructor(Class* cls,
+                            const std::vector<TypePtr>& arg_types,
+                            const std::vector<const Node*>& arg_asts,
+                            const std::vector<IrNodePtr>& arg_irs) {
+    const std::vector<std::size_t> elems = brace_elem_counts(arg_asts);
+    SemanticBindingVeto veto_store;
+    const SemanticBindingVeto* veto = nullptr;
+    if (arg_asts.size() == arg_types.size()
+        && arg_irs.size() == arg_types.size()) {
+        std::vector<const Node*> veto_args;
+        std::vector<const IrNode*> veto_irs;
+        for (std::size_t k = 0; k < arg_asts.size(); ++k) {
+            const Node* a = arg_asts[k];
+            veto_args.push_back(a && a->kind != NodeKind::InitList ? a
+                                                                   : nullptr);
+            veto_irs.push_back(arg_irs[k].get());
+        }
+        veto_store = binding_veto(veto_args, veto_irs);
+        veto = &veto_store;
+    }
+    return callable_select::pick_constructor_by_types(
+        module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
+        /*arg_is_null=*/nullptr,
+        elems.size() == arg_types.size() ? &elems : nullptr,
+        /*arg_is_const=*/nullptr, veto);
+}
+
 Function* Lowerer::pick_constructor_via_conversion(
         Class* cls, const std::vector<TypePtr>& arg_types,
         const std::vector<const Node*>* arg_asts) {
@@ -4571,7 +4598,373 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         report_lowering_error(diag_loc(loc_src),
             "no viable constructor: associated constraints are not satisfied");
     }
+    // #2283 / #2081 — the PARENTHESISED direct-initialisation of a
+    // non-aggregate (`X x(y)`, `X(y)`, a mem-initializer `m(y)`, a
+    // namespace-scope `X g(y)`) found no constructor: when no candidate
+    // can be viable, say so instead of letting the caller fall into the
+    // P0960 member-wise reading or a forced wrong call. Braces are
+    // [over.match.list] (an initializer_list constructor sees the
+    // ELEMENTS) and keep their #1271 / #2532 refusal; copy-initialisation
+    // has its own diagnoses above.
+    if (!out.ctor && !out.blocked_explicit && init_ctx == ConvInit::Direct
+        && args_holder.kind != NodeKind::InitList
+        && holder_args.size() == arg_irs.size()) {
+        report_no_viable_ctor(cls, arg_irs, holder_args, loc_src);
+    }
     return out;
+}
+
+// #2283 / #2081 — the PROOF that no constructor of `cls` can be viable
+// for these arguments, one-sided like every cpplet diagnostic: it
+// answers true only where each candidate fails on a fact the IR
+// certainly knows, so a pick the scorer merely could not make (a gap,
+// not an ill-formed program) never reaches it. The candidate set is
+// [over.match.ctor]'s: every constructor of `cls`, the implicitly
+// declared copy / move ones included (they are `Function`s on the
+// class). It declines — "not provable" — when:
+//   * `cls` is an aggregate or unstamped (P0960 paren-aggregate init
+//     is then the meaning, not an error), declares a constructor
+//     TEMPLATE, inherits constructors, or its declared constructors are
+//     not all lowered yet (#2580: a late class's user ctor);
+//   * an argument is a deferred brace list, or its type is not certain
+//     (`ir_value_type_is_certain`: a call result's declared type is
+//     never trusted, #2462).
+// A candidate is unviable when its arity window excludes the count, or
+// one argument provably cannot initialise its parameter: the refbind S5
+// veto refuses the reference binding ([dcl.init.ref]/5); a class
+// argument without any conversion function meets a non-class parameter,
+// or a parameter of an unrelated class that has no converting
+// constructor (one accepting a single argument) and no constructor
+// template; a pointer argument meets an arithmetic parameter (no
+// standard conversion, [conv]).
+// #2283 — may an object of class `c` convert to ANYTHING? The shared
+// `class_converts_somehow` reads the lowered conversion functions, whose
+// return type may not be set yet where a namespace-scope initializer is
+// lowered; the proofs below must not read that as "none". So also any
+// member named `operator <type>` (own or inherited) whatever its return
+// type, and a closure (its conversion to a function pointer is not a
+// member).
+static bool class_may_convert(const Class* c, int depth = 0) {
+    if (!c || depth > 16) return true;
+    if (class_converts_somehow(c) || class_is_lambda_closure(c)) return true;
+    for (const Function* m : c->methods) {
+        if (!m) continue;
+        const std::string_view n = m->name;
+        if (n.size() > 9 && n.substr(0, 9) == "operator "
+            && n.rfind("operator new", 0) != 0
+            && n.rfind("operator delete", 0) != 0) {
+            return true;
+        }
+    }
+    for (const Class* b : c->bases) {
+        if (class_may_convert(b, depth + 1)) return true;
+    }
+    return false;
+}
+
+// See lower_internal.h. Can no implicit conversion sequence take an
+// object of class `c` (which has no conversion function) to the class
+// `p`? Only through one of
+// `p`'s non-explicit converting constructors, whose parameter must then
+// take `c` by a STANDARD conversion ([over.best.ics]/4 forbids a second
+// user-defined one): the same class, or a base of it.
+bool class_unreachable_from(Class* p, const Class* c) {
+    // #2283 r3 — two DISTINCT classes that share a spelling (local
+    // classes `L` of two overloads, both `ov()::L`, c5rv-gs) are a
+    // keying collision elsewhere, not proof of an unconvertible pair.
+    if (!p || !c || p == c || p->name == c->name
+        || callable_select::class_is_base_of(p, c)
+        || callable_select::class_is_base_of(c, p)
+        || class_is_lambda_closure(p) || class_may_convert(c)
+        || callable_select::class_declares_ctor_template(p)) {
+        return false;
+    }
+    for (Function* f : ctors_accepting(p, 1)) {
+        if (!f || f->is_explicit) continue;
+        if (f->params.size() < 2 || !f->params[1] || !f->params[1]->type) {
+            return false;
+        }
+        TypePtr q = f->params[1]->type;
+        if (q->kind == TypeKind::Reference) q = q->pointee;
+        if (!q) return false;
+        if (q->kind == TypeKind::Struct
+            && (q->class_def == c
+                || callable_select::class_is_base_of(q->class_def, c))) {
+            return false;
+        }
+        if (q->kind != TypeKind::Struct && q->kind != TypeKind::Int
+            && q->kind != TypeKind::Float && q->kind != TypeKind::Bool
+            && q->kind != TypeKind::Pointer) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool ctor_param_provably_unviable(const Function& m, std::size_t i,
+                                         const IrNode& arg,
+                                         const SemanticBindingVeto& veto) {
+    if (veto.refuses(m, i)) return true;
+    const std::size_t k = i + 1;
+    if (k >= m.params.size() || !m.params[k] || !m.params[k]->type) {
+        return false;
+    }
+    if (!ir_value_type_is_certain(&arg)) return false;
+    TypePtr pt = m.params[k]->type;
+    if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+    TypePtr at = arg.type;
+    if (at && at->kind == TypeKind::Reference) at = at->pointee;
+    if (!pt || !at) return false;
+    if (at->kind == TypeKind::Struct) {
+        const Class* c = at->class_def;
+        if (!c || class_may_convert(c)) return false;
+        if (pt->kind != TypeKind::Struct) {
+            return pt->kind == TypeKind::Int || pt->kind == TypeKind::Float
+                || pt->kind == TypeKind::Bool || pt->kind == TypeKind::Pointer;
+        }
+        return class_unreachable_from(pt->class_def, c);
+    }
+    if (at->kind == TypeKind::Pointer) {
+        return pt->kind == TypeKind::Int || pt->kind == TypeKind::Float;
+    }
+    return false;
+}
+
+// #2283 — the class's constructor set is the one the proofs below may
+// reason about: every constructor the class body declares has its
+// `Function` (#2580: a late class's user ctor), none is inherited
+// (`using B::B;` — modelled by a synthesis these proofs do not audit),
+// and there is no constructor template.
+static bool ctor_set_complete(const Class* cls) {
+    if (!cls || !cls->ast_back
+        || callable_select::class_declares_ctor_template(cls)) {
+        return false;
+    }
+    // Every constructor the class body declares has its `Function`
+    // (#2580), and none is inherited (`using B::B;` — modelled by a
+    // synthesis this proof does not audit).
+    std::size_t declared = 0;
+    for (const auto& ch : cls->ast_back->children) {
+        if (!ch || ch->kind != NodeKind::ClassBody) continue;
+        for (const auto& top : ch->children) {
+            // `explicit X(…)` / `constexpr X(…)` sit under the
+            // specifiers' DeclModifierList.
+            const Node* mem = top.get();
+            while (mem && mem->kind == NodeKind::DeclModifierList
+                   && !mem->children.empty()) {
+                mem = mem->children.back().get();
+            }
+            if (!mem) continue;
+            if (mem->kind == NodeKind::UsingDecl) return false;
+            if (mem->kind == NodeKind::CtorDecl
+                || mem->kind == NodeKind::CtorDef) {
+                ++declared;
+            }
+        }
+    }
+    std::size_t lowered = 0;
+    for (const Function* m : cls->methods) {
+        if (m && m->is_constructor && m->owning_class == cls
+            && !m->implicitly_declared) {
+            ++lowered;
+        }
+    }
+    return declared != 0 && lowered == declared;
+}
+
+bool Lowerer::no_ctor_provably_viable(Class* cls,
+                                      const std::vector<IrNodePtr>& arg_irs,
+                                      const std::vector<const Node*>& arg_asts) {
+    if (!cls || !class_has_declared_ctor(cls) || arg_irs.empty()
+        || arg_asts.size() != arg_irs.size()
+        || callable_select::class_declares_ctor_template(cls)
+        || !cls->ast_back) {
+        return false;
+    }
+    if (!ctor_set_complete(cls)) return false;
+    for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+        if (!arg_irs[i] || !arg_asts[i]
+            || arg_asts[i]->kind == NodeKind::InitList) {
+            return false;
+        }
+    }
+    // The implicitly declared copy / move constructors are candidates
+    // whether or not the synthesis kept a `Function` for them (a
+    // trivial one is discarded): one argument of `cls` or of a class
+    // derived from it — or of a type not known — may reach them, and so
+    // may any class that converts to something.
+    if (arg_irs.size() == 1) {
+        TypePtr at = arg_irs[0]->type;
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        if (!at) return false;
+        if (at->kind == TypeKind::Struct
+            && (!at->class_def || at->class_def == cls
+                || callable_select::class_is_base_of(cls, at->class_def)
+                || class_may_convert(at->class_def))) {
+            return false;
+        }
+    }
+    std::vector<const IrNode*> irs;
+    for (const auto& a : arg_irs) irs.push_back(a.get());
+    const SemanticBindingVeto veto = binding_veto(arg_asts, irs);
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls) continue;
+        if (!callable_select::ctor_accepts_arity(*m, arg_irs.size())) continue;
+        bool unviable = false;
+        for (std::size_t i = 0; i < arg_irs.size() && !unviable; ++i) {
+            unviable = ctor_param_provably_unviable(*m, i, *arg_irs[i], veto);
+        }
+        if (!unviable) return false;
+    }
+    return true;
+}
+
+// #2283 r3 — is the body being lowered a template INSTANCE (a member of
+// a class-template specialization, or a function-template
+// specialization)? There an argument's lowered type comes out of the
+// substituted AST, and that substitution is not a proof: `A() : t(T{})`
+// in `A<A<int>>` lowers `T{}` as an `A<A<int>>` (the enclosing instance,
+// not `A<int>` — 1192rv-base, pre-existing: the member init is then
+// dropped), so a "no matching constructor" verdict would blame a valid
+// program for cpplet's substitution. The no-viable-constructor proofs
+// decline at such a site; the brace route's #1271 refusal is untouched.
+bool Lowerer::lowering_template_instance_body() const {
+    if (!current_fn_) return false;
+    if (current_fn_->is_template_instance) return true;
+    const Node* fa = current_fn_->ast_back;
+    const Scope* fs = fa ? st_.scope_for(fa) : nullptr;
+    for (const Scope* s = fs ? fs : current_scope_; s; s = s->parent) {
+        if (s->kind == ScopeKind::Class && s->owning_decl
+            && (s->owning_decl->is_specialization
+                || s->owning_decl->is_template)) {
+            return true;
+        }
+    }
+    // A function-template specialization: its Declaration sits in the
+    // enclosing scope, keyed by the node it was instantiated into.
+    if (fs && fs->parent && fa) {
+        for (const auto& entry : fs->parent->by_name) {
+            for (const Declaration* d : entry.second) {
+                if (d && d->ast_node == fa
+                    && (d->is_specialization || d->is_template)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool Lowerer::report_no_viable_ctor(Class* cls,
+                                    const std::vector<IrNodePtr>& arg_irs,
+                                    const std::vector<const Node*>& arg_asts,
+                                    const Node& site) {
+    if (deleted_call_reported_.count(NodeKey{&site})) return true;
+    if (current_fn_ && current_fn_->ast_back
+        && tree_has_dependent_name_ref(*current_fn_->ast_back)) {
+        return false;
+    }
+    if (lowering_template_instance_body()) return false;
+    if (!no_ctor_provably_viable(cls, arg_irs, arg_asts)) return false;
+    deleted_call_reported_.insert(NodeKey{&site});
+    std::string msg = "no matching constructor for initialization of '";
+    msg.append(cls->name.data(), cls->name.size());
+    msg += "' with argument types (";
+    for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+        if (i) msg += ", ";
+        TypePtr t = arg_irs[i]->type;
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        // An array argument decays ([conv.array]) before it meets a
+        // parameter; say what the candidates saw.
+        if (t && t->kind == TypeKind::Array && t->array.elem) {
+            t = module_->types.pointer_to(t->array.elem);
+        }
+        if (t && t->kind == TypeKind::Struct && t->class_def) {
+            msg.append(t->class_def->name.data(), t->class_def->name.size());
+        } else {
+            msg += spell_ir_type_for_reason(t);
+        }
+    }
+    msg += "): no constructor of '";
+    msg.append(cls->name.data(), cls->name.size());
+    msg += "' is viable ([over.match.ctor]), and a class with a "
+           "user-declared constructor is not an aggregate";
+    Module::UntypedSite s;
+    const DiagnosticLocation loc = diag_loc(site);
+    s.line = loc.line;
+    s.column = loc.column;
+    s.tu_index = loc.tu_index;
+    s.fn = current_fn_;
+    s.text = std::move(msg);
+    module_->deferred_error_sites.push_back(std::move(s));
+    return true;
+}
+
+// #2283 — the COPY-initialisation twin, for a NON-class source (`R f()
+// { int i; return i; }`, P2266: `i` is an xvalue there): [over.match.copy]
+// makes the candidates the converting (non-explicit) constructors of
+// `cls`; its copy / move constructors would need a user-defined
+// conversion at their first parameter, which [over.best.ics]/4 forbids.
+// Provable when each such constructor is refused by the [dcl.init.ref]/5
+// veto (asked with the operand's category `cat`) or takes an arithmetic
+// parameter from a pointer. Reported once per `site`, deferred like
+// `report_no_viable_ctor`.
+bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
+                                         const Node& arg_ast, InitCategory cat,
+                                         const Node& site) {
+    if (!cls || !class_has_declared_ctor(cls) || !ctor_set_complete(cls)
+        || !arg.type || deleted_call_reported_.count(NodeKey{&site})) {
+        return false;
+    }
+    if (current_fn_ && current_fn_->ast_back
+        && tree_has_dependent_name_ref(*current_fn_->ast_back)) {
+        return false;
+    }
+    if (lowering_template_instance_body()) return false;
+    TypePtr at = arg.type;
+    if (at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at || (at->kind != TypeKind::Int && at->kind != TypeKind::Float
+                && at->kind != TypeKind::Bool && at->kind != TypeKind::Pointer)) {
+        return false;
+    }
+    const SemanticBindingVeto veto = binding_veto({&arg_ast}, {&arg}, cat);
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls
+            || m->is_explicit || !callable_select::ctor_accepts_arity(*m, 1)) {
+            continue;
+        }
+        if (m->params.size() < 2 || !m->params[1] || !m->params[1]->type) {
+            return false;
+        }
+        TypePtr pt = m->params[1]->type;
+        if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+        if (pt && pt->kind == TypeKind::Struct && pt->class_def == cls) {
+            continue;   // copy / move: /4, no user-defined conversion
+        }
+        if (veto.refuses(*m, 0)) continue;
+        if (at->kind == TypeKind::Pointer && pt
+            && (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float)) {
+            continue;
+        }
+        return false;
+    }
+    deleted_call_reported_.insert(NodeKey{&site});
+    std::string msg = "no viable conversion from '";
+    msg += spell_ir_type_for_reason(at);
+    msg += "' to '";
+    msg.append(cls->name.data(), cls->name.size());
+    msg += "' in copy-initialization: no converting constructor of '";
+    msg.append(cls->name.data(), cls->name.size());
+    msg += "' accepts it ([over.match.copy], [dcl.init.ref]/5)";
+    Module::UntypedSite st;
+    const DiagnosticLocation loc = diag_loc(site);
+    st.line = loc.line;
+    st.column = loc.column;
+    st.tu_index = loc.tu_index;
+    st.fn = current_fn_;
+    st.text = std::move(msg);
+    module_->deferred_error_sites.push_back(std::move(st));
+    return true;
 }
 
 // #1071 — every route to a constructor failed and the only match the
@@ -5279,7 +5672,8 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     }
     // #1731 — a braced argument (its probe is the Placeholder) is told
     // to the pick and built against the chosen parameter below.
-    Function* ctor = pick_constructor(member_cls, arg_types, arg_asts);
+    Function* ctor = pick_constructor(member_cls, arg_types, arg_asts,
+                                      arg_irs);
     if (ctor) {
         ctor = prefer_forwarding_ctor_template(member_cls, ctor, arg_types,
             &arg_asts, init_list, init_list, /*allow_explicit=*/true);

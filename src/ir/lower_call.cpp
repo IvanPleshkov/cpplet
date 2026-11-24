@@ -505,7 +505,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 }
             }
             Function* ctor = ok
-                ? pick_constructor(cls, arg_types) : nullptr;
+                ? pick_constructor(cls, arg_types, arg_asts, arg_irs)
+                : nullptr;
             // #1265 — the placement form is a THIRD copy of the
             // ctor-pick chain, and it was missing the same leg the
             // temporary route was: `::new ((void*)p) T(static_cast<
@@ -1315,7 +1316,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // probe above lowered it to a Placeholder), and the list is
             // built against the picked ctor's parameter below.
             Function* ctor = ok
-                ? pick_constructor(cls, arg_types, arg_asts) : nullptr;
+                ? pick_constructor(cls, arg_types, arg_asts, arg_irs)
+                : nullptr;
             // #1265 — see the placement twin above; the heap form
             // (`new T(a, B(7))`) had the same missing leg.
             if (ok && ctor) {
@@ -1466,6 +1468,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     out->children.push_back(std::move(agg));
                     return apply_class_operator_new(std::move(out), n);
                 }
+            }
+            // #2283 / #2081 — every route above declined: a heap
+            // `new X(y)` of a non-aggregate with no viable constructor is
+            // ill-formed, not a bare allocation that constructs nothing.
+            if (!ctor && ok && args_holder->kind != NodeKind::InitList) {
+                report_no_viable_ctor(cls, arg_irs, arg_asts, n);
             }
             if (ctor) {
                 // #1337 landing — a DELETED constructor is never called:

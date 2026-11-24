@@ -1,0 +1,1 @@
+<unknown>:15:5: error: no matching constructor for initialization of 'L' with argument types ((Pointer (Int int)), (Pointer (Int int))): no constructor of 'L' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate

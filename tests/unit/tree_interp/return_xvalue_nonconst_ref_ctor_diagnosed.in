@@ -1,0 +1,15 @@
+// #2283 — `return i;` of a local is an xvalue (C++23, P2266), and the
+// only converting constructor `R(int&)` cannot bind it
+// ([dcl.init.ref]/5); the copy / move constructors would need a second
+// user-defined conversion ([over.best.ics]/4). Ill-formed (clang
+// -std=c++23: "no viable conversion"); it used to return the raw `int`
+// where an `R` belongs and trap at run time.
+struct R {
+    int v;
+    R(int& r) : v(r) {}
+};
+R f() {
+    int i = 3;
+    return i;
+}
+int main() { return f().v == 3 ? 42 : 50; }

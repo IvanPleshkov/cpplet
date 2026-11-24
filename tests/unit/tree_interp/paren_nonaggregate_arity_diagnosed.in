@@ -1,0 +1,17 @@
+// #2440 (semantic half) / #2283 — `L l(x, x + 1)`: no constructor of `L`
+// takes two arguments, and a class with user-declared constructors and
+// private members is not an aggregate, so P0960's parenthesised
+// aggregate initialisation does not apply ([dcl.init.aggr]/1). It used
+// to be accepted, writing the pointers into `L`'s members.
+struct L {
+    L() {}
+    L(int, int, int) {}
+private:
+    int* a;
+    long b;
+};
+int main() {
+    int x[2];
+    L l(x, x + 1);
+    return 42;
+}
