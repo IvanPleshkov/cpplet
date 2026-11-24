@@ -7,12 +7,16 @@
 // chose f(int)) and let the second trap at run time with the call
 // unresolved. The picker still has that band for argument shapes this
 // pass does not type (#2611). The third call is a promotion, bool -> int,
-// and stays unambiguous: f(int).
+// and stays unambiguous: f(int). `pick(n)` is overload_boolean_conv's old
+// `int` against pick(bool) / pick(long) — it expected pick(long).
 int f(int) { return 10; }
 int f(bool) { return 11; }
+int pick(bool) { return 1; }
+int pick(long) { return 2; }
 int main() {
     unsigned u = 1;
     double d = 1;
     bool b = true;
-    return f(u) + f(d) + f(b);
+    int n = 7;
+    return f(u) + f(d) + f(b) + pick(n);
 }
