@@ -1865,6 +1865,62 @@ const Node* fill_param_list(const Node& head, const Contract& c) {
     return td.children[0].get();
 }
 
+// #1228 — a floating literal's VALUE identity (a FloatLit argument,
+// `double_nttp<2.5>`, C++20 [temp.param]/6).
+// w83: spelled as the value's IEEE BIT PATTERN (`0f` + 16 hex digits),
+// injective by construction and printf-free — under self-interpretation
+// `snprintf` is a `throw 0;` stub and std/charconv's `to_chars(double)`
+// is lossy (#1961), so a decimal spelling there could merge two keys.
+// The `0f` prefix cannot collide with an integer argument's decimal
+// spelling. The value only: the TYPE is the caller's question (#2604).
+void spell_float_literal_value(const Node& n, std::string& out) {
+    static_assert(sizeof(n.float_value) == sizeof(std::uint64_t),
+                  "FloatLit value is an IEEE double");
+    out += "0f";
+    text_format::append_hex(
+        out, __builtin_bit_cast(std::uint64_t, n.float_value), 16);
+    // #2300 T5 — a literal of a soft format (x87 `long double`) is keyed
+    // by its exact value in that format too: two values one binary64
+    // cannot tell apart are two arguments.
+    if (n.float_ext) {
+        out += "x";
+        text_format::append_hex(out, n.float_ext_se, 4);
+        text_format::append_hex(out, n.float_ext_sig, 16);
+        // binary128's high word (#2300 T6 S4); a format of at most 64
+        // digits keeps its key as it was
+        if (n.float_ext_sig_hi) text_format::append_hex(out, n.float_ext_sig_hi, 16);
+    }
+}
+
+// #2604 — [temp.type]/2: a floating argument of a PLACEHOLDER parameter
+// (`auto`, `decltype(auto)`, `C auto`) keeps its own type, so its
+// identity is that type AND its value: `nt<1.0f>` and `nt<1.0>` are two
+// arguments though their values are equal, and so are `nt<1.0L>` and
+// `nt<1.0f128>` on a target where both are binary128. The type is the
+// literal's (its suffix's keyword, as `floating_literal_kind_of` reads
+// it), spelled as `spell_integral_nttp` spells an integral one. A fixed
+// floating parameter's argument is converted to that type and is not
+// spelled here.
+bool spell_typed_float_nttp(const Node& arg, std::string& out) {
+    const Node* lit = &arg;
+    while (lit->kind == NodeKind::ParenExpr && !lit->children.empty()
+           && lit->children[0]) {
+        lit = lit->children[0].get();
+    }
+    if (lit->kind != NodeKind::FloatLit || !lit->ud_suffix.empty()) return false;
+    Node as_type;
+    as_type.kind = NodeKind::BuiltinType;
+    as_type.keyword_id = lit->keyword_id;
+    as_type.type_modifiers = lit->type_modifiers & kTypeModLong;
+    std::string name;
+    if (!spell_builtin_type(as_type, name)) return false;
+    out += '(';
+    out += name;
+    out += ')';
+    spell_float_literal_value(*lit, out);
+    return true;
+}
+
 // #2266: placeholder NTTP identity includes the deduced type. Fixed
 // integral parameters have already converted their arguments and retain
 // value-only spelling. Both key frames call this one argument policy.
@@ -1880,6 +1936,8 @@ bool spell_integral_nttp(const Node& arg, const Node* param,
     if (!param) return false;
     const auto identity = semantics::nttp_identity_of_argument(*param, arg);
     if (identity == semantics::NttpIdentity::Structural) return false;
+    if (identity == semantics::NttpIdentity::TypedValue
+        && spell_typed_float_nttp(arg, out)) return true;   // #2604
     const auto value = semantics::nttp_value(arg, ti);
     if (!value) return false;
     // Defaults can reach the registry before the ordinary folding pass.
@@ -3087,37 +3145,12 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
             out += std::to_string(*value);
             return true;
         }
-        case NodeKind::FloatLit: {
-            // #1228 — a floating NTTP argument (`double_nttp<2.5>`,
-            // C++20 [temp.param]/6). `%.17g` is the shortest form that
-            // round-trips an IEEE double, so two literals spelling the
-            // same value get the same key and two different values
-            // never share one. Same motivation as CharLit above.
-            // w83: spelled as the value's IEEE BIT PATTERN (`0f` + 16 hex
-            // digits), injective by construction and printf-free — under
-            // self-interpretation `snprintf` is a `throw 0;` stub and
-            // std/charconv's `to_chars(double)` is lossy (#1961), so a
-            // decimal spelling there could merge two keys. The `0f`
-            // prefix cannot collide with an integer argument's decimal
-            // spelling.
-            static_assert(sizeof(n.float_value) == sizeof(std::uint64_t),
-                          "FloatLit value is an IEEE double");
-            out += "0f";
-            text_format::append_hex(
-                out, __builtin_bit_cast(std::uint64_t, n.float_value), 16);
-            // #2300 T5 — a literal of a soft format (x87 `long double`)
-            // is keyed by its exact value in that format too: two values
-            // one binary64 cannot tell apart are two arguments.
-            if (n.float_ext) {
-                out += "x";
-                text_format::append_hex(out, n.float_ext_se, 4);
-                text_format::append_hex(out, n.float_ext_sig, 16);
-                // binary128's high word (#2300 T6 S4); a format of at
-                // most 64 digits keeps its key as it was
-                if (n.float_ext_sig_hi) text_format::append_hex(out, n.float_ext_sig_hi, 16);
-            }
+        case NodeKind::FloatLit:
+            // #1228 — a floating NTTP argument's value; a placeholder
+            // parameter's argument also spells its type, through
+            // `spell_integral_nttp` before it reaches here (#2604).
+            spell_float_literal_value(n, out);
             return true;
-        }
         case NodeKind::BoolLit:
             // BoolLit uses `keyword_id` (True/False) for the value
             // in instantiate.cpp's spell helper but `int_value` in

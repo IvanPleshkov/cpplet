@@ -1,0 +1,56 @@
+// #2604 — [temp.type]/2: two floating template arguments of a placeholder
+// parameter (`auto`, `decltype(auto)`, `C auto`) are the same only when
+// they have the same TYPE and an identical value. Equal values of two
+// types (`1.0f` / `1.0`, and on aarch64 `1.0L` / `1.0f128`, two binary128
+// types) are two arguments: two instances, two statics, and `get<0.5>()`
+// returns a `double`, not the `float` of an earlier `get<0.5f>()`.
+// g++ (x86_64, i686) and aarch64-linux-gnu-g++ under qemu: 42.
+template <auto V> int nt() { static int c = 0; return ++c; }
+template <decltype(auto) V> int nd() { static int c = 0; return ++c; }
+template <class T> concept Any = true;
+template <Any auto V> int nc() { static int c = 0; return ++c; }
+template <auto V> auto get() { return V; }
+template <auto V> struct Y { static constexpr int id = 0; };
+template <> struct Y<0.5f> { static constexpr int id = 1; };
+template <auto V> struct Z { static int c; };
+template <auto V> int Z<V>::c = 0;
+
+int main() {
+    if (nt<1.0f>() != 1) return 50;
+    if (nt<1.0>() != 1) return 51;       // double 1.0 is another argument
+    if (nt<1.0L>() != 1) return 52;      // and so is long double 1.0
+    if (nt<1>() != 1) return 53;
+    if (nt<1.0f>() != 2) return 54;      // the same argument again
+    if (nt<1.0>() != 2) return 55;
+    if (nd<0.25f>() != 1) return 56;
+    if (nd<0.25>() != 1) return 57;
+    if (nc<2.0f>() != 1) return 58;
+    if (nc<2.0>() != 1) return 59;
+    if (sizeof(get<0.5f>()) != sizeof(float)) return 60;
+    if (sizeof(get<0.5>()) != sizeof(double)) return 61;
+    double x = get<0.5>() / 3;           // computed in double, not float
+    double y = 0.5 / 3;                  // (both stored: i386's x87 excess
+    if (x != y) return 62;               //  precision is gone from each)
+    if (Y<0.5f>::id != 1) return 63;
+    if (Y<0.5>::id != 0) return 64;      // the float specialization is not it
+    ++Z<3.0f>::c;
+    if (Z<3.0>::c != 0) return 65;
+    if (Z<3.0f>::c != 1) return 66;
+    if (nt<1.0f32>() != 1) return 67;    // `_Float32` is not `float`
+    if (nt<1.0f64>() != 1) return 68;    // `_Float64` is not `double`
+#if defined(__aarch64__)
+    // `long double` and `_Float128` are two binary128 types
+    if (nt<1.0f128>() != 1) return 70;
+    if (nt<1.0f16>() != 1) return 71;
+    if (nt<1.0bf16>() != 1) return 72;
+#elif defined(__x86_64__)
+    if (nt<1.0f128>() != 1) return 80;
+    if (nt<1.0q>() != 1) return 81;      // `__float128` is not `_Float128`
+    if (nt<1.0f16>() != 1) return 82;
+    if (nt<1.0bf16>() != 1) return 83;
+#elif defined(__i386__)
+    if (nt<1.0f128>() != 1) return 90;
+    if (nt<1.0q>() != 1) return 91;
+#endif
+    return 42;
+}
