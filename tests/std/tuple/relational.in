@@ -1,0 +1,48 @@
+// [tuple.rel]/5: `<=>` is the lexicographic synth-three-way fold, its
+// type common_comparison_category_t<synth-three-way-result<Ti, Ui>...>;
+// `<`, `<=`, `>`, `>=` are rewritten through it (#1681 — the operator
+// was a `throw 0;` stub, so `t1 < t2` terminated).
+#include <compare>
+#include <concepts>
+#include <string>
+#include <tuple>
+#include <type_traits>
+// Only `<`: synth-three-way falls back to a weak_ordering built from it.
+struct OnlyLess {
+    int v;
+};
+constexpr bool operator<(const OnlyLess& a, const OnlyLess& b) { return a.v < b.v; }
+int main() {
+    std::tuple<int, int> t1{1, 2}, t2{1, 3};
+    if (!(t1 < t2)) return 50;                       // 50: the #1681 repro
+    if (t2 <= t1) return 51;                         // 51
+    if (!(t2 > t1) || !(t2 >= t1)) return 52;        // 52
+    if (!((t1 <=> t1) == 0)) return 53;              // 53
+    static_assert(std::is_same_v<decltype(t1 <=> t2), std::strong_ordering>);
+    // Heterogeneous element types, same length.
+    std::tuple<int, long> h1{1, 5};
+    std::tuple<long, int> h2{1L, 4};
+    if (!(h1 > h2)) return 54;                       // 54
+    // Class elements: the first differing element decides.
+    std::tuple<std::string, int> s1{"abc", 9}, s2{"abd", 0};
+    if (!(s1 < s2)) return 55;                       // 55
+    // A type with only `<` makes the result weak_ordering.
+    std::tuple<int, OnlyLess> w1{1, {2}}, w2{1, {3}};
+    static_assert(std::is_same_v<decltype(w1 <=> w2), std::weak_ordering>);
+    if (!(w1 < w2)) return 56;                       // 56
+    if (!((w1 <=> w1) == 0)) return 57;              // 57
+    // A double element makes it partial_ordering; NaN is unordered.
+    double nan = 0.0 / 0.0;
+    std::tuple<int, double> p1{1, nan}, p2{1, 1.0};
+    static_assert(std::is_same_v<decltype(p1 <=> p2), std::partial_ordering>);
+    if ((p1 <=> p2) != std::partial_ordering::unordered) return 58;   // 58
+    if (p1 < p2 || p1 > p2 || p1 <= p2 || p1 >= p2) return 59;       // 59
+    // An earlier differing element decides before the NaN is reached.
+    std::tuple<int, double> p3{0, nan};
+    if (!(p3 < p1)) return 60;                       // 60
+    // The empty tuple is equal to itself.
+    std::tuple<> e1, e2;
+    static_assert(std::is_same_v<decltype(e1 <=> e2), std::strong_ordering>);
+    if (!((e1 <=> e2) == 0)) return 61;              // 61
+    return 42;
+}

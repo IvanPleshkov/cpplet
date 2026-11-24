@@ -104,6 +104,24 @@
     (Methods ~std::make_unsigned<long long int>))
   (Class std::make_unsigned<unsigned long long int>
     (Methods ~std::make_unsigned<unsigned long long int>))
+  (Class std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>))
+  (Class std::__cmp_detail::__weaker<std::strong_ordering, std::weak_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::strong_ordering, std::weak_ordering>))
+  (Class std::__cmp_detail::__weaker<std::strong_ordering, std::partial_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::strong_ordering, std::partial_ordering>))
+  (Class std::__cmp_detail::__weaker<std::weak_ordering, std::strong_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::weak_ordering, std::strong_ordering>))
+  (Class std::__cmp_detail::__weaker<std::weak_ordering, std::weak_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::weak_ordering, std::weak_ordering>))
+  (Class std::__cmp_detail::__weaker<std::weak_ordering, std::partial_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::weak_ordering, std::partial_ordering>))
+  (Class std::__cmp_detail::__weaker<std::partial_ordering, std::strong_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::partial_ordering, std::strong_ordering>))
+  (Class std::__cmp_detail::__weaker<std::partial_ordering, std::weak_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::partial_ordering, std::weak_ordering>))
+  (Class std::__cmp_detail::__weaker<std::partial_ordering, std::partial_ordering>
+    (Methods ~std::__cmp_detail::__weaker<std::partial_ordering, std::partial_ordering>))
   (Class std::coroutine_handle<void>
     (Field ptr_ (Pointer (Void)))
     (Methods std::coroutine_handle<void> std::coroutine_handle<void> std::coroutine_handle<void> operator= address from_address operator bool done operator() resume destroy ~std::coroutine_handle<void>))
@@ -1763,6 +1781,51 @@
   (Function std::make_unsigned<unsigned long long int>::~std::make_unsigned<unsigned long long int>
     (Returns (Void))
     (Param this (Pointer (Struct std::make_unsigned<unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>::~std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::strong_ordering, std::weak_ordering>::~std::__cmp_detail::__weaker<std::strong_ordering, std::weak_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::strong_ordering, std::weak_ordering>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::strong_ordering, std::partial_ordering>::~std::__cmp_detail::__weaker<std::strong_ordering, std::partial_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::strong_ordering, std::partial_ordering>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::weak_ordering, std::strong_ordering>::~std::__cmp_detail::__weaker<std::weak_ordering, std::strong_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::weak_ordering, std::strong_ordering>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::weak_ordering, std::weak_ordering>::~std::__cmp_detail::__weaker<std::weak_ordering, std::weak_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::weak_ordering, std::weak_ordering>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::weak_ordering, std::partial_ordering>::~std::__cmp_detail::__weaker<std::weak_ordering, std::partial_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::weak_ordering, std::partial_ordering>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::partial_ordering, std::strong_ordering>::~std::__cmp_detail::__weaker<std::partial_ordering, std::strong_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::partial_ordering, std::strong_ordering>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::partial_ordering, std::weak_ordering>::~std::__cmp_detail::__weaker<std::partial_ordering, std::weak_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::partial_ordering, std::weak_ordering>)))
+    (Body
+      (Block)))
+  (Function std::__cmp_detail::__weaker<std::partial_ordering, std::partial_ordering>::~std::__cmp_detail::__weaker<std::partial_ordering, std::partial_ordering>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__cmp_detail::__weaker<std::partial_ordering, std::partial_ordering>)))
     (Body
       (Block)))
   (Function std::coroutine_handle<void>::~std::coroutine_handle<void>

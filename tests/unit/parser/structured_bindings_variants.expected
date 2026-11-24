@@ -7361,6 +7361,129 @@
               (BinaryOp >=
                 (NameRef c)
                 (IntegerLit 0))))))
+      (NamespaceDecl
+        (NameRef __cmp_detail)
+        (NamespaceBody
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef A))
+              (TemplateTypeParam class
+                (NameRef B)))
+            (ClassDecl struct
+              (NameRef __weaker)
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (BuiltinType void)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef strong_ordering)
+                  (NameRef strong_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef strong_ordering)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef strong_ordering)
+                  (NameRef weak_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef weak_ordering)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef strong_ordering)
+                  (NameRef partial_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef partial_ordering)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef weak_ordering)
+                  (NameRef strong_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef weak_ordering)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef weak_ordering)
+                  (NameRef weak_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef weak_ordering)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef weak_ordering)
+                  (NameRef partial_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef partial_ordering)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef partial_ordering)
+                  (NameRef strong_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef partial_ordering)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef partial_ordering)
+                  (NameRef weak_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef partial_ordering)))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef __weaker)
+                (TemplateArgList
+                  (NameRef partial_ordering)
+                  (NameRef partial_ordering)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef partial_ordering)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class pack
@@ -7370,7 +7493,38 @@
           (ClassBody struct
             (UsingAliasDecl
               (NameRef type)
-              (BuiltinType void)))))
+              (NameRef strong_ordering)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class pack
+            (NameRef Ts)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef common_comparison_category)
+            (TemplateArgList
+              (NameRef T)
+              (PackExpansion
+                (NameRef Ts))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedName
+                (TemplateId
+                  (QualifiedName
+                    (NameRef __cmp_detail)
+                    (NameRef __weaker))
+                  (TemplateArgList
+                    (NameRef T)
+                    (QualifiedName
+                      (TemplateId
+                        (NameRef common_comparison_category)
+                        (TemplateArgList
+                          (PackExpansion
+                            (NameRef Ts))))
+                      (NameRef type))))
+                (NameRef type))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class pack

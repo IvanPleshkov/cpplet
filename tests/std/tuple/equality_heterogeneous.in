@@ -1,0 +1,20 @@
+// [tuple.rel]/2: `==` / `!=` over two tuples of the same length whose
+// element types differ (#1681 — the same-type-only overload rejected
+// `tuple<int, long> == tuple<long, int>`), plus the empty tuple.
+#include <tuple>
+#include <string>
+int main() {
+    std::tuple<int, long> a{1, 2};
+    std::tuple<long, int> b{1L, 2};
+    std::tuple<long, int> c{1L, 3};
+    if (!(a == b)) return 50;          // 50: equal across element types
+    if (a != b) return 51;             // 51: rewritten !=
+    if (a == c) return 52;             // 52: last element differs
+    if (!(a != c)) return 53;          // 53
+    std::tuple<> e1, e2;
+    if (!(e1 == e2)) return 54;        // 54: empty tuples compare equal
+    std::tuple<int, std::string> s1{1, "x"}, s2{1, "x"}, s3{1, "y"};
+    if (!(s1 == s2)) return 55;        // 55: class element
+    if (s1 == s3) return 56;           // 56
+    return 42;
+}

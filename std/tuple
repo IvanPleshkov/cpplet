@@ -149,6 +149,10 @@ public:
 
 template<> class tuple<> {
 public:
+    // The (empty) element storage every tuple carries, so the
+    // comparison walks below need no empty-tuple case of their own.
+    [[no_unique_address]] __tuple_detail::storage<> __elems_;
+
     constexpr tuple() noexcept = default;
     constexpr void swap(tuple&) noexcept {}
 };
@@ -284,29 +288,41 @@ constexpr const T&& get(const tuple<Types...>&& t) noexcept {
 }
 
 // https://en.cppreference.com/w/cpp/utility/tuple/operator_cmp
-// Element-wise equality walks the storage chain directly rather than
-// through `get<I>` (a value index currently mis-resolves to the by-type
-// `get<T>` overload). The helper takes a concrete `storage<…>`, so this
-// covers same-type tuple comparison; a heterogeneous `tuple<A…> ==
-// tuple<B…>` with A… ≠ B… is not yet supported.
+// [tuple.rel]: `==` is the element-wise conjunction over two tuples of
+// the same length and possibly different element types. The walk
+// descends both storage chains in step rather than going through
+// `get<I>` (a value index currently mis-resolves to the by-type
+// `get<T>` overload).
 namespace __tuple_detail {
-template<class... Ts> struct eq;
-template<> struct eq<> {
+template<class S1, class S2> struct eq;
+template<> struct eq<storage<>, storage<>> {
     static constexpr bool run(const storage<>&, const storage<>&) { return true; }
 };
-template<class Head, class... Tail> struct eq<Head, Tail...> {
-    static constexpr bool run(const storage<Head, Tail...>& a,
-                              const storage<Head, Tail...>& b) {
-        return bool(a.head_ == b.head_) && eq<Tail...>::run(a.tail_, b.tail_);
+template<class TH, class... TT, class UH, class... UT>
+struct eq<storage<TH, TT...>, storage<UH, UT...>> {
+    static constexpr bool run(const storage<TH, TT...>& a, const storage<UH, UT...>& b) {
+        return bool(a.head_ == b.head_)
+            && eq<storage<TT...>, storage<UT...>>::run(a.tail_, b.tail_);
     }
 };
 }  // namespace __tuple_detail
 
-template<class... Types>
-constexpr bool operator==(const tuple<Types...>& a, const tuple<Types...>& b) {
-    return __tuple_detail::eq<Types...>::run(a.__elems_, b.__elems_);
+template<class... TTypes, class... UTypes>
+    requires (sizeof...(TTypes) == sizeof...(UTypes))
+constexpr bool operator==(const tuple<TTypes...>& t, const tuple<UTypes...>& u) {
+    return __tuple_detail::eq<__tuple_detail::storage<TTypes...>,
+                              __tuple_detail::storage<UTypes...>>::run(t.__elems_, u.__elems_);
 }
-// <=> still stubbed (needs a three-way fold over the elements).
+// BLOCKED (#1681): [tuple.rel]/5 is the lexicographic synth-three-way
+// fold returning common_comparison_category_t<synth-three-way-result<
+// TTypes, UTypes>...>. Written that way it is blocked on cpplet: a
+// requires-expression parameter spelled through an alias template
+// (std::three_way_comparable's `const remove_reference_t<T>&`) is not
+// decided (#2606), and a decltype of a call to a deduced-return function
+// does not select a class-template specialization through a further
+// alias (#2607); <compare>'s three_way_comparable also needs
+// convertible_to from <concepts>, which it cannot reach (#2609). Kept as
+// a stub until those land.
 template<class... Types1, class... Types2>
 constexpr auto operator<=>(const tuple<Types1...>&, const tuple<Types2...>&) { throw 0; }
 

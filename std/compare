@@ -127,7 +127,28 @@ constexpr bool is_gt(partial_ordering c) noexcept { return c > 0; }
 constexpr bool is_gteq(partial_ordering c) noexcept { return c >= 0; }
 
 // https://en.cppreference.com/w/cpp/utility/compare/common_comparison_category
-template<class... Ts> struct common_comparison_category { using type = void; };
+// [cmp.common]/2: void when any Ti is not a comparison category type;
+// otherwise the weakest of them (partial < weak < strong), and
+// strong_ordering for an empty list. A right fold of the pairwise
+// meet `__weaker`, whose primary (any non-category operand, `void`
+// from a failed tail included) is void.
+namespace __cmp_detail {
+template<class A, class B> struct __weaker { using type = void; };
+template<> struct __weaker<strong_ordering, strong_ordering> { using type = strong_ordering; };
+template<> struct __weaker<strong_ordering, weak_ordering> { using type = weak_ordering; };
+template<> struct __weaker<strong_ordering, partial_ordering> { using type = partial_ordering; };
+template<> struct __weaker<weak_ordering, strong_ordering> { using type = weak_ordering; };
+template<> struct __weaker<weak_ordering, weak_ordering> { using type = weak_ordering; };
+template<> struct __weaker<weak_ordering, partial_ordering> { using type = partial_ordering; };
+template<> struct __weaker<partial_ordering, strong_ordering> { using type = partial_ordering; };
+template<> struct __weaker<partial_ordering, weak_ordering> { using type = partial_ordering; };
+template<> struct __weaker<partial_ordering, partial_ordering> { using type = partial_ordering; };
+}  // namespace __cmp_detail
+template<class... Ts> struct common_comparison_category { using type = strong_ordering; };
+template<class T, class... Ts> struct common_comparison_category<T, Ts...> {
+    using type = typename __cmp_detail::__weaker<
+        T, typename common_comparison_category<Ts...>::type>::type;
+};
 template<class... Ts> using common_comparison_category_t = typename common_comparison_category<Ts...>::type;
 
 // https://en.cppreference.com/w/cpp/utility/compare/three_way_comparable

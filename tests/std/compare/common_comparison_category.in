@@ -1,0 +1,29 @@
+// [cmp.common]/2: the weakest of the listed comparison categories,
+// strong_ordering for an empty list, void as soon as one type is not a
+// comparison category (#1681 — the trait was a `void` stub).
+#include <compare>
+#include <type_traits>
+using std::common_comparison_category_t;
+using std::partial_ordering;
+using std::strong_ordering;
+using std::weak_ordering;
+static_assert(std::is_same_v<common_comparison_category_t<>, strong_ordering>);
+static_assert(std::is_same_v<common_comparison_category_t<strong_ordering>, strong_ordering>);
+static_assert(std::is_same_v<common_comparison_category_t<weak_ordering>, weak_ordering>);
+static_assert(std::is_same_v<common_comparison_category_t<partial_ordering>, partial_ordering>);
+static_assert(std::is_same_v<common_comparison_category_t<strong_ordering, weak_ordering>, weak_ordering>);
+static_assert(std::is_same_v<common_comparison_category_t<weak_ordering, strong_ordering, strong_ordering>, weak_ordering>);
+static_assert(std::is_same_v<common_comparison_category_t<strong_ordering, partial_ordering, weak_ordering>, partial_ordering>);
+static_assert(std::is_same_v<common_comparison_category_t<int>, void>);
+static_assert(std::is_same_v<common_comparison_category_t<strong_ordering, int>, void>);
+static_assert(std::is_same_v<common_comparison_category_t<int, strong_ordering, partial_ordering>, void>);
+static_assert(std::is_same_v<common_comparison_category_t<partial_ordering, void>, void>);
+int main() {
+    // The same answers at run time, through the comparison results of
+    // the built-in `<=>` (#1635).
+    using C = common_comparison_category_t<decltype(1 <=> 2), decltype(1.0 <=> 2.0)>;
+    if (!std::is_same_v<C, partial_ordering>) return 50;   // 50
+    using W = common_comparison_category_t<strong_ordering, weak_ordering>;
+    if (!std::is_same_v<W, weak_ordering>) return 51;      // 51
+    return 42;
+}

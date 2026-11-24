@@ -1,0 +1,13 @@
+// #1681 review: tuple<> must stay an EMPTY class (is_empty, the empty-base
+// optimisation) now that it carries the empty element storage the comparison
+// walks use — the storage member is [[no_unique_address]].
+#include <tuple>
+#include <type_traits>
+struct D : std::tuple<> { int x; };
+int main() {
+    if (!std::is_empty_v<std::tuple<>>) return 50;
+    if (sizeof(D) != sizeof(int)) return 51;
+    if (!std::is_trivially_copyable_v<std::tuple<>>) return 52;
+    if (!std::is_nothrow_default_constructible_v<std::tuple<>>) return 53;
+    return 42;
+}

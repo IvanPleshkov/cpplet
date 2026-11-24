@@ -1,0 +1,1 @@
+#2606 #2607 #2609: #1681 std/tuple operator<=> stays a stub until a requires-expression parameter through an alias template is decided (#2606), decltype of a deduced-return call through an alias selects its specialization (#2607) and <compare> can reach convertible_to (#2609)
