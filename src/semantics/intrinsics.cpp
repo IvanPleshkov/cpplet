@@ -273,7 +273,7 @@ const Node* unique_callee_return_type(const Node& callee,
         req.path = std::move(path);
         req.from_scope = from_scope;
         req.kind = LookupKind::Ordinary;
-        LookupResult res = lookup(st, req);
+        LookupResult res = lookup_declared_before(st, req, callee.tu_order);   // #2612
         if (!res.found_any() || res.is_ambiguous) return nullptr;
         candidates = res.candidates;
     }

@@ -1,0 +1,111 @@
+// #2612 — [basic.scope.pdecl]/1: a use written BEFORE a block-scope
+// declaration of the same name denotes the OUTER entity, and its TYPE is
+// the outer entity's too. Round 1 of #2612 fixed the binding (the
+// resolver's pin) but left `infer_type` typing the use from the LATER
+// declaration, so overload resolution, `auto`, template deduction and
+// `decltype` silently read the wrong type (review probes b4m/c1/c3/e2).
+int x = 7;
+int f(int) { return 10; }
+int f(long) { return 11; }
+template <class T> int sz(T) { return sizeof(T); }
+
+int pick_overload() {          // b4m: f(int), not f(long)
+    int a = f(x);
+    long x = 2;
+    return a * 100 + f(x);
+}
+
+int auto_deduced() {           // c1: auto r is int
+    auto r = x;
+    long long x = 2;
+    return (int)sizeof(r) * 10 + (int)sizeof(x);
+}
+
+int template_deduced() {       // c3: T = int
+    int a = sz(x);
+    long long x = 2;
+    return a * 10 + sz(x);
+}
+
+int param_shadowed(int a) {    // e2: a parameter shadowed later in a nested block
+    int r = f(a);
+    {
+        int s = f(a);
+        long a = 2;
+        r += s * 100 + f(a) * 10000;
+    }
+    return r;
+}
+
+int decltype_of() {
+    decltype(x) a = 1;
+    using T = decltype(x + 1);
+    long long x = 2;
+    T b = 3;
+    return (int)(sizeof(a) + sizeof(b)) * 10 + (int)sizeof(x);
+}
+
+struct F { int operator()(int) const { return 10; } };
+F fo;
+int callable_object() {
+    auto r = fo(1);
+    struct G { long long operator()(int) const { return 11; } } fo;
+    return (int)sizeof(r) * 100 + (int)fo(1);
+}
+
+int arr[3] = {1, 2, 3};
+int range_over_outer_array() {
+    int s = 0, c = 0;
+    for (int e : arr) { s += e; ++c; }
+    int arr[7] = {};
+    return s * 100 + c * 10 + (int)(sizeof(arr) / sizeof(int));
+}
+
+struct Bag {
+    int d[2] = {4, 5};
+    const int* begin() const { return d; }
+    const int* end() const { return d + 2; }
+};
+Bag bag;
+int range_over_outer_class() {
+    int s = 0;
+    for (int e : bag) { s += e; int bag = 100; s += bag; }
+    return s;
+}
+
+struct S { char c; };
+int forward_declared_local_class() {
+    struct S;                  // the local S is declared HERE ...
+    S* p = nullptr;
+    struct S { long a; long b; };   // ... not at its definition
+    S s{1, 2};
+    p = &s;
+    return sizeof(*p) == 2 * sizeof(long) && p->b == 2 ? 1 : 0;
+}
+
+// A parameter named in a TRAILING return type: the AST keeps the return
+// type ahead of the parameter list, so its use numbers before the
+// parameter in `tu_order` — the parameter must still be found, not the
+// outer `c` below (nor a namespace `c` through a using-directive).
+long long c = 9;
+struct Sized { int size() const { return 3; } };
+auto size_of(const Sized& c) -> decltype(c.size()) { return c.size(); }
+auto same(int c) -> decltype(c) { return c; }
+int trailing_return_param() {
+    Sized s;
+    return (int)sizeof(size_of(s)) * 10 + (int)sizeof(same(1));
+}
+
+int main() {
+    if (pick_overload() != 1011) return 50;
+    if (auto_deduced() != 48) return 51;
+    if (template_deduced() != 48) return 52;
+    if (param_shadowed(1) != 111010) return 53;
+    if (decltype_of() != 88) return 54;
+    if (callable_object() != 411) return 55;
+    if (range_over_outer_array() != 637) return 56;
+    if (range_over_outer_class() != 209) return 57;
+    if (forward_declared_local_class() != 1) return 58;
+    if (trailing_return_param() != 44) return 59;
+    return 42;
+}

@@ -1,0 +1,43 @@
+// #2612 — the point-of-declaration cut for block-scope names, across the
+// shapes it must and must not touch ([basic.scope.pdecl]/1).
+struct Arr {
+    int v[2] = {6, 7};
+    const int* begin() const { return v; }
+    const int* end() const { return v + 2; }
+};
+Arr v2;
+int x = 1;
+int y = 3;
+struct C {
+    int get() { return later; }   // complete-class context: a later member IS visible
+    int later = 8;
+};
+int g(int p) { int q = p; return q; }
+template <class T> int tf(T) { int r = x; T x = 2; return r + (int)x; }
+int main() {
+    // The range is evaluated before the loop variable is declared.
+    { int acc = 0; for (int v2 : v2) acc += v2; if (acc != 13) return 50; }   // 50
+    // The point of declaration precedes the initialiser: `sizeof(y)` is the new long.
+    { long y = sizeof(y); if (y != sizeof(long)) return 51; }                  // 51
+    // An earlier use in the same block names the outer; the later one the new.
+    { int s = y; int y = s + 1; if (y != 4) return 52; }                       // 52
+    // A template's body: the use precedes the local `T x`.
+    if (tf(0L) != 3) return 53;                                                // 53
+    // A generic lambda's body, likewise.
+    { auto gl = [](auto a) { int r = x; long x = a; return r + (int)x; };
+      if (gl(5) != 6) return 54; }                                             // 54
+    // A by-reference capture names the variable visible at the lambda.
+    { int m = y; auto lam = [&]() { return m + y; }; int y = 100;
+      if (lam() != 6) return 55; (void)y; }                                    // 55
+    // A local class / enumerator declared later does not hide the global.
+    { int r = x; struct x { int m = 20; }; x o; if (r + o.m != 21) return 56; } // 56
+    { int r = x; enum { x = 30 }; if (r + x != 31) return 57; }                // 57
+    // Init-statements, parameters, a class member declared later.
+    { if (int q = y; q != 3) return 58; }                                      // 58
+    { switch (int q = y + 1; q) { case 4: break; default: return 59; } }       // 59
+    { C c; if (c.get() != 8) return 60; }                                      // 60
+    if (g(12) != 12) return 61;                                                // 61
+    // A nested block's later declaration hides only from its own point on.
+    { int self = 7; { int s2 = self; int self = s2 + 1; if (self != 8) return 62; } } // 62
+    return 42;
+}

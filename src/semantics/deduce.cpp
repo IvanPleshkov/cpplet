@@ -172,7 +172,13 @@ const Declaration* lookup_name_decl(const Node& name_ref,
     req.kind = LookupKind::Ordinary;
     req.tu = name_ref.tu_index;
     apply_global_qualifier(st, name_ref, req);
-    LookupResult res = lookup(st, req);
+    // #2612 — [basic.scope.pdecl]/1: the TYPE of `x` in `int r = x;
+    // long x = 2;` is the outer `x`'s, not the later local's. The same
+    // point-of-declaration predicate the resolver's phase-1 pin asks
+    // (lookup.h `lookup_declared_before`), so the binding and the type
+    // inferred for it agree; an unstamped node (tu_order 0) is plain
+    // `lookup`.
+    LookupResult res = lookup_declared_before(st, req, name_ref.tu_order);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
     if (res.candidates.size() != 1)
         return single_ordinary_function(res.candidates, name_ref, st.target_info());
@@ -892,7 +898,8 @@ const Declaration* lookup_single_decl(std::string_view name,
     r.from_scope = const_cast<Scope*>(scope);
     r.kind = LookupKind::Ordinary;
     if (name_node) apply_global_qualifier(st, *name_node, r);   // #1279
-    LookupResult res = lookup(st, r);
+    LookupResult res = lookup_declared_before(
+        st, r, name_node ? name_node->tu_order : 0);   // #2612
     if (!res.found_any() || res.is_ambiguous) return nullptr;
     for (const Declaration* d : res.candidates) {
         if (d) return d;
@@ -9911,7 +9918,7 @@ bool decltype_operand_may_use_adl(const Node& n, SymbolTable& st,
             req.path = {name->text};
             req.from_scope = const_cast<Scope*>(scope);
             req.kind = LookupKind::Ordinary;
-            if (lookup(st, req).found_any()) {
+            if (lookup_declared_before(st, req, name->tu_order).found_any()) {   // #2612
                 for (const auto& a : n.children[1]->children) {
                     if (a && may_associate(*a)) {
                         // Enabling a formerly deferred default needs a proof

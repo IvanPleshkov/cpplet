@@ -1619,7 +1619,8 @@ bool Lowerer::diagnose_dependent_base_name(const Node& name, bool call) {
     req.from_scope = current_scope_;
     req.tu = name.tu_index;
     req.definition_context = true;
-    if (!lookup(st_, req).dependent_base_only) return false;
+    if (!lookup_declared_before(st_, req, name.tu_order).dependent_base_only)   // #2612
+        return false;
     const std::string message = "unqualified name '" + std::string(name.text)
         + "' is not visible in the template definition (member of a dependent base)";
     if (deleted_call_reported_.insert(NodeKey{&name}).second)

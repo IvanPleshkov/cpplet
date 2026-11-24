@@ -40,7 +40,7 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
     req.path = {name};
     req.from_scope = from;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, at);   // #2612
     for (const Declaration* d : res.candidates) {
         if (d->kind != DeclKind::Variable) continue;
         if (at && d->ast_node && d->ast_node->tu_order > at

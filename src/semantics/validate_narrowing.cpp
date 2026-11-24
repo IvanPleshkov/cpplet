@@ -228,7 +228,7 @@ bool nonconstant_scalar_source(const Node* e, Scope* from,
     req.path.push_back(e->text);
     req.from_scope = from;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, e->tu_order);   // #2612
     if (!res.found_any() || res.is_ambiguous) return false;
     const Declaration* var = nullptr;
     for (const Declaration* d : res.candidates) {
@@ -389,7 +389,7 @@ bool list_conversion_provably_narrows(const Node& expression,
         req.path.push_back(expr->text);
         req.from_scope = const_cast<Scope*>(scope);
         req.kind = LookupKind::Ordinary;
-        LookupResult res = lookup(st, req);
+        LookupResult res = lookup_declared_before(st, req, expr->tu_order);   // #2612
         if (!res.is_ambiguous && res.candidates.size() == 1) {
             pinned = deep_copy(*expr);
             pinned->resolved_decl = res.candidates[0];

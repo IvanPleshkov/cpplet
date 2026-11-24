@@ -107,7 +107,7 @@ struct WalkScratch {
     // #1759 — the asking TU, for the per-directive TU stamp
     // (`Scope::using_directive_tus`); 0 = no TU context, no filter.
     std::uint32_t tu = 0;
-    std::uint32_t using_before_order = 0;
+    std::uint32_t declared_before_order = 0;
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
@@ -1589,7 +1589,7 @@ const std::vector<Declaration*>* qualified_direct_members(
 // candidate set, where overload ranking can prefer one of them. Sibling
 // directives are still independent: `using namespace A; using namespace B;`
 // unions S(A) and S(B), and B's subtree is searched even when A hit.
-bool using_declaration_visible(const Scope*, const Declaration*,
+bool visible_before(const Scope*, const Declaration*,
                                 std::uint32_t, std::uint32_t);
 void push_tu_directives(const Scope*, std::uint32_t, std::uint32_t,
                         std::vector<const Scope*>&);
@@ -1616,7 +1616,7 @@ void collect_from_using_directives(const Scope* ns,
         bool visible_hit = false;
         if (hit) {
             for (Declaration* d : *hit) {
-                if (!visible_in_tu(d, tu) || !using_declaration_visible(ud, d, tu, order)) continue;
+                if (!visible_in_tu(d, tu) || !visible_before(ud, d, tu, order)) continue;
                 visible_hit = true;
                 bool dup = false;
                 for (Declaration* e : out) {
@@ -1749,15 +1749,49 @@ bool using_origin_visible(const Scope* s, const Declaration* declaration,
     return !recorded;
 }
 
-bool using_declaration_visible(const Scope* s, const Declaration* d,
+// #2612 — the block-scope half of the same question: a block or
+// function-scope declaration made AFTER the asking point
+// ([basic.scope.pdecl]/1: its point of declaration follows its complete
+// declarator) does not exist there yet, so it neither answers nor hides
+// the name, and the walk goes on outward. `tu_order` is pre-order
+// (ast.cpp `stamp_tu_order`), so a VarDecl numbers below its own
+// initialiser — `int x = x;` still finds the new `x`. A class scope is
+// never filtered (a complete-class context sees later members), nor is
+// a namespace's own declaration (#682 / `lookup_visible_at` judge
+// those), nor a declaration with no stamped position.
+bool declared_in_block_after(const Scope* s, const Declaration* d,
+                             std::uint32_t order) {
+    if (s->kind != ScopeKind::Block && s->kind != ScopeKind::Function) {
+        return false;
+    }
+    if (!d->ast_node || d->is_compiler_builtin) return false;
+    // A parameter is never cut. `tu_order` is AST pre-order, and the
+    // declarator keeps a TRAILING return type ahead of the parameter
+    // list, so `auto f(const V& c) -> decltype(c.size())` numbers the
+    // use of `c` BEFORE `c` itself; cutting there walked on to an outer
+    // `c` (a namespace through a using-directive: std::size under
+    // tests/unit/tree_interp/using_directive_transitive_nearest_enclosing).
+    // Every use in the body comes after every parameter anyway; what is
+    // given up is only `void f(decltype(b) a, int b)` (the historical
+    // answer).
+    if (d->ast_node->kind == NodeKind::ParamDecl) return false;
+    // A forward-declared local class is declared at its FIRST
+    // declaration, not at the body `ast_node` was re-pointed to.
+    const std::uint32_t pos = d->first_decl_order ? d->first_decl_order
+                                                  : d->ast_node->tu_order;
+    return pos != 0 && pos > order;
+}
+
+bool visible_before(const Scope* s, const Declaration* d,
                                 std::uint32_t tu, std::uint32_t order) {
-    if (!order || !d || d->owning_scope == s) return true;
+    if (!order || !d) return true;
+    if (d->owning_scope == s) return !declared_in_block_after(s, d, order);
     // find_direct may have folded an inline namespace's bucket. Read the
     // provenance from that actual bucket, just as the ordinary lookup does.
     if (s->by_name.find(d->name) == s->by_name.end()) {
         for (const Scope* child : s->inline_namespace_children) {
             if (child->find_direct(d->name))
-                return using_declaration_visible(child, d, tu, order);
+                return visible_before(child, d, tu, order);
         }
     }
     return using_origin_visible(s, d, nullptr, tu, order);
@@ -1779,7 +1813,7 @@ void push_tu_directives(const Scope* t, std::uint32_t tu, std::uint32_t order,
 void collect_using_nominees(const Scope* t, WalkScratch& scratch) {
     std::vector<const Scope*>& work = scratch.ud_work;
     work.clear();
-    push_tu_directives(t, scratch.tu, scratch.using_before_order, work);
+    push_tu_directives(t, scratch.tu, scratch.declared_before_order, work);
     while (!work.empty()) {
         const Scope* n = work.back();
         work.pop_back();
@@ -1790,7 +1824,7 @@ void collect_using_nominees(const Scope* t, WalkScratch& scratch) {
         }
         scratch.ud_seen.push_back(n);
         scratch.ud_pending.push_back(n);
-        push_tu_directives(n, scratch.tu, scratch.using_before_order, work);
+        push_tu_directives(n, scratch.tu, scratch.declared_before_order, work);
     }
 }
 
@@ -1944,9 +1978,9 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             }
             const bool any_foreign = has_foreign_tu_local(*direct, tu);
             bool late_import = false;
-            if (scratch.using_before_order) {
+            if (scratch.declared_before_order) {
                 for (Declaration* d : *direct)
-                    if (!using_declaration_visible(s, d, tu, scratch.using_before_order))
+                    if (!visible_before(s, d, tu, scratch.declared_before_order))
                         late_import = true;
             }
             if (any_dtor || any_foreign || late_import) {
@@ -1956,7 +1990,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                         && !(strip_own_ctors
                              && is_inherited_invisible_ctor_entry(d))
                         && visible_in_tu(d, tu)
-                        && using_declaration_visible(s, d, tu, scratch.using_before_order)) {
+                        && visible_before(s, d, tu, scratch.declared_before_order)) {
                         scratch.nodtor.push_back(d);
                     }
                 }
@@ -1979,7 +2013,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                         for (Declaration* d : *inl) {
                             if (!is_invisible_dtor_entry(d)
                                 && visible_in_tu(d, tu)
-                                && using_declaration_visible(s, d, tu, scratch.using_before_order)) {
+                                && visible_before(s, d, tu, scratch.declared_before_order)) {
                                 scratch.nodtor.push_back(d);
                             }
                         }
@@ -1997,7 +2031,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                 if (const auto* inl = s->find_direct_inline_children(name))
                     for (Declaration* d : *inl)
                         if (qualifier_declaration(d) && visible_in_tu(d, tu)
-                            && using_declaration_visible(s, d, tu, scratch.using_before_order))
+                            && visible_before(s, d, tu, scratch.declared_before_order))
                             scratch.qualifiers.push_back(d);
             }
             direct = scratch.qualifiers.empty() ? nullptr : &scratch.qualifiers;
@@ -2070,7 +2104,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             const auto* udh = ud->find_direct(name);
             if (!udh) continue;
             for (Declaration* d : *udh) {
-                if (!using_declaration_visible(ud, d, tu, scratch.using_before_order)
+                if (!visible_before(ud, d, tu, scratch.declared_before_order)
                     || (scratch.qualifiers_only && !qualifier_declaration(d))) continue;
                 bool dup = false;
                 for (Declaration* e : scratch.uni) {
@@ -2386,13 +2420,13 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
         const auto* hit = qualified_direct_members(req.from_scope, req.path[0], direct, tu);
         if (hit) {
             for (const Declaration* d : *hit)
-                if (visible_in_tu(d, tu) && using_declaration_visible(req.from_scope, d, tu, req.using_before_order))
+                if (visible_in_tu(d, tu) && visible_before(req.from_scope, d, tu, req.declared_before_order))
                     result.candidates.push_back(d);
         }
         if (result.candidates.empty()) {
             std::vector<Declaration*> nominated;
             std::unordered_set<const Scope*> seen;
-            collect_from_using_directives(req.from_scope, req.path[0], nominated, seen, tu, req.using_before_order);
+            collect_from_using_directives(req.from_scope, req.path[0], nominated, seen, tu, req.declared_before_order);
             result.candidates.assign(nominated.begin(), nominated.end());
         }
         prefer_body_bearing_types(result.candidates);
@@ -2405,7 +2439,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     // `alias_target_scope` runs a nested walk_chain (#387).
     bool first_ambiguous = false;
     WalkScratch scratch;
-    scratch.using_before_order = req.using_before_order;
+    scratch.declared_before_order = req.declared_before_order;
     scratch.qualifiers_only = req.path.size() > 1;
     scratch.definition_st = (req.definition_context || scratch.qualifiers_only) ? &st : nullptr;
     for (const Scope* s = req.from_scope; s; s = s->parent) {
@@ -2546,7 +2580,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
         if (!hit && scope_pred::is_namespace_like(current)) {
             std::unordered_set<const Scope*> seen_ns;
             collect_from_using_directives(current, req.path[i], ud_hits,
-                                          seen_ns, tu, req.using_before_order);
+                                          seen_ns, tu, req.declared_before_order);
             if (!ud_hits.empty()) hit = &ud_hits;
         }
         if (!hit) return {};
@@ -2605,45 +2639,42 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     return result;
 }
 
-// #1601 r2 — [basic.lookup.unqual]/1 + [basic.scope.pdecl]: see
-// lookup.h. The position rule is `drop_declarations_after`'s (#682,
-// overload.cpp): only a namespace-scope declaration with a stamped
-// `tu_order` has a position; a class member, a builtin, a declaration
-// with no AST node is EXEMPT (a complete-class context sees members
-// declared later) and, when present, stops the climb.
-// #2638 — see lookup.h. An import has its OWN point of declaration
-// ([namespace.udecl]/1, [namespace.udir]/2): a using-declaration or
-// using-directive written after `at_order` contributes nothing to a
-// name looked up there, however early its target was declared, and a
-// later block-scope using-declaration does not hide the enclosing scope
-// either. `Scope::using_origins` records each import's position; the
-// walk honours it once `using_before_order` is set. One-sided: when the
-// late imports were the ONLY thing found, the ordinary (unfiltered)
-// result is kept — cpplet accepts a call to a function declared only
-// later (#682 `NoneVisible::KeepAll`), and refusing it is a diagnostics
-// change, not this fix.
-LookupResult lookup_imports_visible_at(const SymbolTable& st,
-                                       const LookupRequest& req,
-                                       std::uint32_t at_order) {
-    if (at_order == 0 || req.path.size() != 1 || req.using_before_order != 0) {
+// #2638 / #2612 — see lookup.h. The walk applies `visible_before` to
+// every entry once `declared_before_order` is set: an import is judged by
+// its own position (`Scope::using_origins` — however early its target
+// was declared), a block / function-scope declaration by its
+// declaration's. One-sided: when the cut leaves NOTHING, the ordinary
+// (unfiltered) result is kept — cpplet accepts a call to a function
+// declared only later (#682 `NoneVisible::KeepAll`), and refusing it is
+// a diagnostics change, not this fix.
+LookupResult lookup_declared_before(const SymbolTable& st,
+                                    const LookupRequest& req,
+                                    std::uint32_t at_order) {
+    if (at_order == 0 || req.path.size() != 1 || req.declared_before_order != 0) {
         return lookup(st, req);
     }
     LookupRequest at = req;
-    at.using_before_order = at_order;
+    at.declared_before_order = at_order;
     LookupResult res = lookup(st, at);
     if (res.found_any()) return res;
     LookupResult all = lookup(st, req);
     return all.found_any() ? all : res;
 }
 
+// #1601 r2 — [basic.lookup.unqual]/1 + [basic.scope.pdecl]: see
+// lookup.h. The position rule is `drop_declarations_after`'s (#682,
+// overload.cpp): only a namespace-scope declaration with a stamped
+// `tu_order` has a position; a class member, a builtin, a declaration
+// with no AST node is EXEMPT (a complete-class context sees members
+// declared later) and, when present, stops the climb.
 LookupResult lookup_visible_at(const SymbolTable& st,
                                const LookupRequest& req_in,
                                std::uint32_t at_order) {
     if (at_order == 0 || req_in.path.size() != 1) return lookup(st, req_in);
-    // The climb below re-asks with the same import cut-off (#2638).
+    // The climb below re-asks with the same point-of-declaration cut.
     LookupRequest req = req_in;
-    if (req.using_before_order == 0) req.using_before_order = at_order;
-    LookupResult res = lookup_imports_visible_at(st, req_in, at_order);
+    if (req.declared_before_order == 0) req.declared_before_order = at_order;
+    LookupResult res = lookup_declared_before(st, req_in, at_order);
     LookupRequest up = req;
     LookupResult cur = res;
     // Each hop strictly climbs one namespace; 64 is a nesting backstop.

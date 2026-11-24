@@ -459,18 +459,49 @@ void scan_target(const Node& n, TargetNames& out) {
 // The alias declaration for `nm` among the escaped blocks, innermost
 // first (an inner block's alias shadows an outer one) and only among
 // statements positioned BEFORE the lambda.
-const Node* find_escaped_alias(const std::vector<BlockFrame>& frames,
-                                std::string_view nm) {
-    if (nm.empty()) return nullptr;
-    for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
-        std::size_t n = it->upto;
-        if (n > it->blk->children.size()) n = it->blk->children.size();
+// `find_escaped_alias_at` searches as seen from a POSITION inside the
+// escaped blocks: frames[0 .. fi], frame `fi` only up to statement `si`.
+const Node* find_escaped_alias_at(const std::vector<BlockFrame>& frames,
+                                  std::string_view nm, std::size_t fi,
+                                  std::size_t si) {
+    if (nm.empty() || fi >= frames.size()) return nullptr;
+    for (std::size_t k = fi + 1; k-- > 0;) {
+        const BlockFrame& f = frames[k];
+        std::size_t n = k == fi ? si : f.upto;
+        if (n > f.blk->children.size()) n = f.blk->children.size();
         for (std::size_t i = 0; i < n; ++i) {
-            const auto& stmt = it->blk->children[i];
+            const auto& stmt = f.blk->children[i];
             if (stmt && alias_decl_name(*stmt) == nm) return stmt.get();
         }
     }
     return nullptr;
+}
+
+const Node* find_escaped_alias(const std::vector<BlockFrame>& frames,
+                                std::string_view nm) {
+    if (frames.empty()) return nullptr;
+    return find_escaped_alias_at(frames, nm, frames.size() - 1,
+                                 frames.back().upto);
+}
+
+// #2612 — the alias a name in `decl`'s TARGET means: the one visible at
+// `decl` ([basic.scope.pdecl]), not the one visible at the lambda. In
+// `using A = int; using B = A; { using A = long; [] { B b; }; }` the `A`
+// of `B`'s target is the OUTER `A`; searching from the lambda picked
+// the inner one, so the closure re-declared `using B = A; using A =
+// long;` — `B` silently became `long` before point-of-declaration
+// lookup, and named an alias declared after it once lookup honoured
+// the order (an untyped `operator()` under CPPLET_UNTYPED_STRICT).
+const Node* find_alias_dependency(const std::vector<BlockFrame>& frames,
+                                  const Node& decl, std::string_view nm) {
+    for (std::size_t k = 0; k < frames.size(); ++k) {
+        const auto& kids = frames[k].blk->children;
+        for (std::size_t i = 0; i < kids.size(); ++i) {
+            if (kids[i].get() == &decl)
+                return find_escaped_alias_at(frames, nm, k, i);
+        }
+    }
+    return find_escaped_alias(frames, nm);
 }
 
 // Can `decl`'s target still mean the same thing once the closure is
@@ -497,7 +528,7 @@ bool alias_is_copyable(const std::vector<BlockFrame>& frames,
     // of evidence. If an escaped-block ALIAS supplies the head, that
     // alias travels too and the head keeps its meaning.
     for (std::string_view h : tn.heads) {
-        const Node* dep = find_escaped_alias(frames, h);
+        const Node* dep = find_alias_dependency(frames, decl, h);
         if (!dep) {
             if (opaque_scope || has_name(escaped, h)) return false;
             continue;
@@ -513,7 +544,7 @@ bool alias_is_copyable(const std::vector<BlockFrame>& frames,
     // closure escaped" is not enough for it, because an unqualified
     // lookup consults every level of the chain that was left behind.
     for (std::string_view b : tn.bare) {
-        const Node* dep = find_escaped_alias(frames, b);
+        const Node* dep = find_alias_dependency(frames, decl, b);
         if (!dep) return false;
         if (has_name(visiting, b)) return false;
         visiting.push_back(b);
@@ -555,11 +586,26 @@ void collect_escaped_aliases(const std::vector<BlockFrame>& frames,
 
     // Worklist: an alias target may name another escaped-block alias
     // (`using A = ns::SC; using B = A;`), so taking one can want more.
+    // `wanted_from[i]` is the alias whose target named `wanted[i]`
+    // (null: the lambda itself) — the name is looked up from THERE
+    // (`find_alias_dependency`, #2612).
+    std::vector<const Node*> wanted_from(wanted.size(), nullptr);
     std::vector<const Node*> picked;
     for (std::size_t i = 0; i < wanted.size(); ++i) {
         std::string_view nm = wanted[i];
+        const Node* from = wanted_from[i];
+        const Node* found = from ? find_alias_dependency(frames, *from, nm)
+                                 : find_escaped_alias(frames, nm);
+        // Two DIFFERENT aliases of one name needed at once (the body's
+        // `A` is the inner one, `B`'s target means the outer one) cannot
+        // both be re-declared in one closure block: copy nothing, so a
+        // name the closure cannot see stays loud instead of rebinding.
+        bool clash = false;
+        for (const Node* p : picked) {
+            if (p != found && found && alias_decl_name(*p) == nm) clash = true;
+        }
+        if (clash) return;
         if (has_name(taken, nm)) continue;
-        const Node* found = find_escaped_alias(frames, nm);
         if (!found) continue;
         std::vector<std::string_view> visiting;
         visiting.push_back(nm);
@@ -575,8 +621,14 @@ void collect_escaped_aliases(const std::vector<BlockFrame>& frames,
         if (const Node* target = alias_target(*found)) {
             TargetNames tn;
             scan_target(*target, tn);
-            for (std::string_view t : tn.heads) add_name(wanted, t);
-            for (std::string_view t : tn.bare) add_name(wanted, t);
+            for (std::string_view t : tn.heads) {
+                wanted.push_back(t);
+                wanted_from.push_back(found);
+            }
+            for (std::string_view t : tn.bare) {
+                wanted.push_back(t);
+                wanted_from.push_back(found);
+            }
         }
     }
     // Emit in SOURCE order, not worklist order: the worklist finds a

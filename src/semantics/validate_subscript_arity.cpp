@@ -49,7 +49,7 @@ bool names_builtin_array(SymbolTable& st, const Node& base, Scope* from) {
     req.path.push_back(base.text);
     req.from_scope = from;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, base.tu_order);   // #2612
     if (res.is_ambiguous || res.candidates.size() != 1) return false;
     const Declaration* d = res.candidates[0];
     if (!d || d->kind != DeclKind::Variable || d->is_dependent) return false;

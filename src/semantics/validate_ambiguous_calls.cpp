@@ -304,7 +304,13 @@ bool arg_type(const Node* e, Scope* from, const SymbolTable& st,
             req.path.push_back(e->text);
             req.from_scope = from;
             req.kind = LookupKind::Ordinary;
-            LookupResult res = lookup(st, req);
+            // [basic.scope.pdecl]/1 (#2612): a variable declared LATER in
+            // the block is not the one this name denotes here — the outer
+            // one is (#2573 review r25: `f(x)` before a later `long x`
+            // names the global int). The resolver's pin asks the same
+            // lookup, so the validator judges the variable the program
+            // actually uses.
+            LookupResult res = lookup_declared_before(st, req, e->tu_order);
             if (!res.found_any() || res.is_ambiguous) return false;
             if (res.candidates.size() != 1) return false;
             const Declaration* var = res.candidates[0];
@@ -312,12 +318,11 @@ bool arg_type(const Node* e, Scope* from, const SymbolTable& st,
             if (var->is_dependent || var->is_template) return false;
             const Node* d = var->ast_node;
             if (!d) return false;
-            // [basic.scope.pdecl]/1: a variable declared LATER in the
-            // block (or anywhere but a class, whose members a
-            // complete-class context sees) is not the one this name
-            // denotes here — an outer one is, which ordinary lookup from
-            // the scope does not hand back. Not judged (#2573 review,
-            // r25: `f(x)` before a later `long x` named the global int).
+            // What `lookup_declared_before` still hands back from after
+            // the use is its one-sided fallback (nothing at all was
+            // declared before it) or a later NAMESPACE-scope variable,
+            // which it does not cut: no verdict on an argument the
+            // program cannot name there.
             if (d->tu_order != 0 && e->tu_order != 0 && d->tu_order > e->tu_order
                 && var->owning_scope && var->owning_scope->kind != ScopeKind::Class) {
                 return false;
@@ -682,7 +687,7 @@ void check_address_of_overload_set(const Node& unary, Scope* s,
     req.path.push_back(name->text);
     req.from_scope = s;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, name->tu_order);   // #2612
     if (!res.found_any() || res.is_ambiguous) return;
 
     std::vector<const Node*> defs;

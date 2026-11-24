@@ -1,0 +1,61 @@
+// #2612 round 2b — lower_lambdas re-declares the block-scope aliases a
+// lambda body names at the head of the hoisted closure body. An alias
+// whose TARGET names another alias (`using B = A;`) must take the `A`
+// visible at `B` ([basic.scope.pdecl]), not the `A` visible at the
+// lambda: with an inner block re-declaring `A`, the closure used to
+// re-declare `using B = A; using A = long;` — `B` silently became
+// `long` (main), and once lookup honoured the point of declaration it
+// named an alias declared after it, and the closure's `operator()` lost
+// its type (a refusal under CPPLET_UNTYPED_STRICT). Corpus: n2rv-k2.
+struct SC { static long now() { return 3; } };
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+
+int chain_past_inner_shadow() {          // B -> the OUTER A (int)
+    using A = int;
+    using B = A;
+    {
+        using A = long;
+        auto l = [] { B b = 0; return pick(b); };
+        return l();
+    }
+}
+
+int chain_in_inner_block() {             // n2rv-k2's g(): no shadowing
+    using A = SC;
+    {
+        using B = A;
+        using C = B;
+        auto l = [] { return pick(C::now()); };
+        return l();
+    }
+}
+
+int body_and_chain_name_one_alias() {    // the body's A is the inner one
+    using A = int;
+    using B = A;
+    {
+        using A = long;
+        auto l = [] { A a = 0; B b = 0; return pick(a) * 10 + pick(b); };
+        return l();
+    }
+}
+
+int two_chains_two_As() {                // B -> outer A, C -> inner A
+    using A = int;
+    using B = A;
+    {
+        using A = long;
+        using C = A;
+        auto l = [] { B b = 0; C c = 0; return pick(b) * 10 + pick(c); };
+        return l();
+    }
+}
+
+int main() {
+    if (chain_past_inner_shadow() != 1) return 50;
+    if (chain_in_inner_block() != 2) return 51;
+    if (body_and_chain_name_one_alias() != 21) return 52;
+    if (two_chains_two_As() != 12) return 53;
+    return 42;
+}

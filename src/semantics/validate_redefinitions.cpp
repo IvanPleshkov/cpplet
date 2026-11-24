@@ -386,7 +386,7 @@ struct Checker {
                 req.path.push_back(e->text);
                 req.from_scope = from;
                 req.kind = LookupKind::Ordinary;
-                LookupResult res = lookup(st, req);
+                LookupResult res = lookup_declared_before(st, req, e->tu_order);   // #2612
                 if (!res.found_any() || res.is_ambiguous) return r;
                 if (res.candidates.size() != 1) return r;
                 const Declaration* d = res.candidates[0];
@@ -678,7 +678,7 @@ struct Checker {
         req.path.push_back(callee->text);
         req.from_scope = scope_in(n, outer);
         req.kind = LookupKind::Ordinary;
-        LookupResult res = lookup(st, req);
+        LookupResult res = lookup_declared_before(st, req, callee->tu_order);   // #2612
         if (!res.found_any() || res.is_ambiguous) return;
         // Exactly one ordinary function: an overload set, a mixed result
         // (a type and its constructors, say) or a variable of callable

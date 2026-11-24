@@ -1,0 +1,15 @@
+// #2612 — a block-scope variable declared LATER does not capture an
+// earlier use of its name ([basic.scope.pdecl]/1): at the use only the
+// outer entity is declared. cpplet used to type the use with the later
+// declaration and trap ("ambiguous or unresolved name: x" /
+// "call target unresolved: f").
+int f(int) { return 10; }
+int f(unsigned) { return 11; }
+int x = 7;
+int plain() { int r = x; long x = 2; return r + (int)x - 2; }       // 7
+int overloaded() { int r = f(x); long x = 2; return r + (int)x - 2; } // 10
+int main() {
+    if (plain() != 7) return 50;         // 50: the later `long x` captured the use
+    if (overloaded() != 10) return 51;   // 51: the call's argument took the later `long x`
+    return 42;
+}

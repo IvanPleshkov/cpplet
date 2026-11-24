@@ -101,6 +101,14 @@ struct Declaration {
     // TU; zero on either side means "no TU distinction known", and the
     // filter stands down (single-TU runs never set it at all).
     std::uint32_t tu_local_index = 0;
+    // #2612 — the `tu_order` of this entity's FIRST declaration, kept
+    // when `ast_node` is re-pointed at a LATER one (scope_builder.cpp:
+    // a forward-declared class at its body, an `extern` variable at its
+    // definition). The point of declaration is the first declaration's
+    // ([basic.scope.pdecl]), so lookup.cpp `declared_in_block_after`
+    // reads this before `ast_node->tu_order`. 0 = never re-pointed (or
+    // the first declaration was unstamped): `ast_node`'s own order.
+    std::uint32_t first_decl_order = 0;
 
     // #956 — this Declaration came from a pure `extern T g;`, i.e. a
     // declaration that is NOT a definition ([basic.def]/1). Set only
@@ -366,7 +374,7 @@ void remap_declaration_links(Declaration& d, const Declaration& src,
     // own src/ lays the struct out over its own std/, so the number
     // means nothing there and the check is compiled out.
 #if defined(__clang__) || defined(__GNUC__)
-    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 392,
+    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 400,
                   "Declaration changed: map its new link fields in "
                   "remap_declaration_links, then update this size");
 #endif

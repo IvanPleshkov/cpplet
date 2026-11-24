@@ -1695,7 +1695,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         // when the callee IS the name.
         apply_global_qualifier(st_, callee, req);
         apply_global_qualifier(st_, *name_node, req);
-        LookupResult res = lookup(st_, req);
+        LookupResult res = lookup_declared_before(st_, req, name_node->tu_order);   // #2612
         int call_arg_count = -1;
         if (n.children.size() >= 2 && n.children[1]
             && n.children[1]->kind == NodeKind::ArgList) {

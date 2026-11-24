@@ -59,22 +59,25 @@ bool name_path(const Node& n, std::vector<std::string>& out) {
 
 // Exactly one declaration for `path` as seen from `s`, or null.
 // Ambiguity and overload sets both mean "not pinned down".
+// `at` — the asking node's `tu_order`: a block-scope declaration made
+// after it is not visible there (#2612, lookup.h `lookup_declared_before`).
 const Declaration* sole(SymbolTable& st, const std::vector<std::string>& path,
-                        Scope* s) {
+                        Scope* s, std::uint32_t at = 0) {
     if (path.empty()) return nullptr;
     LookupRequest req;
     req.path.reserve(path.size());
     for (const std::string& c : path) req.path.push_back(c);
     req.from_scope = s;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, at);
     if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
     return res.candidates[0];
 }
 
-const Declaration* sole(SymbolTable& st, std::string_view name, Scope* s) {
+const Declaration* sole(SymbolTable& st, std::string_view name, Scope* s,
+                        std::uint32_t at) {
     if (name.empty()) return nullptr;
-    return sole(st, std::vector<std::string>{std::string(name)}, s);
+    return sole(st, std::vector<std::string>{std::string(name)}, s, at);
 }
 
 // The class definition a already-extracted name node stands for. Shared by
@@ -83,7 +86,7 @@ const Declaration* class_from_name(SymbolTable& st, const Node& name,
                                    Scope* from, bool allow_template) {
     std::vector<std::string> path;
     if (!name_path(name, path)) return nullptr;
-    const Declaration* cls = sole(st, path, from);
+    const Declaration* cls = sole(st, path, from, name.tu_order);
     if (!cls || cls->kind != DeclKind::Type) return nullptr;
     if (cls->is_dependent) return nullptr;
     if (cls->is_template) {
@@ -115,8 +118,9 @@ const Declaration* resolve(SymbolTable& st, const Node& obj, Scope* from,
     // first result before the second lookup runs.
     std::vector<std::string> type_path;
     Scope* type_scope = from;
+    std::uint32_t type_at = 0;
     {
-        const Declaration* var = sole(st, obj.text, from);
+        const Declaration* var = sole(st, obj.text, from, obj.tu_order);
         if (!var || var->kind != DeclKind::Variable) return nullptr;
         if (var->is_dependent) return nullptr;
         const Node* decl = var->ast_node;
@@ -129,11 +133,12 @@ const Declaration* resolve(SymbolTable& st, const Node& obj, Scope* from,
             class_name_of_type(child_at(*decl, 0), arrow, allow_template);
         if (!type) return nullptr;
         if (!name_path(*type, type_path)) return nullptr;
+        type_at = type->tu_order;
         // The type name is spelled where the object was declared, not
         // where it is used — a different `C` may be visible here.
         if (var->owning_scope) type_scope = var->owning_scope;
     }
-    const Declaration* cls = sole(st, type_path, type_scope);
+    const Declaration* cls = sole(st, type_path, type_scope, type_at);
     if (!cls || cls->kind != DeclKind::Type) return nullptr;
     if (cls->is_dependent) return nullptr;
     if (cls->is_template) {

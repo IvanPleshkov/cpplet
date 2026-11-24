@@ -12135,7 +12135,7 @@ const Declaration* object_name_decl(const Node& e, SymbolTable* st, const Scope*
     req.path.push_back(e.text);
     req.from_scope = const_cast<Scope*>(scope);
     req.kind = LookupKind::Ordinary;
-    LookupResult result = lookup(*st, req);
+    LookupResult result = lookup_declared_before(*st, req, e.tu_order);   // #2612
     if (result.is_ambiguous || result.candidates.size() != 1) return nullptr;
     return result.candidates[0];
 }
@@ -16325,7 +16325,7 @@ void resolve_udl(SymbolTable& st, InstanceRegistry& registry, Diagnostics& diagn
     req.kind = LookupKind::Ordinary;
     const bool numeric = lit.kind == NodeKind::IntegerLit || lit.kind == NodeKind::FloatLit;
     if (numeric) {
-        req.using_before_order = lit.tu_order;
+        req.declared_before_order = lit.tu_order;
         req.tu = lit.tu_index;
         lit.resolved_decl = nullptr;
     }
@@ -17351,7 +17351,7 @@ bool pin_single_non_template_function(SymbolTable& st, Node& operand,
     req.kind = LookupKind::Ordinary;
     req.tu = name->tu_index;
     apply_global_qualifier(st, *name, req);
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, name->tu_order);   // #2612
     if (res.is_ambiguous || res.candidates.size() < 2) return false;
     const Declaration* function = single_ordinary_function(res.candidates, *name, st.target_info());
     if (!function || name->resolved_decl == function) return false;
@@ -17416,7 +17416,7 @@ const Declaration* select_by_target_core(SymbolTable& st,
         const_cast<Scope*>(name_scope ? name_scope : &st.root());
     req.kind = LookupKind::Ordinary;
     req.tu = name->tu_index;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, name->tu_order);   // #2612
     std::vector<const Declaration*> cands;
     bool any_template = false;
     for (const Declaration* d : res.candidates) {
@@ -17627,7 +17627,7 @@ bool pin_single_specialization(SymbolTable& st, InstanceRegistry& registry,
     req.from_scope = const_cast<Scope*>(scope ? scope : &st.root());
     req.kind = LookupKind::Ordinary;
     req.tu = name->tu_index;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, name->tu_order);   // #2612
     const Declaration* pick = nullptr;
     for (const Declaration* d : res.candidates) {
         if (!is_function_like(d)) return false;
@@ -20755,7 +20755,7 @@ const char* numeric_literal_operator_error(const Node& lit, SymbolTable& st,
     req.path = {st.intern(name)};
     req.from_scope = const_cast<Scope*>(scope);
     req.kind = LookupKind::Ordinary;
-    req.using_before_order = lit.tu_order;
+    req.declared_before_order = lit.tu_order;
     req.tu = lit.tu_index;
     LookupResult found = lookup_visible_at(st, req, lit.tu_order);
     if (!found.found_any() || found.is_ambiguous)

@@ -160,13 +160,17 @@ struct Checker {
 
     // Exactly one declaration for `name` as seen from `s`, or null.
     // Ambiguity and overload sets both mean "not pinned down".
-    const Declaration* sole(std::string_view name, Scope* s) const {
+    // `at` — the asking node's `tu_order`: a block-scope declaration
+    // made after it is not visible there (#2612, lookup.h
+    // `lookup_declared_before`).
+    const Declaration* sole(std::string_view name, Scope* s,
+                            std::uint32_t at = 0) const {
         if (name.empty()) return nullptr;
         LookupRequest req;
         req.path.push_back(name);
         req.from_scope = s;
         req.kind = LookupKind::Ordinary;
-        LookupResult res = lookup(st, req);
+        LookupResult res = lookup_declared_before(st, req, at);
         if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
         return res.candidates[0];
     }
@@ -252,7 +256,7 @@ struct Checker {
         }
         const Node* name = target_name(child_at(op, 0), in_const_method);
         if (!name || name->text.empty()) return;
-        const Declaration* d = sole(name->text, s);
+        const Declaration* d = sole(name->text, s, name->tu_order);
         if (!d || d->kind != DeclKind::Variable) return;
 
         const Node* type = declared_type_of(*d);
@@ -311,7 +315,7 @@ struct Checker {
             || source->text.empty()) {
             return;
         }
-        const Declaration* d = sole(source->text, s);
+        const Declaration* d = sole(source->text, s, source->tu_order);
         if (!d || d->kind != DeclKind::Variable) return;
         if (!declared_const(declared_type_of(*d))) return;
 
@@ -342,7 +346,7 @@ struct Checker {
                 bare = child_at(*bare, 0);
             }
             if (!bare || bare->kind != NodeKind::NameRef) break;
-            const Declaration* d = sole(bare->text, from);
+            const Declaration* d = sole(bare->text, from, bare->tu_order);
             if (!d || d->kind != DeclKind::Type) break;
             const Node* target = alias_target(*d);
             if (!target) break;
@@ -405,7 +409,7 @@ struct Checker {
             || member->text.empty()) {
             return nullptr;
         }
-        const Declaration* var = sole(obj->text, s);
+        const Declaration* var = sole(obj->text, s, obj->tu_order);
         if (!var || var->kind != DeclKind::Variable) return nullptr;
         const bool recv_const = declared_const(declared_type_of(*var));
 

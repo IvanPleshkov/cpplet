@@ -304,7 +304,7 @@ Node* named_decl(const Node& range_expr, const SymbolTable& st,
     LookupRequest req;
     req.path.push_back(range_expr.text);
     req.from_scope = const_cast<Scope*>(scope);
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, range_expr.tu_order);   // #2612
     if (res.candidates.size() != 1 || !res.candidates[0]->ast_node) {
         return nullptr;
     }

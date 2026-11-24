@@ -1110,6 +1110,11 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             // downstream code walks `scope->ast_node` (injected-
             // class-name lookup, aggregate-init shape) to reach
             // ClassBody, and the forward decl carries no body.
+            // #2612 — the class is DECLARED at the forward
+            // declaration: keep its position for point-of-declaration
+            // lookup (`struct S; S* p; struct S { … };` in a block).
+            if (!decl->first_decl_order && decl->ast_node)
+                decl->first_decl_order = decl->ast_node->tu_order;
             decl->ast_node = &sd;
         }
         class_scope = decl->introduced_scope;
@@ -1675,6 +1680,9 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                 // `extern` declared. Re-point so downstream lowering
                 // reads the initializer from here, exactly as the
                 // out-of-line static-member path does.
+                // #2612 — declared at the `extern`: keep its position.
+                if (!prev->first_decl_order && prev->ast_node)
+                    prev->first_decl_order = prev->ast_node->tu_order;
                 prev->ast_node = &vd;
                 prev->location = vd.start_loc;
                 prev->is_extern_decl = false;

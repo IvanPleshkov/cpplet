@@ -1,0 +1,44 @@
+// #2612 — a use written BEFORE a block-scope declaration of the same name
+// denotes the OUTER entity ([basic.scope.pdecl]/1). Each function below is
+// valid C++ that a PRE validator or a lowering re-lookup used to judge
+// against the LATER declaration: a false "cannot convert", "cannot assign
+// to const", "private member" refusal, or an unresolved overload set.
+int x = 5;
+int pointer_init() {           // validate_pointer_init
+    int* p = &x;
+    double x = 1.5;
+    return *p + (x == 1.5 ? 10 : 0);
+}
+
+int y = 5;
+int const_assign() {           // validate_const_correctness
+    y = 6;
+    const int y = 1;
+    return ::y * 10 + y;
+}
+
+struct A { int m = 3; };
+A obj;
+int member_access() {          // validate_member_access (object_class)
+    int r = obj.m;
+    struct B { private: int m = 9; };
+    B obj;
+    (void)obj;
+    return r;
+}
+
+int f(int) { return 10; }
+int f(long) { return 11; }
+int overload_address() {       // address of an overload set by target
+    int (*fp)(int) = f;
+    int f = 3;
+    return fp(1) + f;
+}
+
+int main() {
+    if (pointer_init() != 15) return 50;
+    if (const_assign() != 61) return 51;
+    if (member_access() != 3) return 52;
+    if (overload_address() != 13) return 53;
+    return 42;
+}

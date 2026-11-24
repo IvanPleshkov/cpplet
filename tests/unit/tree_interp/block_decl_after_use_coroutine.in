@@ -1,0 +1,50 @@
+// #2612 round 2b — the point-of-declaration shapes inside a COROUTINE
+// body, which lower_coroutines rewrites into a resume function (bare
+// blocks spliced, locals spilled to the frame): an alias chain past an
+// inner shadowing alias, the same chain used from a lambda in the body,
+// and a use of a global before a later block local of the same name.
+// main traps "ambiguous or unresolved name: x"; round 2a lost the
+// lambda's operator() type under CPPLET_UNTYPED_STRICT. Expected
+// r = ((1*10 + 2) * 10 + 1) * 10 + sizeof(int) + 3 = 1217.
+#include <coroutine>
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+struct Task {
+  struct promise_type {
+    int v = 0;
+    Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(int x) { v = x; }
+    std::suspend_always yield_value(int) { return {}; }
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  ~Task() { if (h) h.destroy(); }
+};
+int x = 7;
+Task f() {
+    using A = int;
+    using B = A;
+    int r = 0;
+    co_yield 0;
+    {
+        using A = long;
+        B b = 0;
+        A a = 0;
+        r = pick(b) * 10 + pick(a);
+        auto l = [] { B q = 0; return pick(q); };
+        r = r * 10 + l();
+        int u = x;
+        long long x = 3;
+        r = r * 10 + (int)sizeof(u) + (int)x;
+    }
+    co_return r;
+}
+int main() {
+    Task t = f();
+    t.h.resume();
+    t.h.resume();
+    if (t.h.promise().v != 1217) return 50;
+    return 42;
+}

@@ -42,15 +42,17 @@ struct PtrSpell {
 
 // Exactly one declaration for `path` as seen from `s`, or null.
 // Ambiguity and overload sets both mean "not pinned down".
+// `at` — the asking node's `tu_order`: a block-scope declaration made
+// after it is not visible there (#2612, lookup.h `lookup_declared_before`).
 const Declaration* sole(SymbolTable& st, const std::vector<std::string>& path,
-                        Scope* s) {
+                        Scope* s, std::uint32_t at = 0) {
     if (path.empty()) return nullptr;
     LookupRequest req;
     req.path.reserve(path.size());
     for (const std::string& c : path) req.path.push_back(c);
     req.from_scope = s;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_declared_before(st, req, at);
     if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
     return res.candidates[0];
 }
@@ -59,10 +61,10 @@ const Declaration* sole(SymbolTable& st, const std::vector<std::string>& path,
 // specializations, aliases, enums and forward declarations all fail —
 // only a non-template class whose body is present gets through.
 const Declaration* class_definition(SymbolTable& st, std::string_view name,
-                                    Scope* from) {
+                                    Scope* from, std::uint32_t at = 0) {
     if (name.empty()) return nullptr;
     const Declaration* cls =
-        sole(st, std::vector<std::string>{std::string(name)}, from);
+        sole(st, std::vector<std::string>{std::string(name)}, from, at);
     if (!cls || cls->kind != DeclKind::Type) return nullptr;
     if (cls->is_dependent || cls->is_template) return nullptr;
     if (!cls->introduced_scope
@@ -104,7 +106,7 @@ bool spell_type(SymbolTable& st, const Node* type, Scope* from,
         return true;
     }
     if (t->kind == NodeKind::NameRef) {
-        out.cls = class_definition(st, t->text, from);
+        out.cls = class_definition(st, t->text, from, t->tu_order);
         return out.cls != nullptr;
     }
     return false;
@@ -132,7 +134,8 @@ bool collect_bases(SymbolTable& st, const Declaration& cls,
                 const Node* nm = child_at(*b, b->children.size() - 1);
                 if (!nm || nm->kind != NodeKind::NameRef) return false;
                 const Declaration* base =
-                    class_definition(st, nm->text, cls.owning_scope);
+                    class_definition(st, nm->text, cls.owning_scope,
+                                     nm->tu_order);
                 if (!base) return false;
                 if (!collect_bases(st, *base, out, depth + 1)) return false;
             }
@@ -143,7 +146,8 @@ bool collect_bases(SymbolTable& st, const Declaration& cls,
         const Node* nm = child_at(*spec, spec->children.size() - 1);
         if (!nm || nm->kind != NodeKind::NameRef) return false;
         const Declaration* base =
-            class_definition(st, nm->text, cls.owning_scope);
+            class_definition(st, nm->text, cls.owning_scope,
+                                     nm->tu_order);
         if (!base) return false;
         if (!collect_bases(st, *base, out, depth + 1)) return false;
     }
@@ -211,7 +215,8 @@ struct Checker {
     bool spell_var(const Node& name, Scope* s, PtrSpell& out) const {
         if (name.kind != NodeKind::NameRef || name.text.empty()) return false;
         const Declaration* var =
-            sole(st, std::vector<std::string>{std::string(name.text)}, s);
+            sole(st, std::vector<std::string>{std::string(name.text)}, s,
+                 name.tu_order);
         if (!var || var->kind != DeclKind::Variable) return false;
         if (var->is_dependent) return false;
         const Node* decl = var->ast_node;
@@ -292,7 +297,8 @@ struct Checker {
         if (!lhs || !rhs) return;
         if (lhs->kind != NodeKind::NameRef || lhs->text.empty()) return;
         const Declaration* var =
-            sole(st, std::vector<std::string>{std::string(lhs->text)}, s);
+            sole(st, std::vector<std::string>{std::string(lhs->text)}, s,
+                 lhs->tu_order);
         if (!var || var->kind != DeclKind::Variable || var->is_dependent) return;
         const Node* decl = var->ast_node;
         if (!decl) return;
@@ -353,7 +359,8 @@ struct Checker {
             }
         }
         const Declaration* fn =
-            sole(st, std::vector<std::string>{std::string(callee->text)}, s);
+            sole(st, std::vector<std::string>{std::string(callee->text)}, s,
+                 callee->tu_order);
         if (!fn || fn->kind != DeclKind::Function) return;
         if (fn->is_dependent || fn->is_template) return;
         const Node* def = fn->ast_node;

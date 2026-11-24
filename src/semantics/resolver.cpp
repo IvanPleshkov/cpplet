@@ -951,12 +951,14 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // namespace and nowhere else, so the enclosing class / block
         // never gets a say.
         apply_global_qualifier(st, node, req);
-        // #2638 — a using-declaration / using-directive written after
-        // this name is not visible to it: the phase-1 pin must not bind
-        // a later import (a block's `using a::f;` after `f(x)` used to
-        // pin `a::f`, and the picker's #1601 pin rescue then trusted it).
+        // #2638 / #2612 — what is declared only AFTER this name (a
+        // using-declaration / using-directive, a block-scope variable)
+        // is not visible to it: the phase-1 pin must not bind it (a
+        // block's `using a::f;` after `f(x)` used to pin `a::f`, and the
+        // picker's #1601 pin rescue then trusted it; `int r = x; long
+        // x;` pinned the later `long x`).
         LookupResult res = lookup_before_enumerator(
-            st, req, lookup_imports_visible_at(st, req, node.tu_order));
+            st, req, lookup_declared_before(st, req, node.tu_order));
         if (res.found_any() && !res.is_ambiguous) {
             if (!defining && !wrong_scope_for_this_name)
                 node.unqualified_lookup_bound_at_definition = true;

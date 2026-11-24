@@ -579,7 +579,7 @@ static const Node* member_ptr_alias_target(const Node& name,
         req.path = {name.text};
         req.from_scope = const_cast<Scope*>(scope ? scope : &st.root());
         req.kind = LookupKind::Ordinary;
-        LookupResult res = lookup(st, req);
+        LookupResult res = lookup_declared_before(st, req, name.tu_order);   // #2612
         if (!res.found_any() || res.is_ambiguous) return nullptr;
         for (const Declaration* c : res.candidates) {
             if (c) { d = c; break; }

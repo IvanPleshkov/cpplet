@@ -2175,7 +2175,7 @@ void Lowerer::substitute_constexpr_locals_impl(
         LookupRequest req;
         req.path.push_back(cond.text);
         req.from_scope = current_scope_;
-        LookupResult res = lookup(st_, req);
+        LookupResult res = lookup_declared_before(st_, req, cond.tu_order);   // #2612
         const Declaration* obj = nullptr;
         for (const Declaration* c : res.candidates) {
             if (c->kind == DeclKind::Variable) { obj = c; break; }

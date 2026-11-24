@@ -3443,7 +3443,7 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
         req.kind = LookupKind::Ordinary;
         req.tu = n.tu_index;
         apply_global_qualifier(st_, n, req);
-        res = lookup(st_, req);
+        res = lookup_declared_before(st_, req, n.tu_order);   // #2612
     }
 
     if (res.is_ambiguous && is_global_qualified_name(n)) {
