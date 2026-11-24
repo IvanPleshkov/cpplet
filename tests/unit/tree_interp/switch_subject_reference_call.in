@@ -1,0 +1,46 @@
+// #2048 — a switch subject whose expression has a REFERENCE declared
+// type: a call returning `T&` / `const T&` / `T&&`, a conditional
+// lvalue. [expr.type]/1: the subject's type is the referent, and the
+// subject temp holds that value. The temp used to be typed `T&`, an
+// unbound reference slot the byte heap refuses — cpplet's own
+// `switch (*opt)` (fold_constants.cpp) trapped when cpplet ran itself.
+enum class K : unsigned char { A, B, C };
+int gi = 1;
+K gk = K::B;
+long gl = 7;
+struct S { int v; operator int() const { return v; } };
+S gs{3};
+
+int& ri() { return gi; }
+K& rk() { return gk; }
+const long& rl() { return gl; }
+int&& rr() { return static_cast<int&&>(gi); }
+S& rs() { return gs; }
+
+template <class T> struct Opt {
+    T v;
+    T& operator*() { return v; }
+};
+
+int main() {
+    switch (ri()) { case 1: break; default: return 50; }
+    switch (rk()) { case K::B: break; default: return 51; }
+    switch (rl()) { case 7: break; default: return 52; }
+    switch (rr()) { case 1: break; default: return 53; }
+    switch (rs()) { case 3: break; default: return 54; }
+    Opt<K> o{K::C};
+    switch (*o) { case K::C: break; default: return 55; }
+    int a = 4, b = 5;
+    bool pick_b = true;
+    switch (pick_b ? b : a) { case 5: break; default: return 56; }
+    // The subject is evaluated ONCE: the case comparisons read the temp.
+    int calls = 0;
+    auto once = [&]() -> int& { ++calls; return gi; };
+    switch (once()) { case 0: return 57; case 1: break; case 2: return 58; }
+    if (calls != 1) return 59;
+    // A write through the reference after the switch began does not
+    // change the subject value already taken.
+    switch (ri()) { case 1: gi = 2; break; default: return 60; }
+    if (gi != 2) return 61;
+    return 42;
+}

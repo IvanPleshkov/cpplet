@@ -2678,12 +2678,8 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             // for the temp's type — a Reference-typed local would make
             // the interpreter treat the temp slot as an unbound
             // reference (CB-96 shape).
-            auto peel_ref = [](TypePtr t) {
-                return (t && t->kind == TypeKind::Reference && t->pointee)
-                    ? t->pointee : t;
-            };
-            TypePtr lhs_vt = peel_ref(lhs_rv ? lhs_rv->type : nullptr);
-            TypePtr rhs_vt = peel_ref(rhs_rv ? rhs_rv->type : nullptr);
+            TypePtr lhs_vt = rvalue_type(lhs_rv ? lhs_rv->type : nullptr);
+            TypePtr rhs_vt = rvalue_type(rhs_rv ? rhs_rv->type : nullptr);
             auto lhs_e = make_materialize(std::move(lhs_rv), lhs_vt,
                                           *n.children[0]);
             auto rhs_e = make_materialize(std::move(rhs_rv), rhs_vt,

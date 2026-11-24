@@ -1326,7 +1326,10 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
         // #1050 B8 — integral after the contextual conversion; a class
         // still standing here has no conversion and is not a subject.
         subj = decay(std::move(subj), "switch subject", subj_src_ast);
-        subj_t = subj ? subj->type : nullptr;
+        // The subject temp holds the VALUE: `switch (f())` with `f`
+        // returning `T&` reads `Reference(T)` here (#2048: cpplet's own
+        // `switch (*opt)` trapped under cpplet).
+        subj_t = rvalue_type(subj ? subj->type : nullptr);
         if (subj && subj_t) {
             IrNodePtr mat = make_materialize(std::move(subj), subj_t, subj_src_ast);
             if (mat && mat->kind == IrKind::Materialize) subj_var = mat->var_ref;

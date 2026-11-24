@@ -4347,6 +4347,18 @@ private:
         return expr;
     }
 
+    // The type of the VALUE `to_rvalue` yields. `to_rvalue` keeps the
+    // operand's declared type on its LValueToRValue wrapper, so a
+    // reference-returning call or a forwarding-reference operand still
+    // reads `Reference(T)` though the value is the referent ([expr.type]/1:
+    // an expression's type is never a reference). A temp that HOLDS that
+    // value must be typed `T`: a Reference-typed local is an unbound
+    // reference slot, which the byte heap refuses (#2300 T7e; CB-96).
+    static TypePtr rvalue_type(TypePtr t) {
+        return (t && t->kind == TypeKind::Reference && t->pointee)
+            ? t->pointee : t;
+    }
+
     IrNodePtr to_rvalue(IrNodePtr expr) {
         if (!expr) return expr;
         // Reference-returning calls behave as lvalues — the returned
