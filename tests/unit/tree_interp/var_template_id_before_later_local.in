@@ -1,0 +1,14 @@
+// #2642 + #2612: whether `vt<5>` is a template-id is decided by what
+// `vt` denotes at the `<` ([temp.names]/3). A block variable named `vt`
+// declared LATER in the block does not hide the template there, and
+// after its declaration `vt < 5 > -1` is a real comparison chain.
+template <int D> constexpr int vt = 40 + D;
+int main() {
+    int a = 0;
+    int r = a + vt<5> - 3;          // the template: 0 + 45 - 3
+    if (r != 42) return 50;
+    int vt = 7;                     // from here on, `vt` is this int
+    bool c = vt < 5 > -1;           // (7 < 5) > -1  ->  0 > -1  ->  true
+    if (!c) return 51;
+    return 42;
+}

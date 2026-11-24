@@ -1,0 +1,65 @@
+// #2642 — a variable-template-id followed by `+` / `-` / `*` / `&` was
+// parsed as a `<` / `>` comparison chain (`a + vt<5> - 42` read as
+// `((a + vt) < 5) > -42`) and silently computed the wrong value. The
+// resolver now re-reads the chain when lookup says the name before the
+// `<` is a template ([temp.names]/3); a `<` after any other name stays a
+// comparison. Also `arr[vt<5>]` and `vt<5> < vt<6>`, which stayed unfolded.
+template <int D> constexpr int vt = 40 + D;
+template <int D = 3> constexpr int vd = 10 + D;
+namespace ns { template <int D> constexpr int nv = 30 + D; }
+struct S { template <int D> static constexpr int sv = 20 + D; };
+
+int f1(int x) { return x; }
+
+struct M {
+    int vt = 9;
+    int g() const { return vt < 5 > -3; }       // a member, not the template
+};
+
+bool less_5_6() { return vt<5> < vt<6>; }
+
+template <int N> int dep() { return vt<N> - 40 + vt<N> * 0; }
+
+int main() {
+    int a = 3, b = 2, c = 1, d = 9, x = 1, y = 2, z = 0;
+    int arr[60] = {};
+    arr[45] = 7;
+    if (a + vt<5> - 42 + 7 != 13) return 50;    // 50: the issue's shape
+    if (vt<5> - 35 != 10) return 51;             // 51: at expression start
+    if (-vt<5> + 50 != 5) return 52;             // 52: under a prefix minus
+    if (a + vt<5> * 2 - 80 != 13) return 53;    // 53: trailing `*`
+    if ((a + vt<5> & 7) != 0) return 54;         // 54: trailing `&`
+    if (vd<2> + 1 != 13 || vd<> - 5 != 8) return 55;   // 55: defaulted
+    if (S::sv<5> - 20 != 5) return 56;           // 56: static member
+    if (a + S::sv<5> - 20 != 8) return 57;       // 57: ... after `+`
+    if (a + ns::nv<4> - 30 != 7) return 58;      // 58: namespace-qualified
+    if (a + ::vt<1> - 40 != 4) return 59;        // 59: global-qualified
+    if (f1(a + vt<5> - 40) != 8) return 60;      // 60: call argument
+    if (arr[vt<5>] != 7) return 61;              // 61: subscript
+    if (arr[a + vt<5> - 3] != 7) return 62;      // 62: subscript, after `+`
+    if ((c ? a + vt<5> - 40 : 0) != 8) return 63;    // 63: ternary
+    if (a + vt<(1>2)> - 30 != 13) return 64;     // 64: parenthesized arg
+    if (vt<vt<1>> - 80 != 1) return 65;          // 65: nested
+    if (vt<5> + vt<6> - 80 != 11) return 66;     // 66: two in one run
+    if (a + vt<1> * vt<2> - 1700 != 25) return 67;   // 67: multiplicative
+    if (!less_5_6()) return 68;                  // 68: template-ids compared
+    bool lt = vt<5> < vt<6>;
+    if (!lt || !(a + vt<5> > 40) || vt<5> > vt<6>) return 78;  // 78: `<` / `>` after
+    if (dep<3>() != 3) return 69;                // 69: dependent argument
+    int r = a + vt<1> - 41;
+    r = vt<2> - 42 + r;
+    if (r != 3) return 70;                       // 70: init and assignment
+    // Real comparisons stay comparisons.
+    if ((x < y > z) != 1) return 71;             // 71: x < y > z
+    if ((a < b > -c) != 1) return 72;            // 72: unary after `>`
+    if ((a + b < c > -d) != 1) return 73;        // 73: ... after `+`
+    if (((a < b && c > d) ? 11 : 12) != 12) return 74;   // 74: && chain
+    if ((a >> 1) != 1) return 75;                // 75: shift
+    {
+        int vt = 1;
+        if ((vt < 5 > -3) != 1) return 76;       // 76: a local shadows it
+    }
+    M m;
+    if (m.g() != 1) return 77;                   // 77: a member shadows it
+    return 42;
+}

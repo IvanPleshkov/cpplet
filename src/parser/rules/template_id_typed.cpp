@@ -494,9 +494,13 @@ public:
         // matters for `static_assert(Tmpl<S>);` and `if (Tmpl<S>)`
         // shapes where the rule used to defer on a single-NameRef
         // arg because no token followed `>` inside the paren.
+        // The closing `]` of a `BracketGroup` fences it the same way:
+        // `arr[vt<5>]` has no comparison reading at all, and declining
+        // it left the whole statement unfolded (#2642).
         if (!after
             && (p.kind == NodeKind::ParenGroup
-                 || p.kind == NodeKind::ParenExpr)) {
+                 || p.kind == NodeKind::ParenExpr
+                 || p.kind == NodeKind::BracketGroup)) {
             unambig_trailing = true;
         }
         if (after) {
@@ -568,6 +572,12 @@ public:
                     case PunctuatorId::NotEqual:
                     case PunctuatorId::LessEqual:
                     case PunctuatorId::GreaterEqual:
+                    // Nor can `<` / `>` (#2642): `vt<5> < vt<6>`,
+                    // `a + vt<5> > 40` — `x < y > < z` is no
+                    // comparison chain, so these left the statement
+                    // unfolded.
+                    case PunctuatorId::Less:
+                    case PunctuatorId::Greater:
                     case PunctuatorId::Slash:
                     case PunctuatorId::Percent:
                     case PunctuatorId::Caret:

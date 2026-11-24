@@ -441,6 +441,179 @@ int postfix_operand_slot(const Node& n) {
     }
 }
 
+struct RelItem {
+    NodePtr node;     // an operand, or an operator node with no children
+    int prec = 0;     // > 0: an operator
+};
+
+// #2642 — a variable-template-id the parser read as a comparison chain.
+//
+// Without lookup the parser cannot tell `a + vt<5> - 42` from the legal
+// relational chain `a + x < 5 > -42`: the `-` after the `>` is equally
+// a binary minus and the unary minus of a comparison's right operand,
+// so no committing signal fires and binary-op builds
+// `((a + vt) < 5) > ((-42) + 7)`. [temp.names]/3 settles it once the
+// name is looked up: a name that denotes a template, followed by `<`,
+// ALWAYS opens a template-argument-list. So the template reading is
+// re-built here, by the same flatten / re-fold as the stamped chains
+// above, and only when lookup finds a template — a `<` after any other
+// name stays a comparison.
+//
+// The shape, in the flattened run: an operand ending in the name
+// (through prefix operators: `-vt<5>`), `<`, the argument (operators
+// tighter than relational only), `>`, and an operand that is a prefix
+// `+` / `-` / `*` / `&` — the four operators that are binary too. It
+// becomes TemplateId(name, <arg>), the binary operator, its operand.
+
+// The name an operand ends in, through prefix operators; null if none.
+Node* trailing_prefix_name(Node& n) {
+    Node* cur = &n;
+    for (int s = prefix_operand_slot(*cur); s >= 0;
+         s = prefix_operand_slot(*cur)) {
+        cur = cur->children[static_cast<std::size_t>(s)].get();
+    }
+    if (cur->kind == NodeKind::NameRef || cur->kind == NodeKind::QualifiedName)
+        return cur;
+    return nullptr;
+}
+
+// The name the source text puts right before a `<` whose left operand
+// is `n`: through the right operands of run operators and prefix
+// operators. Null when a postfix-expression (call, member access, …)
+// ends it — `obj.vt <` is the member case the parser already decides.
+const Node* name_before_less(const Node& n) {
+    const Node* cur = &n;
+    for (;;) {
+        if (is_run_binary(*cur)) { cur = cur->children[1].get(); continue; }
+        const int s = prefix_operand_slot(*cur);
+        if (s >= 0) { cur = cur->children[static_cast<std::size_t>(s)].get(); continue; }
+        break;
+    }
+    if (cur->kind == NodeKind::NameRef || cur->kind == NodeKind::QualifiedName)
+        return cur;
+    return nullptr;
+}
+
+bool is_binary_capable_prefix(const Node& n) {
+    return n.kind == NodeKind::UnaryOp && n.children.size() == 1
+        && n.children[0]
+        && (n.punct_id == PunctuatorId::Plus || n.punct_id == PunctuatorId::Minus
+            || n.punct_id == PunctuatorId::Star || n.punct_id == PunctuatorId::Amp);
+}
+
+// Does lookup of `name` from `here` find a template?
+bool names_a_template(const Node& name, Scope* here, const SymbolTable& st) {
+    if (name.kind != NodeKind::NameRef && name.kind != NodeKind::QualifiedName)
+        return false;
+    auto path = path_of(name);
+    if (path.empty()) return false;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = here;
+    req.kind = LookupKind::Ordinary;
+    req.tu = name.tu_index;
+    apply_global_qualifier(st, name, req);
+    // [temp.names]/3 asks what the name denotes AT the `<`: a block
+    // declaration written later does not hide the template here (#2612).
+    LookupResult res = lookup_declared_before(st, req, name.tu_order);
+    if (!res.found_any() || res.is_ambiguous) return false;
+    for (const Declaration* d : res.candidates) {
+        if (d && d->is_template) return true;
+    }
+    return false;
+}
+
+// At a run `>`: is this the tail of a template-id read as a comparison?
+// Stamps the `<` (so the flatten descends to it through a prefix
+// operator the parser wrapped around it, `-vt<5>`) and says so.
+bool stamp_template_rel_chain(Node& gt, Scope* here, const SymbolTable& st) {
+    if (gt.punct_id != PunctuatorId::Greater) return false;
+    // The right operand's first operand is a binary-capable prefix.
+    const Node* r = gt.children[1].get();
+    while (is_run_binary(*r)) r = r->children[0].get();
+    if (!is_binary_capable_prefix(*r)) return false;
+    // The left operand is (through prefix operators) a run `<`.
+    Node* lt = gt.children[0].get();
+    for (int s = prefix_operand_slot(*lt); s >= 0; s = prefix_operand_slot(*lt))
+        lt = lt->children[static_cast<std::size_t>(s)].get();
+    if (!is_run_binary(*lt) || lt->punct_id != PunctuatorId::Less) return false;
+    const Node* name = name_before_less(*lt->children[0]);
+    if (!name || !names_a_template(*name, here, st)) return false;
+    lt->ambig_rel_chain = true;
+    return true;
+}
+
+NodePtr fold_rel_run(std::vector<RelItem>& items, std::size_t& pos,
+                     int min_prec);
+void flatten_rel_run(NodePtr n, std::vector<RelItem>& out);
+
+// Rewrite every template-id shape (see above) in a flattened run.
+void reread_template_ids(std::vector<RelItem>& items, Scope* here,
+                         const SymbolTable& st) {
+    const int rel = rel_run_prec(PunctuatorId::Less) + 1;
+    for (std::size_t k = 1; k + 1 < items.size(); ++k) {
+        Node& lt = *items[k].node;
+        if (items[k].prec != rel || lt.kind != NodeKind::BinaryOp
+            || lt.punct_id != PunctuatorId::Less) continue;
+        if (items[k - 1].prec != 0) continue;
+        Node* name = trailing_prefix_name(*items[k - 1].node);
+        if (!name) continue;
+        // The argument: operands and operators tighter than relational.
+        std::size_t g = k + 1;
+        while (g < items.size() && (items[g].prec == 0 || items[g].prec > rel)) ++g;
+        if (g == k + 1 || g + 1 >= items.size()) continue;
+        Node& gt = *items[g].node;
+        if (gt.kind != NodeKind::BinaryOp || gt.punct_id != PunctuatorId::Greater)
+            continue;
+        Node& rhs = *items[g + 1].node;
+        if (items[g + 1].prec != 0 || !is_binary_capable_prefix(rhs)) continue;
+        if (!names_a_template(*name, here, st)) continue;
+
+        std::vector<RelItem> arg_items;
+        for (std::size_t m = k + 1; m < g; ++m) arg_items.push_back(std::move(items[m]));
+        std::size_t pos = 0;
+        NodePtr arg = fold_rel_run(arg_items, pos, 1);
+
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::TemplateArgList;
+        args->start_loc = arg->start_loc;
+        args->end_loc = arg->end_loc;
+        args->tu_order = name->tu_order;
+        args->tu_index = name->tu_index;
+        auto tid = std::make_unique<Node>();
+        tid->kind = NodeKind::TemplateId;
+        tid->start_loc = name->start_loc;
+        tid->end_loc = arg->end_loc;
+        tid->tu_order = name->tu_order;
+        tid->tu_index = name->tu_index;
+        args->children.push_back(std::move(arg));
+        // `name` is a child slot of items[k-1] (or the item itself).
+        NodePtr* slot = &items[k - 1].node;
+        while (slot->get() != name) {
+            const int s = prefix_operand_slot(**slot);
+            slot = &(*slot)->children[static_cast<std::size_t>(s)];
+        }
+        tid->children.push_back(std::move(*slot));
+        tid->children.push_back(std::move(args));
+        *slot = std::move(tid);
+
+        // The `>` becomes the binary form of the prefix operator; the
+        // prefix operator's operand is the next operand of the run.
+        NodePtr op = std::move(items[g].node);
+        op->punct_id = rhs.punct_id;
+        op->resolved_decl = nullptr;
+        std::vector<RelItem> tail;
+        flatten_rel_run(std::move(rhs.children[0]), tail);
+        std::vector<RelItem> rebuilt;
+        for (std::size_t m = 0; m < k; ++m) rebuilt.push_back(std::move(items[m]));
+        rebuilt.push_back({std::move(op), rel_run_prec(rhs.punct_id) + 1});
+        for (auto& it : tail) rebuilt.push_back(std::move(it));
+        for (std::size_t m = g + 2; m < items.size(); ++m)
+            rebuilt.push_back(std::move(items[m]));
+        items = std::move(rebuilt);
+    }
+}
+
 // Resolve every stamped Ambiguous inside the run rooted at `n` (through
 // run operators and wrappers only) and say whether the run now holds a
 // relational chain — i.e. whether it needs the rebuild.
@@ -461,20 +634,16 @@ bool settle_rel_run(Node& n, Scope* here, const SymbolTable& st) {
         return true;
     }
     if (is_run_binary(n)) {
+        const bool t = stamp_template_rel_chain(n, here, st);   // #2642
         const bool l = settle_rel_run(*n.children[0], here, st);
         const bool r = settle_rel_run(*n.children[1], here, st);
-        return l || r;
+        return t || l || r;
     }
     int slot = prefix_operand_slot(n);
     if (slot < 0) slot = postfix_operand_slot(n);
     if (slot >= 0) return settle_rel_run(*n.children[slot], here, st);
     return false;
 }
-
-struct RelItem {
-    NodePtr node;     // an operand, or an operator node with no children
-    int prec = 0;     // > 0: an operator
-};
 
 // Does the subtree (through run operators and wrappers) hold a chain?
 bool holds_rel_chain(const Node& n) {
@@ -570,6 +739,7 @@ void settle_rel_chain(Node& n, Scope* here, const SymbolTable& st) {
     root->children = std::move(n.children);
     std::vector<RelItem> items;
     flatten_rel_run(std::move(root), items);
+    reread_template_ids(items, here, st);   // #2642
     std::size_t pos = 0;
     NodePtr folded = fold_rel_run(items, pos, 1);
     copy_node_payload(n, *folded, CopyResolvedDecl::Yes);
