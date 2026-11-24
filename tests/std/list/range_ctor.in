@@ -1,0 +1,42 @@
+// #2440 — [list.cons]/7: `list(InputIt first, InputIt last)`. It was
+// missing, and `std::list<int> l(v.begin(), v.end())` was accepted as a
+// parenthesised AGGREGATE initialisation of list's private members
+// (`_sentinel = first`), so the destructor walked a vector iterator.
+// `list(n, value)` with two ints must still pick the count constructor.
+#include <list>
+#include <vector>
+#include <string>
+
+struct M {
+    int v;
+    M(int x) : v(x) {}
+};
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4};
+    std::list<int> l(v.begin(), v.end());
+    if (l.size() != 4) return 50;
+    if (l.front() != 1 || l.back() != 4) return 51;
+    int sum = 0;
+    for (int x : l) sum += x;
+    if (sum != 10) return 52;
+
+    int raw[3] = {7, 8, 9};
+    std::list<int> p(raw, raw + 3);              // pointers are iterators
+    if (p.size() != 3 || p.back() != 9) return 53;
+
+    std::list<int> c(2, 300);                    // count + value, not a range
+    if (c.size() != 2 || c.front() != 300) return 54;
+
+    std::list<int> e(v.begin(), v.begin());      // empty range
+    if (!e.empty()) return 55;
+
+    std::vector<int> mv{5, 6};
+    std::list<M> m(mv.begin(), mv.end());        // converting element ctor
+    if (m.size() != 2 || m.back().v != 6) return 56;
+
+    std::list<std::string> s(3, "ab");
+    std::list<std::string> s2(s.begin(), s.end()); // list iterators
+    if (s2.size() != 3 || s2.front() != "ab") return 57;
+    return 42;
+}

@@ -207,6 +207,18 @@ public:
         : _sentinel(nullptr), _size(0), _alloc(a) {
         for (size_type i = 0; i < n; ++i) push_back(value);
     }
+    // [list.cons]/7 (#2440) — absent, `list(first, last)` fell to a
+    // parenthesised AGGREGATE initialisation of the members (`_sentinel =
+    // first`, `_size = last`) and the destructor walked a vector iterator.
+    // `!is_integral_v<InputIt>` keeps `list(2, 300)` on the count + value
+    // constructor above ([sequence.reqmts]/69, as `insert` / `assign`
+    // below). Single pass, so an input iterator works.
+    template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+    list(InputIt first, InputIt last, const Allocator& a = Allocator())
+        : _sentinel(nullptr), _size(0), _alloc(a) {
+        for (; first != last; ++first) emplace_back(*first);
+    }
     list(const list& other)
         : _sentinel(nullptr), _size(0),
           _alloc(allocator_traits<Allocator>::
