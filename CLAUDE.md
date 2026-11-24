@@ -278,8 +278,10 @@ target, `--execute` / `--program` / `cpplet build` included, since T7e
 stage 4 (docs/design/target-abi.md §7-§8; the T0-T7d driver gate
 `compilation_supports` is gone). Still open for i386: #2548 (an
 enumeration and its underlying type share one IR type), #2539 (its one
-per-target skip). Still open for aarch64 (T6 S6, not gated yet): the
-unit and std failures §8.1 lists by cause. `__float128` / `_Float128`
+per-target skip). Since T6 S6 the unit and std corpora pass for
+aarch64 too (S6 added three per-target overrides and no skip; every expectation
+measured with aarch64 g++ under qemu, docs/design/target-abi.md §8.1);
+CI does not run them for aarch64 until S7. `__float128` / `_Float128`
 execute as binary128 on every target that has them) · `--dump-target` (the selected description as a
 file of tagged static_asserts, no input) · `--dump-predefined-macros`
 (T1: every predefined macro, `-dM -E` style, no input — the target's come
