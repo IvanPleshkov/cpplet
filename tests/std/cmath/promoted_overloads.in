@@ -1,0 +1,79 @@
+// #2572 round 2: [cmath.syn]/3's "sufficient additional overloads". An
+// integer argument is treated as `double`, and a call with several
+// arguments computes in the type of the usual arithmetic conversions of
+// the promoted arguments (libstdc++'s __promote_2 / __promote_3). Types
+// and values read off g++ 13 -std=c++23 on x86_64, i386 and aarch64; this
+// file returns 42 under each of them.
+#include <cmath>
+#include <stdfloat>
+#include <type_traits>
+
+template <class T, class U> constexpr bool same(U) { return std::is_same_v<T, U>; }
+// Not arithmetic: every promoted template drops out for it.
+struct ToDouble { operator double() const { return 2.25; } };
+
+int main() {
+    volatile int iv = 3;
+    const int i = iv;
+    volatile float fv = 1.5f;
+    const float f = fv;
+    const std::float32_t f32 = 1.5f32;
+    const std::float64_t f64 = 1.5f64;
+    const std::float128_t q = 1.5f128;
+    volatile double dv = 1.5;
+    const double d = dv;
+    int n = 0;
+
+    // 50-60: `_Float32` with an integer is `double` (`_Float32 + double`),
+    // computed in binary64 — not `_Float32` in binary32.
+    if (!same<double>(std::pow(f32, i)) || std::pow(f32, i) != 3.375) return 50;
+    if (!same<double>(std::pow(i, f32))) return 51;
+    if (!same<double>(std::pow(f32, 2u)) || !same<double>(std::pow(f32, 'c'))
+        || !same<double>(std::pow(f32, true)) || !same<double>(std::pow(f32, 2LL)))
+        return 52;
+    if (!same<double>(std::fmod(f32, i)) || !same<double>(std::fmax(f32, i))
+        || !same<double>(std::fmin(i, f32)) || !same<double>(std::atan2(f32, i)))
+        return 53;
+    if (!same<double>(std::hypot(f32, i)) || !same<double>(std::hypot(f32, f32, i))) return 54;
+    if (!same<double>(std::copysign(f32, i)) || !same<double>(std::nextafter(f32, i))
+        || !same<double>(std::fdim(f32, i)) || !same<double>(std::remainder(f32, i)))
+        return 55;
+    if (!same<double>(std::remquo(f32, i, &n))) return 56;
+    if (!same<double>(std::fma(f32, f32, i)) || !same<double>(std::fma(f32, i, i))) return 57;
+    if (!same<double>(std::lerp(f32, f32, i))) return 58;
+    // binary64, not binary32: the next double after 1.5, toward 3
+    if (std::nextafter(f32, i) != (double)1.5000000000000002) return 59;
+    if (std::fma(f32, i, i) != 7.5) return 60;
+
+    // 70-76: mixed floating types promote by conversion rank.
+    if (!same<double>(std::pow(f32, d))) return 70;
+    if (!same<std::float64_t>(std::pow(f32, f64))) return 71;
+    if (!same<std::float32_t>(std::pow(f32, f))) return 72;
+    if (!same<std::float64_t>(std::hypot(f32, f64))) return 73;
+    if (!same<std::float64_t>(std::copysign(f64, d))) return 74;
+    if (!same<std::float128_t>(std::pow(q, d)) || !same<std::float128_t>(std::pow(f64, q))) return 75;
+    if (!same<bool>(std::isless(f32, d)) || !std::isless(f32, 2.0)) return 76;
+
+    // 80-82: `_Float64` / `_Float128` with an integer keep their type.
+    if (!same<std::float64_t>(std::pow(f64, i)) || std::pow(f64, i) != 3.375) return 80;
+    if (!same<std::float128_t>(std::pow(q, i)) || std::pow(q, i) != 3.375f128) return 81;
+    if (!same<std::float128_t>(std::fmax(q, 2LL)) || std::fmax(q, 2LL) != 2) return 82;
+
+    // 90-99: the standard types and the one-argument integer overloads.
+    if (!same<double>(std::pow(f, i)) || !same<double>(std::pow(f, 2))) return 90;
+    if (!same<double>(std::sqrt(4)) || std::sqrt(4) != 2) return 91;
+    if (!same<double>(std::exp(1)) || (double)std::exp(1) != (double)std::exp(1.0)) return 92;
+    if (!same<double>(std::pow(2, 3)) || std::pow(2, 3) != 8) return 93;
+    if (!same<long>(std::lround(7)) || std::lround(7) != 7) return 94;
+    if (!same<int>(std::ilogb(8)) || std::ilogb(8) != 3) return 95;
+    if (std::isnan(3) || !std::signbit(-2) || !std::isfinite(5)) return 96;
+    if (std::frexp(12, &n) != 0.75 || n != 4) return 97;
+    if (std::ldexp(3, 2) != 12 || !std::isgreater(3, 2.5)) return 98;
+    if (!same<float>(std::pow(f, f)) || !same<std::float32_t>(std::sqrt(f32))) return 99;
+
+    // 100-101: a class converting to `double` takes the `double` overloads.
+    const ToDouble t;
+    if (!same<double>(std::sqrt(t)) || std::sqrt(t) != 1.5) return 100;
+    if (!same<double>(std::pow(t, t)) || !same<double>(std::fmax(t, t)) || std::fmax(t, t) != 2.25) return 101;
+    return 42;
+}

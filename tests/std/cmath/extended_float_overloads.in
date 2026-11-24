@@ -1,0 +1,82 @@
+// #2572: <cmath> declares the C++23 std::float32_t / float64_t /
+// float128_t overloads libstdc++ (GCC 13) declares under
+// __STDCPP_FLOAT<N>_T__, each RETURNING its own type and computing in its
+// own format: binary128 is never routed through `double` (or through
+// `long double`, which is x87 on x86). Every expected value below is
+// glibc's *f128 / *f64 / *f32 answer, read off g++ 13 -std=c++23 on
+// x86_64, i386 and aarch64 (the same digits on all three); this file
+// itself returns 42 under each of those g++.
+#include <cmath>
+#include <limits>
+#include <stdfloat>
+#include <type_traits>
+
+int main() {
+    using std::is_same_v;
+    // 50-55: the result type is the argument's — `float` used to answer a
+    // `_Float32` call ([over.ics.rank]/4.3) and `_Float128` had no overload.
+    std::float32_t f = 1;
+    std::float64_t d = 1;
+    std::float128_t q = 2;
+    if (!is_same_v<decltype(std::sqrt(f)), std::float32_t>) return 50;
+    if (!is_same_v<decltype(std::sqrt(d)), std::float64_t>) return 51;
+    if (!is_same_v<decltype(std::sqrt(q)), std::float128_t>) return 52;
+    if (!is_same_v<decltype(std::abs(q)), std::float128_t>) return 53;
+    if (!is_same_v<decltype(std::hypot(f, f, f)), std::float32_t>) return 54;
+    if (!is_same_v<decltype(std::lerp(q, q, q)), std::float128_t>) return 55;
+    if (sizeof(std::sqrt(q)) != 16) return 56;
+
+    // 60-73: binary128 results, correctly rounded or glibc's bit for bit.
+    const std::float128_t one = 1, half = 0.5f128, three = 3, x7 = 7.25f128;
+    if (std::sqrt(q) != 1.41421356237309504880168872420969798f128) return 60;
+    if (std::exp(one) != 2.71828182845904523536028747135266231f128) return 61;
+    if (std::log(q) != 0.693147180559945309417232121458176568f128) return 62;
+    if (std::sin(one) != 0.841470984807896506652502321630298954f128) return 63;
+    if (std::cos(one) != 0.540302305868139717400936607442976558f128) return 64;
+    if (std::atan(one) != 0.785398163397448309615660845819875699f128) return 65;
+    if (std::pow(q, half) != 1.41421356237309504880168872420969798f128) return 66;
+    if (std::cbrt(3.375f128) != 1.5f128) return 67;
+    if (std::hypot(q, three) != 3.60555127546398929311922126747049613f128) return 68;
+    if (std::tgamma(half) != 1.77245385090551602729816748334114514f128) return 69;
+    if (std::lgamma(half) != 0.572364942924700087071713675676529328f128) return 70;
+    if (std::erf(one) != 0.842700792949714869341220635082609264f128) return 71;
+    if (std::fmod(x7, q) != 1.25f128) return 72;
+    // not the double result widened
+    if (std::exp(one) == (std::float128_t)std::exp(1.0)) return 73;
+
+    // 80-92: the integer-valued and classification functions.
+    int e = 0;
+    if (std::frexp(x7, &e) != 0.90625f128 || e != 3) return 80;
+    if (std::ldexp(x7, 2) != 29) return 81;
+    std::float128_t ip = 0;
+    if (std::modf(x7, &ip) != 0.25f128 || ip != 7) return 82;
+    int quo = 0;
+    if (std::remquo(x7, q, &quo) != -0.75f128 || quo != 4) return 83;
+    if (std::ilogb(x7) != 2) return 84;
+    if (std::lround(x7) != 7 || std::llrint(2.5f128) != 2) return 85;
+    if (std::fpclassify(x7) != FP_NORMAL) return 86;
+    const std::float128_t inf = std::numeric_limits<std::float128_t>::infinity();
+    if (!std::isinf(inf) || std::isfinite(inf) || !std::isnan(inf - inf)) return 87;
+    if (!std::signbit(std::copysign(x7, -one))) return 88;
+    if (!(std::nextafter(one, q) > one)
+        || std::nextafter(one, q) - one != std::numeric_limits<std::float128_t>::epsilon())
+        return 89;
+    if (std::hypot(q, q, one) != 3) return 90;
+    if (std::lerp(one, three, half) != 2) return 91;
+    if (!std::isunordered(inf - inf, one) || !std::isless(one, q)) return 92;
+
+    // 100-103: binary64 / binary32 keep their own format.
+    if (std::exp(d) != std::float64_t(2.7182818284590451)) return 100;
+    if (std::exp(f) != std::float32_t(2.71828175f)) return 101;
+    if (std::sin(f) != std::float32_t(0.841470957f)) return 102;
+    if (std::abs(-f) != f) return 103;
+
+#if defined(__x86_64__) || defined(__i386__)
+    // 110-111: a GNU `__float128` converts to `_Float128` at equal rank;
+    // g++ 13 picks that overload on x86_64 and i386.
+    __float128 g = 2;
+    if (!is_same_v<decltype(std::sqrt(g)), std::float128_t>) return 110;
+    if (std::sqrt(g) != 1.41421356237309504880168872420969798f128) return 111;
+#endif
+    return 42;
+}
