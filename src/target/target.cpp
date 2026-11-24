@@ -153,6 +153,7 @@ void set_x86_psabi(TargetInfo& t) {
     sse.libm_asin_acos_nan_generated = false;
     sse.libm_tgamma_nan_generated = false;
     sse.libm_log1p_nan_unsigned = false;
+    sse.libm_ilogb_int_min = true;   // glibc's x86 bits/fp-logb.h, every format
     // every format on x86 generates these (measured: the default NaN,
     // negative, never the positive constant)
     sse.libm_sqrt_nan_generated = true;
@@ -441,6 +442,9 @@ TargetInfo make_aarch64_linux_gnu() {
     hw.libm_asin_acos_nan_generated = false;
     hw.libm_tgamma_nan_generated = false;
     hw.libm_log1p_nan_unsigned = false;
+    // glibc's generic bits/fp-logb.h: FP_ILOGB0 -INT_MAX, FP_ILOGBNAN
+    // INT_MAX, every format (binary128 included; measured)
+    hw.libm_ilogb_int_min = false;
     // indistinguishable for the FPU's formats (the default NaN IS the
     // positive constant here); stated as glibc's code does it
     hw.libm_sqrt_nan_generated = true;
@@ -655,6 +659,7 @@ const char* NanRules::first_unset() const {
     if (!libm_fmod_remainder_nan_generated) return "libm_fmod_remainder_nan_generated";
     if (!libm_pow_nan_generated) return "libm_pow_nan_generated";
     if (!libm_log1p_nan_unsigned) return "libm_log1p_nan_unsigned";
+    if (!libm_ilogb_int_min) return "libm_ilogb_int_min";
     return nullptr;
 }
 

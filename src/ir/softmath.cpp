@@ -422,9 +422,15 @@ bool soft_math_args(int op_number, const SoftFloat& a, const SoftFloat& b,
         out.f = soft_from_wide(f, Wide::from_i64(u.exp), true);
         return true;
     case SoftMathOp::Ilogb:
+        // FP_ILOGB0 / FP_ILOGBNAN: INT_MIN both, or -INT_MAX / INT_MAX
+        // (`NanRules::libm_ilogb_int_min`)
         if (u.cls == SoftClass::Finite) out.i = u.exp;
         else if (u.cls == SoftClass::Inf) out.i = 2147483647;
-        else out.i = -2147483647 - 1;   // FP_ILOGB0 = FP_ILOGBNAN = INT_MIN
+        else if (::target::nan_fact(soft_nan_rules(P).libm_ilogb_int_min,
+                                    "libm_ilogb_int_min"))
+            out.i = -2147483647 - 1;
+        else
+            out.i = u.cls == SoftClass::Zero ? -2147483647 : 2147483647;
         return true;
     case SoftMathOp::ModfFrac: {
         if (soft_nan_or_invalid(u)) { out.f = quiet(f, P, u); return true; }
