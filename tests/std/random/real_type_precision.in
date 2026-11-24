@@ -5,7 +5,24 @@
 // generate_canonical made ONE draw whatever the type (32 random bits for
 // a long double) and every real distribution computed in double. Returns
 // 42; a failing check returns its number (50 upward).
+// aarch64 (#2300 T6 S6): `long double` is binary128, so a distribution
+// of it draws numeric_limits<long double>::digits = 113 bits (4 draws of
+// mt19937), not 64; check 63 asks for the type's own digits, the value
+// 50 / 55 pin (an explicit 64-bit canonical) is the same in both formats.
+// aarch64-linux-gnu-g++ 13 under qemu: 42; check 64 pins that draw's
+// value and count per format (the same build's %La).
+#include <limits>
 #include <random>
+
+#if __LDBL_MANT_DIG__ == 64
+#define CANON_LD 0x8.aba7bdb4246ed7p-6L                 // 2 draws
+#define CANON_LD_DRAWS 2
+#elif __LDBL_MANT_DIG__ == 113
+#define CANON_LD 0x1.ab863ef3cfc3f5dc455d3deda123p-1L   // 4 draws
+#define CANON_LD_DRAWS 4
+#else
+#error "no expectation for this target's long double"
+#endif
 
 static bool beyond_double(long double x) { return (long double)(double)x != x; }
 
@@ -26,7 +43,7 @@ int main() {
     std::mt19937_64 h;
     if (std::generate_canonical<long double, 64>(h) != 0xc.96d191cf6f6aea6p-4L) return 55;
     if (std::generate_canonical<double, 53>(h) != 0x1.007deb1e2f204p-2) return 56;
-    // 57..62: the real distributions of long double carry x87 precision
+    // 57..62: the real distributions of long double carry its precision
     // (through double every value would be a binary64 one)
     std::mt19937 e;
     bool b57 = false, b58 = false, b59 = false, b60 = false, b61 = false, b62 = false;
@@ -50,11 +67,17 @@ int main() {
     if (!b60) return 60;
     if (!b61) return 61;
     if (!b62) return 62;
-    // 63: exponential is -log(1 - U) / lambda with U the canonical draw, in
-    // long double
+    // 63: exponential is -log(1 - U) / lambda with U the canonical draw of
+    // the type's own digits, in long double
     std::mt19937 x1, x2;
     std::exponential_distribution<long double> e1(2.0L);
-    const long double u = std::generate_canonical<long double, 64>(x2);
+    const long double u =
+        std::generate_canonical<long double, std::numeric_limits<long double>::digits>(x2);
     if (e1(x1) != -std::log(1.0L - u) / 2.0L) return 63;
+    // 64: that canonical draw's value and the draws it consumed
+    std::mt19937 y1, y2;
+    if (std::generate_canonical<long double, std::numeric_limits<long double>::digits>(y1) != CANON_LD) return 64;
+    y2.discard(CANON_LD_DRAWS);
+    if (y1() != y2()) return 64;
     return 42;
 }

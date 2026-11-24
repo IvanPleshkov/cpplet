@@ -6,6 +6,10 @@
 // std::to_string. The golden is libstdc++'s output for the same program
 // (g++ -std=c++23 on x86-64): a binary64 path prints 0.333333333333333314829616256247 for 1/3 to 30
 // digits, "inf" for 2^16000 and 17 digits where these print 20.
+// aarch64 (#2300 T6 S6): `long double` is binary128 there, so its text
+// differs; the per-target golden long_double_text.aarch64-unknown-linux-
+// gnu.expected is aarch64-linux-gnu-g++ 13's libstdc++ output for this
+// program under qemu, byte for byte (exit 42).
 #include <charconv>
 #include <format>
 #include <iomanip>
