@@ -1,0 +1,36 @@
+// #2300 T6 S6 — ilogb of a zero and of a NaN (C 7.12.6.5: FP_ILOGB0 /
+// FP_ILOGBNAN, implementation-defined) is the TARGET's C-library fact
+// (`NanRules::libm_ilogb_int_min`), measured with each triple's gcc and
+// glibc (natively, the i686 sysroot, qemu-aarch64), every format:
+//   x86 (glibc's __FP_LOGB0_IS_MIN / __FP_LOGBNAN_IS_MIN): both INT_MIN;
+//   aarch64 (glibc's generic bits/fp-logb.h): FP_ILOGB0 -INT_MAX,
+//     FP_ILOGBNAN INT_MAX — binary128 `long double` included.
+// An infinity is INT_MAX everywhere. cpplet answered INT_MIN for every
+// target before. g++ (x86_64), i686 g++, aarch64 g++ under qemu: 42.
+#include <climits>
+#include <cmath>
+#include <limits>
+template <class T> int check(int base, int zero_v, int nan_v) {
+    volatile T z = 0, nz = -T(0);
+    volatile T nan = std::numeric_limits<T>::quiet_NaN();
+    volatile T inf = std::numeric_limits<T>::infinity();
+    if (std::ilogb(z) != zero_v || std::ilogb(nz) != zero_v) return base;
+    if (std::ilogb(nan) != nan_v || std::ilogb(-nan) != nan_v) return base + 1;
+    if (std::ilogb(inf) != INT_MAX || std::ilogb(-inf) != INT_MAX) return base + 2;
+    if (std::ilogb(T(1)) != 0 || std::ilogb(T(-0.25)) != -2) return base + 3;
+    return 0;
+}
+int main() {
+#if defined(__x86_64__) || defined(__i386__)
+    const int zero_v = INT_MIN, nan_v = INT_MIN;
+#elif defined(__aarch64__)
+    const int zero_v = -INT_MAX, nan_v = INT_MAX;
+#else
+#error "target corpus: unknown triple"
+#endif
+    int r;
+    if ((r = check<float>(50, zero_v, nan_v))) return r;
+    if ((r = check<double>(60, zero_v, nan_v))) return r;
+    if ((r = check<long double>(70, zero_v, nan_v))) return r;
+    return 42;
+}

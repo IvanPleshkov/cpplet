@@ -264,6 +264,12 @@ struct NanRules {
     // log1p of a NaN returns it WITHOUT its sign (glibc's ldbl-128 log1p;
     // its other formats' keep the sign — measured).
     std::optional<bool> libm_log1p_nan_unsigned;
+    // ilogb of a zero and of a NaN: true when both are INT_MIN (glibc's
+    // __FP_LOGB0_IS_MIN / __FP_LOGBNAN_IS_MIN: x86, i386 and x86_64,
+    // every format), false when FP_ILOGB0 is -INT_MAX and FP_ILOGBNAN
+    // INT_MAX (glibc's generic bits/fp-logb.h: aarch64, every format).
+    // Measured with each triple's gcc and glibc (#2300 T6 S6).
+    std::optional<bool> libm_ilogb_int_min;
 
     // The format has rules at all (a format the target never names has
     // none, and an operation that needs them is refused).
