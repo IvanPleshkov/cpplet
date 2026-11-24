@@ -6,7 +6,24 @@
 // wcstod was a per-digit double accumulator (no exponent, rounding at
 // every step) and wcstold converted its result. Expected values: glibc.
 // Returns 42; a failing check returns its number (50 upward).
+// aarch64 (#2300 T6 S6): `long double` is binary128, whose halfway point
+// past its integers is 2^113 + 1 (the macros below); glibc's wcstold
+// there, aarch64-linux-gnu-g++ under qemu: 42.
 #include <cwchar>
+
+#if __LDBL_MANT_DIG__ == 64
+#define HALFWAY L"18446744073709551617"                     // 2^64 + 1
+#define HALFWAY_PLUS L"18446744073709551617.0000001"
+#define EVEN_BELOW 18446744073709551616.0L
+#define EVEN_ABOVE 18446744073709551618.0L
+#elif __LDBL_MANT_DIG__ == 113
+#define HALFWAY L"10384593717069655257060992658440193"      // 2^113 + 1
+#define HALFWAY_PLUS L"10384593717069655257060992658440193.0000001"
+#define EVEN_BELOW 10384593717069655257060992658440192.0L
+#define EVEN_ABOVE 10384593717069655257060992658440194.0L
+#else
+#error "no expectation for this target's long double"
+#endif
 // #2300 T7e stage 4 — on i386 (FLT_EVAL_METHOD 2) a floating CONSTANT
 // is evaluated in long double range and precision (C 5.2.4.2.2/9, g++
 // -m32's reading, which cpplet follows), so an unsuffixed literal is
@@ -35,10 +52,10 @@ int main() {
     if (std::wcstof(L"1.00000005960464477539062500001", &end) != F32(1.0f) + F32(0x1p-23f)) return 54;
     // 55: binary32 halfway, ties to even
     if (std::wcstof(L"16777217", &end) != F32(16777216.0f)) return 55;
-    // 56..58: x87: 0.1L is not 0.1, 2^64 + 1 is a halfway point
+    // 56..58: long double: 0.1L is not 0.1, 2^p + 1 is a halfway point
     if (std::wcstold(L"0.1", &end) != 0.1L) return 56;
-    if (std::wcstold(L"18446744073709551617", &end) != 18446744073709551616.0L) return 57;
-    if (std::wcstold(L"18446744073709551617.0000001", &end) != 18446744073709551618.0L) return 58;
+    if (std::wcstold(HALFWAY, &end) != EVEN_BELOW) return 57;
+    if (std::wcstold(HALFWAY_PLUS, &end) != EVEN_ABOVE) return 58;
     // 59: no conversion leaves the end at the start
     const wchar_t* s = L"x1";
     if (std::wcstod(s, &end) != D64(0.0) || end != s) return 59;

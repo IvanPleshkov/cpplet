@@ -6,6 +6,12 @@
 // inexact result. Expected values: g++ 13 (-m64, hosted), compiled and
 // run. Returns 42 when every check held; a failing check returns its
 // number (50 upward).
+// aarch64 (#2300 T6 S6): `long double` is binary128, so the format's own
+// spellings are macros below — the tie one past 113 bits, the largest
+// integer of 113 bits, the largest finite and least subnormal values, a
+// subnormal that rounds to the least one — and the checks are the same.
+// Expected values there: aarch64-linux-gnu-g++ 13 under qemu, compiled
+// and run (42).
 #include <cerrno>
 #include <charconv>
 #include <cstdlib>
@@ -28,29 +34,59 @@
 #error "no expectation for this FLT_EVAL_METHOD (#2300 T6)"
 #endif
 
+#if __LDBL_MANT_DIG__ == 64
+// 1 + 2^-64 exactly, and the next decimal above it
+#define TIE "1.0000000000000000000542101086242752217003726400434970855712890625"
+#define ABOVE_TIE "1.0000000000000000000542101086242752217003726400434970855712890626"
+#define ULP_1 0x1p-63L
+#define INT_MAX_SPELLING "18446744073709551615"          // 2^64 - 1
+#define INT_MAX_L 18446744073709551615.0L
+#define INT_NEXT_L 18446744073709551616.0L
+#define LD_MAX_SPELLING "0x1.fffffffffffffffep16383"
+#define LD_MAX_L 0x1.fffffffffffffffep16383L
+#define LD_TRUE_MIN_SPELLING "0x1p-16445"
+#define LD_TRUE_MIN_L 0x1p-16445L
+#define TINY_SPELLING "3.6e-4951"                        // rounds to 2^-16445
+#elif __LDBL_MANT_DIG__ == 113
+// 1 + 2^-113 exactly, and the next decimal above it
+#define TIE "1.00000000000000000000000000000000009629649721936179265279889712924636592690508241076940976199693977832794189453125"
+#define ABOVE_TIE "1.00000000000000000000000000000000009629649721936179265279889712924636592690508241076940976199693977832794189453126"
+#define ULP_1 0x1p-112L
+#define INT_MAX_SPELLING "10384593717069655257060992658440191"   // 2^113 - 1
+#define INT_MAX_L 10384593717069655257060992658440191.0L
+#define INT_NEXT_L 10384593717069655257060992658440192.0L
+#define LD_MAX_SPELLING "0x1.ffffffffffffffffffffffffffffp16383"
+#define LD_MAX_L 0x1.ffffffffffffffffffffffffffffp16383L
+#define LD_TRUE_MIN_SPELLING "0x1p-16494"
+#define LD_TRUE_MIN_L 0x1p-16494L
+#define TINY_SPELLING "6.5e-4966"                        // rounds to 2^-16494
+#else
+#error "no expectation for this target's long double"
+#endif
+
 int main() {
     char* e = nullptr;
-    // 50..: decimal spellings rounded to 64 significand bits.
+    // 50..: decimal spellings rounded to the format's significand bits.
     if (std::strtold("0.1", &e) != 0.1L) return 50;
     if (std::strtold("0.1", &e) == (long double)D64(0.1)) return 51;
-    // 1 + 2^-64 exactly: a tie, to even (1); one digit more rounds up.
-    if (std::strtold("1.0000000000000000000542101086242752217003726400434970855712890625", &e) != 1.0L) return 52;
-    if (std::strtold("1.0000000000000000000542101086242752217003726400434970855712890626", &e) != 1.0L + 0x1p-63L) return 53;
-    if (std::strtold("18446744073709551615", &e) != 18446744073709551615.0L) return 54;
-    if (std::strtold("18446744073709551615", &e) == 18446744073709551616.0L) return 55;
+    // 1 + half an ulp exactly: a tie, to even (1); one digit more rounds up.
+    if (std::strtold(TIE, &e) != 1.0L) return 52;
+    if (std::strtold(ABOVE_TIE, &e) != 1.0L + ULP_1) return 53;
+    if (std::strtold(INT_MAX_SPELLING, &e) != INT_MAX_L) return 54;
+    if (std::strtold(INT_MAX_SPELLING, &e) == INT_NEXT_L) return 55;
     // 56..: hexadecimal, exactly.
-    if (std::strtold("0x1.fffffffffffffffep16383", &e) != 0x1.fffffffffffffffep16383L) return 56;
-    if (std::strtold("0x1p-16445", &e) != 0x1p-16445L) return 57;
+    if (std::strtold(LD_MAX_SPELLING, &e) != LD_MAX_L) return 56;
+    if (std::strtold(LD_TRUE_MIN_SPELLING, &e) != LD_TRUE_MIN_L) return 57;
     // 58..: the range and ERANGE.
     errno = 0;
     long double big = std::strtold("1e4933", &e);
-    if (errno != ERANGE || !(big > 0x1.fffffffffffffffep16383L)) return 58;
+    if (errno != ERANGE || !(big > LD_MAX_L)) return 58;
     errno = 0;
     long double fits = std::strtold("1e4931", &e);
-    if (errno != 0 || !(fits < 0x1.fffffffffffffffep16383L)) return 59;
+    if (errno != 0 || !(fits < LD_MAX_L)) return 59;
     errno = 0;
-    long double tiny = std::strtold("3.6e-4951", &e);
-    if (errno != ERANGE || tiny != 0x1p-16445L) return 60;   // subnormal, inexact
+    long double tiny = std::strtold(TINY_SPELLING, &e);
+    if (errno != ERANGE || tiny != LD_TRUE_MIN_L) return 60;   // subnormal, inexact
     errno = 0;
     long double norm = std::strtold("3.4e-4932", &e);        // a normal number
     if (errno != 0 || !(norm > 0)) return 61;
