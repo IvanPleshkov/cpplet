@@ -34,26 +34,38 @@
 // template body that mentions `unsigned char` (or `long long`,
 // `short int`, …) silently downgraded the modifier — `unsigned
 // char c1` inside an instance became plain (signed) `char c1`.
+//
+// The narrowing checks spell `signed char` (#2300 T6 S6): plain `char`
+// is unsigned on aarch64, where `(char)255` is 255, so plain `char`
+// would make these checks depend on the target rather than test the
+// signed casts they mean.
 
 int main() {
     // Direct: -1 → 255 under (unsigned char).
-    char c1 = -1;
+    signed char c1 = -1;
     if ((unsigned char)c1 != 255) return 1;
 
     // Lt-style comparison: 'a' (97) < (unsigned char)-1 (255) is true.
-    char a = 'a';
+    signed char a = 'a';
     if (!((unsigned char)a < (unsigned char)c1)) return 2;
 
-    // Signed narrowing: (char)255 → -1 (sign-extends back).
+    // Signed narrowing: (signed char)255 → -1 (sign-extends back).
     int wide = 255;
-    if ((char)wide != -1) return 3;
+    if ((signed char)wide != -1) return 3;
 
-    // Unsigned widening: (unsigned)(char)-1 → 4294967295.
+    // Unsigned widening: (unsigned)(signed char)-1 → 4294967295.
     unsigned u = (unsigned)c1;
     if (u != 4294967295u) return 4;
 
     // Round-trip through (unsigned char) preserves the byte.
-    char r = (char)(unsigned char)c1;
+    signed char r = (signed char)(unsigned char)c1;
     if (r != -1) return 5;
+
+    // Plain `char` narrows by the target's signedness of `char`.
+#ifdef __CHAR_UNSIGNED__
+    if ((char)wide != 255) return 6;
+#else
+    if ((char)wide != -1) return 6;
+#endif
     return 0;
 }
