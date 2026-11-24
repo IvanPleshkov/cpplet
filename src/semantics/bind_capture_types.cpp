@@ -1954,7 +1954,7 @@ void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
             // type; value init-captures deduce exactly like bare auto.
             if (inferred->kind == NodeKind::ReferenceType
                 && !inferred->children.empty()) {
-                inferred = std::move(inferred->children[0]);
+                hoist_child(inferred, 0);
             }
             Node& field_type = *field.children[0];
             const bool is_auto =

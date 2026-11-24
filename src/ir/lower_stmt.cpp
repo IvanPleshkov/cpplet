@@ -5356,7 +5356,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                                       v_ptr->type->class_def, base_path,
                                       base_ambiguous)
                     && !base_ambiguous && !base_path.empty()) {
-                    init = std::move(init->children[0]);
+                    hoist_child(init, 0);
                 }
             }
             // #475 — `B b = d;` with `d` a `D`: narrow to the base

@@ -3203,7 +3203,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                             && inner->un_op == UnOp::AddrOf
                             && !inner->children.empty()
                             && inner->children[0]) {
-                            inner = std::move(inner->children[0]);
+                            hoist_child(inner, 0);
                         }
                         // #2300 T7d-2a review r5 — a CLOSURE operand at
                         // a pointer alias (`using Fn = int (*)(int);
@@ -4881,7 +4881,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             }
             if (!it || it->kind != TypeKind::Pointer || !it->pointee
                 || it->pointee->kind != TypeKind::Function) break;
-            fp_expr = std::move(fp_expr->children[0]);
+            hoist_child(fp_expr, 0);
         }
         TypePtr cal_t = fp_expr ? fp_expr->type : nullptr;
         if (cal_t && cal_t->kind == TypeKind::Reference && cal_t->pointee) {

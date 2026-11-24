@@ -2318,7 +2318,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             addr_t = bf_field->children[0]->type;
             if (addr_t->kind == TypeKind::Reference && addr_t->pointee)
                 addr_t = addr_t->pointee;
-            lhs_lv = std::move(lhs_lv->children[0]);
+            hoist_child(lhs_lv, 0);
         }
         // A scratch POINTER holding the compound assignment's
         // once-evaluated left operand: no object of its own, so

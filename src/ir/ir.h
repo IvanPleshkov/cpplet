@@ -5,6 +5,7 @@
 #include "ir/softfloat.h"
 #include "ir/wide.h"
 #include "target/cxx_abi.h"
+#include "hoist_child.h"
 
 #include <cstddef>
 #include <cstdint>

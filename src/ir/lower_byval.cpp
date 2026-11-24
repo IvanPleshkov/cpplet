@@ -80,7 +80,7 @@ void Lowerer::peel_forwarded_addrof(IrNodePtr& arg, TypePtr* peeled_ref_t) {
         // instead, so a caller that classifies after the peel must be
         // handed this, not `arg->type`. See `copy_or_move_into_slot`.
         if (peeled_ref_t) *peeled_ref_t = arg->type;
-        arg = std::move(arg->children[0]);
+        hoist_child(arg, 0);
     }
 }
 

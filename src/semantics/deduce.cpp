@@ -1613,7 +1613,7 @@ NodePtr infer_through_auto_init(const Declaration& d,
     if (type_contains_auto_anchor(*inferred)) return nullptr;
     if (inferred->kind == NodeKind::ReferenceType
         && inferred->children.size() == 1) {
-        inferred = std::move(inferred->children[0]);
+        hoist_child(inferred, 0);
     }
     if (!inferred) return nullptr;
     NodePtr out = deep_copy(*slot);

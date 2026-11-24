@@ -3,6 +3,7 @@
 #include "lexer/source_location.h"
 #include "lexer/token.h"
 #include "target/target.h"
+#include "hoist_child.h"
 
 #include <algorithm>
 #include <array>

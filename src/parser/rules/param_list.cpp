@@ -568,7 +568,7 @@ public:
                 && type_node->kind == NodeKind::PackExpansion
                 && !type_node->children.empty()
                 && type_node->children[0]) {
-                type_node = std::move(type_node->children[0]);
+                hoist_child(type_node, 0);
             }
             pd->children.push_back(std::move(type_node));
             if (s.name != kNoName) {

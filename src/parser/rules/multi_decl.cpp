@@ -505,7 +505,7 @@ public:
                 rebuilt_semi = fresh(NodeKind::TokenPunct, *decl_node,
                                      *decl_node);
                 rebuilt_semi->punct_id = PunctuatorId::Semicolon;
-                decl_node = std::move(decl_node->children[0]);
+                hoist_child(decl_node, 0);
             }
             rebuild_declarator(*base_type, std::move(decl_node),
                                cloned, rebuilt_name);
@@ -518,7 +518,7 @@ public:
             if (next_was_expr_stmt) {
                 rebuilt_semi = fresh(NodeKind::TokenPunct, *call, *call);
                 rebuilt_semi->punct_id = PunctuatorId::Semicolon;
-                call = std::move(call->children[0]);
+                hoist_child(call, 0);
             }
             cloned = deep_copy(*base_type);
             rebuilt_name = std::move(call->children[0]);

@@ -4422,7 +4422,7 @@ private:
                && expr->children.size() == 1 && expr->children[0]
                && expr->type == expr->children[0]->type
                && to_rvalue_wraps(*expr->children[0])) {
-            expr = std::move(expr->children[0]);
+            hoist_child(expr, 0);
         }
         return expr;
     }

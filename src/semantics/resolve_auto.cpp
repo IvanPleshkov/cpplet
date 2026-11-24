@@ -460,7 +460,7 @@ NodePtr decay_auto_inference(NodePtr t) {
             } else {
                 array_cv.clear();  // cv applied to a reference is ignored
             }
-            t = std::move(t->children[0]);
+            hoist_child(t, 0);
             continue;
         }
         const Node* alias = canonical::peel_alias_target(*t);
@@ -923,7 +923,7 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
                && (inferred->kind == NodeKind::ReferenceType
                    || inferred->kind == NodeKind::QualifiedType)
                && inferred->children.size() == 1) {
-            inferred = std::move(inferred->children[0]);
+            hoist_child(inferred, 0);
         }
         // c6f4 (#1496 family 4) — an alias is not a type
         // ([dcl.typedef]/2): `auto* b = std::begin(v);` infers the
@@ -945,7 +945,7 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
         }
         if (inferred && inferred->kind == NodeKind::PointerType
             && !inferred->children.empty()) {
-            inferred = std::move(inferred->children[0]);
+            hoist_child(inferred, 0);
             // #1453 — the cv the declaration spells BELOW the `*` is
             // matched against A's, not stacked on top of it.
             inferred = strip_pattern_cv(anchor_chain_below_pointer(type),

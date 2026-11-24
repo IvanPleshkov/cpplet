@@ -1224,7 +1224,7 @@ std::vector<NodePtr> flatten_do_with_co(SymbolTable& st, Node& ds) {
     NodePtr cond = std::move(ds.children[1]);
     if (cond && cond->kind == NodeKind::ExprStmt
         && !cond->children.empty()) {
-        cond = std::move(cond->children[0]);
+        hoist_child(cond, 0);
     }
     if (cond && cond->kind != NodeKind::EmptyStmt) {
         auto if_goto = make_node(NodeKind::IfStmt, ds);
@@ -1388,7 +1388,7 @@ std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs) {
     NodePtr cond = std::move(fs.children[1]);
     if (cond && cond->kind == NodeKind::ExprStmt
         && !cond->children.empty()) {
-        cond = std::move(cond->children[0]);
+        hoist_child(cond, 0);
     }
     if (cond && cond->kind != NodeKind::EmptyStmt) {
         auto not_cond = make_node(NodeKind::UnaryOp, fs);
@@ -1419,7 +1419,7 @@ std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs) {
     NodePtr step = std::move(fs.children[2]);
     if (step && step->kind == NodeKind::ExprStmt
         && !step->children.empty()) {
-        step = std::move(step->children[0]);
+        hoist_child(step, 0);
     }
     if (step && step->kind != NodeKind::EmptyStmt) {
         out.push_back(make_expr_stmt(std::move(step), fs));
