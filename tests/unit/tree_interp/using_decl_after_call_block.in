@@ -1,0 +1,17 @@
+// #2638 (u6) — a block-scope using-declaration written AFTER a call in
+// the same block neither contributes to nor hides the call's overload
+// set ([basic.scope.pdecl], [namespace.udecl]): `f(x)` sees `::f(int)`
+// only and returns 10. cpplet used to pick the later `a::f(unsigned)`
+// (21).
+namespace a { int f(unsigned) { return 21; } }
+int f(int) { return 10; }
+int main() {
+    long x = 1;
+    int r = f(x);
+    using a::f;
+    // After the block-scope using-declaration it HIDES `::f`.
+    int s = f(x);
+    if (r != 10) return 50;     // 50: the later using-declaration leaked in
+    if (s != 21) return 51;     // 51: the using-declaration does not hide ::f
+    return 42;
+}

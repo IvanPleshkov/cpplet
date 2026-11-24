@@ -1,0 +1,13 @@
+// #2638 (u4) — a using-directive written AFTER a call cannot make that
+// call ambiguous ([namespace.udir]): at `f(x)` only `::f(int)` is
+// visible, so `long -> int` is the one conversion and the call returns
+// 10. cpplet used to see `a::f(unsigned)` too (an equally ranked
+// conversion) and either trapped or rejected the call as ambiguous.
+namespace a { int f(unsigned) { return 21; } }
+int f(int) { return 10; }
+int h() { long x = 1; return f(x); }
+using namespace a;
+int main() {
+    if (h() != 10) return 50;   // 50: the later using-directive leaked in
+    return 42;
+}

@@ -2611,11 +2611,39 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
 // `tu_order` has a position; a class member, a builtin, a declaration
 // with no AST node is EXEMPT (a complete-class context sees members
 // declared later) and, when present, stops the climb.
+// #2638 — see lookup.h. An import has its OWN point of declaration
+// ([namespace.udecl]/1, [namespace.udir]/2): a using-declaration or
+// using-directive written after `at_order` contributes nothing to a
+// name looked up there, however early its target was declared, and a
+// later block-scope using-declaration does not hide the enclosing scope
+// either. `Scope::using_origins` records each import's position; the
+// walk honours it once `using_before_order` is set. One-sided: when the
+// late imports were the ONLY thing found, the ordinary (unfiltered)
+// result is kept — cpplet accepts a call to a function declared only
+// later (#682 `NoneVisible::KeepAll`), and refusing it is a diagnostics
+// change, not this fix.
+LookupResult lookup_imports_visible_at(const SymbolTable& st,
+                                       const LookupRequest& req,
+                                       std::uint32_t at_order) {
+    if (at_order == 0 || req.path.size() != 1 || req.using_before_order != 0) {
+        return lookup(st, req);
+    }
+    LookupRequest at = req;
+    at.using_before_order = at_order;
+    LookupResult res = lookup(st, at);
+    if (res.found_any()) return res;
+    LookupResult all = lookup(st, req);
+    return all.found_any() ? all : res;
+}
+
 LookupResult lookup_visible_at(const SymbolTable& st,
-                               const LookupRequest& req,
+                               const LookupRequest& req_in,
                                std::uint32_t at_order) {
-    LookupResult res = lookup(st, req);
-    if (at_order == 0 || req.path.size() != 1) return res;
+    if (at_order == 0 || req_in.path.size() != 1) return lookup(st, req_in);
+    // The climb below re-asks with the same import cut-off (#2638).
+    LookupRequest req = req_in;
+    if (req.using_before_order == 0) req.using_before_order = at_order;
+    LookupResult res = lookup_imports_visible_at(st, req_in, at_order);
     LookupRequest up = req;
     LookupResult cur = res;
     // Each hop strictly climbs one namespace; 64 is a nesting backstop.

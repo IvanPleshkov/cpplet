@@ -38,8 +38,11 @@ struct LookupRequest {
     // sides means "no TU distinction" and nothing is filtered, which is
     // exactly what every single-TU run gets.
     std::uint32_t tu = 0;
-    // Opt-in import visibility at a stamped TU position. Ordinary lookup
-    // keeps its historical policy; numeric literal lookup supplies this.
+    // Opt-in import visibility at a stamped TU position: a using-
+    // declaration / using-directive recorded in `Scope::using_origins`
+    // at or after this order is skipped. Plain `lookup` keeps its
+    // historical policy; `lookup_visible_at` supplies its `at_order`
+    // here when the caller left it 0 (#2638).
     std::uint32_t using_before_order = 0;
 };
 
@@ -77,9 +80,25 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req);
 // ambiguous or empty answer, or nothing visible anywhere keeps the
 // ordinary result. A mix of earlier and later candidates is returned
 // whole; `drop_declarations_after` (overload.cpp) filters that case.
+// #2638 — the walk also skips a using-declaration / using-directive
+// written after `at_order`: it starts from `lookup_imports_visible_at`.
 LookupResult lookup_visible_at(const SymbolTable& st,
                                const LookupRequest& req,
                                std::uint32_t at_order);
+
+// #2638 — [namespace.udecl]/1, [namespace.udir]/2: plain `lookup` with
+// every using-declaration / using-directive written after `at_order`
+// (the asking node's `tu_order`) left out, so a later import neither
+// contributes to nor hides the name there. One-sided (#682 KeepAll):
+// if that leaves NOTHING, the unfiltered result is returned. A
+// caller-set `using_before_order`, a qualified path or `at_order == 0`
+// is plain `lookup`. The ONE predicate for "which imports are visible
+// here": `lookup_visible_at` starts from it and the resolver's phase-1
+// binding (resolver.cpp) asks it, so a pin and the picker's candidate
+// set agree.
+LookupResult lookup_imports_visible_at(const SymbolTable& st,
+                                       const LookupRequest& req,
+                                       std::uint32_t at_order);
 
 // w10 (#1788 #1791) — a class's OWN lookup set for `name` ([class.member.
 // lookup]/4, the set before the bases are consulted), built by the ONE

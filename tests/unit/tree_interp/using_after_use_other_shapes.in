@@ -1,0 +1,25 @@
+// #2638 — more shapes of "an import has its own point of declaration"
+// ([namespace.udecl]/1, [namespace.udir]/2): a using-declaration or
+// using-directive written after a use contributes nothing to it.
+namespace a { int x = 2; int g(long) { return 21; } }
+int x = 1;
+int g(int) { return 10; }
+namespace n {
+    int use() { long v = 1; return g(v); }
+    using namespace a;
+    int use2() { long v = 1; return g(v); }
+}
+// The definition context sees only ::g; `long` has no associated
+// namespace, so ADL adds nothing at the point of instantiation.
+template <class T> int tg(T v) { return g(v); }
+using a::g;
+int main() {
+    int r = x;          // the global x: `using a::x` comes later
+    using a::x;
+    if (r != 1) return 50;          // 50: a later block-scope using-declaration captured a VARIABLE
+    if (x != 2) return 51;          // 51: the using-declaration does not hide ::x after it
+    if (n::use() != 10) return 52;  // 52: a later directive inside a namespace leaked in
+    if (n::use2() != 21) return 53; // 53: the directive nominates nothing after it
+    if (tg(1L) != 10) return 54;    // 54: a template's definition context saw a later import
+    return 42;
+}

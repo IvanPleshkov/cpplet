@@ -1,0 +1,16 @@
+// #2638 (u8) — a namespace-scope using-declaration written AFTER a call
+// does not contribute its overload to that call ([basic.scope.pdecl],
+// [namespace.udecl]): at `f(x)` only `::f(int)` is declared, so the
+// call converts `long` to `int` and returns 10. cpplet used to let the
+// later `a::f(long)` win (an exact match) and returned 21.
+namespace a { int f(long) { return 21; } }
+int f(int) { return 10; }
+int h() { long x = 1; return f(x); }
+using a::f;
+// After the using-declaration both are visible and `a::f(long)` wins.
+int k() { long x = 1; return f(x); }
+int main() {
+    if (h() != 10) return 50;   // 50: the later using-declaration leaked in
+    if (k() != 21) return 51;   // 51: the using-declaration contributes nothing
+    return 42;
+}
