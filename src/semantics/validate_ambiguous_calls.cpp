@@ -76,21 +76,23 @@ bool integral_promotion(Arith src, Arith dst, const target::TargetInfo& ti) {
 constexpr int kExact          = 0;
 constexpr int kPromotion      = 20;
 constexpr int kConversion     = 30;
-// Arithmetic conversions have NO signedness or numeric-family sub-band
-// ([over.ics.rank]: `int -> long`, `int -> unsigned`, `long -> unsigned
-// char` and `int -> double` are one rank), as the picker's ladder says
-// (overload.cpp kRankConversion). This pass once ranked a sign change and
-// a cross-family conversion below a same-sign one, so `three(long)`
-// against `three(int)` / `three(unsigned char)` / `three(double)` read as
-// pinned to `three(int)`, never diagnosed, while the picker left it
-// unresolved (#2573, exposed by aarch64's unsigned `char`).
-constexpr int kSubBoolean     = 4;   // numeric -> `bool` ([over.ics.rank]/3.3)
-
+// Arithmetic conversions have NO signedness, numeric-family or boolean
+// sub-band ([over.ics.rank]: `int -> long`, `int -> unsigned`, `long ->
+// unsigned char`, `int -> double` and `int -> bool` are one rank — the
+// one boolean-conversion tie-break, [over.ics.rank]/4.1, is a POINTER or
+// pointer-to-member -> `bool`, and no pointer is ranked here), as the
+// picker's ladder says (overload.cpp kRankConversion; its
+// kSubConvBoolean applies to a pointer argument only). This pass once
+// ranked a sign change and a cross-family conversion below a same-sign
+// one, so `three(long)` against `three(int)` / `three(unsigned char)` /
+// `three(double)` read as pinned to `three(int)`, never diagnosed, while
+// the picker left it unresolved (#2573, exposed by aarch64's unsigned
+// `char`); and it ranked an arithmetic -> `bool` conversion below the
+// others, so `f(unsigned)` against `f(int)` / `f(bool)` was never
+// diagnosed (g++ / clang: ambiguous), and `f(double)` there trapped at
+// run time with the call unresolved (#2573 review).
 int ics_rank(Arith src, Arith dst, const target::TargetInfo& ti) {
     if (src == dst) return kExact;
-    if (dst == Arith::integer(target::IntKind::Bool)) {
-        return kConversion + kSubBoolean;
-    }
     if (integral_promotion(src, dst, ti)) return kPromotion;
     if (src == Arith::floating() && dst == Arith::dbl()) return kPromotion;
     return kConversion;
