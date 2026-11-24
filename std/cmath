@@ -22,6 +22,21 @@ extern "C" double __cpplet_dmath(int op, double a, double b, double c, long long
 extern "C" long long __cpplet_dmath_i(int op, double a, double b, long long n);
 extern "C" float __cpplet_fmath(int op, float a, float b, float c, long long n);
 extern "C" long long __cpplet_fmath_i(int op, float a, float b, long long n);
+// And for C++23's extended floating-point types (#2572), each in ITS OWN
+// format — `_Float128` is binary128 on every target, never routed through
+// `long double` or `double`.
+#ifdef __STDCPP_FLOAT32_T__
+extern "C" _Float32 __cpplet_f32math(int op, _Float32 a, _Float32 b, _Float32 c, long long n);
+extern "C" long long __cpplet_f32math_i(int op, _Float32 a, _Float32 b, long long n);
+#endif
+#ifdef __STDCPP_FLOAT64_T__
+extern "C" _Float64 __cpplet_f64math(int op, _Float64 a, _Float64 b, _Float64 c, long long n);
+extern "C" long long __cpplet_f64math_i(int op, _Float64 a, _Float64 b, long long n);
+#endif
+#ifdef __STDCPP_FLOAT128_T__
+extern "C" _Float128 __cpplet_f128math(int op, _Float128 a, _Float128 b, _Float128 c, long long n);
+extern "C" long long __cpplet_f128math_i(int op, _Float128 a, _Float128 b, long long n);
+#endif
 
 // POSIX/GNU sign channel; the reentrant variants below leave it alone.
 // https://sourceware.org/glibc/manual/latest/html_node/Special-Functions.html
@@ -117,6 +132,25 @@ inline float m3(int op, float a, float b, float c) { return __cpplet_fmath(op, a
 inline float mn(int op, float a, long long n) { return __cpplet_fmath(op, a, 0.0f, 0.0f, n); }
 inline long long mi(int op, float a, long long n) { return __cpplet_fmath_i(op, a, 0.0f, n); }
 inline long long mi2(int op, float a, float b) { return __cpplet_fmath_i(op, a, b, 0); }
+// The same six helpers for the extended type `_Tp` through the intrinsic
+// pair `<P>` / `<P>_i` (#2572).
+#define __CPPLET_CMATH_HELPERS(_Tp, P)                                                          \
+    inline _Tp m1(int op, _Tp a) { return P(op, a, _Tp(0), _Tp(0), 0); }                      \
+    inline _Tp m2(int op, _Tp a, _Tp b) { return P(op, a, b, _Tp(0), 0); }                     \
+    inline _Tp m3(int op, _Tp a, _Tp b, _Tp c) { return P(op, a, b, c, 0); }                   \
+    inline _Tp mn(int op, _Tp a, long long n) { return P(op, a, _Tp(0), _Tp(0), n); }          \
+    inline long long mi(int op, _Tp a, long long n) { return P##_i(op, a, _Tp(0), n); }        \
+    inline long long mi2(int op, _Tp a, _Tp b) { return P##_i(op, a, b, 0); }
+#ifdef __STDCPP_FLOAT32_T__
+__CPPLET_CMATH_HELPERS(_Float32, __cpplet_f32math)
+#endif
+#ifdef __STDCPP_FLOAT64_T__
+__CPPLET_CMATH_HELPERS(_Float64, __cpplet_f64math)
+#endif
+#ifdef __STDCPP_FLOAT128_T__
+__CPPLET_CMATH_HELPERS(_Float128, __cpplet_f128math)
+#endif
+#undef __CPPLET_CMATH_HELPERS
 // nan(const char* s) = strtold("NAN(s)"): glibc's payload — the sequence
 // as strtoull(s, 0) when ALL of it is that number, else 0 (saturating).
 // 64 bits for EVERY format, binary128 included: glibc's nanl on aarch64
@@ -1043,6 +1077,339 @@ inline long double lerpl(long double a, long double b, long double t) noexcept {
 
 inline float lgammaf(float x) { return lgamma(x); }
 inline long double lgammal(long double x) { return lgamma(x); }
+
+// C++23 [cmath.syn]/2: the overloads for every cv-unqualified
+// floating-point type — `std::float32_t`, `float64_t` and `float128_t`
+// (#2572). The set is libstdc++'s (GCC 13 <cmath> and bits/std_abs.h,
+// under `__STDCPP_FLOAT<N>_T__`): the C++98 and C99 functions, the
+// classification and comparison functions, the three-operand hypot and
+// lerp — but not nexttoward, the C23 functions above (nextup …
+// fminimum_mag_num) or the special functions, which it declares for the
+// standard types only. Each computes in the type's OWN format through
+// its intrinsic, rounded once, so `std::sqrt(_Float32)` RETURNS
+// `_Float32` (the `float` overload ranked by [over.ics.rank]/4.3 used to
+// answer it with a `float`) and binary128 never detours through `double`.
+// A GNU `__float128` argument converts to `_Float128` at equal rank:
+// g++ 13 -std=c++23 picks the `_Float128` overload on x86_64 and i386
+// (measured; its own `abs(__float128)` is `!__STRICT_ANSI__` only).
+// The `_Float16` / `__bf16` overloads (libstdc++ computes them through
+// `float`) are not here yet: a call on one stays loud.
+#define __CPPLET_CMATH_EXTENDED(_Tp)                                                            \
+    inline _Tp abs(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }                \
+    inline _Tp fabs(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_fabs, x); }               \
+    inline _Tp fmod(_Tp x, _Tp y) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmod, x, y); }     \
+    inline _Tp remainder(_Tp x, _Tp y) {                                                       \
+        return __cpplet_ldm::m2(__cpplet_ldm::k_remainder, x, y);                              \
+    }                                                                                          \
+    inline _Tp remquo(_Tp x, _Tp y, int* quo) {                                                \
+        *quo = (int)__cpplet_ldm::mi2(__cpplet_ldm::k_remquo, x, y);                           \
+        return __cpplet_ldm::m2(__cpplet_ldm::k_remquo, x, y);                                 \
+    }                                                                                          \
+    inline _Tp fma(_Tp x, _Tp y, _Tp z) { return __cpplet_ldm::m3(__cpplet_ldm::k_fma, x, y, z); } \
+    inline _Tp fmax(_Tp a, _Tp b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmax, a, b); }     \
+    inline _Tp fmin(_Tp a, _Tp b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fmin, a, b); }     \
+    inline _Tp fdim(_Tp a, _Tp b) { return __cpplet_ldm::m2(__cpplet_ldm::k_fdim, a, b); }     \
+    inline _Tp exp(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp, x); }                 \
+    inline _Tp exp2(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_exp2, x); }               \
+    inline _Tp expm1(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_expm1, x); }             \
+    inline _Tp log(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log, x); }                 \
+    inline _Tp log10(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log10, x); }             \
+    inline _Tp log2(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log2, x); }               \
+    inline _Tp log1p(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_log1p, x); }             \
+    inline _Tp pow(_Tp x, _Tp y) { return __cpplet_ldm::m2(__cpplet_ldm::k_pow, x, y); }       \
+    inline _Tp sqrt(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sqrt, x); }               \
+    inline _Tp cbrt(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cbrt, x); }               \
+    inline _Tp hypot(_Tp x, _Tp y) { return __cpplet_ldm::m2(__cpplet_ldm::k_hypot, x, y); }   \
+    inline _Tp hypot(_Tp x, _Tp y, _Tp z) { return __hypot3<_Tp>(x, y, z); }                   \
+    inline _Tp sin(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sin, x); }                 \
+    inline _Tp cos(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cos, x); }                 \
+    inline _Tp tan(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tan, x); }                 \
+    inline _Tp asin(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asin, x); }               \
+    inline _Tp acos(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acos, x); }               \
+    inline _Tp atan(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atan, x); }               \
+    inline _Tp atan2(_Tp y, _Tp x) { return __cpplet_ldm::m2(__cpplet_ldm::k_atan2, y, x); }   \
+    inline _Tp sinh(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_sinh, x); }               \
+    inline _Tp cosh(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_cosh, x); }               \
+    inline _Tp tanh(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tanh, x); }               \
+    inline _Tp asinh(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_asinh, x); }             \
+    inline _Tp acosh(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_acosh, x); }             \
+    inline _Tp atanh(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_atanh, x); }             \
+    inline _Tp erf(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erf, x); }                 \
+    inline _Tp erfc(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_erfc, x); }               \
+    inline _Tp tgamma(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_tgamma, x); }           \
+    inline _Tp lgamma(_Tp x) {                                                                 \
+        ::signgam = __cpplet_ldm::mi(__cpplet_ldm::k_gamma_sign, x, 0);                        \
+        return __cpplet_ldm::m1(__cpplet_ldm::k_lgamma, x);                                    \
+    }                                                                                          \
+    inline _Tp ceil(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_ceil, x); }               \
+    inline _Tp floor(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_floor, x); }             \
+    inline _Tp trunc(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x); }             \
+    inline _Tp round(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_round, x); }             \
+    inline long lround(_Tp x) {                                                                \
+        return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 8 * (long long)sizeof(long)); \
+    }                                                                                          \
+    inline long long llround(_Tp x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lround, x, 64); } \
+    inline _Tp nearbyint(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }          \
+    inline _Tp rint(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_rint, x); }               \
+    inline long lrint(_Tp x) {                                                                 \
+        return (long)__cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 8 * (long long)sizeof(long));  \
+    }                                                                                          \
+    inline long long llrint(_Tp x) { return __cpplet_ldm::mi(__cpplet_ldm::k_lrint, x, 64); }  \
+    inline _Tp frexp(_Tp x, int* exp) {                                                        \
+        *exp = (int)__cpplet_ldm::mi(__cpplet_ldm::k_frexp, x, 0);                             \
+        return __cpplet_ldm::m1(__cpplet_ldm::k_frexp, x);                                     \
+    }                                                                                          \
+    inline _Tp ldexp(_Tp x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }   \
+    inline _Tp modf(_Tp x, _Tp* iptr) {                                                        \
+        *iptr = __cpplet_ldm::m1(__cpplet_ldm::k_trunc, x);                                    \
+        return __cpplet_ldm::m1(__cpplet_ldm::k_modf, x);                                      \
+    }                                                                                          \
+    inline _Tp scalbn(_Tp x, int n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); }  \
+    inline _Tp scalbln(_Tp x, long n) { return __cpplet_ldm::mn(__cpplet_ldm::k_ldexp, x, n); } \
+    inline int ilogb(_Tp x) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_ilogb, x, 0); }     \
+    inline _Tp logb(_Tp x) { return __cpplet_ldm::m1(__cpplet_ldm::k_logb, x); }               \
+    inline _Tp nextafter(_Tp x, _Tp y) { return __cpplet_ldm::m2(__cpplet_ldm::k_nextafter, x, y); } \
+    inline _Tp copysign(_Tp x, _Tp y) { return __cpplet_ldm::m2(__cpplet_ldm::k_copysign, x, y); } \
+    inline int fpclassify(_Tp v) { return (int)__cpplet_ldm::mi(__cpplet_ldm::k_fpclassify, v, 0); } \
+    inline bool isfinite(_Tp v) { const int c = fpclassify(v); return c != 1 && c != 2; }      \
+    inline bool isinf(_Tp v) { return fpclassify(v) == 1; }                                    \
+    inline bool isnan(_Tp v) { return fpclassify(v) == 2; }                                    \
+    inline bool isnormal(_Tp v) { return fpclassify(v) == 4; }                                 \
+    inline bool signbit(_Tp v) { return __cpplet_ldm::mi(__cpplet_ldm::k_signbit, v, 0) != 0; } \
+    inline bool isgreater(_Tp a, _Tp b) { return a > b; }                                      \
+    inline bool isgreaterequal(_Tp a, _Tp b) { return a >= b; }                                \
+    inline bool isless(_Tp a, _Tp b) { return a < b; }                                         \
+    inline bool islessequal(_Tp a, _Tp b) { return a <= b; }                                   \
+    inline bool islessgreater(_Tp a, _Tp b) { return a < b || a > b; }                         \
+    inline bool isunordered(_Tp a, _Tp b) { return isnan(a) || isnan(b); }                     \
+    constexpr _Tp lerp(_Tp a, _Tp b, _Tp t) noexcept { return a + t * (b - a); }
+#ifdef __STDCPP_FLOAT32_T__
+__CPPLET_CMATH_EXTENDED(_Float32)
+#endif
+#ifdef __STDCPP_FLOAT64_T__
+__CPPLET_CMATH_EXTENDED(_Float64)
+#endif
+#ifdef __STDCPP_FLOAT128_T__
+__CPPLET_CMATH_EXTENDED(_Float128)
+#endif
+#undef __CPPLET_CMATH_EXTENDED
+
+// [cmath.syn]/3: "sufficient additional overloads" for arithmetic
+// arguments (#2572 round 2). Every integer argument is treated as
+// `double`, and a call with several arguments computes in the type of
+// the usual arithmetic conversions of the promoted arguments — libstdc++'s
+// `__gnu_cxx::__promote` / `__promote_2` / `__promote_3` (GCC 13
+// ext/type_traits.h) and the templates of its <cmath>, so
+// `pow(_Float32, int)` is `double` (`_Float32 + double`), `pow(_Float64,
+// int)` `_Float64`, `pow(float, int)` `double` and `sqrt(4)` `double`.
+// They are templates: an exact non-template overload above wins over
+// them by [over.match.best], and each is constrained, like libstdc++'s
+// `__enable_if<__is_integer…>` / `<__is_arithmetic…>` ones, to arguments
+// that are integers or floating types with overloads here, so any other
+// call (a class type, `__float128` alone, `_Float16`) drops out instead
+// of recursing. `_Float16` / `__bf16`, which libstdc++ lists, have no
+// overloads in this file yet: they are left out, so a call on one stays
+// loud.
+// The constraint is an explicit `__enable_if<condition, R>` and the
+// promotion traits are TOTAL (every type has a `__type`): cpplet does not
+// yet drop a candidate whose return type names a member that a
+// specialization LACKS, or whose condition is a dependent default
+// template argument (libstdc++'s own `__promote<_Tp, false> {}` shape;
+// #2641). Both forms are valid C++; when #2641 closes, this block may
+// take libstdc++'s exact `__promote` shape.
+namespace __cpplet_ldm {
+template <bool, class _Tp> struct __enable_if {};
+template <class _Tp> struct __enable_if<true, _Tp> { using __type = _Tp; };
+template <class _Tp, bool = __is_integral(_Tp)>
+struct __promote { using __type = double; };
+template <> struct __promote<float, false> { using __type = float; };
+template <> struct __promote<double, false> { using __type = double; };
+template <> struct __promote<long double, false> { using __type = long double; };
+#ifdef __STDCPP_FLOAT32_T__
+template <> struct __promote<_Float32, false> { using __type = _Float32; };
+#define __CPPLET_CMATH_IS_F32(_Tp) || __is_same(_Tp, _Float32)
+#else
+#define __CPPLET_CMATH_IS_F32(_Tp)
+#endif
+#ifdef __STDCPP_FLOAT64_T__
+template <> struct __promote<_Float64, false> { using __type = _Float64; };
+#define __CPPLET_CMATH_IS_F64(_Tp) || __is_same(_Tp, _Float64)
+#else
+#define __CPPLET_CMATH_IS_F64(_Tp)
+#endif
+#ifdef __STDCPP_FLOAT128_T__
+template <> struct __promote<_Float128, false> { using __type = _Float128; };
+#define __CPPLET_CMATH_IS_F128(_Tp) || __is_same(_Tp, _Float128)
+#else
+#define __CPPLET_CMATH_IS_F128(_Tp)
+#endif
+template <class _Tp, class _Up,
+          class _Tp2 = typename __promote<_Tp>::__type,
+          class _Up2 = typename __promote<_Up>::__type>
+struct __promote_2 { using __type = decltype(_Tp2() + _Up2()); };
+template <class _Tp, class _Up, class _Vp,
+          class _Tp2 = typename __promote<_Tp>::__type,
+          class _Up2 = typename __promote<_Up>::__type,
+          class _Vp2 = typename __promote<_Vp>::__type>
+struct __promote_3 { using __type = decltype(_Tp2() + _Up2() + _Vp2()); };
+}  // namespace __cpplet_ldm
+// A type the templates below take: an integer or a floating type whose
+// overloads this file declares.
+#define __CPPLET_CMATH_PROMOTES(_Tp)                                                   \
+    (__is_integral(_Tp) || __is_same(_Tp, float) || __is_same(_Tp, double)            \
+     || __is_same(_Tp, long double) __CPPLET_CMATH_IS_F32(_Tp) __CPPLET_CMATH_IS_F64(_Tp) \
+     __CPPLET_CMATH_IS_F128(_Tp))
+#define __CPPLET_CMATH_IF_INT(_Tp, _Rp) \
+    typename __cpplet_ldm::__enable_if<__is_integral(_Tp), _Rp>::__type
+#define __CPPLET_CMATH_PROMOTED_2(_Tp, _Up)                                            \
+    typename __cpplet_ldm::__enable_if<__CPPLET_CMATH_PROMOTES(_Tp) && __CPPLET_CMATH_PROMOTES(_Up), \
+        typename __cpplet_ldm::__promote_2<_Tp, _Up>::__type>::__type
+#define __CPPLET_CMATH_PROMOTED_3(_Tp, _Up, _Vp)                                       \
+    typename __cpplet_ldm::__enable_if<__CPPLET_CMATH_PROMOTES(_Tp) && __CPPLET_CMATH_PROMOTES(_Up) \
+                                       && __CPPLET_CMATH_PROMOTES(_Vp),                \
+        typename __cpplet_ldm::__promote_3<_Tp, _Up, _Vp>::__type>::__type
+
+#define __CPPLET_CMATH_INT1(name)                                              \
+    template <class _Tp>                                                       \
+    inline __CPPLET_CMATH_IF_INT(_Tp, double) name(_Tp x) { \
+        return name(double(x));                                                \
+    }
+__CPPLET_CMATH_INT1(acos)
+__CPPLET_CMATH_INT1(asin)
+__CPPLET_CMATH_INT1(atan)
+__CPPLET_CMATH_INT1(ceil)
+__CPPLET_CMATH_INT1(cos)
+__CPPLET_CMATH_INT1(cosh)
+__CPPLET_CMATH_INT1(exp)
+__CPPLET_CMATH_INT1(fabs)
+__CPPLET_CMATH_INT1(floor)
+__CPPLET_CMATH_INT1(log)
+__CPPLET_CMATH_INT1(log10)
+__CPPLET_CMATH_INT1(sin)
+__CPPLET_CMATH_INT1(sinh)
+__CPPLET_CMATH_INT1(sqrt)
+__CPPLET_CMATH_INT1(tan)
+__CPPLET_CMATH_INT1(tanh)
+__CPPLET_CMATH_INT1(acosh)
+__CPPLET_CMATH_INT1(asinh)
+__CPPLET_CMATH_INT1(atanh)
+__CPPLET_CMATH_INT1(cbrt)
+__CPPLET_CMATH_INT1(erf)
+__CPPLET_CMATH_INT1(erfc)
+__CPPLET_CMATH_INT1(exp2)
+__CPPLET_CMATH_INT1(expm1)
+__CPPLET_CMATH_INT1(lgamma)
+__CPPLET_CMATH_INT1(log1p)
+__CPPLET_CMATH_INT1(log2)
+__CPPLET_CMATH_INT1(logb)
+__CPPLET_CMATH_INT1(nearbyint)
+__CPPLET_CMATH_INT1(rint)
+__CPPLET_CMATH_INT1(round)
+__CPPLET_CMATH_INT1(tgamma)
+__CPPLET_CMATH_INT1(trunc)
+#undef __CPPLET_CMATH_INT1
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, double) frexp(_Tp x, int* exp) {
+    return frexp(double(x), exp);
+}
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, double) ldexp(_Tp x, int n) {
+    return ldexp(double(x), n);
+}
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, double) scalbn(_Tp x, int n) {
+    return scalbn(double(x), n);
+}
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, double) scalbln(_Tp x, long n) {
+    return scalbln(double(x), n);
+}
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, double) nexttoward(_Tp x, long double y) {
+    return nexttoward(double(x), y);
+}
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, int) ilogb(_Tp x) { return ilogb(double(x)); }
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, long) lrint(_Tp x) { return lrint(double(x)); }
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, long) lround(_Tp x) { return lround(double(x)); }
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, long long) llrint(_Tp x) { return llrint(double(x)); }
+template <class _Tp>
+inline __CPPLET_CMATH_IF_INT(_Tp, long long) llround(_Tp x) { return llround(double(x)); }
+// Classification of an integer: libstdc++'s answers, without a detour
+// through `double` (FP_NORMAL is 4, FP_ZERO 0 — the macros below).
+template <class _Tp>
+constexpr __CPPLET_CMATH_IF_INT(_Tp, int) fpclassify(_Tp x) { return x != 0 ? 4 : 0; }
+template <class _Tp>
+constexpr __CPPLET_CMATH_IF_INT(_Tp, bool) isfinite(_Tp) { return true; }
+template <class _Tp>
+constexpr __CPPLET_CMATH_IF_INT(_Tp, bool) isinf(_Tp) { return false; }
+template <class _Tp>
+constexpr __CPPLET_CMATH_IF_INT(_Tp, bool) isnan(_Tp) { return false; }
+template <class _Tp>
+constexpr __CPPLET_CMATH_IF_INT(_Tp, bool) isnormal(_Tp x) { return x != 0; }
+template <class _Tp>
+constexpr __CPPLET_CMATH_IF_INT(_Tp, bool) signbit(_Tp x) { return x < 0; }
+
+#define __CPPLET_CMATH_PROMOTE2(name)                                                   \
+    template <class _Tp, class _Up>                                                     \
+    inline __CPPLET_CMATH_PROMOTED_2(_Tp, _Up) name(_Tp x, _Up y) {    \
+        using __type = typename __cpplet_ldm::__promote_2<_Tp, _Up>::__type;            \
+        return name(__type(x), __type(y));                                              \
+    }
+__CPPLET_CMATH_PROMOTE2(atan2)
+__CPPLET_CMATH_PROMOTE2(copysign)
+__CPPLET_CMATH_PROMOTE2(fdim)
+__CPPLET_CMATH_PROMOTE2(fmax)
+__CPPLET_CMATH_PROMOTE2(fmin)
+__CPPLET_CMATH_PROMOTE2(fmod)
+__CPPLET_CMATH_PROMOTE2(hypot)
+__CPPLET_CMATH_PROMOTE2(nextafter)
+__CPPLET_CMATH_PROMOTE2(pow)
+__CPPLET_CMATH_PROMOTE2(remainder)
+#undef __CPPLET_CMATH_PROMOTE2
+template <class _Tp, class _Up>
+inline __CPPLET_CMATH_PROMOTED_2(_Tp, _Up) remquo(_Tp x, _Up y, int* quo) {
+    using __type = typename __cpplet_ldm::__promote_2<_Tp, _Up>::__type;
+    return remquo(__type(x), __type(y), quo);
+}
+template <class _Tp, class _Up, class _Vp>
+inline __CPPLET_CMATH_PROMOTED_3(_Tp, _Up, _Vp) fma(_Tp x, _Up y, _Vp z) {
+    using __type = typename __cpplet_ldm::__promote_3<_Tp, _Up, _Vp>::__type;
+    return fma(__type(x), __type(y), __type(z));
+}
+template <class _Tp, class _Up, class _Vp>
+inline __CPPLET_CMATH_PROMOTED_3(_Tp, _Up, _Vp) hypot(_Tp x, _Up y, _Vp z) {
+    using __type = typename __cpplet_ldm::__promote_3<_Tp, _Up, _Vp>::__type;
+    return hypot(__type(x), __type(y), __type(z));
+}
+template <class _Tp, class _Up, class _Vp>
+constexpr __CPPLET_CMATH_PROMOTED_3(_Tp, _Up, _Vp) lerp(_Tp x, _Up y, _Vp z) noexcept {
+    using __type = typename __cpplet_ldm::__promote_3<_Tp, _Up, _Vp>::__type;
+    return lerp(__type(x), __type(y), __type(z));
+}
+#define __CPPLET_CMATH_COMPARE(name)                                                    \
+    template <class _Tp, class _Up>                                                     \
+    constexpr typename __cpplet_ldm::__enable_if<__CPPLET_CMATH_PROMOTES(_Tp) && __CPPLET_CMATH_PROMOTES(_Up), bool>::__type name(_Tp x, _Up y) { \
+        using __type = typename __cpplet_ldm::__promote_2<_Tp, _Up>::__type;            \
+        return name(__type(x), __type(y));                                              \
+    }
+__CPPLET_CMATH_COMPARE(isgreater)
+__CPPLET_CMATH_COMPARE(isgreaterequal)
+__CPPLET_CMATH_COMPARE(isless)
+__CPPLET_CMATH_COMPARE(islessequal)
+__CPPLET_CMATH_COMPARE(islessgreater)
+__CPPLET_CMATH_COMPARE(isunordered)
+#undef __CPPLET_CMATH_COMPARE
+#undef __CPPLET_CMATH_PROMOTED_3
+#undef __CPPLET_CMATH_PROMOTED_2
+#undef __CPPLET_CMATH_IF_INT
+#undef __CPPLET_CMATH_PROMOTES
+#undef __CPPLET_CMATH_IS_F128
+#undef __CPPLET_CMATH_IS_F64
+#undef __CPPLET_CMATH_IS_F32
 
 }  // namespace std
 

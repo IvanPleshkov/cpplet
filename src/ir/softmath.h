@@ -6,7 +6,8 @@
 // its operands, never through binary64.
 //
 // One entry, `soft_math(op, a, b, c, n, out)`, behind the executor's
-// `__cpplet_ldmath` / `__cpplet_ldmath_i` intrinsics (std/cmath). The op
+// `__cpplet_<p>math` / `__cpplet_<p>math_i` intrinsics (std/cmath; p =
+// f, d, ld and, since #2572, f32, f64, f128 — one per type). The op
 // numbers are a CONTRACT with std/cmath's `__cpplet_ldm` constants:
 // renumber both or neither.
 //

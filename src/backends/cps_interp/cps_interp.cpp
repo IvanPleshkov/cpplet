@@ -3655,15 +3655,16 @@ private:
         const int mk = math_intrinsic_kind(nm);
         if (mk >= 0) {
             // signatures (#2300 T5 review B1, round 2 B5), F = float /
-            // double / long double for the f / d / ld prefix:
+            // double / long double / _Float32 / _Float64 / _Float128 for
+            // the f / d / ld / f32 / f64 / f128 prefix (#2572):
             //   F __cpplet_<p>math(int op, F a, F b, F c, long long n)
             //   long long __cpplet_<p>math_i(int op, F a, F b, long long n)
             // std/cmath's functions of F, computed in the target's FORMAT
             // of F by ir/softmath.h (op = a SoftMathOp number; `_i`
             // returns the integer result) and rounded once. Pure
             // computation: no host needed, so constant evaluation works.
-            const bool ires = (mk & 4) != 0;
-            const ::target::FloatKind fk = math_kind(mk & 3);
+            const bool ires = (mk & 8) != 0;
+            const ::target::FloatKind fk = math_kind(mk & 7);
             if (args.size() < (ires ? 4u : 5u)) return false;
             const ::target::FloatFormat ff = tinfo().float_format(fk);
             if (float_carrier(ff) == FloatCarrier::None)
@@ -3765,21 +3766,34 @@ private:
     // NUL-terminated.
     //   read_str  — (ptr, len) → std::string  for path-style args.
     //   write_str — write `s` into (ptr, cap), returning actual length.
-    // The <cmath> intrinsics: -1 for another name, else bits 0-1 the
-    // type (0 float, 1 double, 2 long double), bit 2 the `_i` form.
+    // The <cmath> intrinsics: -1 for another name, else bits 0-2 the
+    // type (0 float, 1 double, 2 long double, 3 `_Float32`, 4 `_Float64`,
+    // 5 `_Float128` — #2572: C++23's std::floatN_t overloads compute in
+    // their OWN type's format, never through a standard type's), bit 3
+    // the `_i` form.
     static int math_intrinsic_kind(std::string_view nm) {
-        if (nm == "__cpplet_fmath") return 0;
-        if (nm == "__cpplet_dmath") return 1;
-        if (nm == "__cpplet_ldmath") return 2;
-        if (nm == "__cpplet_fmath_i") return 4;
-        if (nm == "__cpplet_dmath_i") return 5;
-        if (nm == "__cpplet_ldmath_i") return 6;
+        static constexpr std::string_view kPrefix[] = {
+            "__cpplet_fmath", "__cpplet_dmath", "__cpplet_ldmath",
+            "__cpplet_f32math", "__cpplet_f64math", "__cpplet_f128math",
+        };
+        for (int k = 0; k < 6; ++k) {
+            const std::string_view p = kPrefix[k];
+            if (nm.size() < p.size() || nm.substr(0, p.size()) != p) continue;
+            const std::string_view rest = nm.substr(p.size());
+            if (rest.empty()) return k;
+            if (rest == "_i") return k | 8;
+        }
         return -1;
     }
     static ::target::FloatKind math_kind(int k) {
-        return k == 0 ? ::target::FloatKind::Float
-             : k == 1 ? ::target::FloatKind::Double
-                      : ::target::FloatKind::LongDouble;
+        switch (k) {
+        case 0: return ::target::FloatKind::Float;
+        case 1: return ::target::FloatKind::Double;
+        case 3: return ::target::FloatKind::Float32;
+        case 4: return ::target::FloatKind::Float64;
+        case 5: return ::target::FloatKind::Float128;
+        default: return ::target::FloatKind::LongDouble;
+        }
     }
     // A non-null data pointer?
     static bool is_data_ptr(const Value& v) { return is_gptr(v); }
