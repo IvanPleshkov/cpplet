@@ -1,0 +1,22 @@
+// #2579 — [dcl.init.list]/7.2: a conversion from a floating type to one of
+// lower conversion rank is narrowing unless the source is a constant
+// expression whose value after conversion is within the destination's
+// range (even if not exact). Each constant is evaluated in the target's
+// format of its type (`1e39L` is beyond float's range on every target, and
+// within double's). [dcl.init.list]/7.1: floating to integer is narrowing,
+// constant or not. clang++ (x86_64): the same five errors, at the same
+// lines; the four `ok` lines are accepted.
+constexpr long double big = 1e39L;
+constexpr double cd = 2.5;
+int main() {
+    float a{1e39L};          // error: out of float's range
+    float b{-1e39};          // error: a double constant out of range
+    float c{big};            // error: a constexpr object
+    float d{1e20L * 1e19L};  // error: a constant expression
+    int e{cd};               // error: floating to integer
+    float ok1{0.1};          // fine: within range, though not exact
+    float ok2{1e38L};        // fine
+    double ok3{1e39L};       // fine: within double's range
+    long double ok4{0.5f};   // fine: a higher rank
+    return ok1 > 0 && ok2 > 0 && ok3 > 0 && ok4 > 0 ? 42 : 50;
+}

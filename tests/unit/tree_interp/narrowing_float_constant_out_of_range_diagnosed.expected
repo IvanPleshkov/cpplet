@@ -1,0 +1,5 @@
+<unknown>:12:13: error: narrowing conversion from 'long double' to 'float' in a braced initializer
+<unknown>:13:13: error: narrowing conversion from 'double' to 'float' in a braced initializer
+<unknown>:14:13: error: narrowing conversion from 'long double' to 'float' in a braced initializer
+<unknown>:15:13: error: narrowing conversion from 'long double' to 'float' in a braced initializer
+<unknown>:16:11: error: narrowing conversion from 'double' to 'int' in a braced initializer

@@ -288,6 +288,58 @@ void check_var_decl(const Node& n, Scope* current, const SymbolTable& st,
     const Node* elem = sole_braced_element(n.children[2].get());
     if (!elem) return;
 
+    // #2579 — a floating CONSTANT source (a literal, `-1e39L`, `1e20L * 1e19L`,
+    // a constexpr object), evaluated by the one floating evaluator
+    // (`fold_floating_constant`, fold_constants.cpp) in the target's
+    // formats: its TYPE is the folded literal's.
+    //   7.1 floating -> integer: always narrowing, constant or not.
+    //   7.2 floating -> a floating type of LOWER conversion rank: narrowing
+    //       unless the value after conversion is within the destination's
+    //       range, even if not exact (`float f{0.1}` is fine, `float
+    //       f{1e39L}` is not). `fold_floating_constant_as` refuses exactly
+    //       a finite value that converts to a non-finite one.
+    // This pass runs before names are pinned: a constant NAMED as the whole
+    // initializer (`float c{big}`) is looked up here, on a copy (proving a
+    // conversion must not change the tree), as `list_conversion_provably_
+    // narrows` does.
+    const Node* source = elem;
+    NodePtr pinned;
+    if (const Node* bare = peel_parens(elem);
+        bare && bare->kind == NodeKind::NameRef && !bare->resolved_decl
+        && !bare->text.empty()) {
+        LookupRequest req;
+        req.path.push_back(bare->text);
+        req.from_scope = current;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.is_ambiguous && res.candidates.size() == 1
+            && res.candidates[0]->kind == DeclKind::Variable) {
+            pinned = deep_copy(*bare);
+            pinned->resolved_decl = res.candidates[0];
+            source = pinned.get();
+        }
+    }
+    if (const NodePtr folded = semantics::fold_floating_constant(*source, st.target_info())) {
+        Node src_t;
+        src_t.kind = NodeKind::BuiltinType;
+        src_t.keyword_id = folded->keyword_id;
+        src_t.type_modifiers = folded->type_modifiers;
+        if (!dst.is_float) {
+            if (const auto fk = semantics::floating_literal_kind_of(*folded, st.target_info())) {
+                const NodePtr named = semantics::float_kind_type_node(*fk, *elem);
+                report(diag, *elem, spell_builtin(*named), *type_n);
+            }
+            return;
+        }
+        Scalar src;
+        if (classify_builtin(&src_t, src, st.target_info()) && src.is_float
+            && dst.bits < src.bits
+            && !semantics::fold_floating_constant_as(*source, *type_n, st.target_info())) {
+            report(diag, *elem, spell_builtin(src_t), *type_n);
+        }
+        return;
+    }
+
     // [dcl.init.list]/7.1 — floating to integer is narrowing with no
     // constant carve-out.
     if (const Node* flit = float_literal_of(elem)) {
