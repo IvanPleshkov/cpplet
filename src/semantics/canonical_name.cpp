@@ -313,6 +313,17 @@ bool subtree_has_unbound_template_param(const Node& n) {
     return false;
 }
 
+// #2643 — does a declared type still spell the `auto` placeholder
+// anywhere (`auto`, `const auto&`, `auto*`)? Such a slot has no type
+// yet, so it has no identity to key.
+bool spells_placeholder_type(const Node& n) {
+    if (ast_helpers::is_auto_builtin(n)) return true;
+    for (const auto& c : n.children) {
+        if (c && spells_placeholder_type(*c)) return true;
+    }
+    return false;
+}
+
 // #1029 — the Declaration a HEAD node names. A NameRef carries it
 // directly. A QualifiedName is stamped on the QualifiedName NODE by
 // the resolver while its leaf NameRef stays UNSTAMPED (`app::NP`
@@ -3082,7 +3093,19 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                             *dn.children[0])) {
                         return false;
                     }
-                    return spell_impl(*dn.children[0], out, c, pos);
+                    // #2643 — a declared type that still spells a
+                    // placeholder (`auto r = f(t);` before
+                    // `resolve_auto_types`, or `decltype(r) z;` over
+                    // such an `r`) is the ABSENCE of a type, not the
+                    // type `auto`: spelling it keyed the decoy
+                    // `kind<auto>`, which every other still-`auto`
+                    // operand then resolved against. Not spelled
+                    // here; the reduction below answers it (the
+                    // authority deduces through the initializer, or
+                    // declines a placeholder).
+                    if (!spells_placeholder_type(*dn.children[0])) {
+                        return spell_impl(*dn.children[0], out, c, pos);
+                    }
                 }
             }
             // #1306 — `decltype(<lambda-expression>)` denotes the

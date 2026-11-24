@@ -1,0 +1,65 @@
+// #2643 — a variable declared from a call to a function template whose
+// return type is a dependent member alias has the call's type.
+#include <type_traits>
+#include <limits>
+
+template <class T> std::enable_if_t<std::is_integral_v<T>, double> f1(T x) { return x; }
+template <class T> typename std::enable_if<std::is_integral<T>::value, double>::type f2(T x) { return x; }
+template <class T> std::conditional_t<std::is_integral_v<T>, double, float> f3(T x) { return x; }
+template <class T> std::common_type_t<T, double> f4(T x) { return x; }
+
+template <class T> struct Pick { using type = T; };
+template <class T> struct Pick<T*> { using type = long; };
+template <class T> typename Pick<T*>::type f5(T) { return 7; }
+
+template <class T> int which(T) { return 1; }
+inline int which(double) { return 2; }
+template <class T> constexpr bool is_dbl(T) { return std::is_same_v<T, double>; }
+
+struct P { double a; int b; };
+template <class T> std::enable_if_t<std::is_integral_v<T>, P> fp(T x) { return P{static_cast<double>(x), 3}; }
+
+int main() {
+    auto r1 = f1(2);
+    decltype(f1(2)) z1 = 1;
+    auto r2 = f2(2);
+    auto r3 = f3(2);
+    auto r4 = f4(2);
+    auto r5 = f5(2);
+    if (!std::is_same_v<decltype(f1(2)), double>) return 50;
+    if (!std::is_same_v<decltype(r1), double>) return 51;
+    if (!std::is_same_v<decltype(z1), double>) return 52;
+    if (!std::is_same_v<decltype(r2), double>) return 53;
+    if (!std::is_same_v<decltype(r3), double>) return 54;
+    if (!std::is_same_v<decltype(r4), double>) return 55;
+    if (!std::is_same_v<decltype(r5), long>) return 56;
+    if (std::numeric_limits<decltype(r1)>::digits != 53) return 57;
+    if (std::numeric_limits<decltype(z1)>::digits != 53) return 58;
+    if (std::numeric_limits<decltype(r2)>::digits != 53) return 59;
+    // reference and decltype(auto) forms
+    auto& ra = r1;
+    const auto& cr = f1(2);
+    auto&& fr = f1(2);
+    decltype(auto) da = f1(2);
+    if (!std::is_same_v<decltype(ra), double&>) return 60;
+    if (!std::is_same_v<decltype(cr), const double&>) return 61;
+    if (!std::is_same_v<decltype(fr), double&&>) return 62;
+    if (!std::is_same_v<decltype(da), double>) return 63;
+    if (std::numeric_limits<decltype(da)>::digits != 53) return 64;
+    // function-local alias
+    using L = decltype(f1(2));
+    using LR = decltype(r1);
+    if (!std::is_same_v<L, double>) return 65;
+    if (!std::is_same_v<LR, double>) return 66;
+    if (std::numeric_limits<LR>::digits != 53) return 67;
+    // structured binding (`decltype` of a binding is a separate, older
+    // gap that a plain `P hp(int)` shows too; not pinned here)
+    auto [pa, pb] = fp(2);
+    if (!std::is_same_v<decltype(fp(2)), P>) return 68;
+    if (pa != 2.0 || pb != 3) return 69;
+    // deduction from the variable
+    if (which(r1) != 2) return 70;
+    if (!is_dbl(r1)) return 71;
+    if (r1 != 2.0 || z1 != 1.0 || r3 != 2.0 || r4 != 2.0 || r5 != 7) return 72;
+    return 42;
+}

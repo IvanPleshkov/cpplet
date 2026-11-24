@@ -292,6 +292,15 @@ NodePtr infer_unevaluated_type(const Node& expr, SymbolTable& st,
 // answers from the pin (the filed instance's return type) and this
 // predicate is false, so the reader answers exactly as before the
 // unevaluated ranker existed — the decline is never permanent.
+// #2643 widens both halves of the EARLY arm. The operand may reach the
+// unpinned call through a variable it names — `decltype(r)` for `auto
+// r = f(2);` (the authority types `r` from its initializer) or for
+// `decltype(f(2)) r;` — and the answer may carry the early spelling as
+// an alias-template id the reducer could not reduce (`eit<
+// __is_integral(int), double>`, the `std::enable_if_t` shape) or as
+// the variable's own `decltype` slot handed back verbatim. Each is the
+// same early answer, and a trait that committed it read the primary
+// (`numeric_limits<decltype(r)>::digits` 0).
 bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
                                      const Node* answer);
 

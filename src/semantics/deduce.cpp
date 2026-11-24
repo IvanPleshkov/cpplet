@@ -2696,6 +2696,89 @@ bool operand_is_type_dependent(const Node& n) {
     }
     return false;
 }
+
+// #2643 — is the operand TYPED through a call by name nothing has
+// pinned yet, either directly (`has_unpinned_named_call`) or through a
+// variable it names whose declared type is still answered from an
+// expression: an `auto` slot answered from its initializer
+// (`infer_through_auto_init`: `auto r = f(2);`) or a `decltype` slot
+// answered from its operand (`decltype(f(2)) z;`). The answer the
+// authority gives for `decltype(r)` / `decltype(z)` then comes from the
+// same unevaluated ranker as `decltype(f(2))`'s, with the same
+// unlooked `ei<…>::type` member in it, and is exactly as early.
+bool typed_through_unpinned_call(const Node& n, int depth) {
+    if (has_unpinned_named_call(n)) return true;
+    if (depth >= 8) return false;
+    std::vector<const Node*> work{&n};
+    while (!work.empty()) {
+        const Node* cur = work.back();
+        work.pop_back();
+        if (!cur) continue;
+        const Declaration* d = cur->kind == NodeKind::NameRef
+            ? cur->resolved_decl : nullptr;
+        if (d && d->kind == DeclKind::Variable && d->ast_node
+            && d->ast_node->kind == NodeKind::VarDecl
+            && !d->ast_node->children.empty()
+            && d->ast_node->children[0]) {
+            const Node& vd = *d->ast_node;
+            const Node& slot = *vd.children[0];
+            if (type_contains_auto_anchor(slot) && vd.children.size() >= 3
+                && vd.children[2]
+                && typed_through_unpinned_call(*vd.children[2], depth + 1)) {
+                return true;
+            }
+            std::vector<const Node*> types{&slot};
+            while (!types.empty()) {
+                const Node* t = types.back();
+                types.pop_back();
+                if (!t) continue;
+                if (t->kind == NodeKind::DecltypeExpr && !t->children.empty()
+                    && t->children[0]
+                    && typed_through_unpinned_call(*t->children[0],
+                                                   depth + 1)) {
+                    return true;
+                }
+                for (const auto& c : t->children) types.push_back(c.get());
+            }
+        }
+        for (const auto& c : cur->children) work.push_back(c.get());
+    }
+    return false;
+}
+
+// #2643 — an answer that still SPELLS a `decltype`: the scope-less
+// authority hands `decltype(z)` for `decltype(f(2)) z;` back as the
+// variable's declared `decltype(f(2))`, verbatim, while the call in it
+// is unpinned. That is the operand again, not its type.
+bool spells_decltype(const Node& t) {
+    if (t.kind == NodeKind::DecltypeExpr) return true;
+    for (const auto& c : t.children) {
+        if (c && spells_decltype(*c)) return true;
+    }
+    return false;
+}
+
+// #2643 — an answer that still spells an ALIAS-TEMPLATE id the
+// authority's reducer could not reduce: `eit<__is_integral(int),
+// double>` substituted from `template<class T> eit<__is_integral(T),
+// double> f(T)` (`std::enable_if_t<std::is_integral_v<T>, double>`)
+// while the call is unpinned — an argument the reducer cannot fold
+// yet. An alias is not a type ([dcl.typedef]/2): a trait that matches
+// specializations against this spelling reads the primary.
+bool spells_alias_template_id(const Node& t) {
+    if (t.kind == NodeKind::TemplateId && !t.children.empty()
+        && t.children[0]) {
+        const Declaration* d = t.children[0]->resolved_decl;
+        if (d && d->is_template && d->ast_node
+            && d->ast_node->kind == NodeKind::UsingAliasDecl) {
+            return true;
+        }
+    }
+    for (const auto& c : t.children) {
+        if (c && spells_alias_template_id(*c)) return true;
+    }
+    return false;
+}
 }  // namespace
 
 // w118 r2 (#2136) — see deduce.h.
@@ -2703,8 +2786,9 @@ bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
                                      const Node* answer) {
     if (!answer) return operand_is_type_dependent(decltype_expr)
         || has_unpinned_named_call(decltype_expr);
-    return names_unlooked_member(*answer)
-        && has_unpinned_named_call(decltype_expr);
+    return (names_unlooked_member(*answer) || spells_decltype(*answer)
+            || spells_alias_template_id(*answer))
+        && typed_through_unpinned_call(decltype_expr, 0);
 }
 
 // w118 r4 (#2136) — see deduce.h.

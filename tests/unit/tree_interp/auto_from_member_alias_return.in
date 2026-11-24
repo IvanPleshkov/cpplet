@@ -1,0 +1,47 @@
+// #2643 — `auto r = f(2);` and `decltype(f(2)) z;` where f returns a
+// dependent member alias (`typename ei<cond, double>::type`, or the
+// same through an alias template) have the call's type: a trait over
+// `decltype(r)` / `decltype(z)` must not commit its primary while the
+// call is still unpinned (the early fold read `ei<...>::type` /
+// `eit<...>` / `decltype(f(2))` as "not double").
+template <bool, class T> struct ei {};
+template <class T> struct ei<true, T> { using type = T; };
+template <bool B, class T> using eit = typename ei<B, T>::type;
+template <class A, class B> struct same { static constexpr bool v = false; };
+template <class A> struct same<A, A> { static constexpr bool v = true; };
+template <class T> struct digits { static constexpr int v = 0; };
+template <> struct digits<double> { static constexpr int v = 53; };
+
+template <class T> typename ei<__is_integral(T), double>::type f(T x) { return x; }
+template <class T> eit<__is_integral(T), double> g(T x) { return x; }
+
+int main() {
+    auto r = f(2);
+    decltype(f(2)) z = 1;
+    auto q = g(2);
+    decltype(g(2)) w = 3;
+    auto& ra = r;
+    const auto& cr = f(2);
+    auto&& fr = g(2);
+    decltype(auto) da = f(2);
+    using L = decltype(r);
+    if (!same<decltype(f(2)), double>::v) return 50;
+    if (!same<decltype(r), double>::v) return 51;
+    if (!same<decltype(z), double>::v) return 52;
+    if (!same<decltype(g(2)), double>::v) return 53;
+    if (!same<decltype(q), double>::v) return 54;
+    if (!same<decltype(w), double>::v) return 55;
+    if (!__is_same(decltype(r), double)) return 56;
+    if (!__is_same(decltype(z), double)) return 57;
+    if (!__is_same(decltype(q), double)) return 58;
+    if (digits<decltype(r)>::v != 53) return 59;
+    if (digits<decltype(z)>::v != 53) return 60;
+    if (digits<decltype(q)>::v != 53) return 61;
+    if (!same<decltype(ra), double&>::v) return 62;
+    if (!same<decltype(cr), const double&>::v) return 63;
+    if (!same<decltype(fr), double&&>::v) return 64;
+    if (!same<decltype(da), double>::v) return 65;
+    if (!same<L, double>::v) return 66;
+    if (r != 2.0 || z != 1.0 || q != 2.0 || w != 3.0) return 67;
+    return 42;
+}

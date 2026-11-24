@@ -1,0 +1,18 @@
+// #2643 round 2 — `decltype(z)` for `decltype(r) z` over a still-`auto`
+// `r` inside an UNCALLED template must not key `kind<auto>`: that decoy
+// was what `k<int>`'s `kind<decltype(r)>` then resolved against, reading
+// the primary (0) instead of `kind<double>` (1). A declared slot that
+// still spells `auto` has no identity to key.
+template <bool, class T> struct ei {};
+template <class T> struct ei<true, T> { using type = T; };
+template <class T> struct isint { static constexpr bool value = false; };
+template <> struct isint<int> { static constexpr bool value = true; };
+template <class T> typename ei<isint<T>::value, double>::type f(T x) { return x; }
+template <class T> struct kind { static constexpr int v = 0; };
+template <> struct kind<double> { static constexpr int v = 1; };
+template <class T> int k(T t) { auto r = f(t); return kind<decltype(r)>::v; }
+template <class T> int k2(T t) { auto r = f(t); decltype(r) z = r; return kind<decltype(z)>::v; }
+int main() {
+    if (k(2) != 1) return 50;
+    return 42;
+}
