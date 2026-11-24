@@ -2526,6 +2526,29 @@ added.
     unsigned `char`, and by `unsigned char` on every target. The
     sub-bands are gone. ambiguous_call_unsigned_narrow_candidate_diagnosed
     pins it.
+  - The review (t6-review7) found that the bands had hidden what the
+    pass never modelled. With them gone, valid programs were refused
+    as ambiguous:
+    - overloads declared after the call, or in a later reopening of
+      the namespace, were ranked;
+    - ref-qualified and `volatile` member candidates were ranked.
+  - The pass now ranks the picker's own set:
+    - `lookup_visible_at`, then #682's `drop_declarations_after`. The
+      latter moved to overload.h so both share one rule, and ADL adds
+      nothing for fundamental-typed arguments.
+    - It stands down on a set with a ref-qualified or `volatile` member,
+      on `::f(x)`, and on an argument whose variable is declared later
+      in its block (#2612).
+  - Its numeric -> `bool` band went too. [over.ics.rank]/4.1 is
+    pointer -> `bool` only, and g++ / clang reject `f(int)` / `f(bool)`
+    with an `unsigned` argument. The picker keeps that band for argument
+    shapes the pass does not type: #2611.
+  - overload_boolean_conv had pinned the wrong reading and now pins the
+    pointer rule.
+  - The reviewer's batteries (2052 free + 2112 member calls, x86_64 and
+    aarch64, cached g++ / clang verdicts) now match g++ in every case.
+  - std/cmath gained FP_ILOGB0 / FP_ILOGBNAN, from the ilogb fact below
+    (`__CPPLET_FP_ILOGB0__` / `__CPPLET_FP_ILOGBNAN__`).
   - ilogb of a zero / a NaN is a C-library fact:
     `NanRules::libm_ilogb_int_min`.
     - glibc's x86 code (x86_64 and i686, every format, `ilogbf128`
@@ -2582,16 +2605,19 @@ added.
   - `std/iostream/long_double_text.aarch64-unknown-linux-gnu.expected`:
     byte-identical (cmp) to libstdc++'s output for the program under
     qemu.
-- *Gates* (head 18f8c520, every unit / std run STRICT,
-  `CPPLET_UNTYPED_STRICT=1`):
-  - Unit, cpplet-test and run-unit.sh: x86_64 4375/0/11, i386
-    4374/0/12, aarch64 4375/0/11.
-  - The full std suite: 1062/0/4 on each of the three targets.
+- *Gates.* Every unit / std run is STRICT (`CPPLET_UNTYPED_STRICT=1`).
+  - Unit, cpplet-test and run-unit.sh, on ee02a298: x86_64 4385/0/11,
+    i386 4384/0/12, aarch64 4385/0/11.
+  - The full std suite, both runners, on 82ad6e15 (src/ and std/ are
+    unchanged since): 1062/0/4 on each target.
   - The harness self-test and tools/target-oracle.sh: rc 0.
-  - The ladder against af552848 (its binary and tree, the head's TU
-    list): `concrete` 18 = 18. ladder-judge finds no function gaining a
-    Placeholder, no new site and no new body-less call. Functions go
-    from 102683 to 102682: the deleted `is_unsigned` helper of the
-    ambiguity pass.
-  - The execute rung passes in 1179 s.
+  - The ladder against af552848: `concrete` 18 = 18. ladder-judge finds
+    no function gaining a Placeholder, no new site and no new body-less
+    call.
+  - The self-interp sweep: 213 TUs ALL clean.
+    named_character_table_data.cpp timed out and, re-run alone, is
+    clean in 62 s.
+  - The execute rung passed (1179 s) on 18f8c520. It was not re-run
+    after the review fixes, which change only the ambiguity pass, the
+    target macros and std/cmath.
 - *Left for S7:* the CI matrix entry for aarch64.
