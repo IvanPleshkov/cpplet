@@ -1,0 +1,36 @@
+// #2611 — [over.ics.scs]: every integral, floating, floating-integral and
+// boolean conversion has ONE rank, Conversion; only a POINTER (or
+// pointer-to-member) -> `bool` conversion ranks below the others
+// ([over.ics.rank]/4.1). The IR's free/member-call re-pick
+// (`repick_method_by_score`) scored a CROSS-kind arithmetic conversion
+// (`unsigned -> double`, `int -> bool`) below a same-kind one (`unsigned
+// -> long`); #2611 gave both the one Conversion tier. The ambiguous
+// shapes are pinned by ambiguous_call_arith_to_bool_untyped_arg_stays_loud
+// and ambiguous_member_call_arith_to_bool_diagnosed; THIS test is the
+// guard on the valid side: cross-kind conversions, a promotion over a
+// conversion, and the pointer -> `bool` penalty still pick as g++ / clang
+// do (all unambiguous: they return 42). Constructor scoring is not
+// covered here: it is a separate issue.
+int f(double, double, int) { return 1; }
+int f(long, long, long) { return 2; }
+struct M { int g(double, double, int) { return 1; } int g(long, long, long) { return 2; } };
+// A promotion still beats a conversion: char -> int over char -> double.
+int two(int) { return 1; }
+int two(double) { return 2; }
+// The pointer -> bool penalty stays: int* -> void* beats int* -> bool.
+int h(bool) { return 1; }
+int h(void*) { return 2; }
+struct P { char c; };
+unsigned u() { return 1; }
+int main() {
+    unsigned x = 1;
+    int i = 2;
+    if (f(x + 1u, x * 2u, i + 0) != 1) return 50;   // 50: free call
+    if (f(u(), u(), i) != 1) return 51;             // 51: call results
+    M m;
+    if (m.g(x + 1u, u(), i + 1) != 1) return 52;    // 52: member call
+    P p{'a'};
+    if (two(p.c) != 1) return 53;                   // 53: promotion wins
+    if (h(&i + 0) != 2) return 54;                  // 54: ptr -> bool worst
+    return 42;
+}

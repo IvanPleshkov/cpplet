@@ -1,0 +1,16 @@
+// #2611 — the member-call twin of
+// ambiguous_call_arith_to_bool_untyped_arg_stays_loud: `s.f(x + 1u)`
+// against `f(int)` / `f(bool)` is ambiguous (g++ / clang reject it), and
+// the IR re-pick used to call f(int) silently (exit 10). It is now
+// rejected at compile time; the message is the member re-pick's generic
+// "ambiguous member" wording (its "non-virtual inheritance" tail is the
+// #530 misnomer, not this test's subject).
+struct S {
+    int f(int) { return 10; }
+    int f(bool) { return 11; }
+};
+int main() {
+    S s;
+    unsigned x = 1;
+    return s.f(x + 1u);
+}

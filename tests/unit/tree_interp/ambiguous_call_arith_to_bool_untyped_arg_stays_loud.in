@@ -1,0 +1,16 @@
+// #2611 — `f(int)` / `f(bool)` with an `unsigned` argument is ambiguous
+// (g++ / clang reject it): `unsigned -> int` and `unsigned -> bool` are
+// both Conversions, and only a POINTER -> `bool` one ranks worse
+// ([over.ics.rank]/4.1). The ambiguity pass (validate_ambiguous_calls)
+// diagnoses it when it can type the argument (a literal or a named
+// variable — ambiguous_call_bool_candidate_diagnosed); for `x + 1u` it
+// cannot, and the IR picker used to score the cross-kind `bool`
+// conversion below the same-kind one and silently call f(int) (exit 10).
+// The call is now unresolved — LOUD, the trap pinned below. When this
+// shape is diagnosed at compile time, re-bless.
+int f(int) { return 10; }
+int f(bool) { return 11; }
+int main() {
+    unsigned x = 1;
+    return f(x + 1u);
+}

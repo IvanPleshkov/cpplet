@@ -2871,15 +2871,15 @@ Function* repick_method_by_score(const ::target::TargetInfo& ti,
                     } else {
                         sum -= 20;
                     }
-                } else if (at->kind == pt_peeled->kind
-                           && (at->kind == TypeKind::Int
-                                || at->kind == TypeKind::Float
-                                || at->kind == TypeKind::Bool)) {
-                    // Same-kind scalar conversion (e.g.
-                    // `int` literal vs `char` / `unsigned
-                    // long` param). Implicit conversion
-                    // exists; score positive but lower
-                    // than exact match so an exact match
+                } else if (second_standard_conversion_rank(ti, at, pt_peeled)
+                               >= kScalarConvConversion   // promotion: above
+                           && at->kind != TypeKind::Pointer
+                           && pt_peeled->kind != TypeKind::Pointer) {
+                    // An arithmetic conversion (e.g. `int`
+                    // literal vs `char` / `unsigned long` /
+                    // `double` / `bool` param). Implicit
+                    // conversion exists; score positive but
+                    // lower than exact match so an exact match
                     // still wins. Without this tier,
                     // `find('h')` (arg int) ties between
                     // `find(CharT)` (param Int char) and
@@ -2887,6 +2887,18 @@ Function* repick_method_by_score(const ::target::TargetInfo& ti,
                     // Struct, no conversion path) since
                     // both scored 0 — and the call became
                     // an "ambiguous member" diagnostic.
+                    // #2611 — [over.ics.scs]: EVERY integral,
+                    // floating, floating-integral and boolean
+                    // conversion has Conversion rank, so the tier
+                    // is the ONE rule's `kScalarConvConversion`
+                    // for any arithmetic pair, not "the same IR
+                    // kind": `unsigned -> int` and `unsigned ->
+                    // bool` (or `int -> long` and `int -> double`)
+                    // tie, as g++ / clang say. The kind gate scored
+                    // a cross-kind conversion 0, so `f(int)` /
+                    // `f(bool)` silently took `f(int)`. The one
+                    // boolean penalty, [over.ics.rank]/4.1, is a
+                    // POINTER to `bool` — that arm stays below.
                     sum += 15;
                 } else if (at->kind == TypeKind::Struct
                            && pt_peeled->kind == TypeKind::Pointer
