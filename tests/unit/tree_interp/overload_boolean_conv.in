@@ -1,13 +1,23 @@
-int pick(bool b) { return 1; }
-int pick(long x) { return 2; }
+// The boolean-conversion tie-break ([over.ics.rank]/4.1) is about a
+// POINTER (or pointer to member) -> `bool` conversion only: it is worse
+// than any other conversion, so `pick2(int*)` takes `const void*`. An
+// ARITHMETIC -> `bool` conversion has plain Conversion rank, so
+// `pick(int)` against pick(bool) / pick(long) is ambiguous — g++ and
+// clang reject it. This test pinned the opposite reading (pick(long),
+// "Boolean sub-rank (worst)") until the #2573 review; that call now
+// lives in ambiguous_call_bool_candidate_diagnosed.
+int pick(bool) { return 1; }
+int pick(long) { return 2; }
+int pick2(bool) { return 1; }
+int pick2(const void*) { return 3; }
 
 int main() {
-    int n = 7;
-    // int -> bool : Conversion + Boolean sub-rank (worst)
-    // int -> long : Conversion + SignPreserving sub-rank (best)
-    // long wins.
-    int a = pick(n);     // expect 2
     bool b = true;
-    int c = pick(b);     // bool -> bool exact (1) vs bool -> long promotion (worse)
-    return a * 10 + c;   // 2*10 + 1 = 21
+    if (pick(b) != 1) return 50;     // bool -> bool exact
+    long l = 5;
+    if (pick(l) != 2) return 51;     // long -> long exact
+    int x = 0;
+    int* p = &x;
+    if (pick2(p) != 3) return 52;    // int* -> const void* beats int* -> bool
+    return 42;
 }
