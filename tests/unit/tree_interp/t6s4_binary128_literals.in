@@ -11,10 +11,41 @@
 //     _Float128` is a `_Float128` either way, `__float128 + long double`
 //     a `__float128` (x87's values are binary128's).
 // `_Float32` / `_Float64`'s own identity is #2571. g++ / i686 g++: 42.
+// aarch64 (#2300 T6 S6) has no `__float128` (g++ rejects it there), and
+// its `long double` is binary128 too: its arm pins the same facts for
+// `_Float128` against `long double` — two types of one format, the
+// precision kept by both literals, and `_Float128` winning the usual
+// arithmetic conversions on its greater conversion subrank
+// ([conv.rank]/2). aarch64-linux-gnu-g++ under qemu: 42.
 template <class A, class B> struct is_same_t { static constexpr bool value = false; };
 template <class A> struct is_same_t<A, A> { static constexpr bool value = true; };
 template <auto V> struct X { static constexpr int id = 0; };
 template <> struct X<1.0f128> { static constexpr int id = 1; };
+#if defined(__aarch64__)
+int f(_Float128) { return 2; }
+int f(long double) { return 3; }
+int main() {
+    static_assert(is_same_t<decltype(1.0f128), _Float128>::value, "f128");
+    static_assert(!is_same_t<long double, _Float128>::value, "two types");
+    static_assert(sizeof(1.0f128) == 16 && sizeof(1.0L) == 16, "sizes");
+    _Float128 a = 1.0000000000000000000000000000000001f128;   // 1 + 2^-112, nearest
+    if (a == 1) return 50;
+    if (a - 1 != 0x1p-112f128) return 51;
+    long double b = 0.1L;
+    if (b == (long double)0.1) return 52;   // binary128's 0.1 is not binary64's
+    long double c = 1.0000000000000000000000000000000001L;
+    if (c - 1 != 0x1p-112L) return 57;
+    if (X<1.0f128>::id != 1) return 53;
+    if (X<1.0000000000000000000000000000000001f128>::id != 0) return 54;
+    if (f(1.0f128) != 2 || f(1.0L) != 3) return 55;
+    static_assert(is_same_t<decltype(1.0f128 + 1.0L), _Float128>::value, "f128 + L");
+    static_assert(is_same_t<decltype(1.0L + 1.0f128), _Float128>::value, "L + f128");
+    _Float128 y = 2;
+    long double z = 3;
+    if (f(y + z) != 2 || f(z + y) != 2 || f(z + z) != 3) return 56;
+    return 42;
+}
+#elif defined(__x86_64__) || defined(__i386__)
 int f(__float128) { return 1; }
 int f(_Float128) { return 2; }
 int f(long double) { return 3; }
@@ -40,3 +71,6 @@ int main() {
     if (f(x + y) != 2 || f(y + x) != 2 || f(x + z) != 1) return 56;
     return 42;
 }
+#else
+#error "target corpus: unknown triple"
+#endif

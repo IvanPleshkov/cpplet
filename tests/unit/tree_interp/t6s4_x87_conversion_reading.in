@@ -10,7 +10,52 @@
 // keeping its payload (TargetInfo::x87_conversion_reading).
 // Every expected bit pattern below was printed by g++ -m64 and -m32
 // (identical) from these very encodings. g++ / i686 g++: 42.
+// aarch64 (#2300 T6 S6) has neither x87 nor `__float128`: its
+// `long double` is binary128, so its arm pins the conversions of that
+// format instead — to `_Float128` the identity, to `double` / `float`
+// libgcc's soft-fp truncation (a NaN keeps its payload's high bits and
+// is quieted, ties go to even, an overflow is an infinity). Every
+// expected bit pattern of that arm was printed by aarch64-linux-gnu-g++
+// under qemu from these very encodings; that build: 42.
 #include <cstring>
+#if defined(__aarch64__)
+struct Case {
+    unsigned long long hi, lo;
+    unsigned long long q_hi, q_lo, d; unsigned f;
+};
+int main() {
+    const Case cases[] = {
+        {0x7fff923400000000ull, 0x0000000000000005ull, 0x7fff923400000000ull, 0x0000000000000005ull, 0x7ff9234000000000ull, 0x7fc91a00u},  // quiet NaN, payload
+        {0x7fff000000000000ull, 0x0000000000000003ull, 0x7fff000000000000ull, 0x0000000000000003ull, 0x7ff8000000000000ull, 0x7fc00000u},  // sNaN, low payload
+        {0xffff400000000000ull, 0x0000000000000000ull, 0xffff400000000000ull, 0x0000000000000000ull, 0xfffc000000000000ull, 0xffe00000u},  // -sNaN, high payload
+        {0x0000000000000000ull, 0x0000000000000001ull, 0x0000000000000000ull, 0x0000000000000001ull, 0x0000000000000000ull, 0x00000000u},  // smallest denormal
+        {0x3fff000000000000ull, 0x0800000000000000ull, 0x3fff000000000000ull, 0x0800000000000000ull, 0x3ff0000000000000ull, 0x3f800000u},  // 1 + 2^-53: tie to even
+        {0x3fff000000000000ull, 0x0800000000000001ull, 0x3fff000000000000ull, 0x0800000000000001ull, 0x3ff0000000000001ull, 0x3f800000u},  // above the tie
+        {0x7ffeffffffffffffull, 0xffffffffffffffffull, 0x7ffeffffffffffffull, 0xffffffffffffffffull, 0x7ff0000000000000ull, 0x7f800000u},  // largest finite
+        {0x3c00000000000000ull, 0x0000000000000000ull, 0x3c00000000000000ull, 0x0000000000000000ull, 0x0008000000000000ull, 0x00000000u},  // 2^-1023
+    };
+    int k = 0;
+    for (const Case& c : cases) {
+        const unsigned long long w[2] = {c.lo, c.hi};
+        long double x;
+        std::memcpy(&x, w, 16);
+        const _Float128 q = (_Float128)x;
+        unsigned long long qw[2];
+        std::memcpy(qw, &q, 16);
+        if (qw[0] != c.q_lo || qw[1] != c.q_hi) return 50 + 3 * k;   // 50, 53, ...: to _Float128
+        const double d = (double)x;
+        unsigned long long db;
+        std::memcpy(&db, &d, 8);
+        if (db != c.d) return 51 + 3 * k;                              // 51, 54, ...: to double
+        const float f = (float)x;
+        unsigned fb;
+        std::memcpy(&fb, &f, 4);
+        if (fb != c.f) return 52 + 3 * k;                              // 52, 55, ...: to float
+        ++k;
+    }
+    return 42;
+}
+#elif defined(__x86_64__) || defined(__i386__)
 struct Case {
     unsigned short se; unsigned long long sig;
     unsigned long long q_hi, q_lo, d; unsigned f;
@@ -51,3 +96,6 @@ int main() {
     }
     return 42;
 }
+#else
+#error "target corpus: unknown triple"
+#endif
