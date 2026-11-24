@@ -1,4 +1,11 @@
 // #2098 / #1665: folding, enum values and template keys share the runtime decoder.
+// '\x80' is a plain `char`: -128 where `char` is signed, 128 where it is
+// unsigned (aarch64, #2300 T6 S6).
+#ifdef __CHAR_UNSIGNED__
+#define X80 128
+#else
+#define X80 -128
+#endif
 struct Constants {
     static constexpr char32_t face = U'\U0001F600';
     static constexpr char16_t euro = u'\u20AC';
@@ -6,7 +13,7 @@ struct Constants {
 };
 enum Values { Wide = L'é', Negative = '\x80', Euro = u'\u20AC' };
 static_assert(Constants::face + Constants::euro == 0x216AC);
-static_assert(Negative == -128);
+static_assert(Negative == X80);
 template<unsigned N> struct Box { int value; };
 struct Convertible {
     operator Box<U'\u20AC'>() { return Box<U'\u20AC'>{42}; }
@@ -14,8 +21,8 @@ struct Convertible {
 int converted(Box<8364> x) { return x.value; }
 template<char32_t C> int count() { static int calls = 0; return ++calls; }
 int main() {
-    if (Wide != 233 || Negative != -128 || Euro != 8364) return 50;
-    if (Constants::negative != -128) return 51;
+    if (Wide != 233 || Negative != X80 || Euro != 8364) return 50;
+    if (Constants::negative != X80) return 51;
     if (count<U'\u0100'>() != 1) return 52;
     if (count<U'\u0200'>() != 1) return 53;
     if (count<256>() != 2) return 54;
