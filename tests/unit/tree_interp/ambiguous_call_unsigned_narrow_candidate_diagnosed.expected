@@ -1,0 +1,2 @@
+<unknown>:16:12: error: call to 'three' is ambiguous
+<unknown>:16:23: error: call to 'two' is ambiguous

@@ -57,13 +57,6 @@ struct Arith {
 
 bool is_floating(Arith a) { return a.cat != Arith::Cat::Integer; }
 
-// The TARGET's signedness of the kind — what `overload.cpp`'s
-// `is_unsigned_int` answers, so this pass agrees with the picker it
-// reports on (`bool` is an unsigned kind there too).
-bool is_unsigned(Arith a, const target::TargetInfo& ti) {
-    return !is_floating(a)
-        && !semantics::int_is_signed(a.ik, ti);
-}
 
 // `arg -> param` is an integral promotion ([conv.prom]): `param` is the
 // ONE promotion rule's answer for `arg` — the same predicate
@@ -82,9 +75,14 @@ bool integral_promotion(Arith src, Arith dst, const target::TargetInfo& ti) {
 constexpr int kExact          = 0;
 constexpr int kPromotion      = 20;
 constexpr int kConversion     = 30;
-constexpr int kSubSignSame    = 0;   // `int -> long`
-constexpr int kSubSignChanges = 1;   // `int -> unsigned`
-constexpr int kSubCrossFamily = 2;   // `int -> float`
+// Arithmetic conversions have NO signedness or numeric-family sub-band
+// ([over.ics.rank]: `int -> long`, `int -> unsigned`, `long -> unsigned
+// char` and `int -> double` are one rank), as the picker's ladder says
+// (overload.cpp kRankConversion). This pass once ranked a sign change and
+// a cross-family conversion below a same-sign one, so `three(long)`
+// against `three(int)` / `three(unsigned char)` / `three(double)` read as
+// pinned to `three(int)`, never diagnosed, while the picker left it
+// unresolved (#2573, exposed by aarch64's unsigned `char`).
 constexpr int kSubBoolean     = 4;   // numeric -> `bool` ([over.ics.rank]/3.3)
 
 int ics_rank(Arith src, Arith dst, const target::TargetInfo& ti) {
@@ -94,11 +92,7 @@ int ics_rank(Arith src, Arith dst, const target::TargetInfo& ti) {
     }
     if (integral_promotion(src, dst, ti)) return kPromotion;
     if (src == Arith::floating() && dst == Arith::dbl()) return kPromotion;
-    if (!is_floating(src) && !is_floating(dst)) {
-        return kConversion + (is_unsigned(src, ti) == is_unsigned(dst, ti)
-                                  ? kSubSignSame : kSubSignChanges);
-    }
-    return kConversion + kSubCrossFamily;
+    return kConversion;
 }
 
 // A `BuiltinType` node reduced to an `Arith`, or "not one of ours":
