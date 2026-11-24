@@ -1,0 +1,19 @@
+// #2605 review F2 — [temp.arg.nontype]/1: the argument of a non-type
+// parameter of integral type is a converted constant expression of that
+// type, and [expr.const]/10 admits no floating-integral conversion in
+// one. A floating argument, literal or expression, of a CLASS template
+// (never overloaded: its template is the one the argument goes to) is
+// diagnosed, never its truncated value. A FUNCTION template's candidate
+// is made non-viable instead (nttp_floating_arg_picks_floating_overload,
+// nttp_floating_arg_integral_only_not_folded).
+// g++ 13 rejects each line the same way ("conversion from 'double' to
+// 'long int' in a converted constant expression").
+template <long N> struct S { static constexpr long v = N; };
+template <bool B> struct T { static constexpr bool v = B; };
+int main() {
+    long r = S<2.5L>::v;
+    r += S<2.5 * 2>::v;
+    r += S<2.7>::v;
+    r += T<0.5f>::v;
+    return static_cast<int>(r);
+}

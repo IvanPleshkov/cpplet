@@ -1877,11 +1877,13 @@ void spell_float_literal_value(const Node& n, std::string& out) {
     static_assert(sizeof(n.float_value) == sizeof(std::uint64_t),
                   "FloatLit value is an IEEE double");
     out += "0f";
-    text_format::append_hex(
-        out, __builtin_bit_cast(std::uint64_t, n.float_value), 16);
-    // #2300 T5 — a literal of a soft format (x87 `long double`) is keyed
-    // by its exact value in that format too: two values one binary64
-    // cannot tell apart are two arguments.
+    // #2300 T5 — a literal of a soft format (x87 `long double`, binary128,
+    // binary16) is keyed by its exact value in that format: two values
+    // one binary64 cannot tell apart are two arguments. #2605: by that
+    // value ALONE, as `same_float_literal_value` compares it — its
+    // binary64 reading is a by-product (a source literal's is the
+    // spelling's, a folded one's the value's, and the two can differ by
+    // a double rounding).
     if (n.float_ext) {
         out += "x";
         text_format::append_hex(out, n.float_ext_se, 4);
@@ -1889,7 +1891,10 @@ void spell_float_literal_value(const Node& n, std::string& out) {
         // binary128's high word (#2300 T6 S4); a format of at most 64
         // digits keeps its key as it was
         if (n.float_ext_sig_hi) text_format::append_hex(out, n.float_ext_sig_hi, 16);
+        return;
     }
+    text_format::append_hex(
+        out, __builtin_bit_cast(std::uint64_t, n.float_value), 16);
 }
 
 // #2604 — [temp.type]/2: a floating argument of a PLACEHOLDER parameter
@@ -1901,23 +1906,51 @@ void spell_float_literal_value(const Node& n, std::string& out) {
 // it), spelled as `spell_integral_nttp` spells an integral one. A fixed
 // floating parameter's argument is converted to that type and is not
 // spelled here.
-bool spell_typed_float_nttp(const Node& arg, std::string& out) {
-    const Node* lit = &arg;
-    while (lit->kind == NodeKind::ParenExpr && !lit->children.empty()
-           && lit->children[0]) {
-        lit = lit->children[0].get();
-    }
-    if (lit->kind != NodeKind::FloatLit || !lit->ud_suffix.empty()) return false;
+bool spell_float_literal_typed(const Node& lit, std::string& out) {
     Node as_type;
     as_type.kind = NodeKind::BuiltinType;
-    as_type.keyword_id = lit->keyword_id;
-    as_type.type_modifiers = lit->type_modifiers & kTypeModLong;
+    as_type.keyword_id = lit.keyword_id;
+    as_type.type_modifiers = lit.type_modifiers & kTypeModLong;
     std::string name;
     if (!spell_builtin_type(as_type, name)) return false;
     out += '(';
     out += name;
     out += ')';
-    spell_float_literal_value(*lit, out);
+    spell_float_literal_value(lit, out);
+    return true;
+}
+
+// #2605 — any floating constant argument, not only a literal (`nt<-0.5f>`,
+// `nt<vf>`): its value folded to a FloatLit of its type
+// (`fold_floating_constant`), the node the argument is replaced by in the
+// tree, so a key spelled before that rewrite and one spelled after agree.
+bool spell_typed_float_nttp(const Node& arg, std::string& out,
+                            const target::TargetInfo& ti) {
+    const Node* lit = &arg;
+    while (lit->kind == NodeKind::ParenExpr && !lit->children.empty()
+           && lit->children[0]) {
+        lit = lit->children[0].get();
+    }
+    if (lit->kind == NodeKind::FloatLit) {
+        if (!lit->ud_suffix.empty()) return false;
+        return spell_float_literal_typed(*lit, out);
+    }
+    const NodePtr folded = semantics::fold_floating_constant(arg, ti);
+    return folded && spell_float_literal_typed(*folded, out);
+}
+
+// #2605 — [temp.arg.nontype]/1: a FIXED floating parameter's argument is
+// converted to the parameter's type, so its identity is that converted
+// value (`S<1.0>` is `S<1.0L>` for `template<long double D>`; `S<vf>` is
+// `S<0.5f>`), spelled as a literal of the parameter's type would be.
+bool spell_fixed_float_nttp(const Node& arg, const Node& param, std::string& out,
+                            const target::TargetInfo& ti) {
+    if (param.kind != NodeKind::TemplateNonTypeParam || param.children.empty()
+        || !param.children[0] || !semantics::is_floating_nttp_type(*param.children[0], ti))
+        return false;
+    const NodePtr folded = semantics::fold_floating_constant_as(arg, *param.children[0], ti);
+    if (!folded) return false;
+    spell_float_literal_value(*folded, out);
     return true;
 }
 
@@ -1935,9 +1968,10 @@ bool spell_integral_nttp(const Node& arg, const Node* param,
                       std::string& out, const target::TargetInfo& ti) {
     if (!param) return false;
     const auto identity = semantics::nttp_identity_of_argument(*param, arg);
-    if (identity == semantics::NttpIdentity::Structural) return false;
+    if (identity == semantics::NttpIdentity::Structural)
+        return spell_fixed_float_nttp(arg, *param, out, ti);   // #2605
     if (identity == semantics::NttpIdentity::TypedValue
-        && spell_typed_float_nttp(arg, out)) return true;   // #2604
+        && spell_typed_float_nttp(arg, out, ti)) return true;   // #2604
     const auto value = semantics::nttp_value(arg, ti);
     if (!value) return false;
     // Defaults can reach the registry before the ordinary folding pass.

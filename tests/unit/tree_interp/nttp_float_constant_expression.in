@@ -1,0 +1,67 @@
+// #2605 — [temp.arg.nontype]/1: a floating non-type template argument is
+// a converted constant expression, not only a literal. An expression
+// (`1.0L + 0x1p-60L`, `-0.5f`, `static_cast<double>(0.5f)`, `0.5f * 2`),
+// a constant object (namespace-scope or local) and a cast are evaluated to
+// a value of their type, in the target's format of that type, and that
+// value is the argument: `nt<vf>` is `nt<0.5f>`, `nt<0.5f + 0.0f>` too.
+// A fixed floating parameter converts its argument to its own type:
+// `xl<1.0>` is `xl<1.0L>` for `template<long double D>`. A reference
+// parameter still binds the object it names. A NaN OPERAND's NaN result
+// is its value (`qn + 1.0`); a NaN made from finite operands is not a
+// constant (nttp_float_nan_from_finite_not_folded).
+// Expected 42 follows C++23: P1467 admits an EXACT floating conversion in
+// a converted constant expression, so `xl<1.0>`, `xd<0.5f>`, `xd<vf>` and
+// `S<2.0f>` (checks 70, 72, 73, 74) are well-formed. g++ 13 lags it and
+// rejects those four ("conversion from 'float' to 'double' in a converted
+// constant expression"); without them g++ 13 (x86_64, i686 with
+// -fexcess-precision=standard) and aarch64-linux-gnu-g++ under qemu give
+// 42 for the rest.
+template <auto V> int nt() { static int c = 0; return ++c; }
+template <auto V> auto get() { return V; }
+template <long double D> int xl() { static int c = 0; return ++c; }
+template <double D> int xd() { static int c = 0; return ++c; }
+template <double D> struct S { static int c; };
+template <double D> int S<D>::c = 0;
+template <const double& R> const double* addr() { return &R; }
+
+constexpr float vf = 0.5f;
+constexpr double g1 = 1.0;
+constexpr double g2 = 1.0;
+constexpr double qn = __builtin_nan("");
+
+int main() {
+    if (nt<1.0L>() != 1) return 50;
+    if (nt<1.0L + 0x1p-60L>() != 1) return 51;       // another value
+    if (get<1.0L + 0x1p-60L>() != 1.0L + 0x1p-60L) return 52;
+    if (get<1.0L + 0x1p-60L>() == 1.0L) return 53;
+    if (nt<0.5f>() != 1) return 54;
+    if (nt<vf>() != 2) return 55;                     // the same argument
+    if (nt<0.5f + 0.0f>() != 3) return 56;
+    if (nt<-0.5f>() != 1) return 57;
+    if (get<-0.5f>() != -0.5f) return 58;
+    if (nt<static_cast<double>(0.5f)>() != 1) return 59;   // a double 0.5
+    if (nt<0.5>() != 2) return 60;
+    if (nt<double{0.25f}>() != 1) return 61;
+    if (nt<(double)0.25f>() != 2) return 62;
+    constexpr double ld = 0.25;                      // a local constant
+    if (nt<ld>() != 3) return 63;
+    if (nt<0.5f * 2>() != 1) return 64;              // float 1.0
+    if (nt<1.0f>() != 2) return 65;
+    if (sizeof(get<0.5f * 2>()) != sizeof(float)) return 66;
+    if (sizeof(get<2 * 0.5>()) != sizeof(double)) return 67;
+    float tenth = get<static_cast<float>(0.1)>();     // stored: no excess
+    float tenth_f = 0.1f;                             // precision on i386
+    if (tenth != tenth_f) return 68;
+    if (xl<1.0L>() != 1) return 69;
+    if (xl<1.0>() != 2) return 70;                    // converted: one argument
+    if (xd<0.5>() != 1) return 71;
+    if (xd<0.5f>() != 2) return 72;
+    if (xd<vf>() != 3) return 73;
+    ++S<2.0f>::c;
+    if (S<2.0>::c != 1) return 74;
+    if (addr<g1>() != &g1) return 75;                 // still the object
+    if (addr<g2>() != &g2) return 76;
+    double q = get<qn + 1.0>();                       // a NaN operand: its NaN
+    if (q == q) return 77;
+    return 42;
+}

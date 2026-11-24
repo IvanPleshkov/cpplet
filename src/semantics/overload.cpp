@@ -6544,6 +6544,20 @@ int rank_template_candidate(const Declaration& cand,
                 if (explicit_arg_names_type(arg)) {
                     return kRankIncompat;
                 }
+                // #2605 r3 — [temp.arg.nontype]/1, [expr.const]/10: a
+                // floating argument (`f<0.5>`, `f<2.5 * 2>`) is never a
+                // converted constant expression of an INTEGRAL type, so
+                // this candidate is not viable ([temp.deduct]/2: an
+                // invalid explicitly-specified argument), and another one
+                // (a `template<double D>` overload, found by ordinary
+                // lookup or ADL) may be. None viable stays loud: the call
+                // has no target. Before, the int candidate took the
+                // argument truncated (`h<0.5>()` picked `h<0>`).
+                if (semantics::nttp_parameter_int_kind(*tp)
+                    && (arg.kind == NodeKind::FloatLit
+                        || semantics::fold_floating_constant(arg, st.target_info()))) {
+                    return kRankIncompat;
+                }
             }
             if (!name_node || name_node->kind != NodeKind::NameRef) {
                 // #2235 — an UNNAMED pack (`template<class...>`) has no

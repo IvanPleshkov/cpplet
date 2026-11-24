@@ -1,0 +1,40 @@
+// #2605 r3 — a floating explicit template argument makes a function
+// template with an INTEGRAL parameter at that position non-viable
+// ([temp.arg.nontype]/1, [expr.const]/10; [temp.deduct]/2), so overload
+// resolution takes a `template<double D>` candidate wherever it comes
+// from: argument-dependent lookup (C++20 ADL with explicit arguments), a
+// hidden friend, the same scope, using-declarations, a base class's
+// member template, a member template through an object. Before, the
+// int candidate took `0.5` truncated (h<0.5>() was 50), or the call was
+// refused (r2 rejected the ADL shapes at compile time).
+// g++ 13 (x86_64, i686, aarch64): 42.
+namespace ns { struct X {}; template <double D> int f(X) { return 1; } }
+template <int N> int f(int) { return 100; }
+
+template <int N> int g(int) { return 100; }
+struct Y { template <double D> friend int g(Y) { return 2; } };
+
+template <int N> int h() { return 100; }
+template <double D> int h() { return 4; }
+
+namespace A { template <int N> int u() { return 100; } }
+namespace B { template <double D> int u() { return 8; } }
+using A::u;
+using B::u;
+
+struct Base { template <double D> static int s() { return 16; } };
+struct Der : Base { using Base::s; template <int N> static int s() { return 100; } };
+
+struct M { template <int N> int m() const { return 100; } template <double D> int m() const { return 11; } };
+
+int main() {
+    if (f<0.5>(ns::X{}) != 1) return 50;    // ADL
+    if (g<0.5>(Y{}) != 2) return 51;        // hidden friend
+    if (h<0.5>() != 4) return 52;           // same scope
+    if (u<0.5>() != 8) return 53;           // using-declarations
+    if (Der::s<0.5>() != 16) return 54;     // base member template
+    M m;
+    if (m.m<0.5>() != 11) return 55;        // member template via object
+    if (h<2>() != 100) return 56;           // an integer still picks the int one
+    return 42;
+}

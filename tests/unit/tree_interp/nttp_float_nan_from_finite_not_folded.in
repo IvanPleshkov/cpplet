@@ -1,0 +1,14 @@
+// #2605 review F1 — [expr.pre]/4: an operation whose result is not
+// mathematically defined is not a constant expression. `inf - inf`
+// makes a NaN from operands that are not NaN: no template argument (g++
+// rejects it), never a quiet NaN argument silently. cpplet stays LOUD
+// here: the argument does not fold, the call has no target, and the
+// program traps before `get` runs (exit 1, the trap pinned below).
+// A NaN OPERAND's NaN is its value (`qn + 1.0` folds, as in g++):
+// nttp_float_constant_expression.
+template <auto V> auto get() { return V; }
+constexpr double inf = __builtin_huge_val();
+int main() {
+    double e = get<inf - inf>();
+    return e != e ? 50 : 51;
+}

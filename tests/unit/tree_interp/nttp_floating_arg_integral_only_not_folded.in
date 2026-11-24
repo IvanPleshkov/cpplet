@@ -1,0 +1,10 @@
+// #2605 r3 — a function template whose only candidate has an INTEGRAL
+// parameter, given a floating argument: no viable candidate (g++: "no
+// matching function ... conversion from 'double' to 'int' in a converted
+// constant expression"). cpplet stays LOUD: the call has no target and
+// the program traps before `ai` runs (exit 1, pinned below), never
+// `N` = the truncated value (`ai<2.5 * 2>()` was silently 5 in r1).
+template <int N> int ai() { return N; }
+int main() {
+    return ai<2.5 * 2>() == 5 ? 50 : 51;
+}

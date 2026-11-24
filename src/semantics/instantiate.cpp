@@ -2192,6 +2192,17 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             continue;
         }
         if (name_node->kind != NodeKind::NameRef) return false;
+        // #2605 r3 — [temp.arg.nontype]/1, [expr.const]/10: a floating
+        // argument is never a converted constant expression of an
+        // INTEGRAL type. No mapping, so no instance: the template-id
+        // stays without a target (loud), never `N` = the truncated value
+        // (`ai<2.5 * 2>` silently 5). The ranker refuses the same
+        // candidate (overload.cpp `rank_template_candidate`), so another
+        // overload can take the argument.
+        if (args.children[i] && semantics::nttp_parameter_int_kind(*params.children[i])
+            && (args.children[i]->kind == NodeKind::FloatLit
+                || semantics::fold_floating_constant(*args.children[i], st.target_info())))
+            return false;
         out[name_node->text] = args.children[i].get();
     }
     // Fill missing fixed-prefix arguments, including before an empty
@@ -3960,6 +3971,22 @@ NodePtr stamp_one_nttp_argument(const Node& arg, const Node& type, const target:
         cast->children.push_back(deep_copy(type));
         cast->children.push_back(deep_copy(arg));
         return cast;
+    }
+    // #2605 — a floating argument is a value of the parameter's floating
+    // type; a placeholder parameter's (`auto`, `C auto`, `decltype(auto)`
+    // of a prvalue or of an unparenthesized name) is a value of its own.
+    // The body reads that value, never the constant object it was named by.
+    if (semantics::is_floating_nttp_type(type, ti))
+        return semantics::fold_floating_constant_as(arg, type, ti);
+    const bool placeholder =
+        (type.kind == NodeKind::BuiltinType && type.keyword_id == KeywordId::Auto)
+        || type.kind == NodeKind::ConstrainedAutoType;
+    const bool decltype_auto = type.kind == NodeKind::DecltypeExpr && !type.children.empty()
+        && type.children[0] && type.children[0]->kind == NodeKind::BuiltinType
+        && type.children[0]->keyword_id == KeywordId::Auto;
+    if ((placeholder || (decltype_auto && arg.kind != NodeKind::ParenExpr))
+        && arg.kind != NodeKind::FloatLit) {
+        if (NodePtr f = semantics::fold_floating_constant(arg, ti)) return f;
     }
     if (arg.kind == NodeKind::IntegerLit) {
         NodePtr lit = deep_copy(arg);

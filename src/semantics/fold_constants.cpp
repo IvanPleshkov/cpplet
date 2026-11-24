@@ -3,6 +3,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
+#include "ir/softfloat.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/ast_layout.h"
 #include "semantics/aggregate.h"
@@ -17,6 +18,7 @@
 #include "semantics/value_category.h"
 
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <exception>
 #include <memory>
@@ -24,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1485,6 +1488,19 @@ NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
     } else {
         folded = try_fold_constant(arg, ti);
     }
+    // #2605 — a floating constant expression is a FloatLit of its type.
+    // Not an id-expression (`nt<vf>`, `nt<(vf)>`): a reference
+    // parameter binds the object itself, and the parameter is unknown
+    // here — the key speller and the body substitution, which know it,
+    // read such a name's value for a value parameter.
+    if (!folded) {
+        const Node* bare = &arg;
+        while (bare->kind == NodeKind::ParenExpr && bare->children.size() == 1
+               && bare->children[0])
+            bare = bare->children[0].get();
+        if (bare->kind != NodeKind::NameRef && bare->kind != NodeKind::QualifiedName)
+            folded = fold_floating_constant(arg, ti);
+    }
     // #2266: folding a short/character cast must preserve its actual
     // type, not the promoted evaluation type. Placeholder NTTPs keep
     // this type in both their key and their substituted expression.
@@ -2008,6 +2024,14 @@ void normalize_fixed_nttp_args(const target::TargetInfo& ti, Node& tid) {
         const Node* t = nttp_param_builtin(*p->children[0]);
         if (!t) continue;
         Node& a = *args.children[i];
+        // #2605 — a floating parameter's argument is converted to its type
+        // ([temp.arg.nontype]/1): `S<1.0>` IS `S<1.0L>` for `template<long
+        // double D>`, and `S<vf>` is `S<0.5f>`'s value as written.
+        if (is_floating_nttp_type(*p->children[0], ti)) {
+            if (NodePtr f = fold_floating_constant_as(a, *p->children[0], ti))
+                args.children[i] = std::move(f);
+            continue;
+        }
         // #2204 — a fixed-type argument has value identity even before
         // the general template-argument fold runs. Nested type arguments
         // such as K<v> must compare with K<65> during an earlier trait
@@ -2808,6 +2832,79 @@ void validate_volatile_nttp_args(const Node& tid, Diagnostics& diag, const targe
     }
 }
 
+// The integral BUILTIN (bool included) that template parameter `i` of the
+// template `d` declares, or null (a pack, a type, a template, any other
+// type, an index past the list).
+const Node* integral_nttp_type_at(const Declaration& d, std::size_t i) {
+    if (!d.template_decl_node) return nullptr;
+    const Node& td = *d.template_decl_node;
+    if (td.kind != NodeKind::TemplateDecl || td.children.empty()
+        || !td.children[0] || td.children[0]->kind != NodeKind::TemplateParamList)
+        return nullptr;
+    const Node& params = *td.children[0];
+    for (std::size_t k = 0; k <= i && k < params.children.size(); ++k)
+        if (!params.children[k] || params.children[k]->is_pack) return nullptr;
+    if (i >= params.children.size()) return nullptr;
+    const Node* p = params.children[i].get();
+    if (p->kind != NodeKind::TemplateNonTypeParam || p->children.empty()
+        || !p->children[0]) return nullptr;
+    const Node* t = nttp_param_builtin(*p->children[0]);
+    return t && int_kind_of(*t) ? t : nullptr;
+}
+
+std::string builtin_spelling(KeywordId kw, std::uint8_t mods) {
+    std::string s;
+    if (mods & kTypeModUnsigned) s += "unsigned ";
+    if (mods & kTypeModShort) s += "short ";
+    if (mods & kTypeModLongLong) s += "long long ";
+    else if (mods & kTypeModLong) s += "long ";
+    const std::string_view k = keyword_spelling(kw);
+    s.append(k.data(), k.size());
+    return s;
+}
+
+// #2605 review F2 — [temp.arg.nontype]/1: the argument of a parameter of
+// integral type is a converted constant expression of that type, and
+// [expr.const]/10 admits no floating-integral conversion in one: a
+// floating argument (`S<2.5L>`, `S<2.5 * 2>`) is ill-formed, never its
+// truncated value. CLASS templates only — a class template name is never
+// overloaded, so the head's template IS the one the argument goes to. A
+// FUNCTION template is judged where overload resolution sees every
+// candidate (ordinary lookup, ADL, friends, using-declarations):
+// `rank_template_candidate` (overload.cpp) makes such a candidate not
+// viable, so `f<0.5>(ns::X{})` reaches an ADL `template<double D>` one
+// and a call with no viable candidate stays loud (r3: the r2 arm built
+// the overload set from one scope and refused valid ADL calls).
+void validate_floating_integral_nttp_args(const Node& tid, Diagnostics& diag,
+                                          const target::TargetInfo& ti) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() != 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) return;
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty()
+        && head.children.back()) d = head.children.back()->resolved_decl;
+    if (!d || !d->template_decl_node || !d->ast_node
+        || d->ast_node->kind != NodeKind::ClassDecl) return;
+    const std::vector<const Declaration*> templates{d};
+    const Node& args = *tid.children[1];
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        if (!args.children[i]) continue;
+        const Node* type = nullptr;
+        for (const Declaration* t : templates) {
+            type = integral_nttp_type_at(*t, i);
+            if (!type) break;
+        }
+        if (!type) continue;
+        const NodePtr f = fold_floating_constant(*args.children[i], ti);
+        if (!f) continue;
+        diag.error(loc_of_node(*args.children[i]),
+            "conversion from '" + builtin_spelling(f->keyword_id, f->type_modifiers)
+            + "' to '" + builtin_spelling(type->keyword_id, type->type_modifiers)
+            + "' in a converted constant expression");
+    }
+}
+
 NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
                                ir::Backend& backend, Diagnostics& /*diag*/) {
     auto ir_expr = lower_for_fold(expr, m);
@@ -2832,6 +2929,7 @@ void validate_volatile_template_args(const Node& n, Diagnostics& diag,
     if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr)
         return;
     validate_volatile_nttp_args(n, diag, ti);
+    validate_floating_integral_nttp_args(n, diag, ti);   // #2605 r2 F2
     for (const auto& child : n.children) {
         if (child) validate_volatile_template_args(*child, diag, ti);
     }
@@ -3027,6 +3125,363 @@ bool enforce_consteval_calls(Node& n,
         }
     }
     return changed;
+}
+
+// ---- #2605 — floating constant expressions --------------------------------
+//
+// [temp.arg.nontype]/1: a non-type template argument is a converted
+// constant expression; a FLOATING one (`nt<1.0L + 0x1p-60L>`, `nt<-0.5f>`,
+// `nt<static_cast<double>(0.5f)>`, `nt<vf>` for a constant `vf`) is
+// evaluated here to a value of its TYPE in the target's format of that
+// type, through the soft engine (ir/softfloat.h — no host `double`: an x87
+// or binary128 value is exact, binary32 / binary64 correctly rounded).
+// The type is a builtin's keyword + `long` bit, never a FloatKind alone:
+// `_Float32` and `float` share a kind and are two types (#2604).
+namespace {
+
+struct FloatConst {
+    KeywordId kw = KeywordId::Invalid;   // the type: BuiltinType keyword
+    bool is_long = false;                //   + its `long` (long double)
+    target::FloatKind kind = target::FloatKind::Double;
+    ir::SoftFloat v;                     // in the EVALUATION format of `kind`
+};
+
+std::optional<target::FloatKind> floating_builtin_kind(KeywordId kw, bool is_long,
+                                                       const target::TargetInfo& ti) {
+    Node t;
+    t.kind = NodeKind::BuiltinType;
+    t.keyword_id = kw;
+    t.type_modifiers = is_long ? kTypeModLong : 0;
+    const auto k = float_kind_of(t, ti);
+    if (!k || !ti.has_float(*k) || !ir::soft_supports(ti.float_format(*k))) return std::nullopt;
+    return k;
+}
+
+// The format an operation of type `k` is evaluated in (C FLT_EVAL_METHOD,
+// as the executor's `float_const_value` reads it): i386's x87 keeps
+// `float` / `double` in `long double`.
+target::FloatFormat eval_format(target::FloatKind k, const target::TargetInfo& ti) {
+    if (ti.flt_eval_method == 2
+        && (k == target::FloatKind::Float || k == target::FloatKind::Double))
+        return ti.float_format(target::FloatKind::LongDouble);
+    if (ti.flt_eval_method == 1 && k == target::FloatKind::Float)
+        return ti.float_format(target::FloatKind::Double);
+    return ti.float_format(k);
+}
+
+// `x` rounded to format `to`, reading an x87 source as the target's
+// conversion to `to` does.
+ir::SoftFloat soft_to(const ir::SoftFloat& x, target::FloatFormat to,
+                      const target::TargetInfo& ti) {
+    if (x.fmt == to) return x;
+    if (ir::soft_params(x.fmt).explicit_lead)
+        return ir::soft_convert(x, to, ti.x87_conversion_reading(to));
+    return ir::soft_convert(x, to);
+}
+
+bool soft_finite(const ir::SoftFloat& x) {
+    const ir::SoftParams P = ir::soft_params(x.fmt);
+    return (x.se & 0x7fff) != static_cast<unsigned>(2 * P.emax + 1);
+}
+
+bool soft_nan(const ir::SoftFloat& x) {
+    const ir::SoftUnpacked u = ir::soft_unpack(x, ir::soft_params(x.fmt));
+    return u.cls == ir::SoftClass::NaN || u.cls == ir::SoftClass::Invalid;
+}
+
+// The value rounded to its TYPE (a cast, an initialised object, the
+// argument itself drop any excess precision), back in the evaluation
+// format (exact).
+FloatConst rounded_to_type(FloatConst c, const target::TargetInfo& ti) {
+    const target::FloatFormat sem = ti.float_format(c.kind);
+    c.v = soft_to(soft_to(c.v, sem, ti), eval_format(c.kind, ti), ti);
+    return c;
+}
+
+std::optional<FloatConst> float_eval(const Node& e, int depth, const target::TargetInfo& ti);
+
+// An integral operand of a floating operation: its value, or nullopt.
+std::optional<ir::SoftFloat> integral_operand_as(const Node& e, int depth,
+                                                 target::FloatFormat f,
+                                                 const target::TargetInfo& ti) {
+    EvalCtx ctx(ti);
+    ctx.leg = EnumLeg::Any;
+    const FoldedValue v = eval(e, depth, ctx);
+    if (v.kind == FoldedValue::Bool)
+        return ir::soft_from_wide(f, ir::Wide::from_u64(v.bool_val ? 1 : 0), false);
+    if (v.kind != FoldedValue::Int) return std::nullopt;
+    const bool uns = ity_unsigned(ti, v.ity);
+    const ir::SoftFloat x = ir::soft_from_wide(
+        f, uns ? ir::Wide::from_u64(static_cast<std::uint64_t>(v.int_val))
+               : ir::Wide::from_i64(v.int_val),
+        !uns);
+    // an integer beyond the format's range (`70000` as a `_Float16`):
+    // undefined ([conv.fpint]/2), so not a constant
+    if (!soft_finite(x)) return std::nullopt;
+    return x;
+}
+
+// `operand` (floating or integral) converted to the floating builtin
+// `type` ([expr.static.cast], [conv.double], [conv.fpint]).
+std::optional<FloatConst> float_converted(const Node& operand, const Node& type, int depth,
+                                          const target::TargetInfo& ti) {
+    const Node* t = nttp_param_builtin(type);
+    if (!t) return std::nullopt;
+    const bool is_long = (t->type_modifiers & kTypeModLong) != 0;
+    const auto k = floating_builtin_kind(t->keyword_id, is_long, ti);
+    if (!k) return std::nullopt;
+    FloatConst r;
+    r.kw = t->keyword_id;
+    r.is_long = is_long;
+    r.kind = *k;
+    const target::FloatFormat ef = eval_format(*k, ti);
+    if (const auto f = float_eval(operand, depth, ti)) {
+        r.v = soft_to(soft_to(f->v, ti.float_format(*k), ti), ef, ti);
+        // [expr.pre]/4: a finite value the type cannot represent (a
+        // conversion that overflows) is not a constant expression
+        if (soft_finite(f->v) && !soft_finite(r.v)) return std::nullopt;
+        return r;
+    }
+    const auto i = integral_operand_as(operand, depth, ti.float_format(*k), ti);
+    if (!i) return std::nullopt;
+    r.v = soft_to(*i, ef, ti);
+    return r;
+}
+
+std::optional<FloatConst> float_literal(const Node& e, const target::TargetInfo& ti) {
+    if (!e.ud_suffix.empty()) return std::nullopt;
+    const bool is_long = (e.type_modifiers & kTypeModLong) != 0;
+    const auto k = floating_builtin_kind(e.keyword_id, is_long, ti);
+    if (!k) return std::nullopt;
+    FloatConst r;
+    r.kw = e.keyword_id;
+    r.is_long = is_long;
+    r.kind = *k;
+    const target::FloatFormat sem = ti.float_format(*k);
+    const target::FloatFormat ef = eval_format(*k, ti);
+    if (!e.float_spelling.empty()) {
+        // A folded `__builtin_nan` / `__builtin_nans` (#2574) is spelled as
+        // the builtin: its NaN is built in the type's own format and then
+        // widened to the evaluation format, as the executor reads it.
+        bool signaling = false;
+        std::string_view payload;
+        if (ir::soft_builtin_nan_spelling(e.float_spelling, signaling, payload)) {
+            r.v = soft_to(ir::soft_builtin_nan(sem, payload, signaling), ef, ti);
+            return r;
+        }
+        // read from the spelling in the evaluation format, rounded once
+        // (as the executor reads a literal)
+        if (!ir::soft_parse(e.float_spelling, ef, r.v)) return std::nullopt;
+        return r;
+    }
+    ir::SoftFloat s;
+    if (e.float_ext) {
+        s.sig = ir::Wide::from_words(e.float_ext_sig, e.float_ext_sig_hi);
+        s.se = e.float_ext_se;
+        s.fmt = sem;
+    } else {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &e.float_value, sizeof bits);
+        s = ir::soft_from_ieee_bits(target::FloatFormat::IEEEDouble,
+                                    ir::soft_params(target::FloatFormat::IEEEDouble), bits);
+        s = soft_to(s, sem, ti);
+    }
+    r.v = soft_to(s, ef, ti);
+    return r;
+}
+
+// A floating constant object's value: its initialiser converted to its
+// declared type (`auto`: the initialiser's own).
+std::optional<FloatConst> float_object(const Node& name, int depth,
+                                       const target::TargetInfo& ti) {
+    if (depth >= kMaxFoldDepth) return std::nullopt;
+    const Node* init = constant_var_initializer(name);
+    if (!init) return std::nullopt;
+    const Declaration* d = name.resolved_decl;
+    if (!d && !name.children.empty() && name.children.back())
+        d = name.children.back()->resolved_decl;
+    const Node* type = d && d->ast_node && !d->ast_node->children.empty()
+        ? d->ast_node->children[0].get() : nullptr;
+    if (!type) return std::nullopt;
+    // `constexpr float v{0.5f};` / `= {0.5f}`: the one element
+    if (init->kind == NodeKind::InitList
+        && init->children.size() == 1 && init->children[0])
+        init = init->children[0].get();
+    const Node* b = nttp_param_builtin(*type);
+    if (b && b->keyword_id == KeywordId::Auto) {
+        const auto v = float_eval(*init, depth + 1, ti);
+        return v ? std::optional<FloatConst>(rounded_to_type(*v, ti)) : std::nullopt;
+    }
+    return float_converted(*init, *type, depth + 1, ti);
+}
+
+std::optional<FloatConst> float_eval(const Node& e, int depth, const target::TargetInfo& ti) {
+    if (depth >= kMaxFoldDepth || e.is_dependent) return std::nullopt;
+    switch (e.kind) {
+        case NodeKind::FloatLit:
+            return float_literal(e, ti);
+        case NodeKind::ParenExpr:
+            if (e.children.size() != 1 || !e.children[0]) return std::nullopt;
+            return float_eval(*e.children[0], depth, ti);
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+            return float_object(e, depth, ti);
+        case NodeKind::UnaryOp: {
+            if (e.children.size() != 1 || !e.children[0]) return std::nullopt;
+            if (e.punct_id != PunctuatorId::Plus && e.punct_id != PunctuatorId::Minus)
+                return std::nullopt;
+            auto o = float_eval(*e.children[0], depth, ti);
+            if (o && e.punct_id == PunctuatorId::Minus) o->v = ir::soft_neg(o->v);
+            return o;
+        }
+        case NodeKind::BinaryOp: {
+            if (e.children.size() != 2 || !e.children[0] || !e.children[1])
+                return std::nullopt;
+            char op = 0;
+            switch (e.punct_id) {
+                case PunctuatorId::Plus:  op = '+'; break;
+                case PunctuatorId::Minus: op = '-'; break;
+                case PunctuatorId::Star:  op = '*'; break;
+                case PunctuatorId::Slash: op = '/'; break;
+                default: return std::nullopt;
+            }
+            const auto l = float_eval(*e.children[0], depth, ti);
+            const auto r = float_eval(*e.children[1], depth, ti);
+            if (!l && !r) return std::nullopt;
+            // [expr.arith.conv]/1.4: the operand of greater conversion
+            // rank (a floating one over an integral one); of two types of
+            // one kind (`_Float32` and `float`) the extended one.
+            FloatConst res;
+            if (l && r) {
+                const auto k = usual_arithmetic_float_kind(l->kind, r->kind, ti);
+                if (!k) return std::nullopt;
+                const FloatConst* pick = nullptr;
+                if (l->kind == *k && r->kind == *k) {
+                    pick = (l->kw == KeywordId::Float || l->kw == KeywordId::Double) ? &*r : &*l;
+                } else {
+                    pick = l->kind == *k ? &*l : &*r;
+                }
+                res = *pick;
+            } else {
+                res = l ? *l : *r;
+            }
+            const target::FloatFormat ef = eval_format(res.kind, ti);
+            ir::SoftFloat a, b;
+            if (l) a = soft_to(l->v, ef, ti);
+            else if (auto i = integral_operand_as(*e.children[0], depth, ef, ti)) a = *i;
+            else return std::nullopt;
+            if (r) b = soft_to(r->v, ef, ti);
+            else if (auto i = integral_operand_as(*e.children[1], depth, ef, ti)) b = *i;
+            else return std::nullopt;
+            const target::NanRules& nan = ti.nan_rules(ef);
+            if (!nan.set()) return std::nullopt;
+            // [expr.pre]/4: a result that is not mathematically defined
+            // or not representable is not a constant expression
+            if (op == '/' && ir::soft_is_zero(b)) return std::nullopt;
+            switch (op) {
+                case '+': res.v = ir::soft_add(ef, nan, a, b, false); break;
+                case '-': res.v = ir::soft_add(ef, nan, a, b, true); break;
+                case '*': res.v = ir::soft_mul(ef, nan, a, b); break;
+                default:  res.v = ir::soft_div(ef, nan, a, b); break;
+            }
+            if (soft_finite(a) && soft_finite(b) && !soft_finite(res.v)) return std::nullopt;
+            // ... nor is a NaN made from operands that are not (`inf -
+            // inf`, `inf * 0`, `inf / inf`); a NaN operand's NaN result
+            // is its value (`qn + 1.0`), as g++ folds it
+            if (!soft_nan(a) && !soft_nan(b) && soft_nan(res.v)) return std::nullopt;
+            return res;
+        }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
+            if (e.kind == NodeKind::NamedCast && e.keyword_id != KeywordId::StaticCast)
+                return std::nullopt;
+            if (e.children.size() != 2 || !e.children[0] || !e.children[1])
+                return std::nullopt;
+            return float_converted(*e.children[1], *e.children[0], depth, ti);
+        case NodeKind::CallExpr: {
+            // a functional cast `double(x)` / `double{x}`
+            if (e.children.size() != 2 || !e.children[0] || !e.children[1]) return std::nullopt;
+            const Node& args = *e.children[1];
+            if ((args.kind != NodeKind::ArgList && args.kind != NodeKind::InitList)
+                || args.children.size() != 1 || !args.children[0])
+                return std::nullopt;
+            return float_converted(*args.children[0], *e.children[0], depth, ti);
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
+// The FloatLit of `c`'s value rounded to its type: what a source literal
+// of that type and value carries (binary32 / binary64 in `float_value`
+// exactly; a soft format's value stamped as `stamp_float_literal_values`
+// stamps one, its exact hexadecimal spelling the executor reads).
+NodePtr float_const_literal(const FloatConst& c, const Node& src,
+                            const target::TargetInfo& ti) {
+    const target::FloatFormat sem = ti.float_format(c.kind);
+    const ir::SoftFloat x = soft_to(c.v, sem, ti);
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::FloatLit;
+    n->keyword_id = c.kw;
+    n->type_modifiers = c.is_long ? kTypeModLong : 0;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    if (sem == target::FloatFormat::IEEESingle) {
+        const auto b = static_cast<std::uint32_t>(ir::soft_to_ieee(x, sem));
+        float f = 0;
+        std::memcpy(&f, &b, sizeof f);
+        n->float_value = f;
+        return n;
+    }
+    if (sem == target::FloatFormat::IEEEDouble) {
+        const std::uint64_t b = ir::soft_to_ieee(x, sem);
+        std::memcpy(&n->float_value, &b, sizeof b);
+        return n;
+    }
+    const std::uint64_t d = ir::soft_params(sem).explicit_lead
+        ? ir::soft_to_ieee(x, target::FloatFormat::IEEEDouble,
+                           ti.x87_conversion_reading(target::FloatFormat::IEEEDouble))
+        : ir::soft_to_ieee(x, target::FloatFormat::IEEEDouble);
+    std::memcpy(&n->float_value, &d, sizeof d);
+    n->float_ext = true;
+    n->float_ext_sig = x.sig.lo;
+    n->float_ext_sig_hi = x.sig.hi;
+    n->float_ext_se = x.se;
+    // The spelling outlives every tree (a literal's spelling is a view
+    // into its source buffer; this one has none). Interned by value: a
+    // key spelling refolds the argument each time it is asked, and one
+    // value is one string however often it is folded (a node-based set
+    // never moves its elements).
+    static std::unordered_set<std::string> spellings;
+    n->float_spelling = *spellings.insert(ir::soft_format(x, 'a', -1, ir::kSoftFmtHexPrefix)).first;
+    return n;
+}
+
+}  // namespace
+
+bool is_floating_nttp_type(const Node& type, const target::TargetInfo& ti) {
+    const Node* t = nttp_param_builtin(type);
+    return t && floating_builtin_kind(t->keyword_id,
+                                      (t->type_modifiers & kTypeModLong) != 0, ti);
+}
+
+NodePtr fold_floating_constant(const Node& arg, const target::TargetInfo& ti) {
+    try {
+        const auto c = float_eval(arg, 0, ti);
+        return c ? float_const_literal(rounded_to_type(*c, ti), arg, ti) : nullptr;
+    } catch (const std::exception&) {
+        return nullptr;   // a NaN without the format's rules, a refused reading
+    }
+}
+
+NodePtr fold_floating_constant_as(const Node& arg, const Node& type,
+                                  const target::TargetInfo& ti) {
+    try {
+        const auto c = float_converted(arg, type, 0, ti);
+        return c ? float_const_literal(*c, arg, ti) : nullptr;
+    } catch (const std::exception&) {
+        return nullptr;
+    }
 }
 
 }  // namespace semantics

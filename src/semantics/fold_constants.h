@@ -124,6 +124,22 @@ bool stamp_literal_as_type(Node& lit, const Node& type,
 NodePtr fold_nttp_argument_as_type(const Node& arg, const Node& type,
                                    const target::TargetInfo& ti);
 
+// #2605 — [temp.arg.nontype]/1 for a FLOATING argument: a constant
+// expression of floating type (a literal, `+` / `-`, `+ - * /` under the
+// usual arithmetic conversions, a static / C-style / functional cast to a
+// floating builtin, a constant object of floating type) evaluated in the
+// target's formats by the soft engine, as a fresh FloatLit of its TYPE —
+// the node a source literal of that type and value is (`float_value`, the
+// soft stamp, an exact spelling). Null when it does not fold.
+NodePtr fold_floating_constant(const Node& arg, const target::TargetInfo& ti);
+// The same converted to the floating builtin `type` (cv / pinned aliases
+// peeled): the argument of a parameter of that type. Null when `type` is
+// not a floating builtin of the target or the argument does not fold.
+NodePtr fold_floating_constant_as(const Node& arg, const Node& type,
+                                  const target::TargetInfo& ti);
+// Is `type` (cv / pinned aliases peeled) a floating builtin of the target?
+bool is_floating_nttp_type(const Node& type, const target::TargetInfo& ti);
+
 // The VALUE of an enumerator ([dcl.enum]/2) — the ONE answer every
 // reader asks (the lowerer's IntConst, its constexpr evaluator, the
 // case-label validator; `enum_underlying_type` folds the same list).
