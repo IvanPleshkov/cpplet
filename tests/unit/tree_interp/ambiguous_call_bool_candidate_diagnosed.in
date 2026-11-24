@@ -1,0 +1,18 @@
+// #2573 review (t6-review7): an arithmetic -> `bool` conversion has the
+// same Conversion rank as every other arithmetic conversion; only a
+// POINTER -> `bool` one ranks worse ([over.ics.rank]/4.1). So with
+// `f(int)` / `f(bool)`, both an `unsigned` and a `double` argument are
+// ambiguous: g++ and clang reject both calls. The ambiguity pass ranked
+// numeric -> bool below the rest, so it accepted the first (the picker
+// chose f(int)) and let the second trap at run time with the call
+// unresolved. The picker still has that band for argument shapes this
+// pass does not type (#2611). The third call is a promotion, bool -> int,
+// and stays unambiguous: f(int).
+int f(int) { return 10; }
+int f(bool) { return 11; }
+int main() {
+    unsigned u = 1;
+    double d = 1;
+    bool b = true;
+    return f(u) + f(d) + f(b);
+}
