@@ -2511,3 +2511,87 @@ push (branch wip/t6-s45).
   rung passes in 1092 s. aarch64's
   unit suite (S6): 4338 passed, 18 failed after the destructor-slot
   override.
+
+**S6 as landed: the corpora are green under aarch64.** Every failure
+was fixed by its cause. Every new expectation was measured with
+aarch64-linux-gnu-g++ 13 + glibc under qemu-aarch64; none was blessed
+from cpplet's own output. Two real cpplet bugs were fixed. No skip was
+added.
+
+- *cpplet bugs the target exposed.*
+  - #2573: the ambiguity pass ranked an arithmetic conversion with
+    sign and numeric-family sub-bands that the picker's ladder does not
+    have. So `three(long)` against `int` / `unsigned char` / `double`
+    was not diagnosed. That shape was reached through aarch64's
+    unsigned `char`, and by `unsigned char` on every target. The
+    sub-bands are gone. ambiguous_call_unsigned_narrow_candidate_diagnosed
+    pins it.
+  - ilogb of a zero / a NaN is a C-library fact:
+    `NanRules::libm_ilogb_int_min`.
+    - glibc's x86 code (x86_64 and i686, every format, `ilogbf128`
+      included) returns INT_MIN for both.
+    - Its generic bits/fp-logb.h, which aarch64 uses, returns -INT_MAX
+      (FP_ILOGB0) and INT_MAX (FP_ILOGBNAN) in every format.
+    - The soft engine had answered INT_MIN on every target.
+    - target_t6s6_ilogb_sentinels pins it; each triple's g++ returns
+      42 on it.
+- *Per-triple chains with no aarch64 arm (10 unit tests).*
+  - Seven layout tests take x86_64's LP64 column. One expectation is
+    AAPCS64's own: `struct { char; unsigned : 0; char; }` is 8, not
+    SysV's 5.
+  - The two NaN-rule tests: aarch64's FPU answers as SSE does for the
+    pairs tested; its default NaN is positive; long double is
+    binary128.
+  - t7b_global_address_determinism: aarch64 has the same data base as
+    x86_64, 2^44.
+- *`__float128` (3 unit tests).* aarch64 has no `__float128`. Each test
+  gained an aarch64 arm that pins the same facts on `_Float128` and the
+  binary128 `long double`:
+  - two types of one format, literal precision and identity, the usual
+    arithmetic conversions by subrank;
+  - a binary128 class member;
+  - binary128 -> `_Float128` / `double` / `float` conversions over NaN
+    payloads, a tie, an overflow and denormals. There is no x87 there.
+- *Plain `char` signedness (2 unit tests).* int_signedness_cast spells
+  `signed char` for the signed narrowing it means, and its new check 6
+  follows `__CHAR_UNSIGNED__`. wide_character_constant_identity's
+  '\x80' is 128 or -128 by that same macro.
+- *x87 values in std tests (7).* Each now keys on `__LDBL_MANT_DIG__`:
+  - long_double_exact and the x87 parts of strtold_x87_exact,
+    wcstod_exact, numbers/all_types_exact and random/real_type_precision
+    get binary128 constants. The last one's distribution draws the
+    type's own 113 bits (4 draws).
+  - long_double_transcendental expects the correctly rounded binary128
+    result (mpmath at 600 bits). glibc's ldbl-128 code agrees on 37 of
+    the 41 shared values and is one ulp off on four near-halfway cases;
+    the file names them.
+  - glibc's aarch64 edge choices are pinned: the positive `NAN`
+    constant for sqrt / acosh / pow domain errors, fmaxl of equal
+    operands returning x, llround / llrint saturating by sign.
+- *Per-target overrides (3), each measured:*
+  - `t7a_ub_long_double_padding_diagnosed.aarch64-unknown-linux-gnu.{exit,expected}`:
+    exit 42, no output. binary128 has no padding byte, so the aarch64
+    arm reads all sixteen value bytes and does not trap. The harness
+    refuses to bless a run that executes nothing, so the arm runs real
+    checks.
+  - `parser/structured_bindings_variants.aarch64-unknown-linux-gnu.expected`:
+    the dump expands std/'s numeric_limits. Exactly 41 lines differ
+    (char / wchar_t min and max, long double digits / digits10 /
+    max_digits10 / epsilon), and each value matches aarch64 g++'s
+    predefined macros.
+  - `std/iostream/long_double_text.aarch64-unknown-linux-gnu.expected`:
+    byte-identical (cmp) to libstdc++'s output for the program under
+    qemu.
+- *Gates* (head 18f8c520, every unit / std run STRICT,
+  `CPPLET_UNTYPED_STRICT=1`):
+  - Unit, cpplet-test and run-unit.sh: x86_64 4375/0/11, i386
+    4374/0/12, aarch64 4375/0/11.
+  - The full std suite: 1062/0/4 on each of the three targets.
+  - The harness self-test and tools/target-oracle.sh: rc 0.
+  - The ladder against af552848 (its binary and tree, the head's TU
+    list): `concrete` 18 = 18. ladder-judge finds no function gaining a
+    Placeholder, no new site and no new body-less call. Functions go
+    from 102683 to 102682: the deleted `is_unsigned` helper of the
+    ambiguity pass.
+  - The execute rung passes in 1179 s.
+- *Left for S7:* the CI matrix entry for aarch64.
