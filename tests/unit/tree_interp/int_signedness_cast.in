@@ -35,37 +35,44 @@
 // `short int`, …) silently downgraded the modifier — `unsigned
 // char c1` inside an instance became plain (signed) `char c1`.
 //
-// The narrowing checks spell `signed char` (#2300 T6 S6): plain `char`
-// is unsigned on aarch64, where `(char)255` is 255, so plain `char`
-// would make these checks depend on the target rather than test the
-// signed casts they mean.
+// Plain `char` is unsigned on aarch64 (#2300 T6 S6): checks 1-5 keep
+// plain `char` (the CB-13 `char_traits<char>::lt` shape) and expect the
+// target's answer by `__CHAR_UNSIGNED__`; 6-8 are the same casts on
+// `signed char`, so every target also tests the signed narrowing.
+#ifdef __CHAR_UNSIGNED__
+#define CHAR_M1 255           // (char)-1
+#define CHAR_M1_AS_UNSIGNED 255u
+#else
+#define CHAR_M1 -1
+#define CHAR_M1_AS_UNSIGNED 4294967295u
+#endif
 
 int main() {
-    // Direct: -1 → 255 under (unsigned char).
-    signed char c1 = -1;
+    // Direct: -1 → 255 under (unsigned char), whatever `char`'s sign.
+    char c1 = -1;
     if ((unsigned char)c1 != 255) return 1;
 
     // Lt-style comparison: 'a' (97) < (unsigned char)-1 (255) is true.
-    signed char a = 'a';
+    char a = 'a';
     if (!((unsigned char)a < (unsigned char)c1)) return 2;
 
-    // Signed narrowing: (signed char)255 → -1 (sign-extends back).
+    // Narrowing: (char)255 → -1 where `char` is signed (sign-extends back).
     int wide = 255;
-    if ((signed char)wide != -1) return 3;
+    if ((char)wide != CHAR_M1) return 3;
 
-    // Unsigned widening: (unsigned)(signed char)-1 → 4294967295.
+    // Widening: (unsigned)(char)-1 → 4294967295 where `char` is signed.
     unsigned u = (unsigned)c1;
-    if (u != 4294967295u) return 4;
+    if (u != CHAR_M1_AS_UNSIGNED) return 4;
 
     // Round-trip through (unsigned char) preserves the byte.
-    signed char r = (signed char)(unsigned char)c1;
-    if (r != -1) return 5;
+    char r = (char)(unsigned char)c1;
+    if (r != CHAR_M1) return 5;
 
-    // Plain `char` narrows by the target's signedness of `char`.
-#ifdef __CHAR_UNSIGNED__
-    if ((char)wide != 255) return 6;
-#else
-    if ((char)wide != -1) return 6;
-#endif
+    // 6-8: the same on `signed char`, signed on every target.
+    signed char s1 = -1;
+    if ((signed char)wide != -1) return 6;
+    if ((unsigned)s1 != 4294967295u) return 7;
+    signed char sr = (signed char)(unsigned char)s1;
+    if (sr != -1) return 8;
     return 0;
 }
