@@ -2477,6 +2477,30 @@ struct ByValVerifier {
         return c && c->kind == IrKind::VarRef && c->var_ref == ret.var_ref;
     }
 
+    // #2095 — a coroutine's spilled local (lower_operators.cpp
+    // `lower_init_store`): `ExprBlock{ <the declaration of x>; x }`, the
+    // block DECLARING the object its relocating read hands to the frame
+    // member (`Variable::relocated_by_read`) — an object this lowering
+    // built by the declaration's own route, never an image of a live one.
+    static bool declares_relocated_slot(const IrNode& n) {
+        if (n.kind != IrKind::ExprBlock || n.children.size() < 2) return false;
+        const IrNode* tail = n.children.back().get();
+        if (tail && tail->kind == IrKind::LValueToRValue && tail->children.size() == 1)
+            tail = tail->children[0].get();
+        if (!tail || tail->kind != IrKind::VarRef || !tail->var_ref
+            || !tail->var_ref->relocated_by_read)
+            return false;
+        const Variable* v = tail->var_ref;
+        for (std::size_t k = 0; k + 1 < n.children.size(); ++k) {
+            const IrNode* c = n.children[k].get();
+            if (c && c->kind == IrKind::Block)
+                for (const auto& g : c->children)
+                    if (g && g->kind == IrKind::VarDecl && g->var_ref == v) return true;
+            if (c && c->kind == IrKind::VarDecl && c->var_ref == v) return true;
+        }
+        return false;
+    }
+
     // A VALUE slot: the stored object must be one this lowering built.
     void check_slot(const IrNode& parent, const IrNode* child, TypePtr target,
                     ConsumerKind kind, std::string_view what) {
@@ -2497,6 +2521,7 @@ struct ByValVerifier {
         // `prvalue_result_slot` recognises as this lowering's object.
         if (owned_slot && owned_slot(*child)) return;
         if (conditional_of_owned_slots(*child)) return;
+        if (declares_relocated_slot(*child)) return;
         const ArgShape shape = classify_arg(*child);
         if (shape == ArgShape::Prvalue) return;
         ++per_bad[static_cast<std::size_t>(kind)];

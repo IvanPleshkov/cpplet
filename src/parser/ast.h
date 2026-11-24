@@ -1160,10 +1160,24 @@ struct NodePayload {
     // INITIALIZATION (lower_coroutines.cpp: a spilled local's `T x = e;`
     // → `__frame->f = e;`, an awaiter spill, a parameter copied into the
     // frame): the store CONSTRUCTS its LHS, it does not assign a live
-    // object. lower_operators.cpp's class arm then leaves the IR
-    // `trivial_bitwise` at 0 (a constructing `Assign`, ir.h), so the
-    // interpreter adopts the source object instead of assigning in place.
+    // object. lower_operators.cpp's `lower_init_store` lowers it as that
+    // initialization (#2095 / #2505): a reference member is bound, a class
+    // member constructed in place, and a spilled local's store carries its
+    // own `VarDecl` as the RIGHT operand (`__frame->f = <T x = e>`), built
+    // by the declaration's own route. The IR `Assign` keeps
+    // `trivial_bitwise` 0 (a constructing store, ir.h). Also set on the
+    // frame class's member `VarDecl` of such a spilled local: the member
+    // is constructed by that store, never by the frame's implicit default
+    // constructor (ir `Field::constructed_by_owner`, class members only).
     bool is_init_assign = false;
+    // #2095 — set on an `ExprStmt` lower_coroutines.cpp synthesizes where a
+    // coroutine local's LIFETIME ENDS (the end of its block, a `break` /
+    // `continue` leaving it, a `co_return`): its one child names the
+    // local. Once the local is spilled the child is `__frame->member` and
+    // the IR lowering (`lower_stmt`) destroys the object living there; a
+    // local that stayed a plain local (its child still a `NameRef`) is
+    // destroyed by its own scope, so the statement lowers to nothing.
+    bool ends_spilled_local = false;
     // Set on a static data member's `VarDecl` that
     // merge_out_of_line_template_members.cpp moved INTO its class from an
     // out-of-line DEFINITION (`template <class T> int X<T>::n = 1;`, the

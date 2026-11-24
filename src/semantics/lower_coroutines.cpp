@@ -2,6 +2,7 @@
 #include "semantics/lower_coroutines.h"
 
 #include <climits>
+#include <unordered_map>
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
@@ -379,6 +380,282 @@ std::vector<NodePtr> build_co_await_protocol(
                                      frame_decl, state_K, cw);
 }
 
+// [class.copy.elision]/3, [expr.prim.id.unqual]/4 — the operand of
+// `co_return x;` that names an IMPLICITLY MOVABLE entity of the
+// coroutine (a non-volatile automatic object, or an rvalue reference to
+// one, declared in its body or its parameter list) is an xvalue, so
+// `promise.return_value(x)` picks `return_value(T&&)`. The rewrite below
+// routes every such name through the frame (`__frame->field`), which
+// would read as an lvalue, so the operand is spelled
+// `static_cast<T&&>(x)` here, while the name still resolves to its
+// declaration (#2505).
+bool declared_in_function(const Declaration& d, const Scope* func_scope) {
+    for (const Scope* s = d.owning_scope; s; s = s->parent)
+        if (s == func_scope) return true;
+    return false;
+}
+
+// Does the SPELLED type node name an object type whose identity the
+// spelling settles — a builtin, or a class (template) named directly,
+// cv-qualified or not? An alias (`using LR = C&;`), a template parameter,
+// `decltype`, a placeholder, an array or a function type may hide a
+// reference or need decay, so the co_return implicit move declines on
+// them (#2505 review F1): not moving is the safe direction.
+bool spelled_type_is_certain(const Node& t) {
+    const Node* n = &t;
+    while (n && n->kind == NodeKind::QualifiedType)
+        n = n->children.empty() ? nullptr : n->children[0].get();
+    if (!n) return false;
+    if (n->kind == NodeKind::BuiltinType)
+        return n->text != "auto" && n->text != "decltype";
+    const Node* leaf = n;
+    if (leaf->kind == NodeKind::QualifiedName && !leaf->children.empty())
+        leaf = leaf->children.back().get();
+    if (leaf && leaf->kind == NodeKind::TemplateId && !leaf->children.empty())
+        leaf = leaf->children[0].get();
+    // `ns::Tmpl<int>` is `TemplateId(QualifiedName(ns, Tmpl), …)`; the
+    // resolver pins the QualifiedName itself, not its leaf.
+    const Declaration* qualified = nullptr;
+    if (leaf && leaf->kind == NodeKind::QualifiedName && !leaf->children.empty()) {
+        qualified = leaf->resolved_decl;
+        leaf = leaf->children.back().get();
+    }
+    if (!leaf || leaf->kind != NodeKind::NameRef) return false;
+    const Declaration* d = leaf->resolved_decl ? leaf->resolved_decl : qualified;
+    if (!d) return false;
+    if (d->kind != DeclKind::Type || !d->ast_node) return false;
+    const Node* a = d->ast_node;
+    if (a->kind == NodeKind::TemplateDecl && !a->children.empty() && a->children.back())
+        a = a->children.back().get();
+    return a->kind == NodeKind::ClassDecl;
+}
+
+void move_implicitly_movable_co_return_operands(SymbolTable& st, Node& node,
+                                                  const Scope* func_scope) {
+    switch (node.kind) {
+        case NodeKind::LambdaExpr:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+        case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    for (auto& c : node.children)
+        if (c) move_implicitly_movable_co_return_operands(st, *c, func_scope);
+    if (node.kind != NodeKind::CoReturnStmt || node.children.empty()
+        || !node.children[0])
+        return;
+    NodePtr* slot = &node.children[0];
+    while ((*slot)->kind == NodeKind::ParenExpr && (*slot)->children.size() == 1
+           && (*slot)->children[0])
+        slot = &(*slot)->children[0];
+    const Node& name = **slot;
+    if (name.kind != NodeKind::NameRef || !name.resolved_decl) return;
+    const Declaration& d = *name.resolved_decl;
+    if (d.kind != DeclKind::Variable || d.is_static_local || !d.ast_node
+        || (d.ast_node->kind != NodeKind::VarDecl
+            && d.ast_node->kind != NodeKind::ParamDecl)
+        || d.ast_node->is_pack || d.ast_node->children.empty()
+        || !d.ast_node->children[0] || !declared_in_function(d, func_scope))
+        return;
+    const Node& type = *d.ast_node->children[0];
+    NodePtr cast_type;
+    if (type.kind == NodeKind::ReferenceType) {
+        // An rvalue reference is implicitly movable; an lvalue one is not.
+        if (type.punct_id != PunctuatorId::LogicalAnd || type.children.empty()
+            || !type.children[0] || !spelled_type_is_certain(*type.children[0]))
+            return;
+        // A LOCAL `T&& x = init;` is truly an rvalue reference only when
+        // its initializer is an rvalue: `auto&& x = lvalue` deduces an
+        // LVALUE reference, but the resolved tree keeps the spelled `&&`
+        // (#2505 review F1). Only the provably-xvalue initializer — a
+        // `static_cast<U&&>(…)` — is trusted; anything else declines
+        // (not moving is the safe direction).
+        if (d.ast_node->kind == NodeKind::VarDecl) {
+            const Node* init = d.ast_node->children.size() >= 3
+                                   ? d.ast_node->children[2].get() : nullptr;
+            while (init && init->kind == NodeKind::ParenExpr
+                   && init->children.size() == 1)
+                init = init->children[0].get();
+            if (!init || init->kind != NodeKind::NamedCast
+                || init->keyword_id != KeywordId::StaticCast
+                || init->children.empty() || !init->children[0]
+                || init->children[0]->kind != NodeKind::ReferenceType
+                || init->children[0]->punct_id != PunctuatorId::LogicalAnd)
+                return;
+        }
+        cast_type = deep_copy(type);
+    } else {
+        if (!spelled_type_is_certain(type)) return;
+        for (const Node* q = &type; q && q->kind == NodeKind::QualifiedType;
+             q = q->children.empty() ? nullptr : q->children[0].get())
+            if (q->keyword_id == KeywordId::Volatile) return;
+        cast_type = make_node(NodeKind::ReferenceType, name);
+        cast_type->punct_id = PunctuatorId::LogicalAnd;
+        cast_type->children.push_back(deep_copy(type));
+    }
+    auto cast = make_node(NodeKind::NamedCast, name);
+    cast->text = st.intern("static_cast");
+    cast->keyword_id = KeywordId::StaticCast;
+    cast->children.push_back(std::move(cast_type));
+    cast->children.push_back(std::move(*slot));
+    *slot = std::move(cast);
+}
+
+// #2095 review F3 — where a coroutine local's lifetime ENDS. A spilled
+// local lives in its frame member, and flattening splices the blocks and
+// loop bodies it was declared in into one statement list, so the scope
+// exits that destroyed it are gone by the time `spill_locals` runs. This
+// pass, run on the user body BEFORE flattening, writes each exit down as
+// an `ExprStmt` marked `ends_spilled_local` naming the local (ast.h): at
+// the end of its block (after the loop, for a `for` init declaration),
+// and — collected per jump in `lifetime_end_at_jump`, emitted by the
+// rewrites that turn the jump into a `goto` — before a `break` /
+// `continue` that leaves the block and before the `goto __coro_final` of
+// a `co_return`. The IR lowering destroys the object in the member once
+// the name is `__frame->member`, and lowers the statement to nothing for
+// a local that was not spilled (its own scope destroys it). Not covered
+// (as before): a `goto` out of a scope, an exception, and
+// `coroutine_handle::destroy()` at a suspend point.
+struct LifetimeFrame {
+    enum Kind { Block, Loop, Switch } kind = Block;
+    std::vector<std::pair<const Node*, Declaration*>> decls;
+};
+std::unordered_map<const Node*, std::vector<NodePtr>> lifetime_end_at_jump;
+
+Declaration* find_decl_for_vardecl(Scope* root, Node* vd);
+
+NodePtr make_lifetime_end(const Node& vd, Declaration* d) {
+    auto stmt = make_node(NodeKind::ExprStmt, vd);
+    stmt->ends_spilled_local = true;
+    auto nr = make_name_ref(d->name, vd);
+    nr->resolved_decl = d;
+    stmt->children.push_back(std::move(nr));
+    return stmt;
+}
+
+void append_frame_ends(const LifetimeFrame& f, std::vector<NodePtr>& out) {
+    for (auto it = f.decls.rbegin(); it != f.decls.rend(); ++it)
+        out.push_back(make_lifetime_end(*it->first, it->second));
+}
+
+void record_local_decl(Node& c, Scope* func_scope, LifetimeFrame& f) {
+    if (c.kind != NodeKind::VarDecl || c.children.size() < 2
+        || !c.children[1] || c.children[1]->kind != NodeKind::NameRef
+        || !c.children[0] || c.children[0]->kind == NodeKind::ReferenceType)
+        return;
+    if (Declaration* d = find_decl_for_vardecl(func_scope, &c))
+        if (!d->is_static_local) f.decls.push_back({&c, d});
+}
+
+void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
+                              Scope* func_scope);
+
+// A `for` statement that is NOT directly in a block (an `if` / `else`
+// branch, an unbraced loop body, a `case` label's statement): its init
+// declaration still dies when the loop ends, and there is no block to put
+// that end in after it, so the statement becomes `{ for (...) ...; <ends> }`,
+// which is what a substatement's own scope is ([stmt.pre]/8) (#2095
+// review r2).
+void wrap_for_init_ends(NodePtr& slot, Scope* func_scope) {
+    if (!slot || slot->kind != NodeKind::ForStmt || slot->children.empty()
+        || !slot->children[0])
+        return;
+    LifetimeFrame init;
+    record_local_decl(*slot->children[0], func_scope, init);
+    if (init.decls.empty()) return;
+    auto block = make_block(*slot);
+    block->children.push_back(std::move(slot));
+    std::vector<NodePtr> ends;
+    append_frame_ends(init, ends);
+    for (auto& e : ends) block->children.push_back(std::move(e));
+    slot = std::move(block);
+}
+
+void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
+                              Scope* func_scope) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    if (n.kind == NodeKind::Block) {
+        stack.push_back({});
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            if (!n.children[i]) continue;
+            Node& c = *n.children[i];
+            mark_local_lifetime_ends(c, stack, func_scope);
+            record_local_decl(c, func_scope, stack.back());
+            // A `for` init declaration lives until the loop ends.
+            if (c.kind == NodeKind::ForStmt && !c.children.empty() && c.children[0]) {
+                LifetimeFrame init;
+                record_local_decl(*c.children[0], func_scope, init);
+                std::vector<NodePtr> ends;
+                append_frame_ends(init, ends);
+                for (auto& e : ends)
+                    n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(++i),
+                                      std::move(e));
+            }
+        }
+        std::vector<NodePtr> ends;
+        append_frame_ends(stack.back(), ends);
+        stack.pop_back();
+        for (auto& e : ends) n.children.push_back(std::move(e));
+        return;
+    }
+    const bool loop = n.kind == NodeKind::WhileStmt || n.kind == NodeKind::DoStmt
+                      || n.kind == NodeKind::ForStmt;
+    if (loop || n.kind == NodeKind::SwitchStmt) {
+        LifetimeFrame f;
+        f.kind = loop ? LifetimeFrame::Loop : LifetimeFrame::Switch;
+        stack.push_back(std::move(f));
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            if (!n.children[i]) continue;
+            mark_local_lifetime_ends(*n.children[i], stack, func_scope);
+            // The `for` init declaration belongs to the loop's frame: a
+            // `co_return` in the body destroys it, a `break` does not.
+            if (n.kind == NodeKind::ForStmt && i == 0)
+                record_local_decl(*n.children[i], func_scope, stack.back());
+            else
+                wrap_for_init_ends(n.children[i], func_scope);
+        }
+        stack.pop_back();
+        return;
+    }
+    for (auto& c : n.children) {
+        if (!c) continue;
+        mark_local_lifetime_ends(*c, stack, func_scope);
+        wrap_for_init_ends(c, func_scope);
+    }
+    const bool is_break = n.kind == NodeKind::BreakStmt;
+    const bool is_continue = n.kind == NodeKind::ContinueStmt;
+    if (n.kind != NodeKind::CoReturnStmt && !is_break && !is_continue) return;
+    std::vector<NodePtr> ends;
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        if (is_break && it->kind != LifetimeFrame::Block) break;
+        if (is_continue && it->kind == LifetimeFrame::Loop) break;
+        append_frame_ends(*it, ends);
+    }
+    if (!ends.empty()) lifetime_end_at_jump[&n] = std::move(ends);
+}
+
+// The lifetime ends recorded for the jump `j`, ahead of the `goto` that
+// replaces it: `{ <ends…>; goto L; }`, or the bare `goto` when none.
+NodePtr goto_ending_lifetimes(const Node& j, std::string_view label) {
+    NodePtr g = make_goto_stmt(label, j);
+    auto it = lifetime_end_at_jump.find(&j);
+    if (it == lifetime_end_at_jump.end()) return g;
+    auto block = make_block(j);
+    for (auto& e : it->second) block->children.push_back(std::move(e));
+    lifetime_end_at_jump.erase(it);
+    block->children.push_back(std::move(g));
+    return block;
+}
+
 // Replace `co_return [E];` (CoReturnStmt) with a Block:
 //   { __frame->promise.return_void(); goto __coro_final; }
 // or with the operand-bearing variant.
@@ -398,7 +675,7 @@ NodePtr rewrite_co_return(Node& cr, Declaration* frame_decl,
                                 "return_value", cr),
             std::move(args), cr), cr));
     }
-    block->children.push_back(make_goto_stmt(final_label, cr));
+    block->children.push_back(goto_ending_lifetimes(cr, final_label));
     return block;
 }
 
@@ -853,12 +1130,12 @@ void rewrite_break_continue(Node& node, std::string_view continue_label,
         if (!node.children[i]) continue;
         Node& c = *node.children[i];
         if (c.kind == NodeKind::BreakStmt && !end_label.empty()) {
-            node.children[i] = make_goto_stmt(end_label, c);
+            node.children[i] = goto_ending_lifetimes(c, end_label);
             (void)st;
             continue;
         }
         if (c.kind == NodeKind::ContinueStmt) {
-            node.children[i] = make_goto_stmt(continue_label, c);
+            node.children[i] = goto_ending_lifetimes(c, continue_label);
             continue;
         }
         if (c.kind == NodeKind::SwitchStmt) {
@@ -989,7 +1266,7 @@ void rewrite_switch_break(Node& node, std::string_view end_label) {
         if (!node.children[i]) continue;
         Node& c = *node.children[i];
         if (c.kind == NodeKind::BreakStmt) {
-            node.children[i] = make_goto_stmt(end_label, c);
+            node.children[i] = goto_ending_lifetimes(c, end_label);
             continue;
         }
         rewrite_switch_break(c, end_label);
@@ -1242,7 +1519,8 @@ Declaration* find_decl_for_vardecl(Scope* root, Node* vd) {
 // route references through the frame. With spilling, the local's
 // value survives across suspends.
 void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
-                    Node* frame_body, Declaration* frame_decl,
+                    Node* frame_body, Scope* frame_scope,
+                    Declaration* frame_decl,
                     std::vector<SpilledLocal>& spilled,
                     int& local_counter) {
     for (std::size_t i = 0; i < body.children.size(); ++i) {
@@ -1265,28 +1543,62 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
         std::string fld_raw = "__local_" + std::string(orig_name)
             + "_" + std::to_string(local_counter++);
         std::string_view fld = st.intern(fld_raw);
-        if (!add_awaiter_field(st, frame_body, c.children[0].get(),
+        // A REFERENCE local's member is only its binding: every use of
+        // the local's name is an lvalue whatever its `&` / `&&`, and the
+        // resolved tree keeps the spelled `&&` of `auto&& x = lvalue`
+        // (an lvalue reference, #2505 review F1) — so the member is an
+        // lvalue reference, which reads as the name does.
+        NodePtr member_type = deep_copy(*c.children[0]);
+        if (member_type->kind == NodeKind::ReferenceType)
+            member_type->punct_id = PunctuatorId::Amp;
+        if (!add_awaiter_field(st, frame_body, member_type.get(),
                                  fld, c)) {
             continue;
         }
+        // The member is constructed by this declaration (in place, every
+        // time it is reached), never by the frame's default constructor
+        // (ast.h `is_init_assign` on a frame member VarDecl, ir `Field::
+        // constructed_by_owner`).
+        if (!frame_body->children.empty() && frame_body->children.back())
+            frame_body->children.back()->is_init_assign = true;
+        // The member is declared in the frame class's scope too: the
+        // `__frame->field` every use of the local becomes is then a
+        // member access the lowering can type (`infer_type`) — an
+        // overloaded operator on a local of a class TEMPLATE type
+        // (`*m` for a `std::unique_ptr<int> m`) re-finds its instance
+        // operator through the operand's type, and an undeclared member
+        // left it the built-in `*` of a class object (#2095).
+        if (frame_scope && !frame_body->children.empty()
+            && frame_body->children.back()
+            && frame_body->children.back()->kind == NodeKind::VarDecl) {
+            Declaration* fd = st.make_declaration(
+                fld, DeclKind::Variable, frame_scope,
+                frame_body->children.back().get());
+            fd->location = c.start_loc;
+        }
         spilled.push_back({d, fld});
 
-        if (c.children.size() >= 3 && c.children[2]) {
-            // Replace `T name = init;` with `__frame->field = init;`.
-            auto init = std::move(c.children[2]);
-            auto assign = make_node(NodeKind::BinaryOp, c);
+        {
+            // Replace `T name = init;` (or a bare `T name;`) with
+            // `__frame->field = <decl>;`:
+            // the declaration itself is the store's right operand, so
+            // the IR lowering builds the local by its OWN route (every
+            // initializer form — direct, copy, list — with its
+            // constructor pick and its copy elision) and constructs it
+            // IN the frame member (ir `lower_init_store`, #2095). An
+            // `__frame->field = init;` assignment lost the form (`D d(42)`
+            // became copy-initialisation from `42`) and stored an image
+            // of a temporary (a self-pointer kept naming the temporary).
+            auto decl = std::move(body.children[i]);
+            auto assign = make_node(NodeKind::BinaryOp, *decl);
             assign->punct_id = PunctuatorId::Assign;
             // #2070 — still the declaration's INITIALIZATION (ast.h).
             assign->is_init_assign = true;
             assign->children.push_back(
-                make_arrow_access(frame_ref(frame_decl, c), fld, c));
-            assign->children.push_back(std::move(init));
-            body.children[i] = make_expr_stmt(std::move(assign), c);
-        } else {
-            // Drop the bare declaration — the heap field gets
-            // default-initialised when the frame is allocated.
-            body.children.erase(body.children.begin() + i);
-            --i;
+                make_arrow_access(frame_ref(frame_decl, *decl), fld, *decl));
+            const Node& src = *decl;
+            assign->children.push_back(std::move(decl));
+            body.children[i] = make_expr_stmt(std::move(assign), src);
         }
     }
 }
@@ -1307,6 +1619,10 @@ void rewrite_local_refs(Node& node,
     }
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (!node.children[i]) continue;
+        // A spilled declaration kept as its frame store's right operand
+        // (`spill_locals`): its declarator is the name being declared,
+        // not a use of it.
+        if (node.kind == NodeKind::VarDecl && i == 1) continue;
         Node& c = *node.children[i];
         if (c.kind == NodeKind::NameRef && c.resolved_decl) {
             for (const SpilledLocal& s : spilled) {
@@ -1486,6 +1802,19 @@ Node* frame_classbody(Scope* parent_scope, std::string_view class_name) {
         for (auto& c : cls.children) {
             if (c && c->kind == NodeKind::ClassBody) return c.get();
         }
+    }
+    return nullptr;
+}
+
+// The frame class's own scope (see `frame_classbody`).
+Scope* frame_class_scope(Scope* parent_scope, std::string_view class_name) {
+    if (!parent_scope) return nullptr;
+    const auto* hits = parent_scope->find_direct(class_name);
+    if (!hits) return nullptr;
+    for (const Declaration* d : *hits) {
+        if (!d || d->kind != DeclKind::Type) continue;
+        if (!d->ast_node || d->ast_node->kind != NodeKind::ClassDecl) continue;
+        return d->introduced_scope;
     }
     return nullptr;
 }
@@ -1811,6 +2140,27 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
                 frame_ref(ramp_frame, src), fld, src));
             auto rhs = make_name_ref(pname.text, src);
             rhs->resolved_decl = pdecl;
+            // [dcl.fct.def.coroutine]/13 — the copy of a by-value
+            // parameter is direct-initialised from an XVALUE referring to
+            // the parameter (`static_cast<T&&>(p)`: a class is
+            // move-constructed into the frame, #2095); a reference
+            // parameter's copy is a reference to the same object, bound
+            // by the store (ir `lower_init_store`, #2505).
+            const Node* ptype = p->children[0].get();
+            if (ptype && ptype->kind != NodeKind::ReferenceType
+                && ptype->kind != NodeKind::ArrayType
+                && ptype->kind != NodeKind::FunctionType
+                && !p->is_pack) {
+                auto rref = make_node(NodeKind::ReferenceType, src);
+                rref->punct_id = PunctuatorId::LogicalAnd;
+                rref->children.push_back(deep_copy(*ptype));
+                auto cast = make_node(NodeKind::NamedCast, src);
+                cast->text = st.intern("static_cast");
+                cast->keyword_id = KeywordId::StaticCast;
+                cast->children.push_back(std::move(rref));
+                cast->children.push_back(std::move(rhs));
+                rhs = std::move(cast);
+            }
             assign->children.push_back(std::move(rhs));
             out->children.push_back(make_expr_stmt(std::move(assign), src));
         }
@@ -1973,6 +2323,12 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     // labels live at the same Block level as the dispatcher's
     // gotos (cpplet's Goto search is direct-children only, then
     // walks UP — it never descends into nested blocks).
+    move_implicitly_movable_co_return_operands(st, *user_body, func_scope);
+    lifetime_end_at_jump.clear();
+    {
+        std::vector<LifetimeFrame> frames;
+        mark_local_lifetime_ends(*user_body, frames, func_scope);
+    }
     flatten_label_counter = 0;
     flatten_co_control_flow(st, *user_body);
     // Generic local spilling: any VarDecl now at user_body's top
@@ -1983,10 +2339,15 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     int local_counter = 0;
     if (frame_body) {
         spill_locals(st, *user_body, func_scope, frame_body,
+                       frame_class_scope(func_scope->parent, frame_class_name),
                        frame_param, spilled, local_counter);
         rewrite_local_refs(*user_body, spilled, frame_param);
     }
     rewrite_co_constructs(*user_body, frame_param, final_label, st);
+    // The `co_return` rewrite above emitted the lifetime ends of the
+    // locals it leaves (`goto_ending_lifetimes`), naming them — route
+    // those names through the frame too (idempotent on the rest).
+    if (frame_body) rewrite_local_refs(*user_body, spilled, frame_param);
     int final_state = ++co_await_counter;
     int max_state = co_await_counter;
     yield_spill_field = {};

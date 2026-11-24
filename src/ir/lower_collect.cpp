@@ -733,6 +733,10 @@ void Lowerer::flatten_one_class(Class* cls) {
                         f.name = m->children[1]->text;
                         f.type = lower_type(*m->children[0]);
                         f.start_loc = m->start_loc;
+                        // #2095 — a CLASS member only: an array or scalar
+                        // frame member keeps the frame's own construction.
+                        f.constructed_by_owner = m->is_init_assign && f.type
+                            && f.type->kind == TypeKind::Struct;
                         // c8 (#1735) — a data member written as
                         // `[ns::]X<args>::m` (any declarator) where the
                         // class template `X` has no definition anywhere:
@@ -5550,6 +5554,9 @@ void Lowerer::synthesize_implicit_constructors() {
             for (std::size_t i = 0; i < c->fields.size(); ++i) {
                 if (i < c->field_origin.size()
                     && c->field_origin[i] != c) continue;
+                // #2095 — a coroutine frame member its spilled local's
+                // declaration constructs in place: not default-built here.
+                if (kind == 0 && c->fields[i].constructed_by_owner) continue;
                 // #787 — a member with a default member initializer
                 // takes it instead of a default ctor call ([class.
                 // base.init]/9.2), at this declaration-order position

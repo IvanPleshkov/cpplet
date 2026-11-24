@@ -1,0 +1,100 @@
+// #2095 (review round 2) — a coroutine local spilled into the frame is
+// DESTROYED where its scope ends, in the member it was built in: at the
+// end of its block (each loop iteration), when a `break` / `continue`
+// leaves the block, and when a `co_return` leaves the body; a `for`
+// init declaration lives until the loop ends. An array of a class with
+// a self-pointer is built in its member too. A `for` that is not directly
+// in a block (an `if` branch) still ends its init declaration, and a
+// declaration with no initializer is constructed where it is declared,
+// not by the frame's allocation (round 3).
+#include <coroutine>
+int ctors = 0, dtors = 0, live = 0;
+struct D {
+    int v; D* self;
+    D(int x) : v(x), self(this) { ++ctors; ++live; }
+    D(const D& o) : v(o.v), self(this) { ++ctors; ++live; }
+    ~D() { ++dtors; --live; }
+};
+struct Gen {
+    struct promise_type {
+        int current = -1;
+        Gen get_return_object() {
+            return Gen{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+    int next() { h.resume(); return h.done() ? -1 : h.promise().current; }
+};
+Gen loop(int n) {
+    for (int i = 0; i < n; ++i) { D d(i); co_yield d.v + live * 10; }
+    co_yield live;
+}
+Gen jumps() {
+    for (int i = 0; i < 4; ++i) {
+        D d(i);
+        if (i == 0) continue;
+        co_yield live;
+        if (i == 2) break;
+    }
+    D last(9);
+    co_yield live;
+    if (last.v == 9) co_return;
+    co_yield 100;
+}
+Gen unbraced_for(int n) {
+    if (n > 1)
+        for (D j(5); j.v < 7; ++j.v) co_yield live;
+    co_yield live;
+}
+struct G { G() { ++live; } ~G() { --live; } };
+Gen bare_guard() {
+    { G gd; co_yield live; }
+    co_yield live;
+}
+Gen arrays() {
+    D ds[2] = {D(1), D(2)};
+    co_yield (ds[0].self == &ds[0] && ds[1].self == &ds[1]) ? ds[1].v : -1;
+}
+int main() {
+    {
+        Gen a = loop(3);
+        if (a.next() != 10) return 50;   // one D alive while suspended
+        if (a.next() != 11) return 51;   // the previous iteration's D died
+        if (a.next() != 12) return 52;
+        if (a.next() != 0) return 53;    // none after the loop
+    }
+    if (ctors != 3 || dtors != 3) return 54;
+    ctors = dtors = 0;
+    {
+        Gen b = jumps();
+        if (b.next() != 1) return 55;    // `continue` destroyed d(0)
+        if (b.next() != 1) return 56;    // end of block destroyed d(1)
+        if (b.next() != 1) return 57;    // `break` destroyed d(2); last alive
+        if (b.next() != -1) return 58;   // `co_return` ran to final suspend
+    }
+    if (ctors != 4 || dtors != 4 || live != 0) return 59;
+    ctors = dtors = 0;
+    {
+        Gen u = unbraced_for(2);
+        if (u.next() != 1) return 61;    // the `for` sits in an `if` branch
+        if (u.next() != 1) return 62;
+        if (u.next() != 0) return 63;    // its init `j` died after the loop
+    }
+    if (ctors != 1 || dtors != 1) return 64;
+    {
+        Gen b = bare_guard();
+        if (b.next() != 1) return 65;    // `G gd;` is built where declared…
+        if (b.next() != 0) return 66;    // …and dies at its closing brace
+    }
+    {
+        Gen c = arrays();
+        if (c.next() != 2) return 60;    // elements built in the member
+    }
+    return 42;
+}

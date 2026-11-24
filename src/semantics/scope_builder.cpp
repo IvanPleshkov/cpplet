@@ -3911,6 +3911,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             bool mod_consteval = false;
             bool mod_constinit = false;
             bool mod_mutable = false;
+            bool mod_extern = false;
             for (std::size_t k = 0; k + 1 < node.children.size(); ++k) {
                 const Node& c = *node.children[k];
                 if (c.kind != NodeKind::TokenKw) continue;
@@ -3923,12 +3924,13 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     case KeywordId::Consteval:   mod_consteval    = true; break;
                     case KeywordId::Constinit:   mod_constinit    = true; break;
                     case KeywordId::Mutable:     mod_mutable      = true; break;
+                    case KeywordId::Extern:      mod_extern       = true; break;
                     default: break;
                 }
             }
             const bool any_mod = mod_virtual || mod_static || mod_thread_local
                 || mod_inline || mod_constexpr || mod_consteval
-                || mod_constinit || mod_mutable;
+                || mod_constinit || mod_mutable || mod_extern;
             // Collect any AttributeList siblings (`[[nodiscard]]`,
             // `[[deprecated("reason")]]`, …) — Tier 15 metafunction
             // `annotations_of` reads these. Borrowed pointers; the
@@ -3953,6 +3955,18 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         // returned reference to it is NOT a dangling-local
                         // (P2748 exemption — #594).
                         if ((mod_static || mod_thread_local) && !in_class
+                            && d->kind == DeclKind::Variable) {
+                            d->is_static_local = true;
+                        }
+                        // #2505 review r2 — a BLOCK-scope `extern T x;`
+                        // declares an object of static storage duration
+                        // ([basic.stc.static]), not an automatic one: the
+                        // same "outlives the frame" answer, so every reader
+                        // of the flag (the co_return implicit move, the
+                        // dangling-local check, lambda capture) agrees.
+                        if (mod_extern && current
+                            && (current->kind == ScopeKind::Function
+                                || current->kind == ScopeKind::Block)
                             && d->kind == DeclKind::Variable) {
                             d->is_static_local = true;
                         }

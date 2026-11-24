@@ -3196,6 +3196,17 @@ private:
     Function* prefer_definition_over_declaration(Function* target);
 
     IrNodePtr lower_binary_op(const Node& n);
+    // #2095 / #2505 — a `BinaryOp =` a desugaring synthesized from an
+    // INITIALIZATION (ast.h `is_init_assign`: lower_coroutines.cpp's
+    // frame stores) is lowered as the initialization it is, never through
+    // the assignment lowering: a reference member is BOUND, a class
+    // member is CONSTRUCTED in place (the store is lent to the
+    // initializer's producer), and a spilled local — whose right operand
+    // is its own `VarDecl` — is built by the declaration's own route
+    // (`lower_var_decl`, every initializer form) in a slot the frame
+    // member's store relocates in place. Null: not such a store, or a
+    // scalar one the ordinary lowering already gets right.
+    IrNodePtr lower_init_store(const Node& n);
     // #2300 T7d-4 review r2 — `this` is a prvalue ([expr.prim.this]/2):
     // an operator that needs an lvalue operand (an assignment, `++` /
     // `--`, built-in `&`) on it is ill-formed; reported at lowering.

@@ -1,0 +1,44 @@
+// #2095 — `std::unique_ptr<int> m = std::make_unique<int>(77); co_yield *m;`
+// trapped "null pointer deref": the spilled local's frame member was
+// not declared in the frame class's scope, so `*m` — now `*__frame->m`,
+// a local of a class TEMPLATE type whose `operator*` the resolver pinned
+// on the primary — could not re-find its instance operator through the
+// operand's type and lowered as the built-in `*` of a class object.
+#include <coroutine>
+#include <memory>
+#include <string>
+#include <vector>
+template <class T> struct Q { T v; T operator*() const { return v; } };
+struct Gen {
+    struct promise_type {
+        int current = -1;
+        Gen get_return_object() {
+            return Gen{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+int step(Gen& g) { g.h.resume(); return g.h.promise().current; }
+Gen g() {
+    std::unique_ptr<int> m = std::make_unique<int>(77);
+    Q<int> q{78};
+    std::string s = "a string long enough to leave the small buffer";
+    std::vector<int> v{1, 2, 3};
+    co_yield *m;
+    co_yield *q;
+    v.push_back(4);
+    co_yield (s.size() == 46 ? 1000 : 0) + (int)v.size() * 100 + s[2];
+}
+int main() {
+    Gen a = g();
+    if (step(a) != 77) return 50;   // `*m` on a std::unique_ptr local
+    if (step(a) != 78) return 51;   // `*q` on a class-template local
+    if (step(a) != 1515) return 52; // std::string / std::vector locals
+    return 42;
+}

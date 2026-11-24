@@ -1470,6 +1470,11 @@ struct Field {
     std::string_view name;
     TypePtr type = nullptr;
     SourceLocation start_loc{};
+    // #2095 — a coroutine frame's member for a spilled local: the local's
+    // own declaration constructs it, in place (`lower_init_store`), so the
+    // frame's implicit default constructor leaves it alone (ast.h
+    // `is_init_assign` on the member's VarDecl).
+    bool constructed_by_owner = false;
     // #1129 — the member's declared `const`, the ONE cv datum IR types
     // do not carry (`TypePtr` is cv-free by construction). [expr.ref]/6
     // needs it: `E1.E2` where E2 is a const member is a CONST xvalue

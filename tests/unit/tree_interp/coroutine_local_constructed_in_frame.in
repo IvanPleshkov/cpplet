@@ -1,0 +1,67 @@
+// #2095 — a coroutine local spilled into the frame is CONSTRUCTED in its
+// frame member by the declaration's own initializer, in the declaration's
+// own form, never stored there by an assignment:
+//   * `S t = S(7);` / `S u(9);` keep their self-pointer (the prvalue is
+//     built in the member, not imaged out of a temporary);
+//   * `D d(42);` is direct-initialisation, so an `explicit` constructor
+//     is a candidate;
+//   * a polymorphic local's vptr is written by its constructor, in place;
+//   * a class with a user `operator=` is not assigned to;
+//   * a local declared after a suspend point, or in a nested scope, too.
+#include <coroutine>
+struct S {
+    int buf[2]; int* p;
+    S(int a) : buf{a, a + 1}, p(buf) {}
+    S(const S& o) : buf{o.buf[0], o.buf[1]}, p(buf) {}
+    ~S() {}
+};
+struct E { int k; explicit E(int k) : k(k) {} };
+struct B { virtual int v() const { return 1; } };
+struct D : B { int k; D(int k) : k(k) {} int v() const override { return k; } };
+int assigns = 0;
+struct A {
+    int v;
+    A(int x) : v(x) {}
+    A(const A& o) : v(o.v) {}
+    A& operator=(const A& o) { ++assigns; v = o.v + 100; return *this; }
+};
+A mk(int x) { return A(x); }
+struct Gen {
+    struct promise_type {
+        int current = -1;
+        Gen get_return_object() {
+            return Gen{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+int step(Gen& g) { g.h.resume(); return g.h.promise().current; }
+Gen g() {
+    S t = S(7);
+    co_yield t.p == t.buf ? 1 : 0;
+    E e(42);
+    D d(5);
+    D d2{6};
+    A a = mk(3);
+    co_yield e.k;
+    co_yield d.v() * 10 + d2.v();
+    co_yield a.v + assigns;
+    { S u(9); co_yield u.p == u.buf ? u.p[1] : 0; }
+    co_yield t.p[1];
+}
+int main() {
+    Gen x = g();
+    if (step(x) != 1) return 50;    // `S t = S(7)` kept its self-pointer
+    if (step(x) != 42) return 51;   // `E e(42)` with an explicit ctor
+    if (step(x) != 56) return 52;   // polymorphic locals, `(…)` and `{…}`
+    if (step(x) != 3) return 53;    // no `operator=` on the frame member
+    if (step(x) != 10) return 54;   // nested-scope local after a suspend
+    if (step(x) != 8) return 55;    // still valid after four resumes
+    return 42;
+}

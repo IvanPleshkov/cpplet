@@ -1,0 +1,66 @@
+// #2505 — [dcl.fct.def.coroutine]/13: the frame's copy of a REFERENCE
+// parameter is a reference to the same object (bound, never assigned
+// through — `int& p` trapped "use of the reference member … before it is
+// bound", `const int& q` was refused "cannot assign to const variable");
+// a by-value parameter's copy is direct-initialised from an XVALUE
+// referring to it (one move, no copy). The same binding holds for a
+// reference LOCAL spilled across a suspend, and for `this` of a member
+// coroutine.
+#include <coroutine>
+int copies = 0, moves = 0;
+struct C {
+    int v;
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v) { ++copies; }
+    C(C&& o) : v(o.v) { o.v = -1; ++moves; }
+};
+struct Gen {
+    struct promise_type {
+        int current = -1;
+        Gen get_return_object() {
+            return Gen{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+int step(Gen& g) { g.h.resume(); return g.h.promise().current; }
+int gv = 5;
+Gen g(int& a, const int& b, int&& c, C byval, const C& cref, C&& cr) {
+    int& l = gv;
+    const int& lc = gv;
+    co_yield a + b + c;                  // 1 + 2 + 3
+    a = 100;
+    l = 30;
+    co_yield byval.v + cref.v + cr.v;    // 10 + 20 + 30
+    co_yield lc;
+}
+struct K {
+    int base = 40;
+    Gen run(int& r) { co_yield base + r; r = 7; co_yield base; }
+};
+int main() {
+    int a = 1, b = 2;
+    C c1(20), c2(30);
+    Gen x = g(a, b, 3, C(10), c1, static_cast<C&&>(c2));
+    if (step(x) != 6) return 50;     // reference params read through
+    if (step(x) != 60) return 51;    // class params: by value, `const&`, `&&`
+    if (a != 100) return 52;         // … and written through
+    if (step(x) != 30) return 53;    // a spilled `const int&` local
+    if (copies != 0) return 54;      // the by-value param is MOVED in
+    if (moves != 1) return 55;
+    if (c2.v != 30) return 56;       // `C&& cr` is a reference, not a move
+    K k;
+    int r = 2;
+    Gen y = k.run(r);
+    if (step(y) != 42) return 57;    // `this` and an `int&` of a member
+    k.base = 9;
+    if (step(y) != 9) return 58;
+    if (r != 7) return 59;
+    return 42;
+}

@@ -4607,6 +4607,15 @@ private:
             collect_lends(ch, fd, ft);
         }
     }
+    // #2095 — `ExprBlock{ …; read(slot) }` whose tail is the relocating
+    // read of a slot (`Variable::relocated_by_read`).
+    static bool relocating_read_of_slot(const IrNode& e) {
+        const IrNode* t = &e;
+        if (t->kind == IrKind::ExprBlock && !t->children.empty()) t = t->children.back().get();
+        if (!t || t->kind != IrKind::LValueToRValue || t->children.size() != 1) return false;
+        const IrNode* v = t->children[0].get();
+        return v && v->kind == IrKind::VarRef && v->var_ref && v->var_ref->relocated_by_read;
+    }
     // Does `e` have a producer `collect_lends` would lend to?
     static bool has_producer(const IrNode* e, TypePtr dt) {
         return ir::result_lend::has_producer(e, dt);
@@ -9363,7 +9372,13 @@ private:
                 // result object, [dcl.init.general]/16.6.1 — and a pure
                 // place, so the order is unobservable) and lent to the
                 // producer (`KAssignLend`).
-                if (!lhs.flag && lhs.type && lhs.type->kind == TypeKind::Struct
+                // #2095 — and an ARRAY whose initializer is the relocating
+                // read of a slot (a coroutine's spilled array local): the
+                // slot is lent the member, so its elements are built there.
+                if (!lhs.flag && lhs.type
+                    && (lhs.type->kind == TypeKind::Struct
+                        || (lhs.type->kind == TypeKind::Array && n.children[1]
+                            && relocating_read_of_slot(*n.children[1])))
                     && n.children[0] && n.children[1]
                     && has_producer(n.children[1].get(), lhs.type)
                     && pure_place(*n.children[0])) {

@@ -226,6 +226,10 @@ struct Checker {
 
     void check_mutation(const Node& op, Scope* s, bool in_const_method,
                         const char* verb) const {
+        // #2505 — a desugared INITIALIZATION spelled `=` (ast.h
+        // `is_init_assign`: a coroutine frame's copy of a `const T&`
+        // parameter) binds or constructs its target; it mutates nothing.
+        if (op.is_init_assign) return;
         if (deduced_mutations_only) {
             // The tree still holds a lambda's ORIGINAL body next to its
             // hoisted closure `operator()` (both are walked), so a `[*this]`

@@ -170,8 +170,10 @@ struct Declaration {
     std::string_view deleted_reason;
     bool is_static_member = false;          // `static` member of a class
     bool is_static_local = false;           // `static`/`thread_local` local
-                                             // variable (function/block
-                                             // scope) — outlives the frame
+                                             // variable, or a block-scope
+                                             // `extern` one (function/block
+                                             // scope) — outlives the frame:
+                                             // NOT automatic storage
     bool is_mutable_member = false;         // `mutable` data member
     bool is_inline = false;
     bool is_constexpr = false;

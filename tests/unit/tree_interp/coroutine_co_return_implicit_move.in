@@ -1,0 +1,50 @@
+// #2505 — [class.copy.elision]/3, [expr.prim.id.unqual]/4: the operand
+// of `co_return x;` naming an implicitly movable entity (an automatic
+// object, or an rvalue reference, of the coroutine's body or parameter
+// list) is an xvalue, so `return_value(int&&)` is picked over
+// `return_value(const int&)`. An lvalue reference is not movable — nor
+// is `auto&& r = lvalue;` (it deduces `int&`) or a reference spelled
+// through an alias (review round 2, F1; the standard is the oracle here:
+// Apple clang 16 moves the `auto&&` one, unlike its own `return r;`),
+// nor a block-scope `extern` name, which has static storage (round 3).
+#include <coroutine>
+struct Task {
+    struct promise_type {
+        int k = 0;
+        Task get_return_object() {
+            return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_value(int&&) { k = 2; }
+        void return_value(const int&) { k = 1; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+Task by_rref_param(int&& r) { co_return r; }
+Task by_lref_param(int& r) { co_return r; }
+Task by_value_param(int v) { co_return v; }
+Task by_rref_local(int i) { int&& r = static_cast<int&&>(i); co_return r; }
+Task by_lref_local(int j) { int& r = j; co_return (r); }
+Task by_local(int j) { int l = j; co_await std::suspend_never(); co_return (l); }
+int gi = 1;
+using LR = int&;
+Task by_auto_rref_of_lvalue() { auto&& r = gi; co_return r; }
+Task by_alias_lref() { LR r = gi; co_return r; }
+int ge = 1;
+Task by_block_extern() { extern int ge; co_return ge; }   // static storage
+int k_of(Task t) { int k = t.h.promise().k; t.h.destroy(); return k; }
+int main() {
+    int i = 0;
+    if (k_of(by_rref_param(5)) != 2) return 50;
+    if (k_of(by_lref_param(i)) != 1) return 51;
+    if (k_of(by_value_param(5)) != 2) return 52;
+    if (k_of(by_rref_local(5)) != 2) return 53;
+    if (k_of(by_lref_local(5)) != 1) return 54;
+    if (k_of(by_local(5)) != 2) return 55;
+    if (k_of(by_auto_rref_of_lvalue()) != 1) return 56;
+    if (k_of(by_alias_lref()) != 1) return 57;
+    if (k_of(by_block_extern()) != 1) return 58;
+    return 42;
+}

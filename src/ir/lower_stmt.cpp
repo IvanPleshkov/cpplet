@@ -3559,6 +3559,32 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
         && n.children[0]->kind == NodeKind::AttributeList) {
         return make_node(IrKind::Block, n);
     }
+    // #2095 — the end of a coroutine local's lifetime (ast.h
+    // `ends_spilled_local`). A spilled local (`__frame->member`) is
+    // destroyed in its member, as its declaration's scope exit would
+    // have; a reference member destroys nothing, and a local that stayed
+    // a plain local (`NameRef`) is destroyed by its own scope.
+    if (n.ends_spilled_local) {
+        if (n.children.size() != 1 || !n.children[0]
+            || n.children[0]->kind != NodeKind::MemberAccess)
+            return make_node(IrKind::Block, n);
+        const Node& place_n = *n.children[0];
+        IrNodePtr place = lower_expr(place_n);
+        if (!place || !place->type || place->type->kind != TypeKind::Struct
+            || !place->type->class_def)
+            return make_node(IrKind::Block, n);
+        Class* cls = place->type->class_def;
+        Function* dtor = find_dtor(cls);
+        if (!dtor) return make_node(IrKind::Block, n);
+        TypePtr t = place->type;
+        bool first = true;
+        auto lv = [&]() -> IrNodePtr {
+            if (first) { first = false; return std::move(place); }
+            return lower_expr(place_n);
+        };
+        IrNodePtr d = build_complete_destruction(cls, t, dtor, lv, n);
+        return d ? std::move(d) : make_node(IrKind::Block, n);
+    }
     // Full-expression temp destruction (#460 follow-up): class-typed
     // prvalues materialised inside a bare expression statement
     // (assignment RHS, discarded call result, receiver of a method

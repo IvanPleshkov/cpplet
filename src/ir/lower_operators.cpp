@@ -1380,7 +1380,116 @@ IrNodePtr Lowerer::refuse_this_as_lvalue(const Node& op, const Node& operand) {
     return placeholder(op, message);
 }
 
+IrNodePtr Lowerer::lower_init_store(const Node& n) {
+    if (!n.is_init_assign || n.punct_id != PunctuatorId::Assign
+        || n.children.size() < 2 || !n.children[0] || !n.children[1])
+        return nullptr;
+    const Node& place_n = *n.children[0];
+    const Node& init_n = *n.children[1];
+    const bool spilled_decl = init_n.kind == NodeKind::VarDecl;
+    IrNodePtr place = lower_expr(place_n);
+    if (!place || !place->type)
+        return placeholder(n, "frame initialization: the member did not lower");
+    TypePtr dt = place->type;
+    const bool ref_member = dt->kind == TypeKind::Reference;
+    const bool class_member = dt->kind == TypeKind::Struct && dt->class_def;
+    // A scalar member initialised from an expression: the store IS its
+    // initialization, and the ordinary lowering (with its conversions)
+    // emits it.
+    if (!spilled_decl && !ref_member && !class_member) return nullptr;
+
+    IrNodePtr rhs;
+    // A bare `T x;` of a non-class type: default-initialisation constructs
+    // nothing ([dcl.init]/7), and reading its indeterminate value back
+    // for the store would trap — the member is left as the frame made it.
+    if (spilled_decl && (init_n.children.size() < 3 || !init_n.children[2])
+        && !class_member) {
+        auto noop = make_node(IrKind::IntConst, n);
+        noop->int_value = 0;
+        noop->type = module_->types.void_t();
+        return noop;
+    }
+    if (spilled_decl) {
+        // A spilled local `T x = e;` (any initializer form):
+        // the declaration's own lowering builds `x`, and the frame
+        // member takes it. The member is the object's one owner, so
+        // `x` is not destroyed at scope exit; for a class `x` is the
+        // relocating read's slot (`Variable::relocated_by_read`), which
+        // the constructing store lends the member's address — `x` is
+        // BUILT in the member ([dcl.init]/17.6.1), never imaged into it.
+        IrNodePtr decl = lower_var_decl(init_n);
+        Variable* x = nullptr;
+        if (current_fn_)
+            for (auto it = current_fn_->locals.rbegin();
+                 it != current_fn_->locals.rend(); ++it)
+                if (*it && (*it)->ast_back == &init_n && !(*it)->is_temp) {
+                    x = it->get();
+                    break;
+                }
+        if (!decl)
+            return placeholder(n, "frame initialization: the spilled local did not lower");
+        if (decl->kind == IrKind::Placeholder) return decl;
+        if (!x || !x->type)
+            return placeholder(n, "frame initialization: the spilled local did not lower");
+        unregister_temp(x);
+        auto vr = make_node(IrKind::VarRef, init_n);
+        vr->var_ref = x;
+        vr->type = x->type;
+        IrNodePtr val;
+        if (ref_member) {
+            // `T& r = e;` — the member is bound to what `r` is bound to.
+            val = bind_ref(std::move(vr), dt, init_n, RefBind::SameObject,
+                           /*a reference member of a synthesized frame: no spelled bit-field*/ nullptr);
+        } else if (dt->kind == TypeKind::Array) {
+            // An array local is BUILT in the member like a class one: the
+            // slot is the relocating read's (`relocated_by_read`), which
+            // the constructing store lends the member (cps_interp
+            // `relocating_read_of_slot`) — so a constructor-established
+            // `this` of an element names the member (#2095 review F2).
+            x->relocated_by_read = true;
+            // An array local: its value, read whole — never decayed to a
+            // pointer to its first element.
+            auto rd = make_node(IrKind::LValueToRValue, init_n);
+            rd->type = x->type;
+            rd->children.push_back(std::move(vr));
+            val = std::move(rd);
+        } else {
+            if (class_member && x->type == dt) x->relocated_by_read = true;
+            val = to_rvalue(std::move(vr));
+        }
+        if (!val) return placeholder(n, "frame initialization: the spilled local did not lower");
+        auto eb = make_node(IrKind::ExprBlock, n);
+        eb->type = val->type;
+        eb->children.push_back(std::move(decl));
+        eb->children.push_back(std::move(val));
+        rhs = std::move(eb);
+    } else if (ref_member) {
+        // [dcl.fct.def.coroutine]/13 — the copy of a reference parameter
+        // is a reference to the same object: bind it, never store through.
+        rhs = bind_ref(lower_expr(init_n), dt, init_n, RefBind::Initialise,
+                       /*a reference member of a synthesized frame: no spelled bit-field*/ nullptr);
+    } else {
+        // A class member initialised from an expression (a parameter's
+        // copy, a spilled awaiter): constructed from it, as an
+        // aggregate's element is — the funnel builds the object in an
+        // unregistered slot the store relocates in place.
+        rhs = own_into(lower_expr(init_n), dt, init_n, ConsumerKind::AssignRhs,
+                       SlotPolicy::ConsumerOwns)
+                  .as_value(*this, init_n);
+    }
+    if (!rhs) return placeholder(n, "frame initialization: the initializer did not lower");
+    if (rhs->kind == IrKind::Placeholder) return rhs;
+    auto out = make_node(IrKind::Assign, n);
+    out->type = dt;
+    out->children.push_back(std::move(place));
+    out->children.push_back(std::move(rhs));
+    // A CONSTRUCTING store (ir.h `trivial_bitwise` 0, #2070).
+    return out;
+}
+
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
+    if (n.is_init_assign)
+        if (IrNodePtr r = lower_init_store(n)) return r;
     if (rules::is_assign_punct(n.punct_id) && !n.children.empty() && n.children[0])
         if (IrNodePtr r = refuse_this_as_lvalue(n, *n.children[0])) return r;
     if (n.call_proven_unviable && constexpr_if_depth_ == 0) {
