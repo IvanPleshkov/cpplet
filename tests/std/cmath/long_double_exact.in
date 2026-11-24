@@ -5,9 +5,43 @@
 // binary64's range, or a subnormal x87 value, so a binary64 round trip
 // fails each check. The values are glibc's (bit-exact on x86-64 for
 // every one of these functions, tools/softmath-oracle.sh `glibc`).
+// aarch64 (#2300 T6 S6): `long double` is binary128 (113 bits, subnormal
+// down to 2^-16494), so the format's own constants are spelled per
+// format below; the checks are the same. That arm's values are glibc's
+// on aarch64 (aarch64-linux-gnu-g++ under qemu: 42), where an
+// out-of-range llround / llrint saturates by sign (glibc's ldbl-128
+// code) and FP_ILOGB0 is -INT_MAX (glibc's generic bits/fp-logb.h).
 #include <cfloat>
 #include <climits>
 #include <cmath>
+
+#if __LDBL_MANT_DIG__ == 64            // x87 double-extended
+#define LD_FREXP_MAX 0xf.fffffffffffffffp-4L
+#define LD_EPS_UP 0x1p-63L             // one ulp above 1
+#define LD_EPS_DOWN 0x1p-64L           // one ulp below 1
+#define LD_TRUE_MIN 0x1p-16445L
+#define LD_SQRT2 0xb504f333f9de6484p-63L
+#define LD_SQRT_TRUE_MIN 0xb504f333f9de6484p-8286L
+#define LD_FMA_PRODUCT -0x1p-126L      // -(LD_EPS_UP^2)
+#define LD_LLROUND_2P63 LLONG_MIN      // the x86 integer indefinite
+#define LD_LLRINT_NAN LLONG_MIN
+#define LD_ILOGB0 INT_MIN              // FP_ILOGB0: glibc's x86 choice
+#define LD_FMAX_NZ_Z_NEG 0             // fmaxl of equal operands: y
+#elif __LDBL_MANT_DIG__ == 113         // binary128
+#define LD_FREXP_MAX 0x1.ffffffffffffffffffffffffffffp-1L
+#define LD_EPS_UP 0x1p-112L
+#define LD_EPS_DOWN 0x1p-113L
+#define LD_TRUE_MIN 0x1p-16494L
+#define LD_SQRT2 0x1.6a09e667f3bcc908b2fb1366ea95p+0L
+#define LD_SQRT_TRUE_MIN 0x1p-8247L    // 2^-16494 has an even exponent
+#define LD_FMA_PRODUCT -0x1p-224L
+#define LD_LLROUND_2P63 LLONG_MAX      // saturated by sign
+#define LD_LLRINT_NAN LLONG_MAX        // a NaN's too, by its sign
+#define LD_ILOGB0 (-INT_MAX)           // FP_ILOGB0: glibc's generic choice
+#define LD_FMAX_NZ_Z_NEG 1             // fmaxl of equal operands: x
+#else
+#error "no expectation for this target's long double"
+#endif
 
 int main() {
     const long double inf = __builtin_huge_vall();
@@ -25,49 +59,50 @@ int main() {
     if (std::scalbn(0x1p-16445L, 16445 + 16383) != 0x1p16383L) return 58;
     int e = 0;
     if (std::frexp(0x1p-16445L, &e) != 0.5L || e != -16444) return 59;
-    if (std::frexp(LDBL_MAX, &e) != 0xf.fffffffffffffffp-4L || e != 16384) return 60;
-    // 61..63: logb / ilogb, FP_ILOGB0 = INT_MIN (glibc)
+    if (std::frexp(LDBL_MAX, &e) != LD_FREXP_MAX || e != 16384) return 60;
+    // 61..63: logb / ilogb, FP_ILOGB0 (glibc's: INT_MIN on x86, -INT_MAX on aarch64)
     if (std::logb(0x1p-16445L) != -16445.0L) return 61;
     if (std::ilogb(0x3p-16440L) != -16439) return 62;
-    if (std::ilogb(0.0L) != INT_MIN) return 63;
+    if (std::ilogb(0.0L) != LD_ILOGB0) return 63;
     // 64: modf keeps all 64 bits of both parts
     long double ip = 0;
     if (std::modf(-x, &ip) != -0.75L || ip != -4503599627370496.0L) return 64;
-    // 65..69: one x87 ulp at a time
-    if (std::nextafter(1.0L, 2.0L) != 1.0L + 0x1p-63L) return 65;
-    if (std::nextafter(1.0L, 0.0L) != 1.0L - 0x1p-64L) return 66;
-    if (std::nextafter(0.0L, -1.0L) != -0x1p-16445L) return 67;
+    // 65..69: one ulp at a time
+    if (std::nextafter(1.0L, 2.0L) != 1.0L + LD_EPS_UP) return 65;
+    if (std::nextafter(1.0L, 0.0L) != 1.0L - LD_EPS_DOWN) return 66;
+    if (std::nextafter(0.0L, -1.0L) != -LD_TRUE_MIN) return 67;
     if (std::nexttoward(LDBL_MAX, inf) != inf) return 68;
-    if (std::nextup(-0x1p-16445L) != 0.0L || !std::signbit(std::nextup(-0x1p-16445L))) return 69;
-    // 70, 71: sqrt correctly rounded to 64 bits, a subnormal operand
-    if (std::sqrt(2.0L) != 0xb504f333f9de6484p-63L) return 70;
-    if (std::sqrt(0x1p-16445L) != 0xb504f333f9de6484p-8286L) return 71;
-    // 72: fma rounds once: (1 + 2^-63)(1 - 2^-63) - 1 = -2^-126 exactly
-    if (std::fma(1.0L + 0x1p-63L, 1.0L - 0x1p-63L, -1.0L) != -0x1p-126L) return 72;
+    if (std::nextup(-LD_TRUE_MIN) != 0.0L || !std::signbit(std::nextup(-LD_TRUE_MIN))) return 69;
+    // 70, 71: sqrt correctly rounded to the format, a subnormal operand
+    if (std::sqrt(2.0L) != LD_SQRT2) return 70;
+    if (std::sqrt(LD_TRUE_MIN) != LD_SQRT_TRUE_MIN) return 71;
+    // 72: fma rounds once: (1 + e)(1 - e) - 1 = -e^2 exactly
+    if (std::fma(1.0L + LD_EPS_UP, 1.0L - LD_EPS_UP, -1.0L) != LD_FMA_PRODUCT) return 72;
     // 73..76: fmod / remainder / remquo with an exponent gap of 16000
     if (std::fmod(0x1p16000L, 3.0L) != 1.0L || std::fmod(0x1p16000L, 7.0L) != 2.0L) return 73;
     if (std::remainder(0x1p16000L, 7.0L) != 2.0L || std::remainder(7.0L, 2.0L) != -1.0L) return 74;
     int q = 0;
     if (std::remquo(0x1p16000L, 3.0L, &q) != 1.0L || q != 5) return 75;
     if (std::remquo(-29.0L, 3.0L, &q) != 1.0L || q != -2) return 76;
-    // 77..80: min / max / dim, signed zeros and NaNs (glibc's fmaxl
-    // returns y of two equal operands, fminl x)
-    if (std::signbit(std::fmax(-0.0L, 0.0L)) || !std::signbit(std::fmin(-0.0L, 0.0L))) return 77;
+    // 77..80: min / max / dim, signed zeros and NaNs (glibc's x87 fmaxl
+    // returns y of two equal operands, fminl x; its ldbl-128 code x both)
+    if (std::signbit(std::fmax(-0.0L, 0.0L)) != LD_FMAX_NZ_Z_NEG
+        || !std::signbit(std::fmin(-0.0L, 0.0L))) return 77;
     if (std::fmin(std::nanl(""), 1.0L) != 1.0L || std::fmax(2.0L, std::nanl("")) != 2.0L) return 78;
     if (std::fdim(2.0L, 3.0L) != 0.0L || std::fdim(1e4932L, -1e4932L) != inf) return 79;
     if (std::signbit(std::fmaximum(-0.0L, 0.0L)) || !std::isnan(std::fminimum(std::nanl(""), 1.0L))
         || std::fmaximum_num(std::nanl(""), 1.0L) != 1.0L || std::fmaximum_mag(-3.0L, 2.0L) != -3.0L
         || std::fminimum_mag(-3.0L, 2.0L) != 2.0L) return 80;
-    // 81..84: classification of x87 values (subnormal below 2^-16382)
+    // 81..84: classification (subnormal below 2^-16382 in both formats)
     if (std::fpclassify(LDBL_TRUE_MIN) != FP_SUBNORMAL || std::fpclassify(LDBL_MIN) != FP_NORMAL) return 81;
     if (std::fpclassify(-0.0L) != FP_ZERO || std::fpclassify(-inf) != FP_INFINITE
         || std::fpclassify(std::nanl("")) != FP_NAN) return 82;
     if (!std::isnormal(0x1p-16000L) || std::isfinite(inf) || !std::isinf(-inf) || std::isnan(LDBL_MAX)) return 83;
     if (!std::signbit(-std::nanl("")) || !std::isunordered(1.0L, std::nanl("")) || std::isgreater(std::nanl(""), 1.0L)) return 84;
     // 85, 86: integer conversions round in long double (out of range: the
-    // x86 integer indefinite)
+    // x86 integer indefinite; binary128 saturates by sign)
     if (std::llrint(4611686018427387904.5L) != 4611686018427387904LL || std::lround(-2.5L) != -3) return 85;
-    if (std::llround(0x1p63L) != LLONG_MIN || std::llrint(std::nanl("")) != LLONG_MIN) return 86;
+    if (std::llround(0x1p63L) != LD_LLROUND_2P63 || std::llrint(std::nanl("")) != LD_LLRINT_NAN) return 86;
     // 87: copysign / fabs are bit operations
     if (!std::signbit(std::copysign(std::nanl(""), -1.0L)) || !std::isnan(std::copysign(std::nanl(""), -1.0L))
         || std::signbit(std::fabs(-0.0L))) return 87;
