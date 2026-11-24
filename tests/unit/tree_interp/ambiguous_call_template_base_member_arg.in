@@ -1,0 +1,40 @@
+// #2300 T6 S6 review8: an argument name inside a class whose base is a class
+// template instance names the BASE's member ([class.member.lookup]), not an
+// outer variable. validate_ambiguous_calls runs before instantiate_all, so it
+// must not type `x` as the global `long x` (a tie of f(int) / f(unsigned)).
+long x = 5;
+int f(int) { return 10; }
+int f(unsigned) { return 11; }
+int g(int) { return 20; }
+int g(bool) { return 21; }
+template <class T> struct B { T x = 1; };
+struct D : B<int> {                      // mem-initializer
+    int v;
+    D() : v(f(x)) {}
+};
+struct E : B<unsigned> {                 // member function body
+    int m() { return f(x); }
+};
+struct L : B<int> {                      // [this] lambda in a constructor
+    int v;
+    L() { v = [this] { return f(x); }(); }
+};
+struct K : B<bool> {                     // out-of-class definition
+    int m();
+};
+int K::m() { return g(x); }
+struct N : B<int> {                      // nested lambdas in a default member initializer
+    int v = [this] { return [this] { return f(x); }(); }();
+};
+template <class U> struct C : B<int> {  // lambda in a class TEMPLATE's member initializer
+    int v = [this] { return f(x); }();
+};
+int main() {
+    if (D{}.v != 10) return 50;
+    if (E{}.m() != 11) return 51;
+    if (L{}.v != 10) return 52;
+    if (K{}.m() != 21) return 53;
+    if (N{}.v != 10) return 54;
+    if (C<char>{}.v != 10) return 55;
+    return 42;
+}

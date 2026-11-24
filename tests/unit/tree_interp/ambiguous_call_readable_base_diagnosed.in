@@ -1,0 +1,15 @@
+// #2300 T6 S6 review8 r2: the ambiguity pass declines an argument name only
+// when a base it cannot read yet might declare it. A plain base, and a class
+// template base no pattern of which declares such a member, are readable: `x` is
+// the global `long x`, and f(int) / f(long long) is ambiguous (g++, clang).
+long x = 5;
+int f(int) { return 10; }
+int f(long long) { return 11; }
+struct P {};
+template <class T> struct Q {};
+template <class T> struct R : P {};     // a template with a plain base of its own
+template <> struct R<char> {};          // and a specialisation that has no `x` either
+struct D : P { int run() { return f(x); } };
+struct E : Q<int> { int run() { return f(x); } };
+struct G : R<int> { int run() { return f(x); } };
+int main() { return 42; }

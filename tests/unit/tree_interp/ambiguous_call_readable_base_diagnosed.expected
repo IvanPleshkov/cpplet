@@ -1,0 +1,3 @@
+<unknown>:12:35: error: call to 'f' is ambiguous
+<unknown>:13:40: error: call to 'f' is ambiguous
+<unknown>:14:40: error: call to 'f' is ambiguous

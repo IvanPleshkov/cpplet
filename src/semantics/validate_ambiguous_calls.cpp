@@ -10,12 +10,14 @@
 #include "semantics/object_class.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -130,11 +132,141 @@ using ast_helpers::peel_parens;   // #1052 D1 — one definition
 // that is not `BuiltinType` alike.
 using ast_helpers::peel_cv;
 
+// A class head that names a base: `using Base::f;` can then merge base
+// members into the derived overload set, and a base declaration of the
+// name can be hidden rather than overloaded. Neither is modelled here.
+bool has_base(const Declaration& cls) {
+    const Node* n = cls.ast_node;
+    if (!n) return true;
+    for (const auto& c : n->children) {
+        if (c && (c->kind == NodeKind::BaseSpec
+                  || c->kind == NodeKind::BaseSpecList)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool bases_readable(const Declaration* cls, std::string_view name,
+                    const SymbolTable& st, int depth = 0);
+
+// The class body of a class-template pattern (a primary or a partial
+// specialisation sits under its TemplateParams scope; an explicit
+// specialisation's introduced scope is the class itself).
+const Scope* pattern_body(const Declaration* d) {
+    if (!d || !d->introduced_scope) return nullptr;
+    if (const Scope* b =
+            scope_pred::class_body_of_template_params(d->introduced_scope)) {
+        return b;
+    }
+    return d->introduced_scope->kind == ScopeKind::Class ? d->introduced_scope
+                                                         : nullptr;
+}
+
+// No instance of the class template `primary` can supply `name`: neither
+// its primary nor any of its partial / explicit specialisations declares
+// it, and every base each of them names is itself readable for `name`
+// (review8 r3 l1-l3: a primary with a plain base, a non-matching
+// specialisation). A specialisation whose head is qualified is not
+// recorded against the primary, so its existence alone declines.
+bool template_cannot_supply(const Declaration* primary, std::string_view name,
+                            const SymbolTable& st, int depth) {
+    if (!st.qualified_specializations_named(primary->name).empty()) {
+        return false;
+    }
+    auto pattern_ok = [&](const Declaration* d) {
+        const Scope* body = pattern_body(d);
+        return body && !body->find_direct(name)
+               && bases_readable(d, name, st, depth + 1);
+    };
+    if (!pattern_ok(primary)) return false;
+    for (const Declaration* sp : st.specializations_of(primary)) {
+        if (!pattern_ok(sp)) return false;
+    }
+    return true;
+}
+
+// Every base of `cls`, transitively, is one ordinary lookup reads for
+// `name` before instantiation: a resolved, non-template class with its own
+// scope; or a class TEMPLATE (a template-id base is recorded as its
+// primary, which has no instance scope until `instantiate_all`) that
+// provably cannot supply `name` in any instance (`template_cannot_supply`;
+// review8 r2 k4: `struct D : B<int>` with an empty `B` keeps the diagnosis
+// of `f(x)`). A class head naming a base
+// scope_builder left unresolved (an empty `bases`) is not readable.
+bool bases_readable(const Declaration* cls, std::string_view name,
+                    const SymbolTable& st, int depth) {
+    if (!cls || depth > 64) return false;
+    if (cls->bases.empty()) return !has_base(*cls);
+    for (const Declaration* b : cls->bases) {
+        if (!b || b->is_specialization || b->is_dependent
+            || !b->introduced_scope) {
+            return false;
+        }
+        if (b->is_template) {
+            if (!template_cannot_supply(b, name, st, depth)) return false;
+            continue;
+        }
+        if (!bases_readable(b, name, st, depth + 1)) return false;
+    }
+    return true;
+}
+
+// #2300 T6 S6 review8 r2 — the class a hoisted closure was written in when
+// it was written OUTSIDE every block (a default member initializer, a
+// mem-initializer, a default argument), keyed by the closure's name
+// (`lower_lambdas` tags the LambdaExpr with it). Such a closure has no
+// `lambda_enclosing` (that edge records a block), yet its body's names are
+// looked up in that class ([expr.prim.lambda.closure]/… — the lambda's
+// enclosing scope).
+using ClosureHomes = std::unordered_map<std::string_view, Scope*>;
+
+void collect_closure_homes(const Node& n, Scope* cls, bool in_block,
+                           const SymbolTable& st, ClosureHomes& out) {
+    if (n.kind == NodeKind::LambdaExpr && !n.text.empty() && cls && !in_block) {
+        out.emplace(n.text, cls);
+    }
+    Scope* next_cls = cls;
+    bool next_in_block = in_block;
+    if (n.kind == NodeKind::ClassDecl) {
+        const Scope* sc = st.scope_for(&n);
+        next_cls = (sc && sc->kind == ScopeKind::Class)
+                       ? const_cast<Scope*>(sc) : nullptr;
+        next_in_block = false;
+    } else if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::CtorDef) {
+        // An out-of-class member definition (`int D::m(int a = [] { … }())`,
+        // r3 c5) sits at namespace scope; its function scope's chain reaches
+        // the class it belongs to.
+        for (const Scope* fs = st.scope_for(&n); fs; fs = fs->parent) {
+            if (fs->kind == ScopeKind::Class) {
+                next_cls = const_cast<Scope*>(fs);
+                break;
+            }
+        }
+    } else if (n.kind == NodeKind::Block) {
+        next_in_block = true;
+    }
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        // A lambda's own body is not a block of the enclosing function: a
+        // lambda nested in a default-member-initializer / default-argument
+        // lambda is still homed in the class (r3 c17).
+        if (n.kind == NodeKind::LambdaExpr && c->kind == NodeKind::Block) {
+            for (const auto& g : c->children) {
+                if (g) collect_closure_homes(*g, next_cls, next_in_block, st, out);
+            }
+            continue;
+        }
+        collect_closure_homes(*c, next_cls, next_in_block, st, out);
+    }
+}
+
 // The type of an argument expression, when the pass can name it exactly.
 // Literals carry their suffix in `type_modifiers` / `keyword_id`; a plain
 // identifier must resolve to exactly one variable or parameter whose
 // declared type is one of the accepted fundamental types.
-bool arg_type(const Node* e, Scope* from, const SymbolTable& st, Arith& out) {
+bool arg_type(const Node* e, Scope* from, const SymbolTable& st,
+              const ClosureHomes& homes, Arith& out) {
     e = peel_parens(e);
     if (!e) return false;
     switch (e->kind) {
@@ -194,6 +326,47 @@ bool arg_type(const Node* e, Scope* from, const SymbolTable& st, Arith& out) {
                 return false;
             }
             if (d->children.empty()) return false;
+            // [class.member.lookup]: a name used inside a class is looked
+            // up in the class and its bases before any enclosing scope. This
+            // pass runs before `instantiate_all`, so a base the walk cannot
+            // read yet — a template-id such as `B<int>` (recorded as its
+            // primary), a specialisation, a dependent or unresolved base —
+            // may declare the name, and the ordinary lookup above steps past
+            // it to an outer variable (t6s6 review8 tb2: `struct D : B<int>
+            // { D() : v(f(x)) {} };` was refused as ambiguous with the
+            // base's `int x` meant). A plain base with a built scope IS
+            // searched by that lookup, so a class whose bases are all plain
+            // is still judged (review8 r2 k13: `struct D : B {}` keeps its
+            // diagnosis). A hoisted closure class continues at the block
+            // the lambda was written in (`lambda_enclosing`, as lookup
+            // does — tb13); the edge is taken WITHOUT lookup's capture /
+            // declared-after rules (lookup.h `LambdaEdgeWalk`), which can
+            // only make this walk cross more classes and so decline more.
+            // A closure written outside every block (a default member
+            // initializer, a mem-initializer, a default argument) continues
+            // at the class it was written in (`ClosureHomes`, r2 n15e-h).
+            if (var->owning_scope) {
+                for (const Scope* sc = from; sc && sc != var->owning_scope;) {
+                    const Scope* next = sc->parent;
+                    if (sc->kind == ScopeKind::Class) {
+                        if (!sc->owning_decl
+                            || !bases_readable(sc->owning_decl, e->text, st)) {
+                            return false;
+                        }
+                        // The class home is the innermost: a lambda in a
+                        // LOCAL class's member initializer also has a
+                        // `lambda_enclosing` block outside that class
+                        // (r3 c1 / c18).
+                        auto h = homes.find(sc->owning_decl->name);
+                        if (h != homes.end()) {
+                            next = h->second;
+                        } else if (sc->lambda_enclosing) {
+                            next = sc->lambda_enclosing;
+                        }
+                    }
+                    sc = next;
+                }
+            }
             return classify_arith(peel_cv(d->children[0].get()), out);
         }
         default:
@@ -256,11 +429,12 @@ bool better(const Candidate& a, const Candidate& b) {
 // callee's overload set: `lookup` hands back a view into scratch storage,
 // so the candidate list must be taken after the last per-argument lookup.
 bool collect_args(const Node& arglist, Scope* s, const SymbolTable& st,
+                  const ClosureHomes& homes,
                   std::vector<Arith>& args) {
     for (const auto& a : arglist.children) {
         if (!a) return false;
         Arith t;
-        if (!arg_type(a.get(), s, st, t)) return false;
+        if (!arg_type(a.get(), s, st, homes, t)) return false;
         args.push_back(t);
     }
     return !args.empty();   // no arguments, no conversions to disagree about
@@ -338,21 +512,6 @@ void judge(const Node& where, std::string_view name,
                "call to '" + std::string(name) + "' is ambiguous");
 }
 
-// A class head that names a base: `using Base::f;` can then merge base
-// members into the derived overload set, and a base declaration of the
-// name can be hidden rather than overloaded. Neither is modelled here.
-bool has_base(const Declaration& cls) {
-    const Node* n = cls.ast_node;
-    if (!n) return true;
-    for (const auto& c : n->children) {
-        if (c && (c->kind == NodeKind::BaseSpec
-                  || c->kind == NodeKind::BaseSpecList)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // `obj.g(a, b)` / `p->g(a, b)`. The candidate set is the receiver class's
 // own declarations of the name ([class.member.lookup]) — the receiver must
 // therefore be a base-less, non-template class, so that set is complete.
@@ -360,6 +519,7 @@ bool has_base(const Declaration& cls) {
 // which makes the implicit object argument's conversion sequence identical
 // across the set and leaves the written arguments to order the call.
 void check_member_call(const Node& access, const Node& arglist, Scope* s,
+                       const ClosureHomes& homes,
                        SymbolTable& st, Diagnostics& diag) {
     const bool arrow = access.punct_id == PunctuatorId::Arrow;
     if (!arrow && access.punct_id != PunctuatorId::Dot) return;
@@ -376,7 +536,7 @@ void check_member_call(const Node& access, const Node& arglist, Scope* s,
     }
 
     std::vector<Arith> args;
-    if (!collect_args(arglist, s, st, args)) return;
+    if (!collect_args(arglist, s, st, homes, args)) return;
 
     const Declaration* cls = object_class(st, *obj, s, arrow);
     if (!cls || cls->is_template) return;
@@ -409,7 +569,8 @@ void check_member_call(const Node& access, const Node& arglist, Scope* s,
     judge(*member, member->text, args, decls, diag, st.target_info());
 }
 
-void check_call(const Node& call, Scope* s, SymbolTable& st,
+void check_call(const Node& call, Scope* s, const ClosureHomes& homes,
+                SymbolTable& st,
                 Diagnostics& diag) {
     if (call.children.size() < 2) return;
     const Node* callee = call.children[0].get();
@@ -417,7 +578,7 @@ void check_call(const Node& call, Scope* s, SymbolTable& st,
     if (!callee || !arglist) return;
     if (arglist->kind != NodeKind::ArgList) return;
     if (callee->kind == NodeKind::MemberAccess) {
-        check_member_call(*callee, *arglist, s, st, diag);
+        check_member_call(*callee, *arglist, s, homes, st, diag);
         return;
     }
     if (callee->kind != NodeKind::NameRef || callee->text.empty()) return;
@@ -426,7 +587,7 @@ void check_call(const Node& call, Scope* s, SymbolTable& st,
     if (is_global_qualified_name(*callee)) return;
 
     std::vector<Arith> args;
-    if (!collect_args(*arglist, s, st, args)) return;
+    if (!collect_args(*arglist, s, st, homes, args)) return;
 
     // The picker's candidate set, by the picker's own two steps
     // (overload.cpp `resolve_call`): unqualified lookup as seen FROM THE
@@ -568,7 +729,8 @@ void check_address_of_overload_set(const Node& unary, Scope* s,
                                   + "' is ambiguous");
 }
 
-void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
+void walk(Node& n, Scope* current, const ClosureHomes& homes, SymbolTable& st,
+          Diagnostics& diag) {
     // Inside a template the same call would be judged here and again on
     // every instantiation, and two-phase lookup can widen the candidate
     // set at instantiation time. Left alone entirely.
@@ -577,18 +739,20 @@ void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
     Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
 
-    if (n.kind == NodeKind::CallExpr) check_call(n, child_scope, st, diag);
+    if (n.kind == NodeKind::CallExpr) check_call(n, child_scope, homes, st, diag);
     if (n.kind == NodeKind::UnaryOp) {
         check_address_of_overload_set(n, child_scope, st, diag);
     }
 
     for (auto& c : n.children) {
-        if (c) walk(*c, child_scope, st, diag);
+        if (c) walk(*c, child_scope, homes, st, diag);
     }
 }
 
 }  // namespace
 
 void validate_ambiguous_calls(SymbolTable& st, Diagnostics& diag, Node& root) {
-    walk(root, &st.root(), st, diag);
+    ClosureHomes homes;
+    collect_closure_homes(root, nullptr, false, st, homes);
+    walk(root, &st.root(), homes, st, diag);
 }
