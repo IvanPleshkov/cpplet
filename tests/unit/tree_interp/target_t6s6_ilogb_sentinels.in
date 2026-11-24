@@ -6,10 +6,26 @@
 //   aarch64 (glibc's generic bits/fp-logb.h): FP_ILOGB0 -INT_MAX,
 //     FP_ILOGBNAN INT_MAX — binary128 `long double` included.
 // An infinity is INT_MAX everywhere. cpplet answered INT_MIN for every
-// target before. g++ (x86_64), i686 g++, aarch64 g++ under qemu: 42.
+// target before. <cmath>'s FP_ILOGB0 / FP_ILOGBNAN are the same fact
+// (std/cmath spells them from the description's __CPPLET_FP_ILOGB*__;
+// they were missing before, #2300 T6 S6 review): the static_asserts
+// below hold under both g++ and clang for each triple, against glibc's
+// <cmath> and against cpplet's std/ (tools/target-corpus-oracle.sh).
+// g++ (x86_64), i686 g++, aarch64 g++ under qemu: 42.
 #include <climits>
 #include <cmath>
 #include <limits>
+#if defined(__x86_64__) || defined(__i386__)
+#define ZERO_V INT_MIN
+#define NAN_V INT_MIN
+#elif defined(__aarch64__)
+#define ZERO_V (-INT_MAX)
+#define NAN_V INT_MAX
+#else
+#error "target corpus: unknown triple"
+#endif
+static_assert(FP_ILOGB0 == ZERO_V, "FP_ILOGB0");
+static_assert(FP_ILOGBNAN == NAN_V, "FP_ILOGBNAN");
 template <class T> int check(int base, int zero_v, int nan_v) {
     volatile T z = 0, nz = -T(0);
     volatile T nan = std::numeric_limits<T>::quiet_NaN();
@@ -21,13 +37,7 @@ template <class T> int check(int base, int zero_v, int nan_v) {
     return 0;
 }
 int main() {
-#if defined(__x86_64__) || defined(__i386__)
-    const int zero_v = INT_MIN, nan_v = INT_MIN;
-#elif defined(__aarch64__)
-    const int zero_v = -INT_MAX, nan_v = INT_MAX;
-#else
-#error "target corpus: unknown triple"
-#endif
+    const int zero_v = FP_ILOGB0, nan_v = FP_ILOGBNAN;
     int r;
     if ((r = check<float>(50, zero_v, nan_v))) return r;
     if ((r = check<double>(60, zero_v, nan_v))) return r;

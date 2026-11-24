@@ -5,6 +5,8 @@
 #define __CHAR32_TYPE__ unsigned int
 #define __CHAR_BIT__ 8
 #define __CPPLET_CLOCK_TYPE__ long
+#define __CPPLET_FP_ILOGB0__ (-2147483647 - 1)
+#define __CPPLET_FP_ILOGBNAN__ (-2147483647 - 1)
 #define __CPPLET_JMP_BUF_COUNT__ 6
 #define __CPPLET_JMP_BUF_ELEM_TYPE__ int
 #define __CPPLET_MAX_ALIGN_SIZE__ 48

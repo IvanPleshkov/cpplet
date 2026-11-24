@@ -398,6 +398,20 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     em.type("CPPLET_JMP_BUF_ELEM", jmp_buf_elem);
     em.num("__CPPLET_JMP_BUF_COUNT__", jmp_buf_count);
     em.num("__CPPLET_MAX_ALIGN_SIZE__", max_align_size);
+    // ilogb of a zero / a NaN (C 7.12/8; glibc's bits/fp-logb.h), one
+    // fact for every format (`NanRules::libm_ilogb_int_min`, checked
+    // consistent by `Target::Target`): std/cmath's FP_ILOGB0 / FP_ILOGBNAN.
+    {
+        const bool int_min =
+            nan_fact(nan_rules(float_format(FloatKind::Double)).libm_ilogb_int_min,
+                     "libm_ilogb_int_min");
+        // INT_MAX / INT_MIN spelled from `int`'s width, as <climits> does
+        const std::string imax =
+            str((1ull << (int_rep(IntKind::Int).width_bits - 1)) - 1);
+        const std::string imin = "(-" + imax + " - 1)";
+        em.def("__CPPLET_FP_ILOGB0__", int_min ? imin : "(-" + imax + ")");
+        em.def("__CPPLET_FP_ILOGBNAN__", int_min ? imin : imax);
+    }
     // GCC's convention: 2 = always lock-free (a power-of-two size the
     // target's atomic instructions cover), 1 = sometimes (libatomic).
     const unsigned inline_bytes = max_atomic_inline_width / char_bit;

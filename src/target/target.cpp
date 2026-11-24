@@ -703,6 +703,20 @@ Target::Target(TargetInfo ti, CXXABIKind abi_kind, ItaniumVariant itanium)
                                    + float_spelling(static_cast<FloatKind>(k))
                                    + "'s format leave '" + unset + "' unset");
     }
+    // FP_ILOGB0 / FP_ILOGBNAN are ONE pair of macros per C library
+    // (<cmath>, published as __CPPLET_FP_ILOGB0__ / __CPPLET_FP_ILOGBNAN__),
+    // so every format's `libm_ilogb_int_min` must agree.
+    {
+        std::optional<bool> ilogb_min;
+        for (std::size_t k = 0; k < kFloatKindCount; ++k) {
+            if (info.float_presence[k] != TargetInfo::Presence::Present) continue;
+            const bool v = *info.nan_rules(info.float_formats[k]).libm_ilogb_int_min;
+            if (ilogb_min && *ilogb_min != v)
+                throw std::logic_error("target description: the formats disagree on"
+                                       " 'libm_ilogb_int_min' (FP_ILOGB0 is one macro)");
+            ilogb_min = v;
+        }
+    }
     switch (abi_kind) {
         case CXXABIKind::Itanium:
             if (itanium.member_function_virtual_bit == ItaniumVariant::VirtualBit::Unset)
