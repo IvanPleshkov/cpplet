@@ -1074,6 +1074,12 @@ inline long double lgammal_r(long double x, int* signp) {
 #define FP_SUBNORMAL 3
 #define FP_ZERO      0
 
+// ilogb's results for a zero and a NaN (C 7.12/8): the target C library's
+// choice, published by the target description (glibc: both INT_MIN on
+// x86, -INT_MAX and INT_MAX elsewhere — NanRules::libm_ilogb_int_min).
+#define FP_ILOGB0   __CPPLET_FP_ILOGB0__
+#define FP_ILOGBNAN __CPPLET_FP_ILOGBNAN__
+
 #define MATH_ERRNO     1
 #define MATH_ERREXCEPT 2
 #define math_errhandling MATH_ERREXCEPT
