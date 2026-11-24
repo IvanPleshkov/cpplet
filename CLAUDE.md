@@ -135,8 +135,9 @@ beside a test `<a>.<b>.in` is that test's, however many dots). An `.exit`
 file holds decimal digits alone (`042` is 42; 0..255): empty, `4 2`, `+42`
 or `42 # why` FAILs the test in every runner. Protocol: tests/lib/target.sh;
 pinned by run-harness-selftest.sh. Every mode runs for i386, `--execute`
-included (T7e stage 4): CI runs the WHOLE unit suite for i386 through both
-runners on every push and the std suite for i386 nightly, all STRICT.
+included (T7e stage 4): CI runs the WHOLE unit suite for i386 and, since
+T6 S7, aarch64 through both runners on every push and the std suite for
+both nightly, all STRICT.
 run-unit.sh's `UNIT_DIR` may name one kind directory and
 run-std.sh's `STD_DIR` one header directory; a run that finds no test
 FAILs. `tests/run-one.sh` reports a `.skip` test as SKIP without running
@@ -280,8 +281,8 @@ stage 4 (docs/design/target-abi.md §7-§8; the T0-T7d driver gate
 enumeration and its underlying type share one IR type), #2539 (its one
 per-target skip). Since T6 S6 the unit and std corpora pass for
 aarch64 too (S6 added three per-target overrides and no skip; every expectation
-measured with aarch64 g++ under qemu, docs/design/target-abi.md §8.1);
-CI does not run them for aarch64 until S7. `__float128` / `_Float128`
+measured with aarch64 g++ under qemu, docs/design/target-abi.md §8.1),
+and CI runs them for aarch64 as it does for i386 (S7). `__float128` / `_Float128`
 execute as binary128 on every target that has them) · `--dump-target` (the selected description as a
 file of tagged static_asserts, no input) · `--dump-predefined-macros`
 (T1: every predefined macro, `-dM -E` style, no input — the target's come

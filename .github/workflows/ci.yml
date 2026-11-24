@@ -7,10 +7,12 @@ on:
 jobs:
   unit:
     runs-on: ubuntu-latest
-    # Two unit suites per target (x86_64 and, since #2300 T7e stage 4,
-    # i386), each through both runners, plus the oracles: ~25-27 minutes
-    # measured; 50 leaves headroom for a slow runner.
-    timeout-minutes: 50
+    # The unit suite per target (x86_64; i386 since #2300 T7e stage 4;
+    # aarch64 since T6 S7), each through both runners, plus the oracles:
+    # ~25-27 minutes measured with two targets. The third target's two
+    # steps took 158 s + 196 s pinned to 4 cores (docs/design/
+    # target-abi.md §8.1 "S7 as landed"). 70 leaves room for a slow runner.
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -53,9 +55,9 @@ jobs:
       # table's packages include the aarch64 cross toolchain and qemu-user;
       # a missing one FAILS under $CI.
       # The corpus's cpplet leg covers every non-default triple of the
-      # registry, aarch64 included (T6 S5). The unit and std suites run
-      # for aarch64 from T6 S6 on: until then they are not gated here, and
-      # nothing for aarch64 is skipped to make them pass.
+      # registry, aarch64 included (T6 S5). The unit suite runs for
+      # aarch64 below on every push and std nightly (T6 S7); S6 made both
+      # pass with measured per-target overrides and no aarch64 skip.
       - name: Target description oracle
         run: |
           sudo apt-get update
@@ -104,4 +106,18 @@ jobs:
         run: tests/run-unit.sh
         env:
           CPPLET_TARGET: i386-unknown-linux-gnu
+          CPPLET_UNTYPED_STRICT: "1"
+      # #2300 T6 S7 — the WHOLE unit suite for aarch64 (LP64, unsigned
+      # `char`, binary128 `long double`, ARM member-function pointers),
+      # through both runners, exactly as i386 above. Its overrides are
+      # `<name>.aarch64-unknown-linux-gnu.expected` / `.exit`, each
+      # measured with aarch64-linux-gnu-g++ under qemu-aarch64 (§8.1).
+      - name: Unit suite for aarch64 (cpplet-test)
+        run: ./cpplet-test --target=aarch64-unknown-linux-gnu --suite tests/unit
+        env:
+          CPPLET_UNTYPED_STRICT: "1"
+      - name: Unit suite for aarch64 (bash cross-check)
+        run: tests/run-unit.sh
+        env:
+          CPPLET_TARGET: aarch64-unknown-linux-gnu
           CPPLET_UNTYPED_STRICT: "1"

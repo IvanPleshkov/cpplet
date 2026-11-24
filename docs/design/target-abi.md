@@ -1684,7 +1684,7 @@ both triples from the first consumer step on.
 | **T3** ✓ | IR identity: `IntKind`/`FloatKind` in `Type`; all `int_t(bits,…)`/`.bits` sites. *Landed (§5 "As landed (T3)"): the kind is the IR identity (a bit-field's width and an unfixed enumeration's promotion are decorations); every width, size, alignment and format is the module's target's, the executor's included; the IR-side rule copies (arith_conv.h, `second_standard_conversion_rank`, the shift / unary / compound-assignment arms, the IR → AST reading) call the §3.1 rules; an unfixed enumeration is stored as the ABI does and promoted by its range; corpus `tests/unit/tree_interp/target_t3_*.in`; the driver gate stays closed for i386.* | #2292, #2289 (IR identity), #2314, #2321 |
 | **T4** ✓ | One layout engine: `RecordShape` + `ItaniumCXXABI::layout`, both callers; member-pointer `rep` from the ABI. *Landed (§4 "As landed (T4)"): `target::CXXABI` with `layout` and `member_pointer_rep` only, `ItaniumCXXABI` owned by the `Target`; the IR's `class_layout` and the AST's `layout_of_simple_class` are gone — both callers build a `RecordShape`; the engine completes Itanium 2.4 (nearly empty virtual primary bases, virtual-base preorder, the SysV bit-field rule, anonymous members as records); `alignof` folds as itself; `__builtin_offsetof` / `offsetof` folds from the engine; D12 (§3.1): the literal code unit is the target's; the driver opens every dump mode for i386 (§7) with the corpus's third leg in CI; corpus `tests/unit/tree_interp/target_t4_*.in`.* | #2291, #2297 |
 | **T5** ✓ | Executor scalars: `Wide` integers, format-dispatched floats (IEEE32/64 exact, `float` computed as `float`). *Landed (§6 "As landed (T5)"): `ir::Wide` is the integer register (128 bits, one representation invariant), `float` / `double` payloads ARE IEEESingle / IEEEDouble and `float_carrier` is the one format → implementation map; every operation reads the IR operand types, every binding point converts, constant evaluation refuses signed overflow; x87 double-extended, binary16 and bfloat16 are exact on the soft integer engine src/ir/softfloat.h (T6's x87 pulled forward), binary128 is a loud refusal; review round 1: exact `long double` text and <cmath> (softmath / the XF evaluator, correctly rounded transcendentals), x87 NaN rules, FLT_EVAL_METHOD 2 as C specifies, floating NTTP identity; corpus `tests/unit/tree_interp/target_t5_*.in`, tests/std/cmath/long_double_*, tests/std/iostream/long_double_text.* | #2293, #2323, #2325, #2315, #2319, #2346, #2294 (x87; binary128 remains); #2347 (object representation, T7) |
-| **T6** | Soft binary128 (x87-80 landed in T5), exercised by a third description, aarch64-unknown-linux-gnu, whose `long double` is binary128 (§8.1: slices S0-S7). | #2294 |
+| **T6** ✓ | Soft binary128 (x87-80 landed in T5), exercised by a third description, aarch64-unknown-linux-gnu, whose `long double` is binary128 (§8.1: slices S0-S7). *Landed (§8.1 "S7 as landed"). binary128 runs on the soft engine. The unit and std corpora pass for aarch64 with three measured overrides and no aarch64 skip. CI runs them for aarch64 as it does for i386: the unit suite on every push and std nightly, through both runners, STRICT.* | #2294 |
 | **T7** ✓ | **#2048**: `VirtualAddressSpace`, byte objects in target layout, provenance side map, ABI encodings (vptr, member pointers, array cookie), host handle table; i386 execution enabled. docs/design/interp-byte-heap.md is rewritten against this section. *Landed in stages T7a-T7e (docs/design/interp-byte-heap.md, "As landed" per stage); T7e stage 4 opened i386 `--execute` (§7 "As landed (T7e stage 4)"): the driver gate is deleted, the unit suite runs for i386 on every push and std nightly, both runners, STRICT. Open: #2548 (enum identity in the IR type), #2539 (the one per-target skip), the issues §7 lists.* | #2048, #2064, #2065, #2298, H1–H4 |
 
 T1 and T2 are independent after T0; T5 needs T3; T7 needs T4 and T5.
@@ -2658,3 +2658,30 @@ added.
   - ladder-judge against the b1eaf649 ladder: 0 functions gaining, 0 new
     sites.
 - *Left for S7:* the CI matrix entry for aarch64.
+
+**S7 as landed: aarch64 in CI.** The workflows run aarch64 the way they run
+i386.
+- ci.yml, on every push: `./cpplet-test --target=aarch64-unknown-linux-gnu
+  --suite tests/unit` and `CPPLET_TARGET=aarch64-unknown-linux-gnu`
+  tests/run-unit.sh. The job's timeout goes from 50 to 70 minutes.
+- nightly-std.yml: the same two runners over tests/std. The timeout stays
+  240 minutes.
+- Every step runs with `CPPLET_UNTYPED_STRICT=1`. None of them needs a
+  cross toolchain, because the expectations were measured once (S6). The
+  aarch64 g++ and qemu-user the oracle step already installs check the
+  target description and the corpus leg, as before.
+- GitHub Actions was unavailable when S7 landed (billing), so the four
+  steps were run by hand on Linux at b1eaf649 + S6, pinned to 4 cores
+  (`taskset`, the hosted runner's width), with these exact command lines:
+
+  | step | result | seconds |
+  |---|---|---|
+  | unit, cpplet-test, aarch64 | 4419/0/10 | 158 |
+  | unit, run-unit.sh, aarch64 | 4419/0/10 | 196 |
+  | std, cpplet-test, aarch64 | 1066/0/5 | 400 |
+  | std, run-std.sh, aarch64 | 1066/0/5 | 382 |
+
+  The x86_64 unit step under the same pinning took 158 s. Every run
+  reports its per-target overrides as passing: 8 in unit, 1 in std.
+- The first run of the workflows once billing is restored is the
+  confirmation still owed.
