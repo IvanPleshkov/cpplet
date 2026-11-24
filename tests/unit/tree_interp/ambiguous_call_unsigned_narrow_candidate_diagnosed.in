@@ -1,0 +1,17 @@
+// #2573 — a call ambiguous among `int` / `unsigned char` / `double` (and
+// `int` / `unsigned short`) candidates: every arithmetic conversion is
+// one rank ([over.ics.rank]), so `long -> unsigned char` is no worse than
+// `long -> int`. The ambiguity pass gave a sign change a worse sub-band
+// than the picker, read the set as pinned to `three(int)` and said
+// nothing; the picker left the call unresolved (a run-time trap). On
+// aarch64 plain `char` is unsigned, which is how the T6 S5 aarch64 corpus
+// run found it. g++ / clang: "call ... is ambiguous", both calls.
+int three(int) { return 1; }
+int three(unsigned char) { return 2; }
+int three(double) { return 3; }
+int two(int) { return 1; }
+int two(unsigned short) { return 2; }
+int main() {
+    long m = 9;
+    return three(m) + two(m);
+}
