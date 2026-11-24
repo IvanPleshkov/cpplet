@@ -1,0 +1,10 @@
+ lim f32 24 3.40282e+38
+ lim f64 53
+ lim f128 113
+ is_floating 1 1 1
+ is_arith 1 1
+ same 0
+ typeid 0 0
+ common 0 1
+ signed 1
+gxx rc=42

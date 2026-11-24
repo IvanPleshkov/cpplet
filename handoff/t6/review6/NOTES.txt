@@ -1,0 +1,58 @@
+t6-review6 — re-review of origin/wip/t6-s45 @ e2e9e287 (fixes 18442238..e2e9e287)
+worktree wt/ (make -j3, clean build OK). probes in p/ (run.sh f.cpp x64 a64 compares g++/qemu vs cpplet),
+member-pointer forgeries in p/mfp/, overridden-test checks in ov/, corpus checks in corpus/, mutant in mut/.
+Binaries compared: wt/cpplet (head), ../t6-review5/wt/cpplet (18442238), /home/user/cpplet/cpplet (main 4818aea1).
+
+=== Gates run
+unit x86_64 STRICT cpplet-test -j3: 4357/0/11 (unit_x86.log)
+unit aarch64 STRICT: 18 FAIL = the documented S6 fallout list, 6 pass via override (unit_a64.log)
+new tests x86_64/i386/aarch64 via cpplet-test: all PASS ([ran]); g++ x64/i686/aarch64+qemu: 42 (odd_code: 7/7/SIGSEGV)
+mutant aarch64 hw.libm_lrint_out_of_range=Indefinite (mut/cpplet-lrintE): tools/nan-oracle.sh rc=1 (i lines) — killed;
+  nan-oracle is invoked by tools/target-oracle.sh:237, which CI runs (ci.yml:69). S1 OK.
+
+=== B1 (extended float identity)
+VERIFIED fixed: template keys/instances distinct (b1dump.cpp --dump-instantiations), specialisations S<_Float64>/S<double>,
+  var templates, conversion functions to each type (b1f.cpp 42 both targets), spaceship category (b1s.cpp 42),
+  class operands converting to extended types: values right or LOUD untyped (b1h_split/c*.cpp), [over.built] compound probe b1cmp.cpp 42.
+STILL WRONG (silent), all PRE-EXISTING on main 4818aea1 (same results), root cause: target::FloatKind has no _Float32/_Float64,
+  so semantics' arithmetic ladder (deduce.cpp usual_arith_result_type / promoted_arith_type -> float_kind_type_node) and the
+  IR type arena collapse _Float32->float, _Float64->double:
+  b1e.cpp  f(float)/f(_Float32): f(-a) f(a+c) f(a*2) pick f(float); g(b+c) picks g(double)   g++ 42, cpplet 51 (main 51)
+  b1a.cpp/b1d.cpp decltype(a+c)/(-a)/(a*1)/(cond?a:c) are float, not _Float32 (#2571 covers only "float + _Float32 subrank")
+  b1u.cpp/b1x.cpp throw _Float32 caught by catch(float); throw _Float64 caught by catch(double)   g++ 42, cpplet 60/62 (main 60)
+  b1i.cpp/b1k.cpp D::f(_Float32) / D::g(_Float64) treated as OVERRIDING B::f(float)/B::g(double)  g++ 42, cpplet 50
+  b1t.cpp typeid(_Float32)==typeid(float)   g++ 42, cpplet 50 (main 50)
+  b1c.cpp numeric_limits<_Float32/_Float64/_Float128> primary template: digits 0, max 0 (g++ 24/53/113); std/limits gap
+NTTP (pre-existing; key = value bits + format, not type):
+  nttp.cpp   nt<1.0f>, nt<1.0>, nt<1.0f32>, nt<1.0f64> one instance           g++ 42, cpplet 51 (main 51)
+  nttp4.cpp  get<0.5>() returns float: sizeof 4                                g++ 42, cpplet 51 (main 51)
+  nttp3.cpp  aarch64: nt<1.0L> and nt<1.0f128> one instance (new surface: aarch64) g++ 42, cpplet 51
+  nttp2.cpp  nt<1.0L + 0x1p-60L> -> LOUD unresolved call (pre-existing, loud)
+
+=== B2 (binary16/bf16 NaN)
+b2a.cpp: pure _Float16/__bf16 + - * /, compound ops, noinline fns: cpplet == g++ on x86_64 and aarch64; g++ -O0 == -O2 there.
+b2g.cpp: <cmath> via explicit promotion (float)/(double) of binary16 sNaN/qNaN: SAME both targets. b2f.cpp: std::sqrt(_Float16) LOUD refusal (as claimed).
+F6-class mismatches (operand order is g++'s codegen choice; doc 1968-1974 scopes the claim to `r = a op b` over locals):
+  b2a mix/mixd: `float/double op _Float16`, both NaN: g++ returns the half operand's NaN for + and * whichever side (both targets); cpplet the first.
+  b2b/b2m: `double + float` aarch64 g++ -O0 returns the converted float's NaN; cpplet the first (x86 -O0 agrees with cpplet, -O2 does not).
+  b2e: `va + b` volatile/non-volatile mix: g++ canonicalises (volatile first) on x86 and aarch64, all formats; half `a + b + 0` x86 differs.
+  b2c: pure binary128 two-NaN: SAME both targets.  -> should-fix (doc), not blocker.
+
+=== B3 (member-function pointers)  all match g++ or trap where g++ SIGSEGVs
+mfp/f1 {1,0}: x86 7 (=g++), a64 trap (g++ SEGV). f2 {0,1}: x86 null-trap (g++ SEGV), a64 7 (=g++). f3 {8,1}: a64 8 (=g++).
+f4 {9,0}: x86 8 (=g++), a64 trap. f5/f6 huge: trap. f7 null: trap. f8: representations (incl. ARM adj doubling 24->49),
+  base->derived conversion, ==, null forms {0,2}, memcpy and reinterpret_cast round trips: identical to g++ both targets.
+g1-g5 forged ARM virtual forms (800,1)/(2,1)/dtor slot/non-polymorphic/(-8,1): all trap (g++ SEGV / dtor 112).
+f9: storing a forged ptr >= 2^63 traps at the COPY ("cannot be stored"), g++ only fails at the call — UB territory, nit.
+ov/: the 5 aarch64 overrides: each test SIGSEGVs under aarch64 g++ + qemu -> overrides legitimate.
+
+=== S2 (nan payload)
+p/s2.cpp: 41 run-time strings (empty, 0x, 0X, octal, 08, junk, sign, spaces, 2^64-1/2^64/2^64+1, 0x...0123, masks) for nanf/nan/nanl
+  built with -fno-builtin: cpplet == g++ bit for bit on x86_64, i386 and aarch64(qemu).
+
+=== Audit spot-check
+remaining `== Float || == Double` sites: overload.cpp 15859 (compound rhs; probe b1cmp passes), validate_narrowing.cpp 75
+(one-sided pass, documented), validate_ambiguous_calls.cpp 118/160 (one-sided, standard only), is_floating_promotion (correct per [conv.fpprom]).
+
+=== Nits
+target_t6s5_member_function_pointer_arm_odd_code exits 7 (A::f's value), not the 42/50+ convention.

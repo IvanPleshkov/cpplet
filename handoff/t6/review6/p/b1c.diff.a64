@@ -1,0 +1,14 @@
+1,3c1,3
+<  lim f32 24 3.40282e+38
+<  lim f64 53
+<  lim f128 113
+---
+>  lim f32 0 0
+>  lim f64 0
+>  lim f128 0
+7,8c7,8
+<  typeid 0 0
+<  common 0 1
+---
+>  typeid 1 1
+>  common 1 0

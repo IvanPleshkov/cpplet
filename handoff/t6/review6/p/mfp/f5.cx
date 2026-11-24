@@ -1,0 +1,3 @@
+cpplet: cps-interp: call through an invalid pointer to member function: no function has the address its bytes name (outside every code space) (near 2:26)
+  #0 main called from <entry>
+rc=1

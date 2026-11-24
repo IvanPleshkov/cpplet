@@ -1,0 +1,112 @@
+r1.cpp g=[11] clang=[ok] wt/x86_64 rc=1 <unknown>:3:40: error: call to 'g' is ambiguous
+r1.cpp g=[11] clang=[ok] wt/aarch64 rc=1 <unknown>:3:40: error: call to 'g' is ambiguous
+r1.cpp g=[11] clang=[ok] base/x86_64 rc=11 
+r1.cpp g=[11] clang=[ok] base/aarch64 rc=11 
+r10.cpp g=[0] clang=[ok] wt/x86_64 rc=0 
+r10.cpp g=[0] clang=[ok] wt/aarch64 rc=0 
+r10.cpp g=[0] clang=[ok] base/x86_64 rc=0 
+r10.cpp g=[0] clang=[ok] base/aarch64 rc=0 
+r11.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r11.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r11.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r11.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r12.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r12.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r12.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r12.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r13.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r13.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r13.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r13.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r14.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r14.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r14.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r14.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r15.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r15.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r15.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r15.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r16.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r16.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r16.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r16.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r17.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r17.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r17.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r17.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r18.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r18.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r18.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r18.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r19.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r19.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r19.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r19.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r2.cpp g=[10] clang=[ok] wt/x86_64 rc=1 <unknown>:3:30: error: call to 'f' is ambiguous
+r2.cpp g=[10] clang=[ok] wt/aarch64 rc=1 <unknown>:3:30: error: call to 'f' is ambiguous
+r2.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r2.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r20.cpp g=[r20.cpp:5:32: error: call of overloaded 'f(E&)' is ambiguous] clang=[r20.cpp:5:31: error: call to 'f' is ambiguous] wt/x86_64 rc=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 arg
+r20.cpp g=[r20.cpp:5:32: error: call of overloaded 'f(E&)' is ambiguous] clang=[r20.cpp:5:31: error: call to 'f' is ambiguous] wt/aarch64 rc=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 arg
+r20.cpp g=[r20.cpp:5:32: error: call of overloaded 'f(E&)' is ambiguous] clang=[r20.cpp:5:31: error: call to 'f' is ambiguous] base/x86_64 rc=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 arg
+r20.cpp g=[r20.cpp:5:32: error: call of overloaded 'f(E&)' is ambiguous] clang=[r20.cpp:5:31: error: call to 'f' is ambiguous] base/aarch64 rc=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 arg
+r21.cpp g=[10] clang=[ok] wt/x86_64 rc=1 cpplet: cps-interp: lvalue kind not yet supported: Placeholder "ambiguous or unresolved name: x (1 c
+r21.cpp g=[10] clang=[ok] wt/aarch64 rc=1 cpplet: cps-interp: lvalue kind not yet supported: Placeholder "ambiguous or unresolved name: x (1 c
+r21.cpp g=[10] clang=[ok] base/x86_64 rc=1 cpplet: cps-interp: lvalue kind not yet supported: Placeholder "ambiguous or unresolved name: x (1 c
+r21.cpp g=[10] clang=[ok] base/aarch64 rc=1 cpplet: cps-interp: lvalue kind not yet supported: Placeholder "ambiguous or unresolved name: x (1 c
+r22.cpp g=[0] clang=[ok] wt/x86_64 rc=0 
+r22.cpp g=[0] clang=[ok] wt/aarch64 rc=0 
+r22.cpp g=[0] clang=[ok] base/x86_64 rc=0 
+r22.cpp g=[0] clang=[ok] base/aarch64 rc=0 
+r23.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r23.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r23.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r23.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r24.cpp g=[11] clang=[ok] wt/x86_64 rc=11 
+r24.cpp g=[11] clang=[ok] wt/aarch64 rc=11 
+r24.cpp g=[11] clang=[ok] base/x86_64 rc=11 
+r24.cpp g=[11] clang=[ok] base/aarch64 rc=11 
+r25.cpp g=[10] clang=[ok] wt/x86_64 rc=1 <unknown>:5:36: error: call to 'f' is ambiguous <unknown>:5:36: error: call to 'f' is ambiguous
+r25.cpp g=[10] clang=[ok] wt/aarch64 rc=1 <unknown>:5:36: error: call to 'f' is ambiguous <unknown>:5:36: error: call to 'f' is ambiguous
+r25.cpp g=[10] clang=[ok] base/x86_64 rc=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 arg
+r25.cpp g=[10] clang=[ok] base/aarch64 rc=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 arg
+r26.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r26.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r26.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r26.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r27.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r27.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r27.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r27.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r28.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r28.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r28.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r28.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r3.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r3.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r3.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r3.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r4.cpp g=[11] clang=[ok] wt/x86_64 rc=11 
+r4.cpp g=[11] clang=[ok] wt/aarch64 rc=11 
+r4.cpp g=[11] clang=[ok] base/x86_64 rc=11 
+r4.cpp g=[11] clang=[ok] base/aarch64 rc=11 
+r5.cpp g=[10] clang=[ok] wt/x86_64 rc=1 <unknown>:5:22: error: call to 'f' is ambiguous
+r5.cpp g=[10] clang=[ok] wt/aarch64 rc=1 <unknown>:5:22: error: call to 'f' is ambiguous
+r5.cpp g=[10] clang=[ok] base/x86_64 rc=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 arg
+r5.cpp g=[10] clang=[ok] base/aarch64 rc=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: f (1 arg
+r6.cpp g=[11] clang=[ok] wt/x86_64 rc=11 
+r6.cpp g=[11] clang=[ok] wt/aarch64 rc=11 
+r6.cpp g=[11] clang=[ok] base/x86_64 rc=11 
+r6.cpp g=[11] clang=[ok] base/aarch64 rc=11 
+r7.cpp g=[10] clang=[ok] wt/x86_64 rc=1 <unknown>:3:49: error: call to 'g' is ambiguous
+r7.cpp g=[10] clang=[ok] wt/aarch64 rc=1 <unknown>:3:49: error: call to 'g' is ambiguous
+r7.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r7.cpp g=[10] clang=[ok] base/aarch64 rc=10 
+r8.cpp g=[11] clang=[ok] wt/x86_64 rc=11 
+r8.cpp g=[11] clang=[ok] wt/aarch64 rc=11 
+r8.cpp g=[11] clang=[ok] base/x86_64 rc=11 
+r8.cpp g=[11] clang=[ok] base/aarch64 rc=11 
+r9.cpp g=[10] clang=[ok] wt/x86_64 rc=10 
+r9.cpp g=[10] clang=[ok] wt/aarch64 rc=10 
+r9.cpp g=[10] clang=[ok] base/x86_64 rc=10 
+r9.cpp g=[10] clang=[ok] base/aarch64 rc=10 

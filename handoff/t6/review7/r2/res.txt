@@ -1,0 +1,74 @@
+b1 g=[b1.cpp:3:38: error: call of overloaded 'f(unsigned int)' is ] cl=[b1.cpp:3:37: error: call to 'f' is ambig] wt=10 
+b1 g=[b1.cpp:3:38: error: call of overloaded 'f(unsigned int)' is ] cl=[b1.cpp:3:37: error: call to 'f' is ambig] base=10 
+b2 g=[b2.cpp:3:33: error: call of overloaded 'f(int)' is ambiguous] cl=[b2.cpp:3:32: error: call to 'f' is ambig] wt=10 
+b2 g=[b2.cpp:3:33: error: call of overloaded 'f(int)' is ambiguous] cl=[b2.cpp:3:32: error: call to 'f' is ambig] base=10 
+b3 g=[10] cl=[ok] wt=10 
+b3 g=[10] cl=[ok] base=10 
+c1 g=[c1.cpp:2:48: error: call of overloaded 'g(long int&)' is amb] cl=[c1.cpp:2:47: error: call to member funct] wt=1 <unknown>:2:41: error: ambiguous member 'g' in 'S' — non-virtual inh
+c1 g=[c1.cpp:2:48: error: call of overloaded 'g(long int&)' is amb] cl=[c1.cpp:2:47: error: call to member funct] base=1 <unknown>:2:41: error: ambiguous member 'g' in 'S' — non-virtual inh
+c2 g=[c2.cpp:2:42: error: call of overloaded 'g(long int&)' is amb] cl=[c2.cpp:2:41: error: call to member funct] wt=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+c2 g=[c2.cpp:2:42: error: call of overloaded 'g(long int&)' is amb] cl=[c2.cpp:2:41: error: call to member funct] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+c3 g=[11] cl=[ok] wt=11 
+c3 g=[11] cl=[ok] base=11 
+c4 g=[11] cl=[ok] wt=11 
+c4 g=[11] cl=[ok] base=11 
+c5 g=[10] cl=[ok] wt=10 
+c5 g=[10] cl=[ok] base=10 
+c6 g=[11] cl=[ok] wt=11 
+c6 g=[11] cl=[ok] base=11 
+c7 g=[c7.cpp:4:30: error: call of overloaded 'f(long int&)' is amb] cl=[c7.cpp:4:29: error: call to 'f' is ambig] wt=1 <unknown>:4:29: error: call to 'f' is ambiguous
+c7 g=[c7.cpp:4:30: error: call of overloaded 'f(long int&)' is amb] cl=[c7.cpp:4:29: error: call to 'f' is ambig] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+c8 g=[11] cl=[ok] wt=11 
+c8 g=[11] cl=[ok] base=11 
+d1 g=[10] cl=[ok] wt=10 
+d1 g=[10] cl=[ok] base=10 
+d2 g=[d2.cpp:5:16: error: call of overloaded 'f(long int&)' is amb] cl=[d2.cpp:5:15: error: call to 'f' is ambig] wt=1 <unknown>:5:15: error: call to 'f' is ambiguous
+d2 g=[d2.cpp:5:16: error: call of overloaded 'f(long int&)' is amb] cl=[d2.cpp:5:15: error: call to 'f' is ambig] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+e1 g=[10] cl=[ok] wt=10 
+e1 g=[10] cl=[ok] base=10 
+e2 g=[10] cl=[ok] wt=10 
+e2 g=[10] cl=[ok] base=10 
+e3 g=[11] cl=[ok] wt=11 
+e3 g=[11] cl=[ok] base=11 
+e4 g=[e4.cpp:5:23: error: call of overloaded 'f(long int&)' is amb] cl=[e4.cpp:5:22: error: call to 'f' is ambig] wt=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "am
+e4 g=[e4.cpp:5:23: error: call of overloaded 'f(long int&)' is amb] cl=[e4.cpp:5:22: error: call to 'f' is ambig] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "am
+e5 g=[10] cl=[ok] wt=10 
+e5 g=[10] cl=[ok] base=10 
+f1 g=[10] cl=[ok] wt=10 
+f1 g=[10] cl=[ok] base=10 
+f2 g=[10] cl=[ok] wt=10 
+f2 g=[10] cl=[ok] base=10 
+f3 g=[10] cl=[ok] wt=10 
+f3 g=[10] cl=[ok] base=10 
+g1 g=[g1.cpp:4:36: error: call of overloaded 'f(long int&)' is amb] cl=[g1.cpp:4:33: error: call to 'f' is ambig] wt=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+g1 g=[g1.cpp:4:36: error: call of overloaded 'f(long int&)' is amb] cl=[g1.cpp:4:33: error: call to 'f' is ambig] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+g2 g=[10] cl=[ok] wt=10 
+g2 g=[10] cl=[ok] base=10 
+g3 g=[g3.cpp:4:34: error: call of overloaded 'f(long int&)' is amb] cl=[g3.cpp:4:33: error: call to 'f' is ambig] wt=1 <unknown>:4:33: error: call to 'f' is ambiguous
+g3 g=[g3.cpp:4:34: error: call of overloaded 'f(long int&)' is amb] cl=[g3.cpp:4:33: error: call to 'f' is ambig] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+g4 g=[g4.cpp:2:33: error: 'f' was not declared in this scope] cl=[g4.cpp:2:33: error: use of undeclared id] wt=1 <unknown>:2:33: error: call to 'f' is ambiguous
+g4 g=[g4.cpp:2:33: error: 'f' was not declared in this scope] cl=[g4.cpp:2:33: error: use of undeclared id] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+l1 g=[10] cl=[ok] wt=10 
+l1 g=[10] cl=[ok] base=10 
+l2 g=[10] cl=[ok] wt=10 
+l2 g=[10] cl=[ok] base=10 
+l3 g=[10] cl=[ok] wt=10 
+l3 g=[10] cl=[ok] base=10 
+t1 g=[10] cl=[ok] wt=10 
+t1 g=[10] cl=[ok] base=10 
+t2 g=[10] cl=[ok] wt=10 
+t2 g=[10] cl=[ok] base=10 
+u1 g=[u1.cpp:5:10: error: 'int a::f(int)' conflicts with a previou] cl=[u1.cpp:5:10: error: target of using decl] wt=1 <unknown>:4:30: error: call to 'f' is ambiguous <unknown>:5:1: error: 
+u1 g=[u1.cpp:5:10: error: 'int a::f(int)' conflicts with a previou] cl=[u1.cpp:5:10: error: target of using decl] base=1 <unknown>:5:1: error: using-declaration conflicts with function 'f' de
+u2 g=[10] cl=[ok] wt=10 
+u2 g=[10] cl=[ok] base=10 
+u3 g=[10] cl=[ok] wt=10 
+u3 g=[10] cl=[ok] base=10 
+u4 g=[10] cl=[ok] wt=1 <unknown>:4:30: error: call to 'f' is ambiguous
+u4 g=[10] cl=[ok] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca
+u5 g=[10] cl=[ok] wt=10 
+u5 g=[10] cl=[ok] base=10 
+u6 g=[10] cl=[ok] wt=21 
+u6 g=[10] cl=[ok] base=21 
+u7 g=[u7.cpp:3:57: error: call of overloaded 'f(long int&)' is amb] cl=[u7.cpp:3:56: error: call to 'f' is ambig] wt=1 <unknown>:3:56: error: call to 'f' is ambiguous
+u7 g=[u7.cpp:3:57: error: call of overloaded 'f(long int&)' is amb] cl=[u7.cpp:3:56: error: call to 'f' is ambig] base=1 cpplet: cps-interp: expression kind not yet supported: Placeholder "ca

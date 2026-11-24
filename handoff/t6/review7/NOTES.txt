@@ -1,0 +1,111 @@
+t6-review7 — adversarial review of origin/wip/t6-s6 @ 53917eb1 on main af552848 (#2300 T6 S6)
+worktrees: wt/ (head 53917eb1, make -j3 OK), base/ (af552848, make cpplet OK).
+Toolchains: g++ 13.3 / clang++ 18.1 (x86_64), i686-linux-gnu-g++ + its sysroot, aarch64-linux-gnu-g++ + qemu-aarch64 -L /usr/aarch64-linux-gnu.
+
+=== 1. 315d9a8d (#2573) validate_ambiguous_calls: sign / family sub-bands removed
+amb/gen.py -> 2052 programs: every pair of 15 arithmetic candidate types + 9 triples, called with a
+  variable of each of 18 arithmetic types; amb/one.sh runs g++ x86_64 (run), aarch64 g++ + qemu (run),
+  clang -fsyntax-only, cpplet head/base on x86_64 and aarch64; amb/cls.py classifies. results.txt.
+  head: FALSE-REFUSAL 0, WRONG-PICK 0 (both targets). base: 484/485 silent accepts of ambiguous calls.
+  head still: 160 silent accepts + 54 run-time "call target unresolved" traps, ALL in sets with a `bool`
+  candidate (validator AND picker rank numeric->bool below other conversions; [over.ics.rank]/4.1 is
+  pointer->bool only; g++/clang: ambiguous). Pre-existing (base identical class).
+ambm/: 2112 member-call programs (obj.f / p->f, const and non-const): same verdicts, 0 false refusal,
+  0 wrong pick; the remaining silent accepts / traps are all bool-band.
+amb2/ targeted shapes outside the arithmetic matrix (g++ / clang / head / base, both targets):
+  NEW FALSE REFUSALS (base accepts and runs the g++ answer; head: "call to 'f' is ambiguous", exit 1):
+   r1.cpp  ref-qualified members g(int)&& / g(unsigned)&, lvalue object, long arg     g++ 11 base 11 head REJECT
+   r2.cpp  f(unsigned) declared AFTER the calling function (not visible), long arg     g++ 10 base 10 head REJECT
+   n2.cpp  same with f(double) declared after                                         g++ 10 base 10 head REJECT
+   n3.cpp  f(unsigned) added by a later reopening of the namespace                    g++ 10 base 10 head REJECT
+   r7.cpp  volatile-qualified member g(int) volatile vs g(unsigned), volatile object   g++ 10 base 10 head REJECT
+  root cause pre-existing (pass ignores point of declaration, ref-qualifiers, volatile): equal-rank
+  variants p1.cpp p2.cpp p7.cpp are falsely refused on base too. The commit widens it to the most common
+  shapes (int/unsigned/double candidates with a long arg).
+  r5.cpp / r25.cpp: argument names a global int, a same-named long is declared LATER in the block:
+   g++ 10; base traps at run time (picker types x as the later long: "call target unresolved");
+   head: compile-time "ambiguous". Pre-existing false refusal (different message).
+  r3 r4 r6 r8..r28 s1..s11 (block-scope hiding, init-capture, lambda param, for-range / if-init /
+   catch shadowing, templates mixed, default args, ctors, explicit operator call, UDC, reference
+   param, pointer->bool, nullptr, long double, scoped/unscoped fixed enums): head == g++ or loud.
+tests/unit/tree_interp/*ambig* (51): pass on x86_64 / i386 / aarch64.
+self-interp sweep head (-j2): see sweep-head.tsv (result below).
+
+=== 2. 25ace24c ilogb sentinels
+ilogb/ilc.cpp (C, -fno-builtin, run-time operands): ilogbf/ilogb/ilogbl/ilogbf128 of 0, -0, 0/0, ±1/0:
+  x86_64 and i686: INT_MIN INT_MIN INT_MIN INT_MAX; FP_ILOGB0 = FP_ILOGBNAN = INT_MIN
+  aarch64 (qemu): -INT_MAX -INT_MAX INT_MAX INT_MAX; FP_ILOGB0 -INT_MAX, FP_ILOGBNAN INT_MAX  -> fact correct.
+ilogb/il2.cpp (std::ilogb on float/double/long double: ±0, ±qNaN, sNaN, ±inf, ±denorm_min, min, max,
+  1, 0.75, 1e30): cpplet == g++ byte for byte on x86_64, i386, aarch64. (il.cpp uses printf, which
+  is a `throw 0` stub in std/cstdio: terminate — pre-existing, loud.)
+Target::Target: first_unset() returns "libm_ilogb_int_min" when unset; checked for every Present format;
+  aarch64's hw32/hw64/quad are copies of hw made after the assignment (code read; no mutant built).
+PRE-EXISTING: FP_ILOGB0 / FP_ILOGBNAN are not defined by cpplet's std headers at all (ilogb/mac.cpp:
+  "use of undeclared identifier"; g++ 42 on x86_64 and aarch64). Now that the value is a per-target
+  fact, the macros should come from the same fact.
+
+=== 3. test edits (tt/)
+Every changed .in compiled with g++ (x64), i686 g++, aarch64 g++ + qemu: 42 (or expected exit) except
+  cpplet-specific ones (t7a, t7b, *_diagnosed) and:
+  long_double_exact: g++ 13 has no std::nextup / fmaximum*; tt/lde_shim.cpp uses glibc's C names with
+   -fno-builtin -> 42 on x86_64, i686, aarch64.
+  long_double_transcendental: both arms pin CORRECTLY ROUNDED values (x86 arm already did; glibc x86
+   fails 51 61 74 75 78 79 82 88 110). aarch64 glibc fails exactly 56 74 75 82 (tt/ldt_all.cpp), the four
+   the file names. tt/verify128.py (mpmath 1200 bits, 20000 for huge args, RNE to 113 bits incl.
+   subnormal): all 45 binary128 constants (50..90, 111..114) correctly rounded.
+cpplet-test STRICT on the 25 changed tests: x86_64 25/0, i386 25/0, aarch64 25/0 (2 via override);
+  parser/structured_bindings_variants aarch64 override PASS.
+Overrides: long_double_text.aarch64 golden == aarch64 libstdc++ output (cmp); x86 golden == x64 and i686
+  g++ output. structured_bindings_variants.aarch64: exactly 41 diff lines: char min/max 0 / 127*2+1,
+  wchar_t 0 / 4294967295, long double digits 113 / 33 / 36, epsilon 1.92593e-34 — all aarch64 facts.
+  t7a aarch64 arm reads all 16 bytes of 1.0L, real checks; aarch64 g++ 42.
+t7b (382c3997): pins target.cpp:419 address_layout.data_base = 2^44 for aarch64 — cpplet's own documented
+  determinism design (file says so; x86_64 arm already did this). Legitimate, not blessed output.
+int_signedness_cast (db5fed57): checks 1,2 were target-independent with plain char ((unsigned char)c of
+  a plain char -1 is 255 either way) and were needlessly switched to signed char — that drops the
+  CB-13 char_traits<char>::lt shape (plain char compared through unsigned char). Checks 4,5 (plain char
+  sign extension / round trip) lost their plain-char x86 coverage; only check 6 (narrowing) keeps plain
+  char. should-fix (keep plain char under __CHAR_UNSIGNED__ arms).
+BF3 claim (AAPCS64 `struct {char; unsigned:0; char;}` = 8): tt/bfc.cpp, g++ on all three + cpplet 42.
+
+=== 5. docs 53917eb1: claims checked: 37/41 glibc agreement (measured 4 misses), BF3 8 vs 5,
+  structured_bindings 41 lines, long_double_text byte-identical, ilogb values. No mismatch found.
+
+=== self-interp sweep (head, -j2): 214 TUs: 213 ALL clean; named_character_table_data.cpp TIMEOUT 45s
+  -> re-run alone: --dump-tree-ir rc=0 in 57 s, empty stderr. Own src unaffected by #2573.
+repro/ holds the minimal reproducers named in the report.
+
+VERDICT: NOT LANDABLE — 315d9a8d introduces compile-time false refusals of valid code (r1 r2 r7 n2 n3),
+  accepted by g++ / clang and by base af552848. Everything else in the range checked out.
+
+==================== ROUND 2 — origin/wip/t6-s6 @ 6f568000 (rebased; fixes feefd4c7 2aab3d8b 611cd8ea 82ad6e15 ee02a298 6f568000)
+wt/ checked out at 6f568000, make -j3 OK. 53917eb1 vs 6304b28e (rebased S6 head): tree-identical apart from the rebase.
+(1) batteries with the head binary: amb/results2.txt (2052) and ambm/results2.txt (2112), x86_64 + aarch64:
+    0 false refusals, 0 wrong picks, 0 silent accepts, 0 run-time traps. Every case either == g++ or rejected as g++ rejects.
+    round-1 amb2/ files: r1 r2 r7 n2 n3 p1 p2 p7 now == g++ on both targets; r5 / r25 (later-declared shadowing
+    variable) are back to base behaviour: the picker traps at run time ("call target unresolved"), pre-existing (#2612).
+(2) new hunt, r2/*.cpp (g++, clang, head, base; res.txt):
+    complete-class context c1..c8: member overloads declared after the inline body are all seen (c3, c4, c6, c8 == g++;
+      c1 c7 ambiguous rejected; c2 unqualified ambiguous member call -> run-time trap, base same, pre-existing loud).
+    using-decl/directive u2 u3 u5 u7 == g++. friends f1 f2 f3 == g++. templates t1 t2, default args d1 d2, lambdas l1-l3,
+      local extern / block-scope decls e1 e2 e3, e5, ::f g1, forward-declared g2 g3: == g++ (or rejected as g++ does).
+    NO new false refusal or wrong pick found.
+    PRE-EXISTING (head == base): u6 (block-scope using-declaration after the call) / u8 (namespace using-decl after
+      the call) / u9 (using-directive after the call): the picker sees the later-introduced a::f -> 21, g++ 10 —
+      SILENT WRONG ANSWER. u4 (using-directive after the call, f(int)/a::f(unsigned), long arg): g++ 10, head compile-time
+      "ambiguous", base run-time trap — false refusal either way. Picker-side; validator mirrors the picker.
+(3) #2611 (b1.cpp f(x + 1u) vs f(int)/f(bool); b2.cpp f(x*2) vs f(long)/f(bool)): head 10 AND base 10, g++/clang ambiguous.
+    Pre-existing on af552848; 2aab3d8b changes only the validator, which does not judge BinaryOp arguments, and
+    overload.cpp's diff is a pure move of drop_declarations_after to external linkage -> not created or widened.
+(4) --dump-predefined-macros: __CPPLET_FP_ILOGB0__/__CPPLET_FP_ILOGBNAN__ = (-2147483647 - 1)/same on x86_64 and i386,
+    (-2147483647)/2147483647 on aarch64 == glibc. They join the existing __CPPLET_* family (CLOCK_TYPE, JMP_BUF...);
+    target-macro-oracle lists them as known divergence "absent:__CPPLET_*" (documented pattern), so they are allowed
+    and the value check falls to the target corpus: target_t6s6_ilogb_sentinels static_asserts FP_ILOGB0/NAN against
+    literal per-triple values under g++ and clang for all three triples. tools/target-oracle.sh: rc=0 (oracle2.log;
+    corpus 2376 runs of 105 files x 12 modes ok). Target::Target now also refuses formats disagreeing on the fact.
+(5) int_signedness_cast: plain char restored for checks 1-5 with CHAR_M1 per __CHAR_UNSIGNED__, signed char added as
+    6-8: strictly more coverage than af552848; g++ x86_64 / i686 / aarch64 and cpplet all three: 0.
+    overload_boolean_conv: dropped only `pick(int)` (which pinned the non-standard bool band; now in
+    ambiguous_call_bool_candidate_diagnosed, g++ rejects), kept pick(bool), added long exact and pointer->bool (real
+    [over.ics.rank]/4.1). Fine. All 10 new tests: valid ones 42 under g++ and aarch64 g++, *_diagnosed rejected by g++.
+    cpplet-test STRICT, 64 tests (all *ambig* + the three edited): 64/0 on x86_64, i386, aarch64.

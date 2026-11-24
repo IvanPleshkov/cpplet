@@ -1,0 +1,3 @@
+cpplet: cps-interp: call through a null pointer to member function (near 2:26)
+  #0 main called from <entry>
+rc=1

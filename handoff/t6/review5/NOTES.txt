@@ -1,0 +1,11 @@
+t6-review5 (wip/t6-s45 @ 18442238) — probes in p/, corpus runs in corpus/, layout checks in lay/, mutants in mut/
+B1 template key collision: keyword_spelling (src/parser/ast.cpp:502) has no arm for Float16/BFloat16/Float32/Float64/Float128/GnuFloat128 -> "<kw>";
+   p/col.cpp col2.cpp col3.cpp (x86_64 / i386 / aarch64 rc 1, g++ 42); --dump-instantiations shows S<<kw>>
+B2 aarch64 _Float16/__bf16 NaN rule (UNMEASURED copy of binary32) wrong: g++ widens with FCVT (quiets sNaN) then FADD -> qnan+snan = first. p/h16.cpp p/hbf.cpp
+B3 ARM member-function pointer: guest_memory.cpp decode maps F::Function with odd code to MemberPtr{adj, code} whose low bit = generic virtual flag -> {1,0} calls slot 0. p/mfp.cpp (cpplet 7, g++ SIGSEGV)
+S1 aarch64 hw lrint out-of-range fact guarded only by t6s5_lrint_out_of_range whose aarch64 leg is ungated; mutant E (Indefinite) passes nan-oracle; t6s5 tests not in target corpus
+S2 nanl payload > 64 bits (aarch64 binary128): p/nanl.cpp
+pre: __builtin_{inf,nan,nans,huge_val}l typed double (numeric_limits<long double>::signaling_NaN quiet; nanl payload) p/ldb.cpp p/lim.cpp
+pre: __builtin_bit_cast of a reference-to-class source returns 0 (p/bcA.cpp); std::bit_cast<W>(long double) refused (size 8)
+pre: ostream bool under std::hex prints 0 (p/hb.cpp)
+pre: atomic<T>::is_lock_free always true; hash<long double> throw 0; array bound (int)3.0 -> int[0]

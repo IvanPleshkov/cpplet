@@ -1,0 +1,3 @@
+ Hcpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: id (1 args: <BinaryOp>)" (at 17:15)
+  #0 main called from <entry>
+gxx rc=1

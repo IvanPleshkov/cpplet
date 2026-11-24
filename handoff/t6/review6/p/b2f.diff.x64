@@ -1,0 +1,10 @@
+1,5c1,3
+<  sqrt 7e03 fe00
+<  fmax fe02 3c00
+<  fabs 7e02
+<  pow 7e03
+< gxx rc=0
+---
+>  sqrtcpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: std::sqrt (1 args: s)" (at 8:33)
+>   #0 main called from <entry>
+> gxx rc=1

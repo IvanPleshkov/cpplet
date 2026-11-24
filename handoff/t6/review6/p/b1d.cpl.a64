@@ -1,0 +1,6 @@
+ ids 1 1 2 2 2 1 1 2 6 6 6 3
+ f 1 1 1
+ prec 0 1
+ prec2 1
+ ok
+gxx rc=42
