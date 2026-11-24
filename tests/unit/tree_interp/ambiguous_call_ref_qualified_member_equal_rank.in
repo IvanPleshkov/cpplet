@@ -1,0 +1,5 @@
+// #2573 review (t6-review7, pre-existing on af552848): as
+// ambiguous_call_ref_qualified_member with two conversions of one rank.
+// g++ / clang: 11.
+struct A { int g(long) && { return 10; } int g(long long) & { return 11; } };
+int main() { A a; int x = 1; return a.g(x) == 11 ? 42 : 50; }

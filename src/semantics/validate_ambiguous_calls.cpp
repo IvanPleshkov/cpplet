@@ -8,6 +8,7 @@
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -177,6 +178,16 @@ bool arg_type(const Node* e, Scope* from, const SymbolTable& st, Arith& out) {
             if (var->is_dependent || var->is_template) return false;
             const Node* d = var->ast_node;
             if (!d) return false;
+            // [basic.scope.pdecl]/1: a variable declared LATER in the
+            // block (or anywhere but a class, whose members a
+            // complete-class context sees) is not the one this name
+            // denotes here — an outer one is, which ordinary lookup from
+            // the scope does not hand back. Not judged (#2573 review,
+            // r25: `f(x)` before a later `long x` named the global int).
+            if (d->tu_order != 0 && e->tu_order != 0 && d->tu_order > e->tu_order
+                && var->owning_scope && var->owning_scope->kind != ScopeKind::Class) {
+                return false;
+            }
             if (d->kind != NodeKind::VarDecl && d->kind != NodeKind::ParamDecl) {
                 return false;
             }
@@ -381,6 +392,16 @@ void check_member_call(const Node& access, const Node& arglist, Scope* s,
         // mismatch gives the set two different object-argument sequences.
         if (d->is_static_member) return;
         if (d->is_const_method != (*found)[0]->is_const_method) return;
+        // A ref-qualified (`&` / `&&`, the FuncDef's punct_id) or
+        // `volatile` member makes the implicit object argument's
+        // viability and rank depend on the receiver's value category and
+        // cv, which this pass does not model: `g(int) &&` is not viable
+        // on an lvalue at all. The set is not judged (#2573 review).
+        if (d->ast_node->punct_id == PunctuatorId::Amp
+            || d->ast_node->punct_id == PunctuatorId::LogicalAnd
+            || d->ast_node->is_volatile_method) {
+            return;
+        }
         decls.push_back(d);
     }
     judge(*member, member->text, args, decls, diag, st.target_info());
@@ -398,19 +419,39 @@ void check_call(const Node& call, Scope* s, SymbolTable& st,
         return;
     }
     if (callee->kind != NodeKind::NameRef || callee->text.empty()) return;
+    // `::f(x)`: the picker looks it up from the global scope, unfiltered.
+    // Not modelled here.
+    if (is_global_qualified_name(*callee)) return;
 
     std::vector<Arith> args;
     if (!collect_args(*arglist, s, st, args)) return;
 
+    // The picker's candidate set, by the picker's own two steps
+    // (overload.cpp `resolve_call`): unqualified lookup as seen FROM THE
+    // CALL (`lookup_visible_at`: a namespace whose every declaration of
+    // the name comes later has not declared it yet), then #682's
+    // `drop_declarations_after` — a namespace-scope overload declared
+    // after the call is not a candidate ([basic.lookup.unqual]/1,
+    // [basic.scope.pdecl]). ADL adds nothing: every argument judged here
+    // is of a fundamental type, which has no associated namespace
+    // ([basic.lookup.argdep]/3). This pass once ranked every overload in
+    // the namespace, later ones included (#2573 review: r2, n2, n3).
     LookupRequest req;
     req.path.push_back(callee->text);
     req.from_scope = s;
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_visible_at(st, req, callee->tu_order);
     if (!res.found_any() || res.is_ambiguous) return;
 
-    std::vector<const Declaration*> decls;
+    std::vector<const Declaration*> visible;
     for (const Declaration* d : res.candidates) {
+        if (!judgeable_function(d)) return;
+        visible.push_back(d);
+    }
+    drop_declarations_after(visible, *callee);
+
+    std::vector<const Declaration*> decls;
+    for (const Declaration* d : visible) {
         if (!judgeable_function(d)) return;
         if (d->is_static_member) return;
         // A member function reached by unqualified lookup brings an

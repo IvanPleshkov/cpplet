@@ -1,0 +1,8 @@
+// #2573 review (t6-review7, pre-existing on af552848): two conversions
+// of one rank, `f(long)` and `f(long long)` for an `int`, but f(long long)
+// is declared after the call, so f(long) is the only candidate. The pass
+// refused this before #2573 too. g++ / clang: 10.
+int f(long) { return 10; }
+int h() { int x = 1; return f(x); }
+int f(long long) { return 11; }
+int main() { return h() == 10 ? 42 : 50; }

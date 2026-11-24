@@ -1,0 +1,6 @@
+// #2573 review (t6-review7 n3): `n::f(unsigned)` is added by a LATER
+// reopening of the namespace, never visible at the call inside the first
+// block. g++ / clang: 10.
+namespace n { int f(int) { return 10; } int h() { long x = 1; return f(x); } }
+namespace n { int f(unsigned) { return 11; } }
+int main() { return n::h() == 10 ? 42 : 50; }

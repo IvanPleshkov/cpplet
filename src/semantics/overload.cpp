@@ -9316,19 +9316,6 @@ void drop_forward_redeclarations(
     cache_bucket.push_back({ti != nullptr, std::move(cache_input), functions});
 }
 
-// What `drop_declarations_after` does when NOTHING in the set was
-// declared before the use point.
-enum class NoneVisible {
-    KeepAll,   // #682 for a call: cpplet accepts a later-only callee
-    DropLate,  // c2-r2 for an operator expression: see resolve_operator
-};
-
-void drop_declarations_after(std::vector<const Declaration*>& functions,
-                              const Node& call_site,
-                              NoneVisible none_visible = NoneVisible::KeepAll,
-                              const std::unordered_set<const Node*>*
-                                  exempt = nullptr);
-
 // Every function declaration of `res`, deduped by AST node, in lookup
 // order — the raw set `filter_functions` narrows (no position filter,
 // no forward-redeclaration collapse).
@@ -9357,6 +9344,10 @@ std::vector<const Declaration*> filter_functions(const LookupResult& res,
     return out;
 }
 
+}  // namespace
+
+// Shared with validate_ambiguous_calls.cpp (overload.h): the validator
+// ranks the SAME candidate set the picker does (#2573 review).
 // #682 — point-of-declaration filtering for ordinary unqualified
 // lookup. A namespace-scope function declared AFTER the call is not
 // visible to it ([basic.lookup.unqual]/1); inside a template
@@ -9434,6 +9425,8 @@ void drop_declarations_after(std::vector<const Declaration*>& functions,
     }
     functions.swap(kept);
 }
+
+namespace {
 
 // Dedupe a function-decl list by `ast_node` while preserving order.
 // Used to merge ordinary-lookup and ADL-lookup candidate sets.
