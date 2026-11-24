@@ -56,6 +56,7 @@ std::optional<IntKind> int_kind_of(const Node& t) {
 }
 
 std::optional<FloatKind> float_kind_of(const Node& t, const TargetInfo& ti) {
+    (void)ti;   // every keyword names one kind; presence is the target's
     if (t.kind != NodeKind::BuiltinType) return std::nullopt;
     const bool lng = (t.type_modifiers & kTypeModLong) != 0;
     switch (t.keyword_id) {
@@ -67,18 +68,9 @@ std::optional<FloatKind> float_kind_of(const Node& t, const TargetInfo& ti) {
         case KeywordId::BFloat16: return FloatKind::BFloat16;
         case KeywordId::Float128: return FloatKind::Float128;
         case KeywordId::GnuFloat128: return FloatKind::GnuFloat128;
-        case KeywordId::Float32:
-            if (ti.float_format(FloatKind::Float)
-                == target::FloatFormat::IEEESingle) {
-                return FloatKind::Float;
-            }
-            return std::nullopt;
-        case KeywordId::Float64:
-            if (ti.float_format(FloatKind::Double)
-                == target::FloatFormat::IEEEDouble) {
-                return FloatKind::Double;
-            }
-            return std::nullopt;
+        // their own kinds (#2571), never `float` / `double`'s
+        case KeywordId::Float32:  return FloatKind::Float32;
+        case KeywordId::Float64:  return FloatKind::Float64;
         default:
             return std::nullopt;
     }
@@ -137,6 +129,8 @@ NodePtr float_kind_type_node(FloatKind k, const Node& loc) {
         case FloatKind::BFloat16: t->keyword_id = KeywordId::BFloat16; break;
         case FloatKind::Float128: t->keyword_id = KeywordId::Float128; break;
         case FloatKind::GnuFloat128: t->keyword_id = KeywordId::GnuFloat128; break;
+        case FloatKind::Float32:  t->keyword_id = KeywordId::Float32; break;
+        case FloatKind::Float64:  t->keyword_id = KeywordId::Float64; break;
     }
     return t;
 }
@@ -552,6 +546,8 @@ int standard_floating_rank(FloatKind k) {
         case FloatKind::BFloat16:
         case FloatKind::Float128:
         case FloatKind::GnuFloat128:
+        case FloatKind::Float32:
+        case FloatKind::Float64:
             return -1;
     }
     throw std::logic_error("standard_floating_rank: not a FloatKind");
@@ -606,6 +602,13 @@ std::optional<FloatKind> usual_arithmetic_float_kind(FloatKind a, FloatKind b,
         if (b == FloatKind::GnuFloat128) return a;
     }
     return is_standard_floating(a) ? b : a;
+}
+
+bool equal_floating_conversion_rank(FloatKind a, FloatKind b,
+                                    const TargetInfo& ti) {
+    if (a == b) return true;
+    if (!ti.has_float(a) || !ti.has_float(b)) return false;
+    return compare_floating_rank(a, b, ti) == 0;
 }
 
 NodePtr size_t_type_node(const Node& loc, const TargetInfo& ti) {

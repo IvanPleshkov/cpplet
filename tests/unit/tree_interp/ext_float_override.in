@@ -1,0 +1,23 @@
+// #2601 — `D::g(_Float64)` does not OVERRIDE `B::g(double)` (nor
+// `f(_Float32)` `f(float)`): a different parameter type, so it hides the
+// base function and `b.g(1.0)` through a `B&` calls `B::g`. g++ 13: 42.
+struct B {
+    virtual int g(double) { return 3; }
+    virtual int f(float) { return 1; }
+    virtual int e(_Float32) { return 7; }
+    virtual ~B() {}
+};
+struct D : B {
+    int g(_Float64) { return 4; }
+    int f(_Float32) { return 2; }
+    int e(_Float32) { return 8; }    // the same type: overrides
+};
+int main() {
+    D d;
+    B& b = d;
+    if (b.g(1.0) != 3) return 50;      // 50: D::g hides, never overrides
+    if (b.f(1.0f) != 1) return 51;     // 51
+    if (d.f(1.0f32) != 2) return 52;   // 52
+    if (b.e(1.0f32) != 8) return 53;   // 53: a real override still dispatches
+    return 42;
+}

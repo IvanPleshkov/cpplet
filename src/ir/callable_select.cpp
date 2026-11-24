@@ -836,6 +836,21 @@ static bool scalar_conv_better(const ScalarConvCand& a,
     const int o = implicit_object_compare(a.fn, b.fn, q.src_category);
     if (o != 0) return o > 0;
     if (a.rank != b.rank) return a.rank > b.rank;
+    // [over.ics.rank]/4.3 (C++23, #2571), the conversion-function
+    // direction: to a floating `dst`, a function yielding the floating
+    // type of `dst`'s own conversion rank (`operator double` at a
+    // `_Float64`) is better than one yielding any other arithmetic type
+    // (`operator float`).
+    if (a.rank == kScalarConvConversion && q.dst
+        && q.dst->kind == TypeKind::Float) {
+        const auto equal_rank = [&](const TypePtr& y) {
+            return y && y->kind == TypeKind::Float
+                   && semantics::equal_floating_conversion_rank(
+                          y->float_.kind, q.dst->float_.kind, q.ti);
+        };
+        const bool ae = equal_rank(a.yields), be = equal_rank(b.yields);
+        if (ae != be) return ae;
+    }
     return !a.is_template && b.is_template;
 }
 

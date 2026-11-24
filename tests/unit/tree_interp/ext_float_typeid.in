@@ -1,0 +1,13 @@
+// #2602 — `typeid` tells `_Float32` from `float` and `_Float64` from
+// `double` (distinct types, #2571). g++ 13: 42.
+#include <typeinfo>
+int main() {
+    if (typeid(_Float32) == typeid(float)) return 50;     // 50
+    if (typeid(_Float64) == typeid(double)) return 51;    // 51
+    if (typeid(1.0f32) == typeid(1.0f)) return 52;        // 52
+    if (typeid(1.0f64) == typeid(1.0)) return 53;         // 53
+    if (typeid(_Float32) != typeid(1.0f32)) return 54;    // 54
+    _Float64 x = 1;
+    if (typeid(x + 1.0) != typeid(_Float64)) return 55;   // 55
+    return 42;
+}

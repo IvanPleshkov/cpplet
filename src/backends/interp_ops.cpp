@@ -797,13 +797,7 @@ bool eval_float_format(const ::target::TargetInfo& ti, TypePtr lt,
                   : ::target::FloatFormat::IEEESingle;
         return true;
     }
-    ::target::FloatKind ek = *k;
-    if (ti.flt_eval_method == 1 && ek == ::target::FloatKind::Float)
-        ek = ::target::FloatKind::Double;
-    if (ti.flt_eval_method == 2
-        && (ek == ::target::FloatKind::Float
-            || ek == ::target::FloatKind::Double))
-        ek = ::target::FloatKind::LongDouble;
+    const ::target::FloatKind ek = ti.evaluation_float_kind(*k);
     fmt = ti.float_format(ek);
     if (float_carrier(fmt) == FloatCarrier::None) {
         refuse_k = ek;

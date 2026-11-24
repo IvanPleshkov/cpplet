@@ -190,6 +190,20 @@ static_assert(__builtin_offsetof(tgt_field<__float128>, m) == 16); // fact:field
 static_assert(tgt_mant_dig<__float128>() == 113); // fact:format:__float128
 static_assert(tgt_halvings_to_zero<__float128>() == 16495); // fact:format:__float128
 static_assert(128 == 128); // fact:width:__float128
+// _Float32: IEEESingle, 32 value bits
+static_assert(sizeof(_Float32) == 4); // fact:size:_Float32
+static_assert(alignof(_Float32) == 4); // fact:align:_Float32
+static_assert(__builtin_offsetof(tgt_field<_Float32>, m) == 4); // fact:field:_Float32
+static_assert(tgt_mant_dig<_Float32>() == 24); // fact:format:_Float32
+static_assert(tgt_halvings_to_zero<_Float32>() == 150); // fact:format:_Float32
+static_assert(32 == 32); // fact:width:_Float32
+// _Float64: IEEEDouble, 64 value bits
+static_assert(sizeof(_Float64) == 8); // fact:size:_Float64
+static_assert(alignof(_Float64) == 8); // fact:align:_Float64
+static_assert(__builtin_offsetof(tgt_field<_Float64>, m) == 8); // fact:field:_Float64
+static_assert(tgt_mant_dig<_Float64>() == 53); // fact:format:_Float64
+static_assert(tgt_halvings_to_zero<_Float64>() == 1075); // fact:format:_Float64
+static_assert(64 == 64); // fact:width:_Float64
 
 // ---- pointers
 static_assert(sizeof(void*) == 8); // fact:size:data pointer

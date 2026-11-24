@@ -1504,6 +1504,12 @@ constexpr int kRankIncompat       = -1;
 // Arithmetic conversions have no signedness or numeric-family preference.
 constexpr int kSubConvPointerToVoid  = 3;  // `T* → void*`
 constexpr int kSubConvBoolean        = 4;  // `T* / member pointer → bool`
+// [over.ics.rank]/4.3 (C++23, #2571): a floating argument's conversion
+// to an arithmetic type whose floating-point conversion rank is NOT its
+// own (`_Float32` → `double` / `int`) is worse than its conversion to
+// the floating type of equal rank (`_Float32` → `float`). Two ticks, so
+// the `const T&`-binding-a-prvalue tick (one) never closes the gap.
+constexpr int kSubConvFloatingOtherRank = 2;
 
 // [over.ics.rank]/3.2.6 — two conversion sequences that are
 // indistinguishable except for the cv-qualification of the type the
@@ -5064,7 +5070,20 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         }
         // [over.ics.rank]: int -> long, unsigned long, double and bool
         // are all Conversion rank. Their destination widths, signs or
-        // numeric families do not order otherwise indistinguishable ICSs.
+        // numeric families do not order otherwise indistinguishable ICSs
+        // -- except a FLOATING argument's (/4.3): to the floating type of
+        // its own conversion rank is better than to any other arithmetic
+        // type. (/4.3.2's subrank leg never decides on a described
+        // target: no format has three floating types.)
+        const target::TargetInfo& ti = st.target_info();
+        if (const std::optional<target::FloatKind> fa =
+                semantics::float_kind_of(a, ti)) {
+            const std::optional<target::FloatKind> fp =
+                semantics::float_kind_of(p, ti);
+            if (!fp || !semantics::equal_floating_conversion_rank(*fa, *fp, ti)) {
+                return kRankConversion + kSubConvFloatingOtherRank;
+            }
+        }
         return kRankConversion;
     }
     // User-defined conversion. Suppressed when we're already inside

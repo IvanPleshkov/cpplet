@@ -1,0 +1,20 @@
+// #2600 — a handler matches an extended floating type by IDENTITY:
+// `catch (float)` does not catch a thrown `_Float32`, nor `catch
+// (double)` a `_Float64`, nor `catch (_Float32)` a `float`. Before #2571
+// gave the two their own kinds the first handler caught each. g++ 13: 42.
+int t1() { _Float32 x = 1; try { throw x; } catch (float) { return 50; } catch (_Float32) { return 1; } return 51; }
+int t2() { _Float64 x = 1; try { throw x; } catch (double) { return 52; } catch (...) { return 1; } }
+int t3() { float x = 1; try { throw x; } catch (_Float32) { return 53; } catch (...) { return 1; } }
+int t4() { try { throw 1.0f32; } catch (float) { return 54; } catch (_Float32) { return 1; } return 55; }
+int t5() { try { throw 1.0f64; } catch (double) { return 56; } catch (...) { return 1; } }
+int t6() { try { throw 2.0; } catch (_Float64) { return 57; } catch (double d) { return d == 2.0 ? 1 : 58; } }
+int main() {
+    int r;
+    if ((r = t1()) != 1) return r;
+    if ((r = t2()) != 1) return r;
+    if ((r = t3()) != 1) return r;
+    if ((r = t4()) != 1) return r;
+    if ((r = t5()) != 1) return r;
+    if ((r = t6()) != 1) return r;
+    return 42;
+}

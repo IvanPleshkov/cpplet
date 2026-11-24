@@ -47,11 +47,17 @@ static_assert(kIntKindCount == static_cast<std::size_t>(IntKind::UInt128) + 1,
 // (g++ overloads on them) of one format where a target has both (x86),
 // and a target may have either without the other (aarch64: `_Float128`
 // only). Whether a target HAS a kind is its fact (`float_present`).
+// `Float32` / `Float64` are ISO `_Float32` / `_Float64` (`std::float32_t`
+// / `std::float64_t`), types of their own (#2571) that share `float` /
+// `double`'s format on every described target but never their identity:
+// g++ overloads on them, and `float + _Float32` is a `_Float32`
+// ([conv.rank]/2.5: equal rank, greater subrank).
 enum class FloatKind : std::uint8_t {
     Float, Double, LongDouble, Float16, BFloat16, Float128, GnuFloat128,
+    Float32, Float64,
 };
-constexpr std::size_t kFloatKindCount = 7;
-static_assert(kFloatKindCount == static_cast<std::size_t>(FloatKind::GnuFloat128) + 1,
+constexpr std::size_t kFloatKindCount = 9;
+static_assert(kFloatKindCount == static_cast<std::size_t>(FloatKind::Float64) + 1,
               "the FloatKind tables are sized by kFloatKindCount");
 
 enum class FloatFormat : std::uint8_t {
@@ -489,6 +495,22 @@ struct TargetInfo {
     // C's FLT_EVAL_METHOD ([c.limits]/C 5.2.4.2.2/9): 0 = every operation
     // in its own type (SSE on x86_64), 2 = in long double (x87 on i386).
     std::int8_t flt_eval_method = 0;
+    // The kind an operation of kind `k` is EVALUATED in under
+    // `flt_eval_method` (`k` itself when the method keeps it): 1 widens
+    // `float`'s format to `double`, 2 `float`'s and `double`'s to `long
+    // double`. By FORMAT, as g++'s excess-precision rule (by machine
+    // mode), so `_Float32` / `_Float64` widen as `float` / `double` do
+    // (#2571). The ONE answer for every consumer (#1052).
+    FloatKind evaluation_float_kind(FloatKind k) const {
+        if ((flt_eval_method != 1 && flt_eval_method != 2) || !has_float(k)) return k;
+        const FloatFormat f = float_format(k);
+        if (flt_eval_method == 1)
+            return f == float_format(FloatKind::Float) ? FloatKind::Double : k;
+        return f == float_format(FloatKind::Float)
+                       || f == float_format(FloatKind::Double)
+                   ? FloatKind::LongDouble
+                   : k;
+    }
     // #2300 T6 S2 — the NaN rules of each floating FORMAT on this target
     // (the soft engine and the host arithmetic both ask by format). A
     // format the target never names has no rules (`!set()`), and an

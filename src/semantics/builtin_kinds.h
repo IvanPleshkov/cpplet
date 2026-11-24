@@ -48,12 +48,11 @@ std::optional<target::IntKind> int_kind_of(const Node& t);
 bool is_floating_type_keyword(KeywordId k);
 
 // The floating kind a `BuiltinType` names (`long double` arrives as
-// `double` + `long`, or `float` + `long`). `std::float32_t` /
-// `std::float64_t` (`_Float32` / `_Float64`) are distinct TYPES with no
-// kind of their own; for a REPRESENTATION question they answer the kind
-// whose format they have ([basic.extended.fp]/2-3: binary32 / binary64),
-// and only when the target's `float` / `double` has exactly that format —
-// otherwise nullopt. Never use this to compare type identity.
+// `double` + `long`, or `float` + `long`). Every floating keyword names
+// its OWN kind: `std::float32_t` / `std::float64_t` (`_Float32` /
+// `_Float64`) are `FloatKind::Float32` / `Float64`, never the `float` /
+// `double` of their format (#2571). Whether the target HAS the kind is
+// `TargetInfo::has_float`'s question, not this one's.
 std::optional<target::FloatKind> float_kind_of(const Node& t,
                                                const target::TargetInfo& ti);
 
@@ -227,6 +226,13 @@ std::optional<target::IntKind> unfixed_enum_promoted_kind(
 // are unordered (`_Float16` and `__bf16`): the expression is ill-formed.
 std::optional<target::FloatKind> usual_arithmetic_float_kind(
     target::FloatKind a, target::FloatKind b, const target::TargetInfo& ti);
+
+// [conv.rank]/2: do two floating kinds have EQUAL floating-point
+// conversion rank on the target (`float` and `_Float32`, `double` and
+// `_Float64`; a kind with itself)? The question [over.ics.rank]/4.3 asks
+// of a floating argument's conversions (#2571).
+bool equal_floating_conversion_rank(target::FloatKind a, target::FloatKind b,
+                                    const target::TargetInfo& ti);
 
 // The `std::size_t` / `std::ptrdiff_t` builtin of the target, as a fresh
 // node ([expr.sizeof]/6, [expr.add]/5): `sizeof`, `alignof`, `sizeof...`

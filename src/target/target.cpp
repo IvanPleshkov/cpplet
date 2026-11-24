@@ -79,6 +79,8 @@ void set_linux_glibc(TargetInfo& t) {
     set_int(t, IntKind::Int, 32, 4, 4, true);
     set_int(t, IntKind::UInt, 32, 4, 4, false);
     set_float(t, FloatKind::Float, FloatFormat::IEEESingle, 4, 4);
+    // ISO `_Float32` (#2571): binary32, `float`'s layout, its own type
+    set_float(t, FloatKind::Float32, FloatFormat::IEEESingle, 4, 4);
     t.wint_type = IntKind::UInt;
     t.sig_atomic_type = IntKind::Int;
     t.time_type = IntKind::Long;
@@ -245,6 +247,7 @@ TargetInfo make_x86_64_linux_gnu() {
     set_int(t, IntKind::Int128, 128, 16, 16, true);
     set_int(t, IntKind::UInt128, 128, 16, 16, false);
     set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 8);
+    set_float(t, FloatKind::Float64, FloatFormat::IEEEDouble, 8, 8);  // #2571
     set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 16, 16);
     // The text base of a non-PIE x86_64 ELF; data above 2^32 (so a
     // pointer squeezed through 32 bits loses bits here too) and below the
@@ -291,6 +294,8 @@ TargetInfo make_i386_linux_gnu() {
     set_int(t, IntKind::LongLong, 64, 8, 4, true);
     set_int(t, IntKind::ULongLong, 64, 8, 4, false);
     set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 4);
+    // ISO `_Float64` (#2571): `double`'s mode, so `double`'s i386 layout
+    set_float(t, FloatKind::Float64, FloatFormat::IEEEDouble, 8, 4);
     set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 12, 4);
     // GCC i686 (no SSE2 by default) has neither `_Float16` nor `__bf16`
     // ("not supported on this target", measured)
@@ -374,6 +379,7 @@ TargetInfo make_aarch64_linux_gnu() {
     set_int(t, IntKind::Int128, 128, 16, 16, true);
     set_int(t, IntKind::UInt128, 128, 16, 16, false);
     set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 8);
+    set_float(t, FloatKind::Float64, FloatFormat::IEEEDouble, 8, 8);  // #2571
     // `long double` IS binary128 (AAPCS64 §5.1.2), and so is `_Float128`
     // — two distinct types of one format (g++ overloads on them). GCC has
     // no `__float128` here ("not supported on this target"; clang
@@ -631,6 +637,8 @@ const char* float_spelling(FloatKind k) {
     case FloatKind::BFloat16: return "__bf16";
     case FloatKind::Float128: return "_Float128";
     case FloatKind::GnuFloat128: return "__float128";
+    case FloatKind::Float32: return "_Float32";
+    case FloatKind::Float64: return "_Float64";
     }
     return "?";
 }

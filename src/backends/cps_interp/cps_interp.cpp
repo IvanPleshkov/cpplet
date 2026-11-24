@@ -2861,12 +2861,7 @@ private:
         const ::target::TargetInfo& ti = tinfo();
         if (ti.flt_eval_method != 1 && ti.flt_eval_method != 2) return false;
         const ::target::FloatKind tk = t->float_.kind;
-        ::target::FloatKind ek = tk;
-        if (ti.flt_eval_method == 2
-            && (tk == ::target::FloatKind::Float || tk == ::target::FloatKind::Double))
-            ek = ::target::FloatKind::LongDouble;
-        if (ti.flt_eval_method == 1 && tk == ::target::FloatKind::Float)
-            ek = ::target::FloatKind::Double;
+        const ::target::FloatKind ek = ti.evaluation_float_kind(tk);
         if (ek == tk) return false;
         ::target::FloatFormat pf;
         return float_payload_format(v, pf) && pf == ti.float_format(ek);
@@ -2940,12 +2935,7 @@ private:
     Value float_const_value(const IrNode& n) {
         const ::target::TargetInfo& ti = tinfo();
         const ::target::FloatKind tk = n.type->float_.kind;
-        ::target::FloatKind ek = tk;
-        if (ti.flt_eval_method == 2
-            && (tk == ::target::FloatKind::Float || tk == ::target::FloatKind::Double))
-            ek = ::target::FloatKind::LongDouble;
-        if (ti.flt_eval_method == 1 && tk == ::target::FloatKind::Float)
-            ek = ::target::FloatKind::Double;
+        const ::target::FloatKind ek = ti.evaluation_float_kind(tk);
         const ::target::FloatFormat ef = ti.float_format(ek);
         const FloatCarrier car = float_carrier(ef);
         if (car == FloatCarrier::None) refuse_float_kind(ti, ek, boom_fail());

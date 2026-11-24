@@ -755,10 +755,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // `float_kind_of`): the IR type IS the kind (`long` and `long
             // long` are two types on every target); its width and
             // signedness are the module target's, asked where needed.
-            // `std::float32_t` / `std::float64_t` answer the kind whose
-            // format they have (`float_kind_of`'s representation reading):
-            // the IR has no identity of their own for them yet, so they
-            // share `float` / `double`'s type (design §5, T3 note).
+            // `std::float32_t` / `std::float64_t` are kinds of their own
+            // (#2571), so IR types of their own.
             if (const std::optional<target::IntKind> k =
                     semantics::int_kind_of(t)) {
                 return module_->types.int_t(*k);
@@ -769,9 +767,6 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             }
             switch (t.keyword_id) {
                 case KeywordId::Void:    return a.void_t();
-                // `_Float32` / `_Float64` on a target whose `float` /
-                // `double` lacks their format (none described yet): no
-                // kind has that format, so no IR type — never a guess.
                 // #1314 — `std::nullptr_t`, i.e. `decltype(nullptr)`.
                 // The semantic side denotes it with the
                 // `BuiltinType(Nullptr)` sentinel (deduce.cpp's

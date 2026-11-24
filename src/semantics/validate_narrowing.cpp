@@ -52,6 +52,8 @@ int floating_conversion_rank(target::FloatKind f) {
         case target::FloatKind::BFloat16:
         case target::FloatKind::Float128:
         case target::FloatKind::GnuFloat128:
+        case target::FloatKind::Float32:
+        case target::FloatKind::Float64:
             return -1;   // extended: not judged by this one-sided pass
     }
     return -1;

@@ -2437,7 +2437,16 @@ push (branch wip/t6-s45).
     handler matching (`catch (float)` catches a `_Float32`, #2600),
     overriding (`D::f(_Float32)` overrides `B::f(float)`, #2601) and
     `typeid` (#2602). Pre-existing on main, silent; the fix is a kind
-    per extended type. Related gaps the re-review found:
+    per extended type. FIXED by #2571: `FloatKind::Float32` /
+    `Float64` (each target states them; `float` / `double`'s format and
+    layout), `float_kind_of` names them, the rank algebra gives them
+    `float` / `double`'s rank with the greater subrank, the overload
+    ranking applies [over.ics.rank]/4.3 (overload.cpp
+    `kSubConvFloatingOtherRank`), and `TargetInfo::
+    evaluation_float_kind` widens them under FLT_EVAL_METHOD as g++'s
+    mode-based rule does; pinned by tree_interp/ext_float_{arith_type,
+    catch,override,typeid}. `_Float32x` / `_Float64x` still have no
+    keyword at all. Related gaps the re-review found:
     `numeric_limits` of the extended types is the primary template's
     zeros (#2603); a floating NON-TYPE template argument is keyed by
     value and format, not type, so `nt<1.0f>` and `nt<1.0>` share an
