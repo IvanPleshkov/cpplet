@@ -4,11 +4,26 @@
 // written, so uninitialised. (Review round 1, M3: padding marked
 // initialised survives every other test.) MSan: use-of-uninitialized-value.
 // cpplet: an interpreter trap naming the access (exit 1).
+//
+// aarch64 (#2300 T6 S6): `long double` is binary128, all sixteen bytes
+// value bytes, so there is no padding to trap on: the same reads are
+// defined there, and the per-target override pins that they do NOT trap
+// (42, as aarch64-linux-gnu-g++ under qemu returns).
 int main() {
     long double* p = new long double(1.0L);
     const unsigned char* c = reinterpret_cast<const unsigned char*>(p);
+#if __LDBL_MANT_DIG__ == 113
+    // 1.0L = 0x3fff0000...0: sign+exponent in bytes 14..15
+    int sum = 0;
+    for (int i = 0; i < 14; ++i) sum += c[i];
+    if (sum != 0) return 53;
+    if (c[14] != 0xff || c[15] != 0x3f) return 54;
+    delete p;
+    return 42;
+#else
     if (c[9] != 0x3f) return 50;    // the last value byte is fine
     int v = c[10];                  // the first padding byte is not
     delete p;
     return v == 0 ? 51 : 52;
+#endif
 }
