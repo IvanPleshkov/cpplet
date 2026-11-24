@@ -369,6 +369,26 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     float_family(em, *this, FloatKind::Float, "FLT", "F");
     float_family(em, *this, FloatKind::Double, "DBL", "");
     float_family(em, *this, FloatKind::LongDouble, "LDBL", "L");
+    // #2603 — the extended floating types the target HAS, g++'s families
+    // (each constant spelled with the type's own literal suffix), and the
+    // [cpp.predefined]/2 `__STDCPP_FLOATN_T__` / `__STDCPP_BFLOAT16_T__`
+    // that say <stdfloat> / <limits> may name them — exactly where g++
+    // -std=c++23 defines them (measured: x86_64 and aarch64 all five,
+    // i386 no `_Float16` / `__bf16`). `__float128` publishes none (g++
+    // neither): it is not a C++23 extended type.
+    struct Extended { FloatKind kind; const char* stem; const char* suffix; const char* stdcpp; };
+    static constexpr Extended kExtended[] = {
+        {FloatKind::Float16, "FLT16", "F16", "__STDCPP_FLOAT16_T__"},
+        {FloatKind::Float32, "FLT32", "F32", "__STDCPP_FLOAT32_T__"},
+        {FloatKind::Float64, "FLT64", "F64", "__STDCPP_FLOAT64_T__"},
+        {FloatKind::Float128, "FLT128", "F128", "__STDCPP_FLOAT128_T__"},
+        {FloatKind::BFloat16, "BFLT16", "BF16", "__STDCPP_BFLOAT16_T__"},
+    };
+    for (const Extended& x : kExtended) {
+        if (!has_float(x.kind)) continue;
+        float_family(em, *this, x.kind, x.stem, x.suffix);
+        em.num(x.stdcpp, 1);
+    }
     // DECIMAL_DIG: for the widest supported floating type (C 5.2.4.2.2/11).
     {
         const FormatParams ld = format_params(float_format(FloatKind::LongDouble));

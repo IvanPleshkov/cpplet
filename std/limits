@@ -273,4 +273,79 @@ public:
     static constexpr float_round_style round_style = round_to_nearest;
 };
 
+// #2603 — the C++23 extended floating types ([basic.extended.fp]) the
+// target has, each from its own `__FLTN_*__` / `__BFLT16_*__` family (the
+// target's format, #2300) and its own GCC builtins (#2574), exactly where
+// the target defines `__STDCPP_FLOATN_T__` / `__STDCPP_BFLOAT16_T__`
+// (libstdc++'s rule; i386 has no `_Float16` / `__bf16`). `P` is the
+// macro family's stem (`FLT32` names `__FLT32_MAX__` …).
+#define _STD_NL_CAT3_(A, B, C) A##B##C
+#define _STD_NL_CAT3(A, B, C) _STD_NL_CAT3_(A, B, C)
+#define _STD_NL_FLOAT_EXT(TYPE, P, HALF_V, INF_V, QNAN_V, SNAN_V)                     \
+template<> class numeric_limits<TYPE> {                                          \
+public:                                                                          \
+    static constexpr bool is_specialized = true;                                \
+    static constexpr TYPE min() noexcept { return _STD_NL_CAT3(__, P, _MIN__); } \
+    static constexpr TYPE max() noexcept { return _STD_NL_CAT3(__, P, _MAX__); } \
+    static constexpr TYPE lowest() noexcept { return -_STD_NL_CAT3(__, P, _MAX__); } \
+    static constexpr int digits = _STD_NL_CAT3(__, P, _MANT_DIG__);             \
+    static constexpr int digits10 = _STD_NL_CAT3(__, P, _DIG__);                \
+    static constexpr int max_digits10 = _STD_NL_CAT3(__, P, _DECIMAL_DIG__);    \
+    static constexpr bool is_signed = true;                                     \
+    static constexpr bool is_integer = false;                                   \
+    static constexpr bool is_exact = false;                                     \
+    static constexpr int radix = __FLT_RADIX__;                                 \
+    static constexpr TYPE epsilon() noexcept { return _STD_NL_CAT3(__, P, _EPSILON__); } \
+    static constexpr TYPE round_error() noexcept { return HALF_V; }               \
+    static constexpr int min_exponent = _STD_NL_CAT3(__, P, _MIN_EXP__);        \
+    static constexpr int min_exponent10 = _STD_NL_CAT3(__, P, _MIN_10_EXP__);   \
+    static constexpr int max_exponent = _STD_NL_CAT3(__, P, _MAX_EXP__);        \
+    static constexpr int max_exponent10 = _STD_NL_CAT3(__, P, _MAX_10_EXP__);   \
+    static constexpr bool has_infinity = _STD_NL_CAT3(__, P, _HAS_INFINITY__);  \
+    static constexpr bool has_quiet_NaN = _STD_NL_CAT3(__, P, _HAS_QUIET_NAN__); \
+    /* Every format with a quiet NaN encodes a signaling one too (libstdc++). */ \
+    static constexpr bool has_signaling_NaN = has_quiet_NaN;                    \
+    static constexpr float_denorm_style has_denorm =                            \
+        _STD_NL_CAT3(__, P, _HAS_DENORM__) ? denorm_present : denorm_absent;    \
+    static constexpr bool has_denorm_loss = false;                              \
+    static constexpr TYPE infinity() noexcept { return INF_V; }              \
+    static constexpr TYPE quiet_NaN() noexcept { return QNAN_V; }                  \
+    static constexpr TYPE signaling_NaN() noexcept { return SNAN_V; }             \
+    static constexpr TYPE denorm_min() noexcept { return _STD_NL_CAT3(__, P, _DENORM_MIN__); } \
+    static constexpr bool is_iec559 =                                           \
+        has_infinity && has_quiet_NaN && has_denorm == denorm_present;          \
+    static constexpr bool is_bounded = true;                                    \
+    static constexpr bool is_modulo = false;                                    \
+    static constexpr bool traps = false;                                        \
+    static constexpr bool tinyness_before = false;                              \
+    static constexpr float_round_style round_style = round_to_nearest;          \
+};
+
+#ifdef __STDCPP_FLOAT16_T__
+_STD_NL_FLOAT_EXT(_Float16, FLT16, 0.5F16, __builtin_huge_valf16(),
+                  __builtin_nanf16(""), __builtin_nansf16(""))
+#endif
+#ifdef __STDCPP_FLOAT32_T__
+_STD_NL_FLOAT_EXT(_Float32, FLT32, 0.5F32, __builtin_huge_valf32(),
+                  __builtin_nanf32(""), __builtin_nansf32(""))
+#endif
+#ifdef __STDCPP_FLOAT64_T__
+_STD_NL_FLOAT_EXT(_Float64, FLT64, 0.5F64, __builtin_huge_valf64(),
+                  __builtin_nanf64(""), __builtin_nansf64(""))
+#endif
+#ifdef __STDCPP_FLOAT128_T__
+_STD_NL_FLOAT_EXT(_Float128, FLT128, 0.5F128, __builtin_huge_valf128(),
+                  __builtin_nanf128(""), __builtin_nansf128(""))
+#endif
+// `__bf16`: GCC has no `__builtin_huge_valf16b` / `__builtin_nanf16b`;
+// libstdc++ converts `float`'s infinity and quiet NaN (exact in
+// bfloat16) and names the signaling one `__builtin_nansf16b`.
+#ifdef __STDCPP_BFLOAT16_T__
+_STD_NL_FLOAT_EXT(__bf16, BFLT16, 0.5BF16, __bf16(__builtin_huge_valf()),
+                  __bf16(__builtin_nanf("")), __builtin_nansf16b(""))
+#endif
+#undef _STD_NL_FLOAT_EXT
+#undef _STD_NL_CAT3
+#undef _STD_NL_CAT3_
+
 }  // namespace std

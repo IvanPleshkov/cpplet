@@ -1,0 +1,92 @@
+// #2603 — numeric_limits of the C++23 extended floating types the target
+// has (`__STDCPP_FLOATN_T__` / `__STDCPP_BFLOAT16_T__`): before, the
+// primary template answered for them (digits 0, max() 0). Each value is
+// its format's; g++ 13 -std=c++23 (libstdc++) gives 42 on x86_64, i386
+// (no _Float16 / __bf16) and aarch64.
+#include <limits>
+
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+
+// The facts of one binary format; `code` numbers the first failing check.
+template <class T>
+int check(int code, int p, int digits10, int max_digits10, int min_exp, int max_exp,
+          int min_exp10, int max_exp10, T max_v, T min_v, T eps, T denorm) {
+    using L = std::numeric_limits<T>;
+    if (!L::is_specialized || !L::is_signed || L::is_integer || L::is_exact) return code;
+    if (L::digits != p) return code + 1;
+    if (L::digits10 != digits10 || L::max_digits10 != max_digits10) return code + 2;
+    if (L::min_exponent != min_exp || L::max_exponent != max_exp) return code + 3;
+    if (L::min_exponent10 != min_exp10 || L::max_exponent10 != max_exp10) return code + 4;
+    if (L::max() != max_v || L::lowest() != -max_v || L::min() != min_v) return code + 5;
+    if (L::epsilon() != eps || L::denorm_min() != denorm) return code + 6;
+    if (L::round_error() != T(0.5f)) return code + 7;
+    if (!L::has_infinity || !L::has_quiet_NaN || !L::has_signaling_NaN) return code + 8;
+    if (L::has_denorm != std::denorm_present || !L::is_iec559 || !L::is_bounded) return code + 9;
+    if (!(L::infinity() > L::max())) return code + 10;
+    const T q = L::quiet_NaN();
+    if (q == q) return code + 11;
+    if (L::radix != 2 || L::round_style != std::round_to_nearest) return code + 12;
+    return 0;
+}
+
+// each member function returns its own type
+static_assert(same<decltype(std::numeric_limits<_Float32>::max()), _Float32>::value, "f32");
+static_assert(same<decltype(std::numeric_limits<_Float64>::quiet_NaN()), _Float64>::value, "f64");
+static_assert(same<decltype(std::numeric_limits<_Float128>::epsilon()), _Float128>::value, "f128");
+
+int main() {
+    int r = 0;
+#ifdef __STDCPP_FLOAT32_T__
+    // 50..62
+    r = check<_Float32>(50, 24, 6, 9, -125, 128, -37, 38, 0x1.fffffep+127f32,
+                        0x1p-126f32, 0x1p-23f32, 0x1p-149f32);
+    if (r) return r;
+#else
+    return 120;
+#endif
+#ifdef __STDCPP_FLOAT64_T__
+    // 63..75
+    r = check<_Float64>(63, 53, 15, 17, -1021, 1024, -307, 308,
+                        0x1.fffffffffffffp+1023f64, 0x1p-1022f64, 0x1p-52f64, 0x1p-1074f64);
+    if (r) return r;
+#else
+    return 121;
+#endif
+#ifdef __STDCPP_FLOAT128_T__
+    // 76..88
+    r = check<_Float128>(76, 113, 33, 36, -16381, 16384, -4931, 4932,
+                         0x1.ffffffffffffffffffffffffffffp+16383f128, 0x1p-16382f128,
+                         0x1p-112f128, 0x1p-16494f128);
+    if (r) return r;
+#else
+    return 122;
+#endif
+#if defined(__x86_64__) || defined(__aarch64__)
+#if !defined(__STDCPP_FLOAT16_T__) || !defined(__STDCPP_BFLOAT16_T__)
+    return 123;
+#endif
+#endif
+#ifdef __STDCPP_FLOAT16_T__
+    // 89..101
+    r = check<_Float16>(89, 11, 3, 5, -13, 16, -4, 4, 0x1.ffcp+15f16, 0x1p-14f16,
+                        0x1p-10f16, 0x1p-24f16);
+    if (r) return r;
+#endif
+#ifdef __STDCPP_BFLOAT16_T__
+    // 102..114
+    r = check<__bf16>(102, 8, 2, 4, -125, 128, -37, 38, 0x1.fep+127bf16, 0x1p-126bf16,
+                      0x1p-7bf16, 0x1p-133bf16);
+    if (r) return r;
+#endif
+    // the extended types' own NaNs (#2574): binary32's signaling NaN
+    _Float32 s = std::numeric_limits<_Float32>::signaling_NaN();
+    unsigned u = 0;
+    __builtin_memcpy(&u, &s, 4);
+#if defined(__i386__)
+    if (u != 0x7fe00000u) return 115;   // quieted by x87's evaluation format
+#else
+    if (u != 0x7fa00000u) return 115;
+#endif
+    return 42;
+}
