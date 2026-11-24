@@ -1,0 +1,6 @@
+// #2573 review (t6-review7 r1): `g(int) &&` is not viable on an lvalue
+// object ([over.match.funcs]/5), so `a.g(long)` calls g(unsigned) &. The
+// ambiguity pass does not model ref-qualifiers and now stands down on a
+// set with one. g++ / clang: 11.
+struct A { int g(int) && { return 10; } int g(unsigned) & { return 11; } };
+int main() { A a; long x = 1; return a.g(x) == 11 ? 42 : 50; }

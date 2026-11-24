@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "semantics/ref_binding.h"
@@ -14,6 +15,25 @@ class Diagnostics;
 struct Node;
 struct Scope;
 struct Declaration;
+
+// #682 — point-of-declaration filtering of an UNQUALIFIED call's
+// function set (overload.cpp, where the full contract is written):
+// a namespace-scope candidate declared after `call_site` is dropped
+// when an earlier one is visible (a late DEFINITION of an earlier-
+// declared function is kept). The picker and validate_ambiguous_calls
+// both filter through it, so the validator never ranks a candidate the
+// picker cannot see (#2573 review).
+// What it does when NOTHING in the set was declared before the use point.
+enum class NoneVisible {
+    KeepAll,   // #682 for a call: cpplet accepts a later-only callee
+    DropLate,  // c2-r2 for an operator expression: see resolve_operator
+};
+
+void drop_declarations_after(std::vector<const Declaration*>& functions,
+                              const Node& call_site,
+                              NoneVisible none_visible = NoneVisible::KeepAll,
+                              const std::unordered_set<const Node*>*
+                                  exempt = nullptr);
 
 // Overload resolution — the "pin a declaration, instantiate what the
 // pin needs" half of `run_pipeline`'s resolve cascade. Subsystem map:
