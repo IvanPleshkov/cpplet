@@ -1,0 +1,50 @@
+// #2578 — an integral constant expression with a FLOATING operand: a cast
+// of a floating constant to an integral type ([conv.fpint]/1: truncated
+// toward zero; [conv.bool]: nonzero is true) and a comparison of floating
+// constants. Every integral-constant context shares the one folder: an
+// array bound (`int a[(int)(1.5f * 2)]` was `int[0]`), a template
+// argument, an enumerator, a bit-field width, a case label, a
+// static_assert, alignas. The IR's bound evaluator falls back to the
+// AST layout engine for a `sizeof` it cannot form yet (`char
+// buf[sizeof(object)]` of a constexpr class object was an extent 0, and
+// every object of the class was refused); a bound neither folds is an
+// error, never 0 (array_bound_negative_diagnosed).
+// g++ (x86_64, i686) and aarch64-linux-gnu-g++ under qemu: 42.
+template <int N> struct S { static constexpr int v = N; };
+template <bool B> struct T { static constexpr int v = B ? 1 : 2; };
+enum E { e0 = (int)(2.5 * 2), e1 };
+struct Bits { unsigned w : (int)3.9; };
+struct alignas((int)(2.5 * 3.5)) Al { char c; };     // alignas(8)
+constexpr double cd = 2.75;
+constexpr long double ld = 1e19L;                    // above INT64_MAX
+struct P { long long x; };
+constexpr P object{};
+struct Buf { char buf[sizeof(object)]; char end; };
+
+int main() {
+    int a[(int)(1.5f * 2)] = {};
+    if (sizeof(a) != 3 * sizeof(int)) return 50;
+    if (sizeof(int[(int)2.5]) != 2 * sizeof(int)) return 51;
+    if (S<(int)2.5>::v != 2) return 52;
+    if (e0 != 5 || e1 != 6) return 53;
+    static_assert((int)(0.5 * 8) == 4, "cast in a static_assert");
+    if (S<static_cast<int>(cd * 2)>::v != 5) return 54;
+    int x = 7;
+    switch (x) { case (int)7.9: break; default: return 55; }
+    Bits b{};
+    b.w = 15;
+    if (b.w != 7) return 56;                         // a 3-bit field
+    if (S<(int)-2.5>::v != -2) return 57;            // toward zero
+    constexpr int fc = int(1e1);
+    if (S<fc>::v != 10) return 58;
+    if (S<(bool)0.5>::v != 1) return 59;
+    if (sizeof(char[(unsigned)cd]) != 2) return 60;
+    if (T<(0.5 < 1.0)>::v != 1) return 61;           // a floating comparison
+    if (T<(cd == 2.75f)>::v != 1) return 62;
+    if (alignof(Al) != 8) return 64;
+    static_assert((unsigned long long)ld == 10000000000000000000ull, "u64");
+    Buf bf{};
+    bf.buf[7] = 1;
+    if (sizeof(Buf) != 9 || bf.buf[7] != 1) return 65;
+    return 42;
+}

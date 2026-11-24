@@ -5,6 +5,7 @@
 
 #include "ir/lower_internal.h"
 #include "semantics/ast_helpers.h"
+#include "semantics/ast_layout.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/specialize.h"
@@ -928,11 +929,41 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             } else {
                 std::unordered_map<std::string_view, std::int64_t> vars;
                 std::unordered_set<const Node*> active_calls;
-                if (auto v = eval_int_constexpr(*t.children[1], vars,
-                                                  active_calls)) {
-                    if (*v > 0 && *v <= 0xffffffffLL) {
-                        size = static_cast<std::uint32_t>(*v);
-                    }
+                auto v = eval_int_constexpr(*t.children[1], vars,
+                                            active_calls);
+                if (!v) {
+                    // #2578 — the constant folder with the AST layout
+                    // engine answering `sizeof` / `alignof` (the one the
+                    // `static_assert`s and the key speller ask): `char
+                    // buf[sizeof(object)]` for a constexpr object of class
+                    // type, whose IR `sizeof` is not formed while classes
+                    // are being laid out.
+                    v = semantics::nttp_value(
+                        *t.children[1], module_->target.info,
+                        [this](const Node& q) {
+                            return semantics::ast_sizeof_query(q, st_, current_scope_);
+                        });
+                }
+                if (v && *v > 0 && *v <= 0xffffffffLL) {
+                    size = static_cast<std::uint32_t>(*v);
+                } else if ((!v || *v < 0) && !t.children[1]->is_dependent
+                           && unfoldable_bounds_reported_.insert(t.children[1].get()).second) {
+                    // #2578 — a bound that is not a constant this lowering can
+                    // evaluate (or a negative one) is NEVER a silent extent
+                    // 0: `sizeof(char[f(2)])` read 0 and every element access
+                    // trapped. An error in a body the program uses (a VLA's
+                    // runtime extent is not modelled either; its object was
+                    // refused only when it ran).
+                    Module::UntypedSite s;
+                    const DiagnosticLocation loc = diag_loc(*t.children[1]);
+                    s.line = loc.line;
+                    s.column = loc.column;
+                    s.tu_index = loc.tu_index;
+                    s.fn = current_fn_;
+                    s.text = v ? "array bound is negative"
+                               : "array bound is not an integral constant expression"
+                                 " cpplet can evaluate";
+                    module_->deferred_error_sites.push_back(std::move(s));
                 }
             }
             return a.array_of(elem, size);

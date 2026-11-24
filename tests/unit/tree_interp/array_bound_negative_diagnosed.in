@@ -1,0 +1,8 @@
+// #2578 — an array bound that is never a silent 0: a negative constant
+// bound (here from a floating operand, truncated toward zero) is an
+// error ([dcl.array]/1: the bound shall be greater than zero), as g++'s
+// "size '-2' of array 'a' is negative". Before, the extent was 0.
+int main() {
+    char a[(int)-2.5];
+    return sizeof(a);
+}

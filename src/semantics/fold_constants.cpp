@@ -168,6 +168,17 @@ struct EvalCtx {
 // other leg passes it through untouched.
 FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx);
 
+// #2578 — the integral folder's FLOATING operands, answered by the ONE
+// floating evaluator (`float_eval`, defined with it at the end of this
+// file): a floating operand converted to the integral builtin `type`
+// ([conv.fpint]/1 truncation, [conv.bool]; a value the type cannot hold
+// is undefined, so not a constant), and a built-in comparison of two
+// arithmetic operands at least one of which is floating. `{}` (None)
+// when the operand is not a floating constant.
+FoldedValue float_operand_as_integral(const target::TargetInfo& ti, const Node* type,
+                                      const Node& operand, int depth);
+FoldedValue float_comparison(const target::TargetInfo& ti, const Node& expr, int depth);
+
 // Defined further down (next to the backend fold, which is its other
 // caller): the initializer of the constant object a name denotes, or
 // null when the name is anything else. ONE definition — the AST fold
@@ -1101,6 +1112,12 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return {};
             }
             const FoldedValue operand = eval(*expr.children[1], depth, ctx);
+            if (operand.kind == FoldedValue::None) {
+                // #2578 — `(int)(1.5f * 2)`: a floating operand
+                const FoldedValue f = float_operand_as_integral(
+                    ti, expr.children[0].get(), *expr.children[1], depth);
+                if (f.kind != FoldedValue::None) return f;
+            }
             const FoldedValue r = cast_to_builtin(ti, expr.children[0].get(),
                                                   operand);
             if (r.kind != FoldedValue::None || ctx.leg != EnumLeg::Any) {
@@ -1162,7 +1179,10 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 return cast_to_builtin(ti, callee, int_of(ti, 0, IntKind::Int));
             }
             if (args.children.size() != 1 || !args.children[0]) return {};
-            return cast_to_builtin(ti, callee, eval(*args.children[0], depth, ctx));
+            const FoldedValue operand = eval(*args.children[0], depth, ctx);
+            if (operand.kind == FoldedValue::None)   // #2578 — `int(2.5)`
+                return float_operand_as_integral(ti, callee, *args.children[0], depth);
+            return cast_to_builtin(ti, callee, operand);
         }
         case NodeKind::IntegerLit: {
             // [lex.icon]/3 — the ONE literal-typing rule. A user-defined
@@ -1241,6 +1261,11 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                     sub.root, "strong_ordering",
                     ord < 0 ? "less" : (ord > 0 ? "greater" : "equal"));
             }
+            // #2578 — a built-in comparison of floating operands
+            // (`0.5 < 1.0`); a pinned operator is a call, not folded here.
+            if ((l.kind == FoldedValue::None || r.kind == FoldedValue::None)
+                && !expr.resolved_decl)
+                return float_comparison(ti, expr, depth);
             return eval_binary(ti, expr, l, r);
         }
         case NodeKind::UnaryOp:
@@ -3315,6 +3340,40 @@ std::optional<FloatConst> float_object(const Node& name, int depth,
     return float_converted(*init, *type, depth + 1, ti);
 }
 
+// The two operands of a built-in binary operator with at least one
+// floating operand, both in the evaluation format of their common type
+// ([expr.arith.conv]/1.4: the operand of greater conversion rank — a
+// floating one over an integral one; of two types of one kind, `_Float32`
+// and `float`, the extended one), which `res` names. False when an operand
+// is not an arithmetic constant or the ranks are unordered.
+bool float_operands(const Node& e, int depth, const target::TargetInfo& ti,
+                    FloatConst& res, ir::SoftFloat& a, ir::SoftFloat& b) {
+    const auto l = float_eval(*e.children[0], depth, ti);
+    const auto r = float_eval(*e.children[1], depth, ti);
+    if (!l && !r) return false;
+    if (l && r) {
+        const auto k = usual_arithmetic_float_kind(l->kind, r->kind, ti);
+        if (!k) return false;
+        const FloatConst* pick = nullptr;
+        if (l->kind == *k && r->kind == *k) {
+            pick = (l->kw == KeywordId::Float || l->kw == KeywordId::Double) ? &*r : &*l;
+        } else {
+            pick = l->kind == *k ? &*l : &*r;
+        }
+        res = *pick;
+    } else {
+        res = l ? *l : *r;
+    }
+    const target::FloatFormat ef = eval_format(res.kind, ti);
+    if (l) a = soft_to(l->v, ef, ti);
+    else if (auto i = integral_operand_as(*e.children[0], depth, ef, ti)) a = *i;
+    else return false;
+    if (r) b = soft_to(r->v, ef, ti);
+    else if (auto i = integral_operand_as(*e.children[1], depth, ef, ti)) b = *i;
+    else return false;
+    return true;
+}
+
 std::optional<FloatConst> float_eval(const Node& e, int depth, const target::TargetInfo& ti) {
     if (depth >= kMaxFoldDepth || e.is_dependent) return std::nullopt;
     switch (e.kind) {
@@ -3345,34 +3404,10 @@ std::optional<FloatConst> float_eval(const Node& e, int depth, const target::Tar
                 case PunctuatorId::Slash: op = '/'; break;
                 default: return std::nullopt;
             }
-            const auto l = float_eval(*e.children[0], depth, ti);
-            const auto r = float_eval(*e.children[1], depth, ti);
-            if (!l && !r) return std::nullopt;
-            // [expr.arith.conv]/1.4: the operand of greater conversion
-            // rank (a floating one over an integral one); of two types of
-            // one kind (`_Float32` and `float`) the extended one.
             FloatConst res;
-            if (l && r) {
-                const auto k = usual_arithmetic_float_kind(l->kind, r->kind, ti);
-                if (!k) return std::nullopt;
-                const FloatConst* pick = nullptr;
-                if (l->kind == *k && r->kind == *k) {
-                    pick = (l->kw == KeywordId::Float || l->kw == KeywordId::Double) ? &*r : &*l;
-                } else {
-                    pick = l->kind == *k ? &*l : &*r;
-                }
-                res = *pick;
-            } else {
-                res = l ? *l : *r;
-            }
-            const target::FloatFormat ef = eval_format(res.kind, ti);
             ir::SoftFloat a, b;
-            if (l) a = soft_to(l->v, ef, ti);
-            else if (auto i = integral_operand_as(*e.children[0], depth, ef, ti)) a = *i;
-            else return std::nullopt;
-            if (r) b = soft_to(r->v, ef, ti);
-            else if (auto i = integral_operand_as(*e.children[1], depth, ef, ti)) b = *i;
-            else return std::nullopt;
+            if (!float_operands(e, depth, ti, res, a, b)) return std::nullopt;
+            const target::FloatFormat ef = a.fmt;
             const target::NanRules& nan = ti.nan_rules(ef);
             if (!nan.set()) return std::nullopt;
             // [expr.pre]/4: a result that is not mathematically defined
@@ -3411,6 +3446,71 @@ std::optional<FloatConst> float_eval(const Node& e, int depth, const target::Tar
             return std::nullopt;
     }
 }
+
+
+// #2578 — declared with `eval` at the top of this file.
+FoldedValue float_operand_as_integral(const target::TargetInfo& ti, const Node* type,
+                                      const Node& operand, int depth) {
+    const Node* t = type ? nttp_param_builtin(*type) : nullptr;
+    if (!t) return {};
+    try {
+        const auto f = float_eval(operand, depth, ti);
+        if (!f) return {};
+        if (t->keyword_id == KeywordId::Bool)   // [conv.bool]: nonzero (a NaN too)
+            return {FoldedValue::Bool, 0, !ir::soft_is_zero(f->v)};
+        const auto k = int_kind_of(*t);
+        if (!k || !int_kind_fits_folder(*k, ti)) return {};
+        // [conv.fpint]/1: truncated; a value the type cannot represent
+        // is undefined, so the expression is not a constant
+        ir::Wide w;
+        if (!ir::soft_to_wide(f->v, true, w)) return {};
+        const unsigned bits = int_width(*k, ti);
+        if (bits == 0 || bits > 64) return {};
+        if (int_is_signed(*k, ti)) {
+            const ir::Wide lo = ir::wide_neg(ir::wide_shl(ir::Wide::from_u64(1), bits - 1));
+            const ir::Wide hi = ir::Wide::from_u64((std::uint64_t{1} << (bits - 1)) - 1);
+            if (ir::wide_slt(w, lo) || ir::wide_slt(hi, w)) return {};
+        } else {
+            const ir::Wide hi = bits == 64 ? ir::Wide::from_u64(~std::uint64_t{0})
+                                           : ir::Wide::from_u64((std::uint64_t{1} << bits) - 1);
+            if (w.is_negative() || ir::wide_ult(hi, w)) return {};
+        }
+        return int_of(ti, w.low_i64(), promoted_ity(ti, *t));
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+FoldedValue float_comparison(const target::TargetInfo& ti, const Node& e, int depth) {
+    if (e.children.size() != 2 || !e.children[0] || !e.children[1]) return {};
+    switch (e.punct_id) {
+        case PunctuatorId::Less: case PunctuatorId::Greater:
+        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+            break;
+        default:
+            return {};
+    }
+    try {
+        FloatConst common;
+        ir::SoftFloat a, b;
+        if (!float_operands(e, depth, ti, common, a, b)) return {};
+        const int c = ir::soft_compare(a, b);   // 2: unordered (a NaN)
+        bool v = false;
+        switch (e.punct_id) {
+            case PunctuatorId::Less:         v = c == -1; break;
+            case PunctuatorId::Greater:      v = c == 1; break;
+            case PunctuatorId::LessEqual:    v = c == -1 || c == 0; break;
+            case PunctuatorId::GreaterEqual: v = c == 1 || c == 0; break;
+            case PunctuatorId::Equal:        v = c == 0; break;
+            default:                         v = c != 0; break;
+        }
+        return {FoldedValue::Bool, 0, v};
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
 
 // The FloatLit of `c`'s value rounded to its type: what a source literal
 // of that type and value carries (binary32 / binary64 in `float_value`

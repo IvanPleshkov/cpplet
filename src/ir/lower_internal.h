@@ -6546,6 +6546,9 @@ private:
     }
     bool static_definition_on_use(const Scope* scope);
     std::unordered_set<const Node*> explicitly_instantiated_classes_;
+    // #2578 — array bounds already reported as not a constant (lower_type
+    // runs on one declarator many times; one error each).
+    std::unordered_set<const Node*> unfoldable_bounds_reported_;
     // #2124 — the TU path the pipeline's `fold_intrinsics` passes fold
     // `__builtin_FILE()` against; the late-instantiation funnel folds
     // the instances it births against the same one.
