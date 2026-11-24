@@ -1,0 +1,35 @@
+// #2385 — [basic.start.term]/1,/3: after `main` returns, every object
+// with static storage duration whose construction completed is destroyed,
+// in reverse order of completion, namespace-scope variables and
+// function-local statics interleaved: `u`'s constructor constructs the
+// static `e` first, so `u` dies before `e`; an array dies last element
+// first; a class object's bases and members after its own destructor
+// body; a static data member like any
+// namespace-scope variable; a static local never reached is never
+// destroyed. The output after `main` is the check; main returns 42.
+#include <iostream>
+struct S {
+    int id;
+    S(int i) : id(i) { std::cout << "ctor " << id << "\n"; }
+    ~S() { std::cout << "dtor " << id << "\n"; }
+};
+S a(1);
+S& early() { static S e(10); return e; }
+S& never() { static S n(99); return n; }
+struct U {
+    U() { early(); }
+    ~U() { std::cout << "dtor U\n"; }
+};
+U u;
+S arr[2] = {S(2), S(3)};
+struct M { int id; ~M() { std::cout << "~M " << id << "\n"; } };
+struct B { ~B() { std::cout << "~B\n"; } };
+struct D : B { M m1{1}; M m2{2}; ~D() { std::cout << "~D\n"; } };
+D d;
+struct Q { static S q; };
+S Q::q(30);
+int main() {
+    static S m(40);
+    std::cout << "main\n";
+    return 42;
+}

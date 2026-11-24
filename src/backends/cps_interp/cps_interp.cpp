@@ -585,7 +585,20 @@ struct Shared {
     // Destroyed in reverse at program exit. (This is order of START
     // of initialisation; the standard says order of COMPLETION, which
     // differs only when one static's initialiser constructs another.)
-    std::vector<const Variable*> static_init_order;
+    // #2385 — interleaved with the namespace-scope variables, in ONE
+    // order of COMPLETED construction ([basic.start.term]/3): an entry is
+    // a `const Variable*` (a static local) or a `const GlobalVar*` —
+    // distinct objects, so one address names one of them, matched against
+    // `Module::StaticLocalDtor`'s `object` / `global`. A static local is
+    // filed when its declaration is reached (the start) and MOVED to the
+    // end when its initialisation completes (`note_static_completed`), so
+    // an object completed inside its initializer — a nested static, a
+    // lazily initialised global — precedes it and is destroyed after it.
+    std::vector<const void*> static_init_order;
+    // `Machine::note_static_guard_set`'s map: once-flag -> the objects
+    // filed under it in `Module::static_local_dtors`, built on first use.
+    std::unordered_map<const Variable*, std::vector<const void*>> guard_objects;
+    bool guard_objects_built = false;
     // RuntimeHost lives on Shared (not per-Machine) because every
     // thread in a Process shares one IO/FS view. nullptr means
     // intrinsics fall back to direct host stdio or surface as
@@ -905,12 +918,23 @@ public:
     void run_static_local_dtors() {
         if (!module_ || module_->static_local_dtors.empty()) return;
         const auto& order = shared_->static_init_order;
+        // #2385 — the entries filed under each object, in filing order
+        // (one lookup per constructed object, not a scan of every entry).
+        std::unordered_map<const void*, std::vector<const Module::StaticLocalDtor*>> by_object;
+        for (const auto& d : module_->static_local_dtors) {
+            if (!d.stmt) continue;
+            const void* key = d.global ? static_cast<const void*>(d.global)
+                                       : static_cast<const void*>(d.object);
+            by_object[key].push_back(&d);
+        }
         for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            auto bo = by_object.find(*it);
+            if (bo == by_object.end()) continue;
             // #2175 — EVERY entry filed under the declaration, in
             // filing order: a static reference files the temporary it
             // binds under its own name (`wrap_static_local_once`).
-            for (const auto& d : module_->static_local_dtors) {
-                if (d.object != *it || !d.stmt) continue;
+            for (const Module::StaticLocalDtor* dp : bo->second) {
+                const auto& d = *dp;
                 // Reaching the declaration is not constructing the
                 // object: an initializer that threw left the once-flag
                 // false and there is nothing to destroy (#651).
@@ -918,6 +942,11 @@ public:
                 envs_.push_back({});
                 push(xs(d.stmt.get()));
                 trampoline();
+                // [basic.start.term]/1, [except.terminate]/(1.5) — a
+                // destructor that exits via an exception at program
+                // termination calls `std::terminate` (#2385).
+                if (unwinding_ && uw_.kind == Unwind::Throw)
+                    terminate_after_throw(uw_.thrown_type);
                 pop_activation();
             }
         }
@@ -1661,7 +1690,55 @@ private:
 
     // The initialiser of a namespace-scope global, stored into its
     // (already zero-initialised) storage.
+    // #2385 review — the construction of the static-storage object `key`
+    // (a `Variable*` static local or a `GlobalVar*`) COMPLETED: it moves
+    // to the end of `static_init_order` (filed there when its declaration
+    // was reached, or not yet at all for a global).
+    void note_static_completed(const void* key) {
+        auto& ord = shared_->static_init_order;
+        auto it = std::find(ord.begin(), ord.end(), key);
+        if (it != ord.end()) ord.erase(it);
+        ord.push_back(key);
+    }
+    // A guarded static local (`wrap_static_local_once`) completes where
+    // its lowering sets the once-flag the SECOND time, at the end of the
+    // guarded initialisation: every object filed under that flag (the
+    // variable, the temporaries that live with it) moves to the end, in
+    // the order they hold. Only an object already filed moves; the first
+    // `guard = true`, before the initialisation, finds none.
+    void note_static_guard_set(const Variable* guard) {
+        if (!module_) return;
+        auto& keys = shared_->guard_objects;
+        if (!shared_->guard_objects_built) {
+            shared_->guard_objects_built = true;
+            for (const auto& d : module_->static_local_dtors)
+                if (d.guard && d.object) {
+                    auto& v = keys[d.guard];
+                    if (std::find(v.begin(), v.end(), d.object) == v.end())
+                        v.push_back(d.object);
+                }
+        }
+        auto g = keys.find(guard);
+        if (g == keys.end()) return;
+        auto& ord = shared_->static_init_order;
+        std::vector<const void*> moved;
+        for (auto it = ord.begin(); it != ord.end();) {
+            if (std::find(g->second.begin(), g->second.end(), *it) != g->second.end()) {
+                moved.push_back(*it);
+                it = ord.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        ord.insert(ord.end(), moved.begin(), moved.end());
+    }
     void run_global_init(const GlobalVar* g) {
+        run_global_init_body(g);
+        // #2385 — its initialisation COMPLETED (one that exits via an
+        // exception terminates instead): destroyed at exit in reverse.
+        if (g && !g->is_thread_local) note_static_completed(g);
+    }
+    void run_global_init_body(const GlobalVar* g) {
         if (g && !g->init && !global_is_reference(g)) {
             // #2300 T7c — a class object in the static block without an
             // initializer: zero-initialised, then its default member
@@ -7556,6 +7633,11 @@ private:
 
                 case Ctrl::KVarBind: {
                     drop_result_lends(c.lend_mark);   // #2300 T7c-2c
+                    // #2385 — a block-scope static's initializer completed
+                    // (a thread_local's destruction is not modelled).
+                    if (const Variable* sv = c.node ? c.node->var_ref : nullptr;
+                        sv && sv->is_static && !sv->is_thread_local)
+                        note_static_completed(sv);
                     // #1050 B5 — an in-place initializer (`idx` set at the
                     // VarDecl gate) already built the object in the
                     // variable's own cell: no store, or a class pointing
@@ -8781,12 +8863,15 @@ private:
                     // Touch the slot so it exists before the init runs.
                     if (Place bp; !var_bytes(n.var_ref, bp)) {   // #2300 T7b
                         if (!is_binding(n.var_ref)) refuse_variable(n.var_ref);
-                    } else if (n.children.empty() || !n.children[0])
+                    } else if (n.children.empty() || !n.children[0]) {
                         init_bytes_nsdmi_block_scope(n, bp.gaddr(), bp.btype());   // #2300 T7c
+                        note_static_completed(n.var_ref);   // #2385 — complete
+                    }
                     if (!n.children.empty() && n.children[0]) {
                         // The Ctrl is ALWAYS pushed: its unwind arm resets `static_inited` /
                         // `thread_local_inited_` when the initializer throws ([stmt.dcl]/4,
                         // #651); only its STORE is skipped for an in-place initializer (`idx`).
+                        // #2385 — its normal arm files the completed static.
                         Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
                         bind.idx = in_place_init_var(*n.children[0]) == n.var_ref;
                         bind.lend_mark = lend_mark();
@@ -9232,6 +9317,13 @@ private:
                 }
             }
             case IrKind::Assign: {
+                // #2385 — `__static_guard_N = true` of a guarded static
+                // local: the second one ends its initialisation.
+                if (const IrNode* gl = n.children.empty() ? nullptr : n.children[0].get();
+                    gl && gl->kind == IrKind::VarRef && gl->var_ref && gl->var_ref->is_static
+                    && n.children.size() > 1 && n.children[1]
+                    && n.children[1]->kind == IrKind::BoolConst && n.children[1]->bool_value)
+                    note_static_guard_set(gl->var_ref);
                 // C++17 [expr.ass]/1: the RIGHT operand is sequenced
                 // before the left. Eval rhs → (KAssignLhs captures the
                 // value) → eval dest place → (KAssignStore writes). Before

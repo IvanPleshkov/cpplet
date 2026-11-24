@@ -1,0 +1,30 @@
+// #2385 review — [basic.start.term]/1,/3: exit-time destruction runs in
+// reverse order of COMPLETED construction. A static local whose
+// initializer first constructs another object — a nested static local,
+// a template static member initialised on first use — completes AFTER
+// it, so it is destroyed BEFORE it (its destructor may still use it).
+// The same for a static local declared with no initializer whose
+// default member initializer throws once: it is retried, and destroyed
+// once, with the retried value. The output is the check; main returns 42.
+#include <iostream>
+struct D {
+    int id;
+    D(int i) : id(i) { std::cout << "D " << id << "\n"; }
+    ~D() { std::cout << "~D " << id << "\n"; }
+};
+template <class T> struct X { static D s; };
+template <class T> D X<T>::s(100);
+D& loc() { static D l(X<int>::s.id + 1); return l; }
+D& inner() { static D in(7); return in; }
+D& outer() { static D out(inner().id + 1); return out; }
+int cnt = 0;
+int f() { if (cnt++ == 0) throw 1; return 50; }
+struct R { int a = f(); ~R() { std::cout << "~R " << a << "\n"; } };
+int r() { static R x; return x.a; }
+int main() {
+    loc();
+    outer();
+    try { r(); } catch (int) { std::cout << "caught\n"; }
+    std::cout << "r " << r() << "\n";
+    return 42;
+}

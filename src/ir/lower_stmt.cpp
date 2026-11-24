@@ -3465,6 +3465,14 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
             init->children.push_back(std::move(d));
     }
 
+    // #2385 — the initialisation is COMPLETE here: set the flag again so
+    // the backend can file the object in its order of completed
+    // construction ([basic.start.term]/3) — an object completed inside
+    // this initializer (a nested static, a global initialised on first
+    // use) is destroyed after this one. The first `= true` (below) stays
+    // before the initialisation: it is the recursion gate.
+    init->children.push_back(set_guard(true));
+
     // catch (...) { __static_guard_N = false; throw; } — [stmt.dcl]/4
     // retry (#651). `type`/`class_ref`/`var_ref` all null is the
     // wildcard handler; the operand-less Throw is a real rethrow.

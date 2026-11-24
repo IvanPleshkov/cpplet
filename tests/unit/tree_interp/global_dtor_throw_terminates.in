@@ -1,0 +1,7 @@
+// #2385 — [except.terminate]/(1.5): a destructor of a namespace-scope
+// object that exits via an exception at program termination calls
+// std::terminate (cpplet: the uncaught-exception message, exit 1).
+#include <iostream>
+struct G { ~G() noexcept(false) { throw 7; } };
+G g;
+int main() { std::cout << "main\n"; return 42; }

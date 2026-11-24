@@ -2193,10 +2193,20 @@ struct Module {
     // a backend must destroy only when the flag reads true. Null when
     // the declaration needed no explicit guard (a bare `VarDecl` the
     // backend already gates on its own first-reach check).
+    //
+    // #2385 — a namespace-scope variable (a static data member's
+    // definition included) with a non-trivial destructor files its entry
+    // here too, with `global` set and `object` / `guard` null: the same
+    // exit-time sequence, one reverse order of completed construction
+    // across both kinds ([basic.start.term]/3). A backend records a
+    // global once its initialisation completes; one never initialised
+    // is never destroyed. `thread_local`s are left out (per-thread
+    // termination is not modelled).
     struct StaticLocalDtor {
         Variable* object = nullptr;
         IrNodePtr stmt;
         Variable* guard = nullptr;
+        GlobalVar* global = nullptr;
     };
     std::vector<StaticLocalDtor> static_local_dtors;
     // [temp.inst]/3 (#1398) — the bodies `drop_unreferenced_instance_

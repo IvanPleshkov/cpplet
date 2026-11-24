@@ -3799,6 +3799,40 @@ IrNodePtr Lowerer::build_global_ctor_construct(
 // (`build_class_brace_init_block` — wrapped here to yield a
 // plain rvalue rather than a Block of assigns; for V1 we just
 // store the InitList as `Construct` if the type is a class).
+void Lowerer::lower_global_dtors() {
+    // Sized before the loop: nothing here adds a global, but the vector
+    // is the module's and an index walk is the house pattern (#2201).
+    const std::size_t n = module_->globals.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        GlobalVar* gv = module_->globals[i].get();
+        if (!gv || !gv->ast_back || gv->is_thread_local || !gv->type) continue;
+        const Node& src = *gv->ast_back;
+        // The destruction is part of the variable's own unit: a static
+        // member instance's runs only when the member is used (on-use
+        // units, as its initialiser).
+        UnitScope global_unit(*this, UnitKey::global(gv), /*edge=*/false);
+        auto global_lvalue = [&]() -> IrNodePtr {
+            auto r = make_node(IrKind::GlobalRef, src);
+            r->global_ref = gv;
+            r->type = gv->type;
+            return r;
+        };
+        IrNodePtr d;
+        if (gv->type->kind == TypeKind::Array) {
+            if (!array_element_needs_dtor_call(gv->type)) continue;
+            auto base = global_lvalue();
+            auto seq = make_node(IrKind::Block, src);
+            emit_array_dtor_calls(*seq, *base, gv->type, src, nullptr, 0);
+            if (!seq->children.empty()) d = std::move(seq);
+        } else if (gv->type->kind == TypeKind::Struct && gv->type->class_def) {
+            if (Function* dtor = find_dtor(gv->type->class_def))
+                d = build_complete_destruction(gv->type->class_def, gv->type,
+                                               dtor, global_lvalue, src);
+        }
+        if (d) module_->static_local_dtors.push_back({nullptr, std::move(d), nullptr, gv});
+    }
+}
+
 void Lowerer::lower_global_initializers() {
     // Hidden IL backing arrays created mid-loop land here first —
     // pushing into module_->globals while range-iterating it would
@@ -8223,7 +8257,8 @@ void drop_unreferenced_instance_bodies(Module& m) {
         walk.root_tree(sa.cond.get());
         walk.root_tree(sa.message_expr.get());
     }
-    for (const auto& sd : m.static_local_dtors) walk.root_tree(sd.stmt.get());
+    for (const auto& sd : m.static_local_dtors)   // #2385 — a global's: with it
+        if (!sd.global) walk.root_tree(sd.stmt.get());
 
     // ---- fixpoint -----------------------------------------------------
     walk.run();

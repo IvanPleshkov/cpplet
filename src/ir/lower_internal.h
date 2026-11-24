@@ -904,6 +904,9 @@ public:
                                                // that calls a function
                                                // resolves cleanly.
         stamp_ordered_dynamic_init();          // reads the lowered inits
+        lower_global_dtors();                  // #2385 — the exit-time
+                                               // destruction of every
+                                               // namespace-scope object.
         lower_member_initializers();           // lowers `int x = 5;` /
                                                // `int z{42};` member
                                                // defaults captured at
@@ -1341,6 +1344,10 @@ private:
     // plain rvalue rather than a Block of assigns; for V1 we just
     // store the InitList as `Construct` if the type is a class).
     void lower_global_initializers();
+    // [basic.start.term]/1 (#2385) — one `Module::static_local_dtors`
+    // entry (`global` set) per namespace-scope object with a destructor
+    // to run: a class object, or an array of them (last element first).
+    void lower_global_dtors();
 
     // Ctor-running initializer for an object of class type `type`
     // lowered OUTSIDE any function body — a namespace-scope variable
@@ -6323,6 +6330,12 @@ private:
         }
         walk.root_globals(*module_);
         for (const auto& sd : module_->static_local_dtors) {
+            // #2385 — a namespace-scope object's exit-time destruction is
+            // reached WITH the object (`ReachWalker::run`: a reached
+            // global makes its type's destructors live): rooting its
+            // `GlobalRef` would make an unused static member of a class
+            // template used ([temp.inst]/3).
+            if (sd.global) continue;
             walk.root_tree(sd.stmt.get());
         }
         walk.run();

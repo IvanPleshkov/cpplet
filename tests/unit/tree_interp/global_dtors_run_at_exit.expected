@@ -1,0 +1,18 @@
+ctor 1
+ctor 10
+ctor 2
+ctor 3
+ctor 30
+ctor 40
+main
+dtor 40
+dtor 30
+~D
+~M 2
+~M 1
+~B
+dtor 3
+dtor 2
+dtor U
+dtor 10
+dtor 1
