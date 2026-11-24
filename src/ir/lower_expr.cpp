@@ -78,7 +78,7 @@ TypePtr Lowerer::literal_type(const Node& lit) {
         }
         case NodeKind::FloatLit: {
             const std::optional<target::FloatKind> k =
-                semantics::floating_literal_kind_of(lit);
+                semantics::floating_literal_kind_of(lit, module_->target.info);
             return k ? module_->types.float_t(*k) : nullptr;
         }
         case NodeKind::CharLit:

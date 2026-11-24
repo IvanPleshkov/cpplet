@@ -111,7 +111,8 @@ Value make_float_value(const ::target::TargetInfo& ti, TypePtr t, double d,
 // format through ir/softmath.h on every carrier): `x` in format `f`
 // (exact when `f` is at least as wide, else rounded once), and a Value of
 // floating type `t` holding `x` rounded once to `t`'s format.
-SoftFloat float_value_as_soft(const Value& v, ::target::FloatFormat f);
+SoftFloat float_value_as_soft(const ::target::TargetInfo& ti, const Value& v,
+                              ::target::FloatFormat f);
 Value make_float_from_soft(const ::target::TargetInfo& ti, TypePtr t,
                            const SoftFloat& x, const FailFn& fail);
 

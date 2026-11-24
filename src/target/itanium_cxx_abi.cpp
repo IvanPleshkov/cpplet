@@ -54,6 +54,34 @@ constexpr i64 kNoBound = INT64_MAX;
 
 i64 align_up(i64 v, i64 a) { return a > 1 ? (v + a - 1) / a * a : v; }
 
+// The bit-field policies this engine lays out (target.h `BitFieldPolicy`):
+// SysV and AAPCS64 place a bit-field alike and differ only in what it
+// adds to the record's alignment.
+bool bitfield_policy_implemented(BitFieldPolicy p) {
+    return p == BitFieldPolicy::SysV || p == BitFieldPolicy::AAPCS64;
+}
+// g++'s TYPE_USER_ALIGN of a record (`RecordLayout::user_aligned`).
+bool user_aligned(const RecordShape& s) {
+    if (s.align_req > 0) return true;
+    for (const BaseShape& b : s.bases)
+        if (b.layout && b.layout->user_aligned) return true;
+    for (const FieldShape& f : s.fields) {
+        if (f.align_req > 0) return true;
+        if (f.type.kind == TypeShape::Kind::Record && f.type.record_layout
+            && f.type.record_layout->user_aligned)
+            return true;
+    }
+    return false;
+}
+bool bitfield_raises_align(BitFieldPolicy p, const FieldShape& f) {
+    switch (p) {
+        case BitFieldPolicy::SysV: return !f.unnamed_bit_field && f.bit_width > 0;
+        case BitFieldPolicy::AAPCS64: return true;
+        case BitFieldPolicy::Microsoft: break;
+    }
+    throw std::logic_error("bit-field layout: a policy without a layout reached it");
+}
+
 struct SizeAlign {
     i64 size = -1;
     i64 align = -1;
@@ -331,6 +359,7 @@ public:
         RecordLayout L;
         L.valid = true;
         L.empty = empty;
+        L.user_aligned = user_aligned(s_);
         L.align = align_;
         L.size = align_up(bytes == 0 ? 1 : bytes, align_);
         L.nvsize = nvsize;
@@ -402,11 +431,11 @@ private:
                   || (f.bit_width == 0 && f.unnamed_bit_field)))
                 empty = false;
             if (f.bit_width >= 0) {
-                if (ti_.bitfield_policy != BitFieldPolicy::SysV) return {};
+                if (!bitfield_policy_implemented(ti_.bitfield_policy)) return {};
                 const SizeAlign u = element_layout(ti_, abi_, f.type);
                 if (u.size <= 0) return {};
                 sz = (f.bit_width + 7) / 8;
-                if (!f.unnamed_bit_field && f.bit_width > 0) a = u.align;
+                if (bitfield_raises_align(ti_.bitfield_policy, f)) a = u.align;
             } else {
                 const SizeAlign l = field_layout(ti_, abi_, f);
                 if (l.size < 0) return {};
@@ -424,6 +453,7 @@ private:
             align = static_cast<i64>(s_.align_req);
         L.valid = true;
         L.empty = empty;
+        L.user_aligned = user_aligned(s_);
         L.align = align;
         L.size = align_up(size == 0 ? 1 : size, align);
         L.nvalign = align;
@@ -605,8 +635,10 @@ private:
     // An EMPTY component (an empty base, or a `[[no_unique_address]]`
     // member of empty class type) takes no storage: offset 0, else — on a
     // same-type conflict — dsize rounded up, stepping by its alignment. It
-    // still counts toward sizeof with its full size.
-    i64 place_empty(const Comp& c, i64 full, i64 a) {
+    // still counts toward sizeof with its full size, and raises the
+    // record's alignment only when that alignment is a user request
+    // (`RecordLayout::user_aligned`; g++).
+    i64 place_empty(const Comp& c, i64 full, i64 a, bool user_aligned) {
         i64 at = 0;
         while (!can_place(c, at)) {
             const i64 d = (pos_ + 7) / 8;
@@ -614,7 +646,7 @@ private:
         }
         record(c, at, (pos_ + 7) / 8);
         if ((at + full) * 8 > extent_) extent_ = (at + full) * 8;
-        raise_align(a);
+        if (user_aligned) raise_align(a);
         return at;
     }
 
@@ -638,7 +670,7 @@ private:
         const Comp c{info->shape, info->layout, nullptr};
         // [intro.object]/8 — an empty base subobject occupies no storage
         // of its own (the empty-base optimisation).
-        if (bl.empty) return place_empty(c, bl.size, bl.nvalign);
+        if (bl.empty) return place_empty(c, bl.size, bl.nvalign, bl.user_aligned);
         return place_data(c, bl.nvsize, bl.nvsize, bl.nvalign);
     }
 
@@ -724,12 +756,12 @@ private:
                 // [class.bit] / SysV: a bit-field packs at the next bit
                 // unless it would cross a boundary of its declared type's
                 // size from an offset aligned to that type; width 0 closes
-                // the unit. An unnamed one pads without raising the
-                // record's alignment.
-                // The SysV policy is the only one this engine implements;
-                // a description naming another gets no layout, never the
-                // SysV answer.
-                if (ti_.bitfield_policy != BitFieldPolicy::SysV) return false;
+                // the unit. Whether it raises the record's alignment is the
+                // policy's (`bitfield_raises_align`): under SysV an unnamed
+                // one pads without, under AAPCS64 every one does.
+                // A description naming a policy this engine does not
+                // implement gets no layout, never another policy's answer.
+                if (!bitfield_policy_implemented(ti_.bitfield_policy)) return false;
                 const SizeAlign u = element_layout(ti_, abi_, f.type);
                 if (u.size <= 0 || f.type.is_array) return false;
                 const i64 unit = u.size * 8;
@@ -741,7 +773,7 @@ private:
                 field_off_[i] = pos_ / 8;
                 pos_ += w;
                 if (pos_ > extent_) extent_ = pos_;
-                if (!f.unnamed_bit_field && w > 0) raise_align(u.align);
+                if (bitfield_raises_align(ti_.bitfield_policy, f)) raise_align(u.align);
                 continue;
             }
             const SizeAlign l = field_layout(ti_, abi_, f);
@@ -757,7 +789,7 @@ private:
                 && f.type.kind == TypeShape::Kind::Record) {
                 const RecordLayout& ml = *f.type.record_layout;
                 if (ml.empty)
-                    at = place_empty(c, l.size, l.align);
+                    at = place_empty(c, l.size, l.align, ml.user_aligned || f.align_req > 0);
                 else
                     at = place_data(c, std::max(ml.dsize, ml.nvsize), l.size,
                                     l.align);
@@ -890,11 +922,12 @@ std::int64_t get_word(const TargetInfo& ti, const std::uint8_t* in,
 // null. A pointer to member function is `{ptr, adj}`: `ptr` the
 // function's address (0: null — the null pointer's `adj` is written 0 and
 // ignored on decode), or for a VIRTUAL function 1 + the byte offset of
-// its slot in the vtable — the x86 variant this class implements, whose
-// code addresses are even. 32-bit ARM's variant (`ptr` the plain slot
-// offset, the virtual flag in `adj`'s low bit, `adj` doubled) is to be a
-// PARAMETER of this class, declared with the first description that uses
-// it. `adj` is the `this` adjustment in bytes. A value no word holds is
+// its slot in the vtable — the generic variant (`ItaniumVariant::
+// VirtualBit::InPtr`), whose code addresses are even. The ARM variant
+// (`InAdj`, AArch64 — #2300 T6 S5): `ptr` the plain slot offset or the
+// function's address, `adj` twice the adjustment, plus 1 for the virtual
+// form; null is `ptr` 0 with an even `adj`. Otherwise `adj` is the
+// `this` adjustment in bytes. A value no word holds is
 // refused, never truncated. A data offset of exactly -1 (a member pointer
 // cast down to a base whose offset is one past the member's) encodes as
 // null: the ABI's own collision, kept as the hardware has it.
@@ -917,6 +950,29 @@ bool ItaniumCXXABI::encode_member_pointer(MemberKind kind, const MemberPointer& 
             put_word(info_, out, w, 0);
             put_word(info_, out + w, w, 0);
             return true;
+        default:
+            break;
+    }
+    if (variant_.member_function_virtual_bit == ItaniumVariant::VirtualBit::InAdj) {
+        // `adj` doubled, its low bit the form; the doubled value must fit.
+        const std::int64_t lim = static_cast<std::int64_t>((std::uint64_t{1} << (8 * w - 2)) - 1);
+        if (v.adjustment > lim || v.adjustment < -lim - 1) return false;
+        const std::uint64_t adj2 = static_cast<std::uint64_t>(v.adjustment) * 2;
+        if (v.form == F::Function) {
+            if (v.code == 0 || !fits_unsigned(v.code, w)) return false;
+            put_word(info_, out, w, v.code);
+            put_word(info_, out + w, w, adj2);
+            return true;
+        }
+        if (v.form == F::Virtual) {
+            if (v.vtable_offset < 0 || !fits_signed(v.vtable_offset, w)) return false;
+            put_word(info_, out, w, static_cast<std::uint64_t>(v.vtable_offset));
+            put_word(info_, out + w, w, adj2 | 1);
+            return true;
+        }
+        return false;
+    }
+    switch (v.form) {
         case F::Function:
             // A code address is never 0 (the null page) and is even (every
             // function's allocation is 16-aligned), so it can be mistaken
@@ -959,6 +1015,21 @@ bool ItaniumCXXABI::decode_member_pointer(MemberKind kind, const std::uint8_t* i
     }
     std::uint64_t ptr = static_cast<std::uint64_t>(get_word(info_, in, w));
     if (w < 8) ptr &= (std::uint64_t{1} << (8 * w)) - 1;   // an address
+    if (variant_.member_function_virtual_bit == ItaniumVariant::VirtualBit::InAdj) {
+        const std::int64_t adj = get_word(info_, in + w, w);
+        if ((adj & 1) == 0 && ptr == 0) return true;   // null
+        out.adjustment = adj >> 1;   // arithmetic: the doubled adjustment's sign
+        if (adj & 1) {
+            const std::uint64_t max_off = (std::uint64_t{1} << (8 * w - 1)) - 1;
+            if (ptr > max_off) return false;
+            out.form = MemberPointer::Form::Virtual;
+            out.vtable_offset = static_cast<std::int64_t>(ptr);
+            return true;
+        }
+        out.form = MemberPointer::Form::Function;
+        out.code = ptr;
+        return true;
+    }
     if (ptr == 0) return true;   // null, whatever `adj` holds
     out.adjustment = get_word(info_, in + w, w);
     if (ptr & 1) {

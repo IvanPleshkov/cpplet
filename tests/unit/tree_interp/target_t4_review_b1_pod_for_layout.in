@@ -18,7 +18,7 @@
 // a derived `{ char d; }` is 8 with reuse, 12 without, on both triples
 // (`NonPodMember`, size 12 / dsize 9: 12 with reuse, 16 without).
 // Fails on 1da59a74. Returns 42; a failing check its number (50 upward).
-#if !defined(__x86_64__) && !defined(__i386__)
+#if !defined(__x86_64__) && !defined(__i386__) && !defined(__aarch64__)
 #error "target corpus: unknown triple"
 #endif
 #if defined(__clang__)

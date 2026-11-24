@@ -6,6 +6,7 @@
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/aggregate.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -1252,6 +1253,9 @@ NodePtr make_int_lit(std::int64_t value, const Node& src) {
 NodePtr make_float_lit(double value, const Node& src) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::FloatLit;
+    // a `double` literal, said so: a literal's type is its keyword's
+    // (`floating_literal_kind_of`, #2300 T6 S4), never a default
+    n->keyword_id = KeywordId::Double;
     n->float_value = value;
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
@@ -3159,15 +3163,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (out_is_arithmetic) *out_is_arithmetic = true;
             return semantics::int_is_signed(*k, st.target_info()) ? +1 : -1;
         }
-        switch (t->keyword_id) {
-            case KeywordId::Float:
-            case KeywordId::Double: {
-                if (out_is_arithmetic) *out_is_arithmetic = true;
-                return +1;
-            }
-            default:
-                return 0;
+        if (semantics::is_floating_type_keyword(t->keyword_id)) {
+            if (out_is_arithmetic) *out_is_arithmetic = true;
+            return +1;
         }
+        return 0;
     };
     if (name == "__is_signed") {
         const Node* t = strip_cv(args.children[0].get());
@@ -3363,8 +3363,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     if (name == "__is_floating_point") {
         const Node* t = strip_cv(args.children[0].get());
         bool ok = t && t->kind == NodeKind::BuiltinType
-                  && (t->keyword_id == KeywordId::Float
-                       || t->keyword_id == KeywordId::Double);
+                  && semantics::is_floating_type_keyword(t->keyword_id);
         return make_bool_lit(ok, call);
     }
     if (name == "__is_arithmetic") {
@@ -3381,10 +3380,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 case KeywordId::Short:
                 case KeywordId::Int:
                 case KeywordId::Long:
-                case KeywordId::Float:
-                case KeywordId::Double:
                     ok = true; break;
-                default: break;
+                default:
+                    ok = semantics::is_floating_type_keyword(t->keyword_id);
+                    break;
             }
         }
         return make_bool_lit(ok, call);
@@ -3671,14 +3670,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         const Node* t = strip_cv(args.children[0].get());
         bool ok = true;
         if (t && t->kind == NodeKind::BuiltinType) {
-            switch (t->keyword_id) {
-                case KeywordId::Float:
-                case KeywordId::Double:
-                    ok = false;
-                    break;
-                default:
-                    break;
-            }
+            if (semantics::is_floating_type_keyword(t->keyword_id)) ok = false;
         }
         return make_bool_lit(ok, call);
     }
@@ -4086,6 +4078,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     case KeywordId::Float32:
                     case KeywordId::Float64:
                     case KeywordId::Float128:
+                    case KeywordId::GnuFloat128:
                     case KeywordId::BFloat16:
                         return true;
                     default:

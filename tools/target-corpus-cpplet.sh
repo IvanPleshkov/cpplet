@@ -43,7 +43,7 @@
 #
 # Env: CPPLET (default ./cpplet), TRIPLES (default: every canonical triple
 # of the registry but the default one, read from the driver — today
-# i386-unknown-linux-gnu).
+# i386-unknown-linux-gnu and aarch64-unknown-linux-gnu).
 # Exit: 0 every file passes every mode; 1 otherwise.
 set -u
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1

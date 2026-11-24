@@ -1,3 +1,0 @@
-cpplet: cps-interp: an object of class `Q`, which has no valid byte layout (an array member with no or a zero bound, a base or member with none, a floating format with no implementation, or a template instance cpplet did not form): refused (#2300 T7d-4, Q9) (near 6:18)
-  #0 mk called from 7:20
-  #1 main called from <entry>

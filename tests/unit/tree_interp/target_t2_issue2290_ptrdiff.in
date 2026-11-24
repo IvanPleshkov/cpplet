@@ -12,6 +12,8 @@ template <class T> struct same<T, T> { static const bool v = true; };
 #define T_PTRDIFF long
 #elif defined(__i386__)
 #define T_PTRDIFF int
+#elif defined(__aarch64__)
+#define T_PTRDIFF long
 #else
 #error "target corpus: unknown triple"
 #endif

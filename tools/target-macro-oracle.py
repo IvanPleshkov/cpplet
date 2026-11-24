@@ -123,7 +123,21 @@ gcc|i386-unknown-linux-gnu|absent:__*INT_FAST16_FMT?__|g++ has no FMT macros and
 gcc|x86_64-unknown-linux-gnu|absent:__*INT_FAST16_FMT?__|g++ has no FMT macros and clang's diverge (short fast16); the format check verifies them against __INT_FAST16_TYPE__
 gcc|x86_64-unknown-linux-gnu|absent:__*INT_FAST32_FMT?__|g++ has no FMT macros and clang's diverge (int fast32); the format check verifies them against __INT_FAST32_TYPE__
 *|x86_64-unknown-linux-gnu|missing:__SIZEOF_INT128__|withheld until the front end supports __int128 (#2304)
-*|*|missing:__SIZEOF_FLOAT128__|withheld until the front end supports __float128 (#2304)
+clang|aarch64-unknown-linux-gnu|macro:__INT_FAST16_TYPE__|clang: short; glibc: long
+clang|aarch64-unknown-linux-gnu|macro:__UINT_FAST16_TYPE__|clang: unsigned short; glibc: unsigned long
+clang|aarch64-unknown-linux-gnu|macro:__INT_FAST16_MAX__|follows __INT_FAST16_TYPE__
+clang|aarch64-unknown-linux-gnu|macro:__UINT_FAST16_MAX__|follows __UINT_FAST16_TYPE__
+clang|aarch64-unknown-linux-gnu|macro:__INT_FAST16_WIDTH__|follows __INT_FAST16_TYPE__
+clang|aarch64-unknown-linux-gnu|macro:__INT_FAST32_TYPE__|clang: int; glibc: long
+clang|aarch64-unknown-linux-gnu|macro:__UINT_FAST32_TYPE__|clang: unsigned int; glibc: unsigned long
+clang|aarch64-unknown-linux-gnu|macro:__INT_FAST32_MAX__|follows __INT_FAST32_TYPE__
+clang|aarch64-unknown-linux-gnu|macro:__UINT_FAST32_MAX__|follows __UINT_FAST32_TYPE__
+clang|aarch64-unknown-linux-gnu|macro:__INT_FAST32_WIDTH__|follows __INT_FAST32_TYPE__
+clang|aarch64-unknown-linux-gnu|macro:__*INT_FAST16_FMT?__|follows __INT_FAST16_TYPE__: clang "h", glibc "l"
+clang|aarch64-unknown-linux-gnu|macro:__*INT_FAST32_FMT?__|follows __INT_FAST32_TYPE__: clang "", glibc "l"
+gcc|aarch64-unknown-linux-gnu|absent:__*INT_FAST16_FMT?__|g++ has no FMT macros and clang's diverge (short fast16); the format check verifies them against __INT_FAST16_TYPE__
+gcc|aarch64-unknown-linux-gnu|absent:__*INT_FAST32_FMT?__|g++ has no FMT macros and clang's diverge (int fast32); the format check verifies them against __INT_FAST32_TYPE__
+*|aarch64-unknown-linux-gnu|missing:__SIZEOF_INT128__|withheld until the front end supports __int128 (#2304)
 *|*|absent:__CPPLET_*|cpplet-namespaced C-library typedef facts (design §3.2); checked against glibc by the target corpus
 *|*|absent:__cpplet__|cpplet's self-identification (like __clang__)
 *|*|absent:__STDC_EMBED_NOT_FOUND__|[cpp.embed] result constants; neither oracle implements #embed yet
@@ -137,6 +151,8 @@ T1_SET = [re.compile('^(' + p + ')$') for p in [
     r'__SIZEOF_(SHORT|INT|LONG|LONG_LONG|POINTER|FLOAT|DOUBLE|LONG_DOUBLE|SIZE_T|PTRDIFF_T|WCHAR_T|WINT_T|INT128|FLOAT128)__',
     r'__CHAR_BIT__', r'_?_LP64(__)?', r'_?_ILP32(__)?',
     r'__x86_64(__)?', r'__amd64(__)?', r'__i386(__)?', r'__i686(__)?',
+    r'__aarch64__', r'__AARCH64EL__', r'__ARM_64BIT_STATE', r'__ARM_ARCH', r'__ARM_ARCH_ISA_A64',
+    r'__ARM_PCS_AAPCS64',
     r'__linux(__)?', r'__gnu_linux__', r'__unix(__)?', r'__ELF__',
     r'__BYTE_ORDER__', r'__ORDER_(LITTLE|BIG|PDP)_ENDIAN__', r'__CHAR_UNSIGNED__',
     r'__WCHAR_UNSIGNED__', r'__WINT_UNSIGNED__',

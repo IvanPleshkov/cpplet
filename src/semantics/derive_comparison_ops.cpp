@@ -1,4 +1,5 @@
 #include <functional>
+#include "semantics/builtin_kinds.h"
 #include "semantics/derive_comparison_ops.h"
 
 #include "semantics/ast_helpers.h"
@@ -395,8 +396,7 @@ bool class_has_floating_field(const Node& body) {
             t = t->children[0].get();
         }
         if (t && t->kind == NodeKind::BuiltinType
-            && (t->keyword_id == KeywordId::Float
-                || t->keyword_id == KeywordId::Double)) {
+            && semantics::is_floating_type_keyword(t->keyword_id)) {
             return true;
         }
     }

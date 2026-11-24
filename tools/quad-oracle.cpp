@@ -203,20 +203,27 @@ static int run_conv(long n) {
         if (rng() % 4 == 0) r64 |= 0x7ff0000000000000ull;
         double d2; std::memcpy(&d2, &r64, 8);
         check("from_double", L(soft_from_ieee(QF, r64, soft_binary64_params(), FloatFormat::IEEEDouble)), (Q)d2, 0, 0);
-        // from x87: every VALID encoding — normals (J set), denormals and
-        // zeros (E 0, J clear), infinities and NaNs. The invalid ones
-        // (unnormal, pseudo-NaN / -infinity) are the engine's "real
-        // indefinite", which the x87 unit raises on; a pseudo-denormal
-        // (E 0, J set) is read as the hardware reads it, where libgcc's
-        // __extendxftf2 differs — an S4 decision (target-abi.md §8.1).
-        std::uint64_t xs = rng() | (std::uint64_t{1} << 63);
+        // from x87: EVERY encoding — normals, denormals, zeros,
+        // infinities, NaNs and the non-canonical ones (pseudo-denormal,
+        // unnormal, pseudo-zero, pseudo-infinity, pseudo-NaN), J drawn
+        // independently of the exponent. libgcc's __extendxftf2 ignores
+        // J; the engine reads the source as the host description says
+        // (X87Reading, #2300 T6 S4, target-abi.md §8.1).
+        std::uint64_t xs = rng();
         std::uint16_t xe = static_cast<std::uint16_t>(rng());
-        if (rng() % 5 == 0) xe = static_cast<std::uint16_t>((xe & 0x8000) | 0x7fff);
-        if (rng() % 5 == 0 || (xe & 0x7fff) == 0) { xe &= 0x8000; xs &= ~(std::uint64_t{1} << 63); }
+        switch (rng() % 6) {
+            case 0: xe = static_cast<std::uint16_t>((xe & 0x8000) | 0x7fff); break;   // E max
+            case 1: xe &= 0x8000; break;                                               // E 0
+            case 2: xs = (rng() & 1) ? (std::uint64_t{1} << 63) : 0; break;            // zero fraction
+            case 3: xs >>= rng() % 64; break;
+            default: break;
+        }
         long double x; unsigned char xb[16] = {0};
         std::memcpy(xb, &xs, 8); std::memcpy(xb + 8, &xe, 2); std::memcpy(&x, xb, 16);
         SoftReg xr; xr.sig = xs; xr.se = xe; xr.fmt = FloatFormat::X87DoubleExtended;
-        check("from_x87", L(soft_convert(soft_of_reg(xr), QF)), (Q)x, 0, 0);
+        check("from_x87", L(soft_convert(soft_of_reg(xr), QF,
+                                         target::default_target().info.x87_conversion_reading(QF))),
+              (Q)x, 0, 0);
         // integers -> binary128, every width and signedness (rounded once)
         const std::int64_t i64 = (std::int64_t)rng() >> (rng() % 64);
         check("from_i64", L(soft_from_wide(QF, Wide::from_i64(i64), true)), (Q)i64, 0, 0);
@@ -566,12 +573,17 @@ static void domain_cases() {
         }
 }
 
-// llrint / llround where the result still fits `long long`: around
-// ±2^63, LLONG_MIN and values that round to LLONG_MAX included; past it
-// the value is unspecified (C 7.12.9.5) and not compared.
+// llrint / llround around ±2^63: LLONG_MIN and values that round to
+// LLONG_MAX, and past it — C leaves those unspecified (7.12.9.5); since
+// #2300 T6 S5 they are the target's fact (`NanRules::libm_lrint_out_of_
+// range`, SaturateBySign here): a NaN and an infinity by sign, a value
+// that only ROUNDS to 2^63 wrapped to LLONG_MIN.
 static void llrint_edges() {
+    const Q inf = __builtin_inff128(), qnan = __builtin_nanf128("");
     const Q xs[] = {-0x1p63Q, -0x1p63Q + 0.25Q, -0x1p63Q + 0.5Q, -0x1p63Q + 1, 0x1p63Q - 1, 0x1p63Q - 1.25Q,
-                    0x1p63Q - 1.5Q, 0x1p63Q - 1 + 0.25Q, 0x1p63Q - 2, 0.5Q, -0.5Q, 1.5Q, 2.5Q, -2.5Q};
+                    0x1p63Q - 1.5Q, 0x1p63Q - 1 + 0.25Q, 0x1p63Q - 2, 0.5Q, -0.5Q, 1.5Q, 2.5Q, -2.5Q,
+                    0x1p63Q, -0x1p63Q - 1, 0x1p63Q - 0.5Q, 0x1p63Q - 0x1p-49Q, -0x1p63Q - 0.5Q, -0x1p63Q - 0.25Q,
+                    0x1p64Q, -0x1p64Q, 1e30Q, -1e30Q, inf, -inf, qnan, -qnan};
     for (Q x : xs)
         for (int op : {static_cast<int>(SoftMathOp::Lrint), static_cast<int>(SoftMathOp::Lround)}) {
             SoftMathResult r;

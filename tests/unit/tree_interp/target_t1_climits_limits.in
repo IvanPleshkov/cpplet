@@ -3,8 +3,9 @@
 // macros: value, literal type, digits / digits10 / is_signed for every
 // integer kind. Run by cpplet on x86_64 and, through
 // tools/target-oracle.sh, by clang++ and g++ for both triples with
-// cpplet's own std/ and (x86_64) the real libstdc++. Returns 42 when every
-// check held.
+// cpplet's own std/ and (x86_64) the real libstdc++. `char` / `wchar_t`
+// are signed on the x86 triples and unsigned on aarch64 (#2300 T6 S5).
+// Returns 42 when every check held.
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -14,17 +15,26 @@ template <class A, class B> struct same { static constexpr bool value = false; }
 template <class A> struct same<A, A> { static constexpr bool value = true; };
 
 #if defined(__x86_64__)
+#define T_CHAR_SIGNED 1
 #define T_LONG_BITS 64
 #define T_LONG_MAX 9223372036854775807L
 #define T_ULONG_MAX 18446744073709551615UL
 #define T_W long
 #define T_P long
 #elif defined(__i386__)
+#define T_CHAR_SIGNED 1
 #define T_LONG_BITS 32
 #define T_LONG_MAX 2147483647L
 #define T_ULONG_MAX 4294967295UL
 #define T_W long long
 #define T_P int
+#elif defined(__aarch64__)
+#define T_CHAR_SIGNED 0   // AAPCS64: `char` and `wchar_t` are unsigned
+#define T_LONG_BITS 64
+#define T_LONG_MAX 9223372036854775807L
+#define T_ULONG_MAX 18446744073709551615UL
+#define T_W long
+#define T_P long
 #else
 #error "target corpus: unknown triple"
 #endif
@@ -32,7 +42,11 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 // <climits>: values and the promoted type of each macro.
 static_assert(CHAR_BIT == 8, "CHAR_BIT");
 static_assert(SCHAR_MIN == -128 && SCHAR_MAX == 127 && UCHAR_MAX == 255, "char");
+#if T_CHAR_SIGNED
 static_assert(CHAR_MIN == SCHAR_MIN && CHAR_MAX == SCHAR_MAX, "char is signed");
+#else
+static_assert(CHAR_MIN == 0 && CHAR_MAX == UCHAR_MAX, "char is unsigned");
+#endif
 static_assert(SHRT_MIN == -32768 && SHRT_MAX == 32767 && USHRT_MAX == 65535, "short");
 static_assert(same<decltype(USHRT_MAX), int>::value, "USHRT_MAX is an int");
 static_assert(INT_MIN == -2147483647 - 1 && INT_MAX == 2147483647, "int");
@@ -65,7 +79,11 @@ static_assert(same<decltype(PTRDIFF_MAX), T_P>::value && same<decltype(INTPTR_MA
               "ptrdiff / intptr limits");
 static_assert(UINTPTR_MAX == SIZE_MAX, "uintptr");
 static_assert(INT_FAST8_MAX == 127 && INT_LEAST64_MAX == INT64_MAX, "least / fast");
+#if T_CHAR_SIGNED
 static_assert(WCHAR_MAX == 2147483647 && WCHAR_MIN == -WCHAR_MAX - 1, "wchar_t limits");
+#else
+static_assert(WCHAR_MAX == 4294967295U && WCHAR_MIN == 0, "wchar_t limits");
+#endif
 static_assert(WINT_MIN == 0 && WINT_MAX == 4294967295U, "wint_t limits");
 static_assert(SIG_ATOMIC_MAX == INT_MAX && SIG_ATOMIC_MIN == INT_MIN, "sig_atomic_t limits");
 
@@ -79,7 +97,7 @@ template <class T, int D, int D10, bool S> constexpr bool limits_are() {
 }
 static_assert(std::numeric_limits<bool>::digits == 1 && !std::numeric_limits<bool>::is_signed
                   && !std::numeric_limits<bool>::is_modulo, "bool");
-static_assert(limits_are<char, 7, 2, true>(), "char");
+static_assert(T_CHAR_SIGNED ? limits_are<char, 7, 2, true>() : limits_are<char, 8, 2, false>(), "char");
 static_assert(limits_are<signed char, 7, 2, true>(), "signed char");
 static_assert(limits_are<unsigned char, 8, 2, false>(), "unsigned char");
 static_assert(limits_are<short, 15, 4, true>(), "short");
@@ -90,7 +108,8 @@ static_assert(limits_are<long, T_LONG_BITS - 1, T_LONG_BITS == 64 ? 18 : 9, true
 static_assert(limits_are<unsigned long, T_LONG_BITS, T_LONG_BITS == 64 ? 19 : 9, false>(), "ulong");
 static_assert(limits_are<long long, 63, 18, true>(), "long long");
 static_assert(limits_are<unsigned long long, 64, 19, false>(), "unsigned long long");
-static_assert(limits_are<wchar_t, 31, 9, true>(), "wchar_t");
+static_assert(T_CHAR_SIGNED ? limits_are<wchar_t, 31, 9, true>() : limits_are<wchar_t, 32, 9, false>(),
+              "wchar_t");
 static_assert(limits_are<char8_t, 8, 2, false>(), "char8_t");
 static_assert(limits_are<char16_t, 16, 4, false>(), "char16_t");
 static_assert(limits_are<char32_t, 32, 9, false>(), "char32_t");

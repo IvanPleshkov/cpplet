@@ -20,8 +20,19 @@ template <long double V> struct X {
 template <float F> struct Y { static int count() { static int c = 0; return ++c; } };
 template <double D> struct Z { static int count() { static int c = 0; return ++c; } };
 
-static_assert(!same<X<1.0L>, X<1.0000000000000000001L>>::value, "two x87 values");
-static_assert(same<X<1.0L>, X<1.000000000000000000000001L>>::value, "one x87 value");
+// x87 (x86): 1 + 1e-19 is its own value, 1 + 1e-24 rounds to 1. binary128
+// (aarch64, #2300 T6 S5): both are their own values; 1 + 1e-36 rounds to 1.
+#if __LDBL_MANT_DIG__ == 64
+#define T_DISTINCT 1.0000000000000000001L
+#define T_SAME 1.000000000000000000000001L
+#elif __LDBL_MANT_DIG__ == 113
+#define T_DISTINCT 1.000000000000000000000001L
+#define T_SAME 1.000000000000000000000000000000000001L
+#else
+#error "target corpus: unknown long double format"
+#endif
+static_assert(!same<X<1.0L>, X<T_DISTINCT>>::value, "two long double values");
+static_assert(same<X<1.0L>, X<T_SAME>>::value, "one long double value");
 static_assert(same<X<0.5L>, X<0x1p-1L>>::value, "one value, two spellings");
 static_assert(!same<Y<1.0f>, Y<1.0000001f>>::value, "two binary32 values");
 static_assert(same<Y<1.0f>, Y<1.00000001f>>::value, "one binary32 value");
@@ -30,9 +41,9 @@ static_assert(!same<Z<1e-10>, Z<2e-10>>::value, "two binary64 values");
 
 int main() {
     X<1.0L>::count();
-    if (X<1.0000000000000000001L>::count() != 1) return 50;   // its own static
-    if (X<1.000000000000000000000001L>::count() != 2) return 51;  // X<1.0L>'s
-    if (X<1.0000000000000000001L>::v == 1.0L) return 52;
+    if (X<T_DISTINCT>::count() != 1) return 50;   // its own static
+    if (X<T_SAME>::count() != 2) return 51;       // X<1.0L>'s
+    if (X<T_DISTINCT>::v == 1.0L) return 52;
     Y<1.0f>::count();
     if (Y<1.0000001f>::count() != 1) return 53;
     if (Y<1.00000001f>::count() != 2) return 54;

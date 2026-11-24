@@ -48,8 +48,13 @@ int floating_conversion_rank(target::FloatKind f) {
         case target::FloatKind::Float:      return 0;
         case target::FloatKind::Double:     return 1;
         case target::FloatKind::LongDouble: return 2;
-        default:                            return -1;
+        case target::FloatKind::Float16:
+        case target::FloatKind::BFloat16:
+        case target::FloatKind::Float128:
+        case target::FloatKind::GnuFloat128:
+            return -1;   // extended: not judged by this one-sided pass
     }
+    return -1;
 }
 
 // T2 (#2300) — through the ONE mapping (`int_kind_of` / `float_kind_of`,
@@ -289,7 +294,7 @@ void check_var_decl(const Node& n, Scope* current, const SymbolTable& st,
             // `int a{1.0L}` narrows from 'long double', `{1.0f}` from
             // 'float'. A user-defined literal (no kind) is not a FloatLit
             // of a builtin type and is left alone.
-            if (const auto fk = semantics::floating_literal_kind_of(*flit)) {
+            if (const auto fk = semantics::floating_literal_kind_of(*flit, st.target_info())) {
                 const NodePtr src_t = semantics::float_kind_type_node(*fk, *elem);
                 report(diag, *elem, spell_builtin(*src_t), *type_n);
             }

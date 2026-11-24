@@ -18,6 +18,10 @@
 #define LBITS 32
 #define ULMAX 4294967295ul
 #define LMAX 2147483647l
+#elif defined(__aarch64__)
+#define LBITS 64
+#define ULMAX 18446744073709551615ul
+#define LMAX 9223372036854775807l
 #else
 #error "target corpus: unknown triple"
 #endif
@@ -49,6 +53,8 @@ static_assert(l_lt_u(-1, 1u) == (LBITS == 64), "the common type is the data mode
 static_assert(same<decltype(1l + 1u), long>::value, "");
 #elif defined(__i386__)
 static_assert(same<decltype(1l + 1u), unsigned long>::value, "");
+#elif defined(__aarch64__)
+static_assert(same<decltype(1l + 1u), long>::value, "");
 #else
 #error "target corpus: unknown triple"
 #endif

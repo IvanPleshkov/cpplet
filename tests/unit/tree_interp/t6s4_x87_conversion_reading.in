@@ -1,0 +1,53 @@
+// #2300 T6 S4 — how a conversion FROM x87's format reads the explicit
+// leading bit J is the fact of the operation the target emits, never of
+// the destination format: on x86 a cast to `double` / `float` is the
+// x87 unit's FSTP, which calls an unnormal, a pseudo-zero, a
+// pseudo-infinity and a pseudo-NaN invalid (the default NaN) and counts
+// a pseudo-denormal's J; a cast to `__float128` is libgcc's
+// __extendxftf2, which ignores J — an unnormal is the normal of its
+// exponent and fraction, a pseudo-denormal the denormal of its fraction
+// alone, a pseudo-infinity an infinity, a pseudo-NaN a quiet NaN
+// keeping its payload (TargetInfo::x87_conversion_reading).
+// Every expected bit pattern below was printed by g++ -m64 and -m32
+// (identical) from these very encodings. g++ / i686 g++: 42.
+#include <cstring>
+struct Case {
+    unsigned short se; unsigned long long sig;
+    unsigned long long q_hi, q_lo, d; unsigned f;
+};
+int main() {
+    // Local: a namespace-scope aggregate array is #1491.
+    const Case cases[] = {
+        {0x0000, 0x8000000000000000ull, 0x0000000000000000ull, 0x0000000000000000ull, 0x0000000000000000ull, 0x00000000u},  // pseudo-denormal
+        {0x8000, 0xc000000000000001ull, 0x8000800000000000ull, 0x0002000000000000ull, 0x8000000000000000ull, 0x80000000u},  // pseudo-denormal
+        {0x3fff, 0x4000000000000000ull, 0x3fff800000000000ull, 0x0000000000000000ull, 0xfff8000000000000ull, 0xffc00000u},  // unnormal
+        {0x0001, 0x0000000000000001ull, 0x0001000000000000ull, 0x0002000000000000ull, 0xfff8000000000000ull, 0xffc00000u},  // unnormal
+        {0x4000, 0x0000000000000000ull, 0x4000000000000000ull, 0x0000000000000000ull, 0xfff8000000000000ull, 0xffc00000u},  // pseudo-zero
+        {0x7fff, 0x0000000000000000ull, 0x7fff000000000000ull, 0x0000000000000000ull, 0xfff8000000000000ull, 0xffc00000u},  // pseudo-infinity
+        {0xffff, 0x4000000000000005ull, 0xffff800000000000ull, 0x000a000000000000ull, 0xfff8000000000000ull, 0xffc00000u},  // pseudo-NaN
+        {0x7fff, 0x0000000000000003ull, 0x7fff800000000000ull, 0x0006000000000000ull, 0xfff8000000000000ull, 0xffc00000u},  // pseudo-NaN
+        {0x3ffe, 0xc000000000000000ull, 0x3ffe800000000000ull, 0x0000000000000000ull, 0x3fe8000000000000ull, 0x3f400000u},  // normal
+    };
+    int k = 0;
+    for (const Case& c : cases) {
+        unsigned char b[sizeof(long double)] = {};
+        std::memcpy(b, &c.sig, 8);
+        std::memcpy(b + 8, &c.se, 2);
+        long double x;
+        std::memcpy(&x, b, sizeof x);
+        const __float128 q = (__float128)x;
+        unsigned long long qw[2];
+        std::memcpy(qw, &q, 16);
+        if (qw[0] != c.q_lo || qw[1] != c.q_hi) return 50 + 3 * k;   // 50, 53, ...: to __float128
+        const double d = (double)x;
+        unsigned long long db;
+        std::memcpy(&db, &d, 8);
+        if (db != c.d) return 51 + 3 * k;                              // 51, 54, ...: to double
+        const float f = (float)x;
+        unsigned fb;
+        std::memcpy(&fb, &f, 4);
+        if (fb != c.f) return 52 + 3 * k;                              // 52, 55, ...: to float
+        ++k;
+    }
+    return 42;
+}

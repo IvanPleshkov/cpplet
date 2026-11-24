@@ -32,8 +32,15 @@ int main() {
     P p1(e);
     if (p1.w != 2) return 52;
     wchar_t wc = L'a';
-    Q q3(wc);                       // wchar_t promotes to int
-    if (q3.w != 2) return 53;
+    Q q3(wc);                       // wchar_t promotes to int (x86), unsigned (aarch64)
+#if defined(__aarch64__)
+    const int wc_pick = 1;          // AAPCS64: wchar_t promotes to unsigned int — Q(unsigned)
+#elif defined(__x86_64__) || defined(__i386__)
+    const int wc_pick = 2;
+#else
+#error "target corpus: unknown triple"
+#endif
+    if (q3.w != wc_pick) return 53;
     char32_t c32 = U'a';
     R r1(c32);                      // char32_t promotes to unsigned int
     if (r1.w != 2) return 54;
@@ -43,7 +50,7 @@ int main() {
     R r2 = c32;
     if (r2.w != 2) return 57;
     Q q4 = wc;
-    if (q4.w != 2) return 58;
+    if (q4.w != wc_pick) return 58;
     short sh = 1;
     P p2(sh);                       // short -> int: promotion
     if (p2.w != 2) return 59;

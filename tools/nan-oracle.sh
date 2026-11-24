@@ -15,10 +15,10 @@
 #           triple the registry knows — the executor itself;
 #   model   tools/nan-oracle.cpp: the probe with every operation routed
 #           to the executor's float code (ir/nan_result.h, the soft engine)
-#           under the triple's rules — for the FLT_EVAL_METHOD-0 triples,
-#           and for aarch64 under its candidate rules until the aarch64
-#           description lands (T6 S5); its x86_64 output must also equal
-#           cpplet's, line for line, or the model does not model cpplet.
+#           under the triple's rules — for the FLT_EVAL_METHOD-0 triples
+#           (a binary128 `long double`'s `q` lines are the cpplet leg's
+#           alone); its output must also equal cpplet's, line for line, or
+#           the model does not model cpplet.
 #
 # Compared by tools/nan-oracle.py: every output must be complete (the
 # probe's own line count, its `end` mark; every leg's exit status 0), then
@@ -59,14 +59,17 @@ for r in $registry; do
     oracle_line "$r" >/dev/null || { echo "  FAIL: no tools/target-oracles.txt line for $r"; status=1; }
 done
 
-# The model, built once per x87 setting.
+# The model, built once per `long double` setting: x87 lines (the host's
+# own `long double`) or none. A binary128 `long double` (aarch64) is not a
+# host type the model can compute in, so its `q` lines are held by the
+# cpplet leg alone, and the model compares the other lines.
 ls build/target/*.o >/dev/null 2>&1 || { echo "  FAIL: build/target/*.o missing — run make"; exit 1; }
-build_model() {   # build_model <PROBE_X87> <out>
-    "$cxx" -std=c++17 -O1 -frounding-math -fsignaling-nans -I src -I tools -DPROBE_X87="$1" \
+build_model() {   # build_model <PROBE_LDBL> <out>
+    "$cxx" -std=c++17 -O1 -frounding-math -fsignaling-nans -I src -I tools -DPROBE_LDBL="$1" -DPROBE_H16=0 \
         tools/nan-oracle.cpp src/ir/softmath.cpp src/ir/softtrans.cpp build/target/*.o \
         -o "$2" 2>"$tmp/model.log" || { echo "  FAIL: the model does not build"; head -20 "$tmp/model.log"; exit 1; }
 }
-build_model 1 "$tmp/model-x87"
+build_model 64 "$tmp/model-x87"
 build_model 0 "$tmp/model"
 
 for t in $(table_triples); do
@@ -88,13 +91,31 @@ for t in $(table_triples); do
         echo "  FAIL: the probe does not run (${run_argv[*]:-natively}): exit status $rc"
         head -5 "$tmp/run.log"; status=1; continue
     fi
-    # Whether the probe prints the x87 `long double` lines: the target
-    # compiler's own `long double`, never the output under test (an empty
-    # or truncated run must not pick the line count it is checked against).
+    # Which `long double` lines the probe prints: the target compiler's
+    # own `long double`, never the output under test (an empty or
+    # truncated run must not pick the line count it is checked against).
     x87=0
     ldig=$(echo | "${gxx_argv[@]}" -dM -E -x c++ - 2>/dev/null | sed -n 's/^#define __LDBL_MANT_DIG__ //p')
-    [ "$ldig" = 64 ] && x87=1
-    shape=nox87; [ $x87 -eq 1 ] && shape=x87
+    shape=nox87
+    case "$ldig" in
+        64) x87=1; shape=x87 ;;
+        113) shape=q128 ;;
+    esac
+    # The model's view: without the lines whose operand or result is a
+    # binary128 `long double` (`q`, `d cvtl`, the nexttoward lines), which
+    # it cannot compute.
+    # binary16 / bfloat16 lines (`h`, `b`, `f cvth` / `f cvtb`) where the
+    # target compiler has `_Float16` — the cpplet leg's alone, too.
+    h16=0
+    echo | "${gxx_argv[@]}" -dM -E -x c++ - 2>/dev/null | grep -q '^#define __FLT16_MANT_DIG__ ' && h16=1
+    model_view() {
+        if [ "$ldshape" = q128 ]; then sed -E '/^q |^d cvtl\(|^[df] nexttoward\(|^i [a-z]+\.l\(/d' "$1"; else cat "$1"; fi \
+            | sed -E '/^[hb] |^f cvt[hb]\(/d'
+    }
+    ldshape=$shape
+    model_view "$tmp/hw-$t.txt" >"$tmp/hwm-$t.txt"
+    mshape=$shape; [ "$shape" = q128 ] && mshape=nox87
+    [ $h16 -eq 1 ] && shape="$shape,h16"
     case "$registry" in
     *" $t "*)
         # cpplet itself
@@ -113,30 +134,20 @@ for t in $(table_triples); do
             if [ $rc -ne 0 ]; then
                 echo "  FAIL model ($t's rules): exit status $rc"; status=1; continue
             fi
-            python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/mo-$t.txt" "model ($t's rules)" "$probe" $shape || status=1
-            if cmp -s "$tmp/mo-$t.txt" "$tmp/cp-$t.txt"; then
+            python3 tools/nan-oracle.py "$tmp/hwm-$t.txt" "$tmp/mo-$t.txt" "model ($t's rules)" "$probe" $mshape || status=1
+            model_view "$tmp/cp-$t.txt" >"$tmp/cpm-$t.txt"
+            if cmp -s "$tmp/mo-$t.txt" "$tmp/cpm-$t.txt"; then
                 echo "  ok — the model's $t output IS cpplet's, line for line"
             else
                 echo "  FAIL: the model's $t output differs from cpplet's — the model does not model the executor"
-                diff "$tmp/cp-$t.txt" "$tmp/mo-$t.txt" | head -6 | sed 's/^/      /'
+                diff "$tmp/cpm-$t.txt" "$tmp/mo-$t.txt" | head -6 | sed 's/^/      /'
                 status=1
             fi
         else
             echo "  (model leg: FLT_EVAL_METHOD $fem — the cpplet leg covers it)"
         fi ;;
     *)
-        # Not a registered target yet: its candidate rules, in the model.
-        case "$t" in
-        aarch64-unknown-linux-gnu) rules=aarch64-candidate ;;
-        *) echo "  FAIL: $t has an oracle line but neither a description nor candidate rules"; status=1; continue ;;
-        esac
-        m="$tmp/model"; [ $x87 -eq 1 ] && m="$tmp/model-x87"
-        NAN_ORACLE_RULES="$rules" "$m" >"$tmp/mo-$t.txt"
-        rc=$?
-        if [ $rc -ne 0 ]; then
-            echo "  FAIL model ($rules rules): exit status $rc"; status=1; continue
-        fi
-        python3 tools/nan-oracle.py "$tmp/hw-$t.txt" "$tmp/mo-$t.txt" "model ($rules rules)" "$probe" $shape || status=1 ;;
+        echo "  FAIL: $t has an oracle line but no description in the registry"; status=1 ;;
     esac
 done
 exit $status

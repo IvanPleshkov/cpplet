@@ -1,1 +1,1 @@
-cpplet: unknown target triple '' (use x86_64-unknown-linux-gnu or i386-unknown-linux-gnu)
+cpplet: unknown target triple '' (use x86_64-unknown-linux-gnu or i386-unknown-linux-gnu or aarch64-unknown-linux-gnu)

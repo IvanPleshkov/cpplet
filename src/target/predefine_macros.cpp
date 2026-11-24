@@ -212,6 +212,16 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
         em.num("__i686__", 1);
         em.num("__i686", 1);
         break;
+    case Arch::AArch64:
+        // The architecture family as both g++ and clang publish it for
+        // aarch64-linux-gnu (armv8-a, the AAPCS64 PCS, little-endian).
+        em.num("__aarch64__", 1);
+        em.num("__AARCH64EL__", 1);
+        em.num("__ARM_64BIT_STATE", 1);
+        em.num("__ARM_ARCH", 8);
+        em.num("__ARM_ARCH_ISA_A64", 1);
+        em.num("__ARM_PCS_AAPCS64", 1);
+        break;
     }
     switch (os) {
     case OS::Linux:
@@ -262,12 +272,16 @@ void TargetInfo::predefine_macros(MacroSink& sink) const {
     em.num("__SIZEOF_PTRDIFF_T__", int_rep(ptrdiff_type).size);
     em.num("__SIZEOF_WCHAR_T__", int_rep(IntKind::WChar).size);
     em.num("__SIZEOF_WINT_T__", int_rep(wint_type).size);
-    // `__SIZEOF_INT128__` / `__SIZEOF_FLOAT128__` are WITHHELD although the
-    // facts are true (x86_64 has both kinds, i386 has __float128): they are
-    // how code feature-tests `__int128` / `__float128`, which cpplet's front
-    // end cannot compile yet (#2304). Publish them from int_rep(Int128) /
-    // float_rep(Float128) when it can; tools/target-macro-oracle.py lists
-    // them as `missing:` divergences tied to #2304 until then.
+    // `__SIZEOF_FLOAT128__`: where the target HAS GNU `__float128` (x86_64
+    // and i386; not aarch64), which the front end and the executor compile
+    // and run since #2300 T6 S4.
+    if (has_float(FloatKind::GnuFloat128))
+        em.num("__SIZEOF_FLOAT128__", float_rep(FloatKind::GnuFloat128).size);
+    // `__SIZEOF_INT128__` is WITHHELD although the fact is true (x86_64 has
+    // the kind): it is how code feature-tests `__int128`, which cpplet's
+    // front end cannot compile yet (#2304). Publish it from int_rep(Int128)
+    // when it can; tools/target-macro-oracle.py lists it as a `missing:`
+    // divergence tied to #2304 until then.
 
     // ---- the C library's typedefs, their limits and widths
     em.type("SIZE", size_type);

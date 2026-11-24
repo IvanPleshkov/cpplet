@@ -26,6 +26,13 @@
 #define DBL_ALIGN 4
 #define LD_SIZE 12
 #define LD_ALIGN 4
+#elif defined(__aarch64__)
+#define PTR 8
+#define LONG 8
+#define LL_ALIGN 8
+#define DBL_ALIGN 8
+#define LD_SIZE 16
+#define LD_ALIGN 16
 #else
 #error "target corpus: unknown triple"
 #endif

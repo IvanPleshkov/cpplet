@@ -3,11 +3,10 @@
 // must give, and their coherence with what the compiler itself answers
 // (`sizeof`, `alignof`). No header: valid freestanding for every oracle.
 //
-// One file, two triples. cpplet runs it on x86_64 (the unit suite);
-// tools/target-oracle.sh compiles it with clang++ --target=<t> and
-// g++ [-m32] for BOTH triples, so the i386 expectations are checked
-// against the real compilers even though cpplet cannot compile for i386
-// yet (design §7). Returns 42 when every check held.
+// One file, every triple. cpplet runs it (the unit suite, per target);
+// tools/target-oracle.sh compiles it with clang++ --target=<t> and each
+// triple's g++, so every triple's expectations are checked against the
+// real compilers. Returns 42 when every check held.
 
 template <class A, class B> struct same { static constexpr bool value = false; };
 template <class A> struct same<A, A> { static constexpr bool value = true; };
@@ -28,8 +27,16 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 #define T_SIZE_TYPE unsigned int
 #define T_I64_TYPE long long
 #define T_WCHAR_TYPE long
+#elif defined(__aarch64__)
+#define T_PTR 8
+#define T_LONG 8
+#define T_LDBL 16
+#define T_EVAL 0
+#define T_SIZE_TYPE unsigned long
+#define T_I64_TYPE long
+#define T_WCHAR_TYPE unsigned int
 #else
-#error "the corpus knows x86_64-linux-gnu and i386-linux-gnu only"
+#error "target corpus: unknown triple"
 #endif
 
 // The triple.
@@ -44,11 +51,21 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
                           || defined(__LP64__) || defined(__x86_64__))
 #error "i386 data-model / arch macros"
 #endif
+#if defined(__aarch64__) && (!defined(__AARCH64EL__) || !defined(__ARM_64BIT_STATE) \
+                             || __ARM_ARCH != 8 || !defined(__LP64__) || defined(__ILP32__) \
+                             || defined(__x86_64__) || defined(__i386__))
+#error "aarch64 data-model / arch macros"
+#endif
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__ || __ORDER_LITTLE_ENDIAN__ != 1234
 #error "byte order"
 #endif
-#ifdef __CHAR_UNSIGNED__
-#error "char is signed on x86 SysV"
+// `char` and `wchar_t`: signed on x86 SysV, unsigned under AAPCS64.
+#if defined(__aarch64__)
+#if !defined(__CHAR_UNSIGNED__) || !defined(__WCHAR_UNSIGNED__)
+#error "char and wchar_t are unsigned on AArch64"
+#endif
+#elif defined(__CHAR_UNSIGNED__) || defined(__WCHAR_UNSIGNED__)
+#error "char and wchar_t are signed on x86 SysV"
 #endif
 
 // Sizes: the macro, and the compiler's own answer.
@@ -65,13 +82,23 @@ static_assert(__SIZEOF_SIZE_T__ == T_PTR && sizeof(sizeof 0) == __SIZEOF_SIZE_T_
 static_assert(__SIZEOF_PTRDIFF_T__ == T_PTR, "ptrdiff_t");
 static_assert(__SIZEOF_WCHAR_T__ == 4 && sizeof(wchar_t) == __SIZEOF_WCHAR_T__, "wchar_t");
 static_assert(__SIZEOF_WINT_T__ == 4, "wint_t");
-// cpplet withholds __SIZEOF_INT128__ / __SIZEOF_FLOAT128__ until its front
-// end supports the types (#2304); the oracles define them.
-#if defined(__cpplet__) && (defined(__SIZEOF_INT128__) || defined(__SIZEOF_FLOAT128__))
+// cpplet withholds __SIZEOF_INT128__ until its front end supports the type
+// (#2304); the oracles define it.
+#if defined(__cpplet__) && defined(__SIZEOF_INT128__)
 #error "withheld until #2304"
 #endif
-#if !defined(__cpplet__) && defined(__x86_64__) && __SIZEOF_INT128__ != 16
-#error "__int128 on x86_64"
+// GNU `__float128` (#2300 T6 S4): where the target has it — both x86
+// triples, measured with each g++ — its size macro and the type agree.
+#if defined(__SIZEOF_FLOAT128__)
+static_assert(__SIZEOF_FLOAT128__ == 16 && sizeof(__float128) == __SIZEOF_FLOAT128__, "__float128");
+#elif defined(__x86_64__) || defined(__i386__)
+#error "__float128 on x86"
+#endif
+#if defined(__aarch64__) && defined(__SIZEOF_FLOAT128__)
+#error "no __float128 on aarch64 (its long double is binary128)"
+#endif
+#if !defined(__cpplet__) && (defined(__x86_64__) || defined(__aarch64__)) && __SIZEOF_INT128__ != 16
+#error "__int128 on LP64"
 #endif
 #if defined(__i386__) && defined(__SIZEOF_INT128__)
 #error "no __int128 on i386"
@@ -123,12 +150,22 @@ static_assert(same<decltype(TGT_CAT(1, __UINT32_C_SUFFIX__)), unsigned int>::val
 #endif
 
 // Floating: the format parameters (the constants are in target_t1_cfloat).
-static_assert(__FLT_MANT_DIG__ == 24 && __DBL_MANT_DIG__ == 53 && __LDBL_MANT_DIG__ == 64,
+// long double: x87 on x86, binary128 on aarch64.
+#if defined(__aarch64__)
+#define T_LDBL_MANT 113
+#define T_LDBL_DIG 33
+#define T_DECIMAL_DIG 36
+#else
+#define T_LDBL_MANT 64
+#define T_LDBL_DIG 18
+#define T_DECIMAL_DIG 21
+#endif
+static_assert(__FLT_MANT_DIG__ == 24 && __DBL_MANT_DIG__ == 53 && __LDBL_MANT_DIG__ == T_LDBL_MANT,
               "mantissa digits");
 static_assert(__FLT_MAX_EXP__ == 128 && __DBL_MAX_EXP__ == 1024 && __LDBL_MAX_EXP__ == 16384,
               "max exponents");
-static_assert(__FLT_DIG__ == 6 && __DBL_DIG__ == 15 && __LDBL_DIG__ == 18, "digits");
-static_assert(__DECIMAL_DIG__ == 21, "DECIMAL_DIG");
+static_assert(__FLT_DIG__ == 6 && __DBL_DIG__ == 15 && __LDBL_DIG__ == T_LDBL_DIG, "digits");
+static_assert(__DECIMAL_DIG__ == T_DECIMAL_DIG, "DECIMAL_DIG");
 static_assert(__FLT_EVAL_METHOD__ == T_EVAL, "FLT_EVAL_METHOD: SSE 0, x87 2");
 
 // Alignment and atomics.

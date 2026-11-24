@@ -1,0 +1,18 @@
+// #2300 T6 S5 review B3 — the bytes {ptr 1, adj 0} of a pointer to member
+// function: under the GENERIC Itanium form (x86) the virtual form of slot
+// 0, so the call reaches A::f (42, as g++ and clang give); under the ARM
+// form (aarch64) a NON-virtual pointer to code address 1, where no
+// function is — g++ SIGSEGVs, cpplet traps (the aarch64 override). The
+// executor's own form is explicit (`MemberPtr::kVirtual`): it used to read
+// "low bit set = virtual", the generic convention, and called slot 0 on
+// aarch64 too (42, a silent wrong answer).
+#include <cstddef>
+#include <cstring>
+struct A { virtual int f() { return 42; } int g() { return 50; } };
+int main() {
+    int (A::*p)() = nullptr;
+    std::ptrdiff_t w[2] = {1, 0};
+    std::memcpy(&p, w, sizeof w);
+    A a;
+    return (a.*p)();
+}

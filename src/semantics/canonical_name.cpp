@@ -1191,6 +1191,7 @@ bool spell_builtin_type(const Node& n, std::string& out) {
     // arithmetic primitives. The earlier 9-entry switch in the
     // duplicate spell helpers silently mis-keyed instances whose
     // template arg used `wchar_t`-family types.
+    if (n.keyword_id == KeywordId::Invalid) return false;   // no identity to spell
     const std::string_view kw = keyword_spelling(n.keyword_id);
     if (kw.empty()) return false;
     // w12-r3 — spell the IDENTITY, not the keyword run: `signed int`
@@ -3111,6 +3112,9 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                 out += "x";
                 text_format::append_hex(out, n.float_ext_se, 4);
                 text_format::append_hex(out, n.float_ext_sig, 16);
+                // binary128's high word (#2300 T6 S4); a format of at
+                // most 64 digits keeps its key as it was
+                if (n.float_ext_sig_hi) text_format::append_hex(out, n.float_ext_sig_hi, 16);
             }
             return true;
         }

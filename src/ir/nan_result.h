@@ -33,10 +33,16 @@ U target_nan_bits(const ::target::NanRules& rules, U a, U b, U host) {
     if (!((host & exp_mask) == exp_mask && (host & frac_mask) != 0)) return host;
     if (!rules.set())
         throw std::logic_error("floating NaN result without the target's NaN rules");
+    // the hardware-computed formats keep their operand order (a format
+    // whose operators swap is computed by the soft engine)
+    if (::target::nan_fact(rules.commutative_operands_swapped, "commutative_operands_swapped"))
+        throw std::logic_error("hardware NaN result for a format whose operators swap operands");
     const bool an = (a & exp_mask) == exp_mask && (a & frac_mask) != 0;
     const bool bn = (b & exp_mask) == exp_mask && (b & frac_mask) != 0;
     if (!an && !bn) {   // an invalid operation: the default NaN
         U r = static_cast<U>(exp_mask | quiet);
+        if (::target::nan_fact(rules.default_payload_all_ones, "default_payload_all_ones"))
+            r = static_cast<U>(exp_mask | frac_mask);
         if (::target::nan_fact(rules.default_negative, "default_negative"))
             r = static_cast<U>(r | sign);
         return r;

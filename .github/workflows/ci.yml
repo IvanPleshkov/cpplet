@@ -30,7 +30,8 @@ jobs:
       # #2300 — every fact of src/target/ against the real compilers:
       # `cpplet --target=T --dump-target` and `--dump-predefined-macros`
       # compiled by clang++ --target=T and the triple's g++ (the host g++
-      # for x86_64, the i686-linux-gnu cross g++ for i386 —
+      # for x86_64, the i686-linux-gnu cross g++ for i386, the
+      # aarch64-linux-gnu cross g++ for aarch64 since T6 S5 —
       # tools/target-oracles.txt), and the target corpus
       # (tests/unit/tree_interp/target_t*.in) with both. The cross
       # toolchains' glibc / libstdc++, NOT g++-multilib (it conflicts with
@@ -51,6 +52,10 @@ jobs:
       # the i686 sysroot's loader, aarch64 under qemu-aarch64 — so the
       # table's packages include the aarch64 cross toolchain and qemu-user;
       # a missing one FAILS under $CI.
+      # The corpus's cpplet leg covers every non-default triple of the
+      # registry, aarch64 included (T6 S5). The unit and std suites run
+      # for aarch64 from T6 S6 on: until then they are not gated here, and
+      # nothing for aarch64 is skipped to make them pass.
       - name: Target description oracle
         run: |
           sudo apt-get update

@@ -16,6 +16,8 @@
 #define ULONG_MAX_V 18446744073709551615ul
 #elif defined(__i386__)
 #define ULONG_MAX_V 4294967295ul
+#elif defined(__aarch64__)
+#define ULONG_MAX_V 18446744073709551615ul
 #else
 #error "target corpus: unknown triple"
 #endif

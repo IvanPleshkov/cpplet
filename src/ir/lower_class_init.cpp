@@ -2882,6 +2882,15 @@ int Lowerer::builtin_scalar_identity(const Node& t) {
     switch (t.keyword_id) {
         case KeywordId::Float:   return lg ? base + 2 : base;
         case KeywordId::Double:  return lg ? base + 2 : base + 1;
+        // the extended floating types: each its own identity (a TYPE,
+        // never the standard type of its format — `_Float32` is not
+        // `float`)
+        case KeywordId::Float16:     return base + 3;
+        case KeywordId::Float32:     return base + 4;
+        case KeywordId::Float64:     return base + 5;
+        case KeywordId::Float128:    return base + 6;
+        case KeywordId::BFloat16:    return base + 7;
+        case KeywordId::GnuFloat128: return base + 8;
         default:                 return 0;
     }
 }

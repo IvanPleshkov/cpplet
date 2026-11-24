@@ -1,7 +1,0 @@
-// #2300 T7d-4 review r1 B2 (Q9 a) — a class with a `__float128` member: no
-// floating format of the target implements it, so the class has no byte
-// layout, and its object is refused where it is created (an aggregate
-// here). It was built as host cells and ran on silently.
-struct Q { __float128 x; int k; };
-Q mk() { return Q{0, 42}; }
-int main() { Q q = mk(); return q.k; }

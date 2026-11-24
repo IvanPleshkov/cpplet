@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nan-oracle.py ORACLE SUBJECT LABEL PROBE x87|nox87   (#2300 T6 S2)
+"""nan-oracle.py ORACLE SUBJECT LABEL PROBE x87|q128|nox87   (#2300 T6 S2)
 
 Compares two outputs of tools/nan-oracle-probe.cpp (PROBE, its source)
 line by line: ORACLE from the target's real toolchain, run on the target
@@ -8,9 +8,9 @@ the engine model (tools/nan-oracle.cpp).
 
 Both outputs must be COMPLETE before anything is compared: exactly the
 number of lines the probe's source says it prints (counted here from its
-tables and its ONE / TWO lists, and from whether the target's `long double`
-is x87 — the last argument, from the target compiler — never from either
-output), the last one
+tables and its ONE / TWO lists, and from the target's `long double` — x87
+(lines `l`), binary128 (lines `q`, #2300 T6 S5) or not probed: the last
+argument, from the target compiler — never from either output), the last one
 the probe's `end` mark. An empty, truncated or overlong output fails —
 a run that died, or a runner that printed nothing, is never a pass.
 
@@ -66,12 +66,32 @@ TRANSCENDENTAL = {'exp', 'exp2', 'expm1', 'log', 'log10', 'log2', 'log1p', 'cbrt
                   'hypot3'}
 TWO_NAN_VARIES = {'fma', 'fmod'}
 MAX_ULPS = 4
-PRECISION = {'f': 24, 'd': 53, 'l': 64}
+PRECISION = {'f': 24, 'd': 53, 'l': 64, 'q': 113, 'h': 11, 'b': 8}
 
 
 def decode(fmt, text):
     """(cls, sign, payload-without-quiet-bit, quiet) of a value; cls in
     nan / inf / zero / finite."""
+    if fmt == 'i':                       # an integer result
+        return 'int', 0, 0, False
+    if fmt in ('h', 'b'):
+        v = int(text, 16)
+        eb, fb = (5, 10) if fmt == 'h' else (8, 7)
+        sign, e, frac = v >> 15, (v >> fb) & ((1 << eb) - 1), v & ((1 << fb) - 1)
+        if e == (1 << eb) - 1 and frac:
+            return 'nan', sign, frac & ((1 << (fb - 1)) - 1), bool(frac >> (fb - 1))
+        if e == (1 << eb) - 1:
+            return 'inf', sign, 0, False
+        return ('zero' if e == 0 and frac == 0 else 'finite'), sign, 0, False
+    if fmt == 'q':
+        hi, lo = text.split(':')
+        v = int(hi, 16) << 64 | int(lo, 16)
+        sign, e, frac = v >> 127, (v >> 112) & 0x7fff, v & ((1 << 112) - 1)
+        if e == 0x7fff and frac:
+            return 'nan', sign, frac & ((1 << 111) - 1), bool(frac >> 111)
+        if e == 0x7fff:
+            return 'inf', sign, 0, False
+        return ('zero' if e == 0 and frac == 0 else 'finite'), sign, 0, False
     if fmt == 'l':
         se, sig = text.split(':')
         se, sig = int(se, 16), int(sig, 16)
@@ -96,7 +116,13 @@ def decode(fmt, text):
 def value(fmt, text):
     """The exact value of a finite non-zero result, and the exponent of
     its leading bit."""
-    if fmt == 'l':
+    if fmt == 'q':
+        hi, lo = text.split(':')
+        bits = int(hi, 16) << 64 | int(lo, 16)
+        neg, e, frac = bits >> 127, (bits >> 112) & 0x7fff, bits & ((1 << 112) - 1)
+        m = frac | (1 << 112) if e else frac
+        v = Fraction(m) * Fraction(2) ** ((e if e else 1) - 16383 - 112)
+    elif fmt == 'l':
         se, sig = text.split(':')
         se, sig = int(se, 16), int(sig, 16)
         e = se & 0x7fff
@@ -124,12 +150,13 @@ def ulps_apart(fmt, x, y):
     return abs(vx - vy) / Fraction(2) ** (lead - PRECISION[fmt] + 1)
 
 
-def expected_lines(probe, has_l):
+def expected_lines(probe, has_l, has_h=False):
     """How many lines the probe prints, from its source: N operands (Z of
     them zeros, which the division skips); per format the four operators,
     the conversions, every ONE function N times, every TWO / TWOQ one N^2
-    times, fma and every THREE one N^3 times; on an x87 target every
-    TOWARD one N^2 times in each format; then the `end` mark."""
+    times, fma and every THREE one N^3 times; on a target whose `long
+    double` is probed every TOWARD one N^2 times in each format; then the
+    `end` mark."""
     src = open(probe).read()
     names = re.findall(r'"([^"]*)"', re.search(r'nm\[N\] = \{([^}]*)\}', src).group(1))
     n = len(names)
@@ -138,26 +165,34 @@ def expected_lines(probe, has_l):
     ones = len(re.findall(r'\bONE\(\w+\)', body))
     twos = len(re.findall(r'\bTWOQ?\(\w+\)', body))       # TWO and remquo's TWOQ
     threes = len(re.findall(r'\bTHREE\(\w+\)', body))     # hypot3
-    towards = len(re.findall(r'\bTOWARD\(\w+\)', body))   # x87 targets only
+    towards = len(re.findall(r'\bTOWARD\(\w+\)', body))   # `long double` probed
     fmts = 3 if has_l else 2
     per = 3 * n * n + n * (n - z) + ones * n + twos * n * n + (1 + threes) * n ** 3
     cvt = n * fmts + (n if has_l else 0)   # `cvt` per format, plus `cvtl`
     toward = towards * 3 * n * n if has_l else 0
-    return fmts * per + cvt + toward + 1
+    # lrint / llrint / lround / llround: the operands and the NX extra
+    # values per format, and one more for `long double` (rounds to 2^63)
+    nx = len(re.findall(r'"([^"]*)"', re.search(r'xnm\[NX\] = \{([^}]*)\}', src).group(1)))
+    lr = 4 * (n + nx) * fmts + (4 if has_l else 0)
+    # binary16 / bfloat16: four operators each, a cvt each way
+    h16 = 2 * (3 * n * n + n * (n - z) + 2 * n) if has_h else 0
+    return fmts * per + cvt + toward + lr + h16 + 1
 
 
 NAN_IN = {'qn+5': (0, 5), '-qn+7': (1, 7), 'sn+3': (0, 3), '-sn+9': (1, 9)}
 
 
 def main(argv):
-    if len(argv) != 6 or argv[5] not in ('x87', 'nox87'):
-        print('usage: nan-oracle.py ORACLE SUBJECT LABEL PROBE x87|nox87')
+    shape = argv[5].split(',') if len(argv) == 6 else []
+    if len(argv) != 6 or shape[0] not in ('x87', 'q128', 'nox87') \
+            or any(f != 'h16' for f in shape[1:]):
+        print('usage: nan-oracle.py ORACLE SUBJECT LABEL PROBE x87|q128|nox87[,h16]')
         return 2
     oracle, subject, label, probe = argv[1:5]
     a = [l for l in open(oracle).read().split('\n') if l]
     b = [l for l in open(subject).read().split('\n') if l]
-    has_l = argv[5] == 'x87'
-    want = expected_lines(probe, has_l)
+    has_l = shape[0] in ('x87', 'q128')
+    want = expected_lines(probe, has_l, 'h16' in shape[1:])
     for name, lines in (('the oracle', a), (label, b)):
         if len(lines) != want or lines[-1] != 'end':
             print('  FAIL %s: %s printed %d lines%s; the probe prints %d, the last `end`'

@@ -33,6 +33,7 @@ options:
   -std=c++23 | -std=c++26       select the language standard (default c++26)
   --target=<triple>             x86_64-unknown-linux-gnu (default; the others: every dump mode, no --execute yet)
                                 i386-unknown-linux-gnu
+                                aarch64-unknown-linux-gnu
   -fcontracts=<ignore|observe|enforce|quick_enforce>
                                 TU-level contract semantic (default enforce)
   --max-instantiation-depth=N   template instantiation depth cap (default 1024)

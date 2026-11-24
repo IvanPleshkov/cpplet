@@ -11,12 +11,24 @@
 // overlay re-encoded the member and wiped a byte the program wrote).
 // Returns 42; a failing check returns its number (50...). g++ / clang
 // -m64 / -m32 agree (the x87 layout differs: 16 / 12 bytes, read through
-// sizeof).
+// sizeof); aarch64 g++ + qemu agrees with its binary128 `long double`
+// (#2300 T6 S5: sixteen value bytes, no padding to write into).
+#if defined(__x86_64__) || defined(__i386__)
+#define LD_X87 1
+#elif defined(__aarch64__)
+#define LD_X87 0
+#else
+#error "target corpus: unknown triple"
+#endif
 #include <new>
 union IF { unsigned u; float f; unsigned char b[4]; };
 union Mixed { char c; unsigned long long q; };
 struct WithAnon { int tag; union { short s; unsigned char raw[2]; }; };
+#if LD_X87
 struct X87 { unsigned long long m; unsigned short se; };
+#else
+struct X87 { unsigned long long lo, hi; };   // binary128's two words
+#endif
 union LD { long double ld; X87 x; };
 struct L { long double x; };
 int main() {
@@ -38,10 +50,18 @@ int main() {
     if (copy.u != 0x3f800001u) return 56;
     LD u;                                          // #2347
     u.ld = 1.0L;
+#if LD_X87
     if (u.x.m != 0x8000000000000000ull) return 57;
     if (u.x.se != 0x3fff) return 58;
     X87 bits = __builtin_bit_cast(X87, (LD{1.5L}));
     if (bits.m != 0xc000000000000000ull || bits.se != 0x3fff) return 59;
+#else
+    if (u.x.lo != 0) return 57;
+    if (u.x.hi != 0x3fff000000000000ull) return 58;
+    X87 bits = __builtin_bit_cast(X87, (LD{1.5L}));
+    if (bits.lo != 0 || bits.hi != 0x3fff800000000000ull) return 59;
+#endif
+#if LD_X87
     unsigned char* buf = new unsigned char[sizeof(L)];   // #2377
     L* p = new (buf) L{1.0L};
     buf[sizeof(L) - 1] = 5;                        // x87 padding, while L lives
@@ -49,5 +69,8 @@ int main() {
     if (p->x != 1.0L) return 61;
     if (buf[sizeof(L) - 1] != 5) return 62;
     delete[] buf;
+#else
+    static_assert(sizeof(L) == 16, "binary128: no padding");
+#endif
     return 42;
 }

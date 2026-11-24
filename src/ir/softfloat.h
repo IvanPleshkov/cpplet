@@ -75,15 +75,28 @@ inline SoftFloat soft_of_reg(const SoftReg& r) {
     return x;
 }
 inline SoftReg soft_reg(const SoftFloat& x) {
-    if (x.sig.hi != 0)
-        throw std::logic_error("soft float: a value of more than 64 significand bits"
-                               " has no 16-byte register form (#2300 T6 S4)");
+    // By the FORMAT, never by the value: a binary128 zero has a zero high
+    // word too, and must not become a SoftReg (#2300 T6 S4).
+    if (::target::format_params(x.fmt).mant_dig > 64 || x.sig.hi != 0)
+        throw std::logic_error("soft float: a format of more than 64 significand digits"
+                               " has no SoftReg register form (#2300 T6 S4)");
     SoftReg r;
     r.sig = x.sig.lo;
     r.se = x.se;
     r.fmt = x.fmt;
     return r;
 }
+
+// #2300 T6 S4 — the register form of an IEEE binary128 value: its 16-byte
+// interchange encoding. The FORMAT is this alternative's identity — the
+// payload's discriminant says "binary128" — never inferred from the
+// encoding's width: another 128-bit format (IBM double-double, an x87
+// value stored in 16 bytes) gets an alternative of its own. Every reader
+// goes through soft_of_binary128, every writer through soft_binary128,
+// which refuses any other format loudly.
+struct SoftBinary128 {
+    Wide bits;
+};
 
 inline bool operator==(const SoftFloat& a, const SoftFloat& b) {
     return a.sig.lo == b.sig.lo && a.sig.hi == b.sig.hi && a.se == b.se && a.fmt == b.fmt;
@@ -286,12 +299,28 @@ inline SoftFloat soft_zero(::target::FloatFormat f, bool neg) {
     return r;
 }
 // The NaN an invalid operation produces (`inf - inf`, `0 * inf`,
-// `0 / 0`): quiet, no payload, the sign the TARGET gives it — x86's "real
-// indefinite" is negative, aarch64's default NaN positive.
+// `0 / 0`): quiet, with the sign and the payload the TARGET gives it —
+// x86's "real indefinite" is negative, aarch64's default NaN positive; its
+// binary128 one (libgcc soft-fp) has every fraction bit set.
 inline SoftFloat soft_default_nan(::target::FloatFormat f,
                                   const SoftParams& P) {
-    SoftFloat r = soft_inf(f, P, ::target::nan_fact(soft_nan_rules(P).default_negative,
-                                                    "default_negative"));
+    const ::target::NanRules& rules = soft_nan_rules(P);
+    SoftFloat r = soft_inf(f, P, ::target::nan_fact(rules.default_negative, "default_negative"));
+    if (::target::nan_fact(rules.default_payload_all_ones, "default_payload_all_ones")) {
+        // Every fraction bit below the leading (explicit or implied) one.
+        Wide all = Wide::from_u64(0);
+        for (int i = 0; i < P.p - 1; ++i) all = wide_or(all, soft_bit(i));
+        r.sig = wide_or(r.sig, all);
+    } else {
+        r.sig = wide_or(r.sig, soft_bit(P.p - 2));
+    }
+    return r;
+}
+// glibc's `NAN` constant in format f: positive, quiet, no payload — what
+// its wrappers return for some domain errors instead of generating the
+// default NaN (`NanRules::libm_*_nan_generated`).
+inline SoftFloat soft_glibc_nan_constant(::target::FloatFormat f, const SoftParams& P) {
+    SoftFloat r = soft_inf(f, P, false);
     r.sig = wide_or(r.sig, soft_bit(P.p - 2));
     return r;
 }
@@ -436,6 +465,21 @@ inline SoftFloat soft_from_ieee_bits(::target::FloatFormat f,
                                      const SoftParams& P, std::uint64_t b) {
     return soft_from_ieee_wide(f, P, Wide::from_u64(b));
 }
+// The binary128 register form (SoftBinary128, above) <-> the engine's
+// value. A value of any other format refuses: the alternative names
+// binary128, and nothing else may be stored in it.
+inline SoftBinary128 soft_binary128(const SoftFloat& x) {
+    if (x.fmt != ::target::FloatFormat::IEEEQuad)
+        throw std::logic_error("soft float: only an IEEE binary128 value has the"
+                               " SoftBinary128 register form (#2300 T6 S4)");
+    SoftBinary128 r;
+    r.bits = soft_ieee_wide(x, soft_params(x.fmt));
+    return r;
+}
+inline SoftFloat soft_of_binary128(const SoftBinary128& r) {
+    return soft_from_ieee_wide(::target::FloatFormat::IEEEQuad,
+                               soft_params(::target::FloatFormat::IEEEQuad), r.bits);
+}
 // The x87 80-bit encoding IS the storage: sig, then se.
 inline Wide soft_x87_bits(const SoftFloat& x) {
     return Wide::from_words(x.sig.lo, x.se);
@@ -489,9 +533,10 @@ inline bool soft_is_quiet(const SoftUnpacked& u) {   // a NaN's quiet bit
 //   but of two equal significands the operation decides: `+` and `*` the
 //   first, `-` and `/` the second (measured, tools/quad-oracle.sh).
 // `op` is the operation ('+', '-', '*', '/'); only SoftFp reads it.
-inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P,
-                                    const SoftUnpacked& a,
-                                    const SoftUnpacked& b, char op = '+') {
+// (the rule over the operands in the order the unit sees them)
+inline SoftFloat soft_propagate_nan_in_order(::target::FloatFormat f, const SoftParams& P,
+                                             const SoftUnpacked& a,
+                                             const SoftUnpacked& b, char op) {
     if (a.cls == SoftClass::Invalid || b.cls == SoftClass::Invalid)
         return soft_default_nan(f, P);
     switch (soft_nan_rules(P).propagation) {
@@ -521,6 +566,17 @@ inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P
         return soft_pack_nan(f, P, a.neg ? b : a);
     }
     return soft_pack_nan(f, P, soft_is_nan(a) ? a : b);
+}
+inline SoftFloat soft_propagate_nan(::target::FloatFormat f, const SoftParams& P,
+                                    const SoftUnpacked& a,
+                                    const SoftUnpacked& b, char op = '+') {
+    // the target's operand order for a commutative operator
+    // (`NanRules::commutative_operands_swapped`: x86_64 g++'s `_Float16`)
+    if ((op == '+' || op == '*')
+        && ::target::nan_fact(soft_nan_rules(P).commutative_operands_swapped,
+                              "commutative_operands_swapped"))
+        return soft_propagate_nan_in_order(f, P, b, a, op);
+    return soft_propagate_nan_in_order(f, P, a, b, op);
 }
 
 // a + b (sub flips b's sign).
@@ -695,10 +751,57 @@ inline bool soft_to_wide(const SoftFloat& x, bool sgn, Wide& out) {
 
 // Soft <-> another soft format (or the binary32 / binary64 encodings, as
 // IEEE bits): through the unpacked value, rounded once.
-inline SoftFloat soft_convert(const SoftFloat& x, ::target::FloatFormat to) {
+// #2300 T6 S4 — how a conversion READS a source with an explicit leading
+// bit (x87's J). Not a fact of the format but of the operation the target
+// emits for that conversion, so every conversion of such a source names
+// its reading (the target says which: TargetInfo::x87_conversion_reading):
+//   Unit     the x87 unit's (FLD / FSTP: x87 -> binary32 / binary64): J
+//            must agree with the exponent; an unnormal, a pseudo-NaN or
+//            pseudo-infinity is an invalid operand (the real indefinite),
+//            and a pseudo-denormal (E 0, J 1) counts its J.
+//   IgnoreJ  libgcc soft-fp's (__extendxftf2, __truncxfhf2,
+//            __truncxfbf2: x87 -> binary128 / binary16 / bfloat16 on x86):
+//            J is ignored and the value read from the exponent and the
+//            63-bit fraction as an IEEE format's — an unnormal is a normal,
+//            a pseudo-denormal a denormal of its fraction alone, a
+//            pseudo-infinity an infinity, a pseudo-NaN a NaN (measured,
+//            every class).
+using X87Reading = ::target::X87Reading;
+
+// The canonical encoding an x87 value reads as under IgnoreJ.
+inline SoftFloat soft_x87_ignoring_j(const SoftFloat& x) {
+    SoftFloat c = x;
+    const unsigned E = x.se & 0x7fff;
+    const std::uint64_t frac = x.sig.lo & ~(std::uint64_t{1} << 63);
+    const std::uint64_t J = std::uint64_t{1} << 63;
+    c.sig = Wide::from_u64(E == 0 ? frac : (J | frac));
+    return c;
+}
+inline SoftFloat soft_read_source(const SoftFloat& x, X87Reading r) {
+    if (!soft_params(x.fmt).explicit_lead) return x;
+    if (r == X87Reading::Unset)
+        throw std::logic_error("soft float: an x87 conversion's reading is unset (a description"
+                               " bug: TargetInfo::x87_conversion_reading)");
+    return r == X87Reading::IgnoreJ ? soft_x87_ignoring_j(x) : x;
+}
+// An IEEE source has one reading; an explicit-leading-bit source must
+// name its own (the three-argument forms), or this refuses: a conversion
+// that forgot whose operation it models is loud, never the unit's by
+// default.
+inline void soft_require_ieee_source(const SoftFloat& x) {
+    if (soft_params(x.fmt).explicit_lead)
+        throw std::logic_error("soft float: a conversion of an x87 value must name its"
+                               " reading (X87Reading, #2300 T6 S4)");
+}
+inline SoftFloat soft_convert(const SoftFloat& x, ::target::FloatFormat to, X87Reading r) {
     if (x.fmt == to) return x;
-    const SoftParams Pf = soft_params(x.fmt), Pt = soft_params(to);
-    return soft_from_unpacked(to, Pt, soft_unpack(x, Pf));
+    const SoftFloat s = soft_read_source(x, r);
+    const SoftParams Pf = soft_params(s.fmt), Pt = soft_params(to);
+    return soft_from_unpacked(to, Pt, soft_unpack(s, Pf));
+}
+inline SoftFloat soft_convert(const SoftFloat& x, ::target::FloatFormat to) {
+    if (x.fmt != to) soft_require_ieee_source(x);
+    return soft_convert(x, to, X87Reading::Unit);
 }
 inline SoftFloat soft_from_ieee(::target::FloatFormat to, std::uint64_t bits,
                                 const SoftParams& Psrc,
@@ -707,16 +810,23 @@ inline SoftFloat soft_from_ieee(::target::FloatFormat to, std::uint64_t bits,
     if (src == to) return s;
     return soft_from_unpacked(to, soft_params(to), soft_unpack(s, Psrc));
 }
-// x rounded to an IEEE format given by its own FloatFormat, as its bits.
-inline std::uint64_t soft_to_ieee(const SoftFloat& x, ::target::FloatFormat to) {
+// x rounded to an IEEE format of at most 64 bits given by its own
+// FloatFormat, as its bits (binary128's are a Wide: soft_ieee_wide).
+inline std::uint64_t soft_to_ieee(const SoftFloat& x, ::target::FloatFormat to, X87Reading r) {
+    if (::target::format_width_bits(to) > 64)
+        throw std::logic_error("soft_to_ieee: a format wider than 64 bits has no 64-bit encoding");
     // The same format: the encoding itself — a signalling NaN stays
     // signalling (#2300 T6 S2: `copysign` / `fabs` of an SNaN are bit
     // operations, [c.math]/IEEE 754 5.5.1).
     if (x.fmt == to) return soft_ieee_bits(x, soft_params(to));
     const SoftParams Pt = soft_params(to);
-    const SoftFloat r = soft_from_unpacked(to, Pt,
-                                           soft_unpack(x, soft_params(x.fmt)));
-    return soft_ieee_bits(r, Pt);
+    const SoftFloat s = soft_read_source(x, r);
+    const SoftFloat out = soft_from_unpacked(to, Pt, soft_unpack(s, soft_params(s.fmt)));
+    return soft_ieee_bits(out, Pt);
+}
+inline std::uint64_t soft_to_ieee(const SoftFloat& x, ::target::FloatFormat to) {
+    if (x.fmt != to) soft_require_ieee_source(x);
+    return soft_to_ieee(x, to, X87Reading::Unit);
 }
 
 // ---- text -> soft, exactly rounded -----------------------------------------

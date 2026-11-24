@@ -325,7 +325,7 @@ private:
                  + decimal_len(ival) + 1 + decimal_len(pin)
                  + (n.is_dependent ? 1u : 0u) + (n.is_pack ? 1u : 0u)
                  + (n.is_noexcept ? 1u : 0u) + (n.is_volatile_method ? 1u : 0u)
-                 + 16 + 1 + (n.float_ext ? 21u : 0u);
+                 + 16 + 1 + (n.float_ext ? 38u : 0u);
         k.put(static_cast<std::uint64_t>(kind));
         k.put_text(n.text);
         k.put(static_cast<std::uint64_t>(kw));
@@ -344,6 +344,7 @@ private:
             if (n.float_ext) {
                 k.put(n.float_ext_se);
                 k.put(n.float_ext_sig);
+                k.put(n.float_ext_sig_hi);
             }
         }
         k.put(0x28);   // '('
@@ -1547,7 +1548,7 @@ bool is_integer_builtin(const Node& t) {
 bool is_numeric_builtin(const Node& t) {
     if (is_integer_builtin(t)) return true;
     if (t.kind != NodeKind::BuiltinType) return false;
-    return t.keyword_id == KeywordId::Float || t.keyword_id == KeywordId::Double;
+    return semantics::is_floating_type_keyword(t.keyword_id);
 }
 
 bool is_bool_builtin(const Node& t) {
@@ -13464,7 +13465,7 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
         agrees = kw == KeywordId::Float || kw == KeywordId::Double
             || kw == KeywordId::Float16 || kw == KeywordId::Float32
             || kw == KeywordId::Float64 || kw == KeywordId::Float128
-            || kw == KeywordId::BFloat16;
+            || kw == KeywordId::BFloat16 || kw == KeywordId::GnuFloat128;
         break;
     case IrOperandShape::Kind::Integer:
         switch (kw) {
@@ -15905,7 +15906,7 @@ void resolve_operator(SymbolTable& st,
                 || arg_category(*args[0], lhs.get(), st, scope) != refbind::Category::LValue
                 || value_category::is_const_qualified_type(lhs.get(), {})) return false;
             const auto li = semantics::int_kind_of(*l);
-            const bool lf = l->keyword_id == KeywordId::Float || l->keyword_id == KeywordId::Double;
+            const bool lf = semantics::is_floating_type_keyword(l->keyword_id);
             if (!li && (!lf || integral_only)) return false;
             int right_rank = kRankIncompat;
             if (const Declaration* ed = enum_decl_of_type_node(r, true, st, scope)) {

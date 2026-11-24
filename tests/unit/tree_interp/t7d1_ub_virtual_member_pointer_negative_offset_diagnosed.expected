@@ -1,2 +1,2 @@
-cpplet: cps-interp: invalid pointer-to-member bytes at offset 0 of a 40-byte frame allocation (the Virtual form of a vtable offset above the target's largest `ptrdiff_t`: no vtable has that slot) (near 17:16)
+cpplet: cps-interp: invalid pointer-to-member bytes at offset 0 of a 40-byte frame allocation (the Virtual form of a vtable offset outside 0 .. the target's largest `ptrdiff_t` — negative, or past it: no vtable has that slot) (near 17:16)
   #0 main called from <entry>

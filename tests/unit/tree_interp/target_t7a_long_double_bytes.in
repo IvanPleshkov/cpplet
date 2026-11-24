@@ -3,15 +3,25 @@
 // significand with its explicit leading bit, then sign and biased
 // exponent — and padding up to sizeof (16 on x86_64, 12 on i386). Under
 // the cell model a character view of it read the cell, not the bytes.
-// Expected (g++ / clang, -m64 and -m32): 42.
+// aarch64's `long double` is binary128 (#2300 T6 S5): sixteen value bytes,
+// the low fraction word, then the high one ending in sign and exponent,
+// no padding. Expected (g++ / clang, -m64 and -m32; aarch64 g++ + qemu): 42.
+#if defined(__x86_64__) || defined(__i386__)
+#define X87 1
+#else
+#define X87 0
+#endif
 typedef unsigned char uc;
 #if defined(__x86_64__)
 static_assert(sizeof(long double) == 16, "x86_64: 16");
 #elif defined(__i386__)
 static_assert(sizeof(long double) == 12, "i386: 12");
+#elif defined(__aarch64__)
+static_assert(sizeof(long double) == 16, "aarch64: 16, binary128");
 #else
 #error "target corpus: unknown triple"
 #endif
+#if X87
 int main() {
     long double* p = new long double(1.0L);
     const uc* b = (const uc*)p;
@@ -39,3 +49,29 @@ int main() {
     delete[] arr; delete q; delete p;
     return 42;
 }
+#else
+int main() {
+    long double* p = new long double(1.0L);
+    const uc* b = (const uc*)p;
+    for (int i = 0; i < 14; ++i)
+        if (b[i] != 0) return 50;                   // 50: the fraction of 1.0
+    if (b[14] != 0xff || b[15] != 0x3f) return 52;  // 52: exponent 0x3fff, sign 0
+    *p = -2.5L;                                     // -1.25 * 2^1
+    if (b[13] != 0x40 || b[14] != 0x00 || b[15] != 0xc0)
+        return 53;                                  // 53: c000 4000 0000 0000 ...
+    long double* q = new long double;
+    uc* qb = (uc*)q;
+    for (int i = 0; i < 16; ++i) qb[i] = b[i];
+    if (*q != -2.5L) return 54;                     // 54: the value from its bytes
+    // 0x4000 8000 ... = 3.0
+    for (int i = 0; i < 13; ++i) qb[i] = 0;
+    qb[13] = 0x80; qb[14] = 0x00; qb[15] = 0x40;
+    if (*q != 3.0L) return 55;                      // 55: a value written as bytes
+    long double* arr = new long double[2]{0.5L, 0.25L};
+    if ((const uc*)&arr[1] - (const uc*)&arr[0] != (long)sizeof(long double))
+        return 56;
+    if (arr[1] != 0.25L) return 57;
+    delete[] arr; delete q; delete p;
+    return 42;
+}
+#endif

@@ -29,6 +29,14 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 #define T_SSZ int
 #define T_LONG 4
 #define T_HEX_L unsigned long       // … here only `unsigned long` does
+#elif defined(__aarch64__)
+// LP64: `long` is 64 bits, so the decimal ladder stops at `long`.
+#define T_L64 long                  // the first 64-bit signed candidate
+#define T_UL64 unsigned long        // … and unsigned one
+#define T_SZ unsigned long          // std::size_t
+#define T_SSZ long                  // its signed counterpart (`z`)
+#define T_LONG 8
+#define T_HEX_L long                // 0x80000000l: `long` holds 2^31
 #else
 #error "target corpus: unknown triple"
 #endif

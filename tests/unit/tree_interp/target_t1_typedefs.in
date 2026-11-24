@@ -23,6 +23,11 @@ template <class A> struct same<A, A> { static constexpr bool value = true; };
 #define T_P int
 #define T_FAST int
 #define T_PTR 4
+#elif defined(__aarch64__)
+#define T_W long            // the 64-bit glibc type
+#define T_P long            // ptrdiff_t / intptr_t
+#define T_FAST long         // int_fast16_t / int_fast32_t
+#define T_PTR 8
 #else
 #error "target corpus: unknown triple"
 #endif

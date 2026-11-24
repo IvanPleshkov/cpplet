@@ -1,0 +1,16 @@
+// #2300 T6 S4 — a class with a `__float128` member has a byte layout and
+// runs: the executor computes binary128 (its register form
+// SoftBinary128), so the member is 16 bytes at its 16-byte alignment.
+// It was refused as "a floating format with no implementation" (T7d-4
+// review r1 B2, Q9 a), which the executor keeps for a format no target
+// implements yet. g++ (x86_64 and i686): 42.
+struct Q { __float128 x; int k; };
+Q mk() { return Q{1.5q, 42}; }
+int main() {
+    Q q = mk();
+    if (sizeof(Q) != 32 || alignof(Q) != 16) return 50;
+    if (q.x != 1.5q) return 51;
+    q.x = q.x / 3;                          // 0.5, exactly
+    if (q.x * 2 != 1) return 52;
+    return q.k;
+}

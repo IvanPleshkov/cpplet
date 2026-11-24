@@ -2561,7 +2561,7 @@ private:
             && pm_class->layout.record.vptr_offset < 0)
             boom("call through an invalid pointer to member function: its bytes "
                  "name a virtual function's vtable slot (offset "
-                 + std::to_string(pm.word >> 1) + "), and `"
+                 + std::to_string(pm.vtable_offset()) + "), and `"
                  + std::string(pm_class->name)
                  + "` has no vtable (it is not polymorphic)");
         // #2300 T7d-2b — a byte object: the dynamic class from the vptr of
@@ -2590,7 +2590,7 @@ private:
                     rec = gmem().vtable_at(aps[i]);
                     table = &vt.vtables[i];
                 }
-            const std::uint64_t off = pm.word >> 1;
+            const std::uint64_t off = pm.vtable_offset();
             const std::uint64_t es = static_cast<std::uint64_t>(vt.entry_size);
             if (!rec)
                 boom("call through an invalid pointer to member function: the `"
@@ -2633,7 +2633,7 @@ private:
             if (Function* const* f = ir::get_if<Function*>(&v.payload))
                 return member_fn_value(*f);
             if (const GuestAddr* g = ir::get_if<GuestAddr>(&v.payload))
-                return MemberPtr{0, g->addr};
+                return MemberPtr::function(0, g->addr);
         }
         boom("internal: a value of pointer-to-member type `" + render_type_or_unknown(t)
              + "` holds no member pointer (#2300 T7c-2a)");
@@ -2712,8 +2712,8 @@ private:
                 // A soft format's object representation: x87's 80-bit
                 // encoding is the storage itself; an IEEE interchange
                 // format drops the explicit leading bit.
-                if (auto* r = ir::get_if<SoftReg>(&v.payload)) {
-                    const SoftFloat x = soft_of_reg(*r);
+                SoftFloat x;
+                if (payload_soft(v.payload, x)) {
                     const Wide b =
                         x.fmt == ::target::FloatFormat::X87DoubleExtended
                             ? soft_x87_bits(x)
@@ -2748,8 +2748,9 @@ private:
                                 x.se = static_cast<std::uint16_t>(i->hi & 0xffff);
                                 out.payload = x;
                             } else {
-                                out.payload = soft_from_ieee_bits(
-                                    f, soft_params(f), i->lo);
+                                // an IEEE interchange format: its encoding,
+                                // every bit of the integer (binary128's 128)
+                                out.payload = soft_from_ieee_wide(f, soft_params(f), *i);
                             }
                             return out;
                         }
@@ -2880,7 +2881,7 @@ private:
             && !ir::holds_alternative<bool>(v.payload)
             && !ir::holds_alternative<float>(v.payload)
             && !ir::holds_alternative<double>(v.payload)
-            && !ir::holds_alternative<SoftReg>(v.payload))
+            && !ir::holds_soft(v.payload))
             return v;
         // #2300 T7c-2b — the binding point of an indeterminate register
         // (an initialisation, a return, an argument): only a type that may
@@ -3654,9 +3655,9 @@ private:
             const ::target::FloatFormat ff = tinfo().float_format(fk);
             if (float_carrier(ff) == FloatCarrier::None)
                 refuse_float_kind(tinfo(), fk, boom_fail());
-            const SoftFloat a = float_value_as_soft(args[1], ff);
-            const SoftFloat b = float_value_as_soft(args[2], ff);
-            const SoftFloat c = ires ? a : float_value_as_soft(args[3], ff);
+            const SoftFloat a = float_value_as_soft(tinfo(), args[1], ff);
+            const SoftFloat b = float_value_as_soft(tinfo(), args[2], ff);
+            const SoftFloat c = ires ? a : float_value_as_soft(tinfo(), args[3], ff);
             const std::int64_t n = to_int(args[ires ? 3 : 4]);
             SoftMathResult r;
             if (!soft_math(static_cast<int>(to_int(args[0])), a, b, c, n,
@@ -3690,7 +3691,7 @@ private:
             const ::target::FloatFormat ff = tinfo().float_format(fk);
             if (float_carrier(ff) == FloatCarrier::None)
                 refuse_float_kind(tinfo(), fk, boom_fail());
-            const SoftFloat v = float_value_as_soft(args[0], ff);
+            const SoftFloat v = float_value_as_soft(tinfo(), args[0], ff);
             const std::string text = soft_format(
                 v, static_cast<char>(to_int(args[1])),
                 static_cast<int>(to_int(args[2])),
@@ -7585,7 +7586,7 @@ private:
                         pm = member_ptr_value(reg_, c.node->children[0]->type);
                         if (pm.is_null())
                             boom("call through a null pointer to member function");
-                        if (pm.word & 1) {
+                        if (pm.is_virtual()) {
                             // #2300 T7d-1 — the Virtual form: the function is
                             // the entry at its vtable offset in the vtable of
                             // the object's subobject at `this + adj`, decided
@@ -7594,11 +7595,14 @@ private:
                             start_call(*c.node, nullptr, std::move(seed), &pm);
                             break;
                         }
-                        callee = gmem().function_at(pm.word);
+                        callee = pm.code() == MemberPtr::kNoCode
+                                     ? nullptr : gmem().function_at(pm.code());
                         if (!callee)
                             boom("call through an invalid pointer to member "
                                  "function: no function has the address "
-                                 + hex_u64(pm.word));
+                                 + (pm.code() == MemberPtr::kNoCode
+                                        ? std::string("its bytes name (outside every code space)")
+                                        : hex_u64(pm.code())));
                         std::vector<Value> seed;
                         start_call(*c.node, callee, std::move(seed), &pm);
                         break;
@@ -8307,7 +8311,7 @@ private:
             (st && st->kind == TypeKind::Float)
             || ir::holds_alternative<double>(slot.payload)
             || ir::holds_alternative<float>(slot.payload)
-            || ir::holds_alternative<SoftReg>(slot.payload);
+            || ir::holds_soft(slot.payload);
         if (is_float_slot && st && st->kind == TypeKind::Float) {
             const Value prev = narrow_arith(slot, st);
             // `x + 1` through THE binary operation (T5 review N10): the
@@ -8570,7 +8574,7 @@ private:
     void kont_call_arg(Ctrl c) {
         if (c.idx == 0) {
             if (const MemberPtr* pm = ir::get_if<MemberPtr>(&c.held.payload)) {
-                if (pm->word & 1)   // #2300 T7d-1 — the Virtual form
+                if (pm->is_virtual())   // #2300 T7d-1 — the Virtual form
                     c.callee = virtual_member_callee(
                         *pm, c.node->children[0]->type->member_of, reg_, c.node->type);
                 // #2300 T7c-2a — `this` of a call through a pointer to

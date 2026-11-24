@@ -593,6 +593,12 @@ std::string_view keyword_id_name(KeywordId id) {
         case KeywordId::Unsigned:        return "Unsigned";
         case KeywordId::Float:           return "Float";
         case KeywordId::Double:          return "Double";
+        case KeywordId::Float16:         return "Float16";
+        case KeywordId::Float32:         return "Float32";
+        case KeywordId::Float64:         return "Float64";
+        case KeywordId::Float128:        return "Float128";
+        case KeywordId::BFloat16:        return "BFloat16";
+        case KeywordId::GnuFloat128:     return "GnuFloat128";
         case KeywordId::Const:           return "Const";
         case KeywordId::Volatile:        return "Volatile";
         case KeywordId::Constexpr:       return "Constexpr";
@@ -767,6 +773,7 @@ void print_token_payload(std::ostream& out, const Token& token) {
                 case FloatingValue::Width::Float64:    out << "float64_t"; break;
                 case FloatingValue::Width::Float128:   out << "float128_t"; break;
                 case FloatingValue::Width::BFloat16:   out << "bfloat16_t"; break;
+                case FloatingValue::Width::GnuFloat128: out << "__float128"; break;
             }
             out << ')';
             if (!value.ud_suffix.empty()) {
@@ -1428,6 +1435,8 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("bind_capture_types", bind_capture_types(st, *root));
     STEP("expand_structured_binding_packs", expand_structured_binding_packs(st, *root));
     STEP("desugar_tuple_like_bindings", desugar_tuple_like_bindings(st, *root));
+    STEP("validate_target_float_kinds",
+         semantics::validate_target_float_kinds(*root, diagnostics_, st.target_info()));
     STEP("validate_designated_inits", validate_designated_inits(st, diagnostics_, *root));
     STEP("validate_void_usage", validate_void_usage(st, diagnostics_, *root));
     STEP("validate_undeclared_names", validate_undeclared_names(st, diagnostics_, *root));

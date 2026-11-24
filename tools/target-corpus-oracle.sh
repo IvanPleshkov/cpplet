@@ -53,6 +53,7 @@ triples=$(registry_triples) || { echo "  FAIL: cannot read the target registry f
 
 # file-basename|oracle|triple|config|reason   (oracle/triple/config may be *)
 skips='
+target_t6s4_float_type_identity|clang|*|*|clang 18 has no `_Float16` / `_Float32` / `_Float64` / `_Float128` in C++ (g++ 13 has all four) — g++ checks this file on every triple
 target_t2_enum_underlying|*|*|std/|std/type_traits is written over the cpplet intrinsics (`__is_void(T)`, …), which neither oracle defines — the hosted configuration (libstdc++) checks this file
 target_t3_issue2314_enum|*|*|std/|std/type_traits is written over the cpplet intrinsics (`__is_void(T)`, …), which neither oracle defines — the hosted configuration (libstdc++) checks this file
 target_t4_review_n2_offsetof_reference_diagnosed|*|*|*|ill-formed by design: it pins the cpplet diagnostics of an offsetof through a reference member (g++ rejects it; clang accepts it under -Winvalid-offsetof) and of a bit-field (both reject it)

@@ -27,10 +27,27 @@ H gh;
 int S::* gpa[3];
 static N sn;
 
-std::ptrdiff_t word(const void* p, int i) {
+// The words are read in the GENERIC Itanium form (`ptr` 1 + the slot's
+// offset for a virtual function, `adj` the adjustment). aarch64 encodes
+// the ARM form (#2300 T6 S5: `ptr` the plain offset, `adj` 2 * adjustment
+// + 1 for virtual) — `word` decodes it to the generic form there, and
+// `raw_word` / the check below pin the ARM bytes themselves.
+std::ptrdiff_t raw_word(const void* p, int i) {
     std::ptrdiff_t w[2];
     std::memcpy(w, p, sizeof w);
     return w[i];
+}
+std::ptrdiff_t word(const void* p, int i) {
+    std::ptrdiff_t w[2];
+    std::memcpy(w, p, sizeof w);
+#if defined(__aarch64__)
+    if (i == 1) return w[1] >> 1;
+    return (w[1] & 1) ? 1 + w[0] : w[0];
+#elif defined(__x86_64__) || defined(__i386__)
+    return w[i];
+#else
+#error "target corpus: unknown triple"
+#endif
 }
 
 int main() {
@@ -54,6 +71,11 @@ int main() {
     int (Q::*qf)() = pf;
     Q q;
     if (word(&qf, 1) != (char*)static_cast<S*>(&q) - (char*)&q) return 54;
+#if defined(__aarch64__)
+    if (raw_word(&qf, 1) != 2 * ((char*)static_cast<S*>(&q) - (char*)&q)) return 77;   // ARM: doubled
+#else
+    if (raw_word(&qf, 1) != (char*)static_cast<S*>(&q) - (char*)&q) return 77;
+#endif
     if (word(&qf, 0) != word(&pf, 0)) return 55;
     if ((q.*qf)() != 1) return 56;
     int (S::*fn)() = nullptr;

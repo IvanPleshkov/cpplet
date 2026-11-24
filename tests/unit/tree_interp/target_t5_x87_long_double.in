@@ -16,14 +16,20 @@
 // run; the host's long double is x87). No header. Returns 42 when every
 // check held; a failing check returns its number (50 upward).
 
+// aarch64's `long double` is binary128 (#2300 T6 S5): its counterpart of
+// this file is target_t6s5_binary128_long_double; here it asserts only
+// that the format is not x87.
 #if defined(__x86_64__)
 #define LD_SIZE 16
 #elif defined(__i386__)
 #define LD_SIZE 12
+#elif defined(__aarch64__)
+static_assert(__LDBL_MANT_DIG__ == 113, "aarch64: binary128, not x87");
 #else
 #error "target corpus: unknown triple"
 #endif
 
+#if defined(__x86_64__) || defined(__i386__)
 static_assert(sizeof(long double) == LD_SIZE, "x87 storage per triple");
 static_assert(__LDBL_MANT_DIG__ == 64, "x87: 64 significand digits");
 #if __FLT_EVAL_METHOD__ == 0
@@ -51,8 +57,10 @@ long double rt_mul(volatile long double a, volatile long double b) { return a * 
 long double rt_div(volatile long double a, volatile long double b) { return a / b; }
 long double rt_sub(volatile long double a, volatile long double b) { return a - b; }
 
+#endif
+
 int main() {
-#if __FLT_EVAL_METHOD__ == 0
+#if (defined(__x86_64__) || defined(__i386__)) && __FLT_EVAL_METHOD__ == 0
     volatile long double one = 1.0L;
     // Literals rounded to x87 from the spelling.
     if (!(0.1L != 0.1)) return 50;

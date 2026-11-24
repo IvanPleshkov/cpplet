@@ -34,6 +34,12 @@ void set_float(TargetInfo& t, FloatKind k, FloatFormat f, std::uint16_t size,
     t.float_formats[i] = f;
     t.float_reps[i] = ScalarRep{format_width_bits(f), size, align};
     t.float_field_align[i] = align;
+    t.float_presence[i] = TargetInfo::Presence::Present;
+}
+
+// A floating kind the target does not have (its g++ refuses the type).
+void set_float_absent(TargetInfo& t, FloatKind k) {
+    t.float_presence[TargetInfo::index(k)] = TargetInfo::Presence::Absent;
 }
 
 void set_pointers(TargetInfo& t, std::uint16_t width, std::uint16_t size,
@@ -94,7 +100,19 @@ void set_x86_psabi(TargetInfo& t) {
     t.endian = Endian::Little;
     set_int(t, IntKind::Char, 8, 1, 1, true);  // `char` is signed on x86 SysV
     set_int(t, IntKind::WChar, 32, 4, 4, true);  // glibc: 32-bit signed
-    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);  // __float128
+    // binary128 twice (#2300 T6 S4): ISO `_Float128` and GNU `__float128`,
+    // two types g++ overloads on, both on x86_64 and i386 (measured)
+    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);
+    set_float(t, FloatKind::GnuFloat128, FloatFormat::IEEEQuad, 16, 16);
+    // A conversion from x87's format (X87Reading, measured against g++ on
+    // every x87 encoding class): to binary32 / binary64 it is the unit's
+    // FSTP; to binary16, bfloat16 and binary128 libgcc soft-fp's
+    // __truncxfhf2 / __truncxfbf2 / __extendxftf2, which ignore J.
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = X87Reading::Unit;
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = X87Reading::Unit;
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = X87Reading::IgnoreJ;
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = X87Reading::IgnoreJ;
+    t.x87_reading_by_format[static_cast<std::size_t>(FloatFormat::IEEEQuad)] = X87Reading::IgnoreJ;
     t.max_align = 16;
     t.max_align_size = 32;
     t.default_new_align = 16;
@@ -112,6 +130,8 @@ void set_x86_psabi(TargetInfo& t) {
     NanRules sse;
     sse.propagation = NanPropagation::FirstNaN;
     sse.default_negative = true;
+    sse.default_payload_all_ones = false;
+    sse.commutative_operands_swapped = false;
     // glibc's ifunc picks the FMA3 code on a CPU that has it (measured);
     // the soft path's order differs — nan-oracle.py's two-NaN allowance.
     sse.fma = FmaNanOrder::FirstOfBAC;
@@ -122,6 +142,10 @@ void set_x86_psabi(TargetInfo& t) {
     sse.fn(LibmFn::Atan2).two_nan = LibmTwoNan::Swapped;
     sse.fn(LibmFn::NextAfter).two_nan = LibmTwoNan::Swapped;
     sse.libm_minmax_equal = MinMaxEqual::Second;
+    // cvtsd2si's / fistp's integer indefinite, every x86 format but
+    // binary128 (measured: lrint / llrint / lround / llround of a NaN, an
+    // infinity, 1e30, 2^63 all -2^63; i386's 32-bit lrint -2^31)
+    sse.libm_lrint_out_of_range = IntOutOfRange::Indefinite;
     sse.libm_x87 = false;
     sse.libm_quiets_args = false;
     sse.libm_log_nan_generated = true;
@@ -129,6 +153,12 @@ void set_x86_psabi(TargetInfo& t) {
     sse.libm_asin_acos_nan_generated = false;
     sse.libm_tgamma_nan_generated = false;
     sse.libm_log1p_nan_unsigned = false;
+    // every format on x86 generates these (measured: the default NaN,
+    // negative, never the positive constant)
+    sse.libm_sqrt_nan_generated = true;
+    sse.libm_acosh_atanh_nan_generated = true;
+    sse.libm_fmod_remainder_nan_generated = true;
+    sse.libm_pow_nan_generated = true;
     NanRules sse64 = sse;
     sse64.fn(LibmFn::Remainder).two_nan = LibmTwoNan::Swapped;   // binary32's: the first
     // nexttoward's `x + y` in long double: a binary64 x is widened through
@@ -171,6 +201,8 @@ void set_x86_psabi(TargetInfo& t) {
     // for two NaNs of equal payload)
     softfp.fn(LibmFn::NextAfter).two_nan = LibmTwoNan::Arithmetic;
     softfp.libm_minmax_equal = MinMaxEqual::First;
+    // glibc's ldbl-128 llrintf128 / llroundf128 (tools/quad-oracle.sh)
+    softfp.libm_lrint_out_of_range = IntOutOfRange::SaturateBySign;
     // glibc's ldbl-128 code GENERATES every domain error's NaN (`(x - x)
     // / (x - x)`): the default NaN, negative on x86 — log, log2, log10,
     // asin / acos, tgamma alike (measured against glibc's *f128,
@@ -180,15 +212,18 @@ void set_x86_psabi(TargetInfo& t) {
     softfp.libm_asin_acos_nan_generated = true;
     softfp.libm_tgamma_nan_generated = true;
     softfp.libm_log1p_nan_unsigned = true;   // log1pf128(-NaN) is +NaN
-    // UNMEASURED (review): `_Float16` / `__bf16` copy binary32's rules,
-    // because the operators are computed in SSE `float` and narrowed (g++
-    // and cpplet alike) and glibc has no binary16 <cmath>: a call
-    // promotes to float. The oracle's probe has no binary16 leg yet, so
-    // nothing holds the copy to hardware — and the operand order of a
-    // commutative operator is the compiler's choice there too (#2300 T6
-    // S2 review: g++ swaps `+` / `*` operands for `_Float16`).
-    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = sse;
-    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = sse;
+    // `_Float16` / `__bf16` (#2300 T6 S4 review B2, measured by
+    // tools/nan-oracle.sh's binary16 / bfloat16 leg on x86_64): g++
+    // computes them in SSE `float` — the widening quiets a signalling NaN,
+    // SSE takes the first NaN — but hands `+` and `*` their operands
+    // swapped, so of two NaNs those return the SECOND operand's; `-` and
+    // `/` the first's. Their <cmath> entries are binary32's copies and
+    // UNREACHABLE: std/cmath has no binary16 / bfloat16 overloads, a call
+    // is refused (#2572, which must measure them when it adds them).
+    NanRules half = sse;
+    half.commutative_operands_swapped = true;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = half;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = half;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = sse;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = sse64;
     t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::X87DoubleExtended)] = x87;
@@ -256,6 +291,10 @@ TargetInfo make_i386_linux_gnu() {
     set_int(t, IntKind::ULongLong, 64, 8, 4, false);
     set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 4);
     set_float(t, FloatKind::LongDouble, FloatFormat::X87DoubleExtended, 12, 4);
+    // GCC i686 (no SSE2 by default) has neither `_Float16` nor `__bf16`
+    // ("not supported on this target", measured)
+    set_float_absent(t, FloatKind::Float16);
+    set_float_absent(t, FloatKind::BFloat16);
     set_pointers(t, 32, 4, 4);
     t.size_type = IntKind::UInt;
     t.ptrdiff_type = IntKind::Int;
@@ -314,6 +353,153 @@ TargetInfo make_i386_linux_gnu() {
     return t;
 }
 
+// LP64, glibc, AAPCS64 (the Procedure Call Standard for the Arm 64-bit
+// Architecture) and its C++ ABI (#2300 T6 S5). Every fact measured with
+// aarch64-linux-gnu-g++ 13 (static_asserts, `-dM -E`, and programs run
+// under qemu-aarch64) and clang++ --target=aarch64-linux-gnu 18, and
+// re-checked by tools/target-oracle.sh; none is inherited from x86.
+TargetInfo make_aarch64_linux_gnu() {
+    TargetInfo t;
+    t.triple = "aarch64-unknown-linux-gnu";
+    t.arch = Arch::AArch64;
+    set_linux_glibc(t);
+    t.endian = Endian::Little;   // aarch64-linux-gnu (aarch64_be is another triple)
+    set_int(t, IntKind::Char, 8, 1, 1, false);   // AAPCS64: `char` is unsigned
+    set_int(t, IntKind::WChar, 32, 4, 4, false);  // glibc: `unsigned int`
+    set_int(t, IntKind::Long, 64, 8, 8, true);
+    set_int(t, IntKind::ULong, 64, 8, 8, false);
+    set_int(t, IntKind::LongLong, 64, 8, 8, true);
+    set_int(t, IntKind::ULongLong, 64, 8, 8, false);
+    set_int(t, IntKind::Int128, 128, 16, 16, true);
+    set_int(t, IntKind::UInt128, 128, 16, 16, false);
+    set_float(t, FloatKind::Double, FloatFormat::IEEEDouble, 8, 8);
+    // `long double` IS binary128 (AAPCS64 §5.1.2), and so is `_Float128`
+    // — two distinct types of one format (g++ overloads on them). GCC has
+    // no `__float128` here ("not supported on this target"; clang
+    // neither), so its `q` suffix is refused too.
+    set_float(t, FloatKind::LongDouble, FloatFormat::IEEEQuad, 16, 16);
+    set_float(t, FloatKind::Float128, FloatFormat::IEEEQuad, 16, 16);
+    set_float_absent(t, FloatKind::GnuFloat128);
+    set_float(t, FloatKind::Float16, FloatFormat::IEEEHalf, 2, 2);
+    set_float(t, FloatKind::BFloat16, FloatFormat::BFloat16, 2, 2);
+    set_pointers(t, 64, 8, 8);
+    t.size_type = IntKind::ULong;
+    t.ptrdiff_type = IntKind::Long;
+    t.intptr_type = IntKind::Long;
+    t.uintptr_type = IntKind::ULong;
+    t.intmax_type = IntKind::Long;
+    t.uintmax_type = IntKind::ULong;
+    t.wchar_type = IntKind::UInt;
+    t.int_least[3] = IntKind::Long;
+    t.int_exact[3] = IntKind::Long;
+    // glibc: every fast type wider than 8 bits is `long` on LP64.
+    t.int_fast[1] = IntKind::Long;
+    t.int_fast[2] = IntKind::Long;
+    t.int_fast[3] = IntKind::Long;
+    t.jmp_buf_elem = IntKind::ULongLong;   // glibc __jmp_buf: unsigned long long[22]
+    t.jmp_buf_count = 22;
+    // max_align_t {long long; long double}: 32 bytes aligned 16.
+    t.max_align = 16;
+    t.max_align_size = 32;
+    t.default_new_align = 16;
+    // A64 instructions are 4 bytes and 4-aligned; clang -O2 aligns a
+    // function to 4, g++ -O2 to 16 only when that costs at most 11 bytes
+    // (`.p2align 4,,11` after `.align 2`) — so 4 is what both guarantee.
+    t.function_align = 4;
+    // g++: `__atomic_always_lock_free(16, 0)` is false (16-byte atomics go
+    // through libatomic); clang says 128 bits — a documented divergence.
+    t.max_atomic_inline_width = 64;
+    t.bitfield_policy = BitFieldPolicy::AAPCS64;
+    t.flt_eval_method = 0;   // every operation in its own type
+    // The non-PIE AArch64 ELF text base; data above 2^32 and below the
+    // top of the 48-bit user range.
+    t.address_layout.code_base = 0x400000;
+    t.address_layout.code_limit = 0x10000000;
+    t.address_layout.data_base = 0x100000000000ull;
+    t.address_layout.data_limit = 0xffff00000000ull;
+    // NaN rules (tools/nan-oracle.sh, measured under qemu-aarch64 with
+    // FPCR.DN = 0 and glibc 2.39's aarch64 libm; every field set).
+    // binary32 / binary64: the FPU's — a signalling NaN operand first,
+    // else the first NaN; the default NaN positive; FMADD carries the
+    // addend first — and glibc's generic C code (`x op y`, atan2's `y op
+    // x`), whose fmax / fmin are FMAXNM / FMINNM (-0 < +0).
+    NanRules hw;
+    hw.propagation = NanPropagation::SignalingFirst;
+    hw.default_negative = false;
+    hw.default_payload_all_ones = false;
+    hw.commutative_operands_swapped = false;
+    hw.fma = FmaNanOrder::AddendFirst;
+    set_libm(hw, LibmTwoNan::Arithmetic, false);
+    hw.fn(LibmFn::Atan2).two_nan = LibmTwoNan::Swapped;
+    hw.libm_minmax_equal = MinMaxEqual::OrderedZeros;
+    // FRINTX + FCVTZS: saturating, a NaN 0 (measured)
+    hw.libm_lrint_out_of_range = IntOutOfRange::Saturate;
+    hw.libm_x87 = false;
+    hw.libm_quiets_args = false;
+    hw.libm_log_nan_generated = true;     // the default NaN: positive here
+    hw.libm_log10_nan_generated = false;
+    hw.libm_asin_acos_nan_generated = false;
+    hw.libm_tgamma_nan_generated = false;
+    hw.libm_log1p_nan_unsigned = false;
+    // indistinguishable for the FPU's formats (the default NaN IS the
+    // positive constant here); stated as glibc's code does it
+    hw.libm_sqrt_nan_generated = true;
+    hw.libm_acosh_atanh_nan_generated = true;
+    hw.libm_fmod_remainder_nan_generated = true;
+    hw.libm_pow_nan_generated = true;
+    // nexttoward / nexttowardf of a NaN: glibc's `x + y` in binary128,
+    // after the widening (libgcc's __extendsftf2 / __extenddftf2) quiets
+    // a signalling x; of two NaNs nexttowardf returns x's, nexttoward y's
+    // (measured: the build adds them in the other order).
+    NanRules hw32 = hw;
+    hw32.fn(LibmFn::NextToward) = LibmNanFn{LibmTwoNan::Arithmetic, true};
+    NanRules hw64 = hw;
+    hw64.fn(LibmFn::NextToward) = LibmNanFn{LibmTwoNan::Swapped, true};
+    // binary128 (`long double`, `_Float128`): libgcc soft-fp with
+    // aarch64's sfp-machine.h — `_FP_CHOOSENAN` takes the second operand
+    // only when the first is quiet and the second signalling, which is
+    // SignalingFirst; `_FP_NANSIGN_Q` 0, the default NaN positive — and
+    // glibc's ldbl-128 <cmath> code, the same as x86's *f128.
+    NanRules quad = hw;
+    quad.default_payload_all_ones = true;   // `_FP_NANFRAC_Q`: every fraction bit
+    quad.fma = FmaNanOrder::SoftFp;
+    quad.fn(LibmFn::FminFmax).two_nan = LibmTwoNan::SignalingArithmeticElseFirst;
+    quad.fn(LibmFn::Atan2).two_nan = LibmTwoNan::Swapped;
+    quad.libm_minmax_equal = MinMaxEqual::First;
+    // glibc's ldbl-128 llrintl: +NaN LLONG_MAX, -NaN LLONG_MIN, and
+    // nextafterl(2^63, 0) rounds to 2^63 and wraps to LLONG_MIN (measured)
+    quad.libm_lrint_out_of_range = IntOutOfRange::SaturateBySign;
+    // glibc's `long double` wrappers return the positive `NAN` constant
+    // for these domain errors (measured: 7fff8000…0, not soft-fp's
+    // 7fffffff…f); log1p, remquo and sin / cos / tan of an infinity
+    // generate theirs.
+    quad.libm_log_nan_generated = false;
+    quad.libm_log10_nan_generated = false;
+    quad.libm_asin_acos_nan_generated = false;
+    quad.libm_tgamma_nan_generated = false;
+    quad.libm_sqrt_nan_generated = false;
+    quad.libm_acosh_atanh_nan_generated = false;
+    quad.libm_fmod_remainder_nan_generated = false;
+    quad.libm_pow_nan_generated = false;
+    quad.libm_log1p_nan_unsigned = true;
+    // `_Float16` / `__bf16` (#2300 T6 S4 review B2, measured under qemu
+    // by tools/nan-oracle.sh's binary16 / bfloat16 leg): armv8-a g++
+    // widens each operand to binary32 with FCVT, which QUIETS a
+    // signalling NaN, before the FPU's operation — so of two NaNs the
+    // first operand's wins whatever their kinds (`FirstNaN`), not the
+    // FPU's SignalingFirst. The default NaN is the FPU's (positive, quiet
+    // bit alone). <cmath> entries: binary32's copies, UNREACHABLE (no
+    // binary16 / bfloat16 overloads in std/cmath, #2572).
+    NanRules half = hw;
+    half.propagation = NanPropagation::FirstNaN;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEHalf)] = half;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::BFloat16)] = half;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEESingle)] = hw32;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEDouble)] = hw64;
+    t.nan_rules_by_format[static_cast<std::size_t>(FloatFormat::IEEEQuad)] = quad;
+    return t;
+}
+
 // Strip an optional vendor (`unknown` / `pc`) from `arch-vendor-rest`, so
 // `x86_64-pc-linux-gnu` and `x86_64-linux-gnu` both read as
 // `x86_64` + `linux-gnu`.
@@ -335,6 +521,7 @@ const char* arch_macro(Arch a) {
     switch (a) {
     case Arch::X86: return "__i386__";
     case Arch::X86_64: return "__x86_64__";
+    case Arch::AArch64: return "__aarch64__";
     }
     return "?";
 }
@@ -438,7 +625,8 @@ const char* float_spelling(FloatKind k) {
     case FloatKind::LongDouble: return "long double";
     case FloatKind::Float16: return "_Float16";
     case FloatKind::BFloat16: return "__bf16";
-    case FloatKind::Float128: return "__float128";
+    case FloatKind::Float128: return "_Float128";
+    case FloatKind::GnuFloat128: return "__float128";
     }
     return "?";
 }
@@ -446,6 +634,8 @@ const char* float_spelling(FloatKind k) {
 const char* NanRules::first_unset() const {
     if (propagation == NanPropagation::Unset) return "propagation";
     if (!default_negative) return "default_negative";
+    if (!default_payload_all_ones) return "default_payload_all_ones";
+    if (!commutative_operands_swapped) return "commutative_operands_swapped";
     if (fma == FmaNanOrder::Unset) return "fma";
     static const char* const fn_names[kLibmFnCount] = {
         "libm[NextAfter]", "libm[NextToward]", "libm[Fmod]", "libm[Remainder]", "libm[Remquo]", "libm[Atan2]",
@@ -453,21 +643,54 @@ const char* NanRules::first_unset() const {
     for (std::size_t i = 0; i < kLibmFnCount; ++i)
         if (libm[i].two_nan == LibmTwoNan::Unset || !libm[i].quiets_args) return fn_names[i];
     if (libm_minmax_equal == MinMaxEqual::Unset) return "libm_minmax_equal";
+    if (libm_lrint_out_of_range == IntOutOfRange::Unset) return "libm_lrint_out_of_range";
     if (!libm_x87) return "libm_x87";
     if (!libm_quiets_args) return "libm_quiets_args";
     if (!libm_log_nan_generated) return "libm_log_nan_generated";
     if (!libm_log10_nan_generated) return "libm_log10_nan_generated";
     if (!libm_asin_acos_nan_generated) return "libm_asin_acos_nan_generated";
     if (!libm_tgamma_nan_generated) return "libm_tgamma_nan_generated";
+    if (!libm_sqrt_nan_generated) return "libm_sqrt_nan_generated";
+    if (!libm_acosh_atanh_nan_generated) return "libm_acosh_atanh_nan_generated";
+    if (!libm_fmod_remainder_nan_generated) return "libm_fmod_remainder_nan_generated";
+    if (!libm_pow_nan_generated) return "libm_pow_nan_generated";
     if (!libm_log1p_nan_unsigned) return "libm_log1p_nan_unsigned";
     return nullptr;
 }
 
-Target::Target(TargetInfo ti, CXXABIKind abi_kind) : info(std::move(ti)) {
+void TargetInfo::absent_float_kind(FloatKind k) {
+    throw std::logic_error(std::string("target: the format of `") + float_spelling(k)
+                           + "`, a type this target does not have (internal: the"
+                           " presence question was skipped)");
+}
+
+Target::Target(TargetInfo ti, CXXABIKind abi_kind, ItaniumVariant itanium)
+    : info(std::move(ti)) {
+    // A target with x87's format states how a conversion from it to each
+    // of its other formats reads J (#2300 T6 S4).
+    bool has_x87 = false;
+    for (std::size_t k = 0; k < kFloatKindCount; ++k)
+        if (info.float_presence[k] == TargetInfo::Presence::Present
+            && info.float_formats[k] == FloatFormat::X87DoubleExtended)
+            has_x87 = true;
+    for (std::size_t k = 0; has_x87 && k < kFloatKindCount; ++k) {
+        if (info.float_presence[k] != TargetInfo::Presence::Present) continue;
+        const FloatFormat f = info.float_formats[k];
+        if (f != FloatFormat::X87DoubleExtended && info.x87_conversion_reading(f) == X87Reading::Unset)
+            throw std::logic_error(std::string("target description: how a conversion from x87 to ")
+                                   + float_spelling(static_cast<FloatKind>(k))
+                                   + " reads its source (X87Reading) is unset");
+    }
+    for (std::size_t k = 0; k < kFloatKindCount; ++k)
+        if (info.float_presence[k] == TargetInfo::Presence::Unset)
+            throw std::logic_error(std::string("target description: whether it has `")
+                                   + float_spelling(static_cast<FloatKind>(k))
+                                   + "` is unset");
     // Every floating format the description uses has COMPLETE NaN rules
     // (#2300 T6 S2 review F4): a missing fact is a description bug, found
     // here when the registry is built, never a silent x86 default later.
     for (std::size_t k = 0; k < kFloatKindCount; ++k) {
+        if (info.float_presence[k] != TargetInfo::Presence::Present) continue;
         const FloatFormat f = info.float_formats[k];
         const char* unset = info.nan_rules(f).first_unset();
         if (unset)
@@ -477,7 +700,10 @@ Target::Target(TargetInfo ti, CXXABIKind abi_kind) : info(std::move(ti)) {
     }
     switch (abi_kind) {
         case CXXABIKind::Itanium:
-            cxx_abi_ = new ItaniumCXXABI(info);
+            if (itanium.member_function_virtual_bit == ItaniumVariant::VirtualBit::Unset)
+                throw std::logic_error("target description: the Itanium variant's member"
+                                       " function pointer form is unset");
+            cxx_abi_ = new ItaniumCXXABI(info, itanium);
             break;
     }
 }
@@ -485,17 +711,26 @@ Target::Target(TargetInfo ti, CXXABIKind abi_kind) : info(std::move(ti)) {
 Target::~Target() { delete cxx_abi_; }
 
 std::vector<std::string> canonical_triples() {
-    return {"x86_64-unknown-linux-gnu", "i386-unknown-linux-gnu"};
+    return {"x86_64-unknown-linux-gnu", "i386-unknown-linux-gnu", "aarch64-unknown-linux-gnu"};
 }
 
 const Target* lookup(std::string_view triple) {
     // Built once, on first use, and immutable afterwards: the registry is
     // shared, a "current" target is not.
-    // Both x86 descriptions use the Itanium C++ ABI (generic variant).
+    // Every description uses the Itanium C++ ABI: the x86 ones its
+    // generic variant, aarch64 the ARM member-function-pointer form (its
+    // array cookie is the generic one — measured: `new S[3]` of a class
+    // with a destructor is preceded by {sizeof, count}).
+    ItaniumVariant generic;
+    generic.member_function_virtual_bit = ItaniumVariant::VirtualBit::InPtr;
+    ItaniumVariant arm;
+    arm.member_function_virtual_bit = ItaniumVariant::VirtualBit::InAdj;
     static const Target x86_64(make_x86_64_linux_gnu(),
-                               Target::CXXABIKind::Itanium);
+                               Target::CXXABIKind::Itanium, generic);
     static const Target i386(make_i386_linux_gnu(),
-                             Target::CXXABIKind::Itanium);
+                             Target::CXXABIKind::Itanium, generic);
+    static const Target aarch64(make_aarch64_linux_gnu(),
+                                Target::CXXABIKind::Itanium, arm);
 
     std::string_view arch;
     std::string_view os_env;
@@ -503,6 +738,7 @@ const Target* lookup(std::string_view triple) {
     if (os_env != "linux-gnu") return nullptr;
     if (arch == "x86_64") return &x86_64;
     if (arch == "i386" || arch == "i686") return &i386;
+    if (arch == "aarch64") return &aarch64;
     return nullptr;
 }
 

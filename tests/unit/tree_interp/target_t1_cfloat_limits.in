@@ -3,8 +3,8 @@
 // (computed by the target layer from the format parameters, spelled as
 // exact hex-float literals). Every constant is compared EXACTLY, against
 // the hex-float value of the format (float binary32, double binary64,
-// long double x87 80-bit on both x86 triples) and against the decimal
-// spelling the oracles publish. Run by cpplet on x86_64 and, through
+// long double x87 80-bit on both x86 triples, IEEE binary128 on aarch64 —
+// #2300 T6 S5) and against the decimal spelling the oracles publish. Run by cpplet on x86_64 and, through
 // tools/target-oracle.sh, by clang++ and g++ for both triples with
 // cpplet's own std/ and (x86_64) the real libstdc++.
 //
@@ -18,23 +18,49 @@
 
 #if defined(__x86_64__)
 #define T_EVAL 0
+#define T_LDBL_MANT 64
+#define T_LDBL_DIG 18
+#define T_LDBL_DECIMAL_DIG 21
+#define T_LDBL_MAX_HEX 0x1.fffffffffffffffep+16383L
+#define T_LDBL_MAX_DEC 1.18973149535723176502126385303097021e+4932L
+#define T_LDBL_EPS_HEX 0x1p-63L
+#define T_LDBL_EPS_DEC 1.08420217248550443400745280086994171e-19L
+#define T_LDBL_TRUE_MIN 0x1p-16445L
 #elif defined(__i386__)
 #define T_EVAL 2
+#define T_LDBL_MANT 64
+#define T_LDBL_DIG 18
+#define T_LDBL_DECIMAL_DIG 21
+#define T_LDBL_MAX_HEX 0x1.fffffffffffffffep+16383L
+#define T_LDBL_MAX_DEC 1.18973149535723176502126385303097021e+4932L
+#define T_LDBL_EPS_HEX 0x1p-63L
+#define T_LDBL_EPS_DEC 1.08420217248550443400745280086994171e-19L
+#define T_LDBL_TRUE_MIN 0x1p-16445L
+#elif defined(__aarch64__)
+#define T_EVAL 0
+#define T_LDBL_MANT 113
+#define T_LDBL_DIG 33
+#define T_LDBL_DECIMAL_DIG 36
+#define T_LDBL_MAX_HEX 0x1.ffffffffffffffffffffffffffffp+16383L
+#define T_LDBL_MAX_DEC 1.18973149535723176508575932662800702e+4932L
+#define T_LDBL_EPS_HEX 0x1p-112L
+#define T_LDBL_EPS_DEC 1.92592994438723585305597794258492732e-34L
+#define T_LDBL_TRUE_MIN 0x1p-16494L
 #else
 #error "target corpus: unknown triple"
 #endif
 
 static_assert(FLT_RADIX == 2, "radix");
-static_assert(FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 && LDBL_MANT_DIG == 64, "MANT_DIG");
-static_assert(FLT_DIG == 6 && DBL_DIG == 15 && LDBL_DIG == 18, "DIG");
+static_assert(FLT_MANT_DIG == 24 && DBL_MANT_DIG == 53 && LDBL_MANT_DIG == T_LDBL_MANT, "MANT_DIG");
+static_assert(FLT_DIG == 6 && DBL_DIG == 15 && LDBL_DIG == T_LDBL_DIG, "DIG");
 static_assert(FLT_MIN_EXP == -125 && DBL_MIN_EXP == -1021 && LDBL_MIN_EXP == -16381, "MIN_EXP");
 static_assert(FLT_MAX_EXP == 128 && DBL_MAX_EXP == 1024 && LDBL_MAX_EXP == 16384, "MAX_EXP");
 static_assert(FLT_MIN_10_EXP == -37 && DBL_MIN_10_EXP == -307 && LDBL_MIN_10_EXP == -4931,
               "MIN_10_EXP");
 static_assert(FLT_MAX_10_EXP == 38 && DBL_MAX_10_EXP == 308 && LDBL_MAX_10_EXP == 4932,
               "MAX_10_EXP");
-static_assert(FLT_DECIMAL_DIG == 9 && DBL_DECIMAL_DIG == 17 && LDBL_DECIMAL_DIG == 21
-                  && DECIMAL_DIG == 21, "DECIMAL_DIG");
+static_assert(FLT_DECIMAL_DIG == 9 && DBL_DECIMAL_DIG == 17 && LDBL_DECIMAL_DIG == T_LDBL_DECIMAL_DIG
+                  && DECIMAL_DIG == T_LDBL_DECIMAL_DIG, "DECIMAL_DIG");
 static_assert(FLT_HAS_SUBNORM == 1 && DBL_HAS_SUBNORM == 1 && LDBL_HAS_SUBNORM == 1, "subnormals");
 static_assert(FLT_EVAL_METHOD == T_EVAL, "FLT_EVAL_METHOD");
 
@@ -55,13 +81,11 @@ static_assert(DBL_MIN == 0x1p-1022 && DBL_MIN == (double)2.2250738585072014e-308
 static_assert(DBL_EPSILON == 0x1p-52 && DBL_EPSILON == (double)2.2204460492503131e-16, "DBL_EPSILON");
 static_assert(DBL_TRUE_MIN == 0x1p-1074 && DBL_TRUE_MIN == (double)4.9406564584124654e-324, "DBL_TRUE_MIN");
 // long double: see the header.
-static_assert(LDBL_MAX == 0x1.fffffffffffffffep+16383L
-                  && LDBL_MAX == 1.18973149535723176502126385303097021e+4932L, "LDBL_MAX");
+static_assert(LDBL_MAX == T_LDBL_MAX_HEX && LDBL_MAX == T_LDBL_MAX_DEC, "LDBL_MAX");
 static_assert(LDBL_MIN == 0x1p-16382L && LDBL_MIN == 3.36210314311209350626267781732175260e-4932L,
               "LDBL_MIN");
-static_assert(LDBL_EPSILON == 0x1p-63L && LDBL_EPSILON == 1.08420217248550443400745280086994171e-19L,
-              "LDBL_EPSILON");
-static_assert(LDBL_TRUE_MIN == 0x1p-16445L, "LDBL_TRUE_MIN");
+static_assert(LDBL_EPSILON == T_LDBL_EPS_HEX && LDBL_EPSILON == T_LDBL_EPS_DEC, "LDBL_EPSILON");
+static_assert(LDBL_TRUE_MIN == T_LDBL_TRUE_MIN, "LDBL_TRUE_MIN");
 
 // The literal types.
 template <class A, class B> struct same { static constexpr bool value = false; };
@@ -84,7 +108,8 @@ template <class T> constexpr bool iec559_shape(int digits, int digits10, int max
 }
 static_assert(iec559_shape<float>(24, 6, 9, -125, 128, -37, 38), "float");
 static_assert(iec559_shape<double>(53, 15, 17, -1021, 1024, -307, 308), "double");
-static_assert(iec559_shape<long double>(64, 18, 21, -16381, 16384, -4931, 4932), "long double");
+static_assert(iec559_shape<long double>(T_LDBL_MANT, T_LDBL_DIG, T_LDBL_DECIMAL_DIG, -16381, 16384,
+                                         -4931, 4932), "long double");
 static_assert(std::numeric_limits<float>::max() == FLT_MAX
                   && std::numeric_limits<float>::min() == FLT_MIN
                   && std::numeric_limits<float>::lowest() == -FLT_MAX
