@@ -2620,4 +2620,41 @@ added.
   - The execute rung passed (1179 s) on 18f8c520. It was not re-run
     after the review fixes, which change only the ambiguity pass, the
     target macros and std/cmath.
+- *Rebase onto main b1eaf649 and review8.* The rebase had no conflicts. It needed one golden change:
+  `structured_bindings_variants`' aarch64 override now carries #1681's
+  `<compare>` lines, the same change the default golden received.
+  - #2283 (5e920bc4) and S6 both change overload ranking. The two rules
+    never judge the same call: 2464 constructor-argument combinations
+    give the same answer before and after S6.
+  - The reviewer found a false "ambiguous" that S6 introduced. The
+    ambiguity pass runs before `instantiate_all`. It typed an argument
+    name from an outer variable when the name was really a member of a
+    template base. `struct D : B<int> { D() : v(f(x)) {} };`, with a
+    global `long x` and `f(int)` / `f(unsigned)`, was refused.
+  - The fix (45e33d9b): the pass types an argument name only where lookup
+    can read every class scope it crosses. A template base can supply the
+    name unless the pattern of its primary and of every explicit or
+    partial specialization lacks the name, and their bases recursively
+    lack it too. A lambda outside any block is followed to the class it
+    was written in.
+  - After four rounds the reviewer judged it LANDABLE. The tests are
+    `ambiguous_call_template_base_member_arg` (6 shapes, 42 as clang)
+    and `ambiguous_call_readable_base_diagnosed` (3 errors, the same
+    positions as clang).
+  - Filed from the review: #2639 (an out-of-class static data member's
+    initializer does not look names up in its class) and #2640 (a call
+    to a member of an undefined specialization resolves to the enclosing
+    function; this is the corpus' one old hang).
+- *Gates on 45e33d9b over b1eaf649.* Every unit and std run is STRICT.
+  - Unit, both runners: x86_64, i386 and aarch64 4419/0/10 each.
+  - std: 1066/0/5 on each target.
+  - The self-test and tools/target-oracle.sh: rc 0.
+  - The review7 batteries: 4165/4165 cases agree with g++ on x86_64 and
+    aarch64.
+  - The corpus A/B against main: no regression.
+  - The self-interp sweep: 213/214 clean. named_character_table_data.cpp
+    timed out and, re-run alone, is clean in 37 s.
+  - All seven rungs, driver included: rc 42.
+  - ladder-judge against the b1eaf649 ladder: 0 functions gaining, 0 new
+    sites.
 - *Left for S7:* the CI matrix entry for aarch64.
