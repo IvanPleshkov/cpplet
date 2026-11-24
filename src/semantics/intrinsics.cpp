@@ -5,6 +5,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "ir/softfloat.h"
 #include "semantics/aggregate.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/bind_capture_types.h"
@@ -22,6 +23,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <string>
@@ -1239,24 +1241,6 @@ NodePtr make_int_lit(std::int64_t value, const Node& src) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::IntegerLit;
     n->int_value = value;
-    n->start_loc = src.start_loc;
-    n->end_loc = src.end_loc;
-    return n;
-}
-
-// Build a FloatLit node carrying `value`. The IEEE 754 specials
-// (infinity, NaN) survive the round-trip through `double` and the
-// IR's `FloatConst`-with-`float_value` carrier — runtime arithmetic
-// on them behaves per the host's float semantics. Used by the
-// `__builtin_huge_val* / __builtin_inf* / __builtin_nan*` family
-// of FP-special intrinsics that `<limits>` / `<cmath>` consume.
-NodePtr make_float_lit(double value, const Node& src) {
-    auto n = std::make_unique<Node>();
-    n->kind = NodeKind::FloatLit;
-    // a `double` literal, said so: a literal's type is its keyword's
-    // (`floating_literal_kind_of`, #2300 T6 S4), never a default
-    n->keyword_id = KeywordId::Double;
-    n->float_value = value;
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
     return n;
@@ -2566,32 +2550,43 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return make_int_lit(
             static_cast<std::int64_t>(call.start_loc.line), call);
     }
-    // IEEE 754 special-value intrinsics used by `<limits>` / `<cmath>`.
-    // The host's `double` representation carries Inf / NaN through to
-    // IR `FloatConst`, and runtime arithmetic on them obeys the
-    // standard's rules. The `_f` / `_l` (`float` / `long double`)
-    // variants share the same value because cpplet treats every
-    // FP literal as a `double` until the IR types narrow.
-    if (name == "__builtin_huge_val"
-        || name == "__builtin_huge_valf"
-        || name == "__builtin_huge_vall"
-        || name == "__builtin_inf"
-        || name == "__builtin_inff"
-        || name == "__builtin_infl") {
-        return make_float_lit(
-            std::numeric_limits<double>::infinity(), call);
-    }
-    if (name == "__builtin_nan"
-        || name == "__builtin_nanf"
-        || name == "__builtin_nanl") {
-        return make_float_lit(
-            std::numeric_limits<double>::quiet_NaN(), call);
-    }
-    if (name == "__builtin_nans"
-        || name == "__builtin_nansf"
-        || name == "__builtin_nansl") {
-        return make_float_lit(
-            std::numeric_limits<double>::signaling_NaN(), call);
+    // #2574 — GCC's floating special values (`<limits>`, `<cmath>`):
+    // a literal of the kind the suffix names (`__builtin_nanl("")` is a
+    // `long double`, never a `double`), whose value the target's format
+    // gives exactly. An infinity is its binary64 value (exact in every
+    // format); a NaN carries GCC's builtin spelling as its value's source
+    // (`ir::soft_builtin_nan_spelling`), read in the literal's own format
+    // by the front end's identity stamp and by the executor, so a
+    // signaling NaN stays signaling and a payload string is the payload.
+    // Not folded for a type the target lacks (GCC has no such builtin
+    // there either: `__builtin_nanq` on aarch64).
+    if (const std::optional<semantics::BuiltinFloatSpecial> sp = semantics::builtin_float_special(name)) {
+        const target::TargetInfo& ti = st.target_info();
+        if (!ti.has_float(sp->kind)) return nullptr;
+        NodePtr n = semantics::float_kind_type_node(sp->kind, call);
+        n->kind = NodeKind::FloatLit;
+        if (sp->what == semantics::BuiltinFloatSpecial::What::Inf) {
+            n->float_value = std::numeric_limits<double>::infinity();
+            return n;
+        }
+        // GCC folds only a string LITERAL argument (any other reaches the
+        // C library at run time, #2574's report); its bytes are the payload.
+        std::string_view payload;
+        if (args.children.size() == 1 && args.children[0]
+            && args.children[0]->kind == NodeKind::StringLit) {
+            payload = args.children[0]->text;
+        }
+        const bool signaling = sp->what == semantics::BuiltinFloatSpecial::What::SignalingNaN;
+        n->float_spelling = st.intern(std::string(signaling ? "__builtin_nans(" : "__builtin_nan(")
+                                      + std::string(payload) + ")");
+        // the binary64 reading every non-executor consumer uses: the same
+        // NaN in binary64, bit for bit (no host conversion quiets it)
+        const ir::SoftFloat d = ir::soft_builtin_nan(target::FloatFormat::IEEEDouble,
+                                                     payload, signaling);
+        const std::uint64_t bits = ir::soft_ieee_bits(d, ir::soft_binary64_params());
+        std::memcpy(&n->float_value, &bits, sizeof bits);
+        semantics::stamp_float_literal_value(*n, ti);
+        return n;
     }
     // __builtin_FILE / __builtin_FUNCTION fold to interned StringLit
     // text — SymbolTable's pool keeps the storage alive for the

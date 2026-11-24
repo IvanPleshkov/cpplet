@@ -425,33 +425,66 @@ std::optional<FloatKind> floating_literal_kind_of(const Node& lit, const TargetI
     return float_kind_of(as_type, ti);
 }
 
+void stamp_float_literal_value(Node& n, const TargetInfo& ti) {
+    if (n.kind != NodeKind::FloatLit || n.float_spelling.empty()) return;
+    // (a kind the target lacks is validate_target_float_kinds'
+    // diagnostic; it has no format to stamp)
+    const std::optional<FloatKind> k = floating_literal_kind_of(n, ti);
+    if (!k || !ti.has_float(*k)) return;
+    const target::FloatFormat f = ti.float_format(*k);
+    if (f == target::FloatFormat::IEEESingle || f == target::FloatFormat::IEEEDouble
+        || !ir::soft_supports(f))
+        return;
+    ir::SoftFloat v;
+    if (ir::soft_parse_constant(n.float_spelling, f, v)) {
+        n.float_ext_sig = v.sig.lo;
+        n.float_ext_sig_hi = v.sig.hi;
+        n.float_ext_se = v.se;
+        n.float_ext = true;
+    }
+}
+
 void stamp_float_literal_values(Node& root, const TargetInfo& ti) {
     std::vector<Node*> work{&root};
     while (!work.empty()) {
         Node* n = work.back();
         work.pop_back();
-        if (n->kind == NodeKind::FloatLit && !n->float_spelling.empty()) {
-            // (a kind the target lacks is validate_target_float_kinds'
-            // diagnostic; it has no format to stamp)
-            const std::optional<FloatKind> k = floating_literal_kind_of(*n, ti);
-            if (k && ti.has_float(*k)) {
-                const target::FloatFormat f = ti.float_format(*k);
-                if (f != target::FloatFormat::IEEESingle
-                    && f != target::FloatFormat::IEEEDouble
-                    && ir::soft_supports(f)) {
-                    ir::SoftFloat v;
-                    if (ir::soft_parse(n->float_spelling, f, v)) {
-                        n->float_ext_sig = v.sig.lo;
-                        n->float_ext_sig_hi = v.sig.hi;
-                        n->float_ext_se = v.se;
-                        n->float_ext = true;
-                    }
-                }
-            }
-        }
+        stamp_float_literal_value(*n, ti);
         for (auto& c : n->children)
             if (c) work.push_back(c.get());
     }
+}
+
+std::optional<BuiltinFloatSpecial> builtin_float_special(std::string_view name) {
+    struct Base { std::string_view text; BuiltinFloatSpecial::What what; };
+    static constexpr Base kBases[] = {
+        {"__builtin_huge_val", BuiltinFloatSpecial::What::Inf},
+        {"__builtin_inf", BuiltinFloatSpecial::What::Inf},
+        {"__builtin_nans", BuiltinFloatSpecial::What::SignalingNaN},
+        {"__builtin_nan", BuiltinFloatSpecial::What::QuietNaN},
+    };
+    struct Suffix { std::string_view text; FloatKind kind; };
+    static constexpr Suffix kSuffixes[] = {
+        {"", FloatKind::Double}, {"f", FloatKind::Float}, {"l", FloatKind::LongDouble},
+        {"f16", FloatKind::Float16}, {"f32", FloatKind::Float32},
+        {"f64", FloatKind::Float64}, {"f128", FloatKind::Float128},
+        {"q", FloatKind::GnuFloat128}, {"f16b", FloatKind::BFloat16},
+    };
+    for (const Base& b : kBases) {
+        if (name.substr(0, b.text.size()) != b.text) continue;
+        const std::string_view suffix = name.substr(b.text.size());
+        for (const Suffix& s : kSuffixes) {
+            if (suffix != s.text) continue;
+            // GCC 13 has `__builtin_nansf16b` ONLY: `__builtin_nanf16b`,
+            // `__builtin_inff16b` and `__builtin_huge_valf16b` are
+            // undeclared there, so they stay unresolved calls here too
+            if (s.kind == FloatKind::BFloat16
+                && b.what != BuiltinFloatSpecial::What::SignalingNaN)
+                return std::nullopt;
+            return BuiltinFloatSpecial{s.kind, b.what};
+        }
+    }
+    return std::nullopt;
 }
 
 // #2300 T6 S4 — a floating type the target does not have (GCC i686 has

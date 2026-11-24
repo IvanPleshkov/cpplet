@@ -2939,6 +2939,20 @@ private:
         const ::target::FloatFormat ef = ti.float_format(ek);
         const FloatCarrier car = float_carrier(ef);
         if (car == FloatCarrier::None) refuse_float_kind(ti, ek, boom_fail());
+        // #2574 — a folded builtin NaN: its value is read in the TYPE's
+        // own format (the payload's place is that format's), never through
+        // a host conversion (which would quiet a signaling NaN); an excess
+        // evaluation format then gets it as a conversion does.
+        bool builtin_signaling = false;
+        std::string_view builtin_payload;
+        if (!n.text.empty() && n.text[0] == '_'
+            && soft_builtin_nan_spelling(n.text, builtin_signaling, builtin_payload)) {
+            const ::target::FloatFormat tf = ti.float_format(tk);
+            if (float_carrier(tf) == FloatCarrier::None) refuse_float_kind(ti, tk, boom_fail());
+            SoftFloat x = soft_builtin_nan(tf, builtin_payload, builtin_signaling);
+            if (ef != tf) x = soft_convert(x, ef);
+            return float_value_of_soft(n.type, car, ef, x);
+        }
         if (ek == tk && car == FloatCarrier::Double) {   // the hot case
             Value v;
             v.type = n.type;
@@ -2965,8 +2979,17 @@ private:
             x = soft_from_ieee(ef, b, soft_binary64_params(),
                                ::target::FloatFormat::IEEEDouble);
         }
+        return float_value_of_soft(n.type, car, ef, x);
+    }
+
+    // A constant of type `t` whose value `x` is in format `ef` (its own or
+    // its evaluation format), in the payload `car` keeps: the encoding
+    // itself, bit for bit — no host conversion, which would quiet a
+    // signaling NaN (#2574).
+    static Value float_value_of_soft(TypePtr t, FloatCarrier car,
+                                     ::target::FloatFormat ef, const SoftFloat& x) {
         Value v;
-        v.type = n.type;   // the literal's type; the payload may be wider
+        v.type = t;   // the literal's type; the payload may be wider
         if (car == FloatCarrier::Soft) {
             v.payload = x;
         } else if (car == FloatCarrier::Double) {

@@ -342,6 +342,79 @@ inline SoftFloat soft_pack_nan(::target::FloatFormat f, const SoftParams& P,
     return r;
 }
 
+// #2574 — the NaN GCC folds `__builtin_nan*(s)` / `__builtin_nans*(s)` to,
+// in format f (gcc/real.cc `real_nan` + the format's encoder): positive;
+// `s` read like strtol — leading white space and one sign skipped, `0x`
+// hexadecimal, a leading `0` octal, else decimal — and the WHOLE string
+// must be that number (empty: 0); the value modulo 2^(p-1) is the fraction
+// (the bit at the leading digit's place is cleared); the quiet bit (the
+// fraction's top) is then forced on for `nan` and off for `nans`, and a
+// signaling NaN whose fraction is left zero gets the bit below the quiet
+// one (an all-zero fraction would be an infinity). An explicit-leading-bit
+// format (x87) has its integer bit set. A string GCC cannot read is not
+// folded: the call reaches the C library, whose `nan(s)` is a quiet NaN
+// with no payload — that value, and the signaling one for `nans`.
+inline bool soft_gcc_nan_payload(std::string_view s, Wide& out) {
+    std::size_t i = 0;
+    while (i < s.size() && (s[i] == ' ' || (s[i] >= '\t' && s[i] <= '\r'))) ++i;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+    unsigned base = 10;
+    if (i < s.size() && s[i] == '0') {
+        ++i;
+        if (i < s.size() && (s[i] == 'x' || s[i] == 'X')) { base = 16; ++i; }
+        else base = 8;
+    }
+    Wide v = Wide::from_u64(0);
+    for (; i < s.size(); ++i) {
+        const char c = s[i];
+        unsigned d = 99;
+        if (c >= '0' && c <= '9') d = static_cast<unsigned>(c - '0');
+        else if (c >= 'a' && c <= 'f') d = static_cast<unsigned>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = static_cast<unsigned>(c - 'A' + 10);
+        if (d >= base) return false;
+        // modulo 2^128: every format keeps fewer low bits than that
+        v = wide_add(wide_mul(v, Wide::from_u64(base)), Wide::from_u64(d));
+    }
+    out = v;
+    return true;
+}
+inline SoftFloat soft_builtin_nan(::target::FloatFormat f, std::string_view s,
+                                  bool signaling) {
+    const SoftParams P = soft_params(f);
+    Wide payload = Wide::from_u64(0);
+    if (!soft_gcc_nan_payload(s, payload)) payload = Wide::from_u64(0);
+    Wide frac = wide_and(payload, soft_mask(P.p - 1));
+    if (signaling) {
+        frac = wide_and(frac, wide_not(soft_bit(P.p - 2)));
+        if (frac.is_zero()) frac = soft_bit(P.p - 3);
+    } else {
+        frac = wide_or(frac, soft_bit(P.p - 2));
+    }
+    SoftFloat r = soft_inf(f, P, false);   // exponent all ones, leading bit
+    r.sig = wide_or(r.sig, frac);
+    return r;
+}
+// The SPELLING a folded `__builtin_nan*` / `__builtin_nans*` constant
+// carries as its value's source (a FloatLit's `float_spelling`, its IR
+// FloatConst's `text`), the way a decimal literal carries its digits:
+// `__builtin_nan(<s>)` / `__builtin_nans(<s>)`, `<s>` the argument
+// string verbatim. No literal spelling starts with `_`. False for any
+// other text.
+inline bool soft_builtin_nan_spelling(std::string_view t, bool& signaling,
+                                      std::string_view& payload) {
+    constexpr std::string_view kQuiet = "__builtin_nan(";
+    constexpr std::string_view kSignaling = "__builtin_nans(";
+    if (t.empty() || t.back() != ')') return false;
+    for (const std::string_view head : {kSignaling, kQuiet}) {
+        if (t.size() > head.size() && t.substr(0, head.size()) == head) {
+            signaling = head == kSignaling;
+            payload = t.substr(head.size(), t.size() - head.size() - 1);
+            return true;
+        }
+    }
+    return false;
+}
+
 // ---- rounding --------------------------------------------------------------
 
 struct SoftFlags {
@@ -1113,6 +1186,21 @@ inline bool soft_parse(std::string_view s, ::target::FloatFormat f,
     out = soft_round_pack(f, P, neg, m, e2, sticky, &fl);
     if (flags) *flags = fl;
     return true;
+}
+
+// The value of a CONSTANT's spelling in format f (the format of the
+// constant's own type): a literal body (`soft_parse`) or a folded builtin
+// NaN (`soft_builtin_nan_spelling`, #2574) — the one reader the front
+// end's literal identity and the executor's constants share.
+inline bool soft_parse_constant(std::string_view s, ::target::FloatFormat f,
+                                SoftFloat& out) {
+    bool signaling = false;
+    std::string_view payload;
+    if (soft_builtin_nan_spelling(s, signaling, payload)) {
+        out = soft_builtin_nan(f, payload, signaling);
+        return true;
+    }
+    return soft_parse(s, f, out);
 }
 
 

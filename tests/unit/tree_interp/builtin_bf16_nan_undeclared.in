@@ -1,0 +1,8 @@
+// #2574 review — GCC 13 has `__builtin_nansf16b` ONLY; `__builtin_nanf16b` is
+// undeclared in g++ ("not declared in this scope"). cpplet must stay LOUD:
+// the call is never folded to a `__bf16` value, so it reaches the executor
+// as an unresolved call and traps.
+int main() {
+    (void)__builtin_nanf16b("");   // no `__bf16` spelled: i386 has none
+    return 42;
+}

@@ -1,0 +1,79 @@
+// #2574 — `__builtin_{huge_val,inf,nan,nans}{,f,l}` have the type their
+// suffix names and the value GCC folds them to in the target's format:
+// the payload string read as GCC reads it (decimal / 0 octal / 0x hex),
+// the quiet bit forced on for `nan` and off for `nans` (a zero fraction
+// then gets the bit below it), x87's integer bit set. Before, every one
+// was a quiet binary64 NaN or infinity: `__builtin_nanl("")` a `double`,
+// `numeric_limits<long double>::signaling_NaN()` quiet, a payload lost.
+// On i386 a `float` / `double` signaling NaN reaches the program through
+// x87's evaluation format, which quiets it, as with g++ -m32. Every
+// expected encoding was measured with g++ 13 (x86_64, -m32, aarch64 +
+// qemu).
+#include <limits>
+template <class T> struct kind { static constexpr int v = 0; };
+template <> struct kind<float> { static constexpr int v = 1; };
+template <> struct kind<double> { static constexpr int v = 2; };
+template <> struct kind<long double> { static constexpr int v = 3; };
+static_assert(kind<decltype(__builtin_nanf(""))>::v == 1, "nanf is float");
+static_assert(kind<decltype(__builtin_nans(""))>::v == 2, "nans is double");
+static_assert(kind<decltype(__builtin_nanl(""))>::v == 3, "nanl is long double");
+static_assert(kind<decltype(__builtin_huge_vall())>::v == 3, "huge_vall is long double");
+static_assert(kind<decltype(__builtin_inff())>::v == 1, "inff is float");
+
+unsigned bits32(float x) { unsigned u; __builtin_memcpy(&u, &x, 4); return u; }
+unsigned long long bits64(double x) { unsigned long long u; __builtin_memcpy(&u, &x, 8); return u; }
+// a long double's sign/exponent word and its low significand word
+struct LD { unsigned long long lo; unsigned short se; };
+LD bitsld(long double x) {
+    unsigned char b[sizeof(long double)];
+    __builtin_memcpy(b, &x, sizeof b);
+    LD r{0, 0};
+    const int digits = std::numeric_limits<long double>::digits;
+    __builtin_memcpy(&r.lo, b, 8);
+    // x87: bytes 8-9 are sign/exponent; binary128: bytes 14-15
+    __builtin_memcpy(&r.se, b + (digits == 64 ? 8 : 14), 2);
+    return r;
+}
+unsigned long long ld_hi_fraction(long double x) {   // binary128 bytes 8..13
+    unsigned char b[sizeof(long double)];
+    __builtin_memcpy(b, &x, sizeof b);
+    unsigned long long h = 0;
+    __builtin_memcpy(&h, b + 8, 6);
+    return h;
+}
+
+int main() {
+#if defined(__i386__)
+    const bool x87_eval = true;
+#else
+    const bool x87_eval = false;
+#endif
+    if (bits32(__builtin_nanf("")) != 0x7fc00000u) return 50;
+    if (bits32(__builtin_nanf("5")) != 0x7fc00005u) return 51;
+    if (bits32(__builtin_nanf("5x")) != 0x7fc00000u) return 52;   // unreadable: no payload
+    if (bits64(__builtin_nan("010")) != 0x7ff8000000000008ull) return 53;   // octal
+    if (bits32(__builtin_huge_valf()) != 0x7f800000u) return 54;
+    if (bits32(__builtin_nansf("")) != (x87_eval ? 0x7fe00000u : 0x7fa00000u)) return 55;
+    if (bits32(__builtin_nansf("0x7")) != (x87_eval ? 0x7fc00007u : 0x7f800007u)) return 56;
+    if (bits64(__builtin_nans("")) != (x87_eval ? 0x7ffc000000000000ull : 0x7ff4000000000000ull)) return 57;
+    if (bits32(std::numeric_limits<float>::signaling_NaN()) != (x87_eval ? 0x7fe00000u : 0x7fa00000u)) return 58;
+    const int digits = std::numeric_limits<long double>::digits;
+    const LD q = bitsld(__builtin_nanl("5"));
+    const LD s = bitsld(std::numeric_limits<long double>::signaling_NaN());
+    const LD s3 = bitsld(__builtin_nansl("3"));
+    const LD inf = bitsld(__builtin_infl());
+    if (digits == 64) {   // x87 (x86_64, i386)
+        if (q.se != 0x7fff || q.lo != 0xc000000000000005ull) return 59;
+        if (s.se != 0x7fff || s.lo != 0xa000000000000000ull) return 60;
+        if (s3.se != 0x7fff || s3.lo != 0x8000000000000003ull) return 61;
+        if (inf.se != 0x7fff || inf.lo != 0x8000000000000000ull) return 62;
+    } else if (digits == 113) {   // binary128 (aarch64)
+        if (q.se != 0x7fff || q.lo != 5 || ld_hi_fraction(__builtin_nanl("5")) != 0x800000000000ull) return 63;
+        if (s.se != 0x7fff || s.lo != 0 || ld_hi_fraction(std::numeric_limits<long double>::signaling_NaN()) != 0x400000000000ull) return 64;
+        if (s3.se != 0x7fff || s3.lo != 3 || ld_hi_fraction(__builtin_nansl("3")) != 0) return 65;
+        if (inf.se != 0x7fff || inf.lo != 0 || ld_hi_fraction(__builtin_infl()) != 0) return 66;
+    } else {
+        return 67;
+    }
+    return 42;
+}

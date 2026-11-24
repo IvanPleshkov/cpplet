@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 // T2 of docs/design/target-abi.md (§3.1, #2300): the semantics side's ONE
 // bridge between the AST's builtin types and the target description, and
@@ -190,6 +191,9 @@ std::optional<target::FloatKind> floating_literal_kind_of(const Node& lit,
 // that format, rounded once from its spelling (Node::float_ext_*). The
 // value identity of such a literal compares the stamp.
 void stamp_float_literal_values(Node& root, const target::TargetInfo& ti);
+// The same for ONE FloatLit (any other node is left alone): what a pass
+// that synthesises a literal after parsing calls (#2574's builtin NaNs).
+void stamp_float_literal_value(Node& lit, const target::TargetInfo& ti);
 // Do two floating literals denote the same value? `float_value` and, for
 // a stamped (soft-format) literal, the exact stamp.
 bool same_float_literal_value(const Node& a, const Node& b);
@@ -226,6 +230,19 @@ std::optional<target::IntKind> unfixed_enum_promoted_kind(
 // are unordered (`_Float16` and `__bf16`): the expression is ill-formed.
 std::optional<target::FloatKind> usual_arithmetic_float_kind(
     target::FloatKind a, target::FloatKind b, const target::TargetInfo& ti);
+
+// #2574 — GCC's floating special-value builtins `__builtin_huge_val*`,
+// `__builtin_inf*`, `__builtin_nan*`, `__builtin_nans*`: the suffix names
+// the result's kind (none `double`, `f` `float`, `l` `long double`,
+// `f16` / `f32` / `f64` / `f128` the `_FloatN`, `q` `__float128`, `f16b`
+// `__bf16` — `__builtin_nansf16b` alone, the only one GCC 13 has), the
+// base the value. Nullopt for any other name.
+struct BuiltinFloatSpecial {
+    enum class What { Inf, QuietNaN, SignalingNaN };
+    target::FloatKind kind;
+    What what;
+};
+std::optional<BuiltinFloatSpecial> builtin_float_special(std::string_view name);
 
 // [conv.rank]/2: do two floating kinds have EQUAL floating-point
 // conversion rank on the target (`float` and `_Float32`, `double` and
