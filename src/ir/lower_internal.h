@@ -2197,6 +2197,14 @@ private:
         Class* cls, const std::vector<TypePtr>& arg_types,
         const std::vector<const Node*>* arg_asts = nullptr);
     std::vector<bool> arg_constness(const std::vector<const Node*>& arg_asts);
+    // #2631 r2 — what the SPELLING of a one-element braced argument's
+    // clause proves for `callable_select::brace1_aggregate_initialises_
+    // param` (a non-enum arithmetic type, a pointer to a non-cv object,
+    // else Unknown); laid out like `arg_asts`, Unknown for every other
+    // argument.
+    callable_select::Brace1Elem brace1_elem_kind(const Node* arg);
+    std::vector<callable_select::Brace1Elem>
+    brace1_elem_kinds(const std::vector<const Node*>& arg_asts);
 
     // Value-category-correct arg type for `pick_constructor`.
     // `callable_select::ctor_param_score` reads a top-level

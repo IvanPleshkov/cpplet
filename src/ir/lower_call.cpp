@@ -1693,10 +1693,30 @@ void Lowerer::build_deferred_brace_args(
         // A slot is deferred when it is empty (the var-decl / prvalue
         // routes skip the list) or still holds `lower_expr`'s
         // Placeholder for it (the new-expression route probes first).
+        // #2631 — a ONE-element list holds its element's value, which
+        // is the argument unless the picked parameter is an aggregate
+        // the list initialises ([over.ics.list]/7): then the list is
+        // built against the parameter like any other.
         if (i >= arg_asts.size() || !arg_asts[i]
-            || arg_asts[i]->kind != NodeKind::InitList
-            || arg_asts[i]->children.size() == 1
-            || (arg_irs[i] && arg_irs[i]->kind != IrKind::Placeholder)) {
+            || arg_asts[i]->kind != NodeKind::InitList) {
+            continue;
+        }
+        if (arg_asts[i]->children.size() == 1) {
+            const std::size_t k = i + 1;
+            if (!arg_irs[i] || arg_irs[i]->kind == IrKind::Placeholder
+                || k >= ctor.params.size() || !ctor.params[k]
+                || !callable_select::brace1_aggregate_initialises_param(
+                       module_->target.info, *ctor.params[k],
+                       arg_irs[i]->type, brace1_elem_kind(arg_asts[i]))) {
+                continue;
+            }
+            if (IrNodePtr built = build_brace_list_for_param(
+                    *arg_asts[i], ctor.params[k]->type)) {
+                arg_irs[i] = std::move(built);
+            }
+            continue;
+        }
+        if (arg_irs[i] && arg_irs[i]->kind != IrKind::Placeholder) {
             continue;
         }
         const std::size_t pidx = i + 1;  // +1 for synth `this`

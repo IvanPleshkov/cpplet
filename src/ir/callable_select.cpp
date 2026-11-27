@@ -1094,6 +1094,154 @@ bool class_is_base_of(const Class* base, const Class* derived) {
     return class_has_base(derived, base);
 }
 
+// #2631 review r1 — does the single clause `x` (of type `et`) provably
+// initialise aggregate `p`? [dcl.init.aggr]/3-4: the first element (the
+// first base, else the first member) is copy-initialised from `x`. The
+// element is scored by the picker's own scorer (`ctor_param_score`,
+// through a one-parameter probe), so an aggregate slot is viable exactly
+// when the conversion the rest of the picker would accept for that
+// element exists. Unknown is NOT viable: the slot then falls back to the
+// plain element score it had before #2631. Brace elision (/16, `x` into
+// the first element's OWN first element) is not claimed: the lowering
+// cannot build it (`struct B2 { A a; int w; }; B2 b{13};` traps "a int
+// value (not an object) stored into an object of type A" on main too),
+// so claiming it would turn the old fallback into that trap.
+static bool clause_initialises_aggregate(const ::target::TargetInfo& ti,
+                                         const Class* p, TypePtr et,
+                                         Brace1Elem elem_kind) {
+    if (!p || !et || !p->is_aggregate() || !p->flattened) return false;
+    if (et->kind == TypeKind::Reference) et = et->pointee;
+    if (!et) return false;
+    auto is_or_derives = [&](const Class* e) {
+        return e && et->kind == TypeKind::Struct && et->class_def
+            && (et->class_def == e || class_has_base(et->class_def, e));
+    };
+    if (!p->bases.empty()) return is_or_derives(p->bases[0]);
+    if (p->fields.empty() || p->fields[0].anon_anchor) return false;
+    const Field& first = p->fields[0];
+    TypePtr ft = first.type;
+    if (!ft || ft->kind == TypeKind::Reference
+        || ft->kind == TypeKind::Array) {
+        return false;
+    }
+    // Review r2 — an ALLOWLIST, never "the scorer did not say -1": the
+    // scorer's catch-alls accept int -> enum, enum -> another enum,
+    // int -> pointer and int -> member pointer (all of which lower to
+    // `Int` / `Pointer` IR types), each ill-formed in `G{x}`. What the
+    // IR cannot tell is read off the member's declared type (an enum, a
+    // typedef or a member pointer is not a BuiltinType / PointerType
+    // spelling, and is refused) and off `elem_kind` for the clause.
+    // Narrowing is NOT a viability test: [over.ics.list] forms the
+    // sequence for an aggregate whether or not an element narrows (clang
+    // and gcc both call `S(const A&)` vs `S(const Dv&)` for `S s{{4.5}}`,
+    // A{int}, Dv(double), ambiguous), so a narrowing clause stays viable.
+    const Node* decl = first.type_ast;
+    while (decl && decl->kind == NodeKind::QualifiedType
+           && !decl->children.empty()) {
+        decl = decl->children[0].get();
+    }
+    const bool clause_is_class = et->kind == TypeKind::Struct;
+    const bool clause_is_arith =
+        (et->kind == TypeKind::Int || et->kind == TypeKind::Float
+         || et->kind == TypeKind::Bool)
+        && elem_kind == Brace1Elem::Arithmetic;
+    const bool clause_is_pointer = et->kind == TypeKind::Pointer
+        && elem_kind == Brace1Elem::PlainPointer;
+    if (ft->kind == TypeKind::Struct) {
+        if (!ft->class_def) return false;
+        if (is_or_derives(ft->class_def)) return true;
+        // A clause of another type converts to a NON-aggregate class
+        // element through its constructors (scored below); an
+        // aggregate element would need elision.
+        if (ft->class_def->is_aggregate()) return false;
+        if (!clause_is_class && !clause_is_arith && !clause_is_pointer) {
+            return false;
+        }
+    } else if (ft->kind == TypeKind::Int || ft->kind == TypeKind::Float
+               || ft->kind == TypeKind::Bool) {
+        // Arithmetic / bool member, spelled as a builtin (not an enum).
+        if (!decl || decl->kind != NodeKind::BuiltinType
+            || decl->keyword_id == KeywordId::Void
+            || is_nullptr_t_type_ast(decl)) {
+            return false;
+        }
+        if (clause_is_arith) return true;
+        if (!clause_is_class) return false;
+    } else if (ft->kind == TypeKind::Pointer) {
+        // Object pointer member: the same pointer (cv may be ADDED, which
+        // the cv-free IR type cannot show and needs not), derived to
+        // base, or any object pointer to `void*`.
+        if (!decl || decl->kind != NodeKind::PointerType || !ft->pointee) {
+            return false;
+        }
+        if (clause_is_pointer && et->pointee) {
+            if (et == ft) return true;
+            const Type* to = ft->pointee;
+            const Type* from = et->pointee;
+            if (to->kind == TypeKind::Struct && from->kind == TypeKind::Struct
+                && to->class_def && from->class_def
+                && class_has_base(from->class_def, to->class_def)) {
+                return true;
+            }
+            if (to->kind == TypeKind::Void
+                && from->kind != TypeKind::Function) {
+                return true;
+            }
+            return false;
+        }
+        if (!clause_is_class) return false;
+    } else {
+        return false;
+    }
+    // Only a CLASS clause, or a proven clause into a non-aggregate class
+    // member, reaches the scorer: conversion functions / converting
+    // constructors are what it models.
+    Function probe;
+    probe.params.push_back(std::make_unique<Variable>());
+    probe.params.push_back(std::make_unique<Variable>());
+    probe.params[1]->type = ft;
+    return ctor_param_score(ti, probe, 0, et, /*allow_udc=*/true,
+                            /*arg_is_null_constant=*/false,
+                            /*arg_is_const=*/false) >= 0;
+}
+
+// #2631 — see the header.
+bool brace1_aggregate_initialises_param(const ::target::TargetInfo& ti,
+                                        const Variable& pv,
+                                        const TypePtr& elem_type,
+                                        Brace1Elem elem_kind) {
+    TypePtr pt = pv.type;
+    if (!pt) return false;
+    const bool is_ref = pt->kind == TypeKind::Reference;
+    if (is_ref) pt = pt->pointee;
+    if (!pt || pt->kind != TypeKind::Struct || !pt->class_def
+        || !pt->class_def->is_aggregate()
+        || is_initializer_list_type(pt)) {
+        return false;
+    }
+    TypePtr et = elem_type;
+    if (et && et->kind == TypeKind::Reference) et = et->pointee;
+    if (et && et->kind == TypeKind::Struct && et->class_def
+        && (et->class_def == pt->class_def
+            || class_has_base(et->class_def, pt->class_def))) {
+        return false;
+    }
+    // [over.ics.list]/9 → [dcl.init.ref]/5: the list builds a temporary,
+    // which a non-const LVALUE reference does not bind. Read off the
+    // spelling (the IR type carries no cv); an unreadable one accepts.
+    if (is_ref && !pv.type->ref_is_rvalue && pv.ast_back
+        && !pv.ast_back->children.empty() && pv.ast_back->children[0]) {
+        const Node* r = pv.ast_back->children[0].get();
+        if (r->kind == NodeKind::ReferenceType && r->punct_id == PunctuatorId::Amp
+            && !r->children.empty() && r->children[0]
+            && !(r->children[0]->kind == NodeKind::QualifiedType
+                 && r->children[0]->keyword_id == KeywordId::Const)) {
+            return false;
+        }
+    }
+    return clause_initialises_aggregate(ti, pt->class_def, et, elem_kind);
+}
+
 // Per-arg compatibility score against a ctor's user param at
 // index `param_idx` (skipping the synth `this`). Higher = better.
 // Returns -1 to reject (param's type is known and incompatible).
@@ -1912,7 +2060,8 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                             const std::vector<std::size_t>* arg_brace_elems,
                             const std::vector<bool>* arg_is_const,
                             const BindingVeto* veto,
-                            bool* ambiguous_out) {
+                            bool* ambiguous_out,
+                            const std::vector<Brace1Elem>* brace1_elems) {
     if (ambiguous_out) *ambiguous_out = false;
     Function* best = nullptr;
     int best_score = -1;
@@ -1978,8 +2127,34 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             }
             const bool is_const_arg =
                 arg_is_const && i < arg_is_const->size() && (*arg_is_const)[i];
-            int s = ctor_param_score(ti, *m, i, arg_types[i], allow_udc,
-                                     is_null_arg, is_const_arg);
+            // #2631 — [over.ics.list]/7: `{x}` at an aggregate class
+            // parameter is aggregate initialisation, a user-defined
+            // conversion sequence. The slot carries the ELEMENT's type,
+            // which against the class scores as "no conversion"; so
+            // `S(const A&)` was not viable for `S s{{4}}` and the
+            // whole ctor route fell to aggregate-initialising `S`
+            // itself (or to a ctor TEMPLATE no deduction supports).
+            // Ranked like the #544 UDC: below every direct accept, 0
+            // in the UDC pass — and, at 1, never an exact match for a
+            // template instance (CB-155). [over.ics.rank]/3.3 + 3.2.3:
+            // two such sequences initialising the same aggregate are
+            // ordered by their second standard conversion, so binding
+            // the list's temporary to `P&&` beats `const P&`
+            // (`optional(T&&)` over `optional(const T&)` for
+            // `optional<A> o{{7}}`).
+            const bool brace1_aggr =
+                arg_brace_elems && i < arg_brace_elems->size()
+                && (*arg_brace_elems)[i] == 1 && i + 1 < m->params.size()
+                && m->params[i + 1]
+                && brace1_aggregate_initialises_param(
+                       ti, *m->params[i + 1], arg_types[i],
+                       brace1_elems && i < brace1_elems->size()
+                           ? (*brace1_elems)[i] : Brace1Elem::Unknown);
+            int s = brace1_aggr
+                ? (allow_udc ? 0 : 1)
+                      + (param_is_rvalue_ref(*m->params[i + 1]) ? 1 : 0)
+                : ctor_param_score(ti, *m, i, arg_types[i], allow_udc,
+                                   is_null_arg, is_const_arg);
             if (s < 0) { reject = true; break; }
             // refbind S5 — a reference parameter [dcl.init.ref]/5
             // forbids from binding this argument is not viable.

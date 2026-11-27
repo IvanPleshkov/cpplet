@@ -547,6 +547,33 @@ bool class_declares_conversion_template(const Class* cls, int depth = 0);
 // Is `base` a (direct or indirect) base class of `derived`?
 bool class_is_base_of(const Class* base, const Class* derived);
 
+// #2631 — [over.ics.list]/7 (and /9 for a reference parameter): a
+// ONE-element braced-init-list `{x}` at a parameter of AGGREGATE class
+// type `P` is a user-defined conversion sequence, AGGREGATE
+// initialisation of `P` from the list, when `x` provably initialises
+// P's first element (review r1: scored by `ctor_param_score`; an unknown
+// type is not viable, a narrowing one is) — unless `x` is a `P` or
+// of a class derived from `P` ([over.ics.list]/2: then it is `x`'s own
+// conversion). `elem_type` is the lowered element's type (null =
+// unknown); `pv` the parameter. A non-const lvalue reference cannot
+// bind the temporary, so it answers false; so does a class that is not
+// a STAMPED aggregate (its `{x}` goes through its constructors, which
+// the element's own type already scores). The ctor picker scores it,
+// and `build_deferred_brace_args` builds the argument from the list
+// against the parameter instead of passing the element.
+//
+// Review r2 — the scalar leg is an ALLOWLIST, and the IR type of `x`
+// cannot carry it alone: an enumeration lowers to `Int` and a pointer
+// drops its pointee's cv. `elem_kind` is what the SPELLING of `x` proves
+// (`Lowerer::brace1_elem_kinds`): a non-enum arithmetic type, or a
+// pointer to a non-cv object. Anything it cannot prove is `Unknown`, and
+// an `Unknown` scalar clause never makes the aggregate slot viable.
+enum class Brace1Elem : signed char { Unknown = 0, Arithmetic = 1, PlainPointer = 2 };
+bool brace1_aggregate_initialises_param(const ::target::TargetInfo& ti,
+                                        const Variable& pv,
+                                        const TypePtr& elem_type,
+                                        Brace1Elem elem_kind);
+
 // Site 3 — type-scored ctor pick: arity window via
 // ctor_trailing_defaults, per-arg ctor_param_score, CB-155
 // template-instance exact-match rule, +1 for a candidate that
@@ -572,6 +599,9 @@ bool class_is_base_of(const Class* base, const Class* derived);
 // `ambiguous` (#2593), when given, is set to whether the null answer is
 // a TIE of two or more viable candidates no rule orders — the fact a
 // route needs to refuse loudly instead of constructing nothing.
+// `brace1_elems` (#2631 r2) is, laid out like the brace counts, what the
+// spelling of a ONE-element list's clause proves (`brace1_aggregate_
+// initialises_param`); omitted or shorter means `Unknown` everywhere.
 Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                     const std::vector<TypePtr>& arg_types,
                                     bool allow_udc = false,
@@ -583,7 +613,9 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                     const std::vector<bool>* arg_is_const
                                         = nullptr,
                                     const BindingVeto* veto = nullptr,
-                                    bool* ambiguous = nullptr);
+                                    bool* ambiguous = nullptr,
+                                    const std::vector<Brace1Elem>*
+                                        brace1_elems = nullptr);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later

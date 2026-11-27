@@ -1,0 +1,28 @@
+// #2631 — a one-element braced argument for an AGGREGATE element type
+// initialises that element ([over.ics.list]/7) through the container's
+// concrete constructor; a converting constructor TEMPLATE whose pack is
+// not deduced from the list (deduced EMPTY, [temp.arg.explicit]/4) is
+// not a candidate. `std::tuple<A> ta{{4}}` ran `tuple(const
+// tuple<UTypes...>&)` with UTypes = {} over an untyped argument.
+#include <tuple>
+#include <utility>
+#include <vector>
+#include <optional>
+#include <map>
+struct A { int v; };
+int main() {
+  std::tuple<A> ta{{4}};
+  if (std::get<0>(ta).v != 4) return 50;
+  std::pair<A, int> p{{5}, 1};
+  if (p.first.v != 5 || p.second != 1) return 51;
+  std::vector<A> v{{6}};
+  if (v.size() != 1 || v[0].v != 6) return 52;
+  std::optional<A> o{{7}};                     // optional(T&&), not (const T&)
+  if (!o || o->v != 7) return 53;
+  std::map<int, A> m;
+  m.insert({1, {8}});
+  if (m.size() != 1 || m[1].v != 8) return 54;
+  std::tuple<A, int> t2{{9}, 2};
+  if (std::get<0>(t2).v != 9 || std::get<1>(t2) != 2) return 55;
+  return 42;
+}

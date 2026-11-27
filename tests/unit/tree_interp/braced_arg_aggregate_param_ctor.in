@@ -1,0 +1,125 @@
+// #2631 — a one-element braced-init-list argument `{x}` at a
+// constructor parameter of AGGREGATE class type is aggregate
+// initialisation of that parameter ([over.ics.list]/7, a user-defined
+// conversion sequence), and a constructor TEMPLATE whose parameter is
+// `const Tu<U>&` cannot deduce U from it ([temp.deduct.call]/1: a
+// non-deduced context), so it is not a candidate. cpplet found no
+// viable constructor for `Tu<A> ta{{4}}` and aggregate-initialised the
+// NON-aggregate `Tu` itself (via stayed 0).
+#include <string>
+
+struct A { int v; };
+
+template <class T> struct Tu {
+  T e;
+  int via = 0;
+  Tu(const T& t) : e(t), via(1) {}
+  template <class U> Tu(const Tu<U>& o) : e{o.e.v}, via(2) {}
+};
+
+struct S {
+  A e;
+  int via = 0;
+  S(const A& t) : e(t), via(1) {}
+};
+
+// [over.ics.rank]/3.3 + 3.2.3: both initialise the same aggregate; the
+// rvalue reference binds the list's temporary better.
+struct R {
+  int via = 0;
+  int v = 0;
+  R(const A& a) : via(1), v(a.v) {}
+  R(A&& a) : via(2), v(a.v) {}
+};
+
+// A non-const lvalue reference cannot bind the list's temporary.
+struct L {
+  int via = 0;
+  L(A&) : via(1) {}
+  L(const A& a) : via(2 + a.v) {}
+};
+
+// A scalar parameter still takes the element as-is.
+struct N {
+  int via = 0;
+  N(int x) : via(x) {}
+  N(const A& a) : via(-a.v) {}
+};
+
+// Review r1 — the aggregate slot is viable only when the clause
+// initialises the aggregate's FIRST element: `A{&x}` / `A{"hi"}` are
+// ill-formed, so only the converting-constructor candidate is viable.
+struct Q { int* p; Q(int* q) : p(q) {} };              // not an aggregate
+struct S9 {
+  int via = 0;
+  S9(const A&) : via(1) {}
+  S9(const Q&) : via(2) {}
+};
+struct S10 {
+  int via = 0;
+  S10(const A&) : via(1) {}
+  S10(const std::string& s) : via(2 + (int)s.size()) {}
+};
+
+// Review r2 — the clause must convert to that first element as copy-
+// initialisation allows; int -> enum, enum -> another enum, int ->
+// pointer and int -> member pointer do not, so only the Q constructor is
+// viable.
+enum E { e0, e1, e2 };
+enum E2 { f0, f1 };
+struct M { int m; };
+struct QR { int via; QR(int) : via(2) {} QR(E2) : via(2) {} QR(int*) : via(2) {} };
+struct GE { E e; };
+struct GP { int* p; };
+struct GM { int M::*pm; };
+struct SE { int via = -1; SE(const GE&) : via(1) {} SE(const QR& q) : via(q.via) {} };
+struct SP { int via = -1; SP(const GP&) : via(1) {} SP(const QR& q) : via(q.via) {} };
+struct SM { int via = -1; SM(const GM&) : via(1) {} SM(const QR& q) : via(q.via) {} };
+
+// [temp.arg.explicit]/4: a pack not otherwise deduced is EMPTY, so the
+// constraint below is false and the template is not a candidate.
+template <class... T> struct Tp {
+  int via = 0;
+  A e;
+  Tp(const T&... t) : via(1), e(t...) {}
+  template <class... U>
+    requires (sizeof...(U) == sizeof...(T))
+  Tp(const Tp<U...>&) : via(2) {}
+};
+
+int main() {
+  Tu<A> ta{{4}};
+  if (ta.via != 1) return 50;
+  if (ta.e.v != 4) return 51;
+  Tu<A> tb({5});
+  if (tb.via != 1 || tb.e.v != 5) return 52;
+  S s{{6}};
+  if (s.via != 1 || s.e.v != 6) return 53;
+  S s2 = S{{7}};
+  if (s2.via != 1 || s2.e.v != 7) return 54;
+  S* p = new S{{8}};
+  if (p->via != 1 || p->e.v != 8) { delete p; return 55; }
+  delete p;
+  R r{{9}};
+  if (r.via != 2 || r.v != 9) return 56;
+  L l{{10}};
+  if (l.via != 12) return 57;
+  N n{{11}};
+  if (n.via != 11) return 58;
+  Tp<A> tp{{12}};
+  if (tp.via != 1 || tp.e.v != 12) return 59;
+  int x = 0;
+  S9 s9{{&x}};
+  if (s9.via != 2) return 60;
+  S10 s10{{"hi"}};
+  if (s10.via != 4) return 61;
+  SE se1{{4}};                       // int -> enum
+  if (se1.via != 2) return 62;
+  SE se2{{f1}};                      // enum -> another enum
+  if (se2.via != 2) return 63;
+  SP sp{{4}};                        // int -> pointer
+  if (sp.via != 2) return 64;
+  SM sm{{4}};                        // int -> member pointer
+  if (sm.via != 2) return 65;
+  return 42;
+}

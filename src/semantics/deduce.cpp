@@ -10396,6 +10396,40 @@ bool deduce_template_args(const Node& template_decl,
     deduce_list = [&](const Node& parameter, const Node& list) {
         const Node* core = nullptr;
         const Node* element = list_element_pattern(parameter, &core);
+        // #2631 — [temp.deduct.call]/1, the array leg: P' [N] (or a
+        // reference to it) against a NON-EMPTY list deduces P' from
+        // every element, like `initializer_list<P'>`, and a deducible
+        // N from the number of elements: `f(const T (&)[N])` called as
+        // `f({1, 2, 3})` is T = int, N = 3.
+        if (!element && core && core->kind == NodeKind::ArrayType
+            && !core->children.empty() && core->children[0]
+            && !list.children.empty()) {
+            element = core->children[0].get();
+            if (core->children.size() >= 2 && core->children[1]
+                && deducible_parameter_name(*core->children[1],
+                                            type_param_names)) {
+                const std::string_view bound = core->children[1]->text;
+                const auto count =
+                    static_cast<std::int64_t>(list.children.size());
+                auto prior = out_mapping.find(bound);
+                if (prior != out_mapping.end()) {
+                    if (explicit_mapping.count(bound) == 0
+                        && (prior->second->kind != NodeKind::IntegerLit
+                            || prior->second->int_value != count))
+                        return false;
+                } else {
+                    auto size = std::make_unique<Node>();
+                    size->kind = NodeKind::IntegerLit;
+                    size->start_loc = list.start_loc;
+                    size->end_loc = list.end_loc;
+                    size->int_value = count;
+                    owned_storage.push_back(std::move(size));
+                    out_mapping[bound] = owned_storage.back().get();
+                }
+                remember_names(remember_names, *core->children[1],
+                               other_deduction_names);
+            }
+        }
         if (!element) {
             // Only the known bare-T shape is a diagnostic proof. A
             // failed alias/array/pattern lookup may be a modelling gap.
@@ -10660,6 +10694,19 @@ bool deduce_template_args(const Node& template_decl,
             owned_storage.push_back(std::move(inferred));
             pack_list.push_back(owned_storage.back().get());
         }
+    }
+
+    // #2631 — [temp.arg.explicit]/4: a template parameter pack not
+    // otherwise deduced is deduced as an EMPTY sequence. Bind it so,
+    // explicitly: left unbound, `sizeof...(U)` in the template's
+    // constraint stayed unsubstituted, the constraint read as
+    // undecided (= satisfied), and a pack that appears only under a
+    // braced argument's non-deduced parameter (`tuple(const
+    // tuple<U...>&)` for `tuple<A> t{{4}}`) instantiated `tuple<>` with
+    // `sizeof...(U) == sizeof...(T)` unchecked.
+    for (std::string_view nm : pack_template_names) {
+        if (out_mapping.count(nm) || out_pack_mapping.count(nm)) continue;
+        out_pack_mapping[nm];
     }
 
     // Default-template-arg fallback per [temp.param]/14: a template

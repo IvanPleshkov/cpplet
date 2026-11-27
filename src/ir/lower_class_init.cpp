@@ -1363,10 +1363,13 @@ Function* Lowerer::pick_constructor(Class* cls,
                             const std::vector<TypePtr>& arg_types,
                             const std::vector<const Node*>& arg_asts) {
     const std::vector<std::size_t> elems = brace_elem_counts(arg_asts);
+    const auto kinds = brace1_elem_kinds(arg_asts);
     return callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
         /*arg_is_null=*/nullptr,
-        elems.size() == arg_types.size() ? &elems : nullptr);
+        elems.size() == arg_types.size() ? &elems : nullptr,
+        /*arg_is_const=*/nullptr, /*veto=*/nullptr, /*ambiguous=*/nullptr,
+        kinds.size() == arg_types.size() ? &kinds : nullptr);
 }
 
 Function* Lowerer::pick_constructor(Class* cls,
@@ -1390,11 +1393,13 @@ Function* Lowerer::pick_constructor(Class* cls,
         veto_store = binding_veto(veto_args, veto_irs);
         veto = &veto_store;
     }
+    const auto kinds = brace1_elem_kinds(arg_asts);
     return callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
         /*arg_is_null=*/nullptr,
         elems.size() == arg_types.size() ? &elems : nullptr,
-        /*arg_is_const=*/nullptr, veto, ambiguous);
+        /*arg_is_const=*/nullptr, veto, ambiguous,
+        kinds.size() == arg_types.size() ? &kinds : nullptr);
 }
 
 Function* Lowerer::pick_constructor_via_conversion(
@@ -1420,6 +1425,59 @@ std::vector<bool> Lowerer::arg_constness(
         out.push_back(a && a->kind != NodeKind::InitList
                       && ast_receiver_is_const(*a));
     }
+    return out;
+}
+
+// #2631 r2 — see lower_internal.h. Read off the clause's semantic type
+// (`infer_type`): an enumeration is a NameRef there while its IR type is
+// a plain `Int`, and a pointer keeps its pointee's cv, which the IR type
+// drops. An alias spelling (`std::size_t`) is not proven — Unknown is
+// the safe answer (the pre-#2631 element scoring).
+callable_select::Brace1Elem Lowerer::brace1_elem_kind(const Node* arg) {
+    using callable_select::Brace1Elem;
+    if (!arg || arg->kind != NodeKind::InitList
+        || arg->children.size() != 1 || !arg->children[0]) {
+        return Brace1Elem::Unknown;
+    }
+    const Node& clause = *arg->children[0];
+    switch (clause.kind) {
+        case NodeKind::IntegerLit:
+        case NodeKind::FloatLit:
+        case NodeKind::CharLit:
+        case NodeKind::BoolLit:
+            return Brace1Elem::Arithmetic;
+        case NodeKind::InitList:
+        case NodeKind::DesignatedInit:
+            return Brace1Elem::Unknown;
+        default:
+            break;
+    }
+    NodePtr t = infer_type(clause, st_, current_scope_);
+    const Node* n = t.get();
+    while (n && (n->kind == NodeKind::ReferenceType
+                 || n->kind == NodeKind::QualifiedType)
+           && !n->children.empty()) {
+        n = n->children[0].get();
+    }
+    if (!n) return Brace1Elem::Unknown;
+    if (n->kind == NodeKind::BuiltinType) {
+        return n->keyword_id == KeywordId::Void
+                || n->keyword_id == KeywordId::Nullptr
+            ? Brace1Elem::Unknown : Brace1Elem::Arithmetic;
+    }
+    if (n->kind == NodeKind::PointerType && !n->children.empty()
+        && n->children[0]
+        && n->children[0]->kind != NodeKind::QualifiedType) {
+        return Brace1Elem::PlainPointer;
+    }
+    return Brace1Elem::Unknown;
+}
+
+std::vector<callable_select::Brace1Elem> Lowerer::brace1_elem_kinds(
+        const std::vector<const Node*>& arg_asts) {
+    std::vector<callable_select::Brace1Elem> out;
+    out.reserve(arg_asts.size());
+    for (const Node* a : arg_asts) out.push_back(brace1_elem_kind(a));
     return out;
 }
 
@@ -4521,6 +4579,11 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         arg_is_null.push_back(arg_irs[i] && is_nullptr_argument(*arg_irs[i], ast));
     }
     const std::vector<bool> arg_const_bits = arg_constness(holder_args);
+    // #2631 r2 — laid out like the brace counts, too.
+    const auto brace1_kind_store = brace1_elem_kinds(holder_args);
+    const std::vector<callable_select::Brace1Elem>* brace1_kinds =
+        brace1_kind_store.size() == arg_types.size() ? &brace1_kind_store
+                                                     : nullptr;
     const std::vector<bool>* arg_is_const =
         arg_const_bits.size() == arg_types.size() ? &arg_const_bits
                                                   : nullptr;
@@ -4545,7 +4608,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     bool tied = false;   // #2593
     out.ctor = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null,
-        brace_elems, /*arg_is_const=*/nullptr, veto, &tied);
+        brace_elems, /*arg_is_const=*/nullptr, veto, &tied, brace1_kinds);
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // program is diagnosed rather than silently falling through to the
@@ -4570,7 +4633,8 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // report for `C c = nullptr;`.
         out.blocked_explicit = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
-            &arg_is_null, brace_elems, /*arg_is_const=*/nullptr, veto);
+            &arg_is_null, brace_elems, /*arg_is_const=*/nullptr, veto,
+            /*ambiguous=*/nullptr, brace1_kinds);
         if (out.blocked_explicit && !out.blocked_explicit->is_explicit) {
             out.blocked_explicit = nullptr;
         }
@@ -4670,7 +4734,8 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         bool udc_tied = false;
         out.ctor = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/true, allow_explicit,
-            &arg_is_null, brace_elems, arg_is_const, veto, &udc_tied);
+            &arg_is_null, brace_elems, arg_is_const, veto, &udc_tied,
+            brace1_kinds);
         out.needs_conversion = out.ctor != nullptr;
         tied = tied || udc_tied;
     } else if (!out.ctor) {
@@ -4685,7 +4750,8 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // this selector cannot tell whether it yields X.
         Function* two_udc = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/true, allow_explicit,
-            &arg_is_null, brace_elems, arg_is_const, veto);
+            &arg_is_null, brace_elems, arg_is_const, veto,
+            /*ambiguous=*/nullptr, brace1_kinds);
         TypePtr u = arg_types[0];
         if (u->kind == TypeKind::Reference) u = u->pointee;
         bool has_class_conversion = false;
