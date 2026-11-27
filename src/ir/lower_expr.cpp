@@ -2405,10 +2405,27 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // over a struct payload. Strip it here — the invariant is
             // that a reference-typed Ternary carries address-yielding
             // arms, and this branch has none.
+            //
+            // #2616 — relabelling is only the VALUE when evaluating the
+            // arm already reads the referent. [expr.cond]/7 applies
+            // [conv.lval] to every arm of this prvalue conditional, and
+            // an arm that carries the bound ADDRESS — the xvalue of
+            // `c ? p : static_cast<int*&&>(q)`, which `bind_ref` lowers
+            // to a Reference-typed `AddrOf` that `to_rvalue` leaves
+            // alone — must be read through it, or the selected "pointer"
+            // is `&q`. `referent_value` is the one reader (relabel when
+            // the arm reads through, a load of the `Deref` when it
+            // carries the address). A class or array referent keeps the
+            // relabel: its arms are the ownership funnel's above.
             auto devalue = [](IrNodePtr& e) {
                 if (e && e->type && e->type->kind == TypeKind::Reference
                     && e->type->pointee) {
-                    e->type = e->type->pointee;
+                    const TypeKind rk = e->type->pointee->kind;
+                    if (rk == TypeKind::Struct || rk == TypeKind::Array) {
+                        e->type = e->type->pointee;
+                    } else {
+                        e = referent_value(std::move(e));
+                    }
                 }
             };
             devalue(then_e);

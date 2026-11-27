@@ -1,0 +1,27 @@
+// #2616 — [expr.cond]/7: arms of different value categories (an lvalue
+// and an xvalue, `c ? p : static_cast<int*&&>(q)`) make the conditional
+// a PRVALUE, so lvalue-to-rvalue conversion applies to BOTH arms. The
+// xvalue arm is lowered to its bound ADDRESS (the reference cast's
+// `AddrOf`), and the conditional relabelled it as an `int*` without
+// reading through it: the selected "pointer" was `&q`.
+int main() {
+    int a[3] = {1, 2, 3}, b[3] = {4, 5, 6};
+    int* p = a;
+    int* q = b;
+    bool c = false;
+    // 50-52: the issue's three shapes.
+    int* v = c ? p : static_cast<int*&&>(q);
+    if (v != b) return 50;
+    if (*(c ? p : static_cast<int*&&>(q)) != 4) return 51;
+    if ((c ? static_cast<int*&>(p) : static_cast<int*&&>(q))[1] != 5) return 52;
+    // 53-54: arms in the other order, and the lvalue arm chosen.
+    int* w = !c ? static_cast<int*&&>(q) : p;
+    if (w != b) return 53;
+    if ((!c ? p : static_cast<int*&&>(q)) != a) return 54;
+    // 55-56: an int lvalue vs an int xvalue.
+    int x = 7, y = 9;
+    int s = c ? x : static_cast<int&&>(y);
+    if (s != 9) return 55;
+    if ((c ? static_cast<int&&>(x) : y) + 1 != 10) return 56;
+    return 42;
+}
