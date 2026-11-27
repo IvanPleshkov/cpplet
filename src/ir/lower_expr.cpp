@@ -912,10 +912,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // (`bit_cast<unsigned long long>(1.0L)` is ill-formed:
                 // 8 vs 16 bytes on x86_64) — asked of the target's
                 // layout, so the answer is per target (#2300 T5).
+                // The source is the OBJECT a reference operand names
+                // (#2575: `std::bit_cast`'s `const From&` parameter, a
+                // `const P&` argument) — never the reference's own width.
+                TypePtr from_type = inner->type;
+                while (from_type && from_type->kind == TypeKind::Reference)
+                    from_type = from_type->pointee;
                 const std::int64_t to_size =
                     type_byte_size(module_->target, target_type);
                 const std::int64_t from_size =
-                    inner->type ? type_byte_size(module_->target, inner->type) : -1;
+                    from_type ? type_byte_size(module_->target, from_type) : -1;
                 if (to_size > 0 && from_size > 0 && to_size != from_size) {
                     diag_.error(diag_loc(n),
                         "__builtin_bit_cast: the source type's size ("

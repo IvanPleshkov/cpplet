@@ -6446,13 +6446,18 @@ private:
                     }
                     // #2300 T7c — `__builtin_bit_cast` to or from a CLASS
                     // (#2347): the object representation, through bytes.
-                    if (c.flag && c.type
-                        && (c.type->kind == TypeKind::Struct
-                            || (c.aux && c.aux->type
-                                && c.aux->type->kind == TypeKind::Struct))) {
-                        reg_ = bit_cast_object(reg_, c.aux ? c.aux->type : reg_.type,
-                                               c.type);
-                        break;
+                    // A source operand of reference type (#2575: a `const
+                    // P&` parameter) is the class object it names.
+                    if (c.flag && c.type) {
+                        TypePtr bc_from = c.aux ? c.aux->type : nullptr;
+                        while (bc_from && bc_from->kind == TypeKind::Reference)
+                            bc_from = bc_from->pointee;
+                        if (c.type->kind == TypeKind::Struct
+                            || (bc_from && bc_from->kind == TypeKind::Struct)) {
+                            reg_ = bit_cast_object(reg_, c.aux ? c.aux->type : reg_.type,
+                                                   c.type);
+                            break;
+                        }
                     }
                     // #2293 / #2325 — the source is read in its operand
                     // node's static type (`aux`; null for a synthesised

@@ -1,0 +1,47 @@
+// #2575: `__builtin_bit_cast` whose source operand is a REFERENCE reads the
+// object it names — a `const P&` parameter of class type (read as 0
+// before), and `std::bit_cast`'s `const From&` over a `long double` (sized
+// as the reference, 8 bytes, and refused before).
+
+struct P { char c[8]; };
+struct Q { unsigned int a, b; };
+
+#if __LDBL_MANT_DIG__ == 64
+// x87 extended precision: 64-bit significand, 16-bit sign+exponent, then
+// padding (2 bytes on i386, 6 on x86_64) — an unsigned char array, so its
+// indeterminate bits are tolerated ([bit.cast]/2).
+struct LD { unsigned long long mant; unsigned short se; unsigned char pad[sizeof(long double) - 10]; };
+#elif __LDBL_MANT_DIG__ == 113
+struct LD { unsigned long long lo, hi; };   // binary128, little-endian
+#else
+#error "no expectation for this long double format"
+#endif
+
+template<class To, class From>
+To bit_cast_via_ref(const From& from) { return __builtin_bit_cast(To, from); }
+
+unsigned long long f(const P& p) { return __builtin_bit_cast(unsigned long long, p); }
+Q g(const P& p) { return __builtin_bit_cast(Q, p); }
+
+int main() {
+    P p{{1, 2, 3, 4, 5, 6, 7, 8}};
+    // 50: a class through a reference, to a scalar
+    if (f(p) != 0x0807060504030201ull) return 50;
+    // 51: a class through a reference, to a class
+    Q q = g(p);
+    if (q.a != 0x04030201u || q.b != 0x08070605u) return 51;
+    // 52: a long double through `const From&`, to a class of its size
+    long double x = 1;
+    LD d = bit_cast_via_ref<LD>(x);
+#if __LDBL_MANT_DIG__ == 64
+    if (d.mant != 0x8000000000000000ull || d.se != 0x3fff) return 52;
+#else
+    if (d.lo != 0 || d.hi != 0x3fff000000000000ull) return 52;
+#endif
+    // 53: and back, through a reference to the class
+    long double y = bit_cast_via_ref<long double>(d);
+    if (y != 1) return 53;
+    // 54: a class by value still casts (the non-reference path)
+    if (__builtin_bit_cast(unsigned long long, p) != 0x0807060504030201ull) return 54;
+    return 42;
+}
