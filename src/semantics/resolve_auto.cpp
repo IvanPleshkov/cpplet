@@ -414,6 +414,32 @@ bool expression_is_xvalue(const Node& operand, const DecltypeCategoryContext& ct
 NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
                                 const DecltypeCategoryContext& ctx) {
     if (!inferred) return inferred;
+    // #2586 — a structured binding's NAME types as the reference the
+    // declaration wrote (`auto& [c, n] = m;` → `const S&`), but the
+    // binding is not a reference variable: `decltype(c)` is the
+    // REFERENCED type `const S` ([dcl.type.decltype]/1.1), and
+    // `decltype((c))` that type's lvalue reference — never the `&&` of
+    // `auto&& [c]`, the name being an lvalue. So the category rule below
+    // starts from the referenced type for both forms.
+    {
+        const Node* inner = &e;
+        while (inner->kind == NodeKind::ParenExpr && !inner->children.empty()
+               && inner->children[0]) inner = inner->children[0].get();
+        const Declaration* d =
+            inner->kind == NodeKind::NameRef ? inner->resolved_decl : nullptr;
+        // The per-binding type of a binding declared `auto&` / `auto&&`
+        // is the referenced type wrapped in exactly one reference
+        // (scope_builder.h `structured_binding_declares_reference`):
+        // peel that wrapper off the inferred copy, which keeps whatever
+        // alias reduction the caller already applied to the answer. A
+        // by-value binding's type is the referenced type already — a
+        // reference MEMBER's `int&` included.
+        if (d && structured_binding_declares_reference(*d)
+            && inferred->kind == NodeKind::ReferenceType
+            && inferred->children.size() == 1 && inferred->children[0]) {
+            hoist_child(inferred, 0);
+        }
+    }
     if (decltype_names_an_entity(e)) return inferred;
     inferred = qualify_member_expression_type(std::move(inferred), e, ctx);
     if (inferred->kind == NodeKind::ReferenceType) return inferred;

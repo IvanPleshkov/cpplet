@@ -19,6 +19,7 @@
 #include "semantics/overload.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/resolve_auto.h"
+#include "semantics/scope_builder.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
@@ -4258,6 +4259,20 @@ NodePtr infer_type(const Node& expr,
                         return through_init;
                     }
                     return deep_copy(*t);
+                }
+                // #2586 — a structured binding `resolve_auto_types` has
+                // not typed yet: its type is known as soon as its
+                // initializer's is, exactly like the `auto&` variable
+                // above, so answer it the same way — computed, not
+                // stored (resolve_auto stores it, with the registry
+                // that reaches substituted instance members). A
+                // dependent source has no answer yet.
+                if (d->ast_node
+                    && d->ast_node->kind == NodeKind::StructuredBindingDecl) {
+                    return infer_structured_binding_type(
+                        *d, st, registry, [](const Node& src) {
+                            return !type_mentions_dependent(src);
+                        });
                 }
                 if (const Node* et = type_slot_of_enumerator(
                         *const_cast<Declaration*>(d))) {

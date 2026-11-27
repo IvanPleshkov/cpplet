@@ -1,0 +1,39 @@
+// #2586 — `std::is_same_v<decltype(x), …>` over a structured binding to a
+// member: the trait folds through `__is_same`, which ran before the
+// binding was typed and committed `false` over the raw operand. The
+// answer is the referenced type ([dcl.type.decltype]/1.1), at block
+// scope and inside a function template alike.
+#include <type_traits>
+struct S { int f() { return 1; } int f() const { return 2; } };
+struct M { S c; int n; };
+template <bool B> struct Tag { static constexpr int v = B ? 7 : 8; };
+template <class T> int tpl(T& t) {
+    auto& [c, n] = t;
+    if (!std::is_same_v<decltype(c), const S>) return 10;
+    if (std::is_same_v<decltype(c), const S&>) return 11;
+    if (!std::is_same_v<decltype((n)), const int&>) return 12;
+    decltype(c) y = S{};
+    return y.f();
+}
+int main() {
+    const M m{};
+    auto& [c, n] = m;
+    if (!std::is_same<decltype(c), const S>::value) return 50;   // 50
+    if (std::is_same_v<decltype(c), const S&>) return 51;        // 51
+    if (!std::is_same_v<decltype(n), const int>) return 52;      // 52
+    if (!std::is_same_v<decltype((c)), const S&>) return 53;     // 53
+    M w{};
+    auto&& [d, k] = w;
+    if (!std::is_same_v<decltype(k), int>) return 54;            // 54
+    if (!std::is_same_v<decltype((k)), int&>) return 55;         // 55
+    if (!std::is_const_v<decltype(c)>) return 56;                // 56
+    if (std::is_reference_v<decltype(c)>) return 57;             // 57
+    if (tpl(m) != 2) return 58;                                  // 58
+    // a trait in a class-template argument at block scope
+    auto& [e, j] = w;
+    if (Tag<std::is_reference_v<decltype(j)>>::v != 8) return 59;      // 59
+    if (Tag<std::is_same_v<decltype(e), const S>>::v != 8) return 60;  // 60
+    if (Tag<std::is_same_v<decltype(e), S>>::v != 7) return 61;        // 61
+    if (Tag<std::is_const_v<decltype(c)>>::v != 7) return 62;          // 62
+    return 42;
+}

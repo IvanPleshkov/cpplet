@@ -2802,10 +2802,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 if (!raw && inner->kind == NodeKind::NameRef
                     && inner->resolved_decl) {
                     const Declaration& d = *inner->resolved_decl;
+                    // #2586 — a structured binding is declared by its
+                    // StructuredBindingDecl, whose slot is the `auto` /
+                    // `auto&` the declaration wrote: until
+                    // `resolve_auto_types` types the binding it is the
+                    // same placeholder as `auto x = …`, never an answer
+                    // (`__is_same(decltype(c), const S)` committed a
+                    // false over the raw operand).
                     if (d.ast_node
                         && (d.ast_node->kind == NodeKind::VarDecl
                             || d.ast_node->kind == NodeKind::ParamDecl
-                            || d.ast_node->kind == NodeKind::FieldDecl)
+                            || d.ast_node->kind == NodeKind::FieldDecl
+                            || d.ast_node->kind
+                                   == NodeKind::StructuredBindingDecl)
                         && !d.ast_node->children.empty()
                         && d.ast_node->children[0]) {
                         raw = deep_copy(*d.ast_node->children[0]);

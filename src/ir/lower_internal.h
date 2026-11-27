@@ -3291,6 +3291,9 @@ private:
     // pointee, but the receiver bound through such a reference is
     // const-qualified for overload-resolution purposes.
     static bool decl_ast_type_is_const(const Node& decl_ast);
+    // #2586 — a variable declared `decltype(e)` (or `decltype(e)&`)
+    // whose DENOTED type is const; needs `infer_decltype_type`.
+    bool decltype_declared_type_is_const(const Declaration& d);
     // #1239 — the member's LOWERED type is a reference or a pointer
     // (alias-free by construction; needs `lower_type`, so not static).
     bool member_decl_is_ref_or_pointer(const Declaration& d);

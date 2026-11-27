@@ -1825,38 +1825,51 @@ static int member_is_mutable(const Declaration& cls, std::size_t index) {
     return -1;
 }
 
-int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
-                                        const Scope* scope,
-                                        const InstanceRegistry* registry) {
-    if (!scope || sbd.children.size() < 3) return 0;
-    const Node& type_slot = *sbd.children[0];
-    const Node& bracket = *sbd.children[1];
-    const Node& init = *sbd.children[2];
-    if (bracket.kind != NodeKind::BracketGroup) return 0;
-
-    // Collect binding name nodes (NameRef children, comma-separated).
-    std::vector<const Node*> names;
-    for (const auto& c : bracket.children) {
+// The binding NAME nodes of `sbd` (NameRef children of its bracket),
+// and the Declarations it introduced, still keyed by it. A tuple-like
+// source has had its Declarations re-pointed at synthesized VarDecls by
+// `desugar_tuple_like_bindings`, which also cleared the type — those
+// must NOT be typed from here, and the `ast_node == &sbd` test is what
+// keeps both callers below off them (their slot stays null).
+static void structured_binding_names_and_decls(
+    const Node& sbd, const Scope& scope, std::vector<const Node*>& names,
+    std::vector<Declaration*>& decls) {
+    names.clear();
+    decls.clear();
+    if (sbd.children.size() < 3 || !sbd.children[1]
+        || sbd.children[1]->kind != NodeKind::BracketGroup) {
+        return;
+    }
+    for (const auto& c : sbd.children[1]->children) {
         if (c && c->kind == NodeKind::NameRef) names.push_back(c.get());
     }
-    if (names.empty()) return 0;
-
-    // The Declarations this SBD introduced, still keyed by it. A
-    // tuple-like source has had them re-pointed at synthesized VarDecls
-    // by `desugar_tuple_like_bindings`, which also cleared the type —
-    // those must NOT be typed from here, and the `ast_node == &sbd`
-    // test is what keeps this pass off them.
-    std::vector<Declaration*> decls(names.size(), nullptr);
-    bool any_open = false;
+    decls.assign(names.size(), nullptr);
     for (std::size_t i = 0; i < names.size(); ++i) {
-        const auto* hit = scope->find_direct(names[i]->text);
+        const auto* hit = scope.find_direct(names[i]->text);
         if (!hit) continue;
         for (Declaration* d : *hit) {
             if (d->ast_node == &sbd) { decls[i] = d; break; }
         }
-        if (decls[i] && !decls[i]->synthesized_type) any_open = true;
     }
-    if (!any_open) return 0;
+}
+
+// The per-binding types of `sbd`'s `n_names` bindings, computed from the
+// initializer's type as it can be inferred NOW. `out[i]` stays null for a
+// binding no type was found for; false when the source answers nothing
+// (no inferable type, not an array, not a class with exactly `n_names`
+// data members). `source_ok`, when given, may veto the inferred source
+// type before anything is derived from it.
+static bool compute_structured_binding_types(
+    const Node& sbd, std::size_t n_names, SymbolTable& st,
+    const Scope* scope, const InstanceRegistry* registry,
+    std::vector<NodePtr>& out, bool (*source_ok)(const Node&) = nullptr) {
+    out.clear();
+    if (!scope || sbd.children.size() < 3 || n_names == 0
+        || !sbd.children[0] || !sbd.children[2]) {
+        return false;
+    }
+    const Node& type_slot = *sbd.children[0];
+    const Node& init = *sbd.children[2];
 
     bool has_ref = false;
     bool has_const = false;
@@ -1865,7 +1878,8 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
 
     // Resolve source type via the initializer.
     NodePtr source_type = infer_type(init, st, scope, registry);
-    if (!source_type) return 0;
+    if (!source_type) return false;
+    if (source_ok && !source_ok(*source_type)) return false;
 
     // Array source: peel the reference/cv the initializer's inferred
     // type may carry (`auto& [a, b] = arr;` infers `int (&)[2]`) before
@@ -1911,7 +1925,7 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
         array_elem_type ? nullptr
                         : class_decl_for_type(*source_type, st, scope,
                                               registry);
-    if (!array_elem_type && !class_decl) return 0;
+    if (!array_elem_type && !class_decl) return false;
     if (class_decl) {
         // [dcl.struct.bind]/4 — the member-wise protocol applies only
         // when the class has EXACTLY as many data members as there are
@@ -1923,19 +1937,17 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
         // member, so a member-wise walk would confidently hand binding
         // 0 the type of the whole storage. Without a count that
         // matches, answer nothing and leave the binding untyped.
-        if (!class_decl->ast_node) return 0;
+        if (!class_decl->ast_node) return false;
         if (!ast_helpers::field_decl_type_at(*class_decl->ast_node,
-                                             names.size() - 1)
+                                             n_names - 1)
             || ast_helpers::field_decl_type_at(*class_decl->ast_node,
-                                               names.size())) {
-            return 0;
+                                               n_names)) {
+            return false;
         }
     }
 
-    int typed = 0;
-    for (std::size_t i = 0; i < names.size(); ++i) {
-        Declaration* d = decls[i];
-        if (!d || d->synthesized_type) continue;
+    out.resize(n_names);
+    for (std::size_t i = 0; i < n_names; ++i) {
         const Node* per_type =
             array_elem_type
                 ? array_elem_type
@@ -1965,8 +1977,34 @@ int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
             && per_type->kind != NodeKind::ReferenceType
             && !value_category::is_const_qualified_type(per_type);
         const bool written_const = has_const && member_mutable != 1;
-        d->synthesized_type = wrap_per_binding_type(
+        out[i] = wrap_per_binding_type(
             *per_type, written_const || inherit_const, has_ref, ref_punct);
+    }
+    return true;
+}
+
+int type_structured_binding_names_impl(const Node& sbd, SymbolTable& st,
+                                        const Scope* scope,
+                                        const InstanceRegistry* registry) {
+    if (!scope) return 0;
+    std::vector<const Node*> names;
+    std::vector<Declaration*> decls;
+    structured_binding_names_and_decls(sbd, *scope, names, decls);
+    bool any_open = false;
+    for (const Declaration* d : decls) {
+        if (d && !d->synthesized_type) any_open = true;
+    }
+    if (!any_open) return 0;
+    std::vector<NodePtr> types;
+    if (!compute_structured_binding_types(sbd, names.size(), st, scope,
+                                          registry, types)) {
+        return 0;
+    }
+    int typed = 0;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        Declaration* d = decls[i];
+        if (!d || d->synthesized_type || !types[i]) continue;
+        d->synthesized_type = std::move(types[i]);
         ++typed;
     }
     return typed;
@@ -4727,6 +4765,51 @@ int type_structured_binding_names(const Node& sbd, SymbolTable& st,
                                    const InstanceRegistry* registry) {
     if (sbd.kind != NodeKind::StructuredBindingDecl) return 0;
     return type_structured_binding_names_impl(sbd, st, scope, registry);
+}
+
+bool structured_binding_declares_reference(const Declaration& d) {
+    if (!d.ast_node || d.ast_node->kind != NodeKind::StructuredBindingDecl
+        || d.ast_node->children.empty() || !d.ast_node->children[0]) {
+        return false;
+    }
+    bool has_ref = false;
+    bool has_const = false;
+    PunctuatorId ref_punct = PunctuatorId::Invalid;
+    inspect_binding_qualifiers(*d.ast_node->children[0], has_ref, has_const,
+                               ref_punct);
+    return has_ref;
+}
+
+NodePtr infer_structured_binding_type(const Declaration& d, SymbolTable& st,
+                                      const InstanceRegistry* registry,
+                                      bool (*source_ok)(const Node&)) {
+    if (d.synthesized_type) return deep_copy(*d.synthesized_type);
+    if (!d.ast_node || d.ast_node->kind != NodeKind::StructuredBindingDecl
+        || !d.owning_scope) {
+        return nullptr;
+    }
+    // `auto& [a, b] = a;` is ill-formed, but a malformed tree could hand
+    // the initializer's inference back to this binding: cap the chain
+    // depth, as `infer_through_auto_init` does for `auto x = x;`.
+    static thread_local int depth = 0;
+    if (depth >= 8) return nullptr;
+    std::vector<const Node*> names;
+    std::vector<Declaration*> decls;
+    structured_binding_names_and_decls(*d.ast_node, *d.owning_scope, names,
+                                       decls);
+    std::size_t index = decls.size();
+    for (std::size_t i = 0; i < decls.size(); ++i) {
+        if (decls[i] == &d) { index = i; break; }
+    }
+    if (index == decls.size()) return nullptr;
+    std::vector<NodePtr> types;
+    ++depth;
+    const bool ok = compute_structured_binding_types(
+        *d.ast_node, names.size(), st, d.owning_scope, registry, types,
+        source_ok);
+    --depth;
+    if (!ok) return nullptr;
+    return std::move(types[index]);
 }
 
 // #2240 — stamp each RequiresExpr with the nearest enclosing bound scope

@@ -1,0 +1,120 @@
+// #2586 — [dcl.type.decltype]/1.1 + [dcl.struct.bind]/5: `decltype(x)` of
+// an unparenthesized structured binding to a data member or an array
+// element is the REFERENCED type "cv T_i" (the subobject's declared type
+// with the cv of the hidden variable E), never a reference to it;
+// `decltype((x))` is its lvalue reference whatever the declaration's
+// `&` / `&&`. A variable declared `decltype(x)` keeps that const at a
+// member call. Write-through and overload resolution on the binding
+// itself must not change.
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+struct S { int f() { return 1; } int f() const { return 2; } };
+struct M { S c; int n; };
+struct R { int& r; int n; };
+struct Mu { mutable int m; int n; };
+template <bool B> struct Tag { static constexpr int v = B ? 7 : 8; };
+int g(int&) { return 1; }
+struct L { int a; long b; };
+auto make_l() { return L{}; }
+int g(const int&) { return 2; }
+
+template <class T> int in_template(T& t) {
+    auto& [c, n] = t;
+    if (!same<decltype(c), const S>::v) return 10;
+    if (!__is_same(decltype(n), const int)) return 11;
+    decltype(c) y = S{};
+    return y.f();
+}
+
+int main() {
+    const M m{};
+    M w{};
+    // reference binding to a const source
+    auto& [c, n] = m;
+    decltype(c) y = S{};
+    if (y.f() != 2) return 50;                                 // 50
+    if (same<decltype(c), const S&>::v) return 51;             // 51
+    if (!same<decltype(c), const S>::v) return 52;             // 52
+    if (!same<decltype((c)), const S&>::v) return 53;          // 53
+    if (!same<decltype(n), const int>::v) return 54;           // 54
+    if (c.f() != 2) return 55;                                 // 55
+    // reference binding to a non-const source
+    auto& [d, k] = w;
+    if (!same<decltype(d), S>::v) return 56;                   // 56
+    if (!same<decltype((d)), S&>::v) return 57;                // 57
+    if (!same<decltype(k), int>::v) return 58;                 // 58
+    k = 7;
+    if (w.n != 7) return 59;                                   // 59 write-through
+    if (g(k) != 1) return 60;                                  // 60
+    // const auto& over a non-const source
+    const auto& [e, j] = w;
+    if (!same<decltype(e), const S>::v) return 61;             // 61
+    if (!same<decltype(j), const int>::v) return 62;           // 62
+    if (g(j) != 2) return 63;                                  // 63
+    if (j != 7) return 64;                                     // 64
+    // by value: E is a non-const copy
+    auto [p, q] = m;
+    if (!same<decltype(p), S>::v) return 65;                   // 65
+    if (!same<decltype((q)), int&>::v) return 66;              // 66
+    q = 3;
+    if (m.n != 0) return 67;                                   // 67
+    const auto [p2, q2] = w;
+    if (!same<decltype(q2), const int>::v) return 68;          // 68
+    // auto&& over an lvalue and over a prvalue
+    auto&& [a1, b1] = w;
+    if (!same<decltype(b1), int>::v) return 69;                // 69
+    if (!same<decltype((b1)), int&>::v) return 70;             // 70
+    auto&& [a2, b2] = M{};
+    if (!same<decltype(b2), int>::v) return 71;                // 71
+    if (!same<decltype((b2)), int&>::v) return 72;             // 72
+    // a reference member: decltype is the declared reference
+    int x = 5;
+    R rr{x, 1};
+    auto& [r1, r2] = rr;
+    if (!same<decltype(r1), int&>::v) return 73;               // 73
+    auto [r3, r4] = rr;
+    if (!same<decltype(r3), int&>::v) return 74;               // 74
+    r3 = 9;
+    if (x != 9) return 75;                                     // 75
+    // a mutable member of a const source
+    const Mu mu{};
+    auto& [mm, mn] = mu;
+    if (!same<decltype(mm), int>::v) return 76;                // 76
+    if (!same<decltype(mn), const int>::v) return 77;          // 77
+    // arrays
+    int arr[2] = {1, 2};
+    auto& [x0, x1] = arr;
+    if (!same<decltype(x0), int>::v) return 78;                // 78
+    x1 = 4;
+    if (arr[1] != 4) return 79;                                // 79
+    const int carr[2] = {1, 2};
+    auto& [c0, c1] = carr;
+    if (!same<decltype(c0), const int>::v) return 80;          // 80
+    if (g(c1) != 2) return 81;                                 // 81
+    // `decltype((c))` / `decltype(auto)` variables, a plain const object
+    decltype((c)) rc = c;
+    if (rc.f() != 2) return 82;                                // 82
+    const S cs{};
+    decltype(cs) y0 = S{};
+    if (y0.f() != 2) return 83;                                // 83
+    decltype(auto) da = c;
+    if (!same<decltype(da), const S>::v) return 84;            // 84
+    if (da.f() != 2) return 85;                                // 85
+    // the intrinsic trait folds only once the binding is typed
+    if (!__is_same(decltype(c), const S)) return 86;           // 86
+    if (__is_same(decltype(n), const int&)) return 87;         // 87
+    // inside a function template
+    if (in_template(m) != 2) return 88;                        // 88
+    // a trait over a binding folded in a class-template argument at
+    // block scope: answered before resolve_auto types the binding
+    if (Tag<__is_same(decltype(n), const int&)>::v != 8) return 89;  // 89
+    if (Tag<__is_same(decltype(n), const int)>::v != 7) return 90;   // 90
+    if (Tag<__is_same(decltype(k), int)>::v != 7) return 91;         // 91
+    if (Tag<__is_same(decltype((k)), int&)>::v != 7) return 92;      // 92
+    // a source typed only by resolve_auto (an `auto` return): the trait
+    // waits for the binding's type instead of answering `false`
+    auto&& [la, lb] = make_l();
+    if (!__is_same(decltype(lb), long)) return 93;             // 93
+    if (__is_same(decltype(la), long)) return 94;              // 94
+    return 42;
+}

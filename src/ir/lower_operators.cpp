@@ -3709,6 +3709,37 @@ bool Lowerer::decl_ast_type_is_const(const Node& decl_ast) {
     return value_category::is_const_qualified_type(ty);
 }
 
+// #2586 — a variable DECLARED with a `decltype` type (`decltype(c) y`,
+// `decltype((cs))& r`): the syntactic `decl_ast_type_is_const` cannot see
+// the const the operand's type carries, so `decltype(cs) y; y.f()` (cs a
+// `const S`) picked the non-const half of an `f() / f() const` pair. Ask
+// the one decltype answerer (`infer_decltype_type`) in the declaration's
+// own scope — the operand's names are looked up there — and read the
+// const through one reference layer, as `decl_ast_type_is_const` does.
+bool Lowerer::decltype_declared_type_is_const(const Declaration& d) {
+    if (d.kind != DeclKind::Variable || !d.ast_node
+        || (d.ast_node->kind != NodeKind::VarDecl
+            && d.ast_node->kind != NodeKind::ParamDecl)
+        || d.ast_node->children.empty() || !d.ast_node->children[0]) {
+        return false;
+    }
+    const Node* ty = d.ast_node->children[0].get();
+    if (ty->kind == NodeKind::ReferenceType && !ty->children.empty()
+        && ty->children[0]) {
+        ty = ty->children[0].get();
+    }
+    if (ty->kind != NodeKind::DecltypeExpr) return false;
+    const Scope* scope = d.owning_scope ? d.owning_scope : current_scope_;
+    NodePtr denoted = infer_decltype_type(*ty, st_, scope, &reg_);
+    if (!denoted) return false;
+    const Node* t = denoted.get();
+    if (t->kind == NodeKind::ReferenceType && !t->children.empty()
+        && t->children[0]) {
+        t = t->children[0].get();
+    }
+    return value_category::is_const_qualified_type(t);
+}
+
 // #1887 / #1542 — the DECLARED type node of an expression that names an
 // entity: a variable (NameRef), a data member (the member NameRef of a
 // MemberAccess) or a call (its callee's declared return type). Null
@@ -4199,8 +4230,10 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                     expr.resolved_decl->synthesized_type.get());
             }
             if (expr.resolved_decl && expr.resolved_decl->ast_node) {
-                return decl_ast_type_is_const(
-                    *expr.resolved_decl->ast_node);
+                if (decl_ast_type_is_const(*expr.resolved_decl->ast_node)) {
+                    return true;
+                }
+                return decltype_declared_type_is_const(*expr.resolved_decl);
             }
             return false;
         case NodeKind::UnaryOp:

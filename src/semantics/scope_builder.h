@@ -1,9 +1,11 @@
 #pragma once
 
+#include <memory>
 #include <string_view>
 
 class SymbolTable;
 struct Node;
+using NodePtr = std::unique_ptr<Node>;
 
 // Walks the parser's AST and populates a SymbolTable: creates scopes for
 // every namespace / function / class / block, registers every Variable /
@@ -70,3 +72,32 @@ class InstanceRegistry;
 int type_structured_binding_names(const Node& sbd, SymbolTable& st,
                                    const Scope* scope,
                                    const InstanceRegistry* registry);
+
+// #2586 — does structured binding `d` belong to a declaration that
+// wrote `&` / `&&` (`auto& [x, y] = m;`)? Such a binding's per-binding
+// type (`synthesized_type`, `infer_structured_binding_type`) is the
+// REFERENCED type "cv T_i" of [dcl.struct.bind]/5 wrapped in exactly one
+// ReferenceType (`wrap_per_binding_type`), the reference the lowering
+// binds; `decltype(x)` denotes the referenced type itself
+// ([dcl.type.decltype]/1.1), never the wrapper. False for a by-value
+// declaration (its per-binding type IS the referenced type), for a
+// tuple-like binding (re-pointed at a synthesized VarDecl) and for any
+// non-binding declaration.
+struct Declaration;
+bool structured_binding_declares_reference(const Declaration& d);
+
+// #2586 — the per-binding type of member-wise / array structured binding
+// `d` as it can be inferred NOW, from its initializer's type: a copy of
+// `synthesized_type` once `resolve_auto_types` has stored it, otherwise
+// the same computation `type_structured_binding_names` will store, run
+// without storing. A binding's type is known as soon as its
+// initializer's is — the reason `auto& r = m.n` answers `decltype(r)`
+// before `resolve_auto_types` (deduce.cpp `infer_through_auto_init`) —
+// so `infer_type` asks this for a binding still untyped, and a trait
+// folded at block scope (`Tag<__is_same(decltype(n), const int)>`) sees
+// the binding's real type instead of nothing. `source_ok` may veto the
+// initializer's inferred type (deduce.cpp refuses a dependent one).
+// Null when no answer exists yet.
+NodePtr infer_structured_binding_type(const Declaration& d, SymbolTable& st,
+                                      const InstanceRegistry* registry,
+                                      bool (*source_ok)(const Node&) = nullptr);
