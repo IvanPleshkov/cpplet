@@ -2261,6 +2261,59 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                    ec);
                 }
             }
+            // #2622 — an assignment-shaped arm's value category is the
+            // AST's to PROVE, never the IR shape's to guess. A simple
+            // assignment or prefix `++` (`Assign` / `UnaryOp PreInc`)
+            // reads as the lvalue it designates ([expr.ass]/1,
+            // #2500); a compound assignment or a built-in comma lowers
+            // to an `ExprBlock`, which `ternary_arm_category` reads as a
+            // prvalue. Neither shape survives a prvalue conversion that
+            // leaves no node of its own (`int(x = 3)`,
+            // `static_cast<decltype(x)>(x += 1)`, `auto{x += 1}`, unary
+            // `+`), nor tells a comma `(y, x)` (an lvalue) from
+            // `(y, 5)`. So both defer to `is_lvalue_expr_shape` — the
+            // predicate `infer_type` and overload ranking ask, true only
+            // on a proof: an `Assign` arm it does not prove an lvalue is
+            // READ here ([conv.lval] through its place), and an
+            // `ExprBlock` arm it does prove one is BOUND as the lvalue
+            // (`bind_ref`, which already binds a comma / compound tail),
+            // so the arm carries a Reference type every later reader of
+            // this Ternary (`is_glvalue_ternary`, `bind_ref`,
+            // `to_rvalue_wraps`) sees. An unproven `ExprBlock` stays the
+            // prvalue it always read as, and an xvalue arm already
+            // carries its `T&&` type. Scalar and pointer arms only; a
+            // class arm is the ownership funnel's.
+            const auto settle_assignment_arm = [&](IrNodePtr& arm,
+                                                   const Node& ast) {
+                if (!arm || !arm->type
+                    || arm->type->kind == TypeKind::Reference) {
+                    return;
+                }
+                const bool assign_shape = yields_operand_lvalue(*arm);
+                if (!assign_shape && arm->kind != IrKind::ExprBlock) return;
+                const TypePtr vt = arm->type;
+                if (vt->kind == TypeKind::Struct || vt->kind == TypeKind::Array
+                    || vt->kind == TypeKind::Void) {
+                    return;
+                }
+                const bool lvalue = value_category::is_lvalue_expr_shape(ast);
+                if (assign_shape) {
+                    if (lvalue) return;
+                    auto load = make_node(IrKind::LValueToRValue, ast);
+                    load->type = vt;
+                    load->children.push_back(std::move(arm));
+                    arm = std::move(load);
+                    return;
+                }
+                if (!lvalue) return;
+                arm = bind_ref(std::move(arm),
+                               module_->types.reference_to(vt, RefKind::LValue),
+                               ast, RefBind::SameObject,
+                               /*dest_type_ast=*/nullptr);  // no declared
+                                                            // reference
+            };
+            if (!then_throws) settle_assignment_arm(then_lv, *n.children[1]);
+            if (!else_throws) settle_assignment_arm(else_lv, *n.children[2]);
             auto arm_is_glvalue = [](const IrNode* arm) {
                 if (!arm) return false;
                 // #965 (now in the shared leaf rule, #1890) — a

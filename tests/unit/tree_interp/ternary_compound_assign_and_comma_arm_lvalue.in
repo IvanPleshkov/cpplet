@@ -1,0 +1,91 @@
+// #2622 — [expr.cond]/4: a compound assignment `(x += 1)` and a
+// built-in comma `(y, x)` are LVALUES ([expr.ass]/1, [expr.comma]/1),
+// so a conditional of one of them and another int lvalue is an lvalue
+// and a reference binds the selected object. Both lower to an
+// `ExprBlock`, which the arm-category rule did not look into, so the
+// conditional was a prvalue and `r` bound a temporary.
+int main() {
+    int x = 1, y = 2;
+    bool c = true;
+    // 50-51: the issue's two shapes; 52: the #2500 control.
+    int& r = c ? (x += 1) : y;
+    r = 10;
+    if (x != 10) return 50;
+    int& t = c ? (y, x) : y;
+    t = 7;
+    if (x != 7) return 51;
+    int& s = c ? (x = 3) : y;
+    s = 9;
+    if (x != 9) return 52;
+    // 53: the other arm chosen, arms in the other order.
+    int& u = !c ? (x *= 2) : y;
+    u = 20;
+    if (y != 20 || x != 9) return 53;
+    int& v = c ? y : (y, x);
+    v = 21;
+    if (y != 21) return 54;
+    // 55: the compound assignment ran exactly once; the value read.
+    int k = c ? (x += 1) : y;
+    if (k != 10 || x != 10) return 55;
+    // 56: assignment through the conditional itself.
+    (c ? (x -= 4) : y) = 30;
+    if (x != 30) return 56;
+    // 57: a comma whose right operand is a prvalue stays a prvalue.
+    int m = c ? (y, 5) : x;
+    if (m != 5) return 57;
+    // 58-64: a PRVALUE conversion of such an arm that leaves no IR node
+    // of its own — a same-type cast, a functional / brace cast, unary
+    // `+` — is a prvalue, so `const T&` binds a temporary, not `x`
+    // (#2622 review: a regression of round 1; 59 also failed since
+    // #2500 for a simple assignment).
+    x = 1;
+    const int& p1 = c ? static_cast<int>(x += 1) : y;
+    x = 50;
+    if (p1 != 2) return 58;
+    const int& p2 = c ? int(x = 3) : y;
+    x = 60;
+    if (p2 != 3) return 59;
+    const int& p3 = c ? (int)(x -= 10) : y;
+    x = 70;
+    if (p3 != 50) return 60;
+    int* p = &x;
+    int* const& p4 = c ? static_cast<int*>(p += 0) : p;
+    p = nullptr;
+    if (p4 != &x) return 61;
+    x = 1;
+    const int& p5 = c ? static_cast<int>((y, x)) : y;
+    x = 9;
+    if (p5 != 1) return 62;
+    const int& p6 = c ? +(x += 1) : y;
+    x = 80;
+    if (p6 != 10) return 63;
+    const int& p7 = c ? int{x -= 5} : y;
+    x = 90;
+    if (p7 != 75) return 64;
+    // 65-67: XVALUE arms stay xvalues — an `int&&` binds the object, not
+    // a temporary (#2622 r2 review: "not proven an lvalue" read them as
+    // prvalues).
+    x = 1;
+    y = 2;
+    int&& q1 = c ? static_cast<int&&>(x += 1) : static_cast<int&&>(y);
+    q1 = 40;
+    if (x != 40) return 65;
+    int&& q2 = c ? static_cast<int&&>(y) : static_cast<int&&>(x -= 1);
+    q2 = 41;
+    if (y != 41 || x != 40) return 66;
+    int&& q3 = c ? (y, static_cast<int&&>(x)) : static_cast<int&&>(y);
+    q3 = 43;
+    if (x != 43) return 67;
+    // 68-71: same-type casts whose prvalue-ness the AST cannot prove
+    // through the spelled type (#2622 r3 review): the arm must still
+    // not alias `x` — an unproven compound-assignment arm is a prvalue.
+    const int& z1 = c ? static_cast<decltype(x)>(x += 1) : y;
+    if (&z1 == &x || z1 != 44) return 68;
+    const int& z2 = c ? decltype(x)(x += 1) : y;
+    if (&z2 == &x || z2 != 45) return 69;
+    const int& z3 = c ? auto(x += 1) : y;
+    if (&z3 == &x || z3 != 46) return 70;
+    const int& z4 = c ? auto{x += 1} : y;
+    if (&z4 == &x || z4 != 47) return 71;
+    return 42;
+}
