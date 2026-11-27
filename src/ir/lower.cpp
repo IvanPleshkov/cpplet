@@ -74,8 +74,30 @@ bool to_rvalue_wraps(const IrNode& n) {
     // Reference-returning calls behave as lvalues — the returned
     // payload is a `Value*` and the interpreter's place path
     // auto-derefs it.
-    return (n.kind == IrKind::Call || n.kind == IrKind::VirtualCall)
-           && n.type && n.type->kind == TypeKind::Reference;
+    if ((n.kind == IrKind::Call || n.kind == IrKind::VirtualCall)
+        && n.type && n.type->kind == TypeKind::Reference) {
+        return true;
+    }
+    // #2583 — a GLVALUE conditional ([expr.cond]/4: both arms glvalues
+    // of one type and category, the node `lower_expr` builds unloaded)
+    // is an lvalue like any other: in a value context it undergoes
+    // [conv.lval] through its PLACE (the interpreter's `KTernaryPlace`
+    // picks the arm's place, a reference-returning call's included).
+    // Evaluated as a bare value it yielded each arm's VALUE form — the
+    // bound ADDRESS for an `int& at(int)` arm — so `(c ? at(0) : at(1))
+    // + 1` added to an address. Scalar and pointer conditionals only: a
+    // class one is read by the ownership funnels (`own_conditional_arm`,
+    // `classify_arg`'s Glvalue shape), an array one is never loaded.
+    if (n.kind == IrKind::Ternary) {
+        TypePtr t = n.type;
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t || t->kind == TypeKind::Struct || t->kind == TypeKind::Array
+            || t->kind == TypeKind::Void) {
+            return false;
+        }
+        return is_glvalue_ternary(n);
+    }
+    return false;
 }
 
 TernaryArmCategory ternary_arm_category(const IrNode& arm) {

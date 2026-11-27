@@ -1,0 +1,52 @@
+// #2583 — a GLVALUE conditional ([expr.cond]/4: both arms lvalues of
+// one type) whose arm is a reference-returning call is an lvalue; as the
+// operand of a built-in operator, a call argument or a compound
+// assignment it undergoes the lvalue-to-rvalue conversion. cpplet used
+// the conditional's bare value — the arm call's bound ADDRESS — so
+// `(c ? at(0) : at(1)) + 1` added to an address (51), and the pointer
+// form `(c ? pat(0) : pat(1)) + 1` pointed into the wrong allocation.
+int a[2] = {7, 9};
+int& at(int i) { return a[i]; }
+int&& mv(int& x) { return static_cast<int&&>(x); }
+int f(int v) { return v; }
+long g(long v) { return v; }
+int* pa[2] = {a, a + 1};
+int*& pat(int i) { return pa[i]; }
+
+int main() {
+    bool c = true;
+    int x = 7, y = 9;
+    int& r1 = x;
+    int& r2 = y;
+    // 50-54: arithmetic operands, two calls, a call and a variable /
+    // reference, and the variable-only controls.
+    if ((c ? at(0) : at(1)) + 1 != 8) return 50;
+    if ((c ? r1 : r2) + 1 != 8) return 51;
+    if ((c ? at(0) : x) + 1 != 8) return 52;
+    if ((!c ? x : at(1)) + 1 != 10) return 53;
+    if ((c ? at(0) : r1) + 1 != 8) return 54;
+    // 55-57: as a by-value argument, and converted on the way in.
+    if (f(c ? at(0) : at(1)) != 7) return 55;
+    if (g(!c ? at(0) : at(1)) != 9) return 56;
+    unsigned char uc = c ? at(0) : at(1);
+    if (uc != 7) return 57;
+    // 58: two xvalue arms.
+    if ((c ? mv(x) : mv(y)) + 1 != 8) return 58;
+    // 59-61: comparison, unary minus, multiplication.
+    if (!((c ? at(0) : at(1)) == 7)) return 59;
+    if (-(c ? at(0) : at(1)) != -7) return 60;
+    if ((c ? at(0) : at(1)) * 2 != 14) return 61;
+    // 62-63: the pointer form.
+    if (*((c ? pat(0) : pat(1)) + 1) != 9) return 62;
+    if ((c ? pat(0) : pat(1)) != a) return 63;
+    // 64: the right operand of a compound assignment.
+    int z = 0;
+    z += (c ? at(0) : at(1));
+    if (z != 7) return 64;
+    // 65: still an lvalue — assignment through it writes the arm.
+    (c ? at(0) : at(1)) = 11;
+    if (a[0] != 11) return 65;
+    // 66: nested.
+    if ((c ? (c ? at(1) : at(0)) : at(0)) + 1 != 10) return 66;
+    return 42;
+}
