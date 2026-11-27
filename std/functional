@@ -9,6 +9,7 @@
 #include "typeinfo"
 #include "tuple"
 #include "compare"
+#include "__fnv1a"
 
 namespace std {
 
@@ -382,9 +383,35 @@ template<> struct hash<long> { size_t operator()(long v) const noexcept { return
 template<> struct hash<unsigned long> { size_t operator()(unsigned long v) const noexcept { return v; } };
 template<> struct hash<long long> { size_t operator()(long long v) const noexcept { return v; } };
 template<> struct hash<unsigned long long> { size_t operator()(unsigned long long v) const noexcept { return v; } };
-template<> struct hash<float> { size_t operator()(float v) const noexcept { throw 0; } };
-template<> struct hash<double> { size_t operator()(double v) const noexcept { throw 0; } };
-template<> struct hash<long double> { size_t operator()(long double v) const noexcept { throw 0; } };
+// The floating hashers hash the VALUE bytes of the target's format (#2577):
+// FNV-1a over the first N bytes of the object representation, where N is
+// the format's width — 4 / 8 for float / double; for long double 10 for
+// x87 extended precision (__LDBL_MANT_DIG__ 64, little-endian: the value
+// is the low 10 bytes, the rest of its 12 / 16 is padding and never read),
+// 16 for binary128 (113), 8 where it is a double (53). +0 and -0 both hash
+// to 0, as libstdc++'s do; a NaN hashes by its representation.
+template<class F, size_t N>
+size_t __hash_floating_value(const F& v) noexcept {
+    if (v == F(0)) return 0;
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(&v);
+    size_t h = __fnv1a::basis;
+    for (size_t i = 0; i < N; ++i) {
+        h ^= static_cast<size_t>(p[i]);
+        h *= __fnv1a::prime;
+    }
+    return h;
+}
+template<> struct hash<float> {
+    size_t operator()(float v) const noexcept { return __hash_floating_value<float, sizeof(float)>(v); }
+};
+template<> struct hash<double> {
+    size_t operator()(double v) const noexcept { return __hash_floating_value<double, sizeof(double)>(v); }
+};
+template<> struct hash<long double> {
+    size_t operator()(long double v) const noexcept {
+        return __hash_floating_value<long double, (__LDBL_MANT_DIG__ == 64 ? 10 : sizeof(long double))>(v);
+    }
+};
 template<> struct hash<nullptr_t> { size_t operator()(nullptr_t) const noexcept { return 0; } };
 template<class T> struct hash<T*> { size_t operator()(T* v) const noexcept { return reinterpret_cast<size_t>(v); } };
 

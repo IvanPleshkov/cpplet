@@ -1,0 +1,44 @@
+// #2577: std::hash<float / double / long double> hash the VALUE bytes of
+// the target's format; +0 and -0 hash alike (to 0, as libstdc++'s do), and
+// a long double's padding (x87: the bytes past the tenth) is never read.
+
+#include <functional>
+#include <cstring>
+#include <unordered_set>
+
+int main() {
+    std::hash<long double> hl;
+    // 50: the same value hashes alike
+    if (hl(1.0L) != hl(1.0L)) return 50;
+    // 51: +0 and -0 hash alike, to 0
+    if (hl(0.0L) != 0 || hl(-0.0L) != 0) return 51;
+    // 52: different values hash differently
+    if (hl(1.0L) == hl(2.0L) || hl(1.0L) == hl(-1.0L)) return 52;
+
+    // 53: two objects of one value whose padding differs hash alike
+    long double a, b;
+    std::memset(&a, 0x00, sizeof a);
+    std::memset(&b, 0xff, sizeof b);
+    long double v = 3.5L;
+#if __LDBL_MANT_DIG__ == 64
+    std::memcpy(&a, &v, 10);
+    std::memcpy(&b, &v, 10);
+#else
+    std::memcpy(&a, &v, sizeof v);
+    std::memcpy(&b, &v, sizeof v);
+#endif
+    if (hl(a) != hl(b)) return 53;
+
+    std::hash<double> hd;
+    // 54: double — the same value alike, +0 / -0 to 0, distinct values apart
+    if (hd(1.5) != hd(1.5) || hd(0.0) != 0 || hd(-0.0) != 0 || hd(1.5) == hd(2.5)) return 54;
+
+    std::hash<float> hf;
+    // 55: float — likewise
+    if (hf(1.5f) != hf(1.5f) || hf(0.0f) != 0 || hf(-0.0f) != 0 || hf(1.5f) == hf(2.5f)) return 55;
+
+    // 56: an unordered_set keyed by long double finds its keys
+    std::unordered_set<long double> s{1.0L, 2.0L, -0.0L};
+    if (s.size() != 3 || s.count(2.0L) != 1 || s.count(0.0L) != 1 || s.count(4.0L) != 0) return 56;
+    return 42;
+}
