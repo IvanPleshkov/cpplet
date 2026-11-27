@@ -1,0 +1,3 @@
+<unknown>:22:31: error: use of deleted assignment operator of 'B' (implicitly deleted: a user-declared move constructor or move assignment operator deletes the implicit copy assignment operator)
+<unknown>:23:36: error: use of deleted assignment operator of 'B' (implicitly deleted: a user-declared move constructor or move assignment operator deletes the implicit copy assignment operator)
+<unknown>:24:43: error: use of deleted assignment operator of 'M' (implicitly deleted: a user-declared move constructor or move assignment operator deletes the implicit copy assignment operator)

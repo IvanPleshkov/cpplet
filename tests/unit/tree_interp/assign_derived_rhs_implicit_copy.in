@@ -1,0 +1,117 @@
+// #2619 — `b = d` with a user `B::operator=(int)` and `D : B`. The
+// implicitly-declared `B::operator=(const B&)` / `(B&&)` are candidates
+// beside every user `operator=` that is not a copy assignment
+// ([class.copy.assign]/2-4), and a `D` binds their parameter by a
+// derived-to-base conversion. `operator=(int)` is not viable for a `D`
+// with no conversion to int, and loses to the implicit one (a standard
+// conversion beats a user-defined one, [over.ics.rank]/2.1) when `D`
+// has an `operator int`. cpplet called `operator=(int)` with the `D`.
+
+struct B {
+    int v = 0;
+    B& operator=(int x) { v = x + 1000; return *this; }
+};
+struct D : B { };
+struct E : D { };                       // two levels down
+struct DI : B {                         // also converts to int
+    operator int() const { return 77; }
+};
+
+// A non-trivial base: the implicit copy / move assignment is a real,
+// synthesized member, and the user operator is a converting one.
+struct S {
+    int tag = 0;
+    int* p = nullptr;
+    S() = default;
+    S(const S& o) : tag(o.tag), p(o.p) { }
+    S& operator=(const S& o) { tag = o.tag; p = o.p; return *this; }
+    S& operator=(S&& o) { tag = o.tag + 100; p = o.p; o.p = nullptr; return *this; }
+};
+struct NB {
+    S s;
+    int v = 0;
+    NB& operator=(long x) { v = int(x) + 2000; return *this; }
+};
+struct ND : NB { };
+
+// A user copy assignment suppresses the implicit pair: it is the one
+// a derived right operand reaches.
+struct U {
+    int v = 0;
+    U& operator=(const U& o) { v = o.v + 3000; return *this; }
+    U& operator=(int x) { v = x; return *this; }
+};
+struct UD : U { };
+
+template <class T>
+struct TB {
+    T v{};
+    TB& operator=(T x) { v = x + T(4000); return *this; }
+};
+template <class T>
+struct TD : TB<T> { };
+
+// The base at a non-zero offset of a multiply-derived operand.
+struct A0 { int a = 1; };
+struct M : A0, B { };
+
+// A template `operator=(const T&)` deduces `T = WD`, an exact match
+// that beats the implicit copy's derived-to-base binding.
+struct WB {
+    int v = 0;
+    template <class T> WB& operator=(const T&) { v = 600; return *this; }
+};
+struct WD : WB { };
+
+D make_d() { D d; d.v = 9; return d; }
+
+int main() {
+    B b; D d; d.v = 6;
+    b = d;
+    if (b.v != 6) return 50;            // 50: implicit copy, not op=(int)
+
+    B b2; b2 = static_cast<const B&>(d);
+    if (b2.v != 6) return 51;           // 51: control
+
+    E e; e.v = 7;
+    B b3; b3 = e;
+    if (b3.v != 7) return 52;           // 52: two-level derived-to-base
+
+    DI di; di.v = 8;
+    B b4; b4 = di;
+    if (b4.v != 8) return 53;           // 53: standard beats user conversion
+
+    B b5; b5 = make_d();
+    if (b5.v != 9) return 54;           // 54: derived prvalue -> implicit move
+
+    B b6; b6 = 5;
+    if (b6.v != 1005) return 55;        // 55: op=(int) still taken for an int
+
+    int cell = 1;
+    ND nd; nd.v = 11; nd.s.tag = 12; nd.s.p = &cell;
+    NB nb; nb = nd;
+    if (nb.v != 11 || nb.s.tag != 12 || nb.s.p != &cell) return 56; // 56
+    if (nd.s.p != &cell) return 57;     // 57: copy, the source keeps p
+
+    NB nb2; nb2 = static_cast<ND&&>(nd);
+    if (nb2.v != 11 || nb2.s.tag != 112) return 58; // 58: implicit move
+    if (nd.s.p != nullptr) return 59;   // 59: S's move ran on the source
+
+    UD ud; ud.v = 13;
+    U u; u = ud;
+    if (u.v != 3013) return 60;         // 60: the user copy assignment
+
+    TD<int> td; td.v = 14;
+    TB<int> tb; tb = td;
+    if (tb.v != 14) return 61;          // 61: template base, implicit copy
+
+    M m; m.v = 15; m.a = 16;
+    B b7; b7 = m;
+    if (b7.v != 15) return 62;          // 62: base at a non-zero offset
+
+    WD wd; wd.v = 17;
+    WB wb; wb = wd;
+    if (wb.v != 600) return 63;         // 63: the exact template wins
+
+    return 42;
+}

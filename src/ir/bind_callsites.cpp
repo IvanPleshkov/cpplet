@@ -755,7 +755,33 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         if (pt->kind == TypeKind::Reference) pt = pt->pointee;
                         if (pt == want_t) exact.push_back(m);
                     }
-                    if (exact.size() == 1) return exact.front();
+                    if (exact.size() == 1) {
+                        // #2619 round 2 — the ONE candidate is a pick
+                        // only when the operand can BIND its parameter:
+                        // an lvalue never binds `X&&`, a const lvalue
+                        // never binds `X&` ([dcl.init.ref]/5). Taking it
+                        // unasked ran a user `operator=(X&&)` on a live
+                        // lvalue (`b = b2`, and `b = d` with `D : B`)
+                        // whose copy assignment [class.copy.assign]/2
+                        // deletes. A refusal returns null: the site
+                        // falls to the class's own assignment, where
+                        // the deleted copy is reported.
+                        Function* sem = nullptr;
+                        const int sv = semantic_assign_pick(
+                            exact, *n.children[1], want_t, &sem);
+                        if (sv == 1) return sem;
+                        if (sv == 2) return nullptr;
+                        // The predicate is silent (an operand or a
+                        // parameter it cannot type): the category rule
+                        // of the pair tie-break below, on a KNOWN
+                        // lvalue only — an unknown category keeps the
+                        // candidate, as it always did.
+                        if (rhs_vc == 1
+                            && first_param_ref_kind(exact.front()) == 2) {
+                            return nullptr;
+                        }
+                        return exact.front();
+                    }
                     if (exact.size() > 1) {
                         // refbind S6 — the ONE predicate decides which
                         // of the pair binds the right operand
@@ -867,6 +893,34 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                             } else {
                                 return nullptr;
                             }
+                        } else {
+                            return nullptr;
+                        }
+                    } else if (same_t && same_t->kind == TypeKind::Struct
+                               && same_t->class_def
+                               && callable_select::class_is_base_of(
+                                      recv_cls, same_t->class_def)) {
+                        // #2619 — a right operand of a class DERIVED
+                        // from the receiver's that no user operator
+                        // takes as written (`exact_pick` above, on
+                        // its own class) reaches the receiver's own
+                        // `const X&` / `X&&` by a derived-to-base
+                        // binding: the user copy/move pair when the
+                        // class declares one, else the implicit pair
+                        // (synthesized, or the memberwise `Assign`
+                        // for a null target). `pick_implicit_
+                        // assignment` already left such a site
+                        // unpinned when that pair wins; `find_method`
+                        // below would run `operator=(int)` with the
+                        // derived object as its `int`.
+                        if (recovered) {
+                            if (Function* pick = exact_pick(same_t)) {
+                                return pick;
+                            }
+                        }
+                        if (Function* pick = exact_pick(
+                                module_->types.struct_of(recv_cls))) {
+                            target = pick;
                         } else {
                             return nullptr;
                         }

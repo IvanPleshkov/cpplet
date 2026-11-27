@@ -20357,7 +20357,14 @@ ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
     NodePtr lhs = infer_operand_type(*expr.children[0], st, scope, registry);
     NodePtr rhs = infer_operand_type(*expr.children[1], st, scope, registry);
     const Declaration* cls = lhs ? class_decl_for_type(*lhs, st, scope, registry) : nullptr;
-    if (!cls || !rhs || class_decl_for_type(*rhs, st, scope, registry) != cls) return {};
+    // #2619 — a right operand of a class DERIVED from the receiver's
+    // reaches the implicit `const X&` / `X&&` too, by a derived-to-base
+    // reference binding ([dcl.init.ref]/5, Conversion rank): `b = d`
+    // with `B::operator=(bool)` and a `D : B` that has `operator bool`
+    // is the implicit copy (a standard conversion beats a user-defined
+    // one, [over.ics.rank]/2.1). `pick_best` below ranks the binding.
+    const Declaration* rhs_cls = rhs ? class_decl_for_type(*rhs, st, scope, registry) : nullptr;
+    if (!cls || !rhs_cls || (rhs_cls != cls && !is_derived_from(rhs_cls, cls))) return {};
     const auto signatures = semantics::implicit_assignment_signatures(cls, st);
     if (!signatures.known) return {};
     if (!signatures.copy_present && !signatures.move_present)

@@ -1,0 +1,28 @@
+// #2619 round 2 — a class whose only user assignment taking the class is
+// `operator=(B&&)` has a DELETED implicit copy assignment
+// ([class.copy.assign]/2), and an lvalue never binds `B&&`
+// ([dcl.init.ref]/5). Each assignment below is ill-formed (clang: "call
+// to implicitly-deleted copy assignment operator"); cpplet used to run
+// `operator=(B&&)` on the live lvalue, moving from it.
+struct B {
+  int v = 0;
+  B() = default;
+  B& operator=(B&&) { v = 7; return *this; }
+  B& operator=(int x) { v = x; return *this; }
+};
+struct D : B { };
+
+struct M {
+  int v = 0;
+  M() = default;
+  M& operator=(M&&) { v = 7; return *this; }
+};
+struct E : M { };
+
+int same_class() { B b; B b2; b = b2; return b.v; }      // same-class lvalue
+int derived() { B b; D d; d.v = 6; b = d; return b.v; }   // derived lvalue
+int derived_no_int() { M m; E e; e.v = 3; m = e; return m.v; }  // no operator=(int)
+
+int main() {
+  return same_class() + derived() + derived_no_int();
+}
