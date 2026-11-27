@@ -1315,8 +1315,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // #1731 — [over.ics.list]/10 for a braced argument (the
             // probe above lowered it to a Placeholder), and the list is
             // built against the picked ctor's parameter below.
+            bool ctor_tied = false;   // #2593
             Function* ctor = ok
-                ? pick_constructor(cls, arg_types, arg_asts, arg_irs)
+                ? pick_constructor(cls, arg_types, arg_asts, arg_irs,
+                                   &ctor_tied)
                 : nullptr;
             // #1265 — see the placement twin above; the heap form
             // (`new T(a, B(7))`) had the same missing leg.
@@ -1583,6 +1585,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 // lesser failure than refusing to run.
                 return placeholder(n, "new: no matching constructor for "
                                       + std::string(cls->name));
+            } else if (ok && ctor_tied) {
+                // #2593 — the concrete pick TIED (two or more viable
+                // constructors no rule orders: an ambiguous call) and no
+                // later leg found one. The bare mode-0 `New` below would
+                // allocate and construct NOTHING, silently; refuse here
+                // instead, like the placement form's no-ctor refusal.
+                return placeholder(n, "new: call to constructor of "
+                                      + std::string(cls->name)
+                                      + " is ambiguous");
             }
         }
     }

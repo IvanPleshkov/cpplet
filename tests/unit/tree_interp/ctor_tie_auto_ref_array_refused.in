@@ -1,0 +1,11 @@
+// #2593 round 5 — `const auto& r = a` deduces `const char (&)[4]`, so
+// only `Y(const char*)` is viable (clang: 1). The constructor tie-break
+// ranks an array only by the type its declaration WRITES, and `auto`
+// writes none: the tie stays loud — never a silent `Y(char*)`.
+struct Y { int k; Y(const char*) : k(1) {} Y(char*, int = 0) : k(2) {} };
+int main() {
+    char a[4] = {};
+    const auto& r = a;
+    Y y(r);
+    return y.k == 1 ? 42 : 50;
+}

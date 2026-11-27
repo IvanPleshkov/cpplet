@@ -1,0 +1,34 @@
+// #2593 — the std-library shapes of default-padded constructor ranking:
+// a string literal against `const std::string&` vs `std::string&&`, and a
+// braced list against an initializer_list constructor with a defaulted
+// trailing parameter ([over.match.list]/1.1 tries those first).
+#include <initializer_list>
+#include <string>
+
+struct S {
+    int k;
+    S(const std::string&) : k(1) {}
+    S(std::string&&, int = 0) : k(2) {}
+};
+
+struct L {
+    int k;
+    L(int) : k(1) {}
+    L(std::initializer_list<int>, int = 0) : k(2) {}
+};
+
+int main() {
+    S s1("lit");               // same conversion, the rvalue binds &&
+    if (s1.k != 2) return 50;
+    std::string str = "named";
+    S s2(str);                 // an lvalue cannot bind std::string&&
+    if (s2.k != 1) return 51;
+    S s3(std::string("tmp"));
+    if (s3.k != 2) return 52;
+
+    L l1{7};                   // list-init: the initializer_list ctor
+    if (l1.k != 2) return 53;
+    L l2(7);                   // parenthesised: L(int) is exact
+    if (l2.k != 1) return 54;
+    return 42;
+}

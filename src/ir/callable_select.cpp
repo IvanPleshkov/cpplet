@@ -1623,6 +1623,43 @@ static bool same_declared_param(const Function& a, const Function& b,
             return false;
         }
     }
+    // #2593 — nor does it carry the cv of a POINTEE: `int*` and
+    // `const int*` are one IR type, and two different parameters
+    // ([over.ics.rank]/3.2.5 orders them). Every pointer level must be
+    // read off both declarations and carry the same cv.
+    TypePtr level = pa.type->kind == TypeKind::Reference ? pa.type->pointee
+                                                         : pa.type;
+    const auto to_pointer = [](const Node* t) -> const Node* {
+        for (int hop = 0; t && hop < 16; ++hop) {
+            if (t->kind == NodeKind::ReferenceType
+                || t->kind == NodeKind::QualifiedType) {
+                t = t->children.empty() ? nullptr : t->children[0].get();
+                continue;
+            }
+            const Node* alias = value_category::alias_hop_through_pin(t);
+            if (!alias) break;
+            t = alias;
+        }
+        return t && t->kind == NodeKind::PointerType && !t->children.empty()
+            ? t : nullptr;
+    };
+    while (level && level->kind == TypeKind::Pointer) {
+        ta = to_pointer(ta);
+        tb = to_pointer(tb);
+        // Neither spelled as a pointer (`nullptr_t`, an array parameter):
+        // nothing more to read, the historical answer stands.
+        if (!ta && !tb) break;
+        if (!ta || !tb) return false;
+        ta = ta->children[0].get();
+        tb = tb->children[0].get();
+        for (KeywordId q : {KeywordId::Const, KeywordId::Volatile}) {
+            if (value_category::is_cv_qualified_type(ta, q, {})
+                != value_category::is_cv_qualified_type(tb, q, {})) {
+                return false;
+            }
+        }
+        level = level->pointee;
+    }
     return true;
 }
 
@@ -1676,9 +1713,12 @@ static bool veto_proves_binding(const BindingVeto* veto, const Function& fn,
 // is better — `P(int&)` over `P(const int&)` from a non-const `int`
 // lvalue) and /4.4.4 (two derived-to-base conversions of the same
 // argument class, the nearer base is better — `T(P)` over `T(B)` from
-// a `D : P : B`, by value or by reference alike, never mixed). +1: `a`
-// is better here, -1: `b` is, 0: neither rule decides (the caller then
-// needs the two declarations to be identical).
+// a `D : P : B`, by value or by reference alike, never mixed). #2593
+// adds two by-value NON-class parameters: the semantic rank a function
+// call gives the argument (pointee cv, `B*` / `void*`, `nullptr_t`),
+// then /4.4.3 for two base pointers. +1: `a` is better here, -1: `b`
+// is, 0: neither rule decides (the caller then needs the two
+// declarations to be identical).
 static int ics_rank_position(const Function& a, const Function& b,
                              std::size_t i, const TypePtr& arg_type,
                              const BindingVeto* veto) {
@@ -1696,6 +1736,47 @@ static int ics_rank_position(const Function& a, const Function& b,
     const TypePtr pa = ra ? ta->pointee : ta;
     const TypePtr pb = rb ? tb->pointee : tb;
     if (!pa || !pb) return 0;
+    // #2593 — two BY-VALUE non-class parameters. The scorer's pointer
+    // band is one number for every pointer conversion, so what orders
+    // them is the rank a function call gives the same argument
+    // (`BindingVeto::standard_rank`, overload.cpp's ranker): the pointee
+    // cv /3.2.5 (`int* -> int*` over `int* -> const int*`), /4.4.2
+    // (`D* -> B*` over `D* -> void*`), `nullptr -> nullptr_t` over
+    // `nullptr -> T*`. A candidate that rank proves not viable (`int*`
+    // from a `const int*`) loses to a viable one. Equal ranks leave
+    // /4.4.3, which that additive rank cannot carry: of two derived-to-
+    // base POINTER conversions of the same argument, the one to the
+    // nearer base is better — the pointer twin of /4.4.4 below.
+    if (!ra && !rb && pa->kind != TypeKind::Struct
+        && pb->kind != TypeKind::Struct) {
+        if (!veto) return 0;
+        const int sa = veto->standard_rank(a, i, k);
+        const int sb = veto->standard_rank(b, i, k);
+        if (sa == BindingVeto::kRankUnknown || sb == BindingVeto::kRankUnknown
+            || (sa < 0 && sb < 0)) {
+            return 0;
+        }
+        if (sb < 0) return 1;
+        if (sa < 0) return -1;
+        if (sa != sb) return sa < sb ? 1 : -1;
+        TypePtr at = arg_type;
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        const auto pointee_class = [](const TypePtr& t) -> const Class* {
+            return t && t->kind == TypeKind::Pointer && t->pointee
+                    && t->pointee->kind == TypeKind::Struct
+                ? t->pointee->class_def : nullptr;
+        };
+        const Class* ac = pointee_class(at);
+        const Class* ca = pointee_class(pa);
+        const Class* cb = pointee_class(pb);
+        if (!ac || !ca || !cb || ca == cb || ac == ca || ac == cb
+            || !class_has_base(ac, ca) || !class_has_base(ac, cb)) {
+            return 0;
+        }
+        if (class_has_base(ca, cb)) return 1;
+        if (class_has_base(cb, ca)) return -1;
+        return 0;
+    }
     // A reference binding is ordered only between two PROVEN bindings.
     if (ra && (!veto_proves_binding(veto, a, i)
                || !veto_proves_binding(veto, b, i))) {
@@ -1830,7 +1911,9 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                             const std::vector<bool>* arg_is_null,
                             const std::vector<std::size_t>* arg_brace_elems,
                             const std::vector<bool>* arg_is_const,
-                            const BindingVeto* veto) {
+                            const BindingVeto* veto,
+                            bool* ambiguous_out) {
+    if (ambiguous_out) *ambiguous_out = false;
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
@@ -1917,11 +2000,21 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             sum += s;
         }
         if (reject) continue;
-        // Prefer exact-arity matches over default-padded ones —
-        // when both `X(T)` and `X(T, T=0)` exist for a 1-arg call,
-        // [over.match] favours the more specialised concrete
-        // signature. Cheap tiebreak: bonus for exact arity.
-        if (arg_types.size() == user_params) sum += 1;
+        // [over.ics.rank]/2: an ellipsis conversion sequence is worse
+        // than every standard and user-defined one. An argument matched
+        // by `...` scores nothing above, which is also the UDC rank (0),
+        // so a candidate that matches EVERY argument by a parameter takes
+        // one point over one that reaches the ellipsis.
+        //
+        // #2593 — this used to be an exact-arity bonus (`==`), which also
+        // ranked a candidate whose trailing parameters are default-filled
+        // below one that takes exactly the arguments. Arity is no
+        // [over.match.best] criterion: only the parameters that HAVE
+        // arguments take part in ranking ([over.match.viable]/2.3), so
+        // `O(Str&&, int = 0)` vs `O(const Str&)` from a `const char*` is
+        // decided by /3.3 in the tie-break below, and a true tie between
+        // `X(T)` and `X(T, T = 0)` is ambiguous, never an arity pick.
+        if (arg_types.size() <= user_params) sum += 1;
         viable.push_back({m, sum, std::move(per_arg)});
         if (sum > best_score) {
             best = m;
@@ -1966,7 +2059,16 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
         }
         if (winner) return winner->fn;
     }
-    if (ambiguous) return nullptr;
+    if (ambiguous) {
+        // #2593 — a real ambiguity only when the candidate set is
+        // complete: a tie the missing implicit copy / move constructor
+        // would break (`T(B&)` vs `T(const B&)` from a `T`, #2283 r2) is
+        // the caller's copy route, not an ambiguous call.
+        if (ambiguous_out) {
+            *ambiguous_out = !special_ctor_may_be_missing(cls, arg_types);
+        }
+        return nullptr;
+    }
     return best;
 }
 

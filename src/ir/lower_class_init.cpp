@@ -1372,7 +1372,8 @@ Function* Lowerer::pick_constructor(Class* cls,
 Function* Lowerer::pick_constructor(Class* cls,
                             const std::vector<TypePtr>& arg_types,
                             const std::vector<const Node*>& arg_asts,
-                            const std::vector<IrNodePtr>& arg_irs) {
+                            const std::vector<IrNodePtr>& arg_irs,
+                            bool* ambiguous) {
     const std::vector<std::size_t> elems = brace_elem_counts(arg_asts);
     SemanticBindingVeto veto_store;
     const SemanticBindingVeto* veto = nullptr;
@@ -1393,7 +1394,7 @@ Function* Lowerer::pick_constructor(Class* cls,
         module_->target.info, cls, arg_types, /*allow_udc=*/false, /*allow_explicit=*/true,
         /*arg_is_null=*/nullptr,
         elems.size() == arg_types.size() ? &elems : nullptr,
-        /*arg_is_const=*/nullptr, veto);
+        /*arg_is_const=*/nullptr, veto, ambiguous);
 }
 
 Function* Lowerer::pick_constructor_via_conversion(
@@ -4105,6 +4106,27 @@ callable_select::BindingAnswer SemanticBindingVeto::answer(
     if (!ptp) return BindingAnswer::Unknown;
     const Node& pt = *ptp;
     if (pt.kind != NodeKind::ReferenceType) return BindingAnswer::Unknown;
+    const ArgFacts* f = facts_for(i);
+    if (!f) return BindingAnswer::Unknown;
+    const Scope* param_scope = nullptr;
+    if (fn.owning_class && fn.owning_class->ast_back) {
+        param_scope = st->scope_for(fn.owning_class->ast_back);
+    }
+    switch (reference_param_binding(pt, *f->type, f->cat, *st, scope,
+                                    param_scope)) {
+    case ReferenceParamAnswer::Binds: return BindingAnswer::Binds;
+    case ReferenceParamAnswer::Refuses: return BindingAnswer::Refuses;
+    case ReferenceParamAnswer::Unknown: break;
+    }
+    return BindingAnswer::Unknown;
+}
+
+const SemanticBindingVeto::ArgFacts* SemanticBindingVeto::facts_for(
+        std::size_t i) const {
+    if (!st || i >= args.size() || !args[i] || i >= shapes.size()
+        || shapes[i].kind == IrOperandShape::Kind::Unknown) {
+        return nullptr;
+    }
     if (facts_.size() < args.size()) facts_.resize(args.size());
     ArgFacts& f = facts_[i];
     if (!f.done) {
@@ -4116,18 +4138,97 @@ callable_select::BindingAnswer SemanticBindingVeto::answer(
                 : argument_value_category(*args[i], f.type.get(), *st, scope);
         }
     }
-    if (!f.type) return BindingAnswer::Unknown;
+    return f.type ? &f : nullptr;
+}
+
+// #2593 r5 — the array type the declaration of `d` WRITES for a named
+// variable or parameter, cv as spelled on the element (the reference of
+// a declared `T (&)[N]` peeled), or null when the declaration does not
+// spell its whole type as an array: a class-scope variable, `constexpr`
+// (an implied const the written node lacks), `auto` / `decltype`, a
+// typedef-spelled array, a structured binding, a dependent type.
+static const Node* written_array_type(const Declaration* d) {
+    if (!d || d->kind != DeclKind::Variable || d->is_constexpr
+        || !d->owning_scope || d->owning_scope->kind == ScopeKind::Class
+        || !d->ast_node
+        || (d->ast_node->kind != NodeKind::VarDecl
+            && d->ast_node->kind != NodeKind::ParamDecl)
+        || d->ast_node->children.empty() || !d->ast_node->children[0]) {
+        return nullptr;
+    }
+    const Node* t = d->ast_node->children[0].get();
+    if (t->kind == NodeKind::ReferenceType) {
+        t = t->children.empty() ? nullptr : t->children[0].get();
+    }
+    if (!t || t->kind != NodeKind::ArrayType || tree_has_dependent_name_ref(*t)) {
+        return nullptr;
+    }
+    return t;
+}
+
+// #2593 — contract in callable_select.h. A by-value parameter of a
+// non-class type only: a reference is `answer`'s question, and a class
+// parameter is initialised by a constructor the IR scorer ranks itself.
+int SemanticBindingVeto::standard_rank(const Function& fn, std::size_t i,
+                                       std::size_t param_idx) const {
+    constexpr int kUnknown = callable_select::BindingVeto::kRankUnknown;
+    if (param_idx >= fn.params.size() || !fn.params[param_idx]) return kUnknown;
+    const Variable& pv = *fn.params[param_idx];
+    if (!pv.type || pv.type->kind == TypeKind::Reference
+        || pv.type->kind == TypeKind::Struct) {
+        return kUnknown;
+    }
+    // The declaration's own type: a synthesized member has none here.
+    if (!pv.ast_back || pv.ast_back->children.empty()
+        || !pv.ast_back->children[0]) {
+        return kUnknown;
+    }
+    const Node& pt = *pv.ast_back->children[0];
+    if (!st || tree_has_dependent_name_ref(pt)) return kUnknown;
+    // A string literal or an ARRAY is no binding question
+    // (`argument_binding_type` refuses the one and finds the other's
+    // array type at odds with the decayed pointer operand), but at a
+    // by-value pointer parameter each is ranked like any argument — the
+    // literal by the type the ranker infers for it, an array by the type
+    // its declaration writes (below) — and array-to-pointer is an
+    // Exact-rank lvalue transformation (`char[4]` to `char*` Exact, to
+    // `const char*` a qualification adjustment; a literal to `char*` not
+    // convertible).
+    const Node* e = i < args.size() ? args[i] : nullptr;
+    while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()) {
+        e = e->children[0].get();
+    }
+    NodePtr arr_type;
+    const Node* at = nullptr;
+    refbind::Category cat = refbind::Category::LValue;
+    if (e && e->kind == NodeKind::StringLit) {
+        arr_type = infer_operand_type(*e, *st, scope, reg);
+        at = arr_type.get();
+    } else if (const ArgFacts* f = facts_for(i)) {
+        at = f->type.get();
+        cat = f->cat;
+    } else if (e && i < shapes.size()
+               && shapes[i].kind == IrOperandShape::Kind::Pointer
+               && e->kind == NodeKind::NameRef) {
+        // #2593 r3/r5 — an ARRAY is ranked only by the type its
+        // declaration WRITES, never by an inferred one: the operand type
+        // drops cv the declaration implies (a member reached through a
+        // const object, `constexpr`, a structured binding's referent, an
+        // `auto` deduction — the #2586 follow-up), and ranking such an
+        // operand `char[N]` crowns `Y(char*)` silently. Only a variable
+        // or parameter outside class scope whose written type is an
+        // `ArrayType` (or a reference to one), not `constexpr`; anything
+        // else stays Unknown — a loud tie, never a pick.
+        at = written_array_type(e->resolved_decl);
+    }
+    if (!at) return kUnknown;
     const Scope* param_scope = nullptr;
     if (fn.owning_class && fn.owning_class->ast_back) {
         param_scope = st->scope_for(fn.owning_class->ast_back);
     }
-    switch (reference_param_binding(pt, *f.type, f.cat, *st, scope,
-                                    param_scope)) {
-    case ReferenceParamAnswer::Binds: return BindingAnswer::Binds;
-    case ReferenceParamAnswer::Refuses: return BindingAnswer::Refuses;
-    case ReferenceParamAnswer::Unknown: break;
-    }
-    return BindingAnswer::Unknown;
+    const int r = argument_standard_rank(*at, pt, cat, *st, scope,
+                                         param_scope);
+    return r < 0 ? -1 : r;
 }
 
 // refbind S5 (#2275) — contract in lower_internal.h.
@@ -4160,6 +4261,11 @@ SemanticBindingVeto Lowerer::binding_veto(
             case TypeKind::Bool: shape.kind = IrOperandShape::Kind::Bool; break;
             case TypeKind::Float: shape.kind = IrOperandShape::Kind::Floating; break;
             case TypeKind::Pointer: shape.kind = IrOperandShape::Kind::Pointer; break;
+            // #2593 — an array operand meets a non-reference parameter
+            // decayed ([conv.array]). `argument_binding_type` finds its
+            // ArrayType at odds with this shape (so no reference verdict
+            // rests on it, as before); `standard_rank` ranks it.
+            case TypeKind::Array: shape.kind = IrOperandShape::Kind::Pointer; break;
             default: break;
             }
         }
@@ -4436,9 +4542,10 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         veto_store = binding_veto(veto_args, veto_irs);
         veto = &veto_store;
     }
+    bool tied = false;   // #2593
     out.ctor = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/false, allow_explicit, &arg_is_null,
-        brace_elems, /*arg_is_const=*/nullptr, veto);
+        brace_elems, /*arg_is_const=*/nullptr, veto, &tied);
     // The ctor the unfiltered pick would have crowned, when the
     // filtered one found nothing because it is `explicit`. Kept so the
     // program is diagnosed rather than silently falling through to the
@@ -4560,10 +4667,12 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // #1071 — the explicit filter follows the candidate here too;
         // a user-defined conversion feeding an `explicit` ctor is no
         // more reachable from copy-initialisation than a direct match.
+        bool udc_tied = false;
         out.ctor = callable_select::pick_constructor_by_types(
         module_->target.info, cls, arg_types, /*allow_udc=*/true, allow_explicit,
-            &arg_is_null, brace_elems, arg_is_const, veto);
+            &arg_is_null, brace_elems, arg_is_const, veto, &udc_tied);
         out.needs_conversion = out.ctor != nullptr;
+        tied = tied || udc_tied;
     } else if (!out.ctor) {
         // What the leg WOULD have crowned: the program's only route
         // was the two-conversion one, so it is ill-formed — say so
@@ -4621,6 +4730,7 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         && holder_args.size() == arg_irs.size()) {
         report_no_viable_ctor(cls, arg_irs, holder_args, loc_src);
     }
+    out.ambiguous = !out.ctor && tied;
     return out;
 }
 

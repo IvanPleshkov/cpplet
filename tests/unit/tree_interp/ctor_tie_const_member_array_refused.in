@@ -1,0 +1,14 @@
+// #2593 round 3 — a member ARRAY reached through a const object keeps
+// the object's const ([expr.ref]/6.2): `cs.buf` is `const char[8]`, so
+// only `Y(const char*)` is viable (clang: 1). cpplet's operand type does
+// not carry that const yet (the #2586 follow-up), so the constructor
+// tie-break must NOT rank the array as `char[8]` and crown `Y(char*)`:
+// the tie stays loud. When the cv reaches the operand type, re-bless
+// this to exit 42.
+struct S { char buf[8] = {}; };
+struct Y { int k; Y(const char*) : k(1) {} Y(char*, int = 0) : k(2) {} };
+int main() {
+    const S cs{};
+    Y c(cs.buf);
+    return c.k == 1 ? 42 : 50;
+}

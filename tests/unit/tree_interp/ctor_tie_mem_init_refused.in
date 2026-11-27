@@ -1,0 +1,10 @@
+// #2593 round 2 — the mem-initializer twin of ctor_tie_new_refused:
+// `x(5)` ties `X(int)` and `X(int, int = 0)` (ambiguous). The member
+// used to stay unconstructed, silently; the prologue must refuse.
+int g = 0;
+struct X { X(int) { g = 1; } X(int, int = 0) { g = 2; } };
+struct H { X x; H() : x(5) {} };
+int main() {
+    H h;
+    return g + 40;
+}

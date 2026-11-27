@@ -1,0 +1,77 @@
+// #2593 — a constructor whose trailing parameters are filled from default
+// arguments competes on its conversion sequences alone: only the
+// parameters that have arguments take part in ranking ([over.match.viable]/2.3,
+// [over.match.best]/2), so matching the argument count exactly is never a
+// tie-break.
+struct Str { const char* p; Str(const char* s) : p(s) {} };
+
+struct O {
+    int k;
+    O(const Str&) : k(1) {}
+    O(Str&&, int = 0) : k(2) {}
+};
+
+// int vs long vs double: the exact match wins, padded or not.
+struct N {
+    int k;
+    N(long) : k(1) {}
+    N(int, int = 0) : k(2) {}
+    N(double, char = 'a', int = 0) : k(3) {}
+};
+
+// bool from a pointer is worse than any other pointer conversion
+// ([over.ics.rank]/4.1).
+struct P {
+    int k;
+    P(bool) : k(1) {}
+    P(const void*, int = 0) : k(2) {}
+};
+
+// A template and a non-template with the same conversion sequences: the
+// non-template wins ([over.match.best]/2.4) — the padded one here.
+struct Q {
+    int k;
+    template <class T> Q(T) : k(1) {}
+    Q(int, int = 0) : k(2) {}
+};
+
+// Under copy-initialisation an explicit constructor is no candidate.
+struct E {
+    int k;
+    explicit E(int, int = 0) : k(2) {}
+    E(long) : k(1) {}
+};
+
+int main() {
+    O o1("x");                 // same conversion Str(const char*) — /3.2.3
+    if (o1.k != 2) return 50;
+    O o2(Str("y"));            // an rvalue Str binds Str&& — /3.2.3
+    if (o2.k != 2) return 51;
+    Str s("z");
+    O o3(s);                   // an lvalue cannot bind Str&&
+    if (o3.k != 1) return 52;
+    O o4 = Str("w");           // copy-init from a Str prvalue
+    if (o4.k != 2) return 53;
+
+    N n1(5);                   // int: exact for N(int, int = 0)
+    if (n1.k != 2) return 54;
+    N n2(5L);                  // long: exact for N(long)
+    if (n2.k != 1) return 55;
+    N n3(1.5);                 // double: exact for the twice-padded one
+    if (n3.k != 3) return 56;
+
+    int x = 0;
+    P p1(&x);                  // int* -> const void* beats int* -> bool
+    if (p1.k != 2) return 57;
+    P p2(true);
+    if (p2.k != 1) return 58;
+
+    Q q1(7);                   // non-template over template
+    if (q1.k != 2) return 59;
+
+    E e1 = 5;                  // copy-init: only E(long)
+    if (e1.k != 1) return 60;
+    E e2(5);                   // direct-init: E(int, int = 0) is exact
+    if (e2.k != 2) return 61;
+    return 42;
+}

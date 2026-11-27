@@ -1,0 +1,11 @@
+// #2593 round 5 — a `constexpr` array is implicitly const
+// ([dcl.constexpr]/10): `k` is `const char[3]`, so only `Y(const char*)`
+// is viable (clang: 1). The written element type carries no `const`, so
+// the constructor tie-break refuses to rank a `constexpr` declaration:
+// the tie stays loud — never a silent `Y(char*)`.
+struct Y { int k; Y(const char*) : k(1) {} Y(char*, int = 0) : k(2) {} };
+int main() {
+    constexpr char k[3] = "ab";
+    Y y(k);
+    return y.k == 1 ? 42 : 50;
+}

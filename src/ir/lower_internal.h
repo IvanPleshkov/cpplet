@@ -707,6 +707,9 @@ struct SemanticBindingVeto final : callable_select::BindingVeto {
     callable_select::BindingAnswer answer(const Function& fn,
                                           std::size_t arg_idx,
                                           std::size_t param_idx) const override;
+    // #2593 — contract in callable_select.h (`BindingVeto::standard_rank`).
+    int standard_rank(const Function& fn, std::size_t arg_idx,
+                      std::size_t param_idx) const override;
     const Node* parameter_type(const Function& fn, const Variable& pv) const;
 
 private:
@@ -716,6 +719,9 @@ private:
         refbind::Category cat = refbind::Category::Unknown;
     };
     mutable std::vector<ArgFacts> facts_;
+    // The argument's type and category, computed on the first question
+    // about it; null when no verdict may rest on it.
+    const ArgFacts* facts_for(std::size_t arg_idx) const;
     // refbind S6 — the declared type an IMPLICITLY-declared copy / move
     // member would carry (`const X&` / `X&&`, [class.copy.ctor]/7-8,
     // [class.copy.assign]/2-4), built once per Function: it has no
@@ -2169,9 +2175,11 @@ private:
     // `select_init_ctor` builds it — so a heap `new T(…)` and a member
     // constructor call order a `T(int&)` / `T(const int&)` tie by
     // [over.ics.rank]/3.2.6 like a declared object does.
+    // `ambiguous` (#2593): see `pick_constructor_by_types`.
     Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types,
                                const std::vector<const Node*>& arg_asts,
-                               const std::vector<IrNodePtr>& arg_irs);
+                               const std::vector<IrNodePtr>& arg_irs,
+                               bool* ambiguous = nullptr);
     static std::vector<std::size_t> brace_elem_counts(
         const std::vector<const Node*>& arg_asts);
 
@@ -2783,6 +2791,10 @@ private:
         // The pick came from the `allow_udc` leg — the caller must run
         // `maybe_convert_arg_via_ctor` on the arguments for real.
         bool needs_conversion = false;
+        // #2593 — `ctor` is null because the concrete pick TIED (two or
+        // more viable constructors no rule orders) and no later leg
+        // found one: the caller must not construct nothing silently.
+        bool ambiguous = false;
     };
     // `arg_irs` is read only for the #801 `nullptr` exception.
     // The #544 `allow_udc` leg runs on every route since #1873 (the

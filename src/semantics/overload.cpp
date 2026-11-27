@@ -5600,12 +5600,8 @@ int rank_args_vec(const Declaration& cand,
             inferred_view = inferred_local.get();
         }
         const refbind::Category cat = arg_category(*args[i], inferred_view, st, scope);
-        const Node* rank_arg = inferred_view;
-        const Node* rank_param = param_type;
-        by_value_param_views(rank_arg, rank_param);   // #1818
-        int r = conversion_rank(*rank_arg, *rank_param, st, scope,
-                                  param_scope,
-                                  /*allow_udc=*/true, cat);
+        int r = argument_standard_rank(*inferred_view, *param_type, cat, st,
+                                       scope, param_scope);
         if (r == kRankIncompat) return kRankIncompat;
         if (out_ranks) out_ranks->push_back(r);
         total += r;
@@ -13508,7 +13504,9 @@ NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
         }
         break;
     case IrOperandShape::Kind::Pointer:
-        agrees = x->kind == NodeKind::PointerType;
+        // #2593 — a `nullptr` operand lowers to a pointer (`Pointer(Void)`,
+        // #1314) and the ranker types it `BuiltinType(Nullptr)`.
+        agrees = x->kind == NodeKind::PointerType || kw == KeywordId::Nullptr;
         break;
     case IrOperandShape::Kind::Unknown:
         break;
@@ -13579,6 +13577,18 @@ ReferenceParamAnswer reference_param_binding(const Node& param_ref,
         // share cannot take a candidate the IR finds viable out.
         return ReferenceParamAnswer::Unknown;
     }
+}
+
+// #2593 — see overload.h. `rank_args_vec`'s per-argument rank, the one
+// code path both it and the IR constructor picker's tie-break read.
+int argument_standard_rank(const Node& arg_type, const Node& param_type,
+                           refbind::Category category, SymbolTable& st,
+                           const Scope* scope, const Scope* param_scope) {
+    const Node* rank_arg = &arg_type;
+    const Node* rank_param = &param_type;
+    by_value_param_views(rank_arg, rank_param);   // #1818
+    return conversion_rank(*rank_arg, *rank_param, st, scope, param_scope,
+                           /*allow_udc=*/true, category);
 }
 
 // Punctuator → operator-function name. Returns empty for puncts

@@ -1,0 +1,14 @@
+// #2593 round 2 — two pointer conversions no [over.ics.rank] rule
+// orders: `D* -> A*` and `D* -> B*` for two unrelated bases of `D`
+// (clang: ambiguous). Neither the default-filled parameter nor the
+// arity decides it, and `new` must refuse — never construct nothing.
+int g = 0;
+struct A { int a = 0; };
+struct B { int b = 0; };
+struct D : A, B { int d = 0; };
+struct X { X(A*) { g = 1; } X(B*, int = 0) { g = 2; } };
+int main() {
+    D d;
+    new X(&d);
+    return g + 40;
+}

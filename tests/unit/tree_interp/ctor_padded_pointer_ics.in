@@ -1,0 +1,125 @@
+// #2593 round 2 — a constructor whose trailing parameters are default-
+// filled ranks on its conversion sequences alone, and the pointer
+// orderings the constructor scorer's one pointer band flattens are the
+// ones a function call ranks by ([over.ics.rank]): the pointee cv
+// (/3.2.5), `B*` over `void*` (/4.4.2), the nearer base (/4.4.3), and
+// `nullptr -> nullptr_t` (identity) over `nullptr -> T*`. Each pair is
+// checked in BOTH orientations — with the better candidate exact-arity
+// and with it default-padded — and through every construction route.
+typedef decltype(nullptr) nullptr_t;
+struct Base { int b = 0; };
+struct Mid : Base { int m = 0; };
+struct Der : Mid { int d = 0; };
+
+int g = 0;
+
+// /3.2.5 — `int* -> int*` beats `int* -> const int*`.
+struct P1 { int k; P1(const int*) : k(1) {} P1(int*, int = 0) : k(2) {} };
+struct P2 { int k; P2(int*) : k(2) {} P2(const int*, int = 0) : k(1) {} };
+// No defaults at all: the same pair, same arity.
+struct P3 { P3(int*) { g = 2; } P3(const int*) { g = 1; } };
+// /4.4.2 — `Der* -> Base*` beats `Der* -> void*`.
+struct Q1 { int k; Q1(void*) : k(1) {} Q1(Base*, int = 0) : k(2) {} };
+struct Q2 { int k; Q2(Base*) : k(2) {} Q2(void*, int = 0) : k(1) {} };
+// /4.4.3 — `Der* -> Mid*` beats `Der* -> Base*`.
+struct Q3 { int k; Q3(Base*) : k(1) {} Q3(Mid*, int = 0) : k(2) {} };
+struct Q4 { int k; Q4(Mid*) : k(2) {} Q4(Base*, int = 0) : k(1) {} };
+// `nullptr -> nullptr_t` is the identity.
+struct V1 { int k; V1(int*) : k(1) {} V1(nullptr_t, int = 0) : k(2) {} };
+struct V2 { int k; V2(nullptr_t) : k(2) {} V2(int*, int = 0) : k(1) {} };
+// A `const int*` argument: only the `const int*` parameter is viable.
+struct C1 { int k; C1(int*) : k(1) {} C1(const int*, int = 0) : k(2) {} };
+// A `const Der*` argument: `Base*` / `void*` are not viable.
+struct C2 { int k; C2(Base*) : k(1) {} C2(const void*, int = 0) : k(2) {} };
+
+// An ARRAY argument decays (an Exact-rank lvalue transformation), so
+// the pointee cv decides as for a pointer: `char[4] -> char*` beats
+// `char[4] -> const char*`; a string literal reaches only the latter.
+struct A1 { int k; A1(char*) : k(1) {} A1(const char*, int = 0) : k(2) {} };
+struct A2 { int k; A2(const char*) : k(1) {} A2(char*, int = 0) : k(2) {} };
+struct A3 { int k; A3(int*) : k(1) {} A3(const int*, int = 0) : k(2) {} };
+struct A4 { int k; A4(const int*) : k(1) {} A4(int*, int = 0) : k(2) {} };
+struct Str {
+    int k;
+    Str(char*) : k(1) {}
+    Str(const char*, unsigned long = 0) : k(2) {}
+};
+
+// The other construction routes, on P2.
+struct HoldsP2 { P2 p; HoldsP2(int* q) : p(q) {} };
+int takeP2(P2 p) { return p.k; }
+
+int main() {
+    int i = 0;
+    const int ci = 0;
+    Der d;
+    const Der cd;
+
+    P1 p1(&i);
+    if (p1.k != 2) return 50;
+    P2 p2(&i);
+    if (p2.k != 2) return 51;
+    P1 p1c(&ci);                 // only P1(const int*) is viable
+    if (p1c.k != 1) return 52;
+    new P3(&i);
+    if (g != 2) return 53;
+
+    Q1 q1(&d);
+    if (q1.k != 2) return 54;
+    Q2 q2(&d);
+    if (q2.k != 2) return 55;
+    Q3 q3(&d);
+    if (q3.k != 2) return 56;
+    Q4 q4(&d);
+    if (q4.k != 2) return 57;
+
+    V1 v1(nullptr);
+    if (v1.k != 2) return 58;
+    V2 v2(nullptr);
+    if (v2.k != 2) return 59;
+
+    C1 c1(&ci);
+    if (c1.k != 2) return 60;
+    C2 c2(&cd);
+    if (c2.k != 2) return 61;
+
+    // new, a mem-initializer, copy-initialisation, a by-value argument,
+    // list-initialisation.
+    P2* hp = new P2(&i);
+    if (hp->k != 2) return 62;
+    delete hp;
+    HoldsP2 h(&i);
+    if (h.p.k != 2) return 63;
+    P2 pc = &i;
+    if (pc.k != 2) return 64;
+    if (takeP2(&i) != 2) return 65;
+    P2 pl{&i};
+    if (pl.k != 2) return 66;
+    Q4* hq = new Q4(&d);
+    if (hq->k != 2) return 67;
+    delete hq;
+
+    char buf[4] = "ab";
+    A1 a1(buf);
+    if (a1.k != 1) return 68;
+    A2 a2(buf);
+    if (a2.k != 2) return 69;
+    A2 a2l("lit");               // only A2(const char*) is viable
+    if (a2l.k != 1) return 70;
+    int arr[4] = {};
+    A3 a3(arr);
+    if (a3.k != 1) return 71;
+    A3* ha3 = new A3(arr);
+    if (ha3->k != 1) return 72;
+    delete ha3;
+    A4 a4(arr);
+    if (a4.k != 2) return 73;
+    const int carr[2] = {1, 2};
+    A3 a3c(carr);                // only A3(const int*, int = 0) is viable
+    if (a3c.k != 2) return 74;
+    Str s1(buf);
+    if (s1.k != 1) return 75;
+    Str s2("lit");
+    if (s2.k != 2) return 76;
+    return 42;
+}

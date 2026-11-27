@@ -1900,6 +1900,20 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 block->children.push_back(std::move(stmt));
                 continue;
             }
+            // #2593 — the pick TIED: two or more viable constructors that
+            // no rule orders ([over.match.best]/2: the call is ambiguous).
+            // The fallbacks below construct nothing (or copy bits), so
+            // the member stayed unconstructed SILENTLY; say so instead,
+            // like the declared-only refusal above.
+            if (!mem_pick.ctor && mem_pick.ambiguous) {
+                auto stmt = make_node(IrKind::ExprStmt, *c);
+                stmt->children.push_back(hard_placeholder(
+                    *c, "mem-initializer: call to constructor of "
+                            + std::string(field_cls->name)
+                            + " is ambiguous"));
+                block->children.push_back(std::move(stmt));
+                continue;
+            }
             // No matching ctor (aggregate / trivially-copyable /
             // class-template instance whose copy ctor isn't
             // materialised). Fall back to a bitwise field

@@ -1,0 +1,10 @@
+// #2593 round 2 — `X(int)` and `X(int, int = 0)` tie for `new X(5)`: the
+// call is ambiguous ([over.match.best]/2 — a default-filled parameter
+// takes no part in ranking). The heap route used to allocate and
+// construct NOTHING, silently; it must refuse instead.
+int g = 0;
+struct X { X(int) { g = 1; } X(int, int = 0) { g = 2; } };
+int main() {
+    new X(5);
+    return g + 40;
+}

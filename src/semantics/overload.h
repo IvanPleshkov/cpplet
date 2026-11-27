@@ -374,6 +374,18 @@ ReferenceParamAnswer reference_param_binding(const Node& param_ref,
                                              SymbolTable& st,
                                              const Scope* scope,
                                              const Scope* param_scope);
+// #2593 — the rank `rank_args_vec` gives ONE argument of type `arg_type`
+// and category `category` at the parameter declared `param_type`: the
+// by-value top-level cv views (#1818) and `conversion_rank`, the very
+// code path a function call ranks through. Lower is better; -1 = not
+// convertible. Ranks of two candidates' parameters for the SAME
+// argument compare directly ([over.ics.rank]: `int* -> int*` Exact
+// beats `int* -> const int*` (/3.2.5), `D* -> B*` beats `D* -> void*`
+// (/4.4.2), `nullptr -> nullptr_t` Exact beats `nullptr -> T*`). The
+// IR constructor picker asks it through `BindingVeto::standard_rank`.
+int argument_standard_rank(const Node& arg_type, const Node& param_type,
+                           refbind::Category category, SymbolTable& st,
+                           const Scope* scope, const Scope* param_scope);
 
 // #1939 — the user-defined leg of `is_convertible` ([meta.rel]/5):
 // the ONE best non-explicit conversion function of `from_cls` callable

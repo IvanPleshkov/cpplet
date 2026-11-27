@@ -1,0 +1,14 @@
+// #2593 round 5 — a structured binding to a member array of a const
+// object names a `const char[4]` lvalue, so only `Y(const char*)` is
+// viable (clang: 1). The constructor tie-break ranks an array only by
+// the type its declaration WRITES, and a binding writes none: the tie
+// stays loud — never a silent `Y(char*)`. Re-bless to exit 42 once the
+// operand type carries the binding's cv.
+struct S { char buf[4] = {}; };
+struct Y { int k; Y(const char*) : k(1) {} Y(char*, int = 0) : k(2) {} };
+int main() {
+    const S cs{};
+    const auto& [bb] = cs;
+    Y y(bb);
+    return y.k == 1 ? 42 : 50;
+}

@@ -1,0 +1,12 @@
+// #2593 round 3 — ctor_tie_const_member_array_refused with no default
+// argument at all: `Y(const char*)` vs `Y(char*)` from `cs.buf`
+// (`const char[8]`, clang: 1). Until the operand type carries the
+// object's const (the #2586 follow-up) the tie stays loud — never a
+// silent `Y(char*)`; re-bless to exit 42 then.
+struct S { char buf[8] = {}; };
+struct Y { int k; Y(const char*) : k(1) {} Y(char*) : k(2) {} };
+int main() {
+    const S cs{};
+    Y c(cs.buf);
+    return c.k == 1 ? 42 : 50;
+}

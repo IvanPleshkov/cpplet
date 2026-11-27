@@ -157,7 +157,9 @@
 //          "never crown a template-ctor instance here"); the
 //          opt-in #544 user-defined-conversion rank IS 0, and is
 //          therefore below every direct accept and kept away from
-//          template instances explicitly; exact-arity +1 bonus;
+//          template instances explicitly; +1 for a candidate that
+//          reaches no ellipsis ([over.ics.rank]/2 — never an arity
+//          bonus, #2593);
 //          strict-best else nullptr (tie == ambiguous).
 //        - the method re-pick scorer (site 6): value-category
 //          +10/+5 with a hard reject of `T&&` param vs lvalue arg;
@@ -419,6 +421,18 @@ struct BindingVeto {
     bool refuses(const Function& ctor, std::size_t arg_idx) const {
         return answer(ctor, arg_idx, arg_idx + 1) == BindingAnswer::Refuses;
     }
+    // #2593 — the semantic rank of argument `arg_idx` at the BY-VALUE
+    // non-class parameter `fn.params[param_idx]`: overload.cpp's
+    // `argument_standard_rank`, the rank a function call gives it (lower
+    // is better, -1 = not convertible), or `kRankUnknown`. The scorer's
+    // bands flatten what it orders — the pointee cv (/3.2.5), `B*` vs
+    // `void*` (/4.4.2), `nullptr_t` vs `T*` — so the constructor
+    // picker's tie-break asks it instead of growing a ranking of its own.
+    static constexpr int kRankUnknown = -2;
+    virtual int standard_rank(const Function&, std::size_t,
+                              std::size_t) const {
+        return kRankUnknown;
+    }
 };
 
 // #2497 — [dcl.init.ref]/5 for an argument known to be a CONST glvalue
@@ -535,7 +549,8 @@ bool class_is_base_of(const Class* base, const Class* derived);
 
 // Site 3 — type-scored ctor pick: arity window via
 // ctor_trailing_defaults, per-arg ctor_param_score, CB-155
-// template-instance exact-match rule, exact-arity +1 bonus;
+// template-instance exact-match rule, +1 for a candidate that
+// reaches no ellipsis (#2593: arity itself never ranks);
 // strict best or nullptr on tie. See `ctor_param_score` for
 // `allow_udc`.
 //
@@ -554,6 +569,9 @@ bool class_is_base_of(const Class* base, const Class* derived);
 // braced-init-list argument (0 for any other argument, and for `{}`):
 // a list of two or more elements rejects a scalar / pointer parameter
 // ([over.ics.list]/10). Omitted, or shorter, means "not a list".
+// `ambiguous` (#2593), when given, is set to whether the null answer is
+// a TIE of two or more viable candidates no rule orders — the fact a
+// route needs to refuse loudly instead of constructing nothing.
 Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                     const std::vector<TypePtr>& arg_types,
                                     bool allow_udc = false,
@@ -564,7 +582,8 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                                         arg_brace_elems = nullptr,
                                     const std::vector<bool>* arg_is_const
                                         = nullptr,
-                                    const BindingVeto* veto = nullptr);
+                                    const BindingVeto* veto = nullptr,
+                                    bool* ambiguous = nullptr);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later
