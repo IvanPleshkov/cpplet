@@ -1,0 +1,87 @@
+// #2645 — [expr.cond]/4.3: one arm of class type `O`, the other of an
+// UNRELATED class type `N` that converts to `O` (a non-explicit
+// converting constructor `O(N)`, or `N`'s own `operator O()`). The
+// other direction cannot be formed, so the `N` arm is converted and the
+// conditional is a prvalue `O`. cpplet stored the raw `N` object into
+// the `O` result ("a N value stored into an object of type O").
+struct N { int k = 7; };
+struct O {
+    bool on;
+    int v;
+    O(N n) : on(false), v(n.k) {}
+    O(int x) : on(true), v(x) {}
+};
+
+// The conversion-FUNCTION leg: `M` makes an `O` itself.
+struct M {
+    int w;
+    operator O() const { return O(w * 2); }
+};
+
+// A class with a non-trivial copy, so a bitwise image would show.
+struct S {
+    int* p;
+    S(int x) : p(new int(x)) {}
+    S(const S& o) : p(new int(*o.p)) {}
+    ~S() { delete p; }
+};
+struct T { int t; };
+struct R {
+    S s;
+    R(T t) : s(t.t + 100) {}
+    R(int x) : s(x) {}
+};
+
+O ret_then(bool c) { return c ? O(5) : N{}; }
+O ret_else(bool c) { return c ? N{} : O(5); }
+O ret_fn(bool c) { return c ? M{4} : O(5); }
+int by_value(O o) { return o.on ? o.v : -o.v; }
+int by_cref(const O& o) { return o.on ? o.v : -o.v; }
+
+struct Holder {
+    O o;
+    Holder(bool c, N n) : o(c ? O(9) : n) {}
+};
+
+int main() {
+    O a = ret_then(true), b = ret_then(false);
+    if (!a.on || a.v != 5) return 50;
+    if (b.on || b.v != 7) return 51;
+    O c = ret_else(true), d = ret_else(false);
+    if (c.on || c.v != 7) return 52;
+    if (!d.on || d.v != 5) return 53;
+    // lvalue arms, as an initializer.
+    N n{3};
+    O o(1);
+    bool k = false;
+    O e = k ? o : n;
+    if (e.on || e.v != 3) return 54;
+    O f = !k ? o : n;
+    if (!f.on || f.v != 1) return 55;
+    // nested conditionals.
+    O g = k ? O(2) : (k ? n : N{11});
+    if (g.on || g.v != 11) return 56;
+    O h = k ? n : !k ? O(12) : N{};
+    if (!h.on || h.v != 12) return 57;
+    // as a call argument, by value and by const reference.
+    if (by_value(k ? O(4) : n) != -3) return 58;
+    if (by_cref(k ? n : O(6)) != 6) return 59;
+    if (by_cref(!k ? n : O(6)) != -3) return 60;
+    // in a member initializer.
+    Holder h1(true, n), h2(false, n);
+    if (!h1.o.on || h1.o.v != 9) return 61;
+    if (h2.o.on || h2.o.v != 3) return 62;
+    // the conversion-function leg.
+    O i = ret_fn(true), j = ret_fn(false);
+    if (!i.on || i.v != 8) return 63;
+    if (!j.on || j.v != 5) return 64;
+    // a class with an owning copy: the converted arm is constructed into
+    // the result, the lvalue arm copied.
+    R r0(1);
+    T t{2};
+    R r1 = k ? r0 : t;
+    R r2 = !k ? r0 : t;
+    if (*r1.s.p != 102) return 65;
+    if (*r2.s.p != 1 || r2.s.p == r0.s.p) return 66;
+    return 42;
+}

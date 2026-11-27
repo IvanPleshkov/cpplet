@@ -3669,6 +3669,19 @@ private:
     // conditional's consumer decides its form).
     IrNodePtr own_conditional_arm(IrNodePtr val, TypePtr target,
                                   const Node& src);
+    // #2645 — [expr.cond]/4.3.3 for two operands of DIFFERENT,
+    // unrelated class types (`c ? O(5) : N{}` with `O(N)`, `p ?
+    // optional<K>(…) : nullopt`): an implicit conversion sequence is
+    // attempted from each operand to the other's type, asked of the AST
+    // through `user_conversion_exists` — the predicate `infer_type`'s
+    // TernaryExpr arm types the same conditional with — and the one
+    // formable direction converts that arm (a non-explicit converting
+    // constructor, else the source's conversion function); both
+    // formable is diagnosed as ambiguous. Base/derived pairs are 4.3.1
+    // / 4.3.2's and are left alone, as is "neither" (/6).
+    void convert_class_conditional_arms(const Node& n, IrNodePtr& then_arm,
+                                        IrNodePtr& else_arm, TypePtr then_t,
+                                        TypePtr else_t);
     // #1050 B6 — `New` modes 2 / 5 copy `children[0]`'s value into the
     // freshly allocated cell (#1047), so the heap object is that
     // value's one owner: `own_into(.., NewInit, ConsumerOwns)` asked for

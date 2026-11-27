@@ -238,6 +238,101 @@ IrNodePtr Lowerer::try_lower_udl(const Node& n) {
     return call;
 }
 
+// #2645 — see lower_internal.h.
+void Lowerer::convert_class_conditional_arms(const Node& n,
+                                             IrNodePtr& then_arm,
+                                             IrNodePtr& else_arm,
+                                             TypePtr then_t, TypePtr else_t) {
+    if (!then_t || !else_t || !then_t->class_def || !else_t->class_def
+        || then_t->class_def == else_t->class_def) {
+        return;
+    }
+    {
+        // [expr.cond]/4.3.1-4.3.2: a base/derived pair is a slice, not
+        // this leg.
+        std::vector<std::size_t> path;
+        bool ambig = false;
+        if (path_to_subobject(then_t->class_def, else_t->class_def, path,
+                              ambig)
+            || ambig) {
+            return;
+        }
+        if (path_to_subobject(else_t->class_def, then_t->class_def, path,
+                              ambig)
+            || ambig) {
+            return;
+        }
+    }
+    const Node& then_ast = *n.children[1];
+    const Node& else_ast = *n.children[2];
+    NodePtr then_ty = infer_type(then_ast, st_, current_scope_, &reg_);
+    NodePtr else_ty = infer_type(else_ast, st_, current_scope_, &reg_);
+    // An arm's category is read off its expression below; its type is
+    // the referent's ([expr.type]/1).
+    const auto peel_ref = [](NodePtr& t) {
+        if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()
+            && t->children[0]) {
+            NodePtr inner = std::move(t->children[0]);
+            t = std::move(inner);
+        }
+    };
+    peel_ref(then_ty);
+    peel_ref(else_ty);
+    if (!then_ty || !else_ty) return;
+    const Declaration* then_cls =
+        class_decl_for_type(*then_ty, st_, current_scope_, &reg_);
+    const Declaration* else_cls =
+        class_decl_for_type(*else_ty, st_, current_scope_, &reg_);
+    if (!then_cls || !else_cls || then_cls == else_cls) return;
+    // [expr.cond]/4: "can E1 be implicitly converted to T2" — the
+    // source expression's category and constness pick the conversion
+    // function's object parameter; a constructor ignores them unless it
+    // binds a reference. One-sided: false for a shape it cannot read.
+    const auto convertible = [&](const Node& from_ty,
+                                 const Declaration* from_cls,
+                                 const Node& from_ex, const Node& to_ty,
+                                 const Declaration* to_cls) {
+        bool undecided = false;
+        const bool yes = user_conversion_exists(
+            from_ty, from_cls, to_ty, to_cls, st_, current_scope_,
+            value_category::is_lvalue_expr_shape(from_ex),
+            value_category::is_const_qualified_type(&from_ty),
+            /*to_lvalue_ref=*/false, /*allow_explicit=*/false, nullptr,
+            /*ranking=*/false, nullptr, nullptr, nullptr, &undecided);
+        return yes && !undecided;
+    };
+    const bool else_to_then =
+        convertible(*else_ty, else_cls, else_ast, *then_ty, then_cls);
+    const bool then_to_else =
+        convertible(*then_ty, then_cls, then_ast, *else_ty, else_cls);
+    if (else_to_then && then_to_else) {
+        std::string msg = "conditional expression is ambiguous: '";
+        msg.append(then_t->class_def->name.data(),
+                   then_t->class_def->name.size());
+        msg += "' and '";
+        msg.append(else_t->class_def->name.data(),
+                   else_t->class_def->name.size());
+        msg += "' can each be converted to the other";
+        report_lowering_error(diag_loc(n), std::move(msg));
+        return;
+    }
+    if (!else_to_then && !then_to_else) return;
+    IrNodePtr& src = else_to_then ? else_arm : then_arm;
+    const Node& src_ast = else_to_then ? else_ast : then_ast;
+    TypePtr target = else_to_then ? then_t : else_t;
+    // Copy-initialisation of a prvalue `T2` ([expr.cond]/4.3.3): the
+    // converting constructor first, the source's own conversion
+    // function when no constructor converts (a declined attempt hands
+    // the arm back unchanged).
+    if (maybe_convert_arg_via_ctor(src, target, src_ast,
+                                   /*bind_reference=*/false,
+                                   /*allow_class_arg=*/true)) {
+        return;
+    }
+    convert_via_source_conversion_fn(src, target, src_ast, ConvInit::Copy,
+                                     &src_ast);
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
     // #2194 — stop before the legacy arrow loops, and use the normal
     // reachability-aware diagnostic funnel for eagerly created bodies.
@@ -2161,6 +2256,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                                        /*bind_reference=*/false);
                         }
                     }
+                } else if (tc && ec && tc->class_def != ec->class_def) {
+                    convert_class_conditional_arms(n, then_lv, else_lv, tc,
+                                                   ec);
                 }
             }
             auto arm_is_glvalue = [](const IrNode* arm) {

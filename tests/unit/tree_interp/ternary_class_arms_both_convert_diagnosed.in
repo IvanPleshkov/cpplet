@@ -1,0 +1,10 @@
+// #2645 — [expr.cond]/4.3: when each class operand can be implicitly
+// converted to the other's type (`O(N)` and `N(const O&)`), the
+// conditional is ill-formed ("ambiguous"); clang rejects it. cpplet used
+// to accept it silently.
+struct O;
+struct N { int k; N(int x) : k(x) {} N(const O&); };
+struct O { int v; O(int x) : v(x) {} O(N n) : v(n.k) {} };
+N::N(const O& o) : k(o.v) {}
+int f(bool c) { O o(1); N n(2); return (c ? o : n).v; }
+int main() { return f(true) == 1 ? 42 : 50; }

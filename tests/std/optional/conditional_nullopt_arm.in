@@ -1,0 +1,51 @@
+// #2645 — [expr.cond]/4.3: `p ? std::optional<K>(…) : std::nullopt`.
+// The arms are two DIFFERENT class types; `nullopt_t` converts to
+// `optional<K>` through the non-explicit `optional(nullopt_t)` and not
+// the other way, so the `nullopt` arm is converted and the conditional
+// is a prvalue `optional<K>`. cpplet never converted it: the result
+// object's engaged flag was never written ("read of uninitialised
+// memory: the `bool` at offset 11 …"). The shape cpplet's own
+// fold_constants.cpp `nttp_parameter_int_kind` returns (#2048).
+#include <optional>
+
+enum class K : unsigned char { A, B };
+
+std::optional<K> pick(const int* p) {
+    return p ? std::optional<K>(K::B) : std::nullopt;
+}
+std::optional<K> pick_rev(const int* p) {
+    return !p ? std::nullopt : std::optional<K>(K::A);
+}
+int take(std::optional<int> o) { return o ? *o : -1; }
+int take_ref(const std::optional<int>& o) { return o ? *o : -1; }
+struct H {
+    std::optional<int> m;
+    H(bool c) : m(c ? std::optional<int>(3) : std::nullopt) {}
+};
+
+int main() {
+    int x = 1;
+    std::optional<K> a = pick(&x), b = pick(nullptr);
+    if (!a || *a != K::B) return 50;
+    if (b) return 51;
+    std::optional<K> c = pick_rev(&x), d = pick_rev(nullptr);
+    if (!c || *c != K::A) return 52;
+    if (d) return 53;
+    bool k = false;
+    // as a by-value and a const& argument, arms in both orders.
+    if (take(k ? std::optional<int>(4) : std::nullopt) != -1) return 54;
+    if (take(!k ? std::optional<int>(4) : std::nullopt) != 4) return 55;
+    if (take_ref(!k ? std::nullopt : std::optional<int>(6)) != -1) return 56;
+    if (take_ref(k ? std::nullopt : std::optional<int>(6)) != 6) return 57;
+    // in a member initializer.
+    H h1(true), h2(false);
+    if (!h1.m || *h1.m != 3 || h2.m) return 58;
+    // nested, as an initializer.
+    std::optional<int> e =
+        k ? std::optional<int>(1) : (k ? std::nullopt : std::optional<int>(2));
+    if (!e || *e != 2) return 59;
+    std::optional<int> f = k ? std::nullopt : !k ? std::nullopt
+                                                 : std::optional<int>(8);
+    if (f) return 60;
+    return 42;
+}

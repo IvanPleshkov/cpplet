@@ -1,0 +1,32 @@
+// #2645 — [expr.cond]/4.3 with REFERENCE-returning and const arms: an
+// `N&` / `const N&` call or a const lvalue `N` converted to `O` by
+// `O(const N&)`, and a `const P&` converted by `P::operator O() const`.
+// The other direction cannot be formed, so the non-`O` arm converts.
+struct N { int k; };
+struct O {
+    int v;
+    O(int x) : v(x) {}
+    O(const N& n) : v(n.k + 10) {}
+};
+struct P { int w; operator O() const { return O(w * 3); } };
+struct Box {
+    N n{5};
+    const P p{7};
+    N& get() { return n; }
+    const N& cget() const { return n; }
+    const P& pget() const { return p; }
+};
+int main() {
+    Box b;
+    bool k = false;
+    O a = k ? O(1) : b.get();
+    if (a.v != 15) return 50;
+    O c = !k ? b.cget() : O(2);
+    if (c.v != 15) return 51;
+    O d = k ? O(1) : b.pget();
+    if (d.v != 21) return 52;
+    const N cn{8};
+    O e = k ? O(1) : cn;
+    if (e.v != 18) return 53;
+    return 42;
+}
