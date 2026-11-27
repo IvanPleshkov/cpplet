@@ -5,10 +5,12 @@
 //
 // cpplet's cooperative scheduler switches threads only at sync
 // intrinsics, so every atomic operation runs without pre-emption and
-// without any lock — genuinely lock-free (what `is_lock_free()` answers).
-// The answer by type is therefore the target's own: the target layer's
+// without any lock. The answer is nevertheless the TARGET's — what a
+// program compiled for it observes: the target layer's
 // `__GCC_ATOMIC_*_LOCK_FREE`, 2 for every size its atomic instructions
-// cover (design §3.2).
+// cover (design §3.2), and `is_lock_free()` answers the same (#2576: an
+// object of a size the target's instructions do not cover is not
+// lock-free there, as g++ / libatomic say).
 
 #include "cstddef"
 

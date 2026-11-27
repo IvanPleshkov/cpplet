@@ -1,0 +1,42 @@
+// #2576: `atomic<T>::is_lock_free()` answers what the TARGET's atomic
+// instructions cover, as `is_always_lock_free` does — an object of 32
+// bytes, or of 3, is not lock-free on any target (g++ / libatomic alike);
+// one of 1 / 2 / 4 / 8 bytes is.
+
+#include <atomic>
+
+struct B32 { char c[32]; };
+struct B3 { char c[3]; };
+
+int main() {
+    std::atomic<B32> big;
+    // 50: a 32-byte object is not lock-free
+    if (big.is_lock_free()) return 50;
+    // 51: is_lock_free() agrees with is_always_lock_free
+    if (big.is_lock_free() != std::atomic<B32>::is_always_lock_free) return 51;
+    std::atomic<B3> odd;
+    // 52: a 3-byte object is not lock-free (libstdc++: its atomic stays 3
+    // bytes; libc++ pads `_Atomic(B3)` to 4 and answers true)
+    if (odd.is_lock_free() || std::atomic<B3>::is_always_lock_free) return 52;
+    volatile std::atomic<B32> vbig;
+    // 53: the volatile overload answers alike
+    if (vbig.is_lock_free()) return 53;
+
+    std::atomic<int> i{0};
+    std::atomic<char> c{0};
+    std::atomic<long long> ll{0};
+    std::atomic<int*> p{nullptr};
+    std::atomic<double> d{0.0};
+    // 54: the scalar sizes the target's instructions cover are lock-free
+    if (!i.is_lock_free() || !c.is_lock_free() || !ll.is_lock_free() || !p.is_lock_free() || !d.is_lock_free()) return 54;
+
+    B32 obj{};
+    std::atomic_ref<B32> r(obj);
+    // 55: atomic_ref follows the same rule
+    if (r.is_lock_free()) return 55;
+    int n = 0;
+    std::atomic_ref<int> ri(n);
+    // 56: ... and an atomic_ref<int> is lock-free
+    if (!ri.is_lock_free()) return 56;
+    return 42;
+}

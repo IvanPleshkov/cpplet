@@ -55,8 +55,11 @@ struct atomic {
     // intrinsics; every other operation is atomic by construction. SC is
     // therefore the only memory order we have to model — the order
     // arguments are accepted for source compatibility but ignored.
-    bool is_lock_free() const noexcept { return true; }
-    bool is_lock_free() const volatile noexcept { return true; }
+    // `is_lock_free()` answers what the target's atomic instructions cover
+    // (#2576): an object of a size they do not, `atomic<char[32]>`, is not
+    // lock-free on the target even though no lock is ever taken here.
+    bool is_lock_free() const noexcept { return is_always_lock_free; }
+    bool is_lock_free() const volatile noexcept { return is_always_lock_free; }
     void store(T desired, memory_order = memory_order_seq_cst) noexcept { value_ = desired; }
     void store(T desired, memory_order = memory_order_seq_cst) volatile noexcept { value_ = desired; }
     T load(memory_order = memory_order_seq_cst) const noexcept { return value_; }
@@ -171,8 +174,8 @@ struct atomic<T*> {
     atomic& operator=(const atomic&) = delete;
     atomic& operator=(const atomic&) volatile = delete;
 
-    bool is_lock_free() const noexcept          { return true; }
-    bool is_lock_free() const volatile noexcept { return true; }
+    bool is_lock_free() const noexcept          { return is_always_lock_free; }
+    bool is_lock_free() const volatile noexcept { return is_always_lock_free; }
     void store(T* desired, memory_order = memory_order_seq_cst) noexcept          { value_ = desired; }
     void store(T* desired, memory_order = memory_order_seq_cst) volatile noexcept { value_ = desired; }
     T* load(memory_order = memory_order_seq_cst) const noexcept          { return value_; }
@@ -240,7 +243,7 @@ template<> struct atomic<FP> { \
     constexpr atomic(FP d) noexcept : value_(d) {} \
     atomic(const atomic&) = delete; \
     atomic& operator=(const atomic&) = delete; \
-    bool is_lock_free() const noexcept { return true; } \
+    bool is_lock_free() const noexcept { return is_always_lock_free; } \
     void store(FP desired, memory_order = memory_order_seq_cst) noexcept { value_ = desired; } \
     FP load(memory_order = memory_order_seq_cst) const noexcept { return value_; } \
     operator FP() const noexcept { return load(); } \
@@ -344,7 +347,7 @@ struct __atomic_ref_base {
     explicit __atomic_ref_base(T& r) noexcept : p_(&r) {}
     __atomic_ref_base(const __atomic_ref_base&) noexcept = default;
     __atomic_ref_base& operator=(const __atomic_ref_base&) = delete;
-    bool is_lock_free() const noexcept { return true; }
+    bool is_lock_free() const noexcept { return is_always_lock_free; }
     void store(T desired, memory_order = memory_order_seq_cst) const noexcept { *p_ = desired; }
     T load(memory_order = memory_order_seq_cst) const noexcept { return *p_; }
     T exchange(T desired, memory_order = memory_order_seq_cst) const noexcept {
@@ -448,7 +451,7 @@ struct atomic_ref<T*> {
     atomic_ref& operator=(const atomic_ref&) = delete;
     T* operator=(T* desired) const noexcept { store(desired); return desired; }
     operator T*() const noexcept { return load(); }
-    bool is_lock_free() const noexcept { return true; }
+    bool is_lock_free() const noexcept { return is_always_lock_free; }
     T* load(memory_order = memory_order_seq_cst) const noexcept { return *p_; }
     void store(T* desired, memory_order = memory_order_seq_cst) const noexcept { *p_ = desired; }
     T* exchange(T* desired, memory_order = memory_order_seq_cst) const noexcept {
