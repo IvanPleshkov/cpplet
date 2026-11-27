@@ -1,0 +1,32 @@
+// #1477 item 1 -- more shapes of a conditional over ARRAY arms in a value
+// context: xvalue arrays, mixed categories, calls returning `int(&)[2]`, the
+// same array twice (#1477 F1b), template deduction (T = int*), range-for over
+// the conditional (binds the array, no decay), globals and a comparison.
+int g_a[2] = {1, 2}, g_b[2] = {3, 4};
+int (&ra())[2] { return g_a; }
+int (&rb())[2] { return g_b; }
+template <class T> int second(T p) { return p[1]; }
+int main() {
+    bool t = true, f = false;
+    int a[2] = {1, 2}, b[2] = {3, 4};
+    // 50: xvalue arrays
+    int* x1 = f ? static_cast<int(&&)[2]>(a) : static_cast<int(&&)[2]>(b);
+    if (x1[1] != 4) return 50;
+    int* x2 = t ? a : static_cast<int(&&)[2]>(b);   // 51: mixed category
+    if (x2[0] != 1) return 51;
+    int* x3 = f ? ra() : rb();                   // 52: reference-returning calls
+    if (x3[1] != 4) return 52;
+    int* x4 = t ? a : a;                         // 53: one array twice
+    if (x4[1] != 2) return 53;
+    if (second(f ? a : b) != 4) return 54;       // 54: template, T = int*
+    int s = 0;
+    for (int v : (f ? a : b)) s += v;            // 55: range-for
+    if (s != 7) return 55;
+    int* x5 = t ? ra() : b;                      // 56: call arm + named arm
+    if (x5[1] != 2) return 56;
+    const int* x6 = f ? g_a : g_b;               // 57: globals
+    if (x6[0] != 3) return 57;
+    bool eq = (t ? a : b) == a;                  // 58: comparison consumer
+    if (!eq) return 58;
+    return 42;
+}

@@ -85,14 +85,23 @@ bool to_rvalue_wraps(const IrNode& n) {
     // picks the arm's place, a reference-returning call's included).
     // Evaluated as a bare value it yielded each arm's VALUE form — the
     // bound ADDRESS for an `int& at(int)` arm — so `(c ? at(0) : at(1))
-    // + 1` added to an address. Scalar and pointer conditionals only: a
-    // class one is read by the ownership funnels (`own_conditional_arm`,
-    // `classify_arg`'s Glvalue shape), an array one is never loaded.
+    // + 1` added to an address. Not a class conditional: it is read by
+    // the ownership funnels (`own_conditional_arm`, `classify_arg`'s
+    // Glvalue shape).
+    //
+    // #1477 — an ARRAY one is never LOADED, but it is an lvalue of type
+    // `T[N]` all the same (`c ? a : b` over two `int[2]`, [expr.cond]/4),
+    // so in a value context it undergoes [conv.array] exactly like a
+    // named array: `to_rvalue`'s decay arm builds `&(c ? a : b)[0]`
+    // through the conditional's PLACE. Refused here, the conditional
+    // reached `int* p = …`, `f(int*)`, `+ 1` as the selected array's
+    // VALUE image, read as a null pointer ("Subscript on null pointer").
+    // The conditional itself keeps its array type: `sizeof`, `decltype`
+    // and a reference binding see the array, as [expr.cond]/4 says.
     if (n.kind == IrKind::Ternary) {
         TypePtr t = n.type;
         if (t && t->kind == TypeKind::Reference) t = t->pointee;
-        if (!t || t->kind == TypeKind::Struct || t->kind == TypeKind::Array
-            || t->kind == TypeKind::Void) {
+        if (!t || t->kind == TypeKind::Struct || t->kind == TypeKind::Void) {
             return false;
         }
         return is_glvalue_ternary(n);

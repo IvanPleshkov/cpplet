@@ -1,0 +1,74 @@
+// #1477 item 1 -- [expr.cond]/4 + [conv.array]: a conditional whose arms are
+// ARRAY lvalues of one type is an lvalue of that array type, and in a value
+// context it decays like a named array (`int* p = c ? a : b`, `(c ? a : b)[i]`,
+// `+ 1`, a function argument). Arms of different array types, or an array and
+// a pointer, decay per [expr.cond]/7.3. Before the fix the same-type shape
+// reached its consumer as the array VALUE and read as a null pointer
+// ("Subscript on null pointer") -- the #2048 blocker at builtin_kinds.cpp
+// (two `static constexpr` local enum arrays, checks 56/57).
+enum class K : unsigned char { A, B, C, D, E, F };
+int pick(bool nn) {
+    static constexpr K ku[] = {K::A, K::B, K::C};
+    static constexpr K ks[] = {K::D, K::E, K::F};
+    const K* first = nn ? ku : ks;
+    int s = 0;
+    for (int i = 0; i < 3; ++i) s += static_cast<int>(first[i]);
+    return s;
+}
+struct P { int x; int y; };
+struct S { int a[3]; int b[3]; };
+int sum2(const int* p) { return p[0] + p[1]; }
+int first_of(int (&r)[2]) { return r[0]; }
+int main() {
+    bool t = true, f = false;
+    int a[2] = {1, 2}, b[2] = {3, 4}, c3[3] = {5, 6, 7};
+    int* p = f ? a : b;                         // 50: same type
+    if (p[1] != 4) return 50;
+    int* q = t ? a : c3;                        // 51-52: different bounds decay
+    if (q[1] != 2) return 51;
+    int* q2 = f ? a : c3;
+    if (q2[2] != 7) return 52;
+    int* pp = b;
+    int* r = t ? a : pp;                        // 53-54: array vs pointer
+    if (r[0] != 1) return 53;
+    int* r2 = f ? pp : a;
+    if (r2[1] != 2) return 54;
+    const int ca[2] = {8, 9}, cb[2] = {10, 11};
+    const int* cp = f ? ca : cb;                // 55: const arrays
+    if (cp[0] != 10) return 55;
+    if (pick(true) != 3) return 56;             // 56-57: static constexpr locals
+    if (pick(false) != 12) return 57;
+    P pa[2] = {{1, 2}, {3, 4}}, pb[2] = {{5, 6}, {7, 8}};
+    P* ps = f ? pa : pb;                        // 58: arrays of class type
+    if (ps[1].y != 8) return 58;
+    const char* s1 = t ? "ab" : "cd";           // 59: same-type string literals
+    if (s1[1] != 'b') return 59;
+    const char* s2 = f ? "ab" : "xyz";          // 60: different bounds
+    if (s2[2] != 'z') return 60;
+    int m1[2][2] = {{1, 2}, {3, 4}}, m2[2][2] = {{5, 6}, {7, 8}};
+    int (*mp)[2] = f ? m1 : m2;                 // 61: multi-dimensional
+    if (mp[1][0] != 7) return 61;
+    int* rr = t ? (f ? a : b) : c3;             // 62-63: nested
+    if (rr[0] != 3) return 62;
+    int* rr2 = f ? c3 : (t ? a : b);
+    if (rr2[1] != 2) return 63;
+    S s{{1, 2, 3}, {4, 5, 6}};
+    int* sm = f ? s.a : s.b;                    // 64: member arrays
+    if (sm[2] != 6) return 64;
+    if ((t ? a : b)[1] != 2) return 65;         // 65: subscript consumer
+    if (*((f ? a : b) + 1) != 4) return 66;     // 66: arithmetic consumer
+    if (sum2(f ? a : b) != 7) return 67;        // 67: function argument
+    if (sizeof(t ? a : b) != sizeof(int) * 2) return 68;   // 68: no decay
+    decltype(t ? a : b) dr = a;                 // 69: int(&)[2]
+    if (&dr[0] != &a[0]) return 69;
+    auto& ar = f ? a : b;                       // 70: binds the array
+    ar[0] = 30;
+    if (b[0] != 30) return 70;
+    if (first_of(t ? a : b) != 1) return 71;    // 71: reference-to-array param
+    (t ? a : b)[0] = 40;                        // 72: write through the lvalue
+    if (a[0] != 40) return 72;
+    auto ap = f ? a : b;                        // 73-74: auto deduces int*
+    if (ap[1] != 4) return 73;
+    if (sizeof(ap) != sizeof(int*)) return 74;
+    return 42;
+}
