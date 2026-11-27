@@ -246,6 +246,36 @@ bool names_type_only(const Node& n, Scope* current, const SymbolTable& st) {
     return res.found_any() && !res.is_ambiguous && res.is_type_only();
 }
 
+// #2442 — does `n`, a bare / qualified name or a template-id, name
+// FUNCTIONS only (one function, an overload set, function templates)
+// from `current`? With `address_taken` (the operand of a unary `&`)
+// a non-static member function does not count: `&B::f` is a pointer
+// to member, which no call expression can call.
+bool names_functions_only(const Node& n, Scope* current,
+                          const SymbolTable& st, bool address_taken) {
+    if (n.kind != NodeKind::NameRef
+        && n.kind != NodeKind::QualifiedName
+        && n.kind != NodeKind::TemplateId) return false;
+    auto path = path_of(n);
+    if (path.empty()) return false;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = n.tu_index;
+    apply_global_qualifier(st, n, req);
+    LookupResult res = lookup(st, req);
+    if (res.is_ambiguous || !res.is_function_only()) return false;
+    if (!address_taken) return true;
+    for (const Declaration* d : res.candidates) {
+        if (!d->is_static_member && d->owning_scope
+            && d->owning_scope->kind == ScopeKind::Class) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // #1487 r2 — a TYPE NODE the parser already built (`Sz*`, `const Sz&`,
 // `int`, `Sz[3]`, `R(*)(A)`, `decltype(e)`) cannot be an expression at
 // all, so as an operand of `R(…)` it is type evidence with no lookup
@@ -1484,6 +1514,50 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         const Node* arg = node.children[1]->children[0].get();
         parenthesized_declarator = arg
             && parenthesized_declarator_shape(*arg, here, st);
+    }
+    // #2442 — [expr.prim.paren]/1: a parenthesised expression designates
+    // what the expression inside does, so a call through a parenthesised
+    // FUNCTION designator is the call of that function, never an
+    // indirect call:
+    //  - `(f)(args)`, `(ns::f)(args)`, `(f<T>)(args)` is `f(args)` —
+    //    implicit `this` for a member, virtual dispatch, default
+    //    arguments — with ONE difference: the postfix-expression is no
+    //    unqualified-id, so the call has no ADL half
+    //    ([basic.lookup.argdep]/1). The unwrapped callee carries that as
+    //    `is_adl_suppressed`, which `collect_call_candidates` reads.
+    //  - `(&f)(args)`: [over.match.call.general]/1 — overload resolution
+    //    on the set whose address is taken, again without ADL; only for
+    //    functions a pointer to function can designate (a non-static
+    //    member's `&B::f` is a pointer to member, which is not callable).
+    // (`(a.f)(args)` is the same question about a MEMBER, which needs
+    // the object's class: overload.cpp's walk asks it.)
+    // A parenthesised VARIABLE (a function pointer or reference, a
+    // callable object), a template parameter or a type is left alone:
+    // that is an indirect call, an object call or the `(T)(expr)` cast
+    // below. Exposing the name lets the one named-call path rank, pin,
+    // type and lower it; the parenthesised shape lowered as an indirect
+    // call, which knows none of the three.
+    if (node.kind == NodeKind::CallExpr && node.children.size() == 2
+        && node.children[0] && node.children[1]
+        && node.children[0]->kind == NodeKind::ParenExpr
+        && node.children[1]->kind == NodeKind::ArgList) {
+        NodePtr* slot = &node.children[0];
+        while ((*slot)->kind == NodeKind::ParenExpr
+               && (*slot)->children.size() == 1 && (*slot)->children[0]) {
+            slot = &(*slot)->children[0];
+        }
+        bool address_taken = false;
+        if ((*slot)->kind == NodeKind::UnaryOp
+            && (*slot)->punct_id == PunctuatorId::Amp
+            && (*slot)->children.size() == 1 && (*slot)->children[0]) {
+            slot = &(*slot)->children[0];
+            address_taken = true;
+        }
+        if (names_functions_only(**slot, here, st, address_taken)) {
+            NodePtr name = std::move(*slot);
+            name->is_adl_suppressed = true;
+            node.children[0] = std::move(name);
+        }
     }
     // `(T)(expr)` shares the parser's parenthesised-callee shape with
     // `(callable)(args)`. Once lookup proves T is a type, expose it to

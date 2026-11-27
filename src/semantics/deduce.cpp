@@ -4949,16 +4949,36 @@ NodePtr infer_type(const Node& expr,
             // inside a class-template instance — without this, the
             // CallExpr falls through every other branch and returns
             // null, leaving `n`'s `auto` unresolved. CB-75.
-            if (expr.kind == NodeKind::CallExpr
-                && expr.children.size() >= 1
-                && expr.children[0]
-                && expr.children[0]->kind == NodeKind::MemberAccess) {
+            //
+            // #2442 — `(o.method)(args)` is the same call
+            // ([expr.prim.paren]/1) when `method` names member
+            // FUNCTIONS; overload.cpp's walk exposes the access once the
+            // member set is known, but a `decltype` folded before that
+            // walk (a template argument of a constant) needs the type
+            // now. A DATA member stays an object / indirect call — the
+            // MemberAccess arm would answer the FIELD's type — so a
+            // parenthesised access to one is not typed here.
+            const Node* member_callee =
+                expr.kind == NodeKind::CallExpr && !expr.children.empty()
+                    ? expr.children[0].get() : nullptr;
+            bool parenthesised_member = false;
+            while (member_callee && member_callee->kind == NodeKind::ParenExpr
+                   && member_callee->children.size() == 1
+                   && member_callee->children[0]) {
+                member_callee = member_callee->children[0].get();
+                parenthesised_member = true;
+            }
+            if (member_callee
+                && member_callee->kind == NodeKind::MemberAccess
+                && (!parenthesised_member
+                    || !member_access_field_decl(*member_callee, st, scope,
+                                                 registry))) {
                 const Node* saved_args = t_member_call_args;
                 t_member_call_args =
                     (expr.children.size() >= 2 && expr.children[1]
                      && expr.children[1]->kind == NodeKind::ArgList)
                         ? expr.children[1].get() : nullptr;
-                NodePtr ret = infer_type(*expr.children[0], st, scope,
+                NodePtr ret = infer_type(*member_callee, st, scope,
                                          registry);
                 t_member_call_args = saved_args;
                 if (ret) return ret;
@@ -5229,13 +5249,97 @@ NodePtr infer_type(const Node& expr,
             // would newly type calls whose pin the resolver has not
             // made yet (an overload set mid-fixpoint), and a wrong
             // answer written into an `auto` slot is permanent.
+            //
+            // #2442 — a parenthesised callee designates the same
+            // function ([expr.prim.paren]/1), so the gate above is
+            // judged on the callee with its parentheses peeled: `(g)`
+            // and `(a.f)` are NAMES (typed through the call's pin, as
+            // `g` and `a.f` are), while `(*fp)`, `(**fpp)` and any
+            // other non-name expression of FUNCTION type is a function
+            // lvalue with no pin to wait for — its bare `FunctionType`
+            // is the answer, not a sign of an unpicked overload set.
+            // `(obj.*pmf)` / `(ptr->*pmf)` has no type of its own
+            // ([expr.mptr.oper]/6: only the operand of a call), so the
+            // call's type is read off the member pointer's function
+            // type, once the object is proven to be of (a class
+            // derived from) the member pointer's class.
+            const Node* callee_bare =
+                expr.kind == NodeKind::CallExpr && !expr.children.empty()
+                    ? expr.children[0].get() : nullptr;
+            while (callee_bare && callee_bare->kind == NodeKind::ParenExpr
+                   && callee_bare->children.size() == 1) {
+                callee_bare = callee_bare->children[0].get();
+            }
+            if (callee_bare && callee_bare->kind == NodeKind::BinaryOp
+                && (callee_bare->punct_id == PunctuatorId::DotStar
+                    || callee_bare->punct_id == PunctuatorId::ArrowStar)
+                && callee_bare->children.size() == 2
+                && callee_bare->children[0] && callee_bare->children[1]) {
+                const bool arrow =
+                    callee_bare->punct_id == PunctuatorId::ArrowStar;
+                NodePtr l = infer_type(*callee_bare->children[0], st, scope,
+                                       registry);
+                NodePtr r = infer_type(*callee_bare->children[1], st, scope,
+                                       registry);
+                auto peel_ref_cv = [&](const Node* t) {
+                    t = t ? peel_type_alias_chain(t, st, scope, registry)
+                          : nullptr;
+                    while (t && (t->kind == NodeKind::ReferenceType
+                                 || t->kind == NodeKind::QualifiedType)
+                           && !t->children.empty() && t->children[0]) {
+                        t = peel_type_alias_chain(t->children[0].get(), st,
+                                                  scope, registry);
+                    }
+                    return t;
+                };
+                const Node* object = peel_ref_cv(l.get());
+                if (arrow) {
+                    object = object && object->kind == NodeKind::PointerType
+                            && !object->children.empty()
+                        ? peel_ref_cv(object->children[0].get())
+                        : nullptr;
+                }
+                const Node* member = peel_ref_cv(r.get());
+                const Node* fn_ty = member
+                        && member->kind == NodeKind::MemberPointerType
+                        && member->children.size() == 2
+                        && member->children[0] && member->children[1]
+                    ? peel_type_alias_chain(member->children[0].get(), st,
+                                            scope, registry)
+                    : nullptr;
+                // A pointer to a DATA member (of function-pointer type,
+                // `(a.*pfp)()`) is an object expression with a type of
+                // its own: the callee-type arm below answers it.
+                if (fn_ty && fn_ty->kind == NodeKind::FunctionType) {
+                    if (!object || fn_ty->children.empty()
+                        || !fn_ty->children[0]) {
+                        return nullptr;
+                    }
+                    const Declaration* owner = resolve_class_decl_for_type(
+                        member->children[1].get(), st, scope, registry);
+                    const Declaration* object_class =
+                        resolve_class_decl_for_type(object, st, scope,
+                                                    registry);
+                    if (!owner || !object_class
+                        || (object_class != owner
+                            && !is_derived_from(object_class, owner))) {
+                        return nullptr;
+                    }
+                    return deep_copy(*fn_ty->children[0]);
+                }
+            }
+            const bool callee_is_name = callee_bare
+                && (callee_bare->kind == NodeKind::NameRef
+                    || callee_bare->kind == NodeKind::QualifiedName
+                    || callee_bare->kind == NodeKind::TemplateId
+                    || callee_bare->kind == NodeKind::MemberAccess);
             if (expr.kind == NodeKind::CallExpr
                 && !expr.children.empty()
                 && expr.children[0]) {
                 if (NodePtr callee_ty =
                         infer_operand_type(*expr.children[0], st, scope, registry)) {
                     const Node* leaf = callee_ty.get();
-                    bool through_indirection = false;
+                    bool through_indirection = !callee_is_name;
                     for (int hop = 0; leaf && hop < 8; ++hop) {
                         // `using FP = int (*)(int); void f(FP& p)` —
                         // the wrapper chain bottoms out in the ALIAS

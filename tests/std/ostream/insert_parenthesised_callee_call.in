@@ -1,0 +1,24 @@
+// #2442 — a call whose callee is parenthesised, inserted into a stream:
+// `std::cout << (a.*pm)()` was rejected ("operator bool is explicit")
+// because the call had no type, so `<<` never saw basic_ostream's
+// `operator<<(int)`. The `!pm` and `p == q` shapes of the issue ride
+// along. Prints "1 1 2 7 0 0\n" and returns 42.
+#include <iostream>
+
+struct A {
+    int f() { return 1; }
+    int g() { return 2; }
+};
+int seven() { return 7; }
+
+int main() {
+    A a;
+    A* pa = &a;
+    int (A::*pm)() = &A::f;
+    int (A::*pg)() = &A::g;
+    int (*fp)() = &seven;
+    std::cout << (a.*(&A::f))() << ' ' << (a.*pm)() << ' '
+              << (pa->*pg)() << ' ' << (*fp)() << ' '
+              << (!pg) << ' ' << (pm == pg) << '\n';
+    return 42;
+}

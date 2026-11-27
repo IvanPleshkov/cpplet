@@ -1,0 +1,52 @@
+// #2442 follow-up — [expr.prim.paren]/1: a call through a parenthesised
+// function NAME is the call of that function, never an indirect call:
+// implicit `this`, virtual dispatch and default arguments work as for
+// `f(args)`. The one difference is ADL: `(f)` is no unqualified-id
+// ([basic.lookup.argdep]/1), in a template instance too. `(&f)(args)`
+// ranks the set whose address is taken ([over.match.call.general]/1).
+// A parenthesised VARIABLE stays an indirect call.
+namespace M {
+struct Y { operator long() const { return 0; } };
+int h(Y) { return 4; }
+}
+long h(long) { return 3; }
+template <class T> int adl_call(T t) { return h(t); }
+template <class T> int paren_call(T t) { return (h)(t); }
+int dflt(int a, int b = 10) { return a + b; }
+int ov(int) { return 1; }
+double ov(double) { return 2.5; }
+struct B {
+    virtual int v() { return 1; }
+    int helper(int x) { return x + m; }
+    int dh(int x, int y = 5) { return x * y; }
+    static int sf(int x) { return x * 2; }
+    int paren_v() { return (v)(); }
+    int paren_qualified_v() { return (B::v)(); }
+    int paren_helper() { return ((helper))(3); }
+    int paren_dh() { return (dh)(2); }
+    int addr_sf() { return (&sf)(4); }
+    int m = 100;
+    virtual ~B() {}
+};
+struct D : B { int v() override { return 2; } };
+int main() {
+    D d;
+    M::Y y;
+    if (d.paren_v() != 2) return 50;              // virtual dispatch
+    if (d.paren_qualified_v() != 1) return 51;    // qualified: not virtual
+    if (d.paren_helper() != 103) return 52;       // implicit this
+    if (d.paren_dh() != 10) return 53;            // member default argument
+    if (d.addr_sf() != 8) return 54;              // `&` of a static member
+    if ((dflt)(1) != 11) return 55;               // default argument
+    if ((&ov)(1.0) != 2.5) return 56;             // `&` of an overload set
+    if ((&ov)(1) != 1) return 57;
+    if (h(y) != 4) return 58;                     // ADL picks M::h
+    if ((h)(y) != 3) return 59;                   // no ADL: ::h by conversion
+    if (adl_call(y) != 4) return 60;
+    if (paren_call(y) != 3) return 61;            // no ADL in an instance
+    int (*fp)(int, int) = &dflt;
+    if ((fp)(1, 2) != 3) return 62;               // a variable: indirect
+    long (&hr)(long) = h;
+    if ((hr)(y) != 3) return 63;
+    return 42;
+}

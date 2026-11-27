@@ -2326,6 +2326,14 @@ bool LookupResult::is_value_only() const {
     return true;
 }
 
+bool LookupResult::is_function_only() const {
+    if (candidates.empty()) return false;
+    for (const Declaration* d : candidates) {
+        if (!d || d->kind != DeclKind::Function) return false;
+    }
+    return true;
+}
+
 bool LookupResult::is_namespace_only() const {
     if (candidates.empty()) return false;
     for (const Declaration* d : candidates) {

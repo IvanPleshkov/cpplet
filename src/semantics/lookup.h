@@ -62,6 +62,11 @@ struct LookupResult {
     bool is_type_only() const;
     bool is_value_only() const;
     bool is_namespace_only() const;
+    // #2442 — every candidate names a FUNCTION (one function, an
+    // overload set, function templates): what a parenthesised callee
+    // `(f)` / `(a.f)` must denote to be the call of `f` itself rather
+    // than an indirect call or an object call.
+    bool is_function_only() const;
 };
 
 // The single entry point. All semantic phases query lookup through this

@@ -1,0 +1,116 @@
+// #2442 — a call whose callee is PARENTHESISED ([expr.prim.paren]/1: the
+// same function, [expr.call]) has the callee's return type. Before the
+// fix the call had no type unless a pointer/reference was peeled off the
+// callee, so a `<<` with it as the right operand never reached the class
+// `operator<<` (std::cout << (a.*pm)() was rejected), `decltype` of it
+// denoted nothing, and `(ov)(1.0)` / `(a.f)()` did not lower at all.
+// Covered: a name `(g)`, an overload set `(ov)`, a template-id `(h<long>)`,
+// `(*fp)`, `(**fpp)`, `(&g)`, a function reference `(fr)`, `(a.*pmf)`,
+// `(pa->*pmf)`, a const member `(a.*pmd)`, a member access `(a.f)`, a
+// lambda `(lam)`; returns by value / `&` / `&&`; `auto` from such a call;
+// `(f)(x)` without ADL ([basic.lookup.argdep]/1); template bodies.
+template <class T, class U> struct same { static constexpr bool value = false; };
+template <class T> struct same<T, T> { static constexpr bool value = true; };
+
+struct S {
+    int operator<<(int) { return 7; }
+    int operator<<(double) { return 8; }
+    int operator<<(long) { return 9; }
+};
+struct A {
+    int f() { return 1; }
+    int& r() { return m; }
+    double d() const { return 2.0; }
+    int m = 3;
+};
+int g() { return 1; }
+double gd() { return 1.0; }
+long gl() { return 1L; }
+int ov(int) { return 1; }
+double ov(double) { return 2.0; }
+template <class T> T h() { return T(); }
+int gv = 5;
+int& gr() { return gv; }
+int&& grr() { return static_cast<int&&>(gv); }
+
+namespace N {
+struct X {};
+int f(X) { return 1; }
+}
+template <class T> int f(T) { return 2; }
+struct G { int get() const { return 4; } };
+template <class T> struct Wrap {
+    T t;
+    int get() const { return 3; }
+    int via_member() const { return (t.get)(); }
+};
+struct B { long b() { return 5L; } };
+struct D : B { int (*pfn)() = &g; };
+template <class T> int call_paren(T t) { return (f)(t); }
+template <class T> auto call_member(T t) { return (t.get)(); }
+
+int main() {
+    S s;
+    A a;
+    A* pa = &a;
+    int (A::*pmf)() = &A::f;
+    double (A::*pmd)() const = &A::d;
+    int (*fp)() = &g;
+    int (**fpp)() = &fp;
+    double (&fr)() = gd;
+    auto lam = [](int x) { return x * 1L; };
+    // the right operand of a class `<<` picks the overload by its type
+    if ((s << (g)()) != 7) return 50;
+    if ((s << (gd)()) != 8) return 51;
+    if ((s << (*fp)()) != 7) return 52;
+    if ((s << (**fpp)()) != 7) return 53;
+    if ((s << (a.*pmf)()) != 7) return 54;
+    if ((s << (pa->*pmf)()) != 7) return 55;
+    if ((s << (a.*pmd)()) != 8) return 56;
+    if ((s << (a.f)()) != 7) return 57;
+    if ((s << (&g)()) != 7) return 58;
+    if ((s << (fr)()) != 8) return 59;
+    if ((s << (ov)(1)) != 7) return 60;
+    if ((s << (ov)(1.0)) != 8) return 61;
+    if ((s << (h<long>)()) != 9) return 62;
+    if ((s << (lam)(1)) != 9) return 63;
+    if ((s << (gl)()) != 9) return 64;
+    // decltype of each shape, by value / & / &&
+    if (!same<decltype((g)()), int>::value) return 70;
+    if (!same<decltype((*fp)()), int>::value) return 71;
+    if (!same<decltype((a.*pmf)()), int>::value) return 72;
+    if (!same<decltype((pa->*pmf)()), int>::value) return 73;
+    if (!same<decltype((a.*pmd)()), double>::value) return 74;
+    if (!same<decltype((ov)(1.0)), double>::value) return 75;
+    if (!same<decltype((gr)()), int&>::value) return 76;
+    if (!same<decltype((grr)()), int&&>::value) return 77;
+    if (!same<decltype((a.r)()), int&>::value) return 78;
+    if (!same<decltype((h<long>)()), long>::value) return 79;
+    if (!same<decltype((lam)(1)), long>::value) return 80;
+    if (!same<decltype((fr)()), double>::value) return 81;
+    if (!same<decltype((**fpp)()), int>::value) return 82;
+    // `auto` from such a call
+    auto x1 = (a.*pmf)();
+    if (!same<decltype(x1), int>::value) return 83;
+    auto x2 = (*fp)();
+    if (!same<decltype(x2), int>::value) return 84;
+    (gr)() = 9;
+    if (gv != 9) return 85;
+    // a parenthesised name has no ADL; template bodies
+    N::X x;
+    if (f(x) != 1) return 86;
+    if ((f)(x) != 2) return 87;
+    if (call_paren(x) != 2) return 88;
+    if (call_member(G{}) != 4) return 89;
+    Wrap<G> w{};
+    if (w.via_member() != 4) return 90;
+    // a base member function through a derived object; a pointer to a
+    // DATA member of function-pointer type
+    D dd;
+    long (B::*pb)() = &B::b;
+    int (*D::*pdm) () = &D::pfn;
+    if ((s << (dd.*pb)()) != 9) return 91;
+    if ((s << (dd.*pdm)()) != 7) return 92;
+    if (!same<decltype((dd.*pb)()), long>::value) return 93;
+    return 42;
+}

@@ -1212,6 +1212,15 @@ struct NodePayload {
     // enclosing scope must neither hide nor join the set). Payload, so an
     // instance copy of a rewritten primary body keeps it.
     bool is_adl_only = false;
+    // #2442 — the opposite: on the callee NameRef / QualifiedName /
+    // TemplateId of a call the resolver unwrapped from `(f)(args)` /
+    // `(&f)(args)` (resolver.cpp mark_walk). The parentheses make the
+    // postfix-expression no unqualified-id, so the call has NO ADL half
+    // ([basic.lookup.argdep]/1); everything else about it is the call
+    // `f(args)` — implicit `this`, virtual dispatch, default arguments.
+    // Read by `collect_call_candidates`, the one place a call's ADL set
+    // is formed. Payload, so an instance copy of the body keeps it.
+    bool is_adl_suppressed = false;
     // #2235: a call through this template-id callee passes more explicit
     // template arguments than any candidate takes; set in INSTANCE bodies
     // (where the resolve walk records no verdict) and lowered as an error

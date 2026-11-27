@@ -11526,7 +11526,12 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     // #1242 — `::f(x)` is a QUALIFIED name even though only one
     // component survives the parser's strip, and
     // [basic.lookup.argdep]/1 excludes qualified names from ADL.
-    if (path.size() == 1 && !global_qualified && adl_allowed(res)) {
+    // #2442 — `(f)(x)`: a parenthesised name is no unqualified-id
+    // ([basic.lookup.argdep]/1), so its call has no ADL half. The
+    // resolver's mark_walk unwrapped the parentheses and stamped the
+    // name (`NodePayload::is_adl_suppressed`).
+    if (!callee.is_adl_suppressed && path.size() == 1 && !global_qualified
+        && adl_allowed(res)) {
         // #1931 — the ADL-only range-for call hands the registry through
         // so the range's class-template INSTANCE contributes its hidden
         // friends, the same set `rewrite_range_for_to_adl` saw.
@@ -12674,7 +12679,14 @@ void resolve_member_call(SymbolTable& st,
                           Diagnostics& diagnostics,
                           Node& member_access, Scope* scope,
                           const Node& args,
-                          const Scope** receiver_class_out = nullptr) {
+                          const Scope** receiver_class_out = nullptr,
+                          bool* names_functions_only_out = nullptr) {
+    // #2442 — `names_functions_only_out` makes this a PROBE: it answers
+    // whether the member the access names denotes member FUNCTIONS only
+    // (the object's class's member set, the same set the call would
+    // rank) and returns before ranking or pinning anything. Left false
+    // when the receiver or the member cannot be found yet.
+    if (names_functions_only_out) *names_functions_only_out = false;
     member_access.volatile_receiver_unviable = false;
     if (member_access.kind != NodeKind::MemberAccess) return;
     if (member_access.children.size() != 2) return;
@@ -13088,6 +13100,12 @@ void resolve_member_call(SymbolTable& st,
     }
     const std::vector<Declaration*>* hit = &own_set;
     if (hit->empty()) return;
+    if (names_functions_only_out) {
+        LookupResult members;
+        members.candidates.assign(hit->begin(), hit->end());
+        *names_functions_only_out = is_dtor_call || members.is_function_only();
+        return;
+    }
     std::vector<const Declaration*> member_fns =
         member_call_candidates(*hit, is_dtor_call);
     // CB-214 step 2: field-as-callable. `parent_->fun_(arg)` where
@@ -18234,6 +18252,36 @@ void walk(SymbolTable& st,
         if (range_for_member_call(node, array_fn)
             && rewrite_range_for_to_array(st, registry, node, here,
                                           array_fn)) {
+            ++resolve_overloads_change_count;
+        }
+    }
+    // #2442 — [expr.prim.paren]/1: `(a.f)(args)` / `(p->f)(args)` is
+    // `a.f(args)` / `p->f(args)` when the member names member FUNCTIONS
+    // (static ones included): expose the member access to the one
+    // member-call path, which ranks, pins, types and lowers it (virtual
+    // dispatch stays). A DATA member — a callable object, a pointer or
+    // reference to function — is not unwrapped: the parenthesised callee
+    // stays an object call / indirect call. Asked here and not in the
+    // resolver's mark_walk, which unwraps `(f)(args)`, because the
+    // member set is the object's class's, known once its type is.
+    if (node.kind == NodeKind::CallExpr && node.children.size() == 2
+        && node.children[0] && node.children[1]
+        && node.children[0]->kind == NodeKind::ParenExpr
+        && node.children[1]->kind == NodeKind::ArgList) {
+        NodePtr* slot = &node.children[0];
+        while ((*slot)->kind == NodeKind::ParenExpr
+               && (*slot)->children.size() == 1 && (*slot)->children[0]) {
+            slot = &(*slot)->children[0];
+        }
+        bool functions_only = false;
+        if ((*slot)->kind == NodeKind::MemberAccess) {
+            resolve_member_call(st, registry, diagnostics, **slot, here,
+                                *node.children[1], nullptr,
+                                &functions_only);
+        }
+        if (functions_only) {
+            NodePtr member = std::move(*slot);
+            node.children[0] = std::move(member);
             ++resolve_overloads_change_count;
         }
     }
