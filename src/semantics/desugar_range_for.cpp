@@ -283,6 +283,9 @@ NodePtr make_int_lit(std::int64_t v, const Node& src) {
 }
 
 // Peel reference / cv wrappers and report the ArrayType underneath.
+// The DECLARATION'S OWN spelling only: `array_extent` writes a
+// recovered bound into what this returns, so it must never hand back
+// an alias's shared target (see `range_array_type` for that).
 Node* as_array_type(Node& t) {
     Node* p = &t;
     while (p && (p->kind == NodeKind::ReferenceType
@@ -431,7 +434,7 @@ NodePtr init_list_extent_expr(const Node& init, const SymbolTable& st,
 // the extent is read off the range itself — `sizeof(__range_K) /
 // sizeof(__range_K[0])`, [expr.sizeof]/2 — which every instance folds
 // from its own type (#2570).
-NodePtr array_extent(Node& array_ty, const Node& range_expr,
+NodePtr array_extent(const Node& array_ty, const Node& range_expr,
                      const Node& range_donor, const SymbolTable& st,
                      const Scope* scope) {
     if (array_ty.children.size() >= 2 && array_ty.children[1]
@@ -505,7 +508,7 @@ bool rewrite_triple(SymbolTable& st, const Scope* scope, Node& range_vd,
     const Node& range_expr = *range_vd.children[2];
     NodePtr inferred = infer_type(range_expr, st, scope);
     if (!inferred) return false;
-    Node* array_ty = as_array_type(*inferred);
+    const Node* array_ty = range_array_type(*inferred, st, scope, nullptr);
     if (!array_ty) return false;
     NodePtr n = array_extent(*array_ty, range_expr, *end_recv, st, scope);
     if (!n) return false;
@@ -541,6 +544,25 @@ void array_walk(SymbolTable& st, Node& n, const Scope* scope) {
 }
 
 }  // namespace
+
+// #2584 — see desugar_range_for.h.
+const Node* range_array_type(const Node& t, SymbolTable& st,
+                             const Scope* scope,
+                             const InstanceRegistry* registry) {
+    const Node* p = &t;
+    for (int i = 0; p && i < 32; ++i) {
+        if (p->kind == NodeKind::ReferenceType
+            || p->kind == NodeKind::QualifiedType) {
+            p = p->children.empty() ? nullptr : p->children[0].get();
+            continue;
+        }
+        const Node* u = peel_type_alias_chain(p, st, scope, registry);
+        if (!u || u == p) break;
+        p = u;
+    }
+    return (p && p->kind == NodeKind::ArrayType && !p->children.empty())
+               ? p : nullptr;
+}
 
 void desugar_range_for_loops(SymbolTable& st, Node& root) {
     range_for_counter = 0;

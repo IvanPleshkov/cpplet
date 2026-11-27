@@ -3,7 +3,9 @@
 #include "parser/ast.h"
 
 struct Node;
+struct Scope;
 class SymbolTable;
+class InstanceRegistry;
 
 // AST pass — desugars C++ range-based `for (T x : range) body` into
 // the standard pre-iteration form:
@@ -78,3 +80,17 @@ void rewrite_array_range_fors(SymbolTable& st, Node& root);
 // sizeof(__range_K) / sizeof(__range_K[0])`, carrying `range_ref`'s
 // binding on every receiver.
 NodePtr array_range_for_init(const Node& range_ref, bool end);
+
+// The ArrayType a range's type stands for, or null ([stmt.ranged]/1.3
+// decides on the TYPE, not on its spelling — #2584): reference / cv
+// wrappers AND type aliases are peeled at every layer, so `A3 a`
+// (`using A3 = int[3]`), `const A3& r`, `typedef int T3[3]`, an alias
+// of an alias and an alias whose target is itself cv-qualified all
+// reach the array. The alias chain is followed by THE alias peel
+// (deduce.h `peel_type_alias_chain`), looked up from `scope`. Both
+// halves of the array case ask it: `rewrite_array_range_fors` and
+// overload.cpp `rewrite_range_for_to_array`. Read-only: the result may
+// be an alias's target, shared by every declaration naming the alias.
+const Node* range_array_type(const Node& t, SymbolTable& st,
+                             const Scope* scope,
+                             const InstanceRegistry* registry);

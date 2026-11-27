@@ -18126,9 +18126,11 @@ bool rewrite_range_for_to_array(SymbolTable& st, InstanceRegistry& registry,
     if (!recv || !recv->resolved_decl) return false;
     NodePtr t = infer_operand_type(*recv, st, scope, &registry);
     if (!t) return false;
-    const Node& base = strip_cv_ref(*t);
-    if (base.kind != NodeKind::ArrayType || base.children.size() < 2
-        || !base.children[1]) {
+    // #2584 — through aliases too: a member `A m;` with `using A =
+    // int[3]` a CLASS-scope alias infers as the bare name `A`, which
+    // the PRE-segment pass cannot look up from the loop's scope.
+    const Node* base = range_array_type(*t, st, scope, &registry);
+    if (!base || base->children.size() < 2 || !base->children[1]) {
         return false;
     }
     NodePtr rep = array_range_for_init(*recv, name == "end");

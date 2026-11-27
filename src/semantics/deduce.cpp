@@ -5493,14 +5493,13 @@ NodePtr infer_type(const Node& expr,
                 // what the range-for desugaring produces) infers as
                 // `Reference(ArrayType …)`, and without the peel the
                 // subscript reported "no type" and the surrounding
-                // `auto` slot stayed unresolved.
-                const Node* base = base_owner.get();
-                while (base
-                       && (base->kind == NodeKind::ReferenceType
-                           || base->kind == NodeKind::QualifiedType)) {
-                    if (base->children.empty()) break;
-                    base = base->children[0].get();
-                }
+                // `auto` slot stayed unresolved. Aliases are peeled at
+                // every layer too: `using A3 = int[3]; A3 a; a[0]`
+                // infers the base as the alias NAME, and without the
+                // peel the range-for over `a` — whose iterator is
+                // `&__range_K[0]` — left `__it_K` untyped (#2584).
+                const Node* base = strip_wrappers_and_aliases(
+                    base_owner.get(), st, scope, registry);
                 if (!base) return nullptr;
                 if ((base->kind == NodeKind::ArrayType
                      || base->kind == NodeKind::PointerType)
