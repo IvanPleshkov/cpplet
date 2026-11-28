@@ -1,0 +1,40 @@
+// #2588 — a tuple-like structured binding over a CONST source (or a
+// reference to one) is still tuple-like: E is `const tuple<…>`, so each
+// binding names a `const tuple_element_t<i, …>` ([dcl.struct.bind]/4,
+// [tuple.helper]). The const used to send the source down the
+// member-wise path, which left every binding unresolved.
+#include <tuple>
+#include <utility>
+
+struct S {
+    int v = 7;
+    int f() { return 1; }
+    int f() const { return 2; }
+};
+int h(const S& s) { return s.v; }
+int g(int& i) { return i; }
+int g(const int& i) { return i + 100; }
+
+int main() {
+    const std::tuple<int, S> ct{1, S{}};
+    auto& [tk, tv] = ct;
+    if (h(tv) != 7) return 50;                        // 50: the issue's call
+    if (tv.f() != 2) return 51;                       // 51: const element
+    if (g(tk) != 101) return 52;                      // 52: const builtin element
+
+    std::tuple<int, S> t{3, S{}};
+    const std::tuple<int, S>& rt = t;
+    auto& [rk, rv] = rt;                              // reference to const
+    if (rk != 3 || rv.f() != 2) return 53;            // 53: through a const&
+    auto& [mk, mv] = t;                               // non-const: unchanged
+    if (mv.f() != 1 || g(mk) != 3) return 54;         // 54: non-const source
+    mk = 9;
+    if (std::get<0>(t) != 9) return 55;               // 55: write-through
+    auto [ck, cv] = ct;                               // by value: E is a copy
+    if (cv.f() != 1 || g(ck) != 1) return 56;         // 56: copy is not const
+
+    const std::pair<int, S> cp{4, S{}};
+    auto& [pk, pv] = cp;
+    if (pk != 4 || pv.f() != 2 || h(pv) != 7) return 57;  // 57: const pair
+    return 42;
+}

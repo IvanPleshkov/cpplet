@@ -7,6 +7,7 @@
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <string>
 
@@ -315,7 +316,9 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
                                      Node& sbd,
                                      const std::vector<const Node*>& names,
                                      bool member_get,
-                                     const Node* src_type) {
+                                     const Node* src_type,
+                                     bool src_const,
+                                     bool src_volatile) {
     std::vector<NodePtr> out;
     const Node& type_spec = *sbd.children[0];
     NodePtr init_owned = std::move(sbd.children[2]);
@@ -351,12 +354,24 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
             : nullptr;
         if (te) {
             NodePtr elem = deep_copy(*te);
-            if (type_spec_has_const(type_spec)) {
-                // E = `const src`: [tuple.helper] adds the const.
+            // E = `cv src` — written (`const auto& [a, b]`) or, for a
+            // reference binding, the source's own (#2588):
+            // [tuple.helper] adds the cv.
+            const auto add_cv = [&](KeywordId q_kw) {
+                for (const Node* w = elem.get();
+                     w && w->kind == NodeKind::QualifiedType;
+                     w = w->children.empty() ? nullptr
+                                             : w->children[0].get()) {
+                    if (w->keyword_id == q_kw) return;
+                }
                 auto q = make_node(NodeKind::QualifiedType, sbd);
-                q->keyword_id = KeywordId::Const;
+                q->keyword_id = q_kw;
                 q->children.push_back(std::move(elem));
                 elem = std::move(q);
+            };
+            if (src_volatile) add_cv(KeywordId::Volatile);
+            if (type_spec_has_const(type_spec) || src_const) {
+                add_cv(KeywordId::Const);
             }
             btype = make_node(NodeKind::ReferenceType, sbd);
             btype->punct_id = PunctuatorId::Amp;
@@ -446,6 +461,31 @@ struct Walker {
         // type we can't tell which path applies, so we skip.
         NodePtr src_type = infer_type(init, st, current);
         if (!src_type) return false;
+        // #2588 — E is the initializer's type as `auto& e = init;` /
+        // `auto e = init;` deduces it ([dcl.struct.bind]/1): a const
+        // `std::tuple` (or a reference to one) is still a class source.
+        // The trigger and the `get` lookup ask about the CLASS; the
+        // source's cv reaches the elements of a REFERENCE binding
+        // declaration only ([tuple.helper]: `tuple_element<I, const T>`
+        // is `const tuple_element_t<I, T>`), a by-value `e` being a
+        // non-const copy — the rule `compute_structured_binding_types`
+        // applies to a member-wise source, through the same predicate.
+        const bool ref_binding =
+            type_spec_has_reference(*sbd.children[0]);
+        const bool src_const =
+            ref_binding
+            && value_category::is_cv_qualified_type(
+                   src_type.get(), KeywordId::Const, {});
+        const bool src_volatile =
+            ref_binding
+            && value_category::is_cv_qualified_type(
+                   src_type.get(), KeywordId::Volatile, {});
+        while ((src_type->kind == NodeKind::ReferenceType
+                || src_type->kind == NodeKind::QualifiedType)
+               && src_type->children.size() == 1 && src_type->children[0]) {
+            NodePtr inner = std::move(src_type->children[0]);
+            src_type = std::move(inner);
+        }
         if (src_type->kind != NodeKind::NameRef
             && src_type->kind != NodeKind::QualifiedName
             && src_type->kind != NodeKind::TemplateId) {
@@ -459,7 +499,7 @@ struct Walker {
         bool member_get = class_has_member_get(st, current, *src_type);
         std::vector<NodePtr> replacement =
             build_rewrite(st, current, sbd, names, member_get,
-                          src_type.get());
+                          src_type.get(), src_const, src_volatile);
         if (replacement.empty()) return false;
 
         splice_at(parent, idx, std::move(replacement));
