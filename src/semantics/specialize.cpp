@@ -2079,7 +2079,7 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
     // A class partial specialisation's template-head clause is not
     // wired into `constraint_expr` by the scope builder (that is the
     // function-template path); the head is read by its one accessor.
-    const Node* constraint = spec.constraint_expr;
+    const Node* constraint = spec.constraint_expr();
     if (!constraint
         && spec.template_decl_node->kind == NodeKind::TemplateDecl) {
         constraint = template_head_constraint(*spec.template_decl_node);

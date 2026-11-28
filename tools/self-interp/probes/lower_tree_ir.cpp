@@ -28,7 +28,7 @@
 //     instantiate rung does; the resolver reads the marks).
 //   - fold_reflection_operator / fold_splicer / complete_aggregates /
 //     fold_intrinsics / reduce_member_alias_args / fold_variable_templates
-//     / rebind_constraint_exprs / apply_ctad / fold_template_arg_constants
+//     / apply_ctad / fold_template_arg_constants
 //     / evaluate_if_constexpr: no reflection, no aggregate, no intrinsic,
 //     no alias, no variable template, no constraint, no CTAD, no NTTP, no
 //     if constexpr.

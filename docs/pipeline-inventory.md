@@ -18,7 +18,7 @@ The pipeline factors into ordered segments. Each mode selects a subset.
 | **LEX** | read source · Preprocessor · LiteralEscapeResolver · StringLiteralConcatenator · TokenLexer |
 | **PRE** | parse_tokens_spike · parser_rescue · validate_requires_placement · lower_lambdas · derive_comparison_ops · abbreviate_function_templates · fold_noexcept_operator · desugar_range_for_loops · desugar_static_assert_messages · expand_template_for · synth_coroutine_frames · build_scopes · bind_capture_types · **expand_structured_binding_packs** · desugar_tuple_like_bindings · validate_designated_inits · validate_void_usage · validate_undeclared_names · validate_narrowing · validate_member_access · validate_const_correctness · validate_ambiguous_calls · validate_redefinitions · validate_out_of_line_defs · validate_subscript_arity · validate_fallthrough |
 | **PRELUDE** | resolve_ambiguous · validate_resolved_call_arity · mark_dependent_names · fold_reflection_operator · fold_splicer · mark_dependent_names · (complete_aggregates → mark_dependent_names) |
-| **INST** | validate_volatile_template_args · fold_variable_templates · rebind_constraint_exprs · fold_intrinsics · expand_template_for · expand_template_for_tuple_like · mark_dependent_names · apply_ctad · fold_intrinsics · fold_template_arg_constants · instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · evaluate_if_constexpr |
+| **INST** | validate_volatile_template_args · fold_variable_templates · fold_intrinsics · expand_template_for · expand_template_for_tuple_like · mark_dependent_names · apply_ctad · fold_intrinsics · fold_template_arg_constants · instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · evaluate_if_constexpr |
 | **CHAIN** | resolve_auto_types_with_instances · [resolve_overloads / sync_closure_init_resolutions / resolve_auto]× to fixpoint (`--max-overload-hops`, default 32; hitting it = error) |
 | **CB200** | (instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · resolve_overloads · resolve_auto)× to fixpoint (`--max-resolve-rounds`, default 8; hitting it = error) |
 | **CORO** | resolve_coroutine_promise_types · lower_coroutines · resolve_auto_types_with_instances |
@@ -70,7 +70,7 @@ diagnostics are unaffected: all twelve validators run before the PRE gate.
 
 2. **dump_resolved_ast** runs a *reduced* INST: only the single
    `fold_intrinsics`, omitting the `fold_variable_templates` +
-   `rebind_constraint_exprs` before it and the entire
+   `rebind_constraint_exprs` (since deleted: `Declaration::constraint_expr()` reads the clause live) before it and the entire
    expand_template_for#2 … instantiate_all … evaluate_if_constexpr block
    after it. It then runs CHAIN + CORO and prints. — INTENTIONAL, documented
    at the in-source comment ("dump-resolved-ast historically left explicit

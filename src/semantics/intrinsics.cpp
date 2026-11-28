@@ -4338,16 +4338,17 @@ void materialize_location_defaults(Node& call) {
 // Turn the folded call `call` into its fold result WITHOUT freeing it.
 // The call node can be the root of a subtree that something outside
 // the tree points at by raw `Node*` — `Declaration::constraint_expr`
-// is the trailing requires-clause's FIRST CHILD, and in a class-
+// was a cached pointer to the trailing requires-clause's FIRST CHILD,
+// and in a class-
 // template INSTANCE (`int only() requires std::is_pointer_v<T>` in
 // `S<int>`) that child is exactly the `__is_pointer(int)` call this
 // pass folds. Replacing the parent's slot freed it while
 // `constraint_expr` still pointed at it, and `pick_best` read the
 // freed node on the next member-call resolution (a heap-use-after-free
-// only ASan showed). `rebind_constraint_exprs` (CB-213) re-derives the
-// pointer after `fold_variable_templates`, but only for TEMPLATE
-// declarations and never after this pass, so the fold keeps the
-// ADDRESS instead: the payload and children of `rep` move into `call`,
+// only ASan showed). `constraint_expr()` now reads the root out of its
+// clause on every call, so that holder no longer needs the address —
+// but the fold still keeps it, so no other raw holder of a folded call
+// can dangle: the payload and children of `rep` move into `call`,
 // the way `settle_rel_chain` (resolver.cpp) rewrites a node every
 // holder can keep. A fresh serial says it is a new node to every
 // `NodeKey`-keyed map, exactly as the freed-and-reallocated node did.

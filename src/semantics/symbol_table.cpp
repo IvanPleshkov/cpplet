@@ -230,7 +230,7 @@ void SymbolTable::forget_freed_nodes(
         if (gone(d->enum_decl_node)) d->enum_decl_node = nullptr;
         if (gone(d->template_decl_node)) d->template_decl_node = nullptr;
         if (gone(d->specialization_args)) d->specialization_args = nullptr;
-        if (gone(d->constraint_expr)) d->constraint_expr = nullptr;
+        if (gone(d->constraint_holder)) d->constraint_holder = nullptr;
         drop(d->annotations);
         drop(d->contract_clauses);
         drop(d->deduction_guides);

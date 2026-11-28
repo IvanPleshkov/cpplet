@@ -4365,7 +4365,7 @@ static bool class_declares_constrained_ctor(SymbolTable& st, const Class& cls) {
     if (!cs) return true;
     if (const auto* hits = cs->find_direct(cls.leaf)) {
         for (const Declaration* d : *hits) {
-            if (d && d->constraint_expr) return true;
+            if (d && d->constraint_expr()) return true;
         }
     }
     return false;

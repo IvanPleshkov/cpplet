@@ -3,8 +3,10 @@
 // into the parser-built AST. `fold_variable_templates` rewrites
 // `is_integral_v<T>`-shaped usages in place (collapsing them to
 // a `BoolLit(true|false)`), freeing the original TemplateId Node.
-// Without the post-fold `rebind_constraint_exprs` pass, the
-// picker reads through that freed pointer — ASan flags the
+// It used to be re-pointed by a post-fold `rebind_constraint_exprs`
+// pass; it is now a method that reads the root out of its clause on
+// every call. Without either, the picker reads through that freed
+// pointer — ASan flags the
 // heap-use-after-free directly; the runtime read happens to
 // return the right bits today purely by allocator coincidence.
 //

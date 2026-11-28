@@ -674,7 +674,7 @@ Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
 // #1124 — defined below, next to the template-decl wiring that was
 // its only caller: a trailing requires-clause is a property of the
 // DECLARATOR, so it belongs to a non-template declaration too.
-const Node* trailing_requires_of(const Node& wrapped);
+const Node* trailing_requires_clause_of(const Node& wrapped);
 
 // #2150 r3 — a function declarator whose name is QUALIFIED binds to no
 // Declaration of its own; record it by its leaf name so the defaults it
@@ -742,7 +742,7 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     // unconstrained `end()` became two indistinguishable
     // user-written candidates, `pick_best` had no tie-break for
     // them and the call resolved to NOTHING.
-    decl->constraint_expr = trailing_requires_of(fd);
+    decl->constraint_holder = trailing_requires_clause_of(fd);
     // C++26 reflection — Tier 5 modifier predicates read these:
     // method cv-qualifier (`void f() const`) is stored on the
     // FuncDef node's keyword_id slot; `final` rides on `is_final`.
@@ -823,7 +823,7 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     }
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
-    decl->constraint_expr = trailing_requires_of(fd);   // #1124, as above
+    decl->constraint_holder = trailing_requires_clause_of(fd);   // #1124, as above
     if (fd.keyword_id == KeywordId::Const) {
         decl->is_const_method = true;
     }
@@ -878,7 +878,7 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
         // string view points to the class identifier in source either way.
         decl = st.make_declaration(nm, DeclKind::Function, parent, &cd);
         decl->location = cd.start_loc;
-        decl->constraint_expr = trailing_requires_of(cd);
+        decl->constraint_holder = trailing_requires_clause_of(cd);
         decl->is_noexcept = cd.is_noexcept;
         decl->is_deleted = cd.is_deleted;
         decl->deleted_reason = cd.deleted_reason;
@@ -2326,20 +2326,21 @@ void register_concept_decl(SymbolTable& st, const Node& cd, Scope* parent) {
     Declaration* d = st.make_declaration(nm, DeclKind::Concept,
                                           parent, &cd);
     d->location = cd.start_loc;
-    d->constraint_expr = cd.children[1].get();
+    d->constraint_holder = &cd;   // the body, children[1]
 }
 
 // Pull the trailing `RequiresClause` child off a FuncDecl / FuncDef
-// if the source had a trailing requires-clause on the declarator.
-// Returns the Expr inside the clause, or null. Borrowed pointer into
+// if the source had a non-empty trailing requires-clause on the
+// declarator. Returns the CLAUSE (the Expr is its child 0 — see
+// `Declaration::constraint_holder`), or null. Borrowed pointer into
 // the AST.
-const Node* trailing_requires_of(const Node& wrapped) {
+const Node* trailing_requires_clause_of(const Node& wrapped) {
     if (wrapped.kind != NodeKind::FuncDecl && wrapped.kind != NodeKind::FuncDef
         && wrapped.kind != NodeKind::CtorDecl && wrapped.kind != NodeKind::CtorDef)
         return nullptr;
     for (const auto& child : wrapped.children) {
         if (child && child->kind == NodeKind::RequiresClause
-            && !child->children.empty()) return child->children[0].get();
+            && !child->children.empty()) return child.get();
     }
     return nullptr;
 }
@@ -2787,11 +2788,11 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     // The middle child is present only when the source had a
     // `template<...> requires <Expr>` head.
     std::size_t wrapped_idx = 1;
-    const Node* template_constraint = nullptr;
+    const Node* template_clause = nullptr;
     if (td.children.size() >= 3
         && td.children[1]->kind == NodeKind::RequiresClause) {
         if (!td.children[1]->children.empty()) {
-            template_constraint = td.children[1]->children[0].get();
+            template_clause = td.children[1].get();
         }
         wrapped_idx = 2;
     }
@@ -3177,17 +3178,20 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     //      `C<T>` atomic constraint per such param.
     // When multiple sources are present they are conjoined via `&&`.
     // The synthesised conjunction is owned by `d->synthesized_constraint`;
-    // `d->constraint_expr` points into the AST (either the user-
-    // written subtree, or `synthesized_constraint` when this function
-    // built one).
-    const Node* user_constraint = template_constraint
-        ? template_constraint
-        : trailing_requires_of(wrapped);
+    // `d->constraint_holder` is the user-written clause; it stays null
+    // when this function built `synthesized_constraint` instead, which
+    // `constraint_expr()` then answers.
+    const Node* user_clause = template_clause
+        ? template_clause
+        : trailing_requires_clause_of(wrapped);
+    const Node* user_constraint =
+        user_clause ? user_clause->children[0].get() : nullptr;
 
     // The reclassification pass above collected one synthesised
     // `C<T>` atom per type-constrained param. Conjoin them (and
     // the user-written constraint, if any) into a single
-    // `synthesized_constraint` tree, then repoint `constraint_expr`.
+    // `synthesized_constraint` tree, which `constraint_expr()` answers
+    // once the holder is cleared.
     if (!synth_atoms.empty()) {
         NodePtr combined = std::move(synth_atoms.front());
         for (std::size_t k = 1; k < synth_atoms.size(); ++k) {
@@ -3199,9 +3203,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                                           deep_copy(*user_constraint));
         }
         d->synthesized_constraint = std::move(combined);
-        d->constraint_expr = d->synthesized_constraint.get();
-    } else if (user_constraint) {
-        d->constraint_expr = user_constraint;
+        d->constraint_holder = nullptr;
+    } else if (user_clause) {
+        d->constraint_holder = user_clause;
     }
     if (d->introduced_scope) {
         Scope* inner = d->introduced_scope;
@@ -5016,52 +5020,3 @@ void register_declaration(SymbolTable& st, const Node& decl, Scope* parent) {
     visit(st, decl, parent);
 }
 
-void rebind_constraint_exprs(SymbolTable& st) {
-    // Mirror the constraint-extraction logic in `register_template_decl`
-    // above (lines ~1240 + 1530). We deliberately don't share code via a
-    // helper: the original is locally specialised for the first-time
-    // setup (it also folds in `synth_atoms` for type-constrained
-    // params), whereas here we just need to refresh an existing pointer
-    // that points into the SAME `template_decl_node`.
-    for (const std::unique_ptr<Declaration>& d_owned : st.all_decls()) {
-        Declaration* d = d_owned.get();
-        if (!d) continue;
-        // Already owned via deep_copy (the synth-atoms path) — fold
-        // can't reach inside `synthesized_constraint`, so no rebind
-        // needed. The pointer is already stable for the Declaration's
-        // lifetime.
-        if (d->synthesized_constraint) continue;
-        if (!d->constraint_expr) continue;
-        const Node* td_node = d->template_decl_node;
-        if (!td_node || td_node->kind != NodeKind::TemplateDecl) continue;
-        if (td_node->children.size() < 2) continue;
-        // Template-level requires: TemplateDecl([params, RequiresClause,
-        // wrapped]).
-        std::size_t wrapped_idx = 1;
-        const Node* refreshed = nullptr;
-        if (td_node->children.size() >= 3
-            && td_node->children[1]
-            && td_node->children[1]->kind == NodeKind::RequiresClause
-            && !td_node->children[1]->children.empty()) {
-            refreshed = td_node->children[1]->children[0].get();
-            wrapped_idx = 2;
-        }
-        if (!refreshed && td_node->children.size() > wrapped_idx
-            && td_node->children[wrapped_idx]) {
-            const Node* wrapped = td_node->children[wrapped_idx].get();
-            // Peel a `DeclModifierList` wrapper, same as the original
-            // setup does. Without this, a constexpr / virtual /
-            // explicit-decorated template-fn's trailing requires is
-            // missed.
-            if (wrapped && wrapped->kind == NodeKind::DeclModifierList
-                && !wrapped->children.empty()
-                && wrapped->children.back()) {
-                wrapped = wrapped->children.back().get();
-            }
-            if (wrapped) {
-                refreshed = trailing_requires_of(*wrapped);
-            }
-        }
-        if (refreshed) d->constraint_expr = refreshed;
-    }
-}

@@ -1535,10 +1535,12 @@ int Compiler::run_pipeline(Stage stop) {
         // fell through to the primary (#494).
         STEP("reduce_member_alias_args", reduce_member_alias_args(*root, st));
         STEP("validate_volatile_template_args", semantics::validate_volatile_template_args(*root, diagnostics_, st.target_info()));
+        // A fold may free the root of a requires-clause; no re-bind is
+        // needed after it, because `Declaration::constraint_expr()` reads
+        // the root out of its clause on every call (CB-213, which this
+        // spot used to answer with a `rebind_constraint_exprs` pass that
+        // missed every non-template constrained member).
         STEP("fold_variable_templates", semantics::fold_variable_templates(*root, &st));
-        // CB-213: rebind `Declaration::constraint_expr` raw pointers that may
-        // now reference freed Nodes after fold rewrites.
-        STEP("rebind_constraint_exprs", rebind_constraint_exprs(st));
         STEP("fold_intrinsics", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
         // C5 second pass — `template for (auto m : nonstatic_data_members_of(
         // ^^Cls))` shapes only become recognisable after `fold_intrinsics`
@@ -1557,17 +1559,17 @@ int Compiler::run_pipeline(Stage stop) {
             // essential: instance bodies reference other instances by
             // canonical name, resolvable only once every instance has landed.
             STEP("mark_dependent_names#post-instantiate", mark_dependent_names_with_instances(st, *root, registry));
-            // Re-fold variable templates + rebind constraints on the newly
+            // Re-fold variable templates on the newly
             // materialised instance bodies (CB-197). Substituted bodies can
             // reveal fresh `Var<int>` TemplateIds the pre-instantiate fold
             // never saw; without this the picker can't see tag-typed args and
             // fails overload resolution (e.g. coroutine promise member-calls
-            // left as Placeholders). These two passes were historically only
+            // left as Placeholders). This pass (with the constraint re-bind
+            // that `constraint_expr()` made unnecessary) was historically only
             // in dump_tree_ir — see docs/pipeline-inventory.md divergence #6;
             // they are load-bearing, so the unified pipeline runs them in both
             // --dump-tree-ir and --execute.
             STEP("fold_variable_templates#post-instantiate", semantics::fold_variable_templates(*root, &st));
-            STEP("rebind_constraint_exprs#post-instantiate", rebind_constraint_exprs(st));
             STEP("fold_intrinsics#post-instantiate", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
         }
         // `&st` enables the #876 concept-id fold — `if constexpr

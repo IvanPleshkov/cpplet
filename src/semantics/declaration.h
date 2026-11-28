@@ -276,25 +276,41 @@ struct Declaration {
     // path. The Declaration owns this storage.
     OwnedNode synthesized_type;
 
-    // C++20 concepts: the constraint expression attached to a
-    // templated declaration. Source-side this is the contents of a
-    // trailing `requires …` clause, either after the
-    // TemplateParamList or after the function declarator (the two
-    // are conjoined when both are present). Null for unconstrained
-    // declarations. Borrowed pointer — usually into the AST owned by
-    // the wrapping TemplateDecl / FuncDecl / FuncDef, but may also
-    // point into `synthesized_constraint` when scope-binding inferred
-    // an implicit constraint (e.g. type-constrained param
-    // `template<Integral T>`).
-    const Node* constraint_expr = nullptr;
+    // C++20 concepts: WHERE the constraint expression attached to
+    // this declaration lives in the AST — the node whose child slot
+    // holds its root: a `RequiresClause` (root = child 0; the
+    // template-level `template<…> requires <Expr>` clause or the
+    // trailing one after a function declarator) or the `ConceptDecl`
+    // itself (root = child 1, the concept's body). Null for an
+    // unconstrained declaration and when the constraint is the
+    // Declaration-owned `synthesized_constraint`.
+    //
+    // The ROOT is never cached: `constraint_expr()` reads it out of
+    // the holder's slot on every call. Fold passes replace expression
+    // nodes in their parent's slot (`fold_variable_templates` turns
+    // `std::is_pointer_v<T>` into a fresh node, `fold_intrinsics` a
+    // `__is_pointer(int)` call into a literal), and the root of a
+    // clause is exactly such an expression; a cached `const Node*` to
+    // it dangled the moment a pass freed it (CB-213, and a heap-use-
+    // after-free in `pick_best` on a non-template member of a class
+    // template whose clause is `std::is_xxx_v<T>`). The holder is a
+    // structural node no fold replaces, so reading through it is
+    // valid across every rewriting pass by construction — there is
+    // nothing to re-bind after one.
+    const Node* constraint_holder = nullptr;
 
     // Scope-builder-synthesised constraint subtree, owned by the
     // Declaration. Used when an implicit constraint must be conjoined
     // with the user-written one — type-constrained template
     // parameters synthesise `C<T>` per param and `&&` them with any
-    // existing trailing `requires` clause. `constraint_expr` points
-    // into here when set.
+    // existing trailing `requires` clause. `constraint_expr()`
+    // answers it when `constraint_holder` is null.
     OwnedNode synthesized_constraint;
+
+    // The constraint expression — the ONE answer to "what constrains
+    // this declaration": the root in `constraint_holder`'s slot, else
+    // `synthesized_constraint`, else null (unconstrained).
+    const Node* constraint_expr() const;
 
     // Direct base classes for `DeclKind::Type` records that represent
     // class / struct declarations with a `: base, base, ...` clause.
@@ -348,6 +364,17 @@ struct Declaration {
     OwnedNode promise_type_node;
 };
 
+inline const Node* Declaration::constraint_expr() const {
+    if (constraint_holder) {
+        const std::size_t slot =
+            constraint_holder->kind == NodeKind::ConceptDecl ? 1 : 0;
+        return constraint_holder->children.size() > slot
+            ? constraint_holder->children[slot].get()
+            : nullptr;
+    }
+    return synthesized_constraint.get();
+}
+
 // The LINK half of the copy contract (the `OwnedNode` comment above): a
 // copied Declaration still points where its source pointed, and a caller
 // that duplicates a whole region — a body's Scopes, Declarations and AST
@@ -358,9 +385,8 @@ struct Declaration {
 // a Declaration of the region to its twin and answers null for any other
 // (the link is then kept as it is). The
 // identity fields (`owning_scope`, `ast_node`, `creation_order`) are the
-// cloner's, not this function's. A pointer into the Declaration's OWN
-// owned subtree (`constraint_expr` into `synthesized_constraint`) is
-// re-seated onto the copy's subtree.
+// cloner's, not this function's. The Declaration's OWN owned subtree
+// (`synthesized_constraint`) is copied with it and needs no link.
 template <class NodeMap, class DeclMap, class ScopeMap>
 void remap_declaration_links(Declaration& d, const Declaration& src,
                              NodeMap&& node, DeclMap&& decl,
@@ -389,12 +415,7 @@ void remap_declaration_links(Declaration& d, const Declaration& src,
         d.specialization_of = t;
     }
     d.specialization_args = node(src.specialization_args);
-    if (src.constraint_expr
-        && src.constraint_expr == src.synthesized_constraint.get()) {
-        d.constraint_expr = d.synthesized_constraint.get();
-    } else {
-        d.constraint_expr = node(src.constraint_expr);
-    }
+    d.constraint_holder = node(src.constraint_holder);
     for (auto& p : d.bases) {
         if (Declaration* t = decl(p)) p = t;
     }

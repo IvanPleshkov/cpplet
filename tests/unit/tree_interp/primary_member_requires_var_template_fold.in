@@ -1,0 +1,41 @@
+// A NON-template member of a class-template PRIMARY whose trailing
+// requires-clause is a variable template (`requires std::is_pointer_v<T>`):
+// fold_variable_templates replaces that TemplateId — the clause's ROOT —
+// in its parent's slot and frees it. `Declaration::constraint_expr` used
+// to be a cached pointer to the root; `rebind_constraint_exprs` re-derived
+// it only for TEMPLATE declarations, so a call to the member from the
+// primary's own body (`only()`), from a derived primary (`this->f()`) or
+// from a function-template primary (`use<U>()`) made pick_best read the
+// freed node (heap-use-after-free, seen only under ASan). The root is now
+// read out of the clause on every call. Only an ASan build proves the
+// fix; this test pins the shapes.
+#include <type_traits>
+template <class T> struct S {
+    int only() const requires std::is_pointer_v<T> { return 3; }
+    int only() const requires (!std::is_pointer_v<T>) { return 4; }
+    int other() const { return only() + 10; }
+    int h() const requires std::is_integral_v<int> { return 2; }
+    int via_h() const { return h() + 20; }
+};
+template <class T> struct B {
+    int f() const requires std::is_trivially_copyable_v<T> { return 1; }
+    int f() const requires (!std::is_trivially_copyable_v<T>) { return 2; }
+};
+template <class T> struct D : B<T> {
+    int g() const { return this->f() * 10; }
+};
+struct NT { NT() {} NT(const NT&) {} };
+template <class U> int use() { S<U> s; return s.only(); }
+int main() {
+    S<int> a; S<int*> b;
+    if (a.other() != 14) return 50;
+    if (b.other() != 13) return 51;
+    if (a.only() != 4) return 52;
+    if (b.only() != 3) return 53;
+    if (a.via_h() != 22) return 54;
+    D<int> d; D<NT> e;
+    if (d.g() != 10) return 55;
+    if (e.g() != 20) return 56;
+    if (use<int*>() * 10 + use<int>() != 34) return 57;
+    return 42;
+}

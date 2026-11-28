@@ -256,21 +256,6 @@ const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
     return d ? d->template_decl_node : nullptr;
 }
 
-// Re-fetch a concept's constraint expression from the live AST. The
-// pointer cached in `cd->constraint_expr` was captured by
-// scope_builder before any fold pass ran; subsequent rewrites move
-// `ConceptDecl.children[1]` to a fresh owned node and destroy the
-// original, leaving the cached pointer dangling.
-const Node* live_concept_body(const Declaration& cd) {
-    if (cd.ast_node
-        && cd.ast_node->kind == NodeKind::ConceptDecl
-        && cd.ast_node->children.size() >= 2
-        && cd.ast_node->children[1]) {
-        return cd.ast_node->children[1].get();
-    }
-    return cd.constraint_expr;
-}
-
 // Substitute `args` against the outer mapping and build a fresh inner
 // mapping keyed by the concept's parameter names. The owned,
 // substituted arg tree is appended to `storage` so the inner mapping's
@@ -474,7 +459,7 @@ NormalForm normalize(const Node& expr,
     if (expr.kind == NodeKind::TemplateId && expr.children.size() >= 2
         && expr.children[0] && expr.children[1]) {
         if (const Declaration* cd = lookup_concept(*expr.children[0], scope)) {
-            if (const Node* body = live_concept_body(*cd)) {
+            if (const Node* body = cd->constraint_expr()) {
                 SubstitutionMap inner;
                 SubstitutionPackMap inner_packs;
                 std::vector<NodePtr> storage;  // keeps `inner` alive
@@ -570,7 +555,7 @@ ConstraintResult eval_concept_id(const Node& tid,
     if (tid.children.size() < 2) return {true, nullptr, true};
     const Declaration* cd = lookup_concept(*tid.children[0], scope);
     if (!cd) return {true, nullptr, true};
-    const Node* ce = live_concept_body(*cd);
+    const Node* ce = cd->constraint_expr();
     if (!ce) return {true, nullptr, true};
 
     SubstitutionMap inner_mapping;
