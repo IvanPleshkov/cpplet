@@ -1,0 +1,1 @@
+<unknown>:10:5: error: cannot decompose class type 'D': the base class that declares its members is inaccessible ([dcl.struct.bind]/5)

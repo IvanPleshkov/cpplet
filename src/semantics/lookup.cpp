@@ -2259,6 +2259,109 @@ void collect_class_base_members(const Declaration* cls,
     collect_from_bases(cls, name, out, seen, ambiguous, undecided);
 }
 
+// #2589 — lookup.h. The base walk is `member_lookup::direct_bases`, the
+// one reader of a class's base edges (template-instance bases through
+// their own BaseSpec, the `virtual` flag), and a subobject is
+// identified as member lookup identifies it: a virtual base by its
+// class alone, a non-virtual one by its base-index path.
+namespace {
+
+// 1 = `d` has a non-static data member, 0 = it has none, -1 = unknown
+// (no ClassDecl to read).
+int class_declares_data_member(const Declaration* d) {
+    if (!d || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl) {
+        return -1;
+    }
+    return ast_helpers::field_decl_node_at(*d->ast_node, 0) ? 1 : 0;
+}
+
+struct BindingHolder {
+    const Declaration* cls = nullptr;
+    member_lookup::SubobjectId id;
+};
+
+void collect_binding_holders(const Declaration* cls,
+                             const member_lookup::SubobjectId& self,
+                             int depth, std::vector<BindingHolder>& out,
+                             bool& unknown) {
+    if (depth > 64) { unknown = true; return; }
+    std::vector<member_lookup::BaseEdge> edges;
+    if (!member_lookup::direct_bases(cls, edges)) unknown = true;
+    for (std::uint32_t i = 0; i < edges.size(); ++i) {
+        const member_lookup::BaseEdge& e = edges[i];
+        if (!e.base || !e.scope || !e.cls || e.primary_scope) {
+            unknown = true;
+            continue;
+        }
+        member_lookup::SubobjectId child;
+        child.cls = e.cls;
+        if (e.is_virtual) {
+            child.anchor = e.cls;
+        } else {
+            child.anchor = self.anchor;
+            child.path = self.path;
+            child.path.push_back(i);
+        }
+        const int has = class_declares_data_member(e.cls);
+        if (has < 0) {
+            unknown = true;
+        } else if (has > 0) {
+            bool dup = false;
+            for (const BindingHolder& h : out) {
+                if (h.cls == e.cls && h.id.anchor == child.anchor
+                    && h.id.path == child.path) {
+                    dup = true;  // a virtual base reached again
+                    break;
+                }
+            }
+            if (!dup) out.push_back({e.cls, child});
+        }
+        collect_binding_holders(e.cls, child, depth + 1, out, unknown);
+    }
+}
+
+}  // namespace
+
+StructuredBindingMemberClass structured_binding_member_class(
+    const Declaration* e) {
+    StructuredBindingMemberClass r;
+    const int own = class_declares_data_member(e);
+    if (own < 0) return r;
+    std::vector<BindingHolder> holders;
+    bool unknown = false;
+    member_lookup::SubobjectId root;
+    root.cls = e;
+    collect_binding_holders(e, root, 0, holders, unknown);
+    if (own > 0) {
+        r.verdict = holders.empty() ? StructuredBindingMemberClass::Found
+                                    : StructuredBindingMemberClass::Split;
+        r.cls = e;
+        return r;
+    }
+    if (holders.empty()) {
+        if (unknown) return r;
+        r.verdict = StructuredBindingMemberClass::Found;
+        r.cls = e;
+        return r;
+    }
+    for (const BindingHolder& h : holders) {
+        if (h.cls != holders[0].cls) {
+            r.verdict = StructuredBindingMemberClass::Split;
+            return r;
+        }
+    }
+    if (holders.size() > 1) {
+        r.verdict = StructuredBindingMemberClass::Ambiguous;
+        r.cls = holders[0].cls;
+        return r;
+    }
+    // One holder, but an unreadable base elsewhere may hold more.
+    if (unknown) return r;
+    r.verdict = StructuredBindingMemberClass::Found;
+    r.cls = holders[0].cls;
+    return r;
+}
+
 void class_template_base_instance_scopes(const Declaration* derived,
                                          const Declaration* base,
                                          std::vector<Scope*>& out) {

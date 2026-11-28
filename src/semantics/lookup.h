@@ -158,6 +158,31 @@ void collect_class_base_members(const Declaration* cls,
                                 bool& ambiguous,
                                 bool* undecided = nullptr);
 
+// #2589 — [dcl.struct.bind]/5: a structured binding to a class E names
+// E's non-static data members, which must ALL be direct members of E or
+// of the SAME base class of E, an unambiguous one (a single subobject).
+// This answers which class that is for the class Declaration `e`:
+//   Found     — `cls` declares them (E itself, a base, or E when no
+//               class in the hierarchy has a data member at all);
+//   Split     — two classes contribute members (ill-formed);
+//   Ambiguous — the one class holding them is more than one base
+//               subobject of E (a non-virtual diamond; ill-formed);
+//   Unknown   — a class on the way cannot be read (a null `bases` slot,
+//               a not-yet-instantiated template base, a declaration
+//               with no ClassDecl): nothing may be concluded.
+// When E declares members itself and a base it cannot read hides
+// more, the verdict is E's, as it always was — the members a reader
+// can see are E's own. Access is the CALLER's question
+// (`base_access_provably_invalid`, validate_member_access.h): it
+// depends on where the binding is declared.
+struct StructuredBindingMemberClass {
+    enum Verdict { Found, Split, Ambiguous, Unknown };
+    Verdict verdict = Unknown;
+    const Declaration* cls = nullptr;
+};
+StructuredBindingMemberClass structured_binding_member_class(
+    const Declaration* e);
+
 // #2127 — the Class scopes of EVERY registered instance of the class
 // template `base` among `derived`'s direct bases (`struct D : TB<int>`
 // records the PRIMARY `TB` in `derived->bases`, CB-211; each instance

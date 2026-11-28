@@ -1,0 +1,11 @@
+// #2589 — [dcl.struct.bind]/5: the base holding the members must be
+// unambiguous; a non-virtual diamond gives D two A subobjects.
+struct A { int a; int b; };
+struct L : A {};
+struct R : A {};
+struct D : L, R {};
+int main() {
+    D d{};
+    auto& [x, y] = d;
+    return x + y;
+}

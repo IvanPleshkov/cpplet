@@ -1,0 +1,1 @@
+<unknown>:7:5: error: cannot decompose class type 'D': its non-static data members are not all members of the same class ([dcl.struct.bind]/5)

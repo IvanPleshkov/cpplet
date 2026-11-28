@@ -5,6 +5,7 @@
 #include "ir/callable_select.h"
 #include "semantics/aggregate.h"
 #include "parser/rule_helpers.h"
+#include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
 
 // Statement + variable-declaration lowering.
@@ -5598,16 +5599,86 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     // partially-materialised template instance can have a
     // shorter `field_origin` vector; bound the iteration to the
     // shorter of the two so the indexed access stays safe.
+    //
+    // #2589 — [dcl.struct.bind]/5: those are E's own members or ALL the
+    // members of ONE unambiguous base (`struct D : B {};` binds B's).
+    // Which class that is, is the semantic layer's one answer
+    // (`structured_binding_member_class`, lookup.h — the same one the
+    // per-binding types were computed from); a hierarchy that splits
+    // the members over two classes, holds them in two subobjects, or
+    // reaches them through an inaccessible base is ill-formed, and is
+    // diagnosed here rather than bound to whichever members are E's.
     std::vector<std::size_t> own_slots;
+    Class* holder_class = src_class;
+    std::vector<std::size_t> holder_path;
     if (src_class) {
+        Class* holder = src_class;
+        const Scope* e_scope =
+            src_class->ast_back ? st_.scope_for(src_class->ast_back)
+                                : nullptr;
+        const Declaration* e_decl = e_scope ? e_scope->owning_decl : nullptr;
+        if (e_decl) {
+            const StructuredBindingMemberClass mc =
+                structured_binding_member_class(e_decl);
+            const std::string e_name(src_class->name);
+            if (mc.verdict == StructuredBindingMemberClass::Split) {
+                report_lowering_error(diag_loc(n),
+                    "cannot decompose class type '" + e_name
+                    + "': its non-static data members are not all members"
+                      " of the same class ([dcl.struct.bind]/5)");
+                return placeholder(n, "structured-binding: members split"
+                                      " over classes");
+            }
+            if (mc.verdict == StructuredBindingMemberClass::Ambiguous) {
+                report_lowering_error(diag_loc(n),
+                    "cannot decompose class type '" + e_name
+                    + "': the base class whose members it would name is"
+                      " ambiguous ([dcl.struct.bind]/5)");
+                return placeholder(n, "structured-binding: ambiguous"
+                                      " base");
+            }
+            if (mc.verdict == StructuredBindingMemberClass::Found && mc.cls
+                && mc.cls != e_decl) {
+                if (base_access_provably_invalid(e_decl, mc.cls,
+                                                 current_scope_)) {
+                    report_lowering_error(diag_loc(n),
+                        "cannot decompose class type '" + e_name
+                        + "': the base class that declares its members is"
+                          " inaccessible ([dcl.struct.bind]/5)");
+                    return placeholder(n, "structured-binding:"
+                                          " inaccessible base");
+                }
+                auto it = mc.cls->ast_node
+                              ? class_ast_to_ir_.find(
+                                    NodeKey{mc.cls->ast_node})
+                              : class_ast_to_ir_.end();
+                if (it == class_ast_to_ir_.end() || !it->second) {
+                    return placeholder(n, "structured-binding: the base"
+                                          " class declaring the members"
+                                          " was not lowered");
+                }
+                holder = it->second;
+            }
+        }
+        // A base is a NESTED subobject slot in this IR, so the members
+        // are reached through the path to it (`D.B` then `B.a`), the
+        // same path a qualified member access walks.
+        if (holder != src_class) {
+            bool ambig = false;
+            if (!path_to_subobject(src_class, holder, holder_path, ambig)) {
+                return placeholder(n, "structured-binding: no unique path"
+                                      " to the base class declaring the"
+                                      " members");
+            }
+        }
         const std::size_t n_pair =
-            std::min(src_class->fields.size(),
-                      src_class->field_origin.size());
+            std::min(holder->fields.size(), holder->field_origin.size());
         for (std::size_t k = 0; k < n_pair; ++k) {
-            if (src_class->field_origin[k] == src_class) {
+            if (holder->field_origin[k] == holder) {
                 own_slots.push_back(k);
             }
         }
+        holder_class = holder;
     }
 
     // Iterate binding names and emit a reference-typed local per
@@ -5632,7 +5703,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         TypePtr elem_type = nullptr;
         if (src_class) {
             if (bind_idx < own_slots.size()) {
-                elem_type = src_class->fields[own_slots[bind_idx]].type;
+                elem_type = holder_class->fields[own_slots[bind_idx]].type;
             }
         } else if (array_elem) {
             if (bind_idx < array_size) elem_type = array_elem;
@@ -5645,7 +5716,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         // no reference variable (a reference cannot carry a bit range);
         // its uses lower to `__sb.member` (`bitfield_binding_map_`).
         if (src_class && bind_idx < own_slots.size()
-            && src_class->fields[own_slots[bind_idx]].bit_width > 0) {
+            && holder_class->fields[own_slots[bind_idx]].bit_width > 0) {
             if (decl) {
                 BitFieldBinding b;
                 b.sb = sb_ptr;
@@ -5653,8 +5724,10 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
                 if (b.sb_type && b.sb_type->kind == TypeKind::Reference
                     && b.sb_type->pointee)
                     b.sb_type = b.sb_type->pointee;
-                b.cls = src_class;
+                b.cls = holder_class;
                 b.index = static_cast<std::uint32_t>(own_slots[bind_idx]);
+                b.base_cls = src_class;
+                b.base_path = holder_path;
                 b.type = elem_type;
                 bitfield_binding_map_[decl] = b;
             }
@@ -5694,8 +5767,10 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
 
         IrNodePtr element;
         if (src_class) {
+            sb_ref = build_field_chain(std::move(sb_ref), src_class,
+                                       holder_path, false, n);
             auto fa = make_node(IrKind::FieldAccess, n);
-            fa->class_ref = src_class;
+            fa->class_ref = holder_class;
             fa->field_index = static_cast<std::uint32_t>(
                 own_slots[bind_idx]);
             fa->type = elem_type;

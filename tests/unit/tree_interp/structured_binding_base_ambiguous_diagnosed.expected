@@ -1,0 +1,1 @@
+<unknown>:9:5: error: cannot decompose class type 'D': the base class whose members it would name is ambiguous ([dcl.struct.bind]/5)

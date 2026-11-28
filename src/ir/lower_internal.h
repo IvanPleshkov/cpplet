@@ -6652,6 +6652,11 @@ private:
         Class* cls = nullptr;
         std::uint32_t index = 0;
         TypePtr type = nullptr;         // the member's (bit-field) type
+        // #2589 — a member of a BASE ([dcl.struct.bind]/5): `cls` is the
+        // base, reached from `__sb` (of class `base_cls`) through
+        // `base_path` (`build_field_chain`); empty for E's own member.
+        Class* base_cls = nullptr;
+        std::vector<std::size_t> base_path;
     };
     std::unordered_map<const Declaration*, BitFieldBinding> bitfield_binding_map_;
     // Memoised `lower_type` results, keyed by (AST node,

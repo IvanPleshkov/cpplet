@@ -1,0 +1,12 @@
+// #2589 — [dcl.struct.bind]/5: each `e.m` must be well-formed where the
+// binding is declared; through a private base it is not (in main),
+// while inside D's own member function it is.
+struct B { int a; int n; };
+struct D : private B {
+    int sum() { auto& [x, y] = *this; return x + y; }
+};
+int main() {
+    D d{};
+    auto& [x, y] = d;
+    return x + y;
+}

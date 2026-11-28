@@ -1972,6 +1972,18 @@ static bool compute_structured_binding_types(
                                               registry);
     if (!array_elem_type && !class_decl) return false;
     if (class_decl) {
+        // #2589 — [dcl.struct.bind]/5: the members are E's direct ones
+        // or ALL those of ONE unambiguous base (`struct D : B {};`
+        // binds `B::a`, `B::n`). A hierarchy that splits them over two
+        // classes, or holds them in two subobjects, is ill-formed and
+        // types nothing here (the lowering diagnoses it); one this
+        // layer cannot read answers nothing either.
+        const StructuredBindingMemberClass mc =
+            structured_binding_member_class(class_decl);
+        if (mc.verdict != StructuredBindingMemberClass::Found || !mc.cls) {
+            return false;
+        }
+        class_decl = mc.cls;
         // [dcl.struct.bind]/4 — the member-wise protocol applies only
         // when the class has EXACTLY as many data members as there are
         // bindings. The check is what keeps this off a tuple-like

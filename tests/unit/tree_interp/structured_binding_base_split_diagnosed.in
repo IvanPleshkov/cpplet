@@ -1,0 +1,9 @@
+// #2589 — [dcl.struct.bind]/5: members split over a base and the class
+// itself are ill-formed; cpplet used to bind E's own member silently.
+struct B { int a; };
+struct D : B { int b; };
+int main() {
+    D d{};
+    auto& [x] = d;
+    return x;
+}

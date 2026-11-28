@@ -1,0 +1,74 @@
+// #2589 — [dcl.struct.bind]/5: a structured binding to a class whose
+// non-static data members all live in ONE unambiguous base binds that
+// base's members, in declaration order.
+struct B { int a; int n; };
+struct D : B {};
+struct DD : D {};                       // two levels down, still one class
+
+struct E { };                            // an empty base beside it
+struct M : E, B { };
+
+template <class T> struct TB { T first; long second; };
+struct TD : TB<int> {};
+template <class T> struct TT : TB<T> {};
+
+struct VA { int x; int y; };
+struct V1 : virtual VA {};
+struct V2 : virtual VA {};
+struct VD : V1, V2 {};                   // ONE VA subobject: unambiguous
+
+struct S { int v; int f() { return 1; } int f() const { return 2; } };
+struct CB { S s; mutable S m; };
+struct CD : CB {};
+
+struct BF { unsigned lo : 4; unsigned hi : 4; };
+struct BD : BF {};
+
+int main() {
+    D d{};
+    d.a = 40; d.n = 2;
+    auto& [x, n] = d;
+    if (x + n != 42) return 50;                       // 50: inherited read
+    x = 7;
+    if (d.a != 7) return 51;                          // 51: binding aliases d.a
+    auto [cx, cn] = d;                                // by-value copy
+    cx = 100;
+    if (d.a != 7 || cn != 2) return 52;               // 52: copy is a copy
+
+    DD dd{};
+    dd.a = 3; dd.n = 4;
+    auto& [p, q] = dd;
+    if (p != 3 || q != 4) return 53;                  // 53: two levels
+
+    M m{};
+    m.a = 5; m.n = 6;
+    auto& [ma, mn] = m;
+    if (ma != 5 || mn != 6) return 54;                // 54: beside an empty base
+
+    TD td{};
+    td.first = 8; td.second = 9;
+    auto& [tf, ts] = td;
+    if (tf != 8 || ts != 9) return 55;                // 55: template base
+    TT<short> tt{};
+    tt.first = 10; tt.second = 11;
+    auto& [uf, us] = tt;
+    if (uf != 10 || us != 11) return 56;              // 56: dependent template base
+
+    VD vd{};
+    vd.x = 12; vd.y = 13;
+    auto& [vx, vy] = vd;
+    if (vx != 12 || vy != 13) return 57;              // 57: shared virtual base
+
+    const CD cd{};
+    auto& [cs, cm] = cd;
+    if (cs.f() != 2) return 58;                       // 58: const source -> const S
+    if (cm.f() != 1) return 59;                       // 59: mutable member stays non-const
+
+    BD bd{};
+    bd.lo = 3; bd.hi = 5;
+    auto& [lo, hi] = bd;
+    if (lo != 3 || hi != 5) return 60;                // 60: inherited bit-fields
+    hi = 9;
+    if (bd.hi != 9) return 61;                        // 61: bit-field write-through
+    return 42;
+}

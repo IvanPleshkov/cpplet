@@ -3667,11 +3667,15 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                 auto sb = make_node(IrKind::VarRef, n);
                 sb->var_ref = bf->second.sb;
                 sb->type = bf->second.sb_type;
+                IrNodePtr obj = bf->second.base_path.empty()
+                    ? std::move(sb)
+                    : build_field_chain(std::move(sb), bf->second.base_cls,
+                                        bf->second.base_path, false, n);
                 auto out = make_node(IrKind::FieldAccess, n);
                 out->class_ref = bf->second.cls;
                 out->field_index = bf->second.index;
                 out->type = bf->second.type;
-                out->children.push_back(std::move(sb));
+                out->children.push_back(std::move(obj));
                 return out;
             }
             if (auto it = var_map_.find(d); it != var_map_.end()) {
