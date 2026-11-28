@@ -385,6 +385,7 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
                        : make_get_call(idx, sb_name, sbd),
             sbd);
         Node* bvd_ptr = bvd.get();
+        bvd_ptr->is_tuple_like_binding = true;
 
         // Re-point the existing binding Declaration at the new
         // VarDecl so the lowerer's `lower_var_decl` (which keys

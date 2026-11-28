@@ -4830,6 +4830,10 @@ int type_structured_binding_names(const Node& sbd, SymbolTable& st,
 }
 
 bool structured_binding_declares_reference(const Declaration& d) {
+    if (d.ast_node && d.ast_node->kind == NodeKind::VarDecl
+        && d.ast_node->is_tuple_like_binding) {
+        return true;
+    }
     if (!d.ast_node || d.ast_node->kind != NodeKind::StructuredBindingDecl
         || d.ast_node->children.empty() || !d.ast_node->children[0]) {
         return false;

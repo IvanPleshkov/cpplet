@@ -1,0 +1,47 @@
+// Tuple-like structured bindings: `decltype(x)` of a binding is the
+// REFERENCED type `std::tuple_element<i, E>::type`
+// ([dcl.type.decltype]/1.1, [dcl.struct.bind]/4), never the reference
+// type of the hidden variable the binding is introduced through, and
+// `decltype((x))` is that type's lvalue reference.
+#include <tuple>
+#include <utility>
+
+struct U {
+    int a = 1;
+    long b = 2;
+    template <int I> auto& get() {
+        if constexpr (I == 0) return a; else return b;
+    }
+};
+namespace std {
+template <> struct tuple_size<U> : integral_constant<size_t, 2> {};
+template <> struct tuple_element<0, U> { using type = int; };
+template <> struct tuple_element<1, U> { using type = long; };
+}
+
+int main() {
+    U u;
+    auto& [x, y] = u;
+    if (!__is_same(decltype(x), int)) return 50;          // 50: member get
+    if (!__is_same(decltype(y), long)) return 51;         // 51
+    if (!__is_same(decltype((y)), long&)) return 52;      // 52: parenthesised
+
+    std::pair<int, char> p{3, 'c'};
+    auto& [i, c] = p;
+    if (!__is_same(decltype(i), int)) return 53;          // 53: std::pair
+    if (!__is_same(decltype(c), char)) return 54;         // 54
+    auto [vi, vc] = p;                                    // by value: E a copy
+    if (!__is_same(decltype(vi), int)) return 55;         // 55
+
+    const std::tuple<int, double> ct{1, 2.0};
+    auto& [ci, cd] = ct;
+    if (!__is_same(decltype(ci), const int)) return 56;   // 56: const E
+    if (!__is_same(decltype(cd), const double)) return 57; // 57
+    if (!__is_same(decltype((cd)), const double&)) return 58; // 58
+
+    std::tuple<int, long> t{4, 5};
+    auto&& [ti, tl] = t;
+    if (!__is_same(decltype(tl), long)) return 59;        // 59: auto&&
+    if (x + y + i + ci + ti + tl != 1 + 2 + 3 + 1 + 4 + 5) return 60; // 60
+    return 42;
+}

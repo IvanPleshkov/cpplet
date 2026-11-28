@@ -90,9 +90,12 @@ void add_object_cv(NodePtr& t, bool add_const, bool add_volatile);
 // ReferenceType (`wrap_per_binding_type`), the reference the lowering
 // binds; `decltype(x)` denotes the referenced type itself
 // ([dcl.type.decltype]/1.1), never the wrapper. False for a by-value
-// declaration (its per-binding type IS the referenced type), for a
-// tuple-like binding (re-pointed at a synthesized VarDecl) and for any
-// non-binding declaration.
+// declaration (its per-binding type IS the referenced type) and for any
+// non-binding declaration. TRUE for every tuple-like binding (re-pointed
+// at a synthesized VarDecl marked `NodePayload::is_tuple_like_binding`),
+// whatever the declaration wrote: it is introduced through a reference
+// variable `r_i` of type "reference to T_i" ([dcl.struct.bind]/4), so
+// its type is the referenced type wrapped in exactly one reference too.
 struct Declaration;
 bool structured_binding_declares_reference(const Declaration& d);
 

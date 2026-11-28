@@ -911,6 +911,14 @@ struct NodePayload {
     // A VarDecl emitted by splitting a comma-separated declaration.
     // Its terminating comma is not an init-statement semicolon (#2403).
     bool declaration_continues = false;
+    // A VarDecl synthesized by `desugar_tuple_like_bindings` for a
+    // TUPLE-LIKE structured binding: the reference variable `r_i` of
+    // [dcl.struct.bind]/4, of type "reference to T_i", which the
+    // binding's Declaration is re-pointed at. The binding names an
+    // lvalue of the REFERENCED type (scope_builder.h
+    // `structured_binding_declares_reference`). Payload, so an
+    // instance body's copy of the VarDecl is still the binding's.
+    bool is_tuple_like_binding = false;
     // NameRef semantic fact: the dependent declaration denotes a pack.
     // Preserved without pinning the primary's declaration across substitution.
     bool is_parameter_pack_ref = false;
