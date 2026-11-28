@@ -315,8 +315,9 @@ struct Env {
     // reference once it holds its address (a parameter is bound for the
     // whole activation, `Variable::frame_param`). A scope-exit destructor
     // runs only for a target that is (`cleanup_live` — the target of a
-    // member's destruction in a destructor is `this`), a temporary's binding is dropped at its
-    // full-expression's end (`KUnbindTemps`), and a result object not
+    // member's destruction in a destructor is `this`), a scope's
+    // bindings are dropped when it is entered (`enter_scope`, #652 /
+    // #2048) and by a backward goto (`KScopeExit`), and a result object not
     // built yet is lent its destination (`collect_lends`). Every variable
     // is BYTES since T7e (its frame slot, `Variable::frame_offset`): this
     // set is what is left of the old `vars` map of host cells (its keys).
@@ -424,7 +425,7 @@ struct Ctrl {
         KVCallThis, KVCallArg, KCallPlace, KContract,
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
-        KResumeUnwind, KThrow, KPopException, KUnbindTemps, KCtorProgress,
+        KResumeUnwind, KThrow, KPopException, KScopeExit, KCtorProgress,
         KRestoreConstantEvaluation, KEndLifetime, KZeroFill,
         // #2300 T7d-2b — the vptr stores; a thunk's covariant return
         KInitVPtrs, KRetAdjust,
@@ -1027,6 +1028,14 @@ private:
     GuestAddr pending_cctx_addr_;
     // `return_slot`'s cache.
     std::unordered_map<const Function*, const Variable*> return_slot_;
+    // #2048 — `block_order`'s cache: per Block with a cleanup list, the
+    // pre-order (source-order) position of every Label in its subtree and
+    // of the declaration of each of its cleanup targets.
+    struct BlockOrder {
+        std::unordered_map<std::string_view, std::uint32_t> labels;
+        std::unordered_map<const Variable*, std::uint32_t> decls;
+    };
+    std::unordered_map<const IrNode*, BlockOrder> block_order_;
     // #2116 — the next `envs_` / `ctrl_` sizes that print a
     // CPPLET_HEAP_STATS trajectory line (`enter_function`).
     std::size_t stat_envs_next_ = 4096;
@@ -1232,7 +1241,7 @@ private:
     }
     // #2300 T7c-2c — a class object (or an array of them) in bytes whose
     // declaration or construction this activation reached (`Env::live`):
-    // the presence test of `cleanup_live` / `KUnbindTemps` runs a
+    // the presence test of `cleanup_live` runs a
     // scope-exit destructor only for a variable actually reached.
     void note_byte_live(const Variable* v) {
         if (!v || !v->type || v->is_static || v->is_thread_local) return;
@@ -4430,6 +4439,12 @@ private:
     }
     // Is the cleanup statement's primary VarRef target live in the current
     // env? (A `return`/goto past a never-run VarDecl leaves it unbound.)
+    // #2048 — THE predicate "is this object constructed here": its
+    // declaration was reached since its scope was last entered —
+    // `enter_scope` drops a Block's targets when it is entered, and
+    // `KScopeExit` the ones a backward goto destroyed — so a loop body's
+    // second turn, a `continue` / `break` / `goto` / `return` / throw
+    // before a declaration, all see the object as never built.
     bool cleanup_live(const IrNode* c) {
         Variable* v = cleanup_target(c);
         // A parameter is bound for the whole activation (`this`: a
@@ -4437,41 +4452,100 @@ private:
         if (v) return v->frame_param || envs_.back().live.count(v) != 0;
         return true;
     }
+    // #2048 — the source order of `block`'s Labels and of the
+    // declarations (`VarDecl` / `Materialize` / the `Construct` that
+    // builds it) of its cleanup targets, computed once per Block: a
+    // pre-order walk is source order, and a `Label` comes before the
+    // statement it labels (its child).
+    const BlockOrder& block_order(const IrNode* block) {
+        auto it = block_order_.find(block);
+        if (it != block_order_.end()) return it->second;
+        BlockOrder& bo = block_order_[block];
+        std::unordered_set<const Variable*> targets;
+        for (const auto& c : block->cleanup)
+            if (const Variable* v = c ? cleanup_target(c.get()) : nullptr)
+                targets.insert(v);
+        std::uint32_t pos = 0;
+        std::vector<const IrNode*> todo{block};
+        while (!todo.empty()) {
+            const IrNode* n = todo.back();
+            todo.pop_back();
+            ++pos;
+            if (n->kind == IrKind::Label) bo.labels.emplace(n->label_name, pos);
+            if (n->var_ref && targets.count(n->var_ref)
+                && (n->kind == IrKind::VarDecl || n->kind == IrKind::Materialize
+                    || n->kind == IrKind::Construct))
+                bo.decls.emplace(n->var_ref, pos);   // the first one wins
+            for (auto ch = n->children.rbegin(); ch != n->children.rend(); ++ch)
+                if (*ch) todo.push_back(ch->get());
+        }
+        return bo;
+    }
+    // #2048 — the range of a scope's cleanup a backward goto destroys
+    // ([stmt.jump]/2, "back past an initialized variable"): the objects
+    // declared after the label. Null (everywhere below) is a whole exit.
+    struct GotoRange {
+        const BlockOrder* bo = nullptr;
+        std::uint32_t label_pos = 0;
+    };
+    // False when nothing of `block`'s cleanup can be in the goto's range
+    // (no cleanup, or the label is not in its subtree).
+    bool goto_range(const IrNode* block, std::string_view label, GotoRange& r) {
+        if (block->cleanup.empty()) return false;
+        const BlockOrder& bo = block_order(block);
+        const auto l = bo.labels.find(label);
+        if (l == bo.labels.end()) return false;
+        r.bo = &bo;
+        r.label_pos = l->second;
+        return true;
+    }
+    // Is the cleanup entry `c` in range? An entry whose declaration cannot
+    // be found stays (a leak, never a double destruction), and so does a
+    // parameter, bound for the whole activation (`KScopeExit` never
+    // unbinds one, so counting it here would make the goto's retry spin).
+    static bool cleanup_in_range(const GotoRange* r, const IrNode* c) {
+        if (!r) return true;
+        const Variable* v = cleanup_target(c);
+        if (!v || v->frame_param) return false;
+        const auto d = r->bo->decls.find(v);
+        return d != r->bo->decls.end() && d->second > r->label_pos;
+    }
     // `skip` (#460): the NRVO-returned local — its dtor is elided on
     // the Return unwind path because its value IS the return value.
     bool scope_has_live_cleanup(const IrNode* block,
-                                const Variable* skip = nullptr) {
+                                const Variable* skip = nullptr,
+                                const GotoRange* range = nullptr) {
         for (const auto& c : block->cleanup)
             if (c && cleanup_live(c.get())
-                && (!skip || cleanup_target(c.get()) != skip)) return true;
+                && (!skip || cleanup_target(c.get()) != skip)
+                && cleanup_in_range(range, c.get())) return true;
         return false;
     }
     // Push the block's cleanup dtor-statements so they run in destruction
     // order (the list is already in order; reverse-push for LIFO).
+    // `range` non-null: only the objects a backward goto destroys
+    // (#2048); `label` is that goto's, for `KScopeExit`.
     void push_scope_cleanup(const IrNode* block,
-                            const Variable* skip = nullptr) {
+                            const Variable* skip = nullptr,
+                            const GotoRange* range = nullptr,
+                            std::string_view label = {}) {
         if (block->cleanup.empty()) return;
-        // Bindings are never erased by KVarBind, and `cleanup_live` tests
-        // only presence — so a frame that is evaluated MORE than once (a
-        // loop condition's #652 wrapper, a loop-body block) would see last
-        // round's temp still "live" even on a round that short-circuited
-        // past its Construct, and destroy it a second time. After the
-        // dtors run, drop the temp bindings; named locals keep the old
-        // presence semantics (intra-block goto resumes without cleanup,
-        // so their bindings are never dropped mid-scope).
-        bool any_temp = false;
-        for (const auto& c : block->cleanup) {
-            Variable* v = cleanup_target(c.get());
-            if (v && v->is_temp) { any_temp = true; break; }
-        }
-        if (any_temp) {
-            Ctrl ub = mk(Ctrl::KUnbindTemps);
+        // A whole exit leaves its bindings behind: the next entry of the
+        // scope drops them (`enter_scope`), and nothing reads them in
+        // between. A backward goto stays IN the scope, so after its
+        // dtors run `KScopeExit` drops the bindings of the objects it
+        // destroyed (#2048). Pushed deepest — runs after every dtor.
+        if (range) {
+            Ctrl ub = mk(Ctrl::KScopeExit);
             ub.node = block;
-            push(std::move(ub));   // deepest — runs after every dtor
+            ub.label = label;
+            push(std::move(ub));
         }
         for (auto it = block->cleanup.rbegin(); it != block->cleanup.rend(); ++it)
             if (*it && cleanup_live(it->get())
-                && (!skip || cleanup_target(it->get()) != skip)) push(xs(it->get()));
+                && (!skip || cleanup_target(it->get()) != skip)
+                && cleanup_in_range(range, it->get()))
+                push(xs(it->get()));
     }
 
     // --- Construct (class/array prvalue) ---
@@ -6254,7 +6328,11 @@ private:
     // Returns false without pushing anything when the label is not in
     // `n`'s subtree. Every push is guarded by `subtree_has_label`
     // first, so a partial push can never be left behind.
-    bool push_goto_entry(const IrNode* n, std::string_view label) {
+    // `entering`: `n` is not the scope the jump is already in but one
+    // it enters (every recursive call) — that scope starts empty
+    // (`enter_scope`, #2048).
+    bool push_goto_entry(const IrNode* n, std::string_view label,
+                         bool entering = false) {
         if (!n) return false;
         switch (n->kind) {
             case IrKind::Block: {
@@ -6262,6 +6340,7 @@ private:
                 for (std::size_t j = 0; j < ch.size(); ++j) {
                     const IrNode* c = ch[j].get();
                     if (!subtree_has_label(c, label)) continue;
+                    if (entering) enter_scope(*n);
                     // Re-arm this scope, queue the statements AFTER
                     // the one we enter, then descend into it (pushed
                     // last, so it runs first).
@@ -6271,7 +6350,7 @@ private:
                     if (c->kind == IrKind::Label && c->label_name == label) {
                         push(xs(c));
                     } else {
-                        push_goto_entry(c, label);
+                        push_goto_entry(c, label, true);
                     }
                     return true;
                 }
@@ -6294,7 +6373,7 @@ private:
                 } else {
                     push_loop_advance(n);
                 }
-                push_goto_entry(body, label);
+                push_goto_entry(body, label, true);
                 return true;
             }
             case IrKind::If: {
@@ -6305,7 +6384,7 @@ private:
                         && br->label_name == label) {
                         push(xs(br));
                     } else {
-                        push_goto_entry(br, label);
+                        push_goto_entry(br, label, true);
                     }
                     return true;
                 }
@@ -6314,7 +6393,7 @@ private:
             case IrKind::Label: {
                 if (n->label_name == label) { push(xs(n)); return true; }
                 if (n->children.empty()) return false;
-                return push_goto_entry(n->children[0].get(), label);
+                return push_goto_entry(n->children[0].get(), label, entering);
             }
             default:
                 return false;
@@ -7923,13 +8002,21 @@ private:
                         {c.node->ctor_progress_var,
                          c.node->ctor_progress_index});
                     break;
-                case Ctrl::KUnbindTemps:
-                    // See push_scope_cleanup — the block's temp dtors have
-                    // just run; drop their bindings so a re-evaluation of
-                    // this frame starts from "unbound".
+                case Ctrl::KScopeExit:
+                    // See push_scope_cleanup — a backward goto's dtors
+                    // have just run (#2048): drop the bindings and the
+                    // [except.ctor] progress (#696) of the objects they
+                    // destroyed, so the jump finds them unbound and their
+                    // next construction starts from "nothing built".
+                    {
+                    GotoRange range;
+                    if (!goto_range(c.node, c.label, range)) break;
                     for (const auto& cl : c.node->cleanup) {
+                        if (!cl || !cleanup_in_range(&range, cl.get())) continue;
                         Variable* v = cleanup_target(cl.get());
-                        if (v && v->is_temp) envs_.back().live.erase(v);
+                        if (v && !v->frame_param) envs_.back().live.erase(v);
+                        clear_ctor_progress(*cl);
+                    }
                     }
                     break;
                 case Ctrl::FLoop:
@@ -8035,8 +8122,9 @@ private:
                 break;
             }
             case Ctrl::FScope: {
-                // Goto targeting a Label in THIS block: resume there with no
-                // cleanup (locals stay in scope — intra-block jump).
+                // Goto targeting a Label in THIS block: resume there; the
+                // locals declared before the label stay in scope (an
+                // intra-block jump), those built after it die first.
                 // `push_goto_entry` also descends into a nested block
                 // or loop body when the label is buried there (#587 —
                 // a `goto` into an inner block, and the switch
@@ -8046,6 +8134,27 @@ private:
                 // descent can never steal a jump meant for an
                 // enclosing scope: this block simply doesn't hold it.
                 if (uw_.kind == Unwind::Goto) {
+                    // #2048 — [stmt.jump]/2: a jump BACK past the
+                    // declaration of an object built since destroys it.
+                    // Those are the live objects declared after the
+                    // label in this block (a forward jump finds none:
+                    // nothing after the label was reached). Run
+                    // their dtors, then come back to this very scope with
+                    // the jump still pending — it then finds them unbound
+                    // and enters the label.
+                    GotoRange range;
+                    if (goto_range(c.node, uw_.label, range)
+                        && scope_has_live_cleanup(c.node, nullptr, &range)
+                        && subtree_has_label(c.node, uw_.label)) {
+                        unwinding_ = false;
+                        push(mk_node(Ctrl::FScope, c.node));
+                        Ctrl resume = mk(Ctrl::KResumeUnwind);
+                        resume.idx = static_cast<std::size_t>(uw_.kind);
+                        resume.label = uw_.label;
+                        push(std::move(resume));
+                        push_scope_cleanup(c.node, nullptr, &range, uw_.label);
+                        break;
+                    }
                     if (push_goto_entry(c.node, uw_.label)) {
                         unwinding_ = false;
                         break;
@@ -8740,6 +8849,21 @@ private:
     // Entering the scope that owns a cleanup list resets its slots, so
     // the second turn round a loop does not inherit the first's
     // progress. The array form nests one Block deep, hence the walk.
+    // #2048 — entering the scope of Block `n` (`exec_stmt`, or a goto's
+    // descent into it, `push_goto_entry`): nothing it owns is built yet.
+    // Its cleanup targets' bindings and [except.ctor] progress start
+    // empty, so a loop body's next turn — however its previous turn
+    // ended, a destructor that threw mid-cleanup included — never sees
+    // the previous turn's objects as built. This is what keeps
+    // `cleanup_live` true to "constructed here" across iterations.
+    void enter_scope(const IrNode& n) {
+        for (const auto& c : n.cleanup) {
+            if (!c) continue;
+            clear_ctor_progress(*c);
+            const Variable* v = cleanup_target(c.get());
+            if (v && !v->frame_param) envs_.back().live.erase(v);
+        }
+    }
     void clear_ctor_progress(const IrNode& n) {
         if (n.ctor_progress_guard && n.ctor_progress_var) {
             envs_.back().constructed.erase(
@@ -8823,7 +8947,7 @@ private:
         }
         switch (n.kind) {
             case IrKind::Block: {
-                for (const auto& c : n.cleanup) if (c) clear_ctor_progress(*c);
+                enter_scope(n);
                 push(mk_node(Ctrl::FScope, &n));
                 for (auto it = n.children.rbegin(); it != n.children.rend(); ++it)
                     if (*it) push(xs(it->get()));

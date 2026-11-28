@@ -1,0 +1,97 @@
+// #2048 — [stmt.jump]/2: an early exit from a block destroys only the
+// locals that were CONSTRUCTED. A `continue` / `break` / `return` that
+// precedes a declaration in a loop body must not run the destructor of
+// the object the PREVIOUS iteration built (and already destroyed).
+// Success is 42; each failing check has its own code from 50.
+int lg[64];
+int n = 0;
+struct D {
+    int id;
+    D(int i) : id(i) { lg[n++] = 100 + i; }
+    ~D() { lg[n++] = id; }
+};
+// The shape of the original repro: a dtor that reads a member.
+struct R { int*& slot; int* saved; ~R() { slot = saved; } };
+
+static bool seq(const int* want, int len) {
+    if (n != len) return false;
+    for (int i = 0; i < len; ++i) if (lg[i] != want[i]) return false;
+    return true;
+}
+
+int ret_before_decl(int k) {
+    for (int i = 0; i < 3; ++i) {
+        if (i == k) return i;
+        D d(i);
+    }
+    return -1;
+}
+
+int main() {
+    // 1. continue before the declaration (the #2048 repro)
+    {
+        int a = 1, b = 2; int* p = &a;
+        for (int i = 0; i < 3; ++i) {
+            if (i == 1) continue;
+            R r{p, p};
+            p = &b;
+        }
+        if (p != &a) return 50;
+    }
+    // 2. continue: exact ctor/dtor sequence
+    n = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (i == 1) continue;
+        D d(i);
+    }
+    { const int w[] = {100, 0, 102, 2}; if (!seq(w, 4)) return 51; }
+    // 3. break before the declaration on the second turn
+    n = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (i == 1) break;
+        D d(i);
+    }
+    { const int w[] = {100, 0}; if (!seq(w, 2)) return 52; }
+    // 4. return before the declaration on the third turn
+    n = 0;
+    if (ret_before_decl(2) != 2) return 53;
+    { const int w[] = {100, 0, 101, 1}; if (!seq(w, 4)) return 54; }
+    // 5. continue between two declarations: only the first dies
+    n = 0;
+    for (int i = 0; i < 2; ++i) {
+        D a(10 + i);
+        if (i == 1) continue;
+        D b(20 + i);
+    }
+    { const int w[] = {110, 120, 20, 10, 111, 11}; if (!seq(w, 6)) return 55; }
+    // 6. while and do-while bodies
+    n = 0;
+    {
+        int i = 0;
+        while (i < 3) {
+            ++i;
+            if (i == 2) continue;
+            D d(i);
+        }
+        do {
+            ++i;
+            if (i == 5) continue;
+            D d(i);
+        } while (i < 5);
+    }
+    { const int w[] = {101, 1, 103, 3, 104, 4}; if (!seq(w, 6)) return 56; }
+    // 7. nested blocks: break out of an inner block's loop before its
+    //    declaration, while an outer object stays alive
+    n = 0;
+    for (int i = 0; i < 2; ++i) {
+        D o(30 + i);
+        for (int j = 0; j < 2; ++j) {
+            {
+                if (j == 1) break;
+                D in(40 + j);
+            }
+        }
+    }
+    { const int w[] = {130, 140, 40, 30, 131, 140, 40, 31}; if (!seq(w, 8)) return 57; }
+    return 42;
+}

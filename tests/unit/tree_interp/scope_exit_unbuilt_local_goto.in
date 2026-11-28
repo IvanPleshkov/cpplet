@@ -1,0 +1,88 @@
+// #2048 — [stmt.jump]/2 for `goto`: a jump OUT of a block destroys only
+// what that block built; a jump BACK past a declaration destroys the
+// object built since the label; a jump forward past nothing built
+// destroys nothing. Success is 42; failing checks are numbered from 50.
+int lg[64];
+int n = 0;
+struct D {
+    int id;
+    D(int i) : id(i) { lg[n++] = 100 + i; }
+    ~D() { lg[n++] = id; }
+};
+
+static bool seq(const int* want, int len) {
+    if (n != len) return false;
+    for (int i = 0; i < len; ++i) if (lg[i] != want[i]) return false;
+    return true;
+}
+
+int main() {
+    // 1. goto forward out of a loop body, before the declaration, on the
+    //    second turn
+    n = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (i == 1) goto out1;
+        D d(i);
+    }
+out1:
+    { const int w[] = {100, 0}; if (!seq(w, 2)) return 50; }
+    // 2. goto backward in ONE block, past the declaration: the object
+    //    built on the previous pass dies before the label runs again
+    n = 0;
+    {
+        int k = 0;
+    again:
+        D d(k);
+        if (++k < 3) goto again;
+    }
+    { const int w[] = {100, 0, 101, 1, 102, 2}; if (!seq(w, 6)) return 51; }
+    // 3. goto backward: an object declared BEFORE the label stays alive
+    n = 0;
+    {
+        int k = 0;
+        D a(10);
+    back:
+        D b(20 + k);
+        if (++k < 2) goto back;
+    }
+    { const int w[] = {110, 120, 20, 121, 21, 10}; if (!seq(w, 6)) return 52; }
+    // 4. goto backward out of a nested block into its enclosing one,
+    //    past a declaration of the enclosing block
+    n = 0;
+    {
+        int k = 0;
+    top:
+        D a(30 + k);
+        {
+            D in(40 + k);
+            if (++k < 2) goto top;
+        }
+    }
+    { const int w[] = {130, 140, 40, 30, 131, 141, 41, 31}; if (!seq(w, 8)) return 53; }
+    // 5. a loop made of a backward goto, exited early by a forward goto
+    //    before the declaration (the previous pass's object is gone)
+    n = 0;
+    {
+        int k = 0;
+    loop:
+        if (k == 2) goto done;
+        {
+            D d(50 + k);
+        }
+        ++k;
+        goto loop;
+    done:;
+    }
+    { const int w[] = {150, 50, 151, 51}; if (!seq(w, 4)) return 54; }
+    // 6. goto forward inside one block, jumping over no declaration: the
+    //    object built before the goto lives to the block's end
+    n = 0;
+    {
+        D a(60);
+        goto skip;
+    skip:
+        D b(61);
+    }
+    { const int w[] = {160, 161, 61, 60}; if (!seq(w, 4)) return 55; }
+    return 42;
+}

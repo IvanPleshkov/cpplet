@@ -1,0 +1,92 @@
+// #2048 — an exception thrown before a declaration unwinds only the
+// objects already built in that scope, including in a later turn of a
+// loop whose earlier turn built (and destroyed) the object. Also: a
+// switch whose case bodies are braced blocks, and the condition / init
+// variables of if / for / while. Success is 42; failures from 50.
+int lg[64];
+int n = 0;
+struct D {
+    int id;
+    D(int i) : id(i) { lg[n++] = 100 + i; }
+    ~D() { lg[n++] = id; }
+    explicit operator bool() const { return id % 2 == 0; }
+};
+
+static bool seq(const int* want, int len) {
+    if (n != len) return false;
+    for (int i = 0; i < len; ++i) if (lg[i] != want[i]) return false;
+    return true;
+}
+
+void thrower(int k) {
+    for (int i = 0; i < 3; ++i) {
+        D a(10 + i);
+        if (i == k) throw i;
+        D b(20 + i);
+    }
+}
+
+int sw(int v) {
+    int r = 0;
+    for (int t = 0; t < 2; ++t) {
+        switch (v + t) {
+            case 0: { D d(70); r += 1; break; }
+            case 1: r += 2; break;
+            case 2: { D d(72); r += 4; } break;
+            default: break;
+        }
+    }
+    return r;
+}
+
+int main() {
+    // 1. throw in the second turn, before `b`
+    n = 0;
+    try {
+        thrower(1);
+        return 50;
+    } catch (int e) {
+        if (e != 1) return 51;
+    }
+    { const int w[] = {110, 120, 20, 10, 111, 11}; if (!seq(w, 6)) return 52; }
+    // 2. throw in a nested block before its declaration, an outer object
+    //    built
+    n = 0;
+    try {
+        D o(30);
+        {
+            if (n > 0) throw 7;
+            D in(31);
+        }
+        return 53;
+    } catch (int) {
+    }
+    { const int w[] = {130, 30}; if (!seq(w, 2)) return 54; }
+    // 3. a switch's dispatch jumps between braced case bodies
+    n = 0;
+    if (sw(0) != 3) return 55;      // case 0 then case 1
+    { const int w[] = {170, 70}; if (!seq(w, 2)) return 56; }
+    n = 0;
+    if (sw(1) != 6) return 57;      // case 1 then case 2
+    { const int w[] = {172, 72}; if (!seq(w, 2)) return 58; }
+    // 4. an if's condition variable, then a continue in the loop
+    n = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (i == 1) continue;
+        if (D c = i) { lg[n++] = 900; }
+    }
+    { const int w[] = {100, 900, 0, 102, 900, 2}; if (!seq(w, 6)) return 59; }
+    // 5. a for-init object and a while condition object
+    n = 0;
+    {
+        int k = 0;
+        for (D f(80); k < 2; ++k) {
+            if (k == 0) continue;
+        }
+        while (D c = k) { ++k; if (k > 5) break; }
+    }
+    // for: 180 ... 80; while: c = 2 true (102), body k=3, dtor 2; c = 3
+    // false (103), dtor 3.
+    { const int w[] = {180, 80, 102, 2, 103, 3}; if (!seq(w, 6)) return 60; }
+    return 42;
+}

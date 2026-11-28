@@ -1,0 +1,65 @@
+// #2048 — more shapes of "only what was constructed is destroyed": an
+// array of class objects and a reference-extended temporary declared
+// after a `continue`, a constructor that throws on the pass after a
+// backward goto destroyed its previous object, and a function body's
+// early return before a declaration on its second call.
+// Success is 42; failing checks are numbered from 50.
+int lg[64];
+int n = 0;
+struct D {
+    int id;
+    D(int i) : id(i) {
+        if (i < 0) throw i;
+        lg[n++] = 100 + i;
+    }
+    ~D() { lg[n++] = id; }
+};
+
+static bool seq(const int* want, int len) {
+    if (n != len) return false;
+    for (int i = 0; i < len; ++i) if (lg[i] != want[i]) return false;
+    return true;
+}
+
+int early(bool stop) {
+    if (stop) return 1;
+    D d(9);
+    return 0;
+}
+
+int main() {
+    // 1. an array of class objects after a continue
+    n = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (i == 1) continue;
+        D arr[2] = {D(1), D(2)};
+    }
+    { const int w[] = {101, 102, 2, 1}; if (!seq(w, 4)) return 50; }
+    // 2. a temporary bound to a reference after a continue
+    n = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (i == 1) continue;
+        const D& r = D(i);
+        if (r.id != i) return 51;
+    }
+    { const int w[] = {100, 0, 102, 2}; if (!seq(w, 4)) return 52; }
+    // 3. a backward goto destroys the object, the next construction
+    //    throws: nothing is destroyed twice
+    n = 0;
+    try {
+        int k = 1;
+    again:
+        D d(k);
+        k = -1;
+        goto again;
+    } catch (int e) {
+        if (e != -1) return 53;
+    }
+    { const int w[] = {101, 1}; if (!seq(w, 2)) return 54; }
+    // 4. an early return before the declaration on the second call
+    n = 0;
+    if (early(false) != 0) return 55;
+    if (early(true) != 1) return 56;
+    { const int w[] = {109, 9}; if (!seq(w, 2)) return 57; }
+    return 42;
+}
