@@ -1,0 +1,16 @@
+// #2585 round 2 — a call whose template argument deduction FAILED must
+// never bind to an instance another call created. `cnt(b)` creates
+// `cnt<7>`; `cnt(a)` cannot deduce K because cpplet does not yet fold a
+// constexpr CALL in an array bound (`sq(3)`). The resolver pins that call
+// to the primary template, and the lowerer's by-name rescue used to
+// adopt `cnt<7>` for it: the program silently returned 77 (clang: 79).
+// The call now stays the loud "call target unresolved". When a constexpr
+// call bound folds, this test becomes a 79-equivalent pass — rewrite it
+// to `return ... == 79 ? 42 : 50;` then.
+constexpr int sq(int x) { return x * x; }
+template <int K> int cnt(const int (&)[K]) { return K; }
+int main() {
+    int b[7] = {};
+    int a[sq(3)] = {};
+    return cnt(b) * 10 + cnt(a);
+}

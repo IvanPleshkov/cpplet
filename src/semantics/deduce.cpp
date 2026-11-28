@@ -8805,9 +8805,32 @@ bool deduce_pattern(const Node& pattern,
         // Size slot (optional in source; required for size deduction).
         if (pattern.children.size() < 2) return true;
         const Node& size_pattern = *pattern.children[1];
+        // #2585 — the argument's bound is a converted constant
+        // expression ([dcl.array]/1), so `int a[N]` with `N` a named
+        // constant (a constexpr variable, an enumerator, `sizeof(x)`,
+        // a `static const` member) has the bound N's VALUE, exactly as
+        // `int a[4]` does. Fold it once here, outside strict mode
+        // (there a NameRef bound is a partial-ordering opaque, CB-50),
+        // so both legs below compare values; a bound that does not
+        // fold is left as written and keeps failing as before.
+        const Node* folded_bound = nullptr;
+        if (!strict_partial_spec && arg.children.size() >= 2
+            && arg.children[1]
+            && arg.children[1]->kind != NodeKind::IntegerLit) {
+            if (const auto v = semantics::nttp_value(*arg.children[1], ti)) {
+                auto lit = std::make_unique<Node>();
+                lit->kind = NodeKind::IntegerLit;
+                lit->int_value = *v;
+                lit->start_loc = arg.children[1]->start_loc;
+                lit->end_loc = arg.children[1]->end_loc;
+                owned_storage.push_back(std::move(lit));
+                folded_bound = owned_storage.back().get();
+            }
+        }
         if (deducible_parameter_name(size_pattern, type_param_names)) {
             if (arg.children.size() < 2) return false;
-            const Node& size_arg = *arg.children[1];
+            const Node& size_arg = folded_bound ? *folded_bound
+                                                : *arg.children[1];
             // In strict partial-spec mode the arg's size slot may be a
             // synthesised opaque NameRef (representing another spec's
             // NTTP treated as a unique unknown). The standard's
@@ -8839,7 +8862,8 @@ bool deduce_pattern(const Node& pattern,
         }
         if (size_pattern.kind == NodeKind::IntegerLit) {
             if (arg.children.size() < 2) return false;
-            const Node& size_arg = *arg.children[1];
+            const Node& size_arg = folded_bound ? *folded_bound
+                                                : *arg.children[1];
             return size_arg.kind == NodeKind::IntegerLit
                     && size_arg.int_value == size_pattern.int_value;
         }

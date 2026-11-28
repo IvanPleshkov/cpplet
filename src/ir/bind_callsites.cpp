@@ -1795,9 +1795,26 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             // an `N::S` silently. The loud `Placeholder "call target
             // unresolved"` stands instead. Templates with no refusal
             // keep the historical rescue.
+            //
+            // #2585 — the same holds for a call the RESOLVER pinned to
+            // the function template's PRIMARY: it saw the call, ran
+            // deduction against it, and selected no specialization
+            // (a successful pick pins the instance itself). Every
+            // specialization of that template this lookup finds was
+            // made for SOME OTHER call — `cnt(a)` with an undeducible
+            // `int a[sq(3)]` bound to the `cnt<7>` that `cnt(b)`
+            // created, silently returning 7 for 9. Its arguments were
+            // never deduced for this call, so it is no rescue target
+            // either; the call stays the loud "call target unresolved".
             const InstanceRegistry* reg = st_.instance_registry();
+            const Declaration* pinned_primary =
+                (resolved && resolved->is_template) ? resolved : nullptr;
             const auto is_instance_of_found_template =
-                [&res, reg](const Declaration* d) {
+                [&res, reg, pinned_primary](const Declaration* d) {
+                    if (pinned_primary && d && d->is_specialization
+                        && d->specialization_of == pinned_primary) {
+                        return true;
+                    }
                     if (!reg || !d || !d->is_specialization
                         || !d->specialization_of
                         || !d->specialization_of->template_decl_node

@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: cnt (1 args: a)" (at 15:26)
+  #0 main called from <entry>

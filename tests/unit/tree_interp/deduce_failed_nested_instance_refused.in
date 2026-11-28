@@ -1,0 +1,17 @@
+// #2585 round 2 — the same failed-deduction rescue, reached through an
+// instance cpplet DOES deduce: `Outer<3>::in<4>()`'s `int a[P + Q]`
+// folds to 7 and creates `cnt<7>`, while `main`'s `cnt(a)` over
+// `int a[sq(3)]` (a constexpr CALL bound, not folded yet) fails to
+// deduce. Before the fix the failed call adopted `cnt<7>` and the
+// program silently returned 77 (clang: 97); it must stay the loud
+// "call target unresolved" instead. When a constexpr call bound folds,
+// rewrite this to `return ... == 97 ? 42 : 50;`.
+constexpr int sq(int x) { return x * x; }
+template <int K> int cnt(const int (&)[K]) { return K; }
+template <int P> struct Outer {
+    template <int Q> static int in() { int a[P + Q] = {}; return cnt(a); }
+};
+int main() {
+    int a[sq(3)] = {};
+    return cnt(a) * 10 + Outer<3>::in<4>();
+}
