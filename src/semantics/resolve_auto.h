@@ -43,11 +43,30 @@ struct DecltypeCategoryContext {
     SymbolTable* st = nullptr;
     const Scope* scope = nullptr;
     const InstanceRegistry* registry = nullptr;
+    // #2586 — where `*this` is read from when `scope` is null: the
+    // lexical scope the operand was written in (a DecltypeExpr's
+    // `decltype_definition_scope`). Read for the implicit member access
+    // only — the cv of the enclosing member function is all it decides.
+    const Scope* this_scope = nullptr;
 };
 // Shared xvalue proof used by decltype and conditional type inference.
 bool expression_is_xvalue(const Node& operand, const DecltypeCategoryContext& ctx);
 NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
                                 const DecltypeCategoryContext& ctx = {});
+
+// [expr.ref]/6.2 + [class.mfct.non.static]/2 — the type of the class
+// member access `e` (`obj.m`, `p->m`, or a bare member name `m`, which
+// is `(*this).m`) given the member's DECLARED type `inferred`
+// (`infer_type` answers the declared type): the object expression's
+// cv is added — a const object, or a const member function's `*this`,
+// makes a non-mutable member const; volatile likewise, mutable or not.
+// A reference member is returned as its declared reference. Any other
+// `e`, or one whose member / object cannot be typed, returns
+// `inferred` unchanged. The ONE place that question is answered:
+// `decltype((m))`, an `auto` / `auto&` deduced from a member, and a
+// structured binding's source E all ask it.
+NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
+                                        const DecltypeCategoryContext& ctx);
 
 // Bare-auto deduction shared by local/return deduction, early inference,
 // and by-value init-captures. Removes top-level references/cv and decays

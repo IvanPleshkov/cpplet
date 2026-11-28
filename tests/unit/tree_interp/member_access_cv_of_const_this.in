@@ -1,0 +1,94 @@
+// #2586 (review finding r2a) — [class.mfct.non.static]/2 + [expr.ref]/6.2:
+// a bare member name `t` inside a member function is `(*this).t`, so in a
+// const member function it is a const lvalue. That cv must reach every
+// reader of the member access's type: a structured binding's source E
+// (`auto& [c, n] = t;` names subobjects of a const object), an `auto&`
+// deduced from it (early, before resolve_auto, as well as late),
+// `decltype((t))`, a nested access `t.c`, and an overload-resolution
+// ARGUMENT (#2593 f03: `cs.buf` / `r.buf` / `p->buf` / `buf` in a const
+// member function are `const char[8]`, decaying to `const char*`; a
+// scalar `cs.n` binds `const int&`). A mutable member keeps no const; a
+// volatile member function adds volatile.
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+struct S {
+    int f() { return 1; }
+    int f() const { return 2; }
+    int f() volatile { return 3; }
+    int f() const volatile { return 4; }
+};
+struct M { S c; int n; };
+
+template <class T> struct Box {
+    T t;
+    int g1() const { auto& [c, n] = t; return c.f(); }
+    int g2() const { auto& [c, n] = t; decltype(c) y = c; return y.f(); }
+    int g3() const { auto& [c, n] = this->t; return same<decltype(c), const S>::v ? 2 : 1; }
+    int g4() const { return same<decltype((t)), const M&>::v ? 2 : 1; }
+    int g5() const { auto& c = t.c; return c.f(); }
+    int g6() const { auto& c = t.c; return same<decltype((c)), const S&>::v ? 2 : 1; }
+    int g7() { auto& [c, n] = t; return c.f(); }
+};
+
+int g(const char*) { return 2; }
+int g(char*) { return 1; }
+int h(const int&) { return 2; }
+int h(int&) { return 1; }
+struct B {
+    char buf[8];
+    int n;
+    int get() const { return g(buf); }
+    int get_n() const { return h(n); }
+    int get_nc() { return g(buf); }
+};
+
+struct NB {
+    M t;
+    mutable S m;
+    int g1() const { auto& [c, n] = t; return same<decltype(c), const S>::v ? 2 : 1; }
+    int g2() const { auto& [c, n] = t; return c.f(); }
+    int g3() const { return same<decltype((t)), const M&>::v ? 2 : 1; }
+    int g4() const { auto& c = t; return same<decltype((c)), const M&>::v ? 2 : 1; }
+    int g5() const { auto& c = t.c; return c.f(); }
+    int g6() const { return same<decltype((m)), S&>::v ? 2 : 1; }
+    int g7() volatile { return same<decltype((t)), volatile M&>::v ? 3 : 1; }
+    int g9() { auto& [c, n] = t; return same<decltype(c), S>::v ? 2 : 1; }
+    int g10() volatile { auto& [c, n] = t; return c.f(); }
+};
+
+int main() {
+    Box<M> b{};
+    if (b.g1() != 2) return 50;                                  // 50
+    if (b.g2() != 2) return 51;                                  // 51
+    if (b.g3() != 2) return 52;                                  // 52
+    if (b.g4() != 2) return 53;                                  // 53
+    if (b.g5() != 2) return 54;                                  // 54
+    if (b.g6() != 2) return 55;                                  // 55
+    if (b.g7() != 1) return 56;                                  // 56 non-const
+    NB nb{};
+    if (nb.g1() != 2) return 57;                                 // 57
+    if (nb.g2() != 2) return 58;                                 // 58
+    if (nb.g3() != 2) return 59;                                 // 59
+    if (nb.g4() != 2) return 60;                                 // 60
+    if (nb.g5() != 2) return 61;                                 // 61
+    if (nb.g6() != 2) return 62;                                 // 62 mutable
+    if (nb.g7() != 3) return 63;                                 // 63 volatile
+    if (nb.g9() != 2) return 64;                                 // 64 non-const
+    // overload-resolution arguments through a const object
+    const B cb{};
+    const B& rb = cb;
+    const B* pb = &cb;
+    B mb{};
+    if (g(cb.buf) != 2) return 65;                               // 65
+    if (g(rb.buf) != 2) return 66;                               // 66
+    if (g(pb->buf) != 2) return 67;                              // 67
+    if (cb.get() != 2) return 68;                                // 68
+    if (h(cb.n) != 2) return 69;                                 // 69
+    if (h(pb->n) != 2) return 70;                                // 70
+    if (cb.get_n() != 2) return 71;                              // 71
+    if (g(mb.buf) != 1) return 72;                               // 72 non-const
+    if (mb.get_nc() != 1) return 73;                             // 73
+    if (h(mb.n) != 1) return 74;                                 // 74
+    if (nb.g10() != 3) return 75;                                // 75 volatile *this
+    return 42;
+}

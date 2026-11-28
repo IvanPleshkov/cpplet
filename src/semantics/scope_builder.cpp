@@ -9,6 +9,7 @@
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
@@ -1707,16 +1708,17 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
 }
 
 // Walk a structured-binding Type slot to detect the user-written
-// qualifier set: `&`/`&&` (any ReferenceType wrap) and `const` (a
-// QualifiedType{const,…} wrap). The parser builds this slot in a
-// canonical [optional ReferenceType] [optional QualifiedType const]
-// [BuiltinType auto] shape, so we don't recurse arbitrarily — one
-// reference peel + one const peel is enough.
+// qualifier set: `&`/`&&` (any ReferenceType wrap) and `const` /
+// `volatile` (QualifiedType wraps). The parser builds this slot in a
+// canonical [optional ReferenceType] [QualifiedType cv]* [BuiltinType
+// auto] shape: one reference peel, then the cv chain.
 void inspect_binding_qualifiers(const Node& type_slot, bool& has_ref,
                                  bool& has_const,
-                                 PunctuatorId& ref_punct) {
+                                 PunctuatorId& ref_punct,
+                                 bool* has_volatile = nullptr) {
     has_ref = false;
     has_const = false;
+    if (has_volatile) *has_volatile = false;
     ref_punct = PunctuatorId::Invalid;
     const Node* cur = &type_slot;
     if (cur->kind == NodeKind::ReferenceType
@@ -1729,28 +1731,62 @@ void inspect_binding_qualifiers(const Node& type_slot, bool& has_ref,
         ref_punct = cur->punct_id;
         cur = cur->children[0].get();
     }
-    if (cur && cur->kind == NodeKind::QualifiedType
-        && cur->keyword_id == KeywordId::Const) {
-        has_const = true;
+    while (cur && cur->kind == NodeKind::QualifiedType) {
+        if (cur->keyword_id == KeywordId::Const) has_const = true;
+        if (cur->keyword_id == KeywordId::Volatile && has_volatile) {
+            *has_volatile = true;
+        }
+        cur = cur->children.empty() ? nullptr : cur->children[0].get();
     }
 }
 
-// Wrap a base per-binding type in the same qualifier chain the user
-// wrote on the binding declaration. Order matches the parser's:
-// const inside the reference, so `const auto& [a]` materialises as
-// `ReferenceType(QualifiedType<const>(T))` for each binding.
-NodePtr wrap_per_binding_type(const Node& base, bool has_const,
-                               bool has_ref, PunctuatorId ref_punct) {
-    NodePtr cur = deep_copy(base);
-    if (has_const) {
+// #2587 / #2590 — add `const` / `volatile` to the OBJECT type `t` the
+// way the declarator grammar spells it: a cv-qualified array type is an
+// array of cv elements ([basic.type.qualifier]/3), and the parser files
+// `const S a[2]` as `ArrayType(QualifiedType<const>(S), 2)`, so the cv
+// goes onto the innermost ELEMENT type — wrapped around the ArrayType it
+// was invisible to every element reader (`arr[0].f()` picked the
+// non-const `f`). A reference is left alone ([dcl.ref]/1: cv applied to
+// a reference type is ignored), and a qualifier already WRITTEN on the
+// type is not added twice. One behind an alias or a substituted
+// parameter (`T1` = `const K`) is re-stated, as the written `const`
+// always was: the IR type and the key read the spelling, not the alias.
+static void add_cv_to_object_type(NodePtr& t, bool add_const,
+                                  bool add_volatile) {
+    if (!t || t->kind == NodeKind::ReferenceType) return;
+    if (t->kind == NodeKind::ArrayType && !t->children.empty()
+        && t->children[0]) {
+        add_cv_to_object_type(t->children[0], add_const, add_volatile);
+        return;
+    }
+    const auto wrap = [&t](KeywordId q) {
+        for (const Node* w = t.get();
+             w && w->kind == NodeKind::QualifiedType;
+             w = w->children.empty() ? nullptr : w->children[0].get()) {
+            if (w->keyword_id == q) return;
+        }
         auto qt = std::make_unique<Node>();
         qt->kind = NodeKind::QualifiedType;
-        qt->keyword_id = KeywordId::Const;
-        qt->start_loc = cur->start_loc;
-        qt->end_loc = cur->end_loc;
-        qt->children.push_back(std::move(cur));
-        cur = std::move(qt);
-    }
+        qt->keyword_id = q;
+        qt->start_loc = t->start_loc;
+        qt->end_loc = t->end_loc;
+        qt->children.push_back(std::move(t));
+        t = std::move(qt);
+    };
+    if (add_volatile) wrap(KeywordId::Volatile);
+    if (add_const) wrap(KeywordId::Const);
+}
+
+// Wrap a base per-binding type in the same qualifier chain the user
+// wrote on the binding declaration (plus the cv a reference binding
+// inherits from its source). Order matches the parser's: cv inside the
+// reference, so `const auto& [a]` materialises as
+// `ReferenceType(QualifiedType<const>(T))` for each binding.
+NodePtr wrap_per_binding_type(const Node& base, bool add_const,
+                               bool add_volatile, bool has_ref,
+                               PunctuatorId ref_punct) {
+    NodePtr cur = deep_copy(base);
+    add_cv_to_object_type(cur, add_const, add_volatile);
     if (has_ref) {
         auto rt = std::make_unique<Node>();
         rt->kind = NodeKind::ReferenceType;
@@ -1874,12 +1910,24 @@ static bool compute_structured_binding_types(
     bool has_ref = false;
     bool has_const = false;
     PunctuatorId ref_punct = PunctuatorId::Invalid;
-    inspect_binding_qualifiers(type_slot, has_ref, has_const, ref_punct);
+    bool has_volatile = false;
+    inspect_binding_qualifiers(type_slot, has_ref, has_const, ref_punct,
+                               &has_volatile);
 
     // Resolve source type via the initializer.
     NodePtr source_type = infer_type(init, st, scope, registry);
     if (!source_type) return false;
     if (source_ok && !source_ok(*source_type)) return false;
+    // #2586 — E is declared as `auto& e = init;` would be
+    // ([dcl.struct.bind]/1), so its type carries the cv of a member
+    // access exactly as that deduction's does (resolve_auto.cpp
+    // `resolve_var_decl`): `auto& [c, n] = t;` in a const member function
+    // names a subobject of a const `t`. `infer_type` answers a member's
+    // DECLARED type; the one member-access cv rule adds the object's.
+    source_type = qualify_member_expression_type(
+        std::move(source_type), init,
+        DecltypeCategoryContext{&st, scope, registry});
+    if (!source_type) return false;
 
     // Array source: peel the reference/cv the initializer's inferred
     // type may carry (`auto& [a, b] = arr;` infers `int (&)[2]`) before
@@ -1897,22 +1945,19 @@ static bool compute_structured_binding_types(
     // conversion function, `decltype(x)`) saw a non-const object. A
     // by-value `auto [x] = p` copies into a non-const E: no const.
     bool source_const = false;
+    bool source_volatile = false;  // #2590 — the same rule for volatile
     {
         const Node* base = source_type.get();
         while (base && (base->kind == NodeKind::ReferenceType
                         || base->kind == NodeKind::QualifiedType)) {
-            if (base->kind == NodeKind::QualifiedType
-                && base->keyword_id == KeywordId::Const) {
-                source_const = true;
-            }
             base = ast_helpers::child_at(*base, 0);
         }
-        // The const may sit behind a type alias (`using CP = const P;`):
-        // the one cv predicate peels the pinned alias chain.
-        if (!source_const) {
-            source_const = value_category::is_const_qualified_type(
-                source_type.get());
-        }
+        // The one cv predicate: it walks the reference and the cv
+        // chain, and peels a pinned alias (`using CP = const P;`).
+        source_const = value_category::is_cv_qualified_type(
+            source_type.get(), KeywordId::Const, {});
+        source_volatile = value_category::is_cv_qualified_type(
+            source_type.get(), KeywordId::Volatile, {});
         if (base && base->kind == NodeKind::ArrayType
             && !base->children.empty()) {
             array_elem_type = base->children[0].get();
@@ -1967,18 +2012,19 @@ static bool compute_structured_binding_types(
         if (!array_elem_type) {
             member_mutable = member_is_mutable(*class_decl, i);
         }
-        // The source object's const reaches a reference binding's
-        // subobject, except a mutable member and a reference member
-        // (the const would apply to the reference itself and is
-        // ignored, [dcl.ref]/1). A type already const (`const S m;`, an
-        // element of `const S[2]`) gets no second wrapper.
+        // The source object's cv reaches a reference binding's
+        // subobject, except a mutable member's const ([dcl.stc]/9 — its
+        // volatile still applies, [expr.ref]/6.2) and anything on a
+        // reference member (the cv would apply to the reference itself
+        // and is ignored, [dcl.ref]/1 — `add_cv_to_object_type`). A
+        // qualifier the member already has is not added twice.
         const bool inherit_const =
-            has_ref && source_const && member_mutable == 0
-            && per_type->kind != NodeKind::ReferenceType
-            && !value_category::is_const_qualified_type(per_type);
+            has_ref && source_const && member_mutable == 0;
+        const bool inherit_volatile = has_ref && source_volatile;
         const bool written_const = has_const && member_mutable != 1;
         out[i] = wrap_per_binding_type(
-            *per_type, written_const || inherit_const, has_ref, ref_punct);
+            *per_type, written_const || inherit_const,
+            has_volatile || inherit_volatile, has_ref, ref_punct);
     }
     return true;
 }
@@ -4758,6 +4804,10 @@ void inject_compiler_builtins(SymbolTable& st) {
     // which raises a loud trap naming the builtin and the call site.
     inject_fn("__builtin_unreachable");
     inject_fn("__builtin_trap");
+}
+
+void add_object_cv(NodePtr& t, bool add_const, bool add_volatile) {
+    add_cv_to_object_type(t, add_const, add_volatile);
 }
 
 int type_structured_binding_names(const Node& sbd, SymbolTable& st,

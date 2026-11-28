@@ -345,7 +345,9 @@ bool decltype_names_an_entity(const Node& e) {
 // returning call), and wrapping again would spell `T& &`.
 }  // namespace
 
-namespace {
+// See resolve_auto.h — the ONE place the cv of a class member access
+// (`obj.m`, `p->m`, and the implicit `(*this).m` of a bare member name)
+// is added to the member's declared type.
 NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
                                         const DecltypeCategoryContext& ctx) {
     if (!inferred) return inferred;
@@ -370,10 +372,25 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
                 inferred->punct_id = PunctuatorId::Amp;
                 return inferred;
             }
-            NodePtr object = implicit ? infer_this_type(*inner, ctx.scope)
-                : !inner->children.empty() && inner->children[0]
-                    ? infer_type(*inner->children[0], *ctx.st, ctx.scope, ctx.registry)
-                    : nullptr;
+            // #2586 — the object of an implicit access is `*this`. A
+            // SCOPE-LESS caller (a registry key spelling a `decltype((m))`
+            // argument) still knows where the operand was written:
+            // `this_scope` is that lexical scope, and the enclosing
+            // member function's cv is the same there. The OBJECT of an
+            // explicit `obj.m` may itself be a member access (`t.c` with
+            // `t` a member of a const `*this`, `a.b.c`): its cv comes from
+            // this same rule, applied recursively, since `infer_type`
+            // answers a member's declared type only.
+            NodePtr object;
+            if (implicit) {
+                object = infer_this_type(
+                    *inner, ctx.scope ? ctx.scope : ctx.this_scope);
+            } else if (!inner->children.empty() && inner->children[0]) {
+                const Node& obj = *inner->children[0];
+                object = qualify_member_expression_type(
+                    infer_type(obj, *ctx.st, ctx.scope, ctx.registry), obj,
+                    ctx);
+            }
             const Node* type = object.get();
             type = peel_type_alias_chain(type, *ctx.st, ctx.scope, ctx.registry);
             if (type && type->kind == NodeKind::ReferenceType && !type->children.empty())
@@ -383,22 +400,22 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
                 if (type && type->kind == NodeKind::PointerType && !type->children.empty())
                     type = type->children[0].get();
             }
-            for (KeywordId cv : {KeywordId::Const, KeywordId::Volatile}) {
-                if (cv == KeywordId::Const && field->is_mutable_member) continue;
-                if (value_category::is_cv_qualified_type(type, cv, {})
-                    && !value_category::is_cv_qualified_type(inferred.get(), cv, {})) {
-                    auto qualified = std::make_unique<Node>();
-                    qualified->kind = NodeKind::QualifiedType;
-                    qualified->keyword_id = cv;
-                    qualified->children.push_back(std::move(inferred));
-                    inferred = std::move(qualified);
-                }
-            }
+            // The object's cv, minus a mutable member's const, onto the
+            // member's type — onto the ELEMENTS of an array member (#2593:
+            // `cs.buf` is `const char[8]`, so it decays to `const char*`),
+            // by the one cv-adder the structured bindings use too.
+            const auto add = [&](KeywordId cv) {
+                if (cv == KeywordId::Const && field->is_mutable_member) return false;
+                return value_category::is_cv_qualified_type(type, cv, {})
+                    && !value_category::is_cv_qualified_type(inferred.get(), cv, {});
+            };
+            const bool add_const = add(KeywordId::Const);
+            const bool add_volatile = add(KeywordId::Volatile);
+            add_object_cv(inferred, add_const, add_volatile);
         }
     }
     return inferred;
 }
-}  // namespace
 
 // #1203 — SHARED. `try_reduce_decltype_arg` (instantiate.cpp) used to
 // carry its own narrower copy of this rule for the registry KEY: it

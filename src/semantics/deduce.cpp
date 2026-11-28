@@ -1603,8 +1603,14 @@ NodePtr infer_through_auto_init(const Declaration& d,
     static thread_local int depth = 0;
     if (depth >= 8) return nullptr;
     ++depth;
-    NodePtr inferred = infer_type(*vd->children[2], st,
-                                  d.owning_scope ? d.owning_scope : scope);
+    const Scope* init_scope = d.owning_scope ? d.owning_scope : scope;
+    NodePtr inferred = infer_type(*vd->children[2], st, init_scope);
+    // #2586 — the member-access cv, as resolve_auto.cpp's
+    // `resolve_var_decl` adds it: `auto& c = t;` in a const member
+    // function deduces `const M&`, here as later.
+    inferred = qualify_member_expression_type(
+        std::move(inferred), *vd->children[2],
+        DecltypeCategoryContext{&st, init_scope, st.instance_registry()});
     --depth;
     if (!inferred) return nullptr;
     if (type_mentions_dependent(*inferred)) return nullptr;
@@ -3291,7 +3297,8 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // operand reads as the CALL it is (`operator_expr_category`).
     return apply_decltype_category(
         std::move(ty), operand,
-        DecltypeCategoryContext{&st, scope, registry});
+        DecltypeCategoryContext{&st, scope, registry,
+                                decltype_expr.decltype_definition_scope});
 }
 
 const Declaration* class_decl_for_type(const Node& type_node,
@@ -8160,6 +8167,16 @@ NodePtr infer_operand_type(const Node& expr,
                            const Scope* scope,
                            const InstanceRegistry* registry) {
     NodePtr t = infer_type(expr, st, scope, registry);
+    if (!t) return t;
+    // #2586 / #2593 — an OPERAND's type is the expression's: a class
+    // member access (`cs.n`, `r.buf`, `p->buf`, a bare member name in a
+    // const member function) carries its object's cv ([expr.ref]/6.2),
+    // which `infer_type` — the DECLARED type, what an unparenthesised
+    // `decltype` needs — leaves off. `h(cs.n)` picked `h(int&)` over
+    // `h(const int&)`, `g(cs.buf)` `g(char*)` over `g(const char*)`.
+    t = qualify_member_expression_type(
+        std::move(t), expr,
+        DecltypeCategoryContext{&st, scope, registry});
     if (!t) return t;
     if (operand_type_spells_alias_template(*t)) {
         reduce_inferred_operand_type(t, st);

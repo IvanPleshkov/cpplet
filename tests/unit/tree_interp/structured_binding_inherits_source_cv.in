@@ -1,0 +1,79 @@
+// #2587 / #2590 — [dcl.struct.bind]/5: a binding to a data member has
+// type "cv T_i", cv being that of the hidden variable E. A cv-qualified
+// ARRAY member is an array of cv elements ([basic.type.qualifier]/3), so
+// `arr[0].f()` picks the const overload (#2587); a VOLATILE source's
+// volatile is inherited like its const (#2590), a mutable member drops
+// only the const, and a reference member takes no cv at all.
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+struct S {
+    int f() { return 1; }
+    int f() const { return 2; }
+    int f() volatile { return 3; }
+    int f() const volatile { return 4; }
+};
+struct Q { S a[2]; int n; };
+struct Q2 { S a[2][2]; int n; };
+struct QC { const S a[2]; int n; };
+struct M { S c; int n; };
+struct Mu { mutable S m; int n; };
+struct R { int& r; int n; };
+
+int main() {
+    // #2587 — array member, const written on the binding
+    Q q{};
+    const auto& [arr, n] = q;
+    if (arr[0].f() != 2) return 50;                              // 50
+    if (!same<decltype(arr), const S[2]>::v) return 51;          // 51
+    // #2587 — array member, const inherited from the source
+    const Q cq{};
+    auto& [arr2, n2] = cq;
+    if (arr2[1].f() != 2) return 52;                             // 52
+    if (!same<decltype(arr2), const S[2]>::v) return 53;         // 53
+    // a two-dimensional array member
+    const Q2 cq2{};
+    auto& [arr3, n3] = cq2;
+    if (arr3[1][0].f() != 2) return 54;                          // 54
+    if (!same<decltype(arr3), const S[2][2]>::v) return 55;      // 55
+    // an array member already const: no second const
+    QC qc{};
+    auto& [arr4, n4] = qc;
+    if (!same<decltype(arr4), const S[2]>::v) return 56;         // 56
+    const QC cqc{};
+    auto& [arr5, n5] = cqc;
+    if (!same<decltype(arr5), const S[2]>::v) return 57;         // 57
+    // write-through on a non-const source stays an lvalue of S
+    auto& [arr6, n6] = q;
+    if (arr6[0].f() != 1) return 58;                             // 58
+    // #2590 — a volatile source
+    volatile M vm{};
+    auto& [c, k] = vm;
+    if (c.f() != 3) return 59;                                   // 59
+    if (!same<decltype(c), volatile S>::v) return 60;            // 60
+    if (!same<decltype(k), volatile int>::v) return 61;          // 61
+    // a const volatile source
+    const volatile M cvm{};
+    auto& [c2, k2] = cvm;
+    if (c2.f() != 4) return 62;                                  // 62
+    if (!same<decltype(c2), const volatile S>::v) return 63;     // 63
+    // a volatile array member of a volatile source
+    volatile Q vq{};
+    auto& [arr7, n7] = vq;
+    if (arr7[1].f() != 3) return 64;                             // 64
+    // mutable member: the const is dropped, the volatile kept
+    const volatile Mu cvmu{};
+    auto& [mm, mn] = cvmu;
+    if (mm.f() != 3) return 65;                                  // 65
+    if (!same<decltype(mm), volatile S>::v) return 66;           // 66
+    // reference member: no cv reaches the reference
+    int x = 5;
+    const volatile R rr{x, 1};
+    auto& [r1, r2] = rr;
+    if (!same<decltype(r1), int&>::v) return 67;                 // 67
+    r1 = 9;
+    if (x != 9) return 68;                                       // 68
+    // by value: E is a fresh non-cv copy of a const source
+    auto [arr8, n8] = cq;
+    if (arr8[0].f() != 1) return 69;                             // 69
+    return 42;
+}

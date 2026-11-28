@@ -73,6 +73,16 @@ int type_structured_binding_names(const Node& sbd, SymbolTable& st,
                                    const Scope* scope,
                                    const InstanceRegistry* registry);
 
+// #2587 / #2593 — add `const` / `volatile` to the OBJECT type `t` as
+// the declarator grammar spells it: onto the innermost ELEMENT of an
+// array type ([basic.type.qualifier]/3 — `const S a[2]` is
+// `ArrayType(QualifiedType<const>(S), 2)`), never onto a reference
+// ([dcl.ref]/1), and not twice where the qualifier is already written.
+// The one cv-adder of a structured binding's per-binding type and of a
+// class member access's type (resolve_auto.h
+// `qualify_member_expression_type`).
+void add_object_cv(NodePtr& t, bool add_const, bool add_volatile);
+
 // #2586 — does structured binding `d` belong to a declaration that
 // wrote `&` / `&&` (`auto& [x, y] = m;`)? Such a binding's per-binding
 // type (`synthesized_type`, `infer_structured_binding_type`) is the
