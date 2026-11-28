@@ -1,0 +1,27 @@
+// A non-template member's trailing requires-clause in a class-template
+// INSTANCE (`S<int>::only() requires std::is_pointer_v<int>`) is folded
+// by fold_intrinsics: `__is_pointer(int)` -> `false`. The fold used to
+// FREE the clause's root node while `Declaration::constraint_expr` still
+// pointed at it, and overload resolution of `u.only()` / `u.v` later read
+// the freed node (heap-use-after-free, seen only under ASan on macOS; a
+// SIGSEGV in some Linux builds). The fold now rewrites the node in
+// place. Only an ASan build proves the fix; this test pins the shape.
+#include <type_traits>
+template <class T> struct S {
+    int only() const requires std::is_pointer_v<T> { return 3; }
+    int v = 5;
+};
+template <class U> int f(U u) {
+    if constexpr (!std::is_trivially_copyable_v<U>) return u.only();
+    else return u.v;
+}
+template <class U> int g(U u) {
+    if constexpr (std::is_empty_v<U>) return u.only();
+    else return u.v + 1;
+}
+int main() {
+    S<int> s;
+    if (f(s) != 5) return 50;   // 50: discarded branch, `v` read
+    if (g(s) != 6) return 51;   // 51: discarded branch, `v + 1` read
+    return 42;
+}

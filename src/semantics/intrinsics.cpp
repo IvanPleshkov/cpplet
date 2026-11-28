@@ -4335,11 +4335,33 @@ void materialize_location_defaults(Node& call) {
     }
 }
 
+// Turn the folded call `call` into its fold result WITHOUT freeing it.
+// The call node can be the root of a subtree that something outside
+// the tree points at by raw `Node*` — `Declaration::constraint_expr`
+// is the trailing requires-clause's FIRST CHILD, and in a class-
+// template INSTANCE (`int only() requires std::is_pointer_v<T>` in
+// `S<int>`) that child is exactly the `__is_pointer(int)` call this
+// pass folds. Replacing the parent's slot freed it while
+// `constraint_expr` still pointed at it, and `pick_best` read the
+// freed node on the next member-call resolution (a heap-use-after-free
+// only ASan showed). `rebind_constraint_exprs` (CB-213) re-derives the
+// pointer after `fold_variable_templates`, but only for TEMPLATE
+// declarations and never after this pass, so the fold keeps the
+// ADDRESS instead: the payload and children of `rep` move into `call`,
+// the way `settle_rel_chain` (resolver.cpp) rewrites a node every
+// holder can keep. A fresh serial says it is a new node to every
+// `NodeKey`-keyed map, exactly as the freed-and-reallocated node did.
+void overwrite_with_fold(Node& call, NodePtr rep) {
+    copy_node_payload(call, *rep, CopyResolvedDecl::Yes);
+    call.children = std::move(rep->children);
+    call.serial = node_next_serial();
+}
+
 // Recursively walk `node`, folding each CallExpr child where the
-// callee names an intrinsic. Replacement happens in the parent's
-// `children` slot — so the caller does NOT receive the rewritten node,
-// it rewrites in place. Children of the replacement are NOT re-walked
-// (the result is a literal anyway). `enclosing_fn` carries the
+// callee names an intrinsic. The fold rewrites the CallExpr node IN
+// PLACE (`overwrite_with_fold`), so its address survives and the
+// caller does NOT receive a new node. Children of the replacement are
+// NOT re-walked (the result is a literal anyway). `enclosing_fn` carries the
 // FuncDef name we're currently inside (or empty at namespace scope)
 // so `__builtin_FUNCTION()` folds to the right text.
 //
@@ -4544,7 +4566,7 @@ void walk(Node& node, SymbolTable& st,
                                                       here_class,
                                                       here_aliases,
                                                       here_scope)) {
-                node.children[i] = std::move(folded);
+                overwrite_with_fold(*child, std::move(folded));
             }
             continue;
         }
