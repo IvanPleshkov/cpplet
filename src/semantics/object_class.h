@@ -1,9 +1,9 @@
 #pragma once
 
 struct Node;
-class Scope;
+struct Scope;
 class SymbolTable;
-class Declaration;
+struct Declaration;
 
 // The class a member-access object belongs to, resolved from declared
 // types alone — no type inference, no resolved-AST state. Shared by the
