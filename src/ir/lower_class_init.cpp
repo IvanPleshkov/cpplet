@@ -3472,6 +3472,45 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     for (const auto& c : args_holder.children) {
         if (c) synth_args.children.push_back(deep_copy(*c));
     }
+    // #2712 — [class.copy.elision]/3 + [temp.deduct.call]/3: a first
+    // argument the caller vouches for as an RVALUE (`first_arg_cat`: the
+    // return route's implicit move, `return m;` of a local) is an xvalue
+    // for DEDUCTION too, not only for the viability gate below. The
+    // deduction API reads the category off the argument's AST shape, and
+    // a NAME is an lvalue there, so a forwarding reference
+    // `template<class U> Opt(U&&)` deduced `U = M&` and the instance's
+    // `static_cast<U&&>(v)` copied — through a deleted copy ctor, a
+    // "no callable copy constructor" Placeholder. So the deduction copy
+    // of that argument is spelled as the xvalue the paragraph says it
+    // is, `static_cast<T&&>(arg)` with T the argument's own (cv-kept,
+    // reference-peeled) type. Only an lvalue SHAPE is rewritten, and
+    // only when its type is known; anything else deduces as before.
+    if (first_arg_cat == InitCategory::Rvalue
+        && !synth_args.children.empty() && synth_args.children[0]
+        && value_category::is_lvalue_expr_shape(*synth_args.children[0])) {
+        NodePtr at = infer_type(*synth_args.children[0], st_, current_scope_);
+        while (at && at->kind == NodeKind::ReferenceType
+               && !at->children.empty() && at->children[0]) {
+            NodePtr inner = deep_copy(*at->children[0]);
+            at = std::move(inner);
+        }
+        if (at && at->kind != NodeKind::ReferenceType) {
+            auto ref = std::make_unique<Node>();
+            ref->kind = NodeKind::ReferenceType;
+            ref->punct_id = PunctuatorId::LogicalAnd;
+            ref->start_loc = synth_args.children[0]->start_loc;
+            ref->end_loc = synth_args.children[0]->end_loc;
+            ref->children.push_back(std::move(at));
+            auto cast = std::make_unique<Node>();
+            cast->kind = NodeKind::NamedCast;
+            cast->keyword_id = KeywordId::StaticCast;
+            cast->start_loc = ref->start_loc;
+            cast->end_loc = ref->end_loc;
+            cast->children.push_back(std::move(ref));
+            cast->children.push_back(std::move(synth_args.children[0]));
+            synth_args.children[0] = std::move(cast);
+        }
+    }
     // Locate the outer class Declaration via the class scope's
     // `owning_decl` — this is what `instantiate_on_demand`'s
     // outer_class_inst parameter wants so the substituted ctor

@@ -1,0 +1,55 @@
+// #2712 — [class.copy.elision]/3: in `return m;` the operand is first
+// treated as an rvalue, and that includes [temp.deduct.call]/3 for a
+// forwarding-reference constructor template of the RETURN type:
+// `template<class U> Opt(U&&)` deduces `U = M`, not `M&`, for a local,
+// a by-value parameter and an rvalue-reference variable. A name the
+// caller still owns (an lvalue-reference parameter) keeps `U = C&`, and
+// a const local still COPIES (clang deduces `U = const C`; cpplet's
+// #648 const veto keeps the operand an lvalue, `U = const C&` — the
+// same copy, so only the copy is asserted here).
+template<class T> struct is_lref      { static constexpr bool value = false; };
+template<class T> struct is_lref<T&>  { static constexpr bool value = true; };
+
+struct M {                                  // move-only
+    int k;
+    M(int v) : k(v) {}
+    M(const M&) = delete;
+    M(M&& o) : k(o.k) { o.k = -1; }
+};
+struct C {                                  // copyable, counts both
+    int k; int copies; int moves;
+    C(int v) : k(v), copies(0), moves(0) {}
+    C(const C& o) : k(o.k), copies(o.copies + 1), moves(o.moves) {}
+    C(C&& o) : k(o.k), copies(o.copies), moves(o.moves + 1) { o.k = -1; }
+};
+template<class T> struct Opt {
+    bool has; bool u_is_lref;
+    T val;
+    template<class U = T> Opt(U&& v)
+        : has(true), u_is_lref(is_lref<U>::value), val(static_cast<U&&>(v)) {}
+};
+
+Opt<M> from_local(int v) { M m(v); return m; }
+Opt<M> from_param(M p) { return p; }
+Opt<M> from_rref(M&& r) { return r; }
+Opt<C> from_lref(C& c) { return c; }
+Opt<C> from_const_local(int v) { const C c(v); return c; }
+
+int main() {
+    Opt<M> a = from_local(7);
+    if (!a.has || a.val.k != 7) return 50;           // 50: local moved in
+    if (a.u_is_lref) return 51;                      // 51: U = M, not M&
+    Opt<M> b = from_param(M(8));
+    if (b.val.k != 8 || b.u_is_lref) return 52;      // 52: by-value param
+    M src(9);
+    Opt<M> c = from_rref(static_cast<M&&>(src));
+    if (c.val.k != 9 || c.u_is_lref) return 53;      // 53: rvalue-ref var
+    if (src.k != -1) return 54;                      // 54: src moved from
+    C keep(10);
+    Opt<C> d = from_lref(keep);
+    if (!d.u_is_lref || d.val.copies != 1) return 55; // 55: lvalue ref copies
+    if (keep.k != 10) return 56;                     // 56: caller's object intact
+    Opt<C> e = from_const_local(11);
+    if (e.val.k != 11 || e.val.copies != 1) return 57; // 57: const local copies
+    return 42;
+}
