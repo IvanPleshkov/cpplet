@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
@@ -51,9 +52,9 @@ NodePtr make_auto_type(const Node& src) {
     return n;
 }
 
-// `cv auto` — `auto` wrapped in `volatile` then `const` when asked.
-NodePtr make_cv_auto_type(const Node& src, bool is_const, bool is_volatile) {
-    NodePtr core = make_auto_type(src);
+// `cv T` — `core` wrapped in `volatile` then `const` when asked.
+NodePtr make_cv_qualified(NodePtr core, bool is_const, bool is_volatile,
+                          const Node& src) {
     if (is_volatile) {
         auto q = make_node(NodeKind::QualifiedType, src);
         q->keyword_id = KeywordId::Volatile;
@@ -69,11 +70,17 @@ NodePtr make_cv_auto_type(const Node& src, bool is_const, bool is_volatile) {
     return core;
 }
 
-// `[cv] auto&` — ReferenceType (stamped `&`) wrapping `[cv] auto`.
+// `cv auto`.
+NodePtr make_cv_auto_type(const Node& src, bool is_const, bool is_volatile) {
+    return make_cv_qualified(make_auto_type(src), is_const, is_volatile, src);
+}
+
+// `[cv] auto&` / `[cv] auto&&` — ReferenceType (stamped `&` or `&&`)
+// wrapping `[cv] auto`.
 NodePtr make_auto_ref_type(const Node& src, bool is_const = false,
-                           bool is_volatile = false) {
+                           bool is_volatile = false, bool rvalue = false) {
     auto n = make_node(NodeKind::ReferenceType, src);
-    n->punct_id = PunctuatorId::Amp;
+    n->punct_id = rvalue ? PunctuatorId::LogicalAnd : PunctuatorId::Amp;
     n->children.push_back(make_cv_auto_type(src, is_const, is_volatile));
     return n;
 }
@@ -87,11 +94,32 @@ NodePtr make_var_decl(NodePtr type, std::string_view name,
     return n;
 }
 
+// #2728 — [dcl.struct.bind]/4.2: `get<i>` is called on `xv`, "an
+// lvalue if the type of the entity e is an lvalue reference and an
+// xvalue otherwise". The hidden variable's bare name is always an
+// lvalue, so the xvalue is spelled the way the coroutine frame copy
+// spells one (lower_coroutines.cpp, #2095): `static_cast<cv E&&>(e)`.
+// `xvalue_type` is `cv E`; null means e is an lvalue reference, and
+// the bare name is the lvalue the call wants.
+NodePtr make_get_object(SymbolTable& st, std::string_view arg_name,
+                        const Node* xvalue_type, const Node& src) {
+    NodePtr ref = make_name_ref(arg_name, src);
+    if (!xvalue_type) return ref;
+    auto rref = make_node(NodeKind::ReferenceType, src);
+    rref->punct_id = PunctuatorId::LogicalAnd;
+    rref->children.push_back(deep_copy(*xvalue_type));
+    auto cast = make_node(NodeKind::NamedCast, src);
+    cast->text = st.intern("static_cast");
+    cast->keyword_id = KeywordId::StaticCast;
+    cast->children.push_back(std::move(rref));
+    cast->children.push_back(std::move(ref));
+    return cast;
+}
+
 // `arg.get<I>()` — the [dcl.struct.bind]/4.2 MEMBER form:
-// CallExpr(MemberAccess(NameRef arg, TemplateId(NameRef get,
-// TemplateArgList(I))), ArgList()).
-NodePtr make_member_get_call(std::int64_t index,
-                              std::string_view arg_name,
+// CallExpr(MemberAccess(arg, TemplateId(NameRef get,
+// TemplateArgList(I))), ArgList()), `arg` from `make_get_object`.
+NodePtr make_member_get_call(std::int64_t index, NodePtr arg,
                               const Node& src) {
     auto tid = make_node(NodeKind::TemplateId, src);
     tid->children.push_back(make_name_ref("get", src));
@@ -101,7 +129,7 @@ NodePtr make_member_get_call(std::int64_t index,
 
     auto ma = make_node(NodeKind::MemberAccess, src);
     ma->punct_id = PunctuatorId::Dot;
-    ma->children.push_back(make_name_ref(arg_name, src));
+    ma->children.push_back(std::move(arg));
     ma->children.push_back(std::move(tid));
 
     auto call = make_node(NodeKind::CallExpr, src);
@@ -111,9 +139,8 @@ NodePtr make_member_get_call(std::int64_t index,
 }
 
 // `get<I>(arg)` — CallExpr(TemplateId(NameRef get, TemplateArgList(I)),
-// ArgList(NameRef arg)).
-NodePtr make_get_call(std::int64_t index, std::string_view arg_name,
-                       const Node& src) {
+// ArgList(arg)), `arg` from `make_get_object`.
+NodePtr make_get_call(std::int64_t index, NodePtr arg, const Node& src) {
     auto callee = make_node(NodeKind::TemplateId, src);
     callee->children.push_back(make_name_ref("get", src));
     auto args_t = make_node(NodeKind::TemplateArgList, src);
@@ -123,7 +150,7 @@ NodePtr make_get_call(std::int64_t index, std::string_view arg_name,
     auto call = make_node(NodeKind::CallExpr, src);
     call->children.push_back(std::move(callee));
     auto args = make_node(NodeKind::ArgList, src);
-    args->children.push_back(make_name_ref(arg_name, src));
+    args->children.push_back(std::move(arg));
     call->children.push_back(std::move(args));
     return call;
 }
@@ -134,6 +161,16 @@ bool type_spec_has_reference(const Node& t) {
     if (t.kind == NodeKind::ReferenceType) return true;
     if (t.kind == NodeKind::QualifiedType && !t.children.empty()) {
         return type_spec_has_reference(*t.children[0]);
+    }
+    return false;
+}
+
+// True iff that wrapper is the `&&` one (`auto&&`, `const auto&&`).
+bool type_spec_has_rvalue_reference(const Node& t) {
+    if (t.kind == NodeKind::ReferenceType)
+        return t.punct_id == PunctuatorId::LogicalAnd;
+    if (t.kind == NodeKind::QualifiedType && !t.children.empty()) {
+        return type_spec_has_rvalue_reference(*t.children[0]);
     }
     return false;
 }
@@ -305,6 +342,71 @@ bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
     return has_tuple_size_spec(st, scope, *t);
 }
 
+int tuple_like_binding_arity(SymbolTable& st, const Scope* scope,
+                             const Node& source_type) {
+    const Node* t = &source_type;
+    while ((t->kind == NodeKind::ReferenceType
+            || t->kind == NodeKind::QualifiedType)
+           && t->children.size() == 1 && t->children[0]) {
+        t = t->children[0].get();
+    }
+    if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
+        && t->kind != NodeKind::TemplateId) {
+        return -1;
+    }
+    Declaration* primary = find_tuple_size_primary(st, scope);
+    if (!primary) return -1;
+    std::vector<const Node*> args = {t};
+    SpecMatch match = select_specialization(st, *primary, args);
+    if (!match.spec || !match.spec->ast_node
+        || match.spec->ast_node->kind != NodeKind::ClassDecl)
+        return -1;
+    // A spec-parameter NameRef reads through the match's own mapping:
+    // `substitute` gates on `is_dependent`, which these passes run
+    // before (`mark_dependent_names`).
+    const auto fold = [&](const Node* v) -> int {
+        if (v && v->kind == NodeKind::NameRef) {
+            auto mit = match.spec_mapping.find(v->text);
+            if (mit != match.spec_mapping.end() && mit->second)
+                v = mit->second;
+        }
+        if (!v) return -1;
+        if (v->kind == NodeKind::IntegerLit)
+            return static_cast<int>(v->int_value);
+        if (NodePtr folded = semantics::try_fold_constant(*v, st.target_info());
+            folded && folded->kind == NodeKind::IntegerLit)
+            return static_cast<int>(folded->int_value);
+        return -1;
+    };
+    // An own `static constexpr size_t value = N;`.
+    if (const Scope* body = class_scope_of(*match.spec)) {
+        if (const auto* hit = body->find_direct("value")) {
+            for (const Declaration* d : *hit) {
+                if (!d || !d->ast_node || d->ast_node->kind != NodeKind::VarDecl
+                    || d->ast_node->children.size() < 3)
+                    continue;
+                return fold(d->ast_node->children[2].get());
+            }
+        }
+    }
+    // The std/ spelling: a `: integral_constant<size_t, N>` base, whose
+    // `V` slot is a literal (pair) or a spec parameter (array).
+    for (const auto& c : match.spec->ast_node->children) {
+        if (!c || c->kind != NodeKind::BaseSpec) continue;
+        const Node* base = nullptr;
+        for (const auto& b : c->children)
+            if (b && b->kind == NodeKind::TemplateId) { base = b.get(); break; }
+        if (!base || base->children.size() < 2
+            || !base->children[1]
+            || base->children[1]->kind != NodeKind::TemplateArgList
+            || base->children[1]->children.size() < 2)
+            continue;
+        if (int n = fold(base->children[1]->children[1].get()); n >= 0)
+            return n;
+    }
+    return -1;
+}
+
 namespace {
 
 // [dcl.struct.bind]/4.2 — WHICH `get` the decomposition calls is not a
@@ -458,19 +560,24 @@ Declaration* find_binding_decl(Scope* parent, std::string_view name,
 // Build the rewritten statement list. Returns a vector of NodePtrs
 // that the walker splices in place of the original SBD.
 //
-// The shape we produce, for `auto[&]? [a, b, …] = init;`:
-//     auto[&]? __sb_K = init;
-//     auto& a = get<0>(__sb_K);
-//     auto& b = get<1>(__sb_K);
+// The shape we produce, for `auto[&|&&]? [a, b, …] = init;`:
+//     auto[&|&&]? __sb_K = init;
+//     auto& a = get<0>(xv);
+//     auto& b = get<1>(xv);
 //     …
+// with `xv` the bare `__sb_K` when e is an lvalue reference and
+// `static_cast<cv E&&>(__sb_K)` otherwise (#2728, `make_get_object`;
+// `xvalue_type` = `cv E` or null).
 //
 // `auto&` is forced on the per-binding VarDecls regardless of the
 // user-written qualifier — `get<I>` returns a reference, so binding
 // it through `auto&` preserves write-through semantics. The
 // hidden `__sb`'s qualifier mirrors the user's: `auto&` source →
-// `auto& __sb` referencing init, plain `auto` → `auto __sb` copying,
-// with the WRITTEN cv on `auto` either way (`const auto& __sb`); the
-// initializer's own cv reaches `auto&` through deduction.
+// `auto& __sb` referencing init, `auto&&` → `auto&& __sb` (#2728: an
+// rvalue initializer makes e an rvalue reference), plain `auto` →
+// `auto __sb` copying, with the WRITTEN cv on `auto` either way
+// (`const auto& __sb`); the initializer's own cv reaches `auto&`
+// through deduction.
 std::vector<NodePtr> build_rewrite(SymbolTable& st,
                                      Scope* parent_scope,
                                      Node& sbd,
@@ -478,7 +585,8 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
                                      bool member_get,
                                      const Node* src_type,
                                      bool src_const,
-                                     bool src_volatile) {
+                                     bool src_volatile,
+                                     const Node* xvalue_type) {
     std::vector<NodePtr> out;
     const Node& type_spec = *sbd.children[0];
     NodePtr init_owned = std::move(sbd.children[2]);
@@ -498,7 +606,8 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
         type_spec_has_cv(type_spec, KeywordId::Volatile);
     NodePtr sb_type;
     if (type_spec_has_reference(type_spec)) {
-        sb_type = make_auto_ref_type(sbd, written_const, written_volatile);
+        sb_type = make_auto_ref_type(sbd, written_const, written_volatile,
+                                     type_spec_has_rvalue_reference(type_spec));
     } else {
         sb_type = make_cv_auto_type(sbd, written_const, written_volatile);
     }
@@ -551,8 +660,11 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
         }
         NodePtr bvd = make_var_decl(
             std::move(btype), bname,
-            member_get ? make_member_get_call(idx, sb_name, sbd)
-                       : make_get_call(idx, sb_name, sbd),
+            member_get
+                ? make_member_get_call(
+                      idx, make_get_object(st, sb_name, xvalue_type, sbd), sbd)
+                : make_get_call(
+                      idx, make_get_object(st, sb_name, xvalue_type, sbd), sbd),
             sbd);
         Node* bvd_ptr = bvd.get();
         bvd_ptr->is_tuple_like_binding = true;
@@ -655,33 +767,89 @@ struct Walker {
         // of `x`, and `const auto [a, b] = x;` a const copy.
         const Node& type_spec = *sbd.children[0];
         const bool ref_binding = type_spec_has_reference(type_spec);
-        const bool src_const =
+        bool src_const =
             type_spec_has_cv(type_spec, KeywordId::Const)
             || (ref_binding
                 && value_category::is_cv_qualified_type(
                        src_type.get(), KeywordId::Const, {}));
-        const bool src_volatile =
+        bool src_volatile =
             type_spec_has_cv(type_spec, KeywordId::Volatile)
             || (ref_binding
                 && value_category::is_cv_qualified_type(
                        src_type.get(), KeywordId::Volatile, {}));
+        // #2728 — is e an lvalue reference? `auto& [..]` always; plain
+        // `auto [..]` never (e is the copy); `auto&& [..]` iff the
+        // initializer is an lvalue — by its shape (a named variable,
+        // `*p`, …) or by its type (a call returning `T&`), the two
+        // facts `auto&&` deduction reads too.
+        const bool e_is_lvalue_ref =
+            ref_binding
+            && (!type_spec_has_rvalue_reference(type_spec)
+                || value_category::is_lvalue_ref_type(src_type.get())
+                || value_category::is_lvalue_expr_shape(init));
         while ((src_type->kind == NodeKind::ReferenceType
                 || src_type->kind == NodeKind::QualifiedType)
                && src_type->children.size() == 1 && src_type->children[0]) {
             NodePtr inner = std::move(src_type->children[0]);
             src_type = std::move(inner);
         }
-
         // The standard's tuple-like trigger: a matching specialisation
         // of `std::tuple_size<T>` exists — the ONE predicate the
-        // member-wise typer asks too (#2678).
+        // member-wise typer asks too (#2678). Asked of the type as
+        // inferred, which `select_specialization` reads through an
+        // alias on its own.
         if (!is_tuple_like_binding_source(st, current, *src_type))
             return false;
 
+        // #2728 — a late source's type can still be spelled through an
+        // alias: `std::move(m)` infers `remove_reference<M&>::type&&`.
+        // E is the CLASS it stands for — the member-`get` lookup and
+        // the `cv E&&` the xvalue is cast to both ask about it. (Only
+        // the SHAPE of the rewrite reads the reduced type: whether to
+        // rewrite at all stays the trigger's answer above.)
+        NodePtr reduced;
+        if (src_type->kind == NodeKind::QualifiedName)
+            reduced = reduce_member_alias_for_key(*src_type, st);
+        else if (src_type->kind == NodeKind::TemplateId)
+            reduced = try_reduce_alias_template_id_decided(*src_type, st);
+        if (const Node* peeled = reduced ? reduced.get()
+                : peel_type_alias_chain(src_type.get(), st, current, registry);
+            peeled && peeled != src_type.get()) {
+            // The cv the alias hid is the referenced object's: a
+            // reference binding's E carries it, as above.
+            bool hid_const = false, hid_volatile = false;
+            const Node* p = peeled;
+            while ((p->kind == NodeKind::ReferenceType
+                    || p->kind == NodeKind::QualifiedType)
+                   && p->children.size() == 1 && p->children[0]) {
+                if (p->kind == NodeKind::QualifiedType) {
+                    hid_const |= p->keyword_id == KeywordId::Const;
+                    hid_volatile |= p->keyword_id == KeywordId::Volatile;
+                }
+                p = p->children[0].get();
+            }
+            if (p->kind == NodeKind::NameRef
+                || p->kind == NodeKind::QualifiedName
+                || p->kind == NodeKind::TemplateId) {
+                src_type = deep_copy(*p);
+                src_const |= ref_binding && hid_const;
+                src_volatile |= ref_binding && hid_volatile;
+            }
+        }
+
         bool member_get = class_has_member_get(st, current, *src_type);
+        // `cv E` for the xvalue `get<i>` is called on, when e is not an
+        // lvalue reference: E is the class, with the declaration's cv
+        // (a copy) or the referenced object's (a reference binding).
+        NodePtr xvalue_type;
+        if (!e_is_lvalue_ref) {
+            xvalue_type = make_cv_qualified(deep_copy(*src_type), src_const,
+                                            src_volatile, sbd);
+        }
         std::vector<NodePtr> replacement =
             build_rewrite(st, current, sbd, names, member_get,
-                          src_type.get(), src_const, src_volatile);
+                          src_type.get(), src_const, src_volatile,
+                          xvalue_type.get());
         if (replacement.empty()) return false;
 
         splice_at(parent, idx, std::move(replacement));

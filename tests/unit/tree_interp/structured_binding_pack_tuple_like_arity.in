@@ -1,0 +1,37 @@
+// #2725 — [dcl.struct.bind]/4 and [stmt.expand]: a class for which
+// `std::tuple_size<E>` names a complete class with a `value` member is
+// decomposed through `get<i>`, and the element count is
+// `tuple_size<E>::value` whatever data members the class has. A binding
+// pack and `template for` used to count S's three members first.
+namespace std {
+using size_t = decltype(sizeof 0);
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+template <class T, T V> struct integral_constant { static constexpr T value = V; };
+}
+struct S { int a; int b; int c; };
+template <std::size_t I> int& get(S& s) { if constexpr (I == 0) return s.c; else return s.a; }
+struct B { int a; int b; int c; int d; };
+template <std::size_t I> int& get(B& s) { if constexpr (I == 0) return s.d; else return s.b; }
+namespace std {
+template <> struct tuple_size<S> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, S> { using type = int; };
+template <> struct tuple_size<B> : integral_constant<size_t, 2> {};
+template <size_t I> struct tuple_element<I, B> { using type = int; };
+}
+int main() {
+    S s{1, 30, 4};
+    auto& [x, ...r] = s;
+    if (sizeof...(r) != 1) return 50;   // 50: tuple_size<S> = 2, not 3 members
+    if (x != 4) return 51;              // 51: x is get<0>
+    if (r...[0] != 1) return 52;        // 52: r...[0] is get<1>
+    int n = 0, sum = 0;
+    template for (auto e : s) { ++n; sum += e; }
+    if (n != 2) return 53;              // 53: template for unrolls tuple_size<S> times
+    if (sum != 5) return 54;            // 54: over get<0> and get<1>
+    B b{1, 2, 3, 40};
+    auto& [y, ...q] = b;
+    if (sizeof...(q) != 1) return 55;   // 55: tuple_size<B> from its integral_constant base
+    if (y + q...[0] != 42) return 56;   // 56: get<0> + get<1>
+    return 42;
+}

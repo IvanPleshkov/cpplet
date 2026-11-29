@@ -64,3 +64,14 @@ int desugar_tuple_like_bindings_late_all(SymbolTable& st, Node& root,
 // meantime (`auto bx = boxit(x);`) stays stale after the rewrite (#2678).
 bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
                                   const Node& source_type);
+
+// #2725 — the element count of a tuple-like E: `std::tuple_size<E>::
+// value`, read from the selected specialisation's own `value`
+// initializer or its `integral_constant<…, N>` base, folded to a
+// constant; -1 when it cannot be read. Ask it only after
+// `is_tuple_like_binding_source` answered true: the binding-pack
+// expansion (expand_structured_binding_packs.cpp) and `template for`
+// (expand_template_for.cpp) size a tuple-like E by it BEFORE counting
+// data members, as [dcl.struct.bind]/4 and [stmt.expand] order them.
+int tuple_like_binding_arity(SymbolTable& st, const Scope* scope,
+                             const Node& source_type);

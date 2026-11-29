@@ -4,6 +4,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -178,10 +179,16 @@ int tfor_counter = 0;
 // Mirror of `expand_structured_binding_packs::infer_source_arity`
 // — kept inline here to avoid a cross-pass header coupling.
 // Returns the static binding count for `src_type` (array bound,
-// aggregate field count, or `tuple_size<T>::value`); -1 when the
-// arity isn't statically known.
+// `tuple_size<T>::value`, or aggregate field count — in that order,
+// [stmt.expand] / [dcl.struct.bind]/4); -1 when the arity isn't
+// statically known.
 int tfor_infer_arity(const Node& src_type, SymbolTable& st,
                       const Scope* scope) {
+    // #2725 — a tuple-like class is sized by `tuple_size`, whatever
+    // data members it has: THE predicate the structured binding asks
+    // (#1052), and its one reader of `value`.
+    if (is_tuple_like_binding_source(st, scope, src_type))
+        return tuple_like_binding_arity(st, scope, src_type);
     if (src_type.kind == NodeKind::ArrayType
         && src_type.children.size() >= 2
         && src_type.children[1]) {
@@ -240,59 +247,6 @@ int tfor_infer_arity(const Node& src_type, SymbolTable& st,
                     int n = count_class_fields(*d);
                     if (n >= 0) return n;
                 }
-            }
-        }
-    }
-    // Tuple-like probe via std::tuple_size<T>.
-    if (src_type.kind != NodeKind::NameRef
-        && src_type.kind != NodeKind::QualifiedName
-        && src_type.kind != NodeKind::TemplateId) {
-        return -1;
-    }
-    LookupRequest req;
-    req.path = {std::string_view{"std"}, std::string_view{"tuple_size"}};
-    req.from_scope = const_cast<Scope*>(scope);
-    req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return -1;
-    Declaration* primary = nullptr;
-    for (const Declaration* d : res.candidates) {
-        if (d->kind == DeclKind::Type && d->is_template
-            && !d->is_specialization) {
-            primary = const_cast<Declaration*>(d);
-            break;
-        }
-    }
-    if (!primary) return -1;
-    std::vector<const Node*> args = {&src_type};
-    SpecMatch match = select_specialization(st, *primary, args);
-    if (!match.spec || !match.spec->ast_node) return -1;
-    const Node& sp_ast = *match.spec->ast_node;
-    if (sp_ast.kind != NodeKind::ClassDecl) return -1;
-    for (const auto& c : sp_ast.children) {
-        if (!c || c->kind != NodeKind::BaseSpec) continue;
-        if (c->children.empty() || !c->children[0]) continue;
-        const Node* base = c->children[0].get();
-        if (base->kind != NodeKind::TemplateId
-            || base->children.size() < 2
-            || !base->children[1]) continue;
-        const Node& targs = *base->children[1];
-        if (targs.kind != NodeKind::TemplateArgList) continue;
-        if (targs.children.size() < 2 || !targs.children[1]) continue;
-        const Node* v = targs.children[1].get();
-        if (v && v->kind == NodeKind::NameRef) {
-            auto mit = match.spec_mapping.find(v->text);
-            if (mit != match.spec_mapping.end() && mit->second) {
-                v = mit->second;
-            }
-        }
-        if (v && v->kind == NodeKind::IntegerLit) {
-            return static_cast<int>(v->int_value);
-        }
-        if (v) {
-            if (NodePtr folded = try_fold_constant(*v, st.target_info());
-                folded && folded->kind == NodeKind::IntegerLit) {
-                return static_cast<int>(folded->int_value);
             }
         }
     }

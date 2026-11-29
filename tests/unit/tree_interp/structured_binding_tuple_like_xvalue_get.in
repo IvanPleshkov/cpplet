@@ -1,0 +1,67 @@
+// #2728 — [dcl.struct.bind]/4: a tuple-like decomposition calls
+// `get<i>` on an lvalue only when the hidden variable e is an lvalue
+// reference, and on an XVALUE otherwise: `auto [..]` (e is a copy),
+// `auto&& [..]` over an rvalue. So the `get() &&` member and the
+// `get(T&&)` free function must run there, and the `&` ones only for
+// `auto& [..]` and `auto&& [..]` over an lvalue.
+namespace std {
+using size_t = decltype(sizeof 0);
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+}
+struct M {
+    int x, y;
+    template <std::size_t I> int get() & { return 10 + I; }
+    template <std::size_t I> int get() const & { return 20 + I; }
+    template <std::size_t I> int get() && { return 30 + I; }
+};
+struct S { int x, y; };
+template <std::size_t I> int get(S&) { return 10; }
+template <std::size_t I> int get(S&&) { return 21; }
+int live = 0;
+struct V {
+    int v;
+    V(int x) : v(x) { ++live; }
+    V(const V& o) : v(o.v) { ++live; }
+    ~V() { v = -100; --live; }
+};
+struct P { int a; };
+template <std::size_t I> V get(P&&) { return V(20 + I); }
+template <std::size_t I> V& get(P&) { static V s(1); return s; }
+namespace std {
+template <> struct tuple_size<M> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, M> { using type = int; };
+template <> struct tuple_size<S> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, S> { using type = int; };
+template <> struct tuple_size<P> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, P> { using type = V; };
+template <class T> struct tuple_size<const T> { static constexpr size_t value = tuple_size<T>::value; };
+template <size_t I, class T> struct tuple_element<I, const T> { using type = const typename tuple_element<I, T>::type; };
+}
+M mk() { return M{0, 0}; }
+M& ref(M& m) { return m; }
+int main() {
+    M m{0, 0};
+    const M cm{0, 0};
+    { auto& [a, b] = m; if (a + b != 21) return 50; }                       // 50: e = M&, lvalue
+    { auto&& [a, b] = m; if (a + b != 21) return 51; }                      // 51: e = M&, lvalue
+    { auto [a, b] = m; if (a + b != 61) return 52; }                        // 52: e is a copy: xvalue
+    { auto [a, b] = mk(); if (a + b != 61) return 53; }                     // 53: copy of a prvalue
+    { auto&& [a, b] = mk(); if (a + b != 61) return 54; }                   // 54: e = M&&
+    { auto&& [a, b] = static_cast<M&&>(m); if (a + b != 61) return 55; }    // 55: e = M&&
+    { auto&& [a, b] = ref(m); if (a + b != 21) return 56; }                 // 56: call returning M&
+    { const auto& [a, b] = m; if (a + b != 41) return 57; }                 // 57: e = const M&
+    { auto& [a, b] = cm; if (a + b != 41) return 58; }                      // 58: e = const M&
+    { auto&& [a, b] = *&m; if (a + b != 21) return 59; }                    // 59: `*p` is an lvalue
+    S s{0, 0};
+    { auto [x, y] = s; if (x + y != 42) return 60; }                        // 60: free get(S&&)
+    { auto& [x, y] = s; if (x + y != 20) return 61; }                       // 61: free get(S&)
+    P p{0};
+    {
+        auto [u, w] = p;               // get<i>(xvalue) yields a V prvalue, kept by the binding
+        if (live != 2) return 62;      // 62: both temporaries alive
+        if (u.v + w.v != 41) return 63; // 63: values read through the bindings
+    }
+    if (live != 0) return 64;          // 64: both destroyed at the end of the block
+    return 42;
+}

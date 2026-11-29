@@ -1,0 +1,33 @@
+// #2728 — the std/ half of structured_binding_tuple_like_xvalue_get:
+// `auto&& [a, b] = std::move(x);` is decided by the LATE rewrite, whose
+// source type is spelled through std/'s alias (`remove_reference_t<M&>`);
+// E is the class behind it, so the member `get` is found and the
+// xvalue reaches `get() &&` (cpplet traps with "reference to a type
+// that did not lower: get<...>&" without it). std::tuple / std::pair
+// still decompose as before through the free `get`.
+#include <utility>
+#include <tuple>
+struct M {
+    int x, y;
+    template <std::size_t I> int get() & { return 10 + I; }
+    template <std::size_t I> int get() const & { return 20 + I; }
+    template <std::size_t I> int get() && { return 30 + I; }
+};
+namespace std {
+template <> struct tuple_size<M> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, M> { using type = int; };
+}
+int main() {
+    M m{0, 0};
+    { auto&& [a, b] = std::move(m); if (a + b != 61) return 50; }            // 50: get() &&
+    const M cm{0, 0};
+    { auto&& [a, b] = std::move(cm); if (a + b != 41) return 51; }           // 51: const xvalue: get() const &
+    std::tuple<int, long> t{20, 22};
+    { auto [a, b] = t; if (a + b != 42) return 52; }                         // 52: copy of a tuple
+    { auto&& [a, b] = std::move(t); if (a + b != 42) return 53; }            // 53: get(tuple&&)
+    { auto&& [a, b] = std::make_tuple(20, 22L); if (a + b != 42) return 54; } // 54: prvalue tuple
+    std::pair<int, int> p{40, 2};
+    { auto [a, b] = p; a = 0; if (p.first != 40 || b != 2) return 55; }      // 55: e is a copy
+    { auto& [a, b] = p; a = 1; if (p.first != 1) return 56; }                // 56: e refers to p
+    return 42;
+}

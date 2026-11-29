@@ -4,6 +4,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -39,19 +40,19 @@ NodePtr make_int_lit(std::int64_t v, const Node& src) {
 
 // Determine the binding count `N` produced by the source type.
 //   - Built-in array `T[N]`        → IntegerLit's int_value.
-//   - Tuple-like `T` for which
-//     `std::tuple_size<T>` has a
-//     specialisation matching     → extract the spec's `value`
-//                                   (recognised shapes: explicit
-//                                   `integral_constant<size_t, N>`
-//                                   base, or a literal `N` carried
-//                                   in the spec's template-arg
-//                                   list).
+//   - Tuple-like `T` (THE predicate,
+//     `is_tuple_like_binding_source`) → `tuple_size<T>::value`
+//                                   (`tuple_like_binding_arity`).
+//   - Otherwise a class           → its non-static data members.
+// [dcl.struct.bind]/4 orders it so: a class that is tuple-like is
+// sized by `tuple_size` whatever data members it has (#2725).
 //
 // Returns -1 on failure (source isn't recognisable as decomposable
 // or its arity can't be determined statically).
 int infer_source_arity(const Node& src_type, SymbolTable& st,
                         const Scope* scope) {
+    if (is_tuple_like_binding_source(st, scope, src_type))
+        return tuple_like_binding_arity(st, scope, src_type);
     // Array source.
     if (src_type.kind == NodeKind::ArrayType
         && src_type.children.size() >= 2
@@ -109,86 +110,6 @@ int infer_source_arity(const Node& src_type, SymbolTable& st,
                         if (ast_helpers::nonstatic_data_member(c.get())) ++count;
                     }
                     return count;
-                }
-            }
-        }
-    }
-    // Tuple-like source: look for matching `std::tuple_size<T>`
-    // spec and probe its inheritance / template args for the N.
-    if (src_type.kind != NodeKind::NameRef
-        && src_type.kind != NodeKind::QualifiedName
-        && src_type.kind != NodeKind::TemplateId) {
-        return -1;
-    }
-    // Resolve std::tuple_size primary.
-    LookupRequest req;
-    req.path = {std::string_view{"std"}, std::string_view{"tuple_size"}};
-    req.from_scope = const_cast<Scope*>(scope);
-    req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return -1;
-    Declaration* primary = nullptr;
-    for (const Declaration* d : res.candidates) {
-        if (d->kind == DeclKind::Type && d->is_template
-            && !d->is_specialization) {
-            primary = const_cast<Declaration*>(d);
-            break;
-        }
-    }
-    if (!primary) return -1;
-    std::vector<const Node*> args = {&src_type};
-    SpecMatch match = select_specialization(st, *primary, args);
-    if (!match.spec || !match.spec->ast_node) return -1;
-    // The spec's body inherits from `integral_constant<size_t, N>`
-    // (or carries `value` explicitly). For the std-side specs (pair,
-    // array) the base-clause TemplateId is the canonical place to
-    // read N. Look it up.
-    const Node& sp_ast = *match.spec->ast_node;
-    if (sp_ast.kind != NodeKind::ClassDecl) return -1;
-    for (const auto& c : sp_ast.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::BaseSpec
-            && !c->children.empty()
-            && c->children[0]) {
-            const Node* base = c->children[0].get();
-            if (base->kind == NodeKind::TemplateId
-                && base->children.size() >= 2
-                && base->children[1]) {
-                const Node& targs = *base->children[1];
-                if (targs.kind == NodeKind::TemplateArgList) {
-                    if (targs.children.size() >= 2 && targs.children[1]) {
-                        // The base-spec's TemplateArgList carries the
-                        // V slot (children[1] of
-                        // `integral_constant<T, V>`). V is either a
-                        // literal IntegerLit (pair's
-                        // `integral_constant<size_t, 2>` form) or a
-                        // NameRef to a spec template param (array's
-                        // `integral_constant<size_t, N>` form). For
-                        // the NameRef case, look the binding up in
-                        // `match.spec_mapping` directly — substitute
-                        // gates on `is_dependent`, which isn't yet
-                        // set at the point this pass runs (before
-                        // `mark_dependent_names`).
-                        const Node* v = targs.children[1].get();
-                        if (v && v->kind == NodeKind::NameRef) {
-                            auto mit = match.spec_mapping.find(v->text);
-                            if (mit != match.spec_mapping.end()
-                                && mit->second) {
-                                v = mit->second;
-                            }
-                        }
-                        if (v && v->kind == NodeKind::IntegerLit) {
-                            return static_cast<int>(v->int_value);
-                        }
-                        if (v) {
-                            if (NodePtr folded =
-                                    semantics::try_fold_constant(*v, st.target_info());
-                                folded
-                                && folded->kind == NodeKind::IntegerLit) {
-                                return static_cast<int>(folded->int_value);
-                            }
-                        }
-                    }
                 }
             }
         }
