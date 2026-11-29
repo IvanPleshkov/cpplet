@@ -1,0 +1,63 @@
+// #1978 — copy-initialisation of `optional<T>` from a source that is
+// not a T: [optional.ctor]/23-25 `template<class U = T> optional(U&&)`,
+// constrained on is_constructible_v<T, U> and explicit iff U does not
+// convert to T. std/optional had only `optional(const T&)` /
+// `optional(T&&)`, so `optional<string> o = "xy";` needed TWO
+// user-defined conversions ([over.best.ics]/4): "no viable constructor"
+// (exit 1, a Placeholder trap). clang/g++: 42.
+#include <optional>
+#include <string>
+#include <utility>
+
+struct E {
+    int v;
+    explicit E(int x) : v(x) {}
+};
+
+// An aggregate T from a class that converts to it: the converting ctor's
+// `: storage_(static_cast<U&&>(v))` is T's copy constructor through
+// `ToAgg::operator Agg()`, never a P0960 member-wise write (corpus 1552).
+struct Agg { int v; };
+struct ToAgg { operator Agg() const { return Agg{8}; } };
+
+std::optional<std::string> make(bool b) {
+    if (b) return "ret";                         // copy-init of the result
+    return std::nullopt;
+}
+
+int main() {
+    std::optional<std::string> a = "xy";
+    if (!a || *a != "xy") return 50;             // 50: from a string literal
+    const char* cp = "abcd";
+    std::optional<std::string> b = cp;
+    if (!b || b->size() != 4) return 51;         // 51: from a const char*
+    std::optional<std::string> c("dir");
+    if (!c || *c != "dir") return 52;            // 52: direct-init
+    std::string s = "lv";
+    std::optional<std::string> d = s;
+    if (!d || *d != "lv" || s != "lv") return 53; // 53: a T lvalue is copied
+    std::optional<std::string> e = std::move(s);
+    if (!e || *e != "lv") return 54;             // 54: a T rvalue is moved
+    int i = 7;
+    int* ip = &i;
+    std::optional<bool> f = ip;
+    if (!f || !*f) return 55;                    // 55: int* -> bool (#1978 comment)
+    std::optional<long> g = 3;
+    if (!g || *g != 3L) return 56;               // 56: int -> long
+    std::optional<E> h(5);
+    if (!h || h->v != 5) return 57;              // 57: explicit T ctor, direct-init
+    std::optional<int> n = std::nullopt;
+    if (n) return 58;                            // 58: nullopt stays disengaged
+    std::optional<std::string> r = make(true);
+    if (!r || *r != "ret") return 59;            // 59: return "ret";
+    if (make(false)) return 60;                  // 60: return std::nullopt;
+    std::optional<int> k = 9;
+    std::optional<int> k2 = k;
+    if (!k2 || *k2 != 9) return 61;              // 61: copy ctor, not U&&
+    std::optional<int> k3 = std::move(k2);
+    if (!k3 || *k3 != 9) return 62;              // 62: move ctor, not U&&
+    ToAgg ta;
+    std::optional<Agg> m(ta);
+    if (!m || m->v != 8) return 63;              // 63: aggregate T via operator Agg()
+    return 42;
+}

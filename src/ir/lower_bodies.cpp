@@ -1926,8 +1926,29 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             if (arg_irs.size() == 1) {
                 TypePtr at = arg_types[0];
                 if (at && at->kind == TypeKind::Reference) at = at->pointee;
-                if (at && at->kind == TypeKind::Struct
-                    && at->class_def == field_cls) {
+                const bool same_class = at && at->kind == TypeKind::Struct
+                    && at->class_def == field_cls;
+                // #1978 — the mem-initializer twin of #1488's declaration
+                // leg (`build_class_ctor_call_block`): `: m(e)` with `e`
+                // of an UNRELATED class and no constructor of `M`
+                // accepting it is `M`'s copy/move constructor bound
+                // through `e`'s own `operator M()` ([class.base.init]/7
+                // → [dcl.init.general]/16.6.2.1, the prvalue elided into
+                // the member). Without it the P0960 aggregate fallback
+                // below wrote `e` POSITIONALLY into `m`'s first field
+                // and ran: `struct Opt { int v; }` initialised from
+                // `SOpt::operator Opt()` held the `SOpt` in `v`, silently
+                // (std::optional's `optional(U&&)`, `: storage_(
+                // static_cast<U&&>(v))`). The converted prvalue takes
+                // the same-class store below — it IS an `M` now.
+                const bool converted = !same_class && at
+                    && at->kind == TypeKind::Struct && at->class_def
+                    && arg_asts.size() == 1 && arg_asts[0]
+                    && direct_init_reaches_conversion_fn(field_cls, args_n)
+                    && convert_via_source_conversion_fn(
+                           arg_irs[0], module_->types.struct_of(field_cls),
+                           *c, ConvInit::Direct, arg_asts[0]);
+                if (same_class || converted) {
                     // #1050 B6 — the `Assign` below replaces the
                     // field's payload wholesale, so the value stored
                     // must be an object this lowering owns, never an

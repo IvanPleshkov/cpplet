@@ -1,0 +1,42 @@
+// #1978 — a mem-initializer `: m(e)` whose source `e` is of an
+// UNRELATED class that converts to the member's class through its own
+// conversion function: the member's copy/move constructor bound through
+// `operator M()` ([class.base.init]/7, [dcl.init.general]/16.6.2.1) —
+// never the P0960 aggregate route that wrote `e` into `m`'s first field.
+struct Agg { int v; int w; };
+struct ToAgg { int k; operator Agg() const { return Agg{k, k + 1}; } };
+
+struct NonAgg {
+  int v;
+  NonAgg(int x) : v(x * 10) {}
+};
+struct ToNonAgg { operator NonAgg() const { return NonAgg(4); } };
+
+struct Holder {
+  Agg a;
+  NonAgg n;
+  Holder(const ToAgg& s, ToNonAgg t) : a(s), n(t) {}
+};
+
+// the std::optional shape: a forwarding constructor template
+template<class T> struct Box {
+  bool has;
+  T s;
+  template<class U> Box(U&& u) : has(true), s(static_cast<U&&>(u)) {}
+};
+
+int main() {
+  ToAgg ta{8};
+  Holder h(ta, ToNonAgg{});
+  if (h.a.v != 8) return 50;                // 50: aggregate member from operator Agg()
+  if (h.a.w != 9) return 51;                // 51: ... every field of the converted value
+  if (h.n.v != 40) return 52;               // 52: non-aggregate member from operator NonAgg()
+  Box<Agg> b(ta);                           // U = ToAgg&
+  if (!b.has || b.s.v != 8 || b.s.w != 9) return 53;  // 53: forwarding ctor, lvalue source
+  Box<Agg> c(ToAgg{2});                     // U = ToAgg
+  if (c.s.v != 2 || c.s.w != 3) return 54;  // 54: forwarding ctor, prvalue source
+  const ToAgg cta{6};
+  Box<Agg> d(cta);                          // U = const ToAgg&
+  if (d.s.v != 6) return 55;                // 55: const source, const conversion function
+  return 42;
+}
