@@ -167,9 +167,36 @@ AbbrevHarvest harvest_auto_params(Node& fn, SynthNamePool& pool) {
 
         std::string_view synth = pool.alloc();
         if (is_constrained_auto(type_slot)) {
-            if (type_slot.children.empty()) continue;
-            const std::string_view concept_name = type_slot.children[0]->text;
-            NodePtr atom = make_concept_atom(concept_name, synth, type_slot);
+            if (type_slot.children.empty() || !type_slot.children[0]) continue;
+            // #2707 — the concept is a bare `C`, a qualified `ns::C`,
+            // or either with written arguments (`C<X> auto`: the
+            // constraint is `C<__auto_N, X>`). Reading `->text` of a
+            // QualifiedName / TemplateId spelled an EMPTY concept name,
+            // and the empty-named atom constrained nothing.
+            const Node& cnode = *type_slot.children[0];
+            NodePtr atom = make_concept_atom({}, synth, type_slot);
+            if (cnode.kind == NodeKind::TemplateId && cnode.children.size() == 2
+                && cnode.children[0] && cnode.children[1]
+                && cnode.children[1]->kind == NodeKind::TemplateArgList) {
+                atom->children[0] = deep_copy(*cnode.children[0]);
+                for (const auto& arg : cnode.children[1]->children)
+                    if (arg) atom->children[1]->children.push_back(deep_copy(*arg));
+            } else {
+                atom->children[0] = deep_copy(cnode);
+            }
+            // `C auto... xs` constrains every element of the invented
+            // pack: the constraint is the fold `(C<__auto_N> && ...)`,
+            // [temp.param]/4 — an unexpanded `C<__auto_N>` decided
+            // nothing.
+            if (pd.is_pack) {
+                auto fold = std::make_unique<Node>();
+                fold->kind = NodeKind::FoldExpr;
+                fold->punct_id = PunctuatorId::LogicalAnd;
+                fold->start_loc = atom->start_loc;
+                fold->end_loc = atom->end_loc;
+                fold->children.push_back(std::move(atom));
+                atom = std::move(fold);
+            }
             if (out.extra_constraint) {
                 out.extra_constraint = make_logical_and(
                     std::move(out.extra_constraint), std::move(atom));

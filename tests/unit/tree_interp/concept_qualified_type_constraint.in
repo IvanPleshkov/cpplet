@@ -1,0 +1,69 @@
+// #2707 — a type-constraint whose concept name is qualified (`n::flt U`)
+// or carries written arguments (`same<double> U`, `n::same<T> U`, which
+// constrain as `same<U, double>` / `n::same<U, T>`, [temp.param]/4)
+// constrains the template exactly like a bare `flt U`: for an argument
+// that does not satisfy it the template is not viable, and the
+// non-template `long` overload is chosen. Same for the abbreviated
+// `n::flt auto` / `same<double> auto` forms, and for packs, whose
+// constraint is the fold `(C<Ts> && ...)`.
+// Each of these was ignored: the unconstrained template won as an exact
+// match and ran.
+namespace n {
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class T, class U> concept same = __is_same(T, U);
+}
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class T, class U> concept same = __is_same(T, U);
+
+int f(long) { return 1; }
+template <n::flt U> int f(U) { return 2; }
+
+int g(long) { return 1; }
+template <same<double> U> int g(U) { return 2; }
+
+template <class T> int h(T, long) { return 1; }
+template <class T, n::same<T> U> int h(T, U) { return 2; }
+
+int a(long) { return 1; }
+int a(n::flt auto) { return 2; }
+
+int b(long) { return 1; }
+int b(n::same<double> auto) { return 2; }
+
+struct S {
+    int m(long) { return 1; }
+    template <n::flt U> int m(U) { return 2; }
+};
+
+int p(long, long) { return 1; }
+template <n::flt... Ts> int p(Ts...) { return 2; }
+
+int q(long, long) { return 1; }
+int q(flt auto... xs) { return 2; }
+
+int r(long, long) { return 1; }
+int r(n::flt auto... xs) { return 2; }
+
+int main() {
+    int i = 1;
+    S s;
+    if (f(i + 1) != 1) return 50;      // 50: n::flt U rejects int
+    if (f(1.0) != 2) return 51;        // 51: ... and accepts double
+    if (g(1) != 1) return 52;          // 52: same<double> U rejects int
+    if (g(1.0) != 2) return 53;        // 53: ... and accepts double
+    if (h(1, 2) != 2) return 54;       // 54: n::same<T> U accepts U == T
+    if (h(1, 2.0) != 1) return 55;     // 55: ... and rejects U != T
+    if (a(1) != 1) return 56;          // 56: n::flt auto rejects int
+    if (a(1.0f) != 2) return 57;       // 57: ... and accepts float
+    if (b(1) != 1) return 58;          // 58: n::same<double> auto rejects int
+    if (b(1.0) != 2) return 59;        // 59: ... and accepts double
+    if (s.m(1) != 1) return 60;        // 60: member template, n::flt U
+    if (s.m(1.0) != 2) return 61;      // 61: ... accepts double
+    if (p(1, 2) != 1) return 62;       // 62: n::flt... Ts rejects ints
+    if (p(1.0, 2.0f) != 2) return 63;  // 63: ... and accepts floats
+    if (q(1, 2) != 1) return 64;       // 64: flt auto... rejects ints
+    if (q(1.0, 2.0f) != 2) return 65;  // 65: ... and accepts floats
+    if (r(1, 2) != 1) return 66;       // 66: n::flt auto... rejects ints
+    if (r(1.0, 2.0f) != 2) return 67;  // 67: ... and accepts floats
+    return 42;
+}
