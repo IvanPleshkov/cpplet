@@ -240,6 +240,22 @@ const Declaration* call_operator_for_object_call(
     const Scope* scope,
     const InstanceRegistry* registry);
 
+// #2661 — the same question for a call whose callee is an object
+// EXPRESSION of class type rather than a named variable — a data member
+// `s.fobj(args)` / `p->fobj(args)` ([over.call.object]/1: the call is
+// `s.fobj.operator()(args)`). Candidates from the expression's type
+// (the collector `resolve_object_expression_call` pins such a call
+// with), the implied object argument's cv / value category from the
+// expression itself, a template winner answered as above. Never
+// mutates; null when the expression is not of class type or no single
+// operator() wins.
+const Declaration* call_operator_for_object_expression(
+    const Node& object,
+    const std::vector<const Node*>& args,
+    SymbolTable& st,
+    const Scope* scope,
+    const InstanceRegistry* registry);
+
 // #1618 — the deferred request door of `call_operator_for_object_call`:
 // a template `operator()` winner with a fully concrete key and no filed
 // instance is RECORDED on the SymbolTable (once per key, ever — a

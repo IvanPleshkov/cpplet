@@ -1,0 +1,4 @@
+<unknown>:32:5: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: __is_same (2 args: <DecltypeExpr>, <BuiltinType>)" (at 32:19)
+<unknown>:33:5: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: __is_same (2 args: <DecltypeExpr>, <BuiltinType>)" (at 33:19)
+<unknown>:34:5: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: __is_same (2 args: <DecltypeExpr>, <BuiltinType>)" (at 34:19)
+<unknown>:35:5: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: __is_same (2 args: <DecltypeExpr>, <BuiltinType>)" (at 35:19)

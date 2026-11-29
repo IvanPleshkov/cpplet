@@ -1,0 +1,68 @@
+// #2661 — a call `obj.m(args)` whose `m` is a DATA member is a call of
+// `m.operator()(args)` ([over.call.object]/1) or, for a pointer /
+// reference to function, an indirect call ([expr.call]/12): its type is
+// that operator's / function's return type, never the member's own type.
+// `auto` and `decltype` used to take the member's class (`F`, the
+// pointer type), so `auto r = s.fobj(1);` tried to build an `F` from the
+// `long` result and trapped.
+struct F { long operator()(int) { return 7; } };
+
+// cv of the implied object argument picks the overload.
+struct G {
+  long operator()(int) { return 1; }
+  int operator()(int) const { return 2; }
+};
+
+// A class-template functor: the operator's return names the template's T.
+template <class T> struct E { T operator()(T v) { return v + 1; } };
+
+long g(int x) { return x + 35; }
+
+struct S {
+  F fobj;
+  G gobj;
+  E<short> eobj;
+  long (*fp)(int);
+  long (&fr)(int);
+};
+
+int main() {
+  S s{F{}, G{}, E<short>{}, g, g};
+
+  auto r = s.fobj(1);  // 50: auto takes operator()'s return type
+  static_assert(__is_same(decltype(r), long));
+  static_assert(__is_same(decltype(s.fobj(1)), long));
+  if (r != 7) return 50;
+
+  S* p = &s;
+  auto rp = p->fobj(2);  // 51: through a pointer
+  static_assert(__is_same(decltype(rp), long));
+  if (rp + 35 != 42) return 51;
+
+  auto rq = (s.fobj)(3);  // 52: parenthesised member
+  static_assert(__is_same(decltype(rq), long));
+  if (rq != 7) return 52;
+
+  auto gn = s.gobj(0);  // 53: non-const object picks the non-const one
+  static_assert(__is_same(decltype(gn), long));
+  if (gn != 1) return 53;
+
+  const S& cs = s;
+  auto gc = cs.gobj(0);  // 54: const object picks the const one
+  static_assert(__is_same(decltype(gc), int));
+  if (gc != 2) return 54;
+
+  auto e = s.eobj(4);  // 55: class-template functor
+  static_assert(__is_same(decltype(e), short));
+  if (e != 5) return 55;
+
+  auto f = s.fp(7);  // 56: pointer to function member
+  static_assert(__is_same(decltype(f), long));
+  static_assert(__is_same(decltype(p->fp(7)), long));
+  if (f != 42) return 56;
+
+  // 57: reference to function member (type only)
+  static_assert(__is_same(decltype(s.fr(7)), long));
+
+  return 42;
+}

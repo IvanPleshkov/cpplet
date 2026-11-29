@@ -1,0 +1,33 @@
+// #2661 round 2 — a call through a class-type DATA MEMBER `s.c(arg)`
+// whose argument has no type yet (`q.get2()`, an `auto` member function
+// of a class template) must not be typed by the class's LONE `operator()`
+// when the class also has a conversion function to a pointer to
+// function: that conversion is a SURROGATE call function
+// ([over.call.object]/2), `long(int)` here, and it is the one an `int`
+// argument selects — `operator()(int*)` is not even viable.
+//
+// clang: `b` is `long`, exit 42. Typing the call by the lone
+// `operator()` read `b` as `short` and returned 50 SILENTLY (check 50:
+// `b` is not a `long`). Surrogate call functions are not typed by
+// inference yet (#1482 item 4), so `b` stays untyped and the program is
+// refused LOUDLY at `sizeof(b)` — the same refusal with and without
+// CPPLET_UNTYPED_STRICT: this golden pins it. When the surrogate leg
+// lands, re-bless it to the clang answer (exit 42, no output).
+long h(int) { return 40; }
+struct C {
+    using FP = long (*)(int);
+    operator FP() const { return h; }
+    short operator()(int*) const { return 1; }
+};
+template <class T> struct Q {
+    T v;
+    auto get2() { return v; }
+};
+struct S { C c; };
+int main() {
+    S s;
+    Q<int> q{3};
+    auto b = s.c(q.get2());
+    if (sizeof(b) != sizeof(long)) return 50;  // 50: `b` is not a `long`
+    return 42;
+}

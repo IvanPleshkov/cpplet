@@ -1502,7 +1502,10 @@ NodePtr member_return_type(const Scope& class_scope,
 // by the MemberAccess branch to recognise that a return type read off
 // a PRIMARY template's method carries no information yet — the
 // receiver's instance (whose copy of the method has a deduced return)
-// must be consulted instead.
+// must be consulted instead. Declared in deduce.h (#2661: the
+// object-expression call picker asks it too), so defined outside the
+// anonymous namespace.
+}  // namespace
 bool type_contains_auto_anchor(const Node& t) {
     if (is_bare_auto_slot(t)) return true;
     if (t.kind == NodeKind::DecltypeExpr && t.children.size() == 1
@@ -1518,6 +1521,7 @@ bool type_contains_auto_anchor(const Node& t) {
     }
     return false;
 }
+namespace {
 
 bool type_mentions_dependent(const Node& n) {
     if (n.is_dependent) return true;
@@ -4040,6 +4044,73 @@ NodePtr star_this_capture_type(NodePtr object, const Node& source, const Scope* 
     return q;
 }
 
+// c6f4b / #2661 — the type of an object call `callee_n(args)` (the
+// CallExpr `expr`) once `op`, the `operator()` it calls, is picked: the
+// call read as if the resolver had pinned it to `op`, through the
+// pinned-function arm of `infer_type`. `callee_n` is also the receiver a
+// class-template functor's still-dependent return is substituted from.
+// Null when `op` is not a function or the answer is still open.
+static NodePtr object_call_operator_type(const Declaration& op_decl,
+                                         const Node& expr,
+                                         const Node& callee_n,
+                                         SymbolTable& st,
+                                         const Scope* scope,
+                                         const InstanceRegistry* registry) {
+    const Declaration* op = &op_decl;
+    if (!op->ast_node
+        || (op->ast_node->kind != NodeKind::FuncDef
+            && op->ast_node->kind != NodeKind::FuncDecl)
+        || op->ast_node->children.empty()
+        || expr.children.size() < 2 || !expr.children[1]) {
+        return nullptr;
+    }
+    Node repinned;
+    repinned.kind = NodeKind::CallExpr;
+    repinned.start_loc = expr.start_loc;
+    repinned.end_loc = expr.end_loc;
+    repinned.resolved_decl = op;
+    repinned.children.push_back(deep_copy(callee_n));
+    repinned.children.push_back(deep_copy(*expr.children[1]));
+    // An instance whose `auto` return was never deduced still spells
+    // `auto`: that is no answer, and a wrong answer written into an
+    // `auto` slot is permanent.
+    std::function<bool(const Node&)> open_slot =
+        [&](const Node& t) -> bool {
+            if (t.is_dependent) return true;
+            if (t.kind == NodeKind::BuiltinType
+                && t.keyword_id == KeywordId::Auto) {
+                return true;
+            }
+            if (t.kind == NodeKind::DecltypeExpr) return true;
+            for (const auto& c : t.children) {
+                if (c && open_slot(*c)) return true;
+            }
+            return false;
+        };
+    NodePtr ret = infer_type(repinned, st, scope, registry);
+    // c6f7 — a NON-template `operator()` of a class TEMPLATE
+    // (`template<class T> struct E { T operator()(); }`, `e()` with `e`
+    // an `E<unsigned>`) is picked from the PRIMARY's class scope (the
+    // collector's own note: the primary defines the methods), so its
+    // declared return still spells the primary's `T`. The member-call
+    // spelling `e.operator()()` is answered through CB-72's
+    // `substitute_member_ret` from the receiver's TemplateId; the
+    // object-call spelling has the SAME receiver — the object itself,
+    // `callee_n` (a Variable, or a data-member access) — and goes
+    // through the same substitution, instead of reaching
+    // `auto v = e();` as a dependent non-answer. A member template
+    // winner never gets here dependent: it is answered by its filed
+    // instance.
+    if (ret && open_slot(*ret)) {
+        if (NodePtr subst = substitute_member_ret(*op, callee_n, *ret, st,
+                                                  scope, registry)) {
+            ret = std::move(subst);
+        }
+    }
+    if (ret && !open_slot(*ret)) return ret;
+    return nullptr;
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
@@ -5023,24 +5094,69 @@ NodePtr infer_type(const Node& expr,
             // FUNCTIONS; overload.cpp's walk exposes the access once the
             // member set is known, but a `decltype` folded before that
             // walk (a template argument of a constant) needs the type
-            // now. A DATA member stays an object / indirect call — the
-            // MemberAccess arm would answer the FIELD's type — so a
-            // parenthesised access to one is not typed here.
+            // now.
+            //
+            // #2661 — a DATA member is never delegated, parenthesised or
+            // not: the MemberAccess arm answers the FIELD's type, and
+            // `s.fobj(1)` is not the field — it is an object call
+            // ([over.call.object]/1, `s.fobj.operator()(1)`) or an
+            // indirect call through a pointer / reference to function
+            // ([expr.call]/12). Answering `F` here wrote the functor's
+            // class into `auto r = s.fobj(1);` before the resolver could
+            // pin the call, and a pointer member's call kept the pointer
+            // type even after it. A class-type member is typed below by
+            // the picked `operator()`, the one collector and picker the
+            // resolver pins with; a pointer / reference to function is
+            // the callee-type arm's further down.
             const Node* member_callee =
                 expr.kind == NodeKind::CallExpr && !expr.children.empty()
                     ? expr.children[0].get() : nullptr;
-            bool parenthesised_member = false;
             while (member_callee && member_callee->kind == NodeKind::ParenExpr
                    && member_callee->children.size() == 1
                    && member_callee->children[0]) {
                 member_callee = member_callee->children[0].get();
-                parenthesised_member = true;
+            }
+            const Declaration* member_field =
+                member_callee && member_callee->kind == NodeKind::MemberAccess
+                    ? member_access_field_decl(*member_callee, st, scope,
+                                               registry)
+                    : nullptr;
+            if (member_field && expr.children.size() >= 2
+                && expr.children[1]
+                && expr.children[1]->kind == NodeKind::ArgList) {
+                // The c6f4b dependent-argument cut: a dependent call has
+                // no answer before instantiation.
+                bool dependent_call = c6f4b_any_dependent(*member_callee);
+                std::vector<const Node*> call_args;
+                for (const auto& c : expr.children[1]->children) {
+                    if (!c || dependent_call) break;
+                    if (c6f4b_any_dependent(*c)) {
+                        dependent_call = true;
+                        break;
+                    }
+                    if (NodePtr at = infer_type(*c, st, scope, registry);
+                        at && c6f4b_any_dependent(*at)) {
+                        dependent_call = true;
+                        break;
+                    }
+                    call_args.push_back(c.get());
+                }
+                if (!dependent_call) {
+                    if (const Declaration* op =
+                            call_operator_for_object_expression(
+                                *member_callee, call_args, st, scope,
+                                registry)) {
+                        if (NodePtr ret = object_call_operator_type(
+                                *op, expr, *member_callee, st, scope,
+                                registry)) {
+                            return ret;
+                        }
+                    }
+                }
             }
             if (member_callee
                 && member_callee->kind == NodeKind::MemberAccess
-                && (!parenthesised_member
-                    || !member_access_field_decl(*member_callee, st, scope,
-                                                 registry))) {
+                && !member_field) {
                 const Node* saved_args = t_member_call_args;
                 t_member_call_args =
                     (expr.children.size() >= 2 && expr.children[1]
@@ -5539,72 +5655,13 @@ NodePtr infer_type(const Node& expr,
                     }
                     if (const Declaration* op = call_operator_for_object_call(
                             *var, call_args, st, scope, registry)) {
-                        if (op->ast_node
-                            && (op->ast_node->kind == NodeKind::FuncDef
-                                || op->ast_node->kind == NodeKind::FuncDecl)
-                            && !op->ast_node->children.empty()) {
-                            Node repinned;
-                            repinned.kind = NodeKind::CallExpr;
-                            repinned.start_loc = expr.start_loc;
-                            repinned.end_loc = expr.end_loc;
-                            repinned.resolved_decl = op;
-                            repinned.children.push_back(deep_copy(callee_n));
-                            repinned.children.push_back(
-                                deep_copy(*expr.children[1]));
-                            // An instance whose `auto` return was never
-                            // deduced still spells `auto`: that is no
-                            // answer, and a wrong answer written into an
-                            // `auto` slot is permanent.
-                            std::function<bool(const Node&)> open_slot =
-                                [&](const Node& t) -> bool {
-                                    if (t.is_dependent) return true;
-                                    if (t.kind == NodeKind::BuiltinType
-                                        && t.keyword_id == KeywordId::Auto) {
-                                        return true;
-                                    }
-                                    if (t.kind == NodeKind::DecltypeExpr) {
-                                        return true;
-                                    }
-                                    for (const auto& c : t.children) {
-                                        if (c && open_slot(*c)) return true;
-                                    }
-                                    return false;
-                                };
-                            NodePtr ret = infer_type(repinned, st, scope,
-                                                     registry);
-                            // c6f7 — a NON-template `operator()` of a
-                            // class TEMPLATE (`template<class T> struct
-                            // E { T operator()(); }`, `e()` with `e`
-                            // an `E<unsigned>`) is picked from the
-                            // PRIMARY's class scope (the collector's
-                            // own note: the primary defines the
-                            // methods), so its declared return still
-                            // spells the primary's `T`. The member-call
-                            // spelling `e.operator()()` is answered
-                            // through CB-72's `substitute_member_ret`
-                            // from the receiver's TemplateId; the
-                            // object-call spelling has the SAME
-                            // receiver — the object itself, `callee_n`
-                            // (pinned to the Variable here) — and goes
-                            // through the same substitution, instead
-                            // of reaching `auto v = e();` as a
-                            // dependent non-answer. A member template
-                            // winner never gets here dependent: it is
-                            // answered by its filed instance above.
-                            if (ret && open_slot(*ret)) {
-                                if (NodePtr subst = substitute_member_ret(
-                                        *op, callee_n, *ret, st, scope,
-                                        registry)) {
-                                    ret = std::move(subst);
-                                }
+                        if (NodePtr ret = object_call_operator_type(
+                                *op, expr, callee_n, st, scope, registry)) {
+                            if (memo_ok) {
+                                c6f4b_object_call_memo(st)
+                                    .answers[memo_key] = deep_copy(*ret);
                             }
-                            if (ret && !open_slot(*ret)) {
-                                if (memo_ok) {
-                                    c6f4b_object_call_memo(st)
-                                        .answers[memo_key] = deep_copy(*ret);
-                                }
-                                return ret;
-                            }
+                            return ret;
                         }
                     }
                 }

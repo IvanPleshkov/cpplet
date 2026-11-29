@@ -51,6 +51,11 @@ NodePtr infer_type(const Node& expr,
                     const Scope* scope,
                     const InstanceRegistry* registry = nullptr);
 
+// #731 — an `auto` / `decltype(auto)` anchor under a Reference /
+// Qualified / Pointer wrapper chain: a type that carries no information
+// yet (an undeduced return read back as an expression's type).
+bool type_contains_auto_anchor(const Node& t);
+
 // The lexical `this` pointer, including the enclosing member's cv.
 // Also used to type a lambda's captured `this` before body rewriting.
 NodePtr infer_this_type(const Node& source, const Scope* scope);

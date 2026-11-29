@@ -19874,6 +19874,13 @@ void collapse_function_redeclarations(
     drop_forward_redeclarations(functions);
 }
 
+// The template-winner tail shared by `call_operator_for_object_call` and
+// `call_operator_for_object_expression`: `pick` has a template winner,
+// `outer` is the class-template instance that owns it (or null).
+static const Declaration* object_call_template_winner(
+        const PickResult& pick, const Declaration* outer, SymbolTable& st,
+        const InstanceRegistry& registry);
+
 const Declaration* call_operator_for_object_call(
         const Declaration& var,
         const std::vector<const Node*>& args,
@@ -19895,17 +19902,96 @@ const Declaration* call_operator_for_object_call(
         || !pick.template_decl->template_decl_node) {
         return nullptr;
     }
+    return object_call_template_winner(
+        pick, object_call_outer_class_instance(st, *registry, var), st,
+        *registry);
+}
+
+// #2661 — see overload.h.
+const Declaration* call_operator_for_object_expression(
+        const Node& object,
+        const std::vector<const Node*>& args,
+        SymbolTable& st,
+        const Scope* scope,
+        const InstanceRegistry* registry) {
+    NodePtr object_type = infer_type(object, st, scope, registry);
+    if (!object_type) return nullptr;
+    const Node* t = &strip_cv_ref(*object_type);
+    if (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
+        && t->kind != NodeKind::QualifiedName) {
+        return nullptr;
+    }
+    // The same collector and picker `resolve_object_expression_call`
+    // pins the call with, so the type read here is the pin's.
+    std::vector<const Declaration*> ops;
+    if (!collect_call_operators_of_type(st, t, scope, registry, ops)) {
+        return nullptr;
+    }
+    ObjectArg object_arg;
+    const bool object_known =
+        expression_object_arg(object, scope, object_arg, &st);
+    PickResult pick = pick_best(ops, args, st, scope, nullptr, registry,
+                                nullptr, object_known ? &object_arg : nullptr);
+    if (pick.concrete) return pick.concrete;
+    if (!pick.template_decl) {
+        // No ranking: an argument the inference cannot type yet (no
+        // type, or an undeduced `auto` one) leaves every candidate
+        // unranked. The member-call arm of `infer_type` keeps its lone
+        // concrete candidate then (`s.fobj.operator()(args)` spelled out
+        // answers it), so this spelling does too — but only a LONE
+        // non-template `operator()` (a closure's), whose selection no
+        // argument can change in a well-formed call. A class with a
+        // conversion function may also offer SURROGATE call functions
+        // ([over.call.object]/2: one per conversion to a pointer or
+        // reference to function), which an unranked argument could pick
+        // instead, so the lone `operator()` is kept only when the class
+        // and its bases declare no conversion function at all — or for
+        // a closure, whose only conversion (a captureless one's, to a
+        // pointer to function) has its `operator()`'s own signature.
+        const Declaration* cls =
+            class_decl_for_type(*object_type, st, scope, registry);
+        if (!cls
+            || (!verdict_is_closure_class(cls)
+                && !class_has_no_conversion_function(*cls, 0, &st,
+                                                     registry))) {
+            return nullptr;
+        }
+        bool untyped_arg = false;
+        for (const Node* a : args) {
+            if (!a) continue;
+            NodePtr at = infer_type(*a, st, scope, registry);
+            if (!at || type_contains_auto_anchor(*at)) {
+                untyped_arg = true;
+                break;
+            }
+        }
+        const Declaration* lone = nullptr;
+        for (const Declaration* d : ops) {
+            if (!d || d->is_template || (lone && lone != d)) return nullptr;
+            lone = d;
+        }
+        return untyped_arg ? lone : nullptr;
+    }
+    if (!registry || !pick.template_decl->template_decl_node) {
+        return nullptr;
+    }
+    return object_call_template_winner(
+        pick, outer_class_instance_of_type(st, *registry, t, scope), st,
+        *registry);
+}
+
+static const Declaration* object_call_template_winner(
+        const PickResult& pick, const Declaration* outer, SymbolTable& st,
+        const InstanceRegistry& registry) {
     // A template winner is answered only by the instance the resolver
     // ALREADY filed for exactly this key; `infer_type` never
     // materialises (#854). No instance = no answer NOW, and the use
     // site stays untyped — loud through the census / `require_typed`,
     // never a guess from the primary's `auto`.
-    const Declaration* outer =
-        object_call_outer_class_instance(st, *registry, var);
     const Node& tdecl = *pick.template_decl->template_decl_node;
     if (const Declaration* hit = find_existing_instance(
             tdecl, pick.template_mapping, pick.template_pack_mapping,
-            outer, st, *registry)) {
+            outer, st, registry)) {
         return hit;
     }
     // The bindings as the registry keys them: a binding deduced from a
@@ -19935,7 +20021,7 @@ const Declaration* call_operator_for_object_call(
     }
     if (!completed.empty()) {
         if (const Declaration* hit = find_existing_instance(
-                tdecl, mapping, pack_mapping, outer, st, *registry)) {
+                tdecl, mapping, pack_mapping, outer, st, registry)) {
             return hit;
         }
     }

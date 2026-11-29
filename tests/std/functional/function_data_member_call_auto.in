@@ -1,0 +1,22 @@
+// #2661 — `auto r = s.cb(41);` with `cb` a `std::function<int(int)>` DATA
+// member is `s.cb.operator()(41)` ([over.call.object]/1), an `int`. The
+// call expression used to be typed as the member's own class, so the
+// local was a `std::function` copy-initialised from the `int` result and
+// the program trapped before it ran.
+#include <functional>
+
+struct S { std::function<int(int)> cb; };
+
+int main() {
+  S s{[](int x) { return x + 1; }};
+  auto r = s.cb(41);  // 50
+  static_assert(__is_same(decltype(r), int));
+  if (r != 42) return 50;
+
+  S* p = &s;
+  auto q = p->cb(0);  // 51: through a pointer
+  static_assert(__is_same(decltype(q), int));
+  if (q != 1) return 51;
+
+  return 42;
+}

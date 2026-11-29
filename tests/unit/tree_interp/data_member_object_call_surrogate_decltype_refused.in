@@ -1,0 +1,37 @@
+// #2661 round 2 — `decltype` of a call through a class-type DATA MEMBER
+// `s.c(arg)` whose class has a lone `short operator()(int*)` AND a
+// conversion to `long(*)(int)`, a SURROGATE call function
+// ([over.call.object]/2). Every call below selects the surrogate, so
+// each is `long` (clang: exit 42). The arguments are an expression the
+// inference cannot type yet — a `decltype(auto)` and an `auto` member of
+// a class template, a generic lambda's call — and a plain `int`.
+//
+// Reading the lone `operator()` for an untyped argument answered
+// `short`, and every assert failed as a plain "static_assert failed" — a
+// WRONG type, not a missing one. Surrogate call functions are not typed
+// by inference yet (#1482 item 4), so each `decltype` stays untyped and
+// the static_asserts are refused as unevaluable: this golden pins that
+// LOUD answer. When the surrogate leg lands, re-bless it to the clang
+// answer (exit 42, no output).
+long h(int) { return 42; }
+struct C {
+    using FP = long (*)(int);
+    operator FP() const { return h; }
+    short operator()(int*) const { return 1; }
+};
+template <class T> struct Q {
+    T v;
+    decltype(auto) get() { return v; }
+    auto get2() { return v; }
+};
+struct S { C c; };
+int main() {
+    S s;
+    Q<int> q{3};
+    auto gl = [](auto x) { return x; };
+    static_assert(__is_same(decltype(s.c(q.get())), long), "decltype(auto) arg");
+    static_assert(__is_same(decltype(s.c(q.get2())), long), "auto arg");
+    static_assert(__is_same(decltype(s.c(gl(1))), long), "generic lambda arg");
+    static_assert(__is_same(decltype(s.c(1)), long), "int arg");
+    return 42;
+}
