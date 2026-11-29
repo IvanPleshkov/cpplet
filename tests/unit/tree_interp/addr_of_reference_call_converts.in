@@ -1,0 +1,51 @@
+// #2395 — `&e` where `e` is an lvalue of type `T` spelled through a
+// reference-returning call (`l[i]` over `T& operator[]`, `l.get(i)`,
+// `getg()`) is a `T*` prvalue ([expr.unary.op]/3, [expr.type]/1), not a
+// pointer to a reference. Typed `Pointer(Reference T)`, the argument
+// missed every user-defined conversion to a class parameter: the
+// converting constructor of `Holder` (and of `std::variant`, cpplet's own
+// `payload = &f[i]` in cps_interp.cpp) was never found and the raw
+// pointer reached the class parameter.
+struct Value { long v = 0; };
+struct List {
+    Value data[3];
+    Value& operator[](int i) { return data[i]; }
+    Value& get(int i) { return data[i]; }
+};
+template <class T>
+struct TList {
+    T data[3];
+    T& operator[](int i) { return data[i]; }
+};
+Value g;
+Value& getg() { return g; }
+struct Holder {
+    Value* p = nullptr;
+    Holder() {}
+    template <class U>
+    Holder(U&& q) : p(q) {}
+    Holder& operator=(const Holder& o) { p = o.p; return *this; }
+};
+struct Exact {
+    Value* p = nullptr;
+    Exact(Value* q) : p(q) {}
+};
+int take(Holder h, Value* want) { return h.p == want; }
+int take_exact(Exact e, Value* want) { return e.p == want; }
+int main() {
+    List l;
+    TList<Value> tl;
+    Value& r = l.data[0];
+    if (!take(&l[1], &l.data[1])) return 50;        // operator[]
+    if (!take(&l.get(2), &l.data[2])) return 51;    // member call
+    if (!take(&getg(), &g)) return 52;              // free call
+    if (!take(&r, &l.data[0])) return 53;           // named reference
+    Holder h;
+    h = &tl[1];                                     // template operator[]
+    if (h.p != &tl.data[1]) return 54;
+    if (!take_exact(&l[2], &l.data[2])) return 55;  // non-template ctor
+    auto q = &l[1];                                 // deduced as Value*
+    q->v = 7;
+    if (l.data[1].v != 7) return 56;
+    return 42;
+}

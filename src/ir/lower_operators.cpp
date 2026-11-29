@@ -3410,7 +3410,15 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         const TypePtr deref_ty = (op == UnOp::Deref)
             ? deref_result_type(operand->type) : nullptr;
         if (op == UnOp::AddrOf && operand->type) {
-            out->type = module_->types.pointer_to(operand->type);
+            // #2395 — [expr.unary.op]/3 over [expr.type]/1: the operand
+            // of `&` is an lvalue of type `T` even when it is spelled
+            // through a reference (`&v[i]` over `T& operator[]`, `&f()`,
+            // `&r` for a named `T& r`), so the result is a `T*` — never a
+            // pointer to a reference. Typed `Pointer(Reference T)`, the
+            // operand missed every conversion to a class parameter (a
+            // `std::variant` converting ctor at `payload = &f[i]`) and
+            // reached it as a raw pointer.
+            out->type = module_->types.pointer_to(operand_t);
         } else if (deref_ty) {
             out->type = deref_ty;
         } else if (op == UnOp::LogicalNot) {

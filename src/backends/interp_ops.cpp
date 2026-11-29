@@ -476,11 +476,10 @@ std::int64_t ptr_elem_bytes(const ::target::Target& tg, TypePtr t) {
     if (t->kind != TypeKind::Pointer && t->kind != TypeKind::Reference)
         return -1;
     TypePtr pointee = t->pointee;
-    // `&container[i]` lowers to an AddrOf over a `T&`-returning call,
-    // and the AddrOf node keeps the reference in its type:
-    // `Pointer(Reference(T))`. The object being stepped over is still
-    // a `T` — without this peel `&_data[0] + 1` would advance by a
-    // pointer width instead of `sizeof(T)`.
+    // Defensive: a `Pointer(Reference(T))` steps over `T`, never over a
+    // pointer width. AddrOf no longer mints that shape (#2395: `&e` over
+    // a `T&` operand is typed `T*`, [expr.unary.op]/3), but a pointer
+    // type built elsewhere from a reference-typed node still may.
     if (pointee && pointee->kind == TypeKind::Reference)
         pointee = pointee->pointee;
     return type_byte_size(tg, pointee);
