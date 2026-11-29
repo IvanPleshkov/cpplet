@@ -1110,6 +1110,14 @@ struct NodePayload {
     // instantiations preserve the rewrite without re-running
     // resolve_operator on the substituted node.
     bool is_rewritten_eq = false;
+    // #2714 — set on the `UnaryOp &` that `__builtin_addressof(x)` folds
+    // to (intrinsics.cpp `try_fold_intrinsic_call`): it is ALWAYS the
+    // built-in address-of, never a call of a user-declared `operator&`
+    // ([specialized.addressof]/1). The resolver does not consider
+    // `operator&` candidates for it (`resolve_operator`), the lowerer
+    // binds no target, and type inference answers `X*`. In the payload
+    // because `std::addressof<T>`'s instantiated body is a COPY.
+    bool is_builtin_addressof = false;
     // C++20 [over.match.oper]/3 rewritten relational candidate: `a < b`
     // (and `>`, `<=`, `>=`) with no viable relational operator but a
     // viable `operator<=>` resolves to that spaceship; the op's own

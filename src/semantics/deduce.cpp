@@ -4607,7 +4607,9 @@ NodePtr infer_type(const Node& expr,
                 // resolver pins it committed `auto a = &c;` to `C*` for
                 // good; undecided answers nothing, and the pinned call
                 // above answers once the pin lands.
+                // `__builtin_addressof`'s fold (#2714) is provably built-in.
                 if (inner_ty && !member && !expr.resolved_decl
+                    && !expr.is_builtin_addressof
                     && class_declares_unary_member_amp(inner_ty.get(), st,
                                                        scope, registry)) {
                     return nullptr;

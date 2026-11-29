@@ -2522,17 +2522,17 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return lit;
     }
     // `__builtin_addressof(x)` — bypass any user-defined `operator&`.
-    // We rewrite the call to `UnaryOp(AddrOf, deep_copy(x))`; the
-    // regular lowering path then emits an IR address-of. cpplet's
-    // `&`-operator lowering currently doesn't dispatch through
-    // overload resolution anyway, but rewriting to the bare unary
-    // future-proofs us against a user-overloaded `operator&` once
-    // we wire that path.
+    // We rewrite the call to `UnaryOp(&, deep_copy(x))` stamped
+    // `is_builtin_addressof` (#2714): a plain unary `&` dispatches to a
+    // user-declared `operator&` ([over.match.oper]/3), and the stamp is
+    // what keeps the resolver, the lowerer's target binding and type
+    // inference on the built-in address-of for this node.
     if (name == "__builtin_addressof" && !args.children.empty()
         && args.children[0]) {
         auto u = std::make_unique<Node>();
         u->kind = NodeKind::UnaryOp;
         u->punct_id = PunctuatorId::Amp;
+        u->is_builtin_addressof = true;
         u->start_loc = call.start_loc;
         u->end_loc = call.end_loc;
         u->children.push_back(deep_copy(*args.children[0]));

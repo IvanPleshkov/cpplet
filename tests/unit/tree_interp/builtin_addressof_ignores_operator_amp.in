@@ -1,0 +1,36 @@
+// #2714 — `__builtin_addressof(x)` is the REAL address of `x` even when
+// `x`'s class declares `operator&` ([specialized.addressof]/1); the
+// user operator is reached only by a plain `&x`.
+
+struct W {
+    int v;
+    W* operator&() { return nullptr; }
+};
+
+struct K {
+    int v;
+    int operator&() const { return 77; }
+};
+
+template <class T>
+T* my_addressof(T& r) { return __builtin_addressof(r); }
+
+int main() {
+    W w{42};
+    W* p = __builtin_addressof(w);
+    if (!p) return 50;                         // 50: pointer-returning operator& called
+    if (p->v != 42) return 51;                 // 51: wrong object
+    if (&w != nullptr) return 52;              // 52: plain `&w` must call W::operator&
+
+    const K k{42};
+    if (__builtin_addressof(k)->v != 42) return 53;  // 53: int-returning operator& called
+    if (&k != 77) return 54;                   // 54: plain `&k` must call K::operator&
+    auto q = __builtin_addressof(k);           // typed `const K*`, not `int`
+    if (q->v != 42) return 55;                 // 55: auto deduced from operator&
+
+    if (my_addressof(w) != p) return 56;       // 56: template instance calls operator&
+    if (my_addressof(k)->v != 42) return 57;   // 57: same, const K
+    my_addressof(w)->v = 7;
+    if (w.v != 7) return 58;                   // 58: write through the real address
+    return 42;
+}

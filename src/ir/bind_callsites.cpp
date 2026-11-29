@@ -2291,6 +2291,8 @@ Function* Lowerer::prefer_definition_over_declaration(Function* target) {
 // paths.
 Function* Lowerer::resolve_unary_op_target(const Node& n) {
     if (n.children.empty()) return nullptr;
+    // #2714 — `__builtin_addressof(x)`'s fold never calls `operator&`.
+    if (n.is_builtin_addressof) return nullptr;
     Function* target = nullptr;
     // Unresolved-decl fallback (CB-71): when `resolve_operator`
     // didn't pin `n.resolved_decl` — typical when the operand

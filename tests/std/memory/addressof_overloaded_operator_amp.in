@@ -1,0 +1,31 @@
+// #2714 — `std::addressof(r)` is the actual address of `r` "even in the
+// presence of an overloaded operator&" ([specialized.addressof]/1).
+
+#include <memory>
+
+struct W {
+    int v;
+    W* operator&() { return nullptr; }
+};
+
+struct K {
+    int v;
+    int operator&() const { return 77; }
+};
+
+int main() {
+    W w{42};
+    W* p = std::addressof(w);
+    if (!p) return 50;                          // 50: W::operator& was called
+    if (p->v != 42) return 51;                  // 51: wrong object
+
+    const K k{42};
+    const K* kp = std::addressof(k);
+    if (kp->v != 42) return 52;                 // 52: K::operator& was called
+    if (std::addressof(k)->v != 42) return 53;  // 53: same, no named pointer
+    if (&k != 77) return 54;                    // 54: plain `&k` is the user operator
+
+    int x = 5;
+    if (std::addressof(x) != &x) return 55;     // 55: non-class operand
+    return 42;
+}

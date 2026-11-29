@@ -248,7 +248,9 @@ struct Checker {
             if (!spell_var(*e.children[0], s, out)) return false;
             // `&obj` on a class that overloads `operator&` is a user
             // call, not an address-of — its result type is unknown here.
-            if (out.depth == 0 && out.cls && out.cls->introduced_scope) {
+            // `__builtin_addressof`'s fold (#2714) never is.
+            if (out.depth == 0 && out.cls && out.cls->introduced_scope
+                && !e.is_builtin_addressof) {
                 const auto* ovl =
                     out.cls->introduced_scope->find_direct("operator&");
                 if (ovl && !ovl->empty()) return false;

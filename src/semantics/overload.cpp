@@ -15092,6 +15092,9 @@ void resolve_operator(SymbolTable& st,
                        const std::vector<const Node*>& args,
                        std::string_view name) {
     if (name.empty()) return;
+    // #2714 — `__builtin_addressof(x)`'s fold: the built-in `&` only.
+    if (op_node.kind == NodeKind::UnaryOp && op_node.is_builtin_addressof)
+        return;
     op_node.operator_proven_ambiguous = false;
     op_node.call_proven_unviable = false;
     // time7 — one memo of the operands' types for this site; every step
