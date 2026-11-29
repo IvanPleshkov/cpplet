@@ -1,0 +1,39 @@
+// #2708 — basic_string::replace reallocates to exactly the new size, so the
+// capacity it reports must follow (it used to keep the old, larger value,
+// and the next append that fit in it wrote past the new buffer).
+// Success is 42; failing checks are numbered from 50.
+#include <string>
+int main() {
+    // 1. the issue's repro: replace(pos, n, const char*) after reserve
+    std::string s = "hello";
+    s.reserve(32);
+    s.replace(1, 2, "XY");
+    s.append("abcd");
+    if (s != "hXYloabcd") return 50;
+    // 2. replace(pos, n, count, ch) after reserve, then push_back
+    std::string t = "abcdef";
+    t.reserve(40);
+    t.replace(2, 3, 2, 'z');
+    for (int i = 0; i < 6; ++i) t.push_back('0' + i);
+    if (t != "abzzf012345") return 51;
+    // 3. a shrinking replace through the iterator form, then +=
+    std::string u = "0123456789";
+    u.reserve(64);
+    u.replace(u.begin() + 1, u.begin() + 9, "-");
+    u += "tail-tail";
+    if (u != "0-9tail-tail") return 52;
+    // 4. the capacity reported after replace covers the size
+    std::string v = "xyz";
+    v.reserve(100);
+    v.replace(0, 3, "");
+    if (v.capacity() < v.size() || !v.empty()) return 53;
+    v.append("grows again");
+    if (v != "grows again") return 54;
+    // 5. replace with another string's slice, then insert
+    std::string w = "aaaa";
+    w.reserve(50);
+    w.replace(1, 2, std::string("QRSTU"), 1, 3);
+    w.insert(0, "<<");
+    if (w != "<<aRSTa") return 55;
+    return 42;
+}

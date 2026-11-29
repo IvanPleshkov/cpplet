@@ -741,7 +741,7 @@ public:
         if (_data) delete[] _data;
         _data = nd;
         _size = new_size;
-        if (_cap < new_size) _cap = new_size;
+        _cap = new_size;   // the buffer is exactly new_size + 1 (#2708)
         return *this;
     }
     constexpr basic_string& replace(size_type pos, size_type n, const CharT* s) {
@@ -760,7 +760,7 @@ public:
         if (_data) delete[] _data;
         _data = nd;
         _size = new_size;
-        if (_cap < new_size) _cap = new_size;
+        _cap = new_size;   // the buffer is exactly new_size + 1 (#2708)
         return *this;
     }
     constexpr basic_string& replace(const_iterator i1, const_iterator i2, const basic_string& s) {
