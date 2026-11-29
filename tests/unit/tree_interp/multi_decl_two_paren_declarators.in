@@ -1,0 +1,71 @@
+// #2646 — a declarator list with TWO OR MORE parenthesised declarators
+// lost every one after the first: `func-call` folded the post-comma
+// `(*q)()` into a CallExpr (and `subscript-expr` the post-comma
+// `(*q)[2]` into a SubscriptExpr) because the declaration's first
+// declarator was not a bare name, and the pointer-to-member spelling
+// `(A::*p)()` had no multi-declarator split at all. g++ / clang++
+// accept every line; 42 = ran to the end.
+int one() { return 1; }
+int two() { return 2; }
+
+struct A {
+    int f() { return 3; }
+    int g() { return 4; }
+};
+
+int main() {
+    // 50: two function pointers, no initialisers.
+    int (*p)(), (*q)();
+    p = one; q = two;
+    if (p() + q() != 3) return 50;
+
+    // 51: two function pointers with initialisers, then a third.
+    int (*r)() = two, (*s)() = one, (*t)() = two;
+    if (r() * 100 + s() * 10 + t() != 212) return 51;
+
+    // 52: parenthesised, plain, parenthesised.
+    int (*u)() = one, n = 5, (*v)() = two;
+    if (u() + n + v() != 8) return 52;
+
+    // 53: two pointers to arrays, and the two kinds mixed.
+    int arr[2] = {10, 20};
+    int (*pa)[2] = &arr, (*pb)[2] = &arr;
+    int (*fa)() = two, (*pc)[2] = &arr;
+    if ((*pa)[0] + (*pb)[1] + fa() + (*pc)[1] != 52) return 53;
+
+    // 54: a decl-specifier keyword in front replays onto every declarator.
+    static int (*sp)() = one, (*sq)() = two;
+    if (sp() + sq() != 3) return 54;
+
+    // 55: two pointers to member functions (the issue's second repro).
+    A a;
+    int (A::*mp)() = &A::f, (A::*mq)() = &A::g;
+    if ((a.*mp)() != 3 || (a.*mq)() != 4) return 55;
+
+    // 56: pointers to member functions without initialisers.
+    int (A::*mr)(), (A::*ms)();
+    mr = &A::g; ms = &A::f;
+    if ((a.*mr)() != 4 || (a.*ms)() != 3) return 56;
+
+    // 57: a pointer to member function next to a plain declarator,
+    // in both orders.
+    int (A::*mt)() = &A::f, k = 7;
+    int m = 8, (A::*mu)() = &A::g;
+    if ((a.*mt)() + k + m + (a.*mu)() != 22) return 57;
+
+    // 58: a comma EXPRESSION after a functional cast is still an
+    // expression — `int(*pi)` is not a declaration's first declarator
+    // when it is not at the start of the statement.
+    int val = 9;
+    int* pi = &val;
+    int sum = 0;
+    sum = int(*pi), (*q)();
+    if (sum != 9) return 58;
+
+    // 59: ...but the same functional cast as a declaration's
+    // INITIALISER leaves the post-comma `(*w)()` a declarator.
+    int init = int(*pi), (*w)() = two;
+    if (init + w() != 11) return 59;
+
+    return 42;
+}

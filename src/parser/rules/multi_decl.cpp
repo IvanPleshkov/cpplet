@@ -313,13 +313,16 @@ public:
         // rebuild the type here.
         //
         // Two arrival shapes. The fn-ptr one is intact — `ParenExpr`
-        // followed by its `(params)` ParenGroup — because nothing
-        // folds a call whose callee sits behind a type. The array one
-        // is NOT: `subscript-expr` (184) runs ahead of us and, with
-        // only a `,` to its left, folds `(*ap)[3]` into
-        // `SubscriptExpr(ParenExpr, 3)`. We unfold that back into the
-        // raw `ParenExpr [3]` run; `subscript-expr` will not re-fold
-        // it, having a Type-shaped sibling to its left by then. #567.
+        // followed by its `(params)` ParenGroup — because `func-call`
+        // recognises the declaration to its left and defers
+        // (`comma_continues_declaration`, rule_helpers.h). The array
+        // one usually is too since #2646 (`subscript-expr` asks the
+        // same question), but it can still arrive folded as
+        // `SubscriptExpr(ParenExpr, 3)` — `subscript-expr` (184) runs
+        // ahead of us with only a `,` to its left. We unfold that back
+        // into the raw `ParenExpr [3]` run; `subscript-expr` will not
+        // re-fold it, having a Type-shaped sibling to its left by
+        // then. #567.
         const Node* paren_head =
             (next_name->kind == NodeKind::SubscriptExpr)
                 ? peel_subscripts(next_name)
@@ -332,7 +335,19 @@ public:
         // dereference (`(*fp)(void)` vs `(*q)`); the subscript-folded
         // form already carries its dimensions and needs no witness.
         bool next_is_paren_declarator = false;
-        if (paren_head_ok) {
+        // The pointer-to-member-function spelling, `(A::*p)(…)`, never
+        // lifts to a ParenExpr (paren-expr wants ONE expression child),
+        // so its head stays the raw `(Class::*Name)` group;
+        // `member-func-pointer-decl` (ahead of us) claims the
+        // declarator once the base type sits in front of it. Same
+        // witness as the intact fn-ptr form: its `(params)` group. #2646.
+        bool member_form = false;
+        if (decl_scope && !next_was_expr_stmt
+            && match_member_ptr_declarator(*next_name, &member_form)) {
+            const Node* trailer = peek(p, comma_idx, 2);
+            next_is_paren_declarator =
+                trailer && trailer->kind == NodeKind::ParenGroup;
+        } else if (paren_head_ok) {
             if (next_name->kind == NodeKind::SubscriptExpr) {
                 next_is_paren_declarator = true;
             } else {

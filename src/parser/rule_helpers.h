@@ -2328,6 +2328,168 @@ inline std::vector<NodePtr> take_leading_declarator_specifiers(Node& p,
     return out;
 }
 
+// The `(Class::*Name)` declarator slot of a pointer-to-member-FUNCTION.
+// Two shapes reach a rule, depending on whether `unary-prefix` has
+// already claimed the `* Name` run inside the paren-group:
+//
+//   raw 4-child:  [Class, ::, *, NameRef]
+//   post-unary:   [Class, ::, UnaryOp(*, NameRef)]
+//
+// Shared by `member-func-pointer-decl` and `member-func-pointer-param`
+// (#835) — the declarator is identical in both positions; only the
+// terminator and the node they emit differ — and by `multi-decl` and
+// `is_parenthesised_declarator` below, which recognise it as a
+// declarator of a multi-declarator list (#2646).
+inline bool match_member_ptr_declarator(const Node& declarator,
+                                        bool* out_unary) {
+    if (declarator.kind != NodeKind::ParenGroup) return false;
+    const Node* cls = nullptr;
+    const Node* sep = nullptr;
+    const Node* name_n = nullptr;
+    if (declarator.children.size() == 4) {
+        cls = declarator.children[0].get();
+        sep = declarator.children[1].get();
+        if (!is_punct(declarator.children[2].get(), PunctuatorId::Star)) {
+            return false;
+        }
+        name_n = declarator.children[3].get();
+        *out_unary = false;
+    } else if (declarator.children.size() == 3) {
+        cls = declarator.children[0].get();
+        sep = declarator.children[1].get();
+        const Node* uo = declarator.children[2].get();
+        if (!uo || uo->kind != NodeKind::UnaryOp
+            || uo->punct_id != PunctuatorId::Star
+            || uo->children.size() != 1) return false;
+        name_n = uo->children[0].get();
+        *out_unary = true;
+    } else {
+        return false;
+    }
+    if (!cls || !is_type_kind(cls->kind)) return false;
+    if (!is_punct(sep, PunctuatorId::ScopeResolution)) return false;
+    return name_n && name_n->kind == NodeKind::NameRef;
+}
+
+// #2646 — the slot right of a declaration's type, when the declarator
+// there is PARENTHESISED: the `(*p)` of `int (*p)()`, the `(*ops[2])`
+// / `(*ops[])` of an array of function pointers, the `(&r)` of
+// `int (&r)[3]`, the `(A::*p)` of a pointer to member function. The
+// declarator-owning rules (`func-pointer-decl`, `array-pointer-decl`,
+// `member-func-pointer-decl`) rank BELOW the expression rules, so the
+// first declarator is still this raw silhouette when a later one is
+// at risk of folding as an expression. Read-only; one-sided — a
+// shape not listed answers false.
+inline bool is_parenthesised_declarator(const Node* d) {
+    if (!d) return false;
+    // `*` / `&` / `&&` and subscript layers bottoming out in a NameRef,
+    // with an operator outermost: `*p`, `*ops[2]`, `&r`.
+    auto op_chain_to_name = [](const Node* n) {
+        if (!n || n->kind != NodeKind::UnaryOp) return false;
+        while (n) {
+            if (n->kind == NodeKind::NameRef) return true;
+            if (n->kind == NodeKind::UnaryOp
+                && (n->punct_id == PunctuatorId::Star
+                    || n->punct_id == PunctuatorId::Amp
+                    || n->punct_id == PunctuatorId::LogicalAnd)
+                && n->children.size() == 1) {
+                n = n->children[0].get();
+                continue;
+            }
+            if (n->kind == NodeKind::SubscriptExpr
+                && !n->children.empty() && n->children.size() <= 2) {
+                n = n->children[0].get();
+                continue;
+            }
+            return false;
+        }
+        return false;
+    };
+    if (d->kind == NodeKind::ParenExpr) {
+        return d->children.size() == 1
+            && op_chain_to_name(d->children[0].get());
+    }
+    if (d->kind != NodeKind::ParenGroup) return false;
+    bool unary_form = false;
+    if (match_member_ptr_declarator(*d, &unary_form)) return true;
+    // `(*ops[])` — the empty bracket never folds, so paren-expr leaves
+    // the group raw: an operator chain followed only by BracketGroups.
+    if (d->children.size() < 2
+        || !op_chain_to_name(d->children[0].get())) return false;
+    for (std::size_t j = 1; j < d->children.size(); ++j) {
+        const Node* bg = d->children[j].get();
+        if (!bg || bg->kind != NodeKind::BracketGroup) return false;
+    }
+    return true;
+}
+
+// Is the node at `i`, which sits right after a `,`, a DECLARATOR of a
+// multi-declarator list rather than an operand of a comma expression?
+// Walk left from the comma to the start of the statement and look for
+// the declaration silhouette — a type-shaped node whose right-hand
+// neighbour is the FIRST declarator. Two forms of that declarator:
+//
+//   `Type Name`         — a NameRef (#779);
+//   `Type (declarator)` — a parenthesised one (#2646:
+//                         `int (*p)(), (*q)();`), and only when the
+//                         type STARTS the statement, past any
+//                         decl-specifier keywords — `x = int(*p), f(1);`
+//                         is a functional cast inside an expression,
+//                         while at statement start [stmt.ambig] makes
+//                         `T(*p), f(1);` a declaration anyway.
+//
+// The test is on the DECLARATION as a whole, not on the shape of the
+// declarator to our immediate left: the preceding initialiser is often
+// still a run of RAW tokens when an expression rule asks (func-call
+// outranks binary-op, so a `= 1` has not folded yet), which is exactly
+// why no shape test on it can be made to work. Stops at `;` / `{` /
+// `}` (the previous statement) or at the container start. Restricted
+// to declaration-scope parents so a genuine `f(a(1), b(2))` argument
+// list (parent ParenGroup / ArgList) is unaffected. Shared by
+// `func-call` (a post-comma `b(…)` / `(*q)(…)`) and `subscript-expr`
+// (a post-comma `(*q)[3]`).
+inline bool comma_continues_declaration(const Node& p, std::size_t i) {
+    if (i < 3 || !is_punct(peek(p, i, -1), PunctuatorId::Comma)) return false;
+    if (p.kind != NodeKind::Block && p.kind != NodeKind::Root
+        && p.kind != NodeKind::NamespaceBody
+        && p.kind != NodeKind::ClassBody) return false;
+    // The node we last stepped over, i.e. the one immediately RIGHT of
+    // `c`. Seeded with the comma, which is alive by the test above.
+    const Node* right = peek(p, i, -1);
+    for (long off = 2; ; ++off) {
+        const Node* c = peek(p, i, -off);
+        if (!c) return false;                       // container start
+        if (is_punct(c, PunctuatorId::Semicolon)
+            || is_punct(c, PunctuatorId::LeftBrace)
+            || is_punct(c, PunctuatorId::RightBrace)) {
+            return false;                           // previous statement
+        }
+        if (is_type_kind(c->kind)) {
+            if (right->kind == NodeKind::NameRef) return true;
+            if (is_parenthesised_declarator(right)) {
+                long back = off + 1;
+                const Node* b = peek(p, i, -back);
+                while (is_declarator_specifier_kw(b)) {
+                    b = peek(p, i, -++back);
+                }
+                if (!b) return true;
+                const bool raw_token = static_cast<int>(b->kind)
+                                       <= static_cast<int>(NodeKind::TokenEof);
+                const bool starts_statement = raw_token
+                    ? (is_punct(b, PunctuatorId::Semicolon)
+                       || is_punct(b, PunctuatorId::LeftBrace)
+                       || is_punct(b, PunctuatorId::RightBrace))
+                    : (!is_expr_kind(b->kind) && !is_type_kind(b->kind));
+                if (starts_statement) return true;
+                // A functional cast inside an initialiser —
+                // `int a = int(*pi), (*q)();` — keep walking: the
+                // declaration's own `Type Name` is further left.
+            }
+        }
+        right = c;
+    }
+}
+
 // Is this colon anchored by a constructor signature? Shared by the
 // initializer-list rule and template-id disambiguation of later base entries.
 inline bool is_constructor_mem_init_colon(const Node& p, std::size_t i) {

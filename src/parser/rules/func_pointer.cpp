@@ -613,45 +613,8 @@ private:
     bool composer_;
 };
 
-// The `(Class::*Name)` declarator slot of a pointer-to-member-FUNCTION.
-// Two shapes reach a rule, depending on whether `unary-prefix` has
-// already claimed the `* Name` run inside the paren-group:
-//
-//   raw 4-child:  [Class, ::, *, NameRef]
-//   post-unary:   [Class, ::, UnaryOp(*, NameRef)]
-//
-// Shared by `member-func-pointer-decl` and `member-func-pointer-param`
-// (#835) — the declarator is identical in both positions; only the
-// terminator and the node they emit differ.
-bool match_member_ptr_declarator(const Node& declarator, bool* out_unary) {
-    if (declarator.kind != NodeKind::ParenGroup) return false;
-    const Node* cls = nullptr;
-    const Node* sep = nullptr;
-    const Node* name_n = nullptr;
-    if (declarator.children.size() == 4) {
-        cls = declarator.children[0].get();
-        sep = declarator.children[1].get();
-        if (!is_punct(declarator.children[2].get(), PunctuatorId::Star)) {
-            return false;
-        }
-        name_n = declarator.children[3].get();
-        *out_unary = false;
-    } else if (declarator.children.size() == 3) {
-        cls = declarator.children[0].get();
-        sep = declarator.children[1].get();
-        const Node* uo = declarator.children[2].get();
-        if (!uo || uo->kind != NodeKind::UnaryOp
-            || uo->punct_id != PunctuatorId::Star
-            || uo->children.size() != 1) return false;
-        name_n = uo->children[0].get();
-        *out_unary = true;
-    } else {
-        return false;
-    }
-    if (!cls || !is_type_kind(cls->kind)) return false;
-    if (!is_punct(sep, PunctuatorId::ScopeResolution)) return false;
-    return name_n && name_n->kind == NodeKind::NameRef;
-}
+// `match_member_ptr_declarator` (rule_helpers.h) matches the
+// `(Class::*Name)` declarator slot of a pointer-to-member-FUNCTION.
 
 // Move the NameRef out of a declarator `match_member_ptr_declarator`
 // accepted; `unary_form` says which of the two shapes it is.
@@ -719,7 +682,22 @@ public:
             k = index_alive_offset(p, k, 2);
             if (k == static_cast<std::size_t>(-1)) return {};
         }
-        if (!is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
+        // A `,` ends this declarator inside a multi-declarator list —
+        // `int (A::*p)() = &A::f, (A::*q)() = &A::g;`. Same split as
+        // `func-pointer-decl`: the re-emitted base type is the member
+        // function's RETURN type, so the rest reads `int (A::*q)() …`
+        // and this rule claims it on the next firing. Without it the
+        // whole declaration stayed loose tokens. #2646.
+        const bool multi = is_punct(p.children[k].get(), PunctuatorId::Comma)
+                           && comma_separates_declarators(p, i);
+        if (!multi
+            && !is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
+        NodePtr base_clone;
+        std::vector<NodePtr> mods;
+        if (multi) {
+            base_clone = deep_copy(*p.children[i]);
+            mods = clone_leading_decl_modifiers(p, i);
+        }
 
         Node& decl_slot = *p.children[index_alive_offset(p, i, 1)];
         auto mpt = build_member_pointer_type(
@@ -728,12 +706,17 @@ public:
         stamp_member_fn_suffix(*mpt->children[0], suffix);
 
         auto vd = fresh(NodeKind::VarDecl, *mpt, *p.children[k]);
+        vd->declaration_continues = multi;
         vd->children.push_back(std::move(mpt));
         vd->children.push_back(take_member_ptr_name(decl_slot, unary_form));
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
         }
-        return {k + 1 - i, std::move(vd)};
+        RuleResult r;
+        r.consumed = k + 1 - i;
+        r.replacement = std::move(vd);
+        if (multi) emit_multi_decl_tail(r, std::move(mods), std::move(base_clone));
+        return r;
     }
 };
 

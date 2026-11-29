@@ -81,6 +81,15 @@ public:
         // and reference-type apply at this silhouette.
         if (is_punct(left_of_sub, PunctuatorId::Dot)
             || is_punct(left_of_sub, PunctuatorId::Arrow)) return {};
+        // #2646 — `int (*p)(), (*q)[3];`: a post-comma `(*q)[3]` of a
+        // declaration is an array-pointer DECLARATOR. Folded, it
+        // reaches the splitter that re-emits `int` in front of it as
+        // `int SubscriptExpr`, which no declarator rule reads. Leave
+        // the `ParenExpr [3]` run intact for `array-pointer-decl`
+        // (`multi-decl` reads the intact run too, #567).
+        if (callee->kind == NodeKind::ParenExpr
+            && is_parenthesised_declarator(callee)
+            && comma_continues_declaration(p, i)) return {};
 
         auto rep = fresh(NodeKind::SubscriptExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));

@@ -411,57 +411,12 @@ public:
         // stranding the comma so `multi-decl` (which needs a NameRef
         // after the comma) never splits the declaration, and the whole
         // declaration is then dropped — every name in it undeclared.
-        //
-        // The test is on the DECLARATION as a whole, not on the shape of
-        // the declarator to our immediate left: walk left from the comma
-        // to the start of the statement and look for the declaration
-        // silhouette `Type Name` — a type-shaped node whose right-hand
-        // neighbour is the first declarator's NameRef. Earlier this
-        // walked back over `, Name (init)` groups instead, which only
-        // recognised a run of DIRECT-initialised declarators, so
-        // `int a = 1, b(2);` (copy-init then paren-init) and
-        // `int a, b(2);` (no init then paren-init) both lost the whole
-        // declaration while every other combination worked (#779). The
-        // preceding initialiser is often still a run of RAW tokens at
-        // this point — func-call outranks binary-op, so the `= 1` has
-        // not folded yet — which is exactly why no shape test on it can
-        // be made to work.
-        //
-        // Stops at `;` / `{` / `}` (the previous statement) or at the
-        // container start, and requires the NameRef right of the type so
-        // an expression statement that merely BEGINS with a name-shaped
-        // node (`a = b, f(1);`, `x[i], f(2);`) is not mistaken for a
-        // declaration. Restricted to declaration-scope parents so a
-        // genuine `f(a(1), b(2))` argument list (parent ParenGroup /
-        // ArgList) is unaffected.
-        if (i >= 3
-            && is_punct(peek(p, i, -1), PunctuatorId::Comma)
-            && (p.kind == NodeKind::Block
-                || p.kind == NodeKind::Root
-                || p.kind == NodeKind::NamespaceBody
-                || p.kind == NodeKind::ClassBody)) {
-            bool decl_chain = false;
-            // The node we last stepped over, i.e. the one immediately
-            // RIGHT of `c`. Seeded with the comma, which is alive by the
-            // is_punct test above.
-            const Node* right = peek(p, i, -1);
-            for (long off = 2; ; ++off) {
-                const Node* c = peek(p, i, -off);
-                if (!c) break;                       // container start
-                if (is_punct(c, PunctuatorId::Semicolon)
-                    || is_punct(c, PunctuatorId::LeftBrace)
-                    || is_punct(c, PunctuatorId::RightBrace)) {
-                    break;                           // previous statement
-                }
-                if (is_type_kind(c->kind)
-                    && right->kind == NodeKind::NameRef) {
-                    decl_chain = true;
-                    break;
-                }
-                right = c;
-            }
-            if (decl_chain) return {};
-        }
+        // `int a = 1, b(2);` / `int a, b(2);` lost it until #779; a
+        // parenthesised FIRST declarator, `int (*p)(), (*q)();`, until
+        // #2646 (the splitter re-emits `int` in front of what it
+        // thinks is the next declarator and finds a CallExpr there).
+        // The walk and its one-sided rules: rule_helpers.h.
+        if (comma_continues_declaration(p, i)) return {};
         if (!tail) return {};
 
         // An intrinsic's argument slots hold type-ids, so neither
