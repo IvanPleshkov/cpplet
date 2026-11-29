@@ -4173,8 +4173,25 @@ enum class LocalAliasState { None, Deferred, Dependent };
 LocalAliasState local_decltype_alias_state(const Node& n, SymbolTable& st,
                                            int hops = 0) {
     // The operand of a `decltype` written IN the argument is reduced
-    // as a whole by the hook; its leaves are an expression.
-    if (n.kind == NodeKind::DecltypeExpr) return LocalAliasState::None;
+    // as a whole by the hook; its leaves are an expression. #1978 — a
+    // CONCRETE one is the alias-template-id's disease with the alias
+    // already peeled: substitution expands `fun_t<T, Ts...>` (`=
+    // decltype(declval<fs<0, Ts...>&>().fun(declval<T>()))`, std/variant
+    // [variant.ctor]/14) into the bare `decltype` in the instance body,
+    // and the classes its operand needs complete (`fs<0, int, Str>` and
+    // its bases) are queued BEHIND the request by the same scan. Asked
+    // first, the hook either cannot answer (the key has no identity and
+    // the request is refused for good) or answers from the INCOMPLETE
+    // overload set — `fs<0, int, Str>` before its base `fs<1, Str>`
+    // offers only `int fun(int)`, so a `const char*` source keyed
+    // `tget<int, int, Str>`. Deferred, it waits for them, and the
+    // answer is asked only once the queue is quiet (never here: an
+    // early inference is the wrong answer this arm exists to avoid).
+    if (n.kind == NodeKind::DecltypeExpr) {
+        return decltype_computed_target(&n) && !has_dependent(n)
+                   ? LocalAliasState::Deferred
+                   : LocalAliasState::None;
+    }
     // An alias-template-id whose pattern computes its type with a
     // `decltype` (`it_t<V>`, `it_t<T> = decltype(beg(dv<T&>()))`),
     // written in the argument itself or reached through the alias
@@ -4184,9 +4201,9 @@ LocalAliasState local_decltype_alias_state(const Node& n, SymbolTable& st,
     // YET, the engine's peel rolls back to the alias-template-id's
     // LITERAL spelling and files the decoy `Box<it_t<V>>`, whose body
     // sees no type (a VALID `static_assert(__is_pointer(U))` fails).
-    // Answered now, the key is the reduced type and nothing changes;
-    // unanswered, the request is Deferred like the block alias (wait,
-    // then the next pass) — never keyed by the spelling. Its own
+    // The request is Deferred like the block alias (wait; answered
+    // then, the key is the reduced type; still unanswered, the next
+    // pass) — never keyed by the spelling. Its own
     // arguments are read first: a dependent block alias in them makes
     // the whole request dependent.
     if (n.kind == NodeKind::TemplateId
@@ -4197,9 +4214,11 @@ LocalAliasState local_decltype_alias_state(const Node& n, SymbolTable& st,
                 return LocalAliasState::Dependent;
             }
         }
-        return decltype_computed_target_answers(n, st)
-                   ? LocalAliasState::None
-                   : LocalAliasState::Deferred;
+        // #1978 — always Deferred, answered only once the queue is
+        // quiet: asked now, the operand may read a class whose bases
+        // the queue has not materialised yet and answer from the
+        // incomplete overload set (the bare-`decltype` arm above).
+        return LocalAliasState::Deferred;
     }
     LocalAliasState out = LocalAliasState::None;
     if (const Node* tgt = hops < 4 ? block_alias_target(n) : nullptr) {
@@ -4243,7 +4262,12 @@ LocalAliasState mapping_local_decltype_alias_state(
 // Can every `Deferred` alias the argument names be answered NOW?
 bool local_decltype_alias_answerable_at(const Node& n, SymbolTable& st,
                                         int hops = 0) {
-    if (n.kind == NodeKind::DecltypeExpr) return true;
+    if (n.kind == NodeKind::DecltypeExpr) {
+        // #1978 — the classifier's Deferred arm for a concrete
+        // `decltype` written in the argument.
+        return !decltype_computed_target(&n) || has_dependent(n)
+               || decltype_computed_target_answers(n, st);
+    }
     // A decltype-computed alias-template-id in the argument (the
     // classifier's first arm): answered iff its reduction answers.
     if (n.kind == NodeKind::TemplateId

@@ -1,0 +1,52 @@
+// #1978 — a template argument that IS a concrete `decltype` (an alias
+// template `fun_t<T, Ts...> = decltype(dv<fs<0, Ts...>&>().fun(dv<T>()))`
+// expanded by substitution, the std/variant [variant.ctor]/14 FUN
+// selection) was keyed while the classes its operand reads were still
+// queued behind the request: unanswerable, the request was refused for
+// good ("call target unresolved: W<...>::at"), or answered from
+// `fs<0, int, Str>` before its base `fs<1, Str>` existed. (A block
+// alias naming the alias template, `using Tj = fun_t<T, Ts...>;`, is
+// still deferred forever — a separate gap, see #1978's report.)
+// clang/g++: 42.
+template<class T> T&& dv();
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class H, class... Tl> struct storage<H, Tl...> { H head_{}; storage<Tl...> tail_{}; };
+template<class U, class... Ts> struct tget;
+template<class U, class... Tl> struct tget<U, U, Tl...> {
+    static U& at(storage<U, Tl...>& s) { return s.head_; }
+};
+template<class U, class H, class... Tl> struct tget<U, H, Tl...> {
+    static U& at(storage<H, Tl...>& s) { return tget<U, Tl...>::at(s.tail_); }
+};
+template<int I, class... Ts> struct fs;
+template<int I> struct fs<I> { void fun(); };
+template<int I, class T0, class... Ts> struct fs<I, T0, Ts...> : fs<I + 1, Ts...> {
+    using fs<I + 1, Ts...>::fun;
+    T0 fun(T0);
+};
+template<class T, class... Ts>
+using fun_t = decltype(dv<fs<0, Ts...>&>().fun(dv<T>()));
+
+struct Str { int n; Str() : n(0) {} Str(const char* p) : n(0) { while (p[n]) ++n; } };
+
+template<class U> struct W { static int at() { return sizeof(U); } };
+template<class T, class... Ts> int size_of_pick() { return W<fun_t<T, Ts...>>::at(); }
+
+template<class... Ts> struct V2 {
+    storage<Ts...> st;
+    template<class T> V2(T&& v) {
+        fun_t<T, Ts...>& slot = tget<fun_t<T, Ts...>, Ts...>::at(st);
+        slot = fun_t<T, Ts...>(static_cast<T&&>(v));
+    }
+};
+
+int main() {
+    if (size_of_pick<int, char, Str>() != 1) return 50;               // 50: free fn, fun(char)
+    if (size_of_pick<const char*, int, Str>() != (int)sizeof(Str)) return 51; // 51: fun(Str), base level
+    V2<int, Str> x = "hello";
+    if (x.st.tail_.head_.n != 5) return 52;                           // 52: ctor template, Str picked
+    V2<int, Str> w = 7;
+    if (w.st.head_ != 7) return 53;                                   // 53: int picked
+    return 42;
+}
