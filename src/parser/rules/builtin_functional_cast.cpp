@@ -289,6 +289,35 @@ public:
                     }
                 }
             }
+            // #2732 — a raw Block is either a compound statement or a
+            // braced-init-list whose `init-list` fold is still pending
+            // (`int x{int(v)};`, `P p = {int(v), 3};`, `f({int(v)})`).
+            // The [stmt.ambig] declaration reading of `T(e)` exists only
+            // in the first: a declaration statement starting here needs
+            // its `;` somewhere to our right inside this Block, and so
+            // does every other statement that could follow it. With no
+            // `;` and no folded statement after us, the Block cannot be
+            // a statement sequence, so `T(e)` is an initializer-clause
+            // ([dcl.init.general]/1) — an explicit type conversion in
+            // functional notation ([expr.type.conv]/1). A raw nested
+            // Block is a later element (`{int(v), {1}}`), not evidence
+            // either way. The function-declarator suffix `T (f)(int)`
+            // was already refused above.
+            if (!ok_context && pk == NodeKind::Block
+                && (i == 0 || !peek_prev_alive(p, i))) {
+                bool statement_after = false;
+                for (std::size_t k = i + 1; k < p.children.size(); ++k) {
+                    const Node* c = p.children[k].get();
+                    if (!c) continue;
+                    if (is_punct(c, PunctuatorId::Semicolon)
+                        || (c->kind != NodeKind::Block
+                            && is_substatement(c))) {
+                        statement_after = true;
+                        break;
+                    }
+                }
+                if (!statement_after) ok_context = true;
+            }
         }
         if (!ok_context) return {};
 

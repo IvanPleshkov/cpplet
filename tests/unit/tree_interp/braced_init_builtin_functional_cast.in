@@ -1,0 +1,44 @@
+// #2732 — a braced initializer whose FIRST element is a functional cast
+// to a builtin type, `T(e)`, is an initializer-clause ([dcl.init.general]/1,
+// [expr.type.conv]/1). The [stmt.ambig] declaration reading of `T(e)`
+// belongs to statement level only; it used to fold the braces as a
+// compound statement, losing the declaration.
+struct P { int a; int b; };
+int take(P q) { return q.a * 10 + q.b; }
+
+int main() {
+    long v = 5;
+    int x{int(v)};
+    if (x != 5) return 50;                          // 50: direct-list-init
+    long lx{long(v)};
+    if (lx != 5) return 51;                         // 51: long
+    auto ax{int(v)};
+    if (ax != 5) return 52;                         // 52: auto deduction
+    int cx = {int(v)};
+    if (cx != 5) return 53;                         // 53: copy-list-init
+    int sx{int(v) + 1};
+    if (sx != 6) return 54;                         // 54: cast is an operand
+    unsigned ux{unsigned(v)};
+    if (ux != 5u) return 55;                        // 55: unsigned
+    double d{double(v)};
+    if (d != 5.0) return 56;                        // 56: double
+    int m1{int(v)}, m2 = 2;
+    if (m1 != 5 || m2 != 2) return 57;              // 57: first of a list
+    int n1 = 2, n2{int(v)};
+    if (n1 != 2 || n2 != 5) return 58;              // 58: later declarator
+    int arr[2] = {int(v), 3};
+    if (arr[0] != 5 || arr[1] != 3) return 59;      // 59: array aggregate
+    P p{int(v), 3};
+    if (p.a != 5 || p.b != 3) return 60;            // 60: class aggregate
+    P q = {int(v)};
+    if (q.a != 5 || q.b != 0) return 61;            // 61: copy-list aggregate
+    if (take({int(v), 3}) != 53) return 62;         // 62: braced argument
+    int y = 0;
+    y = int{int(v)};
+    if (y != 5) return 63;                          // 63: braced functional cast
+    int z{int()};
+    if (z != 0) return 64;                          // 64: value-init cast
+    int r{int(v) * int(v)};
+    if (r != 25) return 65;                         // 65: two casts, `*` between
+    return 42;
+}
