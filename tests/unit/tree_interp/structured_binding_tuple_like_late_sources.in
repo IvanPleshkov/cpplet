@@ -1,0 +1,41 @@
+// #2678 — the tuple-like decision for sources whose type only exists
+// after overload resolution: a range-for over a vector of tuples (the
+// synthesized `*__it` initializer has an `auto` iterator) and a call
+// returning a user tuple-like class with a MEMBER `get<I>`
+// ([dcl.struct.bind]/4.2). Both used to fall to the member-wise path.
+#include <tuple>
+#include <vector>
+#include <utility>
+
+// Q is an aggregate with exactly two members, so member-wise and
+// tuple-like decomposition both apply on their face; [dcl.struct.bind]/4
+// picks tuple-like. `get<0>` names the SECOND member, so the test can
+// tell which path ran. The specialisations are spelled inside
+// `namespace std` (the `struct std::tuple_size<Q>` spelling is #2558).
+struct Q {
+    int a;
+    long b;
+    template <std::size_t I> auto& get() {
+        if constexpr (I == 0) return b; else return a;
+    }
+};
+namespace std {
+template <> struct tuple_size<Q> { static constexpr std::size_t value = 2; };
+template <> struct tuple_element<0, Q> { using type = long; };
+template <> struct tuple_element<1, Q> { using type = int; };
+}
+Q mkq() { return Q{30, 5L}; }
+
+int main() {
+    std::vector<std::tuple<int, long>> v{{1, 2L}, {3, 4L}};
+    long s = 0;
+    for (auto& [x, y] : v) s += x + y;
+    if (s != 10) return 50;                     // 50: range-for, by reference
+    for (auto& [x, y] : v) y = 0;
+    if (std::get<1>(v[1]) != 0) return 51;      // 51: wrote through
+    for (auto [x, y] : v) s += x;
+    if (s != 14) return 52;                     // 52: range-for, by value
+    auto [qa, qb] = mkq();
+    if (qa != 5L || qb != 30) return 53;        // 53: member get, call source
+    return 42;
+}

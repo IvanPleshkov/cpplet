@@ -1,0 +1,80 @@
+// #2678 — a structured binding over a `std::tuple` whose initializer is
+// a CALL or a DEPENDENT expression is tuple-like ([dcl.struct.bind]/4:
+// `tuple_size` / `get<i>`), exactly as one over a named tuple is. The
+// decision used to be taken only at build_scopes time, when a call has
+// no type yet and a template body has no instance: those sources fell
+// to the member-wise path, which bound the first name to cpplet's
+// tuple implementation storage and left the second without a type (or,
+// in a template, computed silently with the storage object).
+#include <tuple>
+#include <utility>
+
+std::tuple<int, long> mkv() { return {40, 2L}; }
+std::tuple<int, long> g_t{30, 3L};
+std::tuple<int, long>&& mkr() { return std::move(g_t); }
+std::tuple<int, long, char> mk3() { return {1, 2L, 'c'}; }
+
+template <class T> int via_ref(T& t) {
+    auto& [a, b] = t;
+    a += 1;                       // writes through to the source
+    return a + (int)b;
+}
+template <class T> int via_value(T t) {
+    auto [a, b] = t;
+    return a * (int)b;
+}
+template <class T> int via_call() {
+    auto [a, b] = mkv();          // non-dependent source in a template
+    return a + (int)b + (int)sizeof(T) * 0;
+}
+
+int main() {
+    // 50: a by-value binding over a call returning a tuple.
+    {
+        auto [a, b] = mkv();
+        if (a != 40 || b != 2L) return 50;
+    }
+    // 51: a binding over a function template call (`make_tuple`).
+    {
+        auto [c, d] = std::make_tuple(40, 2L);
+        if (c != 40 || d != 2L) return 51;
+    }
+    // 52: `auto&&` over `std::move(tv)` aliases tv.
+    {
+        std::tuple<int, long> tv{40, 2L};
+        auto&& [a, b] = std::move(tv);
+        a = 7;
+        if (std::get<0>(tv) != 7 || b != 2L) return 52;
+    }
+    // 53: `auto&&` over a call returning `tuple&&` aliases the global.
+    {
+        auto&& [c, d] = mkr();
+        c = 31;
+        if (std::get<0>(g_t) != 31 || d != 3L) return 53;
+    }
+    // 54: `auto&&` over `std::move` of a const tuple.
+    {
+        const std::tuple<int, long> ct{1, 2L};
+        auto&& [g, k] = std::move(ct);
+        if (g != 1 || k != 2L) return 54;
+    }
+    // 55: a reference binding over a dependent source in a template.
+    {
+        std::tuple<int, long> tv{40, 1L};
+        if (via_ref(tv) != 42) return 55;
+        if (std::get<0>(tv) != 41) return 56;   // 56: wrote through
+    }
+    // 57: a by-value binding over a dependent source in a template.
+    {
+        std::tuple<int, long> tv{6, 7L};
+        if (via_value(tv) != 42) return 57;
+    }
+    // 58: a call source inside a template.
+    if (via_call<char>() != 42) return 58;
+    // 59: three elements from a call, by const reference.
+    {
+        const auto& [p, q, r] = mk3();
+        if (p != 1 || q != 2L || r != 'c') return 59;
+    }
+    return 42;
+}

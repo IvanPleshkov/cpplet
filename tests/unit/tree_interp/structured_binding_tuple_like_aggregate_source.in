@@ -1,0 +1,100 @@
+// #2678 — [dcl.struct.bind]/4 decides by the `std::tuple_size<E>` trigger
+// ALONE: P below is an aggregate with exactly two members AND tuple-like,
+// and its `get<0>` names the SECOND member (`b`, a long long). The
+// member-wise typer must never type such a binding — not even before the
+// source's type is known — or a deduction made from its answer
+// (`boxit(x)` → `Box<int>`) stays stale after the tuple-like rewrite.
+// The trigger is a `tuple_size<E>` that is COMPLETE with a member named
+// `value`: E1 (a `value`-less specialisation) and E2 (a declared-only one)
+// stay member-wise, Q (`value` inherited from integral_constant) does not.
+#include <utility>
+#include <type_traits>
+
+struct P {
+    int a;
+    long long b;
+    template <std::size_t I> auto& get() {
+        if constexpr (I == 0) return b; else return a;
+    }
+};
+namespace std {
+template <> struct tuple_size<P> { static constexpr std::size_t value = 2; };
+template <> struct tuple_element<0, P> { using type = long long; };
+template <> struct tuple_element<1, P> { using type = int; };
+}
+
+struct E1 { int a; long long b; };
+struct E2 { int a; long long b; };
+struct Q {
+    int a;
+    long long b;
+    template <std::size_t I> auto& get() {
+        if constexpr (I == 0) return b; else return a;
+    }
+};
+namespace std {
+template <> struct tuple_size<E1> {};
+template <> struct tuple_size<E2>;
+template <> struct tuple_size<Q> : integral_constant<size_t, 2> {};
+template <> struct tuple_element<0, Q> { using type = long long; };
+template <> struct tuple_element<1, Q> { using type = int; };
+}
+E1 mk1() { return E1{40, 2LL}; }
+E2 mk2() { return E2{40, 2LL}; }
+Q mkq() { return Q{40, 2LL}; }
+
+P mk() { return P{40, 2LL}; }
+template <class T> struct Box { T v; };
+template <class T> Box<T> boxit(T x) { return Box<T>{x}; }
+int g(int) { return 1; }
+int g(long long) { return 2; }
+template <class T> int tf(T t) {
+    auto [x, y] = t;
+    return g(x) == 2 && x == 2 && g(y) == 1 && y == 40 ? 7 : 0;
+}
+
+int main() {
+    auto [x, y] = mk();                                // call source
+    auto bx = boxit(x);
+    static_assert(std::is_same_v<decltype(x), long long>);
+    static_assert(std::is_same_v<decltype(bx), Box<long long>>);
+    if (bx.v != 2 || y != 40) return 50;               // 50: call source values
+    if (g(x) != 2 || g(y) != 1) return 51;             // 51: call source types
+
+    auto t = mk();                                     // source typed late
+    auto [m, n] = t;
+    auto bm = boxit(m);
+    static_assert(std::is_same_v<decltype(bm), Box<long long>>);
+    if (bm.v != 2 || n != 40) return 52;               // 52: named late source
+
+    auto&& [u, v] = mk();
+    static_assert(std::is_same_v<decltype(v), int>);
+    if (g(u) != 2 || u != 2 || v != 40) return 53;     // 53: auto&& over a call
+
+    if (tf(mk()) != 7) return 54;                      // 54: in a template
+
+    auto lam = [](auto p) { auto [i, j] = p; return g(i) * 100 + j; };
+    if (lam(mk()) != 240) return 55;                   // 55: generic lambda
+
+    auto& [r0, r1] = t;
+    r0 = 9;
+    if (t.b != 9 || t.a != 40) return 56;              // 56: by-ref writes b
+
+    auto [e1a, e1b] = mk1();
+    if (g(e1a) != 1 || e1a != 40 || e1b != 2) return 57; // 57: value-less, call
+    E1 e1{40, 2LL};
+    auto [f1a, f1b] = e1;
+    if (g(f1a) != 1 || f1a != 40 || f1b != 2) return 58; // 58: value-less, named
+    auto [e2a, e2b] = mk2();
+    if (g(e2a) != 1 || e2a != 40 || e2b != 2) return 59; // 59: declared-only, call
+    E2 e2{40, 2LL};
+    auto [f2a, f2b] = e2;
+    if (g(f2a) != 1 || f2a != 40 || f2b != 2) return 60; // 60: declared-only, named
+    auto [qa, qb] = mkq();
+    if (g(qa) != 2 || qa != 2 || qb != 40) return 61;  // 61: inherited value, call
+    Q q{40, 2LL};
+    auto& [ra, rb] = q;
+    ra = 9;
+    if (q.b != 9 || rb != 40) return 62;               // 62: inherited value, named
+    return 42;
+}

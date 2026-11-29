@@ -2254,9 +2254,12 @@ bool LambdaEdgeWalk::pin_declared_after(const Scope* from,
 void collect_class_base_members(const Declaration* cls,
                                 std::string_view name,
                                 std::vector<Declaration*>& out,
-                                bool& ambiguous, bool* undecided) {
+                                bool& ambiguous, bool* undecided,
+                                bool inspect_primary_members) {
     std::unordered_set<const Declaration*> seen;
-    collect_from_bases(cls, name, out, seen, ambiguous, undecided);
+    collect_from_bases(cls, name, out, seen, ambiguous, undecided,
+                       /*qualifiers_only=*/false, /*definition_st=*/nullptr,
+                       /*excluded=*/nullptr, inspect_primary_members);
 }
 
 // #2589 — lookup.h. The base walk is `member_lookup::direct_bases`, the

@@ -1,0 +1,57 @@
+// #2678 round 4 — std/'s `template<class T> struct tuple_size<const T>
+// : tuple_size<T> {}` ([tuple.helper]/4) matches EVERY const class, also
+// one whose `const` hides behind an alias (`using CQ = const Q;`,
+// `std::add_const_t<Q>&` from `std::as_const`). Its base is
+// `tuple_size<Q>`, so it names `value` exactly when `tuple_size<Q>` does:
+// a plain aggregate stays member-wise, while a const tuple / pair spelled
+// through the same alias shapes stays tuple-like.
+#include <tuple>
+#include <type_traits>
+#include <utility>
+struct Q { int a; int b; };
+using CQ = const Q;
+CQ mkcq() { return Q{40, 2}; }
+using CT = const std::tuple<int, long>;
+CT mkct() { return {40, 2L}; }
+using CP = const std::pair<int, long>;
+template <class T> int tf(const T& t) { auto& [a, b] = t; return a + (int)b; }
+int main() {
+    // 50: a const plain aggregate from a call through the alias.
+    auto [c, d] = mkcq();
+    if (c + d != 42) return 50;
+    // 51: `std::as_const` (`add_const_t<Q>&`).
+    const Q q{40, 2};
+    auto& [g, h] = std::as_const(q);
+    if (g + h != 42) return 51;
+    // 52: a named object of the alias type.
+    CQ cq{40, 2};
+    auto& [i, j] = cq;
+    if (i + j != 42) return 52;
+    // 53: and in a template.
+    if (tf(cq) != 42) return 53;
+    // 54-55: a const tuple through the same alias shapes is tuple-like.
+    CT ct{40, 2L};
+    auto& [ta, tb] = ct;
+    if (ta + tb != 42) return 54;
+    if (!std::is_same_v<decltype(tb), const long>) return 55;
+    // 56: from a call.
+    auto [ca, cb] = mkct();
+    if (ca + cb != 42) return 56;
+    // 57-58: `std::as_const` of a tuple, and a const pair alias in a template.
+    std::tuple<int, long> tv{40, 2L};
+    auto& [aa, ab] = std::as_const(tv);
+    if (aa + ab != 42 || !std::is_same_v<decltype(aa), const int>) return 57;
+    CP cp{40, 2L};
+    if (tf(cp) != 42) return 58;
+    // 59-62: `const auto&` / `const auto` over the const-tuple alias: the
+    // written `const` matches the alias's, it is not stacked on top of it.
+    const auto& [xa, xb] = ct;
+    if (xa + xb != 42) return 59;
+    if (!std::is_same_v<decltype(xa), const int>) return 60;
+    const auto [ya, yb] = ct;
+    if (ya + yb != 42 || !std::is_same_v<decltype(ya), const int>) return 61;
+    // 62: the same deduction for a plain `const auto&` variable.
+    const auto& r = ct;
+    if (std::get<0>(r) != 40) return 62;
+    return 42;
+}

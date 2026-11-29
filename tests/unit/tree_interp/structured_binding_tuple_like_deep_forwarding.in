@@ -1,0 +1,33 @@
+// #2678 r5 — a `tuple_size<W<T>> : tuple_size<T>` forwarding chain
+// deeper than the recursion cap is undecided, and an undecided base is
+// trusted: the class stays tuple-like ([dcl.struct.bind]/4) instead of
+// silently decomposing member-wise.
+#include <tuple>
+#include <utility>
+struct A { int x; int y; };
+template <class T> struct W { int a; int b; };
+template <std::size_t I, class T> int get(const W<T>&) { return 20 + (int)I; }
+namespace std {
+template <> struct tuple_size<A> : integral_constant<size_t, 2> {};
+template <size_t I> struct tuple_element<I, A> { using type = int; };
+template <class T> struct tuple_size<W<T>> : tuple_size<T> {};
+template <size_t I, class T> struct tuple_element<I, W<T>> { using type = int; };
+}
+using W8 = W<W<W<W<W<W<W<W<A>>>>>>>>;
+using W9 = W<W8>;
+using W12 = W<W<W<W9>>>;
+int main() {
+  // 50: eight levels — tuple-like, get<0> + get<1> = 20 + 21
+  W8 a8{1, 2};
+  auto [p, q] = a8;
+  if (p + q != 41) return 50;
+  // 51: nine levels — past the cap, still tuple-like
+  W9 a9{1, 2};
+  auto [r, s] = a9;
+  if (r + s != 41) return 51;
+  // 52: twelve levels
+  W12 a12{1, 2};
+  auto [t, u] = a12;
+  if (t + u != 41) return 52;
+  return 42;
+}

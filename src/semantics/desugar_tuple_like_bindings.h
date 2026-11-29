@@ -1,7 +1,9 @@
 #pragma once
 
 struct Node;
+struct Scope;
 class SymbolTable;
+class InstanceRegistry;
 
 // AST pass — desugars tuple-like `auto [a, b] = expr;` into the
 // canonical `auto __sb_K = expr; auto& a = get<0>(__sb_K);
@@ -26,3 +28,39 @@ class SymbolTable;
 // scope — the rewrite splices statements at parent level rather
 // than wrapping in a new Block.
 void desugar_tuple_like_bindings(SymbolTable& st, Node& root);
+
+// #2678 — the SAME rewrite, re-asked from the resolve fixpoint
+// (resolve_auto.cpp `resolve_auto_types_with_instances`, over the main
+// tree and every instance tree) for each structured binding still in
+// place. The early pass can decide only when the initializer's type is
+// inferable at build_scopes time — a named lvalue or a functional cast.
+// A call (`auto [a, b] = mkv();`, `std::make_tuple(…)`, `std::move(t)`)
+// has no type until overload resolution has pinned it, and a dependent
+// source (`auto& [a, b] = t;` with `T& t`) has none until the instance
+// body exists. Left alone, those fell to the member-wise path, which
+// binds cpplet's `std::tuple` implementation storage. [dcl.struct.bind]
+// /4 puts the tuple-like protocol BEFORE the member-wise one, so the
+// rewrite takes over whenever the type becomes known; until then the
+// member-wise typer refuses a tuple-like source (the predicate below),
+// so no binding of one is ever typed member-wise. Returns the
+// number of rewrites, which the caller counts as fixpoint progress.
+int desugar_tuple_like_bindings_late(SymbolTable& st, Node& tree,
+                                     const InstanceRegistry* registry);
+
+// The late rewrite over the main tree and every live instance tree.
+int desugar_tuple_like_bindings_late_all(SymbolTable& st, Node& root,
+                                         const InstanceRegistry& registry);
+
+// [dcl.struct.bind]/4 — THE predicate for "is E tuple-like": a class
+// type (reference / cv peeled) for which `std::tuple_size<E>` names a
+// specialisation that is COMPLETE and has a member named `value`
+// (declared or inherited; a declared-only or `value`-less one leaves E
+// member-wise). The standard decides by this trigger ALONE, so a class
+// that is also an aggregate with as many members as bindings is still
+// tuple-like. Asked by both rewrite passes above AND by the member-wise
+// typer (scope_builder.cpp `compute_structured_binding_types`), which
+// refuses such a source: member-wise must never type a binding the
+// rewrite will take over, or a deduction made from those types in the
+// meantime (`auto bx = boxit(x);`) stays stale after the rewrite (#2678).
+bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
+                                  const Node& source_type);

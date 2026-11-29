@@ -1,0 +1,90 @@
+// #2679 / #2678 round 4 — a tuple-like structured binding's E carries the
+// declaration's OWN cv ([dcl.struct.bind]/1: `e` is declared with the
+// written decl-specifiers), not only the initializer's: `const auto& [k, v]`
+// over a NON-const pair / tuple / map element binds const elements, so
+// overload resolution picks the const member / parameter and `decltype`
+// names the const type. Early (named / non-template) and late (template
+// instance, `std::make_pair`) rewrites alike.
+#include <map>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct S { int f() { return 1; } int f() const { return 2; } };
+int g(S&) { return 1; }
+int g(const S&) { return 2; }
+int hl(int&) { return 1; }
+int hl(const int&) { return 2; }
+template <bool B> struct Tag { static constexpr int v = B ? 7 : 8; };
+template <class T> int tf(T& t) { const auto& [a, b] = t; return b.f() + g(b); }
+template <class T> int tn(T& t) { auto& [a, b] = t; return b.f() + g(b); }
+int main() {
+    // 50-51: #2679's repro, a non-const pair under `const auto&`.
+    std::pair<int, int> p{1, 2};
+    const auto& [e, f] = p;
+    if (hl(f) != 2) return 50;
+    if (!std::is_same_v<decltype(e), const int>) return 51;
+    // 52-53: the same over a non-const tuple.
+    std::tuple<int, long> tv{1, 2L};
+    const auto& [c1, c2] = tv;
+    if (!std::is_same_v<decltype(c1), const int>) return 52;
+    if (!std::is_same_v<decltype(c2), const long>) return 53;
+    // 54: a by-value `const auto` copy is const too; 55: a plain `auto&` is not.
+    const auto [g1, h1] = p;
+    if (hl(h1) != 2 || !std::is_same_v<decltype(g1), const int>) return 54;
+    auto& [x, y] = p;
+    if (hl(y) != 1 || !std::is_same_v<decltype(x), int>) return 55;
+    // 56: a by-value copy of a const source is NOT const (`auto e = cp;`
+    // deduces the cv-unqualified type).
+    const std::pair<int, S> cp{1, S{}};
+    auto [ca, cb] = cp;
+    if (cb.f() != 1 || !std::is_same_v<decltype(ca), int>) return 56;
+    // 57-58: range-for over vector<pair> (corpus 2534rv-f): the const
+    // member / parameter overload under `const auto&`, the non-const
+    // one under `auto&`.
+    std::vector<std::pair<int, S>> vec(2);
+    int sum = 0;
+    for (const auto& [a, b] : vec) sum += b.f() + g(b);
+    if (sum != 8) return 57;
+    sum = 0;
+    for (auto& [a, b] : vec) { sum += b.f() + g(b); a = 1; }
+    if (sum != 4) return 58;
+    // 59-64: range-for over map (corpus 2586rv-*): decltype and overloads.
+    std::map<int, S> mp;
+    mp[1] = S{};
+    sum = 0;
+    for (const auto& [k, v] : mp) {
+        if (!std::is_same_v<decltype(v), const S>) return 59;
+        if (!std::is_same_v<decltype(k), const int>) return 60;
+        sum += v.f() + g(v);
+    }
+    if (sum != 4) return 61;
+    for (auto& [k, v] : mp) {
+        if (!std::is_same_v<decltype(v), S>) return 62;
+        if (!std::is_same_v<decltype(k), const int>) return 63;
+        sum += v.f() + g(v);
+    }
+    if (sum != 6) return 64;
+    // 65-67: late rewrites — a template instance's binding, a call source.
+    std::pair<int, S> np{1, S{}};
+    if (tf(np) != 4) return 65;
+    if (tn(np) != 2) return 66;
+    const auto& [ma, mb] = std::make_pair(1, S{});
+    if (mb.f() != 2 || g(mb) != 2) return 67;
+    // 68: `auto&&` over a const xvalue keeps the source's const.
+    const std::tuple<int, S> ct{1, S{}};
+    auto&& [ra, rb] = std::move(ct);
+    if (rb.f() != 2 || !std::is_same_v<decltype(ra), const int>) return 68;
+    // 69: write-through of a non-const `auto&` binding still reaches the pair.
+    y = 7;
+    if (p.second != 7) return 69;
+    // 70-71: a class-template argument computed from a trait over
+    // `decltype` of a range-for binding over a map (corpus 2586rv-r): the
+    // binding is decided tuple-like before the post-instantiate folds.
+    for (const auto& [k, v] : mp) {
+        if (Tag<std::is_same_v<decltype(v), const S>>::v != 7) return 70;
+        if (Tag<std::is_reference_v<decltype(k)>>::v != 8) return 71;
+    }
+    (void)ma; (void)c2; (void)g1; (void)e; (void)ca; (void)rb;
+    return 42;
+}

@@ -152,11 +152,19 @@ bool class_using_set_undecided(const Scope* class_scope,
 // cannot read (a null `bases` slot, a spec list out of line with
 // `bases`): an `ambiguous` verdict is then NOT proven — a reader may
 // give up on it but must not diagnose it.
+//
+// `inspect_primary_members` (#2678) also contributes the DATA members of
+// a class-template base that is not instantiated yet (`struct X :
+// integral_constant<size_t, 2>` read before that instance exists), whose
+// body is otherwise read for functions only (#543). Only a caller asking
+// whether a member of that NAME exists may set it — such a declaration
+// is the primary's, its initialiser still dependent.
 void collect_class_base_members(const Declaration* cls,
                                 std::string_view name,
                                 std::vector<Declaration*>& out,
                                 bool& ambiguous,
-                                bool* undecided = nullptr);
+                                bool* undecided = nullptr,
+                                bool inspect_primary_members = false);
 
 // #2589 — [dcl.struct.bind]/5: a structured binding to a class E names
 // E's non-static data members, which must ALL be direct members of E or

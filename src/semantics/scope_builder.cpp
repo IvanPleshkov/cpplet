@@ -6,6 +6,7 @@
 #include "semantics/deduce.h"
 #include "semantics/constraint.h"
 #include "semantics/default_args.h"
+#include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/canonical_name.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
@@ -1826,7 +1827,12 @@ NodePtr wrap_per_binding_type(const Node& base, bool add_const,
 // `T`, and a class source gives the i-th binding the i-th public data
 // member's DECLARED type. The tuple-like protocol
 // (`std::tuple_size`/`get<I>`) is not here — `desugar_tuple_like_bindings`
-// rewrites those sources into ordinary VarDecls before this ever runs.
+// rewrites those sources into ordinary VarDecls: at build_scopes time
+// when the initializer's type is already inferable, otherwise from the
+// resolve fixpoint once it is (#2678), ahead of this function's retry.
+// A class source that is tuple-like (`is_tuple_like_binding_source`, the
+// one predicate both rewrite passes ask) is REFUSED here, so this
+// function never types a binding the rewrite is going to take over.
 //
 // `registry` may be null (it is at build_scopes time, when no instance
 // exists yet); with one, `class_decl_for_type` reaches a class-template
@@ -1971,6 +1977,16 @@ static bool compute_structured_binding_types(
                         : class_decl_for_type(*source_type, st, scope,
                                               registry);
     if (!array_elem_type && !class_decl) return false;
+    // #2678 — [dcl.struct.bind]/4 decides by the `std::tuple_size<E>`
+    // trigger ALONE, ahead of the member-wise protocol: a class that is
+    // tuple-like is never decomposed member-wise, even when it is also
+    // an aggregate with exactly as many members as bindings (`get<0>`
+    // may well name the SECOND member). The binding stays untyped here
+    // and `desugar_tuple_like_bindings` rewrites it — early, or from the
+    // resolve fixpoint once E is known — before anything is deduced
+    // from a member-wise answer that would then go stale.
+    if (class_decl && is_tuple_like_binding_source(st, scope, *source_type))
+        return false;
     if (class_decl) {
         // #2589 — [dcl.struct.bind]/5: the members are E's direct ones
         // or ALL those of ONE unambiguous base (`struct D : B {};`

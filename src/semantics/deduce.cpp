@@ -1527,6 +1527,35 @@ bool type_mentions_dependent(const Node& n) {
     return false;
 }
 
+// A type that is still the bare NAME of a class template — no argument
+// list — under any reference / cv wrapper: `std::pair` read off the
+// prvalue `std::pair{40, 2.0}` before `apply_ctad` has rewritten the
+// callee into `std::pair<int, double>` ([dcl.type.class.deduct]/1 —
+// a placeholder for a deduced class type, not a type). Not an answer
+// yet: a caller that adopted it would fix a variable's type as the
+// template name and never see the CTAD result (#2678 r5).
+bool type_is_pending_ctad_name(const Node& t) {
+    const Node* p = &t;
+    while (p && (p->kind == NodeKind::ReferenceType
+                 || p->kind == NodeKind::QualifiedType)) {
+        if (p->children.empty()) return false;
+        p = p->children[0].get();
+    }
+    if (!p || (p->kind != NodeKind::NameRef
+               && p->kind != NodeKind::QualifiedName)) {
+        return false;
+    }
+    const Declaration* d = p->resolved_decl;
+    if ((!d || !d->is_template) && p->kind == NodeKind::QualifiedName
+        && !p->children.empty() && p->children.back()) {
+        if (const Declaration* leaf = p->children.back()->resolved_decl)
+            d = leaf;
+    }
+    return d && d->kind == DeclKind::Type && d->is_template
+           && d->template_decl_node && d->ast_node
+           && d->ast_node->kind == NodeKind::ClassDecl;
+}
+
 // The reference-wrapper spelling of a still-unresolved `auto` slot:
 // `auto&`, `auto&&`, `const auto&` — a Reference/Qualified wrapper
 // chain that bottoms out in bare `auto` and contains at least one
@@ -1543,6 +1572,20 @@ bool is_ref_wrapped_auto_slot(const Node& n) {
         p = p->children[0].get();
     }
     return saw_ref && p && is_bare_auto_slot(*p);
+}
+
+// The cv-only spelling of a still-unresolved `auto` slot: `const
+// auto`, `volatile auto`, `const volatile auto` — a QualifiedType chain
+// bottoming out in bare `auto`, no reference, no pointer.
+bool is_cv_wrapped_auto_slot(const Node& n) {
+    const Node* p = &n;
+    bool saw_cv = false;
+    while (p && p->kind == NodeKind::QualifiedType) {
+        saw_cv = true;
+        if (p->children.empty() || !p->children[0]) return false;
+        p = p->children[0].get();
+    }
+    return saw_cv && p && is_bare_auto_slot(*p);
 }
 
 // Replace the bare-`auto` anchor inside a COPY of a wrapper chain
@@ -1593,7 +1636,12 @@ NodePtr infer_through_auto_init(const Declaration& d,
     // spelled `auto&` the answer was "no", so the loop kept the
     // `__range.begin()` member-call form and lowered to a Placeholder.
     const bool ref_auto = !bare && is_ref_wrapped_auto_slot(*slot);
-    if (!bare && !ref_auto) return nullptr;
+    // #2679 — `const auto e = init;` (a tuple-like structured binding's
+    // hidden variable declared `const auto [a, b]`): by-value deduction
+    // under a cv wrapper, the same decay as bare `auto`, then the
+    // written cv on top.
+    const bool cv_auto = !bare && !ref_auto && is_cv_wrapped_auto_slot(*slot);
+    if (!bare && !ref_auto && !cv_auto) return nullptr;
     const Node* vd = d.ast_node;
     if (!vd || vd->kind != NodeKind::VarDecl) return nullptr;
     if (vd->children.size() < 3 || !vd->children[2]) return nullptr;
@@ -1614,10 +1662,21 @@ NodePtr infer_through_auto_init(const Declaration& d,
     --depth;
     if (!inferred) return nullptr;
     if (type_mentions_dependent(*inferred)) return nullptr;
-    if (bare) {
+    // #2678 r5 — CTAD has not run on the initializer yet (`auto p =
+    // std::pair{40, 2.0};` read before `apply_ctad`): the inferred
+    // type is the class template's bare name. Answer "not yet" in
+    // every arm, so the caller keeps the raw `auto` slot and asks
+    // again once the callee carries its deduced arguments.
+    if (type_is_pending_ctad_name(*inferred)) return nullptr;
+    if (bare || cv_auto) {
         inferred = decay_auto_inference(std::move(inferred));
         if (!inferred || is_bare_auto_slot(*inferred)) return nullptr;
-        return inferred;
+        if (bare) return inferred;
+        if (type_contains_auto_anchor(*inferred)) return nullptr;
+        NodePtr out = deep_copy(*slot);
+        if (!out || !splice_auto_anchor_copy(*out, std::move(inferred)))
+            return nullptr;
+        return out;
     }
     // Reference wrapper: per [dcl.spec.auto.deduct] the wrapper
     // supplies the binding, so the deduced `T` is the referent with
@@ -1630,6 +1689,8 @@ NodePtr infer_through_auto_init(const Declaration& d,
         hoist_child(inferred, 0);
     }
     if (!inferred) return nullptr;
+    inferred = strip_reference_pattern_cv(*slot, std::move(inferred), st,
+                                          init_scope, st.instance_registry());
     NodePtr out = deep_copy(*slot);
     if (!out || !splice_auto_anchor_copy(*out, std::move(inferred))) {
         return nullptr;

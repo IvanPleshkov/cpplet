@@ -73,6 +73,17 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
 // arrays/functions once; array element qualifiers and dimensions survive.
 NodePtr decay_auto_inference(NodePtr inferred);
 
+// Reference-pattern deduction ([dcl.spec.auto.deduct]/(5.1), #1453 /
+// #2679): `referent` is the initializer's type with its top reference
+// already peeled; the cv the PATTERN spells on its `auto` anchor below
+// the reference (`const auto&`) is matched against it, not stacked on
+// top — `const auto&` from `const P` deduces `auto = P`. A qualifier
+// the pattern spells and `referent` lacks has nothing to strip.
+// An alias whose target is cv-qualified is matched as that target.
+NodePtr strip_reference_pattern_cv(const Node& pattern, NodePtr referent,
+                                   SymbolTable& st, const Scope* scope,
+                                   const InstanceRegistry* reg);
+
 // M5 (narrow): infer `auto` types from initializers and rewrite the
 // type slots in place. Runs after overload resolution so call sites
 // have their `resolved_decl` populated and `infer_type` can see

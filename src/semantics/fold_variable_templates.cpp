@@ -1417,7 +1417,8 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
 }
 
 bool any_dependent_name_ref(const Node& n);  // defined below
-bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st);  // defined below
+bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
+                                      bool nested = false);  // defined below
 
 // Build a `name -> arg-node` mapping by zipping the TemplateDecl's
 // TemplateParamList with the TemplateId's TemplateArgList. Mirrors
@@ -2609,13 +2610,48 @@ bool any_dependent_name_ref(const Node& n) {
     return false;
 }
 
+// #2678 r5 — `decltype(v)` for a variable whose declared type still
+// spells the `auto` placeholder (`const auto p = std::pair{40, 2.0};`
+// before `resolve_auto_types` rewrites the slot). The type authority
+// answers it early (deduce.cpp `infer_through_auto_init`), but a
+// specialisation pick cannot use that answer when the `decltype` sits
+// INSIDE another template-id's argument list (`remove_const<decltype(
+// p)>::type`, the expansion of `remove_const_t<decltype(p)>`): there
+// the argument is read through that template-id's instance, which is
+// not filed yet, so the pick fell to the primary and committed it
+// (`Tag<...>::v` folded to the primary's 0, prefix 42). Undecided
+// until the slot is typed; the retained expression is retried later.
+bool decltype_names_placeholder_variable(const Node& n) {
+    if (n.children.size() != 1 || !n.children[0]) return false;
+    const Node& inner = *n.children[0];
+    if (inner.kind != NodeKind::NameRef) return false;
+    const Declaration* d = inner.resolved_decl;
+    if (!d || d->kind != DeclKind::Variable || !d->ast_node) return false;
+    const Node& dn = *d->ast_node;
+    if (dn.kind != NodeKind::VarDecl || dn.children.empty() || !dn.children[0])
+        return false;
+    std::function<bool(const Node&)> spells_auto = [&](const Node& t) {
+        if (ast_helpers::is_auto_builtin(t)) return true;
+        for (const auto& c : t.children)
+            if (c && spells_auto(*c)) return true;
+        return false;
+    };
+    return spells_auto(*dn.children[0]);
+}
+
 // A trait with specializations cannot commit the primary's value while
 // an argument's decltype has no concrete answer. Ask the shared type
 // authority for member calls, deduced returns and aliases alike; the
 // later resolver/instantiation rounds retry the retained expression.
-bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st) {
+//
+// `nested` (#2678 r5): `n` lies inside the argument list of a
+// template-id below the one being folded — see
+// `decltype_names_placeholder_variable`.
+bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
+                                      bool nested) {
     if (n.kind == NodeKind::DecltypeExpr) {
         if (!st) return true;
+        if (nested && decltype_names_placeholder_variable(n)) return true;
         NodePtr answer = infer_decltype_type(n, *st, nullptr, st->instance_registry());
         return !answer || decltype_answer_not_yet_a_value(n, answer.get())
             || any_dependent_name_ref(*answer);
@@ -2630,7 +2666,7 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st) {
             active.push_back(decl);
             NodePtr expanded = expand_alias_template_pattern(n, *decl);
             const bool unresolved = expanded
-                && has_unresolved_decltype_argument(*expanded, st);
+                && has_unresolved_decltype_argument(*expanded, st, nested);
             active.pop_back();
             if (unresolved) return true;
         }
@@ -2639,13 +2675,16 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st) {
         if (const Node* target = ast_helpers::alias_target_of(*decl->ast_node)) {
             if (std::find(active.begin(), active.end(), decl) != active.end()) return true;
             active.push_back(decl);
-            const bool unresolved = has_unresolved_decltype_argument(*target, st);
+            const bool unresolved =
+                has_unresolved_decltype_argument(*target, st, nested);
             active.pop_back();
             if (unresolved) return true;
         }
     }
+    const bool below = nested || n.kind == NodeKind::TemplateId;
     for (const auto& child : n.children)
-        if (child && has_unresolved_decltype_argument(*child, st)) return true;
+        if (child && has_unresolved_decltype_argument(*child, st, below))
+            return true;
     return false;
 }
 

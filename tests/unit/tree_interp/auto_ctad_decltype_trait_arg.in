@@ -1,0 +1,40 @@
+// #2678 r5 — `decltype` of an `auto` / `const auto` variable read
+// before `resolve_auto_types` has typed its slot.
+//  * over a CTAD prvalue (`std::pair{40, 2.0}`) the early answer was
+//    the class template's bare NAME (CTAD not run yet), adopted as the
+//    variable's type (checks 50, 53);
+//  * inside another template-id's argument list
+//    (`remove_const_t<decltype(p)>` = `remove_const<decltype(p)>::type`)
+//    a trait specialisation pick read it through an instance not filed
+//    yet and committed the primary (checks 51, 52, 54, 55).
+#include <type_traits>
+#include <utility>
+#include <vector>
+template <class T> struct Tag { static constexpr int v = 0; };
+template <> struct Tag<std::pair<int, double>> { static constexpr int v = 7; };
+template <> struct Tag<std::vector<int>> { static constexpr int v = 7; };
+template <> struct Tag<int> { static constexpr int v = 7; };
+template <class T> struct Id { using type = T; };
+template <class T> struct Rc { using type = T; };
+template <class T> struct Rc<const T> { using type = T; };
+int main() {
+  // 50: `const auto` over CTAD — decltype is `const std::pair<int, double>`
+  const auto p = std::pair{1, 2.0};
+  if (!std::is_same_v<decltype(p), const std::pair<int, double>>) return 50;
+  // 51: the same variable read through `remove_const_t` by a trait
+  if (Tag<std::remove_const_t<decltype(p)>>::v != 7) return 51;
+  // 52: `const auto` over a CTAD `std::vector`
+  const auto w = std::vector{1, 2};
+  if (Tag<std::remove_const_t<decltype(w)>>::v != 7) return 52;
+  // 53: bare `auto` over CTAD — `Tag<decltype(q)>` picks the spec
+  auto q = std::pair{40, 2.0};
+  if (Tag<decltype(q)>::v != 7) return 53;
+  // 54: bare `auto` read through a member typedef of a class template
+  if (Tag<typename Id<decltype(q)>::type>::v != 7) return 54;
+  // 55: a builtin `auto` / `constexpr auto` through a partial spec
+  constexpr auto local = 42;
+  auto copied = local;
+  if (Tag<typename Rc<decltype(local)>::type>::v != 7) return 55;
+  if (Tag<typename Rc<decltype(copied)>::type>::v != 7) return 55;
+  return 42;
+}

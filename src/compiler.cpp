@@ -1559,6 +1559,14 @@ int Compiler::run_pipeline(Stage stop) {
             // essential: instance bodies reference other instances by
             // canonical name, resolvable only once every instance has landed.
             STEP("mark_dependent_names#post-instantiate", mark_dependent_names_with_instances(st, *root, registry));
+            // #2678 r4 — a structured binding whose source is typed only
+            // now (a range-for over an instance's iterator, a call) is
+            // decided tuple-like HERE, before the post-instantiate folds
+            // read `decltype` of its names — exactly where the member-wise
+            // typer used to answer it. The resolve fixpoint re-asks the
+            // ones still undecidable.
+            STEP("desugar_tuple_like_bindings#post-instantiate",
+                 desugar_tuple_like_bindings_late_all(st, *root, registry));
             // Re-fold variable templates on the newly
             // materialised instance bodies (CB-197). Substituted bodies can
             // reveal fresh `Var<int>` TemplateIds the pre-instantiate fold

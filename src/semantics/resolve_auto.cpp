@@ -8,6 +8,7 @@
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/deduce.h"
+#include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/overload.h"
 #include "semantics/instantiate.h"
 #include "semantics/scope.h"
@@ -656,6 +657,20 @@ const Node* anchor_chain_below_pointer(const Node& t) {
     return nullptr;
 }
 
+// The node directly under the FIRST `ReferenceType` of the anchor
+// chain — what the declaration spells on the `auto` anchor itself:
+// `const auto&` yields the `QualifiedType const` wrapping the anchor,
+// `auto&` the anchor. Same walk as `anchor_chain_below_pointer`.
+const Node* anchor_chain_below_reference(const Node& t) {
+    if (t.kind == NodeKind::ReferenceType) {
+        return t.children.empty() ? nullptr : t.children[0].get();
+    }
+    if (t.kind == NodeKind::QualifiedType && !t.children.empty()) {
+        return anchor_chain_below_reference(*t.children[0]);
+    }
+    return nullptr;
+}
+
 // #1453 — [dcl.spec.auto.deduct]/(5.1)/[temp.deduct]: the cv the
 // DECLARATION spells on the anchor is MATCHED against the
 // initializer's, never added on top of it. P = `const auto*` against
@@ -948,6 +963,8 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
             DecltypeCategoryContext{&st, scope, reg});
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
+        inferred = strip_reference_pattern_cv(type, std::move(inferred), st,
+                                              scope, reg);
     } else if (wrapper_chain_has_pointer(type)) {
         // `auto* p = …` per [dcl.spec.auto.deduct]/(5.1):
         // deduction proceeds against a `T*` pattern, so we strip
@@ -1537,6 +1554,26 @@ int walk(Node& n, SymbolTable& st, const Scope* current,
 
 }  // namespace
 
+// #2679 — the #1453 rule against a `T&` pattern: `const auto& x =
+// <const P lvalue>;` deduces `auto = P`, never the `const const P` no
+// speller can spell (an unresolvable `std::get<1>(x)` behind it).
+NodePtr strip_reference_pattern_cv(const Node& pattern, NodePtr referent,
+                                   SymbolTable& st, const Scope* scope,
+                                   const InstanceRegistry* reg) {
+    const Node* below = anchor_chain_below_reference(pattern);
+    // The referent's cv may sit behind an alias (`using CT = const T;`):
+    // matched against the pattern's, it is the type the alias names
+    // that counts, so a cv-qualified alias target replaces the alias
+    // spelling. Asked only when the pattern spells a cv to match.
+    if (below && below->kind == NodeKind::QualifiedType && referent
+        && referent->kind != NodeKind::QualifiedType) {
+        const Node* un = peel_type_alias_chain(referent.get(), st, scope, reg);
+        if (un && un != referent.get() && un->kind == NodeKind::QualifiedType)
+            referent = deep_copy(*un);
+    }
+    return strip_pattern_cv(below, std::move(referent));
+}
+
 NodePtr infer_auto_return_type(const Node& fn, SymbolTable& st,
                                const Scope* scope, const InstanceRegistry* registry) {
     // Early closure conversion inference may revisit itself through a
@@ -1554,16 +1591,28 @@ int resolve_auto_types(SymbolTable& st, Node& root) {
     return walk(root, st, &st.root(), nullptr);
 }
 
+namespace {
+// #2678 — a structured binding whose initializer only now has a type
+// (a call overload resolution has pinned, a source in an instance body)
+// is decided tuple-like vs member-wise HERE, before the walk deduces
+// anything from it: the tuple-like rewrite turns it into ordinary
+// VarDecls the same walk then types (desugar_tuple_like_bindings.h).
+int walk_tree(Node& tree, SymbolTable& st, const InstanceRegistry* reg) {
+    int changed = desugar_tuple_like_bindings_late(st, tree, reg);
+    return changed + walk(tree, st, &st.root(), reg);
+}
+}  // namespace
+
 int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
                                         InstanceRegistry& registry) {
-    int changed = walk(root, st, &st.root(), &registry);
+    int changed = walk_tree(root, st, &registry);
     // Snapshot the size up front — a walk that triggers new
     // instantiation could extend the registry; mirrors
     // `mark_dependent_names_with_instances`.
     for (std::size_t i = 0; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         if (!inst || inst->pruned || !inst->tree) continue;
-        changed += walk(*inst->tree, st, &st.root(), &registry);
+        changed += walk_tree(*inst->tree, st, &registry);
     }
     return changed;
 }
@@ -1575,7 +1624,7 @@ int resolve_auto_types_in_registry_tail(SymbolTable& st,
     for (std::size_t i = from; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         if (!inst || inst->pruned || !inst->tree) continue;
-        changed += walk(*inst->tree, st, &st.root(), &registry);
+        changed += walk_tree(*inst->tree, st, &registry);
     }
     return changed;
 }
