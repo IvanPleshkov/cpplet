@@ -4443,7 +4443,17 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 Scope* hdr_scope = st.make_scope(ScopeKind::Block, current,
                                                  &node);
                 st.bind_node_scope(&node, hdr_scope);
-                visit_children(st, node, hdr_scope);
+                // A Block in slot 0 is the parser's wrapper of a
+                // structured binding init-statement (#2720): its names
+                // belong to the header scope, as in the IfStmt case.
+                for (std::size_t j = 0; j < node.children.size(); ++j) {
+                    if (!node.children[j]) continue;
+                    if (j == 0 && node.children.size() >= 3
+                        && node.children[j]->kind == NodeKind::Block) {
+                        st.bind_node_scope(node.children[j].get(), hdr_scope);
+                        visit_children(st, *node.children[j], hdr_scope);
+                    } else visit(st, *node.children[j], hdr_scope);
+                }
                 return;
             }
             visit_children(st, node, current);

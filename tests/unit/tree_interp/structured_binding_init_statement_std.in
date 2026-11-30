@@ -1,0 +1,33 @@
+// #2720 — a structured binding declaration over std::pair / std::tuple
+// as the init-statement of `if`, `switch` and `for`.
+#include <tuple>
+#include <utility>
+
+std::pair<int, int> mk() { return {40, 2}; }
+
+int main() {
+    std::pair<int, int> p{40, 2};
+    // 50: if over an lvalue pair
+    if (auto [a, b] = p; a == 40) {
+        if (a + b != 42) return 50;
+    } else return 50;
+    // 51: else branch reads the bindings
+    if (auto [a, b] = p; a != 40) return 51;
+    else if (a + b != 42) return 51;
+    // 52: auto& writes through
+    if (auto& [a, b] = p; b == 2) a = 41;
+    if (p.first != 41) return 52;
+    // 53: a call source
+    if (auto [a, b] = mk(); a + b != 42) return 53;
+    // 54: tuple in a switch
+    std::tuple<int, long, char> t{1, 41L, 'x'};
+    switch (auto [i, l, c] = t; i) {
+        case 1: if (i + l != 42 || c != 'x') return 54; break;
+        default: return 54;
+    }
+    // 55: for with condition and increment
+    int n = 0;
+    for (auto [a, b] = std::pair<int, int>{0, 3}; a < b; ++a) ++n;
+    if (n != 3) return 55;
+    return 42;
+}

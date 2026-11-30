@@ -921,6 +921,17 @@ struct Checker {
         if (body_begin >= n.children.size()) return;
         std::unordered_set<std::string_view> names;
         auto remember = [&](Node& raw) {
+            // A structured binding init-statement (#2720) declares
+            // each name in its bracket list.
+            if (raw.kind == NodeKind::StructuredBindingDecl) {
+                const Node* bracket = child_at(raw, 1);
+                if (bracket && bracket->kind == NodeKind::BracketGroup)
+                    for (const auto& b : bracket->children)
+                        if (b && b->kind == NodeKind::NameRef
+                            && !b->text.empty() && b->text != "_")
+                            names.insert(b->text);
+                return;
+            }
             Peeled p = peel_modifiers(raw);
             if (!p.decl || p.decl->kind != NodeKind::VarDecl) return;
             const Node* name = child_at(*p.decl, 1);

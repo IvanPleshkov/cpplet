@@ -1,0 +1,11 @@
+// #2720 — a name a structured binding init-statement declares cannot be
+// redeclared in the outermost block of the substatement
+// ([basic.scope.block]/2).
+struct S { int a; int b; };
+int main() {
+    S s{40, 2};
+    if (auto [a, b] = s; a == 40) { int a = 1; }
+    switch (auto [a, b] = s; a) { default: int b = 1; }
+    for (auto [a, b] = s; a < 41; ++a) { int a = 0; }
+    return 42;
+}

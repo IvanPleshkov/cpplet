@@ -42,7 +42,11 @@ public:
             || k == NodeKind::TokenPunct
             || k == NodeKind::BracketGroup;
     }
-    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::Block; }
+    // ParenGroup: the init-statement of `if` / `switch` / `for` is a
+    // simple-declaration, and a structured binding declaration is one
+    // ([stmt.pre]/1, [dcl.pre]/1, #2720). `apply` admits it only as the
+    // FIRST live child of the group — the init-statement position.
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::Block || k == NodeKind::ParenGroup; }
     // Window: `[const]? auto [&|&&]? [...] = init ;` — at most 7 slots
     // ahead of the leading token.
     std::size_t lookforward() const override { return 7; }
@@ -56,6 +60,8 @@ public:
 
         const Node* first = peek(p, i, 0);
         if (!first) return {};
+        if (p.kind == NodeKind::ParenGroup && peek_prev_alive(p, i))
+            return {};
         if (first->kind == NodeKind::TokenKw
             && first->keyword_id == KeywordId::Const) {
             has_const = true;

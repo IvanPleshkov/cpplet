@@ -228,25 +228,35 @@ struct Walker {
     SymbolTable& st;
     Scope* current = nullptr;
 
-    void visit(Node& n) {
+    // `header_stmt`: when `n` is the Block the parser wraps around a
+    // structured binding init-statement (#2720), the `if` / `switch` /
+    // `for` owning it -- the binding's uses are in ITS later slots.
+    void visit(Node& n, Node* header_stmt = nullptr) {
         Scope* saved = current;
         if (Scope* inner = st.scope_for(&n)) {
             current = inner;
         }
+        const bool control = n.kind == NodeKind::IfStmt
+            || n.kind == NodeKind::SwitchStmt
+            || n.kind == NodeKind::ForStmt;
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             if (!n.children[i]) continue;
             Node& c = *n.children[i];
             if (c.kind == NodeKind::StructuredBindingDecl) {
-                expand_pack_binding(n, i);
+                expand_pack_binding(n, i, header_stmt);
             }
-            visit(*n.children[i]);
+            visit(*n.children[i],
+                  control && i == 0 && c.kind == NodeKind::Block ? &n
+                                                                  : nullptr);
         }
         current = saved;
     }
 
     // Detect a pack binding inside an SBD and (if found) expand it
-    // in place plus rewrite uses in the parent block.
-    void expand_pack_binding(Node& parent, std::size_t sbd_idx) {
+    // in place plus rewrite uses in the parent block (and, for an
+    // init-statement, in the rest of its control statement).
+    void expand_pack_binding(Node& parent, std::size_t sbd_idx,
+                             Node* header_stmt) {
         Node& sbd = *parent.children[sbd_idx];
         if (sbd.children.size() < 3) return;
         Node& bracket = *sbd.children[1];
@@ -325,6 +335,14 @@ struct Walker {
         for (std::size_t k = sbd_idx + 1; k < parent.children.size(); ++k) {
             if (parent.children[k]) {
                 rewrite_uses(*parent.children[k], pack_name, synth_names, st.target_info());
+            }
+        }
+        if (header_stmt) {
+            for (std::size_t k = 1; k < header_stmt->children.size(); ++k) {
+                if (header_stmt->children[k]) {
+                    rewrite_uses(*header_stmt->children[k], pack_name,
+                                 synth_names, st.target_info());
+                }
             }
         }
     }

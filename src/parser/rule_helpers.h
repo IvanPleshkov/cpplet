@@ -251,8 +251,16 @@ inline bool is_statement_header(const Node& n) {
     return false;
 }
 
+// A structured binding declaration is a simple-declaration too
+// ([dcl.pre]/1), so it may stand as the init-statement of `if` /
+// `switch` / `for` (#2720). The parser rules never leave it bare in a
+// header slot: `take_init_statement` wraps it in a `Block`, the shape
+// the multi-declarator init already has, so the scope builder and the
+// lowering see one Block-in-slot-0 form and the tuple-like desugaring
+// can splice its replacement VarDecls into that Block.
 inline bool is_header_stmt(const Node* n) {
-    return n && (is_stmt_kind(n->kind) || is_modified_var_decl(n));
+    return n && (is_stmt_kind(n->kind) || is_modified_var_decl(n)
+                 || n->kind == NodeKind::StructuredBindingDecl);
 }
 
 // Declaration-statements are permitted as control-flow bodies, but do
@@ -1442,6 +1450,16 @@ inline NodePtr take_substatement(NodePtr body) {
     if (!body || !is_declaration_statement(*body)) return body;
     auto block = fresh(NodeKind::Block, *body, *body);
     block->children.push_back(std::move(body));
+    return block;
+}
+
+// An init-statement moved into the slot 0 of an `IfStmt` / `SwitchStmt`
+// / `ForStmt`: a structured binding declaration is wrapped in a Block
+// (see `is_header_stmt`, #2720); everything else is moved as is.
+inline NodePtr take_init_statement(NodePtr init) {
+    if (!init || init->kind != NodeKind::StructuredBindingDecl) return init;
+    auto block = fresh(NodeKind::Block, *init, *init);
+    block->children.push_back(std::move(init));
     return block;
 }
 

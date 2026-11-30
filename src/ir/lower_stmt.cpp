@@ -1272,7 +1272,14 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     // as `lower_block`).
     FullExprFrame scope(*this, FrameKind::Scope);
 
-    if (init_ast) out->children.push_back(lower_stmt(*init_ast));
+    // A Block init is the parser's wrapper of a structured binding
+    // declaration (#2720): its locals belong to THIS scope, so it is
+    // lowered the way `lower_if` / `lower_for` lower an init, not as a
+    // nested compound statement.
+    if (init_ast)
+        out->children.push_back(init_ast->kind == NodeKind::Block
+                                    ? lower_for_init(*init_ast)
+                                    : lower_stmt(*init_ast));
     // The condition-declaration is a local of the switch's own scope,
     // exactly like an init-statement's: emit it here so the frame
     // pushed above owns its dtor.
@@ -1755,7 +1762,11 @@ IrNodePtr Lowerer::lower_for_init(const Node& n) {
                 block->children.push_back(lower_var_decl(*c));
             } else if (c->kind == NodeKind::ExprStmt) {
                 block->children.push_back(lower_expr_stmt(*c));
-            } else if (c->kind == NodeKind::DeclModifierList) {
+            } else if (c->kind == NodeKind::DeclModifierList
+                       || c->kind == NodeKind::StructuredBindingDecl) {
+                // A structured binding init-statement (#2720) is
+                // wrapped in this Block by the parser; the tuple-like
+                // desugaring may already have replaced it by VarDecls.
                 block->children.push_back(lower_stmt(*c));
             }
         }

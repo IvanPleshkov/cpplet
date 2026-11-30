@@ -159,7 +159,7 @@ public:
         } else if (cond->kind == NodeKind::ParenGroup) {
             auto& hc = p.children[cond_idx]->children;
             if (hc.size() == 2) {
-                rep->children.push_back(std::move(hc[0]));
+                rep->children.push_back(take_init_statement(std::move(hc[0])));
             } else {
                 auto init = fresh(NodeKind::Block, *hc[0], *hc[hc.size() - 2]);
                 for (std::size_t j = 0; j + 1 < hc.size(); ++j)

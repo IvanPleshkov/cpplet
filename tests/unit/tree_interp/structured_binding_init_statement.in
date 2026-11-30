@@ -1,0 +1,102 @@
+// #2720 — a structured binding declaration is a simple-declaration
+// ([dcl.pre]/1), so it may be the init-statement of `if`, `switch` and a
+// plain `for` ([stmt.if]/4, [stmt.switch]/3, [stmt.for]/1). Its names are
+// in scope in the condition, both branches / the body, and the
+// increment, and nowhere after the statement ([stmt.pre]/3).
+namespace std {
+template <class T> struct tuple_size;
+template <unsigned long I, class T> struct tuple_element;
+}
+
+struct S { int a; int b; };
+
+// A user tuple-like class: member `get`, `tuple_size` / `tuple_element`.
+struct P {
+    int x; int y;
+    template <unsigned long I> int& get() { return I == 0 ? x : y; }
+};
+namespace std {
+template <> struct tuple_size<P> { static constexpr unsigned long value = 2; };
+template <unsigned long I> struct tuple_element<I, P> { using type = int; };
+}
+
+int if_plain(S s) {
+    if (auto [a, b] = s; a == 40) return a + b;
+    return 0;
+}
+
+int if_else_reads(S s) {
+    if (auto [a, b] = s; a != 40) return 0;
+    else return a + b;
+}
+
+int if_ref_writes(S& s) {
+    if (auto& [a, b] = s; b == 2) { a = 42; }
+    return s.a;
+}
+
+int if_const(S s) {
+    if (const auto [a, b] = s; true) return a + b;
+    return 0;
+}
+
+int if_nested(S s, S t) {
+    if (auto [a, b] = s; a == 40) {
+        if (auto [a2, b2] = t; a2 == 1) return a + b + b2 - 2;  // 40+2+2-2
+        else return 0;
+    }
+    return 0;
+}
+
+int sw(S s) {
+    switch (auto [a, b] = s; a) {
+        case 40: return a + b;
+        default: return 0;
+    }
+}
+
+int loop(S s) {
+    int steps = 0;
+    for (auto [a, b] = s; a < 42; ++a) steps += b;
+    return steps;  // two iterations, 2 each
+}
+
+int loop_array() {
+    int arr[2] = {40, 2};
+    int sum = 0;
+    for (auto& [x, y] = arr; x < 42; ++x) sum = x + y;
+    return sum;  // last iteration x = 41 → 43; arr[0] is now 42
+}
+
+int tuple_like(P p) {
+    if (auto [x, y] = p; x == 40) return x + y;
+    return 0;
+}
+
+int tuple_like_ref(P& p) {
+    if (auto& [x, y] = p; y == 2) x = 42;
+    return p.x;
+}
+
+int main() {
+    S s{40, 2};
+    if (if_plain(s) != 42) return 50;
+    if (if_else_reads(s) != 42) return 51;
+    S w{40, 2};
+    if (if_ref_writes(w) != 42) return 52;
+    if (if_const(s) != 42) return 53;
+    S t{1, 2};
+    if (if_nested(s, t) != 42) return 54;
+    if (sw(s) != 42) return 55;
+    if (loop(s) != 4) return 56;
+    if (loop_array() != 43) return 57;
+    P p{40, 2};
+    if (tuple_like(p) != 42) return 58;
+    if (tuple_like_ref(p) != 42) return 59;
+    // The block-scope `a` of a sibling statement does not see the
+    // header's binding, and the header's names do not leak out.
+    int a = 7;
+    if (auto [a, b] = s; a == 40) { if (a + b != 42) return 60; }
+    if (a != 7) return 61;
+    return 42;
+}

@@ -190,7 +190,10 @@ public:
                 Node* c = hc[kk].get();
                 if (c->kind != NodeKind::VarDecl
                     && c->kind != NodeKind::ExprStmt
-                    && !is_modified_var_decl(c)) return {};
+                    && !is_modified_var_decl(c)
+                    && !(end == 1
+                         && c->kind == NodeKind::StructuredBindingDecl))
+                    return {};
             }
         }
 
@@ -200,7 +203,7 @@ public:
             rep->children.push_back(
                 fresh(NodeKind::EmptyStmt, *pg_node, *pg_node));
         } else if (end == 1) {
-            rep->children.push_back(std::move(hc[0]));
+            rep->children.push_back(take_init_statement(std::move(hc[0])));
         } else {
             // Multi-declarator init — wrap the N init decls in a Block
             // so ForStmt's children layout stays at 4.

@@ -90,7 +90,7 @@ public:
 
         auto rep = fresh(NodeKind::SwitchStmt, *k, *peek(p, body_end));
         if (init_form) {
-            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+            rep->children.push_back(take_init_statement(std::move(p.children[index_alive_offset(p, i, 1)]->children[0])));
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[1]));
         } else if (decl_form) {
             // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl

@@ -1,0 +1,3 @@
+<unknown>:7:37: error: redefinition of 'a' in control-flow body
+<unknown>:8:44: error: redefinition of 'b' in control-flow body
+<unknown>:9:42: error: redefinition of 'a' in control-flow body
