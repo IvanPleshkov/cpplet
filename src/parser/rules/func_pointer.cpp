@@ -63,17 +63,67 @@ bool comma_separates_declarators(const Node& p, std::size_t i) {
 // split must push back into the parent: the cloned modifiers, then the
 // declaration's base type, so the next declarator reads as
 // `[mods] Type …` again.
-void emit_multi_decl_tail(RuleResult& r, std::vector<NodePtr> mods,
+//
+// #2733 — the declarator right after our comma may already have
+// folded as an EXPRESSION: nothing stood to its left to stop
+// `unary-prefix` / `subscript-expr` from claiming `*z` or `b[3]`, and
+// when our own initialiser took an extra pass to fold, `binary-op` and
+// `expr-stmt` may have gone on to claim `*z = nullptr ;` whole. The
+// base type we re-emit cannot reach it any more (no rule reads
+// `Type UnaryOp(*, z)`), so claim that node too and hand back the
+// declarator rebuilt — `PointerType(int) z [= init] [;]` — the same
+// rebuild `multi-decl` performs on its own post-comma silhouette.
+// `comma` is the separator, already inside `r.consumed`.
+void emit_multi_decl_tail(RuleResult& r, Node& p, std::size_t i,
+                          std::size_t comma, std::vector<NodePtr> mods,
                           NodePtr base_type) {
+    NodePtr name, assign, init, semi;
+    const std::size_t at = index_alive_offset(p, comma, 1);
+    if (at != static_cast<std::size_t>(-1)) {
+        const Node* n = p.children[at].get();
+        const bool wrapped = n->kind == NodeKind::ExprStmt
+                             && n->children.size() == 1 && n->children[0];
+        const Node* e = wrapped ? n->children[0].get() : n;
+        const bool assigned = e->kind == NodeKind::BinaryOp
+                              && e->punct_id == PunctuatorId::Assign
+                              && e->children.size() == 2
+                              && e->children[0] && e->children[1];
+        const Node* d = assigned ? e->children[0].get() : e;
+        const bool rebuild = is_folded_declarator(d)
+                             && (d->kind != NodeKind::NameRef
+                                 || wrapped || assigned);
+        if (rebuild) {
+            NodePtr node = std::move(p.children[at]);
+            if (wrapped) {
+                semi = fresh(NodeKind::TokenPunct, *node, *node);
+                semi->punct_id = PunctuatorId::Semicolon;
+                hoist_child(node, 0);
+            }
+            NodePtr decl = std::move(node);
+            if (assigned) {
+                assign = fresh(NodeKind::TokenPunct, *decl, *decl);
+                assign->punct_id = PunctuatorId::Assign;
+                init = std::move(decl->children[1]);
+                decl = std::move(decl->children[0]);
+            }
+            NodePtr rebuilt;
+            rebuild_declarator(*base_type, std::move(decl), rebuilt, name);
+            base_type = std::move(rebuilt);
+            r.consumed = at + 1 - i;
+        }
+    }
     if (mods.empty()) {
         r.trailing = std::move(base_type);
-        return;
+    } else {
+        r.trailing = std::move(mods.front());
+        for (std::size_t k = 1; k < mods.size(); ++k) {
+            r.trailing_extra.push_back(std::move(mods[k]));
+        }
+        r.trailing_extra.push_back(std::move(base_type));
     }
-    r.trailing = std::move(mods.front());
-    for (std::size_t k = 1; k < mods.size(); ++k) {
-        r.trailing_extra.push_back(std::move(mods[k]));
+    for (NodePtr* n : {&name, &assign, &init, &semi}) {
+        if (*n) r.trailing_extra.push_back(std::move(*n));
     }
-    r.trailing_extra.push_back(std::move(base_type));
 }
 
 // The `(*…)` declarator slot, matched. Three shapes reach us — the
@@ -97,7 +147,20 @@ void emit_multi_decl_tail(RuleResult& r, std::vector<NodePtr> mods,
 struct PtrDeclarator {
     Node* name_parent = nullptr;  // its children[0] is the NameRef
     std::vector<Node*> dims;
+    // #2733 — the ptr-operators of the group, OUTSIDE-IN: `{*}` for
+    // `(*p)`, `{*, *}` for `(**pp)`, `{&}` / `{&&}` for a reference to
+    // function `(&r)`, `{*, &}` for `(*&rp)`. Outermost first is the
+    // order the type wraps them in — the operator nearest the name
+    // binds last and is the outermost type node.
+    std::vector<PunctuatorId> ops;
 };
+
+bool is_declarator_op_unary(const Node* n) {
+    return n && n->kind == NodeKind::UnaryOp && n->children.size() == 1
+        && (n->punct_id == PunctuatorId::Star
+            || n->punct_id == PunctuatorId::Amp
+            || n->punct_id == PunctuatorId::LogicalAnd);
+}
 
 bool match_ptr_declarator(Node& declarator, PtrDeclarator* out) {
     Node* unary = nullptr;
@@ -118,12 +181,26 @@ bool match_ptr_declarator(Node& declarator, PtrDeclarator* out) {
     } else {
         return false;
     }
-    if (!unary || unary->kind != NodeKind::UnaryOp
-        || unary->punct_id != PunctuatorId::Star
-        || unary->children.size() != 1) return false;
+    if (!is_declarator_op_unary(unary)) return false;
 
     Node* name_parent = unary;
+    out->ops.push_back(unary->punct_id);
     Node* cur = unary->children[0].get();
+    while (is_declarator_op_unary(cur)) {
+        out->ops.push_back(cur->punct_id);
+        name_parent = cur;
+        cur = cur->children[0].get();
+    }
+    // [dcl.ref]/5: no pointer to, or array of, references — a `&` /
+    // `&&` may only be the operator nearest the name, with no subscript.
+    for (std::size_t j = 0; j + 1 < out->ops.size(); ++j) {
+        if (out->ops[j] != PunctuatorId::Star) return false;
+    }
+    const bool is_ref = out->ops.back() != PunctuatorId::Star;
+    if (is_ref && (!out->dims.empty()
+                   || (cur && cur->kind == NodeKind::SubscriptExpr))) {
+        return false;
+    }
     while (cur && cur->kind == NodeKind::SubscriptExpr) {
         if (cur->children.empty() || cur->children.size() > 2) return false;
         if (cur->children.size() == 2
@@ -191,11 +268,30 @@ public:
             if (k == static_cast<std::size_t>(-1)) return {};
         }
         std::size_t init_idx = SIZE_MAX;
+        bool brace_init = false;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
             const Node* init = peek(p, k, 1);
             if (!init || !is_expr_kind(init->kind)) return {};
             init_idx = index_alive_offset(p, k, 1);
             k = index_alive_offset(p, k, 2);
+            if (k == static_cast<std::size_t>(-1)) return {};
+        } else if (p.children[k]->kind == NodeKind::InitList
+                   || p.children[k]->kind == NodeKind::Block) {
+            // #2733 — a braced initialiser, `(*q)(){two}`. A pointer
+            // or reference declarator never owns a body, so a `{…}`
+            // here is the initialiser; `init-list` has no
+            // `Type Name` to its left to recognise it by, so a raw
+            // Block is folded here, once its elements have.
+            if (p.children[k]->kind == NodeKind::Block) {
+                for (const auto& c : p.children[k]->children) {
+                    if (!c || is_punct(c.get(), PunctuatorId::Comma)) continue;
+                    if (!is_expr_kind(c->kind)
+                        && c->kind != NodeKind::Block) return {};
+                }
+                brace_init = true;
+            }
+            init_idx = k;
+            k = index_alive_offset(p, k, 1);
             if (k == static_cast<std::size_t>(-1)) return {};
         }
         // A `,` here ends this declarator inside a MULTI-DECLARATOR
@@ -219,7 +315,17 @@ public:
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
         fn_type->is_noexcept = spec_noexcept;
-        auto ptr = wrap_in_pointer(std::move(fn_type));
+        NodePtr ptr = std::move(fn_type);
+        for (PunctuatorId op : declr.ops) {
+            if (op == PunctuatorId::Star) {
+                ptr = wrap_in_pointer(std::move(ptr));
+                continue;
+            }
+            auto ref = fresh(NodeKind::ReferenceType, *ptr, *ptr);
+            ref->punct_id = op;  // stamped: CLAUDE.md `&` vs `&&`
+            ref->children.push_back(std::move(ptr));
+            ptr = std::move(ref);
+        }
 
         // `(*ops[2])(…)` declares an ARRAY of function pointers — wrap
         // the pointer type in one ArrayType per dimension. #620.
@@ -230,7 +336,15 @@ public:
         vd->children.push_back(std::move(ptr));
         // Extract the NameRef out of the `(*name…)` declarator shape.
         vd->children.push_back(std::move(declr.name_parent->children[0]));
-        if (init_idx != SIZE_MAX) {
+        if (brace_init) {
+            Node& b = *p.children[init_idx];
+            auto il = fresh(NodeKind::InitList, b, b);
+            for (auto& c : b.children) {
+                if (!c || is_punct(c.get(), PunctuatorId::Comma)) continue;
+                il->children.push_back(fold_brace_init_element(std::move(c)));
+            }
+            vd->children.push_back(std::move(il));
+        } else if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
         }
         RuleResult r;
@@ -243,7 +357,7 @@ public:
             vd = std::move(modified);
         }
         r.replacement = std::move(vd);
-        if (multi) emit_multi_decl_tail(r, std::move(mods), std::move(base_clone));
+        if (multi) emit_multi_decl_tail(r, p, i, k, std::move(mods), std::move(base_clone));
         return r;
     }
 };
@@ -715,7 +829,7 @@ public:
         RuleResult r;
         r.consumed = k + 1 - i;
         r.replacement = std::move(vd);
-        if (multi) emit_multi_decl_tail(r, std::move(mods), std::move(base_clone));
+        if (multi) emit_multi_decl_tail(r, p, i, k, std::move(mods), std::move(base_clone));
         return r;
     }
 };
@@ -1633,7 +1747,7 @@ public:
         RuleResult r;
         r.consumed = k + 1 - i;
         r.replacement = std::move(vd);
-        if (multi) emit_multi_decl_tail(r, std::move(mods), std::move(base_clone));
+        if (multi) emit_multi_decl_tail(r, p, i, k, std::move(mods), std::move(base_clone));
         return r;
     }
 };

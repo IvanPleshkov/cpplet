@@ -418,6 +418,34 @@ public:
         // The walk and its one-sided rules: rule_helpers.h.
         if (comma_continues_declaration(p, i)) return {};
         if (!tail) return {};
+        // #2733 — the FIRST declarator of the same list when the
+        // declaration's type is a bare name: `T (*p)() = one, x = 2;`
+        // in a template body. `grouped-declarator` claims the single
+        // `T (*p)() = one;` in the skeleton but leaves a list to the
+        // splitter `func-pointer-decl`, which runs after us — so
+        // `T(*p)` folded as a call and the declaration dissolved. At
+        // statement start, `Name (declarator)(…) =` is the declaration
+        // [stmt.ambig] makes it; `f(*p)();` (a `;` after the group) and
+        // `f(*p)(), g();` (a comma expression) stay calls.
+        if ((callee->kind == NodeKind::NameRef
+             || callee->kind == NodeKind::QualifiedName
+             || callee->kind == NodeKind::TemplateId)
+            && is_parenthesised_declarator(tail)
+            // Only where main already read `Name (declarator)(…) = …`
+            // as a declaration: a block / namespace / class body, NOT a
+            // statement header and NOT right after a label's `:` — there
+            // `f(*p)() = 4;` stays the call-and-assign it was.
+            && is_declaration_container(p) && !is_statement_header(p)
+            && !is_punct(peek(p, i, -1), PunctuatorId::Colon)) {
+            const Node* params = peek(p, i, 2);
+            const Node* after = peek(p, i, 3);
+            // Only `=` decides it: after a `,` the group may as well be
+            // a comma expression (`f(*p)(), g();` calls f), so that
+            // shape stays a call.
+            if (params && params->kind == NodeKind::ParenGroup
+                && is_punct(after, PunctuatorId::Assign)
+                && type_starts_statement(p, i)) return {};
+        }
 
         // An intrinsic's argument slots hold type-ids, so neither
         // `paren-expr` (single arg) nor `arg-list` (needs a comma, and

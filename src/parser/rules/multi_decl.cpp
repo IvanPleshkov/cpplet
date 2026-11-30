@@ -26,35 +26,6 @@ const Node* peel_declarator_layers(const Node* t) {
     return t;
 }
 
-// A declarator past the first comma can reach us ALREADY FOLDED AS AN
-// EXPRESSION: `subscript-expr` (178) and `unary-prefix` (210) sit ahead
-// of this rule, and when they ran there was no type to the left of
-// `*p` / `b[3]` to stop them. So `int a = 1, b[3], *p;` shows up as
-// `int a = 1 , SubscriptExpr(b,3) , UnaryOp(*,p)`. Recognise the
-// expression silhouette of a declarator: a `*`/`&` unary and/or
-// subscript chain bottoming out in a NameRef. #489.
-bool is_folded_declarator(const Node* d) {
-    while (d) {
-        if (d->kind == NodeKind::NameRef) return true;
-        if (d->kind == NodeKind::UnaryOp
-            && (d->punct_id == PunctuatorId::Star
-                || d->punct_id == PunctuatorId::Amp)
-            && d->children.size() == 1
-            && d->children[0]) {
-            d = d->children[0].get();
-            continue;
-        }
-        if (d->kind == NodeKind::SubscriptExpr
-            && d->children.size() == 2
-            && d->children[0] && d->children[1]) {
-            d = d->children[0].get();
-            continue;
-        }
-        return false;
-    }
-    return false;
-}
-
 // The head of a PARENTHESISED declarator — the `(*fp)` of
 // `(*fp)(void)`, the `(*ap)` / `(&ra)` of `(*ap)[3]` — always reaches
 // us lifted to `ParenExpr(UnaryOp(*|&, NameRef))`. #567.
@@ -62,13 +33,18 @@ bool is_paren_declarator_head(const Node* d) {
     if (!d || d->kind != NodeKind::ParenExpr || d->children.size() != 1) {
         return false;
     }
+    // #2733 — a CHAIN of ptr-operators, as `func-pointer-decl` takes
+    // it: `(**pp)`, `(&&r)`, `(*&rp)`.
     const Node* inner = d->children[0].get();
-    return inner && inner->kind == NodeKind::UnaryOp
+    if (!inner || inner->kind != NodeKind::UnaryOp) return false;
+    while (inner && inner->kind == NodeKind::UnaryOp
            && (inner->punct_id == PunctuatorId::Star
-               || inner->punct_id == PunctuatorId::Amp)
-           && inner->children.size() == 1
-           && inner->children[0]
-           && inner->children[0]->kind == NodeKind::NameRef;
+               || inner->punct_id == PunctuatorId::Amp
+               || inner->punct_id == PunctuatorId::LogicalAnd)
+           && inner->children.size() == 1) {
+        inner = inner->children[0].get();
+    }
+    return inner && inner->kind == NodeKind::NameRef;
 }
 
 // Peel a `subscript-expr` chain back down to the declarator head:
@@ -98,46 +74,6 @@ void unfold_subscripts(NodePtr decl, std::vector<NodePtr>& out) {
     for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
         out.push_back(std::move(*it));
     }
-}
-
-// Turn the expression silhouette back into `Type NameRef`. The
-// declarator operator NEAREST the name binds tightest, so it is the
-// OUTERMOST type node: `int *p[3]` (array of pointers) folds to
-// `UnaryOp(*, SubscriptExpr(p,3))` and must rebuild as
-// `ArrayType(PointerType(int), 3)`. Walking the expression from the
-// outside in and wrapping `base` at each step produces exactly that
-// nesting — and matches `array-type`'s own multi-dimension order
-// (`int m[3][4]` -> `ArrayType(ArrayType(int,4),3)`).
-//
-// Precondition: `is_folded_declarator(decl.get())`.
-void rebuild_declarator(const Node& base, NodePtr decl,
-                        NodePtr& out_type, NodePtr& out_name) {
-    std::vector<NodePtr> layers;  // outside-in
-    NodePtr cur = std::move(decl);
-    while (cur && cur->kind != NodeKind::NameRef) {
-        NodePtr inner = std::move(cur->children[0]);
-        layers.push_back(std::move(cur));
-        cur = std::move(inner);
-    }
-    NodePtr type = deep_copy(base);
-    for (auto& layer : layers) {
-        if (layer->kind == NodeKind::UnaryOp) {
-            const NodeKind k = (layer->punct_id == PunctuatorId::Star)
-                                   ? NodeKind::PointerType
-                                   : NodeKind::ReferenceType;
-            auto wrap = fresh(k, *type, *layer);
-            wrap->punct_id = layer->punct_id;
-            wrap->children.push_back(std::move(type));
-            type = std::move(wrap);
-        } else {
-            auto wrap = fresh(NodeKind::ArrayType, *type, *layer);
-            wrap->children.push_back(std::move(type));
-            wrap->children.push_back(std::move(layer->children[1]));
-            type = std::move(wrap);
-        }
-    }
-    out_type = std::move(type);
-    out_name = std::move(cur);
 }
 
 // `Type Name1 [= Init1] , Name2 [= Init2] , ... ;` — multi-declarator

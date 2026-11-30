@@ -1557,6 +1557,11 @@ inline std::vector<NodePtr> clone_leading_decl_modifiers(const Node& p,
             case KeywordId::Constinit:
             case KeywordId::Mutable:
             case KeywordId::ThreadLocal:
+            // #2733 — `typedef` is a decl-specifier too ([dcl.typedef]/1):
+            // in `typedef int A, (*F)();` every declarator names a TYPE.
+            // Replayed, it puts `typedef-decl`'s `[typedef, VarDecl]`
+            // window in front of each split-off declarator.
+            case KeywordId::Typedef:
                 is_mod = true;
                 break;
             default:
@@ -2389,6 +2394,78 @@ inline bool match_member_ptr_declarator(const Node& declarator,
     return name_n && name_n->kind == NodeKind::NameRef;
 }
 
+// Shared by `multi-decl` and the fn-ptr / array-pointer splitters of
+// func_pointer.cpp (#2733), which meet the same folded silhouette
+// right after their own comma.
+// A declarator past the first comma can reach us ALREADY FOLDED AS AN
+// EXPRESSION: `subscript-expr` (178) and `unary-prefix` (210) sit ahead
+// of this rule, and when they ran there was no type to the left of
+// `*p` / `b[3]` to stop them. So `int a = 1, b[3], *p;` shows up as
+// `int a = 1 , SubscriptExpr(b,3) , UnaryOp(*,p)`. Recognise the
+// expression silhouette of a declarator: a `*`/`&` unary and/or
+// subscript chain bottoming out in a NameRef. #489.
+inline bool is_folded_declarator(const Node* d) {
+    while (d) {
+        if (d->kind == NodeKind::NameRef) return true;
+        if (d->kind == NodeKind::UnaryOp
+            && (d->punct_id == PunctuatorId::Star
+                || d->punct_id == PunctuatorId::Amp)
+            && d->children.size() == 1
+            && d->children[0]) {
+            d = d->children[0].get();
+            continue;
+        }
+        if (d->kind == NodeKind::SubscriptExpr
+            && d->children.size() == 2
+            && d->children[0] && d->children[1]) {
+            d = d->children[0].get();
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
+// Turn the expression silhouette back into `Type NameRef`. The
+// declarator operator NEAREST the name binds tightest, so it is the
+// OUTERMOST type node: `int *p[3]` (array of pointers) folds to
+// `UnaryOp(*, SubscriptExpr(p,3))` and must rebuild as
+// `ArrayType(PointerType(int), 3)`. Walking the expression from the
+// outside in and wrapping `base` at each step produces exactly that
+// nesting — and matches `array-type`'s own multi-dimension order
+// (`int m[3][4]` -> `ArrayType(ArrayType(int,4),3)`).
+//
+// Precondition: `is_folded_declarator(decl.get())`.
+inline void rebuild_declarator(const Node& base, NodePtr decl,
+                        NodePtr& out_type, NodePtr& out_name) {
+    std::vector<NodePtr> layers;  // outside-in
+    NodePtr cur = std::move(decl);
+    while (cur && cur->kind != NodeKind::NameRef) {
+        NodePtr inner = std::move(cur->children[0]);
+        layers.push_back(std::move(cur));
+        cur = std::move(inner);
+    }
+    NodePtr type = deep_copy(base);
+    for (auto& layer : layers) {
+        if (layer->kind == NodeKind::UnaryOp) {
+            const NodeKind k = (layer->punct_id == PunctuatorId::Star)
+                                   ? NodeKind::PointerType
+                                   : NodeKind::ReferenceType;
+            auto wrap = fresh(k, *type, *layer);
+            wrap->punct_id = layer->punct_id;
+            wrap->children.push_back(std::move(type));
+            type = std::move(wrap);
+        } else {
+            auto wrap = fresh(NodeKind::ArrayType, *type, *layer);
+            wrap->children.push_back(std::move(type));
+            wrap->children.push_back(std::move(layer->children[1]));
+            type = std::move(wrap);
+        }
+    }
+    out_type = std::move(type);
+    out_name = std::move(cur);
+}
+
 // #2646 — the slot right of a declaration's type, when the declarator
 // there is PARENTHESISED: the `(*p)` of `int (*p)()`, the `(*ops[2])`
 // / `(*ops[])` of an array of function pointers, the `(&r)` of
@@ -2441,6 +2518,70 @@ inline bool is_parenthesised_declarator(const Node* d) {
     return true;
 }
 
+// #2733 — is the raw `:` at `colon` the end of a LABEL, so that the
+// next sibling opens a fresh statement? A `case` / `default` label
+// (`left_colon_closes_switch_label`), or an identifier label `L:`
+// whose name itself starts a statement: nothing, a `;` / `{` / `}`, a
+// folded statement or another label's `:` to its left. A ternary's
+// `:` has an expression on its left whose own left is an operand or
+// the `?`, and a bit-field's `:` has a type there — neither matches.
+inline bool colon_closes_label(const Node& p, std::size_t colon) {
+    if (colon == static_cast<std::size_t>(-1)
+        || !is_punct(p.children[colon].get(), PunctuatorId::Colon)) {
+        return false;
+    }
+    if (left_colon_closes_switch_label(p, colon + 1)) return true;
+    const Node* name = peek(p, colon, -1);
+    if (!name || name->kind != NodeKind::NameRef) return false;
+    const Node* before = peek(p, colon, -2);
+    return !before
+        || is_punct(before, PunctuatorId::Semicolon)
+        || is_punct(before, PunctuatorId::LeftBrace)
+        || is_punct(before, PunctuatorId::RightBrace)
+        || is_punct(before, PunctuatorId::Colon)
+        || is_stmt_kind(before->kind);
+}
+
+// Does the type-shaped node at `t` START a statement — past any
+// decl-specifier keywords and `typedef` — so that a parenthesised
+// declarator after it is a declaration by [stmt.ambig]? A container
+// start, a `;` / `{` / `}`, a label's `:` (#2733) or a folded
+// statement opens one; an operator, an operand or a type leaves `t`
+// inside an expression (`x = int(*p), f(1);` is a functional cast).
+// One-sided; the caller restricts the container kind.
+inline bool type_starts_statement(const Node& p, std::size_t t) {
+    if (t == static_cast<std::size_t>(-1)) return false;
+    long back = 1;
+    const Node* b = peek(p, t, -back);
+    // #2733 — `typedef int (*F1)(), (*F2)();` names a type with every
+    // declarator; the keyword opens the statement like `static` does.
+    while (is_declarator_specifier_kw(b) || is_kw(b, KeywordId::Typedef)) {
+        b = peek(p, t, -++back);
+    }
+    if (!b) return true;
+    const bool raw_token = static_cast<int>(b->kind)
+                           <= static_cast<int>(NodeKind::TokenEof);
+    if (!raw_token) return !is_expr_kind(b->kind) && !is_type_kind(b->kind);
+    return is_punct(b, PunctuatorId::Semicolon)
+        || is_punct(b, PunctuatorId::LeftBrace)
+        || is_punct(b, PunctuatorId::RightBrace)
+        // #2733 — the `:` closing a label (`L:`, `case 4:`, `default:`)
+        // ends a statement just as a `;` does.
+        || (is_punct(b, PunctuatorId::Colon)
+            && colon_closes_label(p, index_alive_offset(p, t, -back)));
+}
+
+// The containers a simple-declaration may sit in: a block, namespace
+// or class scope, or the init-statement of an `if` / `switch` / `for`
+// (#2733) — `is_statement_header` (a top-level `;` or a folded
+// statement) tells that group from an argument or parameter list.
+inline bool is_declaration_container(const Node& p) {
+    return p.kind == NodeKind::Block || p.kind == NodeKind::Root
+        || p.kind == NodeKind::NamespaceBody
+        || p.kind == NodeKind::ClassBody
+        || is_statement_header(p);
+}
+
 // Is the node at `i`, which sits right after a `,`, a DECLARATOR of a
 // multi-declarator list rather than an operand of a comma expression?
 // Walk left from the comma to the start of the statement and look for
@@ -2468,9 +2609,7 @@ inline bool is_parenthesised_declarator(const Node* d) {
 // (a post-comma `(*q)[3]`).
 inline bool comma_continues_declaration(const Node& p, std::size_t i) {
     if (i < 3 || !is_punct(peek(p, i, -1), PunctuatorId::Comma)) return false;
-    if (p.kind != NodeKind::Block && p.kind != NodeKind::Root
-        && p.kind != NodeKind::NamespaceBody
-        && p.kind != NodeKind::ClassBody) return false;
+    if (!is_declaration_container(p)) return false;
     // The node we last stepped over, i.e. the one immediately RIGHT of
     // `c`. Seeded with the comma, which is alive by the test above.
     const Node* right = peek(p, i, -1);
@@ -2485,20 +2624,9 @@ inline bool comma_continues_declaration(const Node& p, std::size_t i) {
         if (is_type_kind(c->kind)) {
             if (right->kind == NodeKind::NameRef) return true;
             if (is_parenthesised_declarator(right)) {
-                long back = off + 1;
-                const Node* b = peek(p, i, -back);
-                while (is_declarator_specifier_kw(b)) {
-                    b = peek(p, i, -++back);
+                if (type_starts_statement(p, index_alive_offset(p, i, -off))) {
+                    return true;
                 }
-                if (!b) return true;
-                const bool raw_token = static_cast<int>(b->kind)
-                                       <= static_cast<int>(NodeKind::TokenEof);
-                const bool starts_statement = raw_token
-                    ? (is_punct(b, PunctuatorId::Semicolon)
-                       || is_punct(b, PunctuatorId::LeftBrace)
-                       || is_punct(b, PunctuatorId::RightBrace))
-                    : (!is_expr_kind(b->kind) && !is_type_kind(b->kind));
-                if (starts_statement) return true;
                 // A functional cast inside an initialiser —
                 // `int a = int(*pi), (*q)();` — keep walking: the
                 // declaration's own `Type Name` is further left.

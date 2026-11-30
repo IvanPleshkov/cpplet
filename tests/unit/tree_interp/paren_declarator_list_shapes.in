@@ -1,0 +1,70 @@
+// #2733 — a parenthesised declarator anywhere in an init-declarator-list
+// declares its name ([dcl.decl.general]/1, /4): a reference to function,
+// a pointer to pointer to function, a braced initialiser, after a label,
+// in an if / for init-statement, in a typedef, in a template body — and
+// a folded `*z` declarator after a function-pointer declarator.
+int one() { return 1; }
+int two() { return 2; }
+int h() { return 7; }
+int (*gp)() = h;
+
+typedef int (*F1)(), (*F2)();
+typedef int (*F3)(), I3;
+typedef int I4, (*F4)();
+typedef int I5, *P5;
+
+struct Calls { int n = 0; Calls& operator()() { ++n; return *this; } };
+Calls cobj;
+Calls& f(int*) { return cobj; }
+
+template<class T> int t1() { T (*p)() = one, x = 2; return p() + x; }
+template<class T> int t2() { T x = 2, (*p)() = one; return p() + x; }
+template<class T> int t3() { T (*p)() = one, (*q)() = two; return p() + q(); }
+
+int main() {
+    { int (&r)() = one, x = 3;
+      if (r() != 1 || x != 3) return 50; }               // 50: ref first
+    { int x = 1, (&r)() = h;
+      if (r() != 7 || x != 1) return 51; }               // 51: ref second
+    { int (&r)() = h, (&s)() = two;
+      if (r() != 7 || s() != 2) return 52; }             // 52: two refs
+    { int (*p)() = h, *z = nullptr;
+      if (p() != 7 || z) return 53; }                    // 53: folded `*z`
+    { int (*p)() = &h, *z = nullptr, w = 5;
+      if (p() != 7 || z || w != 5) return 54; }          // 54: same, late init
+    { int (**pp)() = &gp, x = 1;
+      if ((*pp)() != 7 || x != 1) return 55; }           // 55: `**` first
+    { int x = 1, (**pp)() = &gp;
+      if ((*pp)() != 7 || x != 1) return 56; }           // 56: `**` second
+    { int (*p)() = one, (*q)(){two};
+      if (p() != 1 || q() != 2) return 57; }             // 57: braced init
+    { goto L;
+      L: int (*p)() = one, (*q)() = two;
+      if (p() != 1 || q() != 2) return 58; }             // 58: after a label
+    switch (4) {
+      case 4: int (*p)() = one, (*q)() = two;
+        if (p() != 1 || q() != 2) return 59;             // 59: after `case`
+    }
+    if (int (*p)() = one, (*q)() = two; p) {
+        if (q() != 2) return 60;                         // 60: if init
+    } else return 61;                                    // 61: if condition
+    int s = 0;
+    for (int (*p)() = one, (*q)() = two; s < 1; ++s)
+        if (p() + q() != 3) return 62;                   // 62: for init
+    if (s != 1) return 63;                               // 63: for ran once
+    { F1 a = one; F2 b = two;
+      if (a() != 1 || b() != 2) return 64; }             // 64: typedef list
+    { F3 a = one; I3 k = 3;
+      if (a() != 1 || k != 3) return 65; }               // 65: typedef, then plain
+    { I4 m = 3; F4 k = two;
+      if (m != 3 || k() != 2) return 66; }               // 66: typedef, plain first
+    { int v = 4; I5 i = 3; P5 pv = &v;
+      if (i + *pv != 7) return 67; }                     // 67: `typedef int A, *B;`
+    if (t1<int>() != 3) return 68;                       // 68: template, ptr first
+    if (t2<int>() != 3) return 69;                       // 69: template, ptr second
+    if (t3<int>() != 3) return 70;                       // 70: template, two ptrs
+    { int z = 0;
+      f(&z)();
+      if (cobj.n != 1) return 71; }                      // 71: `f(*p)();` still a call
+    return 42;
+}
