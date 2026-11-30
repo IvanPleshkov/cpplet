@@ -13147,11 +13147,19 @@ void resolve_member_call(SymbolTable& st,
     // `fun_` is a class-typed Field on the receiver (the lambda
     // stored inside `transform_view`). When the lookup found a
     // Variable (Field) but no Function, re-target the call through
-    // that Variable's class type's `operator()`. Mirrors the
-    // callable-object dispatch in `resolve_callee` (lines ~2841)
-    // but on the MemberAccess-callee path. Source: every range-
-    // adaptor view's iterator dereference shape.
+    // that Variable's class type's `operator()`. The callable-object
+    // dispatch of `resolve_callee` on the MemberAccess-callee path,
+    // through the same collector (`collect_call_operators_of_type`)
+    // since #2737. Source: every range-adaptor view's iterator
+    // dereference shape.
     bool went_field_callable_object = false;
+    // #2737 — the field's object type, as the shared collector and the
+    // outer-instance helper both read it (`decltype(l) f;` resolved to
+    // the closure / class type it denotes; `field_decltype_keep` owns
+    // that node for the rest of the call).
+    const Node* field_callable_type = nullptr;
+    const Scope* field_callable_from = nullptr;
+    NodePtr field_decltype_keep;
     if (member_fns.empty() && !is_dtor_call) {
         for (const Declaration* d : *hit) {
             if (d->kind != DeclKind::Variable) continue;
@@ -13169,78 +13177,32 @@ void resolve_member_call(SymbolTable& st,
                    && !t->children.empty()) {
                 t = t->children[0].get();
             }
+            const Scope* from = d->owning_scope ? d->owning_scope : scope;
+            // #2737 — a field declared `decltype(l) f;` (the way a
+            // closure type is named outside a template) carries no
+            // class name to look up: ask the decltype for the type it
+            // denotes, from the field's own scope, as the variable
+            // `decltype` arm of `infer_type` does (#2031).
+            NodePtr decltype_type;
+            if (t && t->kind == NodeKind::DecltypeExpr
+                && !tree_has_dependent_name_ref(*t)) {
+                decltype_type = infer_decltype_type(*t, st, from, &registry);
+                t = decltype_type.get();
+            }
             if (!t) continue;
-            // Lookup path from the type slot.
-            std::vector<std::string_view> tpath;
-            const Node* head_for_pin = nullptr;
-            if (t->kind == NodeKind::NameRef) {
-                tpath.push_back(t->text);
-                head_for_pin = t;
-            } else if (t->kind == NodeKind::TemplateId
-                       && !t->children.empty() && t->children[0]) {
-                head_for_pin = t->children[0].get();
-                if (head_for_pin->kind == NodeKind::QualifiedName
-                    && !head_for_pin->children.empty()
-                    && head_for_pin->children.back()) {
-                    head_for_pin = head_for_pin->children.back().get();
-                }
-                if (head_for_pin->kind == NodeKind::NameRef) {
-                    tpath.push_back(head_for_pin->text);
-                }
-            } else if (t->kind == NodeKind::QualifiedName) {
-                for (const auto& c : t->children) {
-                    if (c && c->kind == NodeKind::NameRef) {
-                        tpath.push_back(c->text);
-                    }
-                }
-                if (!t->children.empty() && t->children.back()) {
-                    head_for_pin = t->children.back().get();
-                }
-            }
-            const Declaration* pinned_type = nullptr;
-            if (head_for_pin
-                && head_for_pin->resolved_decl
-                && head_for_pin->resolved_decl->kind == DeclKind::Type
-                && head_for_pin->resolved_decl->introduced_scope) {
-                pinned_type = head_for_pin->resolved_decl;
-            }
-            if (tpath.empty() && !pinned_type) continue;
-            LookupRequest tr;
-            tr.path = tpath;
-            tr.from_scope = (d->owning_scope ? d->owning_scope : scope);
-            tr.kind = LookupKind::Ordinary;
-            LookupResult tres = pinned_type ? LookupResult{}
-                                            : lookup(st, tr);
-            if (pinned_type) {
-                tres.candidates.push_back(
-                    const_cast<Declaration*>(pinned_type));
-            }
-            const Declaration* fcls = nullptr;
-            for (const Declaration* cand : tres.candidates) {
-                if (cand->kind == DeclKind::Type
-                    && cand->introduced_scope) {
-                    fcls = cand;
-                    break;
-                }
-            }
-            if (!fcls) continue;
-            const Scope* fcls_scope = fcls->introduced_scope;
-            if (fcls_scope->kind != ScopeKind::Class) {
-                for (Scope* child : fcls_scope->children) {
-                    if (child && child->kind == ScopeKind::Class) {
-                        fcls_scope = child;
-                        break;
-                    }
-                }
-            }
-            const auto* op_hit = fcls_scope->find_direct(
-                std::string_view("operator()"));
-            if (!op_hit) continue;
-            for (Declaration* op : *op_hit) {
-                if (op->kind == DeclKind::Function) member_fns.push_back(op);
-            }
-            if (!member_fns.empty()) {
+            // #2737 — [over.call.object]/1 asks only for the class type
+            // of the object: collect its `operator()` set with the ONE
+            // collector a named object's call uses (#1052) — for a
+            // class-template instance (`W<int> f;`) that is the FILED
+            // instance's member scope, so the pick's template_decl is the
+            // instance member a named `W<int> w; w(41L)` also deduces
+            // from, and both reach one specialisation (one key, one body).
+            if (collect_call_operators_of_type(st, t, from, &registry,
+                                               member_fns)) {
                 went_field_callable_object = true;
+                field_callable_type = t;
+                field_callable_from = from;
+                field_decltype_keep = std::move(decltype_type);
                 break;
             }
         }
@@ -13400,10 +13362,29 @@ void resolve_member_call(SymbolTable& st,
     //   * register the new method instance in the substituted
     //     class's scope so `collect_functions` can pick up
     //     `owning_class` for the `this` parameter.
-    const Declaration* outer_class_inst = nested_template_receiver
-        && class_scope && class_scope->owning_decl
-        && !class_scope->owning_decl->is_template ? class_scope->owning_decl : nullptr;
-    if (!outer_class_inst && pick.template_decl && base.kind == NodeKind::TemplateId) {
+    //
+    // #2737 — a field-as-callable pick is a member of the FIELD's
+    // class, not of the receiver's ([over.call.object]/1: `h.f(41L)`
+    // calls `h.f.operator()(41L)`). The receiver's instance (`H<G>`
+    // for `h`) is the wrong outer: binding the field's template
+    // `operator()` into it filed a decoy `H<G>::operator()<long>` and
+    // left the call unpinned. The outer is the instance the FIELD's
+    // type names (`W<int>` for a `W<int> f;`), the one
+    // `call_operator_for_object_call` uses for a named object — null
+    // for a non-template class or a closure.
+    const Declaration* outer_class_inst = nullptr;
+    if (went_field_callable_object) {
+        if (pick.template_decl && field_callable_type) {
+            outer_class_inst = outer_class_instance_of_type(
+                st, registry, field_callable_type, field_callable_from);
+        }
+    } else if (nested_template_receiver && class_scope
+               && class_scope->owning_decl
+               && !class_scope->owning_decl->is_template) {
+        outer_class_inst = class_scope->owning_decl;
+    }
+    if (!outer_class_inst && !went_field_callable_object
+        && pick.template_decl && base.kind == NodeKind::TemplateId) {
         // Spell the receiver type's canonical name and look it up
         // in the registry. cpplet's canonical naming strips the
         // namespace prefix (`vector<int, allocator<int>>`, not

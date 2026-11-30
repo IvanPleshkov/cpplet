@@ -1,0 +1,27 @@
+// #2737 — a data member whose type is named by `decltype` (a class-template
+// instance, a class, a variable of instance type, a local closure) is
+// callable through its member-template `operator()` ([over.call.object]/1).
+template <class U> struct W {
+    U base;
+    template <class T> T operator()(T x) const { return x + T(base); }
+};
+struct G { template <class T> T operator()(T x) const { return x + 1; } };
+G make_g() { return {}; }
+W<int> wi{2};
+struct N1 { decltype(W<int>{}) f; };
+struct N2 { decltype(make_g()) f; };
+struct N3 { decltype(wi) f; };
+int main() {
+    auto l = [](auto x) { return x * 2; };
+    struct L { decltype(l) f; };
+    N1 n1{{2}};
+    if (n1.f(40L) != 42) return 50;   // 50: decltype(W<int>{})
+    N2 n2{};
+    if (n2.f(41L) != 42) return 51;   // 51: decltype(make_g())
+    N3 n3{{2}};
+    if (n3.f(40L) != 42) return 52;   // 52: decltype(wi)
+    L ll{l};
+    if (ll.f(21L) != 42) return 53;   // 53: decltype of a local generic lambda
+    if (wi(40L) != 42) return 54;     // 54: the named object, same specialisation
+    return 42;
+}

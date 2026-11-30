@@ -1,0 +1,35 @@
+// #2737 — one member-template `operator()` specialisation reached by a
+// named object and through a data member ([over.call.object]/1:
+// `h.f(1L)` is `h.f.operator()(1L)`) is ONE function: its static local
+// is shared, so the counts interleave. A class-template field type
+// (`W<T> f;` in a template holder, `W<int> f;` in a plain one), a plain
+// class and a closure type all reach the same specialisation as the
+// named object of that type.
+template <class U> struct W {
+    U base;
+    template <class T> int operator()(T) const { static int n = 0; return ++n; }
+};
+template <class T> struct H { W<T> f; };
+struct HW { W<long> f; };
+struct G { template <class T> int operator()(T) const { static int n = 0; return ++n; } };
+template <class L> struct HL { L f; };
+int main() {
+    H<int> h{{2}};
+    W<int> w{2};
+    if (w(1L) != 1) return 50;      // 50: named W<int>
+    if (h.f(1L) != 2) return 51;    // 51: same W<int>::operator()<long> via H<int>::f
+    if (w(1L) != 3) return 52;      // 52: and back through the named object
+    G g;
+    HL<G> hl{};
+    if (g(1L) != 1) return 53;      // 53: named G
+    if (hl.f(1L) != 2) return 54;   // 54: same G::operator()<long> via HL<G>::f
+    W<long> wl{};
+    HW hw{};
+    if (wl(1) != 1) return 55;      // 55: named W<long>, T = int
+    if (hw.f(1) != 2) return 56;    // 56: same specialisation via non-template HW::f
+    auto l = [](auto) { static int n = 0; return ++n; };
+    HL<decltype(l)> hc{l};
+    if (l(1L) != 1) return 57;      // 57: named closure
+    if (hc.f(1L) != 2) return 58;   // 58: same closure operator()<long> via a field
+    return 42;
+}

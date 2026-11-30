@@ -1,0 +1,52 @@
+// #2737 — [over.call.object]/1: `h.f(args)` with `f` a data member of
+// class type calls `h.f.operator()(args)`; when that `operator()` is a
+// member function template (a generic lambda's, a user functor's) its
+// specialisation is deduced from the arguments — whatever the holder.
+auto gl = [](auto x) { return x + 1; };
+
+struct G {
+    template <class T> T operator()(T x) const { return x + 1; }
+};
+
+template <class U> struct W {
+    U base;
+    template <class T> T operator()(T x) const { return x + T(base); }
+};
+
+template <class L> struct H { L f; };
+
+struct N { decltype(gl) f; };
+
+template <class L> struct HW { W<L> f; };
+
+int main() {
+    auto l = [](auto x) { return x + 1; };
+    // 50: a generic lambda in a class-template holder.
+    H<decltype(l)> h{l};
+    long r = h.f(41L);
+    if (r != 42) return 50;
+    // 51: a functor with a template operator() in a class-template holder.
+    H<G> hg{};
+    long rg = hg.f(41L);
+    if (rg != 42) return 51;
+    // 52: a namespace-scope generic lambda named by decltype in a
+    // non-template holder.
+    N n{gl};
+    long rn = n.f(41L);
+    if (rn != 42) return 52;
+    // 53: the same call through a pointer to the holder.
+    H<G>* p = &hg;
+    if (p->f(20) != 21) return 53;
+    // 54: a class-template functor in a class-template holder — the
+    // operator() template is a member of W<int>, not of HW<int>.
+    HW<int> hw{{2}};
+    if (hw.f(40L) != 42L) return 54;
+    // 55: two different specialisations through the same member.
+    if (h.f(1.5) != 2.5) return 55;
+    // 56: a capturing generic lambda.
+    int k = 40;
+    auto c = [k](auto x) { return x + k; };
+    H<decltype(c)> hc{c};
+    if (hc.f(2) != 42) return 56;
+    return 42;
+}
