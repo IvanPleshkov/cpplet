@@ -1,0 +1,49 @@
+// #2719 — an array whose initializer is a braced list of NESTED braced
+// lists, in a default member initializer, a static member and at
+// namespace scope: each nested list initialises one element against
+// the element type ([dcl.init.aggr]/4.2, /16) — an aggregate element
+// member-wise, a class with a constructor through it, a sub-array
+// element-wise. Before, the nested lists were lowered with no target
+// type and became a "multi-element brace-init" Placeholder.
+struct P { int a, b; };
+struct Q { int a, b; Q(int x, int y) : a(x * 10), b(y * 10) {} };
+struct E { int v; E() : v(9) {} E(int x) : v(x) {} };
+struct S1 { P data[2] = {{1, 2}, {3, 4}}; };
+struct S2 { P data[2]{{1, 2}, {3, 4}}; };
+struct S3 { P data[2] = {{1, 2}}; };
+struct S4 { P data[2] = {{1, 2}, {3, 4}}; int k; S4() : k(5) {} };
+struct S5 { Q data[2] = {{1, 2}, {3, 4}}; };
+struct S6 { static constexpr P data[2] = {{1, 2}, {3, 4}}; };
+struct S7 { int data[2][2] = {{1, 2}, {3, 4}}; };
+struct S8 { float f[2] = {0.5, 1}; double d[2] = {1, 2}; };
+struct S9 { E e[3] = {{4}, {}}; };
+struct S10 { int base = 7; P data[2] = {{base, base + 1}, {}}; };
+P g[2] = {{1, 2}, {3, 4}};
+Q gq[2] = {{1, 2}, {3, 4}};
+int main() {
+    // 50: `=` form, aggregate elements
+    S1 s1; if (s1.data[0].a != 1 || s1.data[1].b != 4) return 50;
+    // 51: direct-list form, no `=`
+    S2 s2; if (s2.data[0].b != 2 || s2.data[1].a != 3) return 51;
+    // 52: one nested list, the rest value-initialised
+    S3 s3; if (s3.data[0].a != 1 || s3.data[1].a != 0 || s3.data[1].b != 0) return 52;
+    // 53: the enclosing class has a user constructor
+    S4 s4; if (s4.data[1].b != 4 || s4.k != 5) return 53;
+    // 54: element class with a constructor Q(int, int)
+    S5 s5; if (s5.data[0].a != 10 || s5.data[1].b != 40) return 54;
+    // 55: static constexpr member
+    if (S6::data[1].a != 3) return 55;
+    // 56: two-dimensional scalar array member
+    S7 s7; if (s7.data[1][0] != 3 || s7.data[0][1] != 2) return 56;
+    // 57: element arithmetic conversion still applied (#1834 #1862)
+    S8 s8; if (s8.f[0] != 0.5f || s8.f[1] != 1.0f || s8.d[1] != 2.0) return 57;
+    // 58: `{4}` / `{}` / unreached element of a class with constructors
+    S9 s9; if (s9.e[0].v != 4 || s9.e[1].v != 9 || s9.e[2].v != 9) return 58;
+    // 59: a nested list naming a sibling member
+    S10 s10; if (s10.data[0].a != 7 || s10.data[0].b != 8 || s10.data[1].a != 0) return 59;
+    // 60: namespace-scope array of aggregates
+    if (g[1].b != 4) return 60;
+    // 61: namespace-scope array of a class with a constructor
+    if (gq[1].a != 30) return 61;
+    return 42;
+}

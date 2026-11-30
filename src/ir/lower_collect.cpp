@@ -6916,21 +6916,23 @@ void Lowerer::lower_member_initializers() {
                 && field_t
                 && field_t->kind == TypeKind::Array
                 && ast->kind == NodeKind::InitList) {
-                auto arr = make_node(IrKind::Construct, *ast);
-                arr->type = field_t;
-                arr->class_ref = nullptr;
-                for (const auto& elem : ast->children) {
-                    if (!elem) continue;
-                    // #1834 #1862 — the element's implicit arithmetic
-                    // conversion (`float a[2] = {0.1, 0.2};`, `double
-                    // a[2] = {1, 2};`).
-                    auto elem_ir = promote_integral_if_needed(
-                        field_t->array.elem, to_rvalue(lower_expr(*elem)),
-                        *elem);
-                    if (!elem_ir) { arr.reset(); break; }
-                    arr->children.push_back(std::move(elem_ir));
-                }
-                if (arr) ir = std::move(arr);
+                // #2719 — the namespace-scope array's value builder
+                // (`build_array_value`, lower_stmt.cpp): a nested
+                // braced list is lowered against the ELEMENT type — a
+                // sub-array's own clauses (`int d[2][2] = {{1, 2}, {3,
+                // 4}};`), a class element's aggregate or constructor
+                // initialisation (`P d[2] = {{1, 2}, {3, 4}};`) — with
+                // brace elision into a sub-array ([dcl.init.aggr]/16),
+                // every clause through the #924/#1046 ownership and
+                // conversion funnel (#1834 #1862 arithmetic included),
+                // and an unreached class element value-initialised by
+                // its default constructor ([dcl.init.aggr]/5). This
+                // leg used to lower each clause with no target type,
+                // so a nested list became the "multi-element
+                // brace-init" Placeholder that trapped when the object
+                // was built.
+                std::size_t clause_pos = 0;
+                ir = build_array_value(*ast, clause_pos, field_t, *ast);
             }
             if (!ir) {
                 // #1834 #1862 — `float m = 0.1;` / `double d = 3;` /

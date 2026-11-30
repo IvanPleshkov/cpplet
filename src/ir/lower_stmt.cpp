@@ -1,6 +1,7 @@
 #include "ir/lower_internal.h"
 
 #include <algorithm>
+#include <functional>
 
 #include "ir/callable_select.h"
 #include "semantics/aggregate.h"
@@ -3846,6 +3847,61 @@ IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
             // A braced sub-list: its own clauses, from its first.
             std::size_t sub_pos = 0;
             out->children.push_back(build_array_value(*clause, sub_pos, elem, *clause));
+            continue;
+        }
+        // #2719 — a braced sub-list for a CLASS element
+        // ([dcl.init.aggr]/4.2: the element is copy-initialised from
+        // its own initializer-clause, i.e. list-initialised). Plain
+        // `lower_expr` on an `InitList` has no target type and
+        // answered the "multi-element brace-init" Placeholder, so
+        // `P g[2] = {{1, 2}, {3, 4}};` (namespace scope, a static
+        // member) and the default member initializer that routes here
+        // trapped. The element type is in hand: a list that is
+        // constructor selection ([over.match.list]) builds the
+        // ctor-running `Construct` every function-less initialiser
+        // uses (`build_global_ctor_construct`, as for the unreached
+        // tail below); otherwise it is aggregate initialisation
+        // (`lower_aggregate_element` -> `lower_class_construct`).
+        // Phase 1 (an `initializer_list` constructor) has a
+        // per-context builder this value walk cannot pick, so it stays
+        // a loud refusal rather than a positional call.
+        if (clause->kind == NodeKind::InitList && elem
+            && elem->kind == TypeKind::Struct && elem->class_def) {
+            Class* ec = elem->class_def;
+            Class* il_cls = nullptr;
+            IrNodePtr ir;
+            // A designated initializer anywhere in the clause stays a loud
+            // refusal: the static value route packs an omitted member's
+            // null slot positionally (`{.b = 9}` would store 9 into `a`),
+            // a pre-existing defect of that route — refusing keeps the
+            // prefix's loud answer instead of a silent wrong value.
+            std::function<bool(const Node&)> has_designator =
+                [&](const Node& n) {
+                    if (n.kind == NodeKind::DesignatedInit) return true;
+                    for (const auto& c : n.children)
+                        if (c && has_designator(*c)) return true;
+                    return false;
+                };
+            if (has_designator(*clause)) {
+                ir = placeholder(*clause, "array element: designated "
+                                          "initializer in a static or member "
+                                          "initializer not yet supported");
+            } else if (select_il_ctor(ec, *clause, /*arg_types=*/nullptr, il_cls)) {
+                ir = placeholder(*clause, "array element: initializer_list "
+                                          "constructor in a static or member "
+                                          "initializer not yet supported");
+            } else if (list_init_needs_call(ec, *clause)) {
+                std::vector<const Node*> args;
+                for (const auto& a : clause->children)
+                    if (a) args.push_back(a.get());
+                ir = build_global_ctor_construct(*clause, elem, args);
+            } else {
+                ir = lower_aggregate_element(*clause, elem, /*decl_type=*/nullptr);
+            }
+            if (!ir)
+                ir = placeholder(*clause, "array element: braced list for a "
+                                          "class element not lowered");
+            out->children.push_back(std::move(ir));
             continue;
         }
         // #924 / #1046 — an element through the ownership funnel (see
