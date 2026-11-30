@@ -1,0 +1,6 @@
+<unknown>:12:1: error: deduced return type of 'half' does not satisfy its type-constraint 'Int'
+<unknown>:17:5: error: deduced type of 'a' does not satisfy its type-constraint 'Int'
+<unknown>:18:5: error: deduced type of 'p' does not satisfy its type-constraint 'Ptr'
+<unknown>:19:5: error: deduced type of 'r' does not satisfy its type-constraint 'Int'
+<unknown>:20:5: error: deduced type of 's' does not satisfy its type-constraint 'SameAs'
+<unknown>:22:5: error: deduced type of 'f' does not satisfy its type-constraint 'SameAs'

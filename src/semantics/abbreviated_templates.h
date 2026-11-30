@@ -29,6 +29,15 @@ class SymbolTable;
 // as an ordinary template.
 void abbreviate_function_templates(SymbolTable& st, Node& root);
 
+// #2723 — the other placeholder positions: a `C auto` / `C
+// decltype(auto)` typing a VarDecl or a FuncDef / FuncDecl return is
+// rewritten to the bare `auto` (`BuiltinType auto`) whose ONE child is
+// the type-constraint (`C`, `ns::C` or `C<X>`), so deduction reads the
+// slot as any `auto` and resolve_auto checks the constraint on the
+// deduced type. Parameters are left to the pass above. Runs before
+// `lower_lambdas`, so a closure body is rewritten too.
+void unconstrain_declared_placeholders(Node& root);
+
 // The pass's step for ONE declaration, for a function built after the
 // pass ran: instantiate.cpp's per-instance closure (`synthesize_for_
 // lambda`) copies a generic lambda's `auto` parameters out of the

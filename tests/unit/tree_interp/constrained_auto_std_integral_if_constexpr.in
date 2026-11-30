@@ -1,0 +1,27 @@
+// #2723: the idiomatic C++20 pattern — a `std::integral auto` inside the
+// `if constexpr (std::integral<T>)` branch — is valid for a T that is not
+// integral, because the branch is discarded and never instantiated
+// ([stmt.if]/2). The taken branch still deduces and runs.
+#include <concepts>
+
+template <class T> int g(T t) {
+    if constexpr (std::integral<T>) { std::integral auto y = t; return y; }
+    else return 42;
+}
+
+template <class T> struct Box {
+    T v;
+    int get() const { std::integral auto y = v; return y; }   // never used
+    int ok() const { return 42; }
+};
+
+int main() {
+    if (g(2.5) != 42) return 50;                     // 50: discarded
+    if (g(7) != 7) return 51;                        // 51: taken
+    Box<double> b{1.5};
+    if (b.ok() != 42) return 52;                     // 52: unused member
+    int w = 41;
+    std::same_as<int&> auto&& r = w;                 // T = int&
+    ++r;
+    return w;                                        // 42
+}

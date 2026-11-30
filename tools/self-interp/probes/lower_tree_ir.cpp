@@ -12,11 +12,12 @@
 // needs; every other pass is a no-op on it:
 //   - stamp_tu_order: not called — a single TU keeps tu_index 0 (the
 //     default), which is what stamp_tu_order would write.
-//   - parser_rescue / merge_out_of_line_template_members / lower_lambdas /
+//   - parser_rescue / merge_out_of_line_template_members /
+//     unconstrain_declared_placeholders / lower_lambdas /
 //     derive_comparison_ops / abbreviate_function_templates /
 //     fold_noexcept_operator / desugar_range_for_loops / expand_template_for
 //     / synth_coroutine_frames: no rescue shape, no out-of-line member, no
-//     lambda, no defaulted <=>, no `auto` parameter, no noexcept(expr), no
+//     constrained placeholder, no lambda, no defaulted <=>, no `auto` parameter, no noexcept(expr), no
 //     range-for, no template for, no coroutine.
 //   - build_scopes: CALLED (every later pass reads the SymbolTable).
 //   - rewrite_array_range_fors / bind_capture_types /
@@ -37,7 +38,7 @@
 //   - resolve_auto_types / resolve_capture_auto_types: no `auto`.
 //   - resolve_overloads: CALLED once (hop 0 pins f(1)); the fixpoint's
 //     second hop would report no progress.
-//   - report_unviable_calls / the CORO segment / the member-alias cycle
+//   - report_unviable_calls / report_unsatisfied_placeholders / the CORO segment / the member-alias cycle
 //     drain: diagnostics only / no coroutine.
 //   - mark_dependent_names#final / fold_intrinsics#final /
 //     evaluate_if_constexpr#final / mark_superseded_pattern_closures:

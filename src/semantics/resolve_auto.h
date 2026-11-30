@@ -109,6 +109,23 @@ NodePtr strip_reference_pattern_cv(const Node& pattern, NodePtr referent,
 // cannot keep the loop alive spuriously.
 int resolve_auto_types(SymbolTable& st, Node& root);
 
+// #2723 — every `C auto` variable / return whose deduced type the walk
+// above proved NOT to satisfy `C` ([dcl.type.auto.deduct]/2), as an
+// error in `diagnostics` (one per declaration); clears the record.
+// Drained once the resolve fixpoint has converged, like
+// `report_unviable_calls`. ONE-SIDED: only declarations in NON-TEMPLATE
+// code of the main tree are checked — never a template primary, an
+// instance tree (a discarded `if constexpr` branch, an unused member of
+// a class-template instance) or a re-entrant `infer_auto_return_type`
+// query — and a forwarding `C auto&&` is checked with `U&` for an
+// lvalue initializer ([temp.deduct.call]/3).
+class Diagnostics;
+void report_unsatisfied_placeholders(Diagnostics& diagnostics);
+// #291 — drops records a previous compilation in this process left
+// behind (a stop stage before the drain, the non-convergence exit, or a
+// late resolve walk after it); called at the start of run_pipeline.
+void reset_resolve_auto_process_state();
+
 // CB-63 — same auto-deduction walk, plus a second pass over every
 // instance tree in the registry. Required for `auto`-typed locals
 // inside template-function instances: the substituted instance

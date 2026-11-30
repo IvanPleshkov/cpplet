@@ -1,0 +1,24 @@
+// #2723: the deduced type of a constrained placeholder must satisfy its
+// type-constraint ([dcl.type.auto.deduct]/2). Each declaration below is
+// ill-formed and is diagnosed; the program never runs. The check is
+// one-sided: it reads non-template code only, so the ill-formed
+// `pick(2.0)` instance is NOT diagnosed (a template's declaration may sit
+// in a discarded branch or an unused member; see
+// constrained_auto_unreached_and_forwarding), and `pick(1)` is silent.
+template <class T> concept Int = __is_same(T, int);
+template <class T> concept Ptr = __is_pointer(T);
+namespace ns { template <class T, class U> concept SameAs = __is_same(T, U); }
+
+Int auto half(double v) { return v / 2; }
+
+template <class T> int pick(T v) { Int auto x = v; return x; }
+
+int main() {
+    Int auto a = 1.5;
+    Ptr auto p = 3;
+    const Int auto& r = 'c';
+    ns::SameAs<long> auto s = 4;
+    int v = 0;
+    ns::SameAs<int> auto&& f = v;
+    return half(4.0) + a + p + r + s + f + pick(1) + pick(2.0);
+}

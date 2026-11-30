@@ -7,6 +7,7 @@
 
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
+#include "semantics/constraint.h"
 #include "semantics/deduce.h"
 #include "semantics/desugar_tuple_like_bindings.h"
 #include "semantics/overload.h"
@@ -14,8 +15,11 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
+#include "diagnostics/diagnostics.h"
 
+#include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -23,6 +27,153 @@ namespace {
 
 using ast_helpers::is_auto_builtin;   // #1052 D1 — one definition
 using ast_helpers::is_decltype_auto;  // #1052 D1 — one definition
+
+// #2723 — a placeholder's type-constraint whose deduced type provably
+// does not satisfy it ([dcl.type.auto.deduct]/2). Collected during the
+// resolve fixpoint (which has no Diagnostics sink) and drained by
+// `report_unsatisfied_placeholders` once it converged.
+struct UnsatisfiedPlaceholder {
+    DiagnosticLocation loc;
+    std::string message;
+};
+thread_local std::vector<UnsatisfiedPlaceholder> g_unsatisfied_placeholders;
+
+// #2723 — the check is ONE-SIDED: it runs only while the walk is in
+// NON-TEMPLATE code of the main tree. Inside a templated entity the
+// declaration may never be instantiated — a discarded `if constexpr
+// (C<T>)` branch whose condition is still undecided when this walk
+// runs ([stmt.if]/2), a member of a class-template instance nobody
+// odr-uses ([temp.inst]/11, which cpplet's eager member instantiation
+// still deduces) — and this walk cannot tell a reached instance body
+// from one of those. So every instance tree, every TemplateDecl
+// subtree of the main tree and every re-entrant return-type query
+// (`infer_auto_return_type`, asked from deduce.cpp about any function)
+// runs with the flag OFF. Silence there is not validity.
+thread_local bool g_check_placeholders = false;
+
+struct PlaceholderCheckScope {
+    bool saved;
+    explicit PlaceholderCheckScope(bool on) : saved(g_check_placeholders) {
+        g_check_placeholders = on;
+    }
+    ~PlaceholderCheckScope() { g_check_placeholders = saved; }
+    PlaceholderCheckScope(const PlaceholderCheckScope&) = delete;
+    PlaceholderCheckScope& operator=(const PlaceholderCheckScope&) = delete;
+};
+
+// The `auto` a placeholder slot deduces into, under its cv / ref /
+// pointer wrappers or inside `decltype(auto)`; null when none.
+const Node* placeholder_anchor(const Node& t) {
+    if (is_auto_builtin(t)) return &t;
+    if (is_decltype_auto(t)) return t.children[0].get();
+    if ((t.kind == NodeKind::ReferenceType
+         || t.kind == NodeKind::QualifiedType
+         || t.kind == NodeKind::PointerType)
+        && !t.children.empty() && t.children[0]) {
+        return placeholder_anchor(*t.children[0]);
+    }
+    return nullptr;
+}
+
+// A cv-free `auto&&` slot directly over its anchor: a FORWARDING
+// reference ([dcl.spec.auto.deduct]/4 -> [temp.deduct.call]/3), whose
+// placeholder deduces `U&` from an lvalue and `U` from an rvalue.
+bool is_forwarding_placeholder(const Node& t) {
+    return t.kind == NodeKind::ReferenceType
+        && t.punct_id == PunctuatorId::LogicalAnd
+        && !t.children.empty() && t.children[0]
+        && is_auto_builtin(*t.children[0]);
+}
+
+// `U&`, spelled the way the parser writes an lvalue reference.
+NodePtr lvalue_reference_to(const Node& u) {
+    auto ref = std::make_unique<Node>();
+    ref->kind = NodeKind::ReferenceType;
+    ref->punct_id = PunctuatorId::Amp;
+    ref->start_loc = u.start_loc;
+    ref->end_loc = u.end_loc;
+    ref->children.push_back(deep_copy(u));
+    return ref;
+}
+
+enum class PlaceholderVerdict { Satisfied, Unsatisfied, Unknown };
+
+// The type-constraint `unconstrain_declared_placeholders`
+// (abbreviated_templates.h) left as the `auto` anchor's one child,
+// evaluated for the type `t` the placeholder deduced: `C<t, args...>`
+// ([temp.param]/4's form for a type-constraint). An undecided or
+// still-dependent concept-id is Unknown and fails open, like every
+// other constraint walk. `cname` receives the concept's name.
+PlaceholderVerdict eval_placeholder_constraint(const Node& slot,
+                                               const Node& t,
+                                               SymbolTable& st,
+                                               const Scope* scope,
+                                               std::string* cname) {
+    const Node* anchor = placeholder_anchor(slot);
+    if (!anchor || anchor->children.size() != 1 || !anchor->children[0])
+        return PlaceholderVerdict::Unknown;
+    const Node& c = *anchor->children[0];
+    auto args = std::make_unique<Node>();
+    args->kind = NodeKind::TemplateArgList;
+    args->start_loc = c.start_loc;
+    args->end_loc = c.end_loc;
+    args->children.push_back(deep_copy(t));
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->start_loc = c.start_loc;
+    tid->end_loc = c.end_loc;
+    if (c.kind == NodeKind::TemplateId && c.children.size() == 2
+        && c.children[0] && c.children[1]
+        && c.children[1]->kind == NodeKind::TemplateArgList) {
+        tid->children.push_back(deep_copy(*c.children[0]));
+        for (const auto& a : c.children[1]->children)
+            if (a) args->children.push_back(deep_copy(*a));
+    } else {
+        tid->children.push_back(deep_copy(c));
+    }
+    tid->children.push_back(std::move(args));
+    if (tree_has_dependent_name_ref(*tid)) return PlaceholderVerdict::Unknown;
+    bool satisfied = true;
+    if (!evaluate_concept_id_to_bool(*tid, st, scope, satisfied))
+        return PlaceholderVerdict::Unknown;
+    if (satisfied) return PlaceholderVerdict::Satisfied;
+    if (cname) {
+        const Node* head = tid->children[0].get();
+        if (head && head->kind == NodeKind::QualifiedName
+            && !head->children.empty())
+            head = head->children.back().get();
+        if (head && head->kind == NodeKind::NameRef)
+            *cname = " '" + std::string(head->text) + "'";
+    }
+    return PlaceholderVerdict::Unsatisfied;
+}
+
+// Records the declaration `at` when the type its placeholder deduced,
+// `t`, provably does not satisfy the slot's type-constraint. `alt`,
+// when given, is a second candidate for that type the caller could not
+// rule out (a forwarding `auto&&` over an initializer not proven an
+// lvalue: `U` or `U&`) — then BOTH must provably fail. No-op outside
+// non-template code (`g_check_placeholders`).
+void check_placeholder_constraint(const Node& slot, const Node& t,
+                                  const Node* alt, const Node& at,
+                                  std::string_view what,
+                                  SymbolTable& st, const Scope* scope) {
+    if (!g_check_placeholders) return;
+    std::string cname;
+    if (eval_placeholder_constraint(slot, t, st, scope, &cname)
+        != PlaceholderVerdict::Unsatisfied)
+        return;
+    if (alt && eval_placeholder_constraint(slot, *alt, st, scope, nullptr)
+                   != PlaceholderVerdict::Unsatisfied)
+        return;
+    UnsatisfiedPlaceholder u;
+    u.loc.line = static_cast<std::uint32_t>(at.start_loc.line);
+    u.loc.column = static_cast<std::uint32_t>(at.start_loc.column);
+    u.loc.tu_index = at.tu_index;
+    u.message = "deduced " + std::string(what)
+        + " does not satisfy its type-constraint" + cname;
+    g_unsatisfied_placeholders.push_back(std::move(u));
+}
 
 // `decltype(auto)` shape: DecltypeExpr whose single child is bare auto
 // (`ast_helpers::is_decltype_auto`, one definition — #1052 D1).
@@ -1020,6 +1171,27 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     } else {
         inferred = decay_auto_inference(std::move(inferred));
     }
+    if (inferred && g_check_placeholders) {
+        const Node* nm = vd.children[1].get();
+        const std::string what = nm && nm->kind == NodeKind::NameRef
+            ? "type of '" + std::string(nm->text) + "'"
+            : std::string("variable type");
+        // [dcl.type.auto.deduct]/2 constrains the type deduced FOR THE
+        // PLACEHOLDER, not the referent the splice below stores:
+        // `C auto&& x = lvalue;` deduces `U&`.
+        if (is_forwarding_placeholder(type)) {
+            NodePtr lref = lvalue_reference_to(*inferred);
+            if (is_lvalue_expr(init, DecltypeCategoryContext{&st, scope, reg}))
+                check_placeholder_constraint(type, *lref, nullptr, vd, what,
+                                             st, scope);
+            else
+                check_placeholder_constraint(type, *inferred, lref.get(), vd,
+                                             what, st, scope);
+        } else {
+            check_placeholder_constraint(type, *inferred, nullptr, vd, what,
+                                         st, scope);
+        }
+    }
     if (is_auto_builtin(type) || is_decltype_auto(type)) {
         vd.children[0] = std::move(inferred);
     } else {
@@ -1330,6 +1502,10 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     if (!contains_auto_anchor(*fd.children[0])) return nullptr;
     NodePtr type_copy = deep_copy(*fd.children[0]);
     Node& type = *type_copy;
+    // #2723 — whether the slot is a forwarding `auto&&` and whether the
+    // #994 arm below proved its operand an lvalue (deduced `U&`).
+    bool fwd_slot = false;
+    bool fwd_lvalue = false;
     const Node& body = *fd.children[3];
     const Scope* body_scope = st.scope_for(&body);
     if (!body_scope) body_scope = outer_scope;
@@ -1492,6 +1668,7 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
         // operand it cannot prove an lvalue keeps the written `&&`
         // exactly as before. `this` is a prvalue ([expr.prim.this]).
         const Node& r = *returns[ref].expr;
+        fwd_slot = is_forwarding_placeholder(type);
         if (type.kind == NodeKind::ReferenceType
             && type.punct_id == PunctuatorId::LogicalAnd
             && !type.children.empty() && type.children[0]
@@ -1500,9 +1677,26 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
             && is_lvalue_expr(r, DecltypeCategoryContext{
                    &st, returns[ref].scope, reg})) {
             type.punct_id = PunctuatorId::Amp;
+            fwd_lvalue = true;
         }
     } else {
         inferred = decay_auto_inference(std::move(inferred));
+    }
+    if (inferred && g_check_placeholders) {
+        const Node* nm = fd.children[1].get();
+        const std::string what = nm && nm->kind == NodeKind::NameRef
+            ? "return type of '" + std::string(nm->text) + "'"
+            : std::string("return type");
+        // Same forwarding rule as the variable leg: an lvalue operand of
+        // an `auto&&` return deduces `U&`; one not proven an lvalue may
+        // deduce either, and both must fail.
+        NodePtr lref = fwd_slot ? lvalue_reference_to(*inferred) : nullptr;
+        if (fwd_lvalue)
+            check_placeholder_constraint(type, *lref, nullptr, fd, what, st,
+                                         outer_scope);
+        else
+            check_placeholder_constraint(type, *inferred, lref.get(), fd,
+                                         what, st, outer_scope);
     }
     if (is_auto_builtin(type) || is_decltype_auto(type)) return inferred;
     splice_auto_anchor(type, std::move(inferred));
@@ -1546,6 +1740,9 @@ int walk(Node& n, SymbolTable& st, const Scope* current,
     }
     const Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
+    // #2723 — a template's body is not checked (g_check_placeholders).
+    PlaceholderCheckScope in_template(
+        g_check_placeholders && n.kind != NodeKind::TemplateDecl);
     for (auto& c : n.children) {
         if (c) changed += walk(*c, st, child_scope, reg);
     }
@@ -1581,6 +1778,9 @@ NodePtr infer_auto_return_type(const Node& fn, SymbolTable& st,
     static thread_local int depth = 0;
     if (depth >= 8) return nullptr;
     ++depth;
+    // #2723 — a query about ANY function (an instance's included) from
+    // a caller's deduction: not a reached declaration, never checked.
+    PlaceholderCheckScope query(false);
     NodePtr result = infer_func_def_return(fn, st, scope, registry);
     --depth;
     return result;
@@ -1588,7 +1788,24 @@ NodePtr infer_auto_return_type(const Node& fn, SymbolTable& st,
 
 
 int resolve_auto_types(SymbolTable& st, Node& root) {
+    PlaceholderCheckScope non_template(true);  // #2723 — the main tree
     return walk(root, st, &st.root(), nullptr);
+}
+
+void reset_resolve_auto_process_state() {
+    g_unsatisfied_placeholders.clear();
+}
+
+void report_unsatisfied_placeholders(Diagnostics& diagnostics) {
+    std::unordered_set<std::string> seen;
+    for (const UnsatisfiedPlaceholder& u : g_unsatisfied_placeholders) {
+        std::string key = std::to_string(u.loc.tu_index) + ":"
+            + std::to_string(u.loc.line) + ":"
+            + std::to_string(u.loc.column);
+        if (!seen.insert(std::move(key)).second) continue;
+        diagnostics.error(u.loc, u.message);
+    }
+    g_unsatisfied_placeholders.clear();
 }
 
 namespace {
@@ -1605,7 +1822,13 @@ int walk_tree(Node& tree, SymbolTable& st, const InstanceRegistry* reg) {
 
 int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
                                         InstanceRegistry& registry) {
-    int changed = walk_tree(root, st, &registry);
+    int changed = 0;
+    {
+        // #2723 — only the main tree's non-template code is checked;
+        // instance trees below run with the flag at its default, off.
+        PlaceholderCheckScope non_template(true);
+        changed += walk_tree(root, st, &registry);
+    }
     // Snapshot the size up front — a walk that triggers new
     // instantiation could extend the registry; mirrors
     // `mark_dependent_names_with_instances`.
@@ -1620,6 +1843,7 @@ int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
 int resolve_auto_types_in_registry_tail(SymbolTable& st,
                                         InstanceRegistry& registry,
                                         std::size_t from) {
+    PlaceholderCheckScope instances_only(false);  // #2723
     int changed = 0;
     for (std::size_t i = from; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];

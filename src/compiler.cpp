@@ -1028,6 +1028,9 @@ int Compiler::run_pipeline(Stage stop) {
     reset_deduce_process_state();
     // n1-r2 — and for the enumerator fold's per-EnumDecl list memo.
     semantics::reset_fold_constants_process_state();
+    // #2723 — and for the unsatisfied-placeholder records drained after
+    // the resolve fixpoint.
+    reset_resolve_auto_process_state();
     // #1701 — the on-demand materialiser's cap is this run's flag.
     set_instantiation_depth_cap(max_instantiation_depth_);
 
@@ -1406,6 +1409,9 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("merge_out_of_line_template_members",
          semantics::merge_out_of_line_template_members(*root));
     STEP("validate_requires_placement", validate_requires_placement(*root, diagnostics_));
+    // #2723 — `C auto x = e;` / `C auto f()` deduce as `auto`; the
+    // constraint rides on the `auto` node (abbreviated_templates.h).
+    STEP("unconstrain_declared_placeholders", unconstrain_declared_placeholders(*root));
     STEP("lower_lambdas", lower_lambdas(st, *root));
     STEP("derive_comparison_ops", derive_comparison_ops(*root));
     STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));
@@ -1774,6 +1780,8 @@ int Compiler::run_pipeline(Stage stop) {
         // Errors land in the same sink as the validators and stop the
         // TU at GATE 2 below (#299).
         STEP("report_unviable_calls", report_unviable_calls(diagnostics_));
+        STEP("report_unsatisfied_placeholders",
+             report_unsatisfied_placeholders(diagnostics_));
     }
 
     // ---- CORO: coroutine promise resolution + lowering ----------------------

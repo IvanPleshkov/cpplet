@@ -1,0 +1,47 @@
+// #2723: the type-constraint of a placeholder binds the type deduced FOR
+// THE PLACEHOLDER ([dcl.type.auto.deduct]/2) and only where the
+// declaration is instantiated. Every declaration below is valid:
+// - a `C auto` in the discarded branch of `if constexpr (C<T>)` is never
+//   instantiated for a T that fails C ([stmt.if]/2);
+// - a `C auto` in a member of a class-template instance that is never
+//   odr-used is never instantiated ([temp.inst]/11), and an unevaluated
+//   `decltype(f(1.5))` does not instantiate f's body either;
+// - `C auto&&` from an lvalue deduces `U&`, from an rvalue `U`
+//   ([temp.deduct.call]/3); an `auto&&` return from an lvalue alike.
+template <class T> concept Int = __is_same(T, int);
+template <class T, class U> concept SameAs = __is_same(T, U);
+
+template <class T> int pick(T t) {
+    if constexpr (Int<T>) { Int auto x = t; return x; }
+    else return 42;
+}
+
+template <class T> int f(T t) { Int auto x = t; return x; }
+
+template <class T> struct Q {
+    int g(T t) { Int auto y = t; return y; }
+    int h() { return 42; }
+};
+
+int gv = 40;
+SameAs<int&> auto&& ref_to_gv() { return gv; }
+
+int main() {
+    if (pick(1.5) != 42) return 50;                  // 50: discarded branch
+    if (pick(7) != 7) return 51;                     // 51: taken branch
+    using R = decltype(f(1.5));
+    R r = 0;
+    Q<double> q;
+    if (q.h() + r != 42) return 52;                  // 52: unused member
+    int v = 1;
+    SameAs<int&> auto&& fl = v;
+    fl = 2;
+    if (v != 2) return 53;                           // 53: lvalue -> U&
+    SameAs<int> auto&& fr = 3;
+    if (fr != 3) return 54;                          // 54: rvalue -> U
+    SameAs<const int&> auto&& fc = static_cast<const int&>(v);
+    if (fc != 2) return 55;                          // 55: const lvalue
+    ref_to_gv() += 2;
+    if (gv != 42) return 56;                         // 56: auto&& return
+    return 42;
+}

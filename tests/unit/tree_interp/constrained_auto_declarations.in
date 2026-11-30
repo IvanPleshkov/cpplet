@@ -1,0 +1,55 @@
+// #2723: a type-constraint before `auto` / `decltype(auto)` is folded in
+// EVERY position a placeholder may appear ([dcl.spec.auto.general]): a
+// block-scope variable, an if / for init-statement and condition, a
+// for-range-declaration, a lambda and a member-function body, a
+// namespace-scope variable and a function's return type. Before, the
+// concept name in a function body stayed a stray expression statement
+// (a Placeholder that trapped) and the constraint was never checked.
+template <class T> concept Any = true;
+template <class T> concept Int = __is_same(T, int);
+template <class T, class U> concept SameAs = __is_same(T, U);
+namespace ns { template <class T> concept Small = sizeof(T) <= 4; }
+
+Any auto g = 7;
+Int auto twice(int v) { return v * 2; }
+
+struct S {
+    static Int auto three() { Any auto t = 3; return t; }
+};
+
+template <class T> T id(T v) { Any auto r = v; SameAs<T> auto s = r; return s; }
+
+int main() {
+    Any auto a = 42;
+    if (a != 42) return 50;                          // 50: plain C auto
+    ns::Small auto b = 1;
+    if (b != 1) return 51;                           // 51: qualified concept
+    const Int auto c = 2;
+    if (c != 2) return 52;                           // 52: const before
+    Int auto const d = 3;
+    if (d != 3) return 53;                           // 53: const after
+    Any decltype(auto) e = 4;
+    if (e != 4) return 54;                           // 54: C decltype(auto)
+    int v = 5;
+    Int auto& f = v;
+    f = 6;
+    if (v != 6) return 55;                           // 55: C auto& binds
+    SameAs<int> auto h = 8;
+    if (h != 8) return 56;                           // 56: C<X> auto
+    int lam = [] { Int auto x = 9; return x; }();
+    if (lam != 9) return 57;                         // 57: lambda body
+    if (S::three() != 3) return 58;                  // 58: member body
+    if (Int auto x = 10) { if (x != 10) return 59; } // 59: if condition
+    else return 60;                                  // 60: condition false
+    int n = 0;
+    for (Int auto i = 0; i < 3; ++i) n += i;
+    if (n != 3) return 61;                           // 61: for init
+    int arr[] = {1, 2, 3};
+    int sum = 0;
+    for (Int auto x : arr) sum += x;
+    if (sum != 6) return 62;                         // 62: range-for
+    if (g != 7) return 63;                           // 63: namespace scope
+    if (twice(21) != 42) return 64;                  // 64: return type
+    if (id(11) != 11) return 65;                     // 65: template body
+    return 42;
+}

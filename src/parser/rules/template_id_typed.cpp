@@ -545,7 +545,17 @@ public:
                 // similar. CB-48 follow-on.
                 || ((after->kind == NodeKind::ParenExpr
                       || after->kind == NodeKind::ParenGroup)
-                     && nm->kind == NodeKind::QualifiedName)) {
+                     && nm->kind == NodeKind::QualifiedName)
+                // #2723 — `C<T> auto x` / `C<T> decltype(auto) x`: a
+                // type-constraint with written arguments. `auto` (and
+                // `decltype(auto)`) cannot begin an expression, so
+                // `a < b > auto` has no comparison reading.
+                || (after->kind == NodeKind::BuiltinType
+                     && after->keyword_id == KeywordId::Auto)
+                || (after->kind == NodeKind::DecltypeExpr
+                     && after->children.size() == 1 && after->children[0]
+                     && after->children[0]->kind == NodeKind::BuiltinType
+                     && after->children[0]->keyword_id == KeywordId::Auto)) {
                 unambig_trailing = true;
             } else if (after->kind == NodeKind::TokenPunct) {
                 switch (after->punct_id) {

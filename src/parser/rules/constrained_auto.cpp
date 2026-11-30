@@ -20,12 +20,22 @@ namespace {
 // unary-prefix, stranding the whole parameter list (#539). Folding
 // first makes `ConstrainedAutoType` an ordinary type slot, so every
 // existing cv/ptr/ref suffix rule applies unchanged.
+//
+// #2723 — a type-constraint may precede `auto` / `decltype(auto)`
+// wherever the placeholder may appear ([dcl.spec.auto.general]): a
+// block-scope, namespace-scope or member declaration and a function's
+// return type fold here too, not only a parameter. Outside a
+// ParenGroup the concept name must start a declaration: the token in
+// front of it is never `requires` / `&&` / `||` (a requires-clause
+// ending in a concept-id, `requires B<T> auto f()`, is NOT a
+// constrained placeholder), `operator` or `new`.
 class ConstrainedAutoRule : public Rule {
 public:
     std::string_view name() const override { return "constrained-auto"; }
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::ParenGroup || k == NodeKind::Root
-            || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody;
+            || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody
+            || k == NodeKind::Block;
     }
     bool accepts_first_kind(NodeKind k) const override {
         return k == NodeKind::NameRef
@@ -33,12 +43,14 @@ public:
             || k == NodeKind::TemplateId;
     }
     bool accepts_second_kind(NodeKind k) const override {
-        return k == NodeKind::BuiltinType || k == NodeKind::QualifiedType;
+        return k == NodeKind::BuiltinType || k == NodeKind::QualifiedType
+            || k == NodeKind::DecltypeExpr;
     }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const bool template_param = angle::starts_template_parameter(p, i);
-        if (p.kind != NodeKind::ParenGroup && !template_param) return {};
+        if (p.kind != NodeKind::ParenGroup && !template_param
+            && !starts_declaration(p, i)) return {};
         const Node* c = peek(p, i);
         const std::size_t ai = index_alive_offset(p, i, 1);
         if (!c || ai == static_cast<std::size_t>(-1)) return {};
@@ -55,7 +67,15 @@ public:
         // `auto` is replaced, which is exactly what
         // `abbreviated_templates`' `find_auto_slot` expects.
         NodePtr* auto_slot = nullptr;
-        if (a->kind == NodeKind::BuiltinType) {
+        if (a->kind == NodeKind::DecltypeExpr) {
+            // `C decltype(auto)`: the constraint lands on the inner
+            // `auto`, so the `DecltypeExpr` stays the placeholder.
+            if (template_param || a->children.size() != 1
+                || !a->children[0]
+                || a->children[0]->kind != NodeKind::BuiltinType
+                || a->children[0]->keyword_id != KeywordId::Auto) return {};
+            auto_slot = &a->children[0];
+        } else if (a->kind == NodeKind::BuiltinType) {
             if (a->keyword_id != KeywordId::Auto) return {};
         } else {
             Node* cur = a;
@@ -88,6 +108,20 @@ public:
         if (!auto_slot) return {consumed, std::move(core)};
         *auto_slot = std::move(core);
         return {consumed, std::move(p.children[ai])};
+    }
+
+private:
+    // Outside a ParenGroup: does the concept name at `i` begin a
+    // declaration? The left neighbour decides (see the class comment).
+    static bool starts_declaration(const Node& p, std::size_t i) {
+        if (p.kind == NodeKind::ParenGroup) return false;
+        const Node* prev = i > 0 ? peek(p, i, -1) : nullptr;
+        if (!prev) return true;
+        return !is_kw(prev, KeywordId::Requires)
+            && !is_kw(prev, KeywordId::Operator)
+            && !is_kw(prev, KeywordId::New)
+            && !is_punct(prev, PunctuatorId::LogicalAnd)
+            && !is_punct(prev, PunctuatorId::LogicalOr);
     }
 };
 

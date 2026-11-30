@@ -309,7 +309,56 @@ void walk(Node& parent, SynthNamePool& pool) {
     }
 }
 
+// #2723 — a constrained placeholder that types a VARIABLE or a
+// function's RETURN (`C auto x = e;`, `const C auto& r = v;`,
+// `C decltype(auto) d = e;`, `for (C auto x : r)`, `C auto f()`)
+// deduces exactly as the bare `auto` it constrains
+// ([dcl.type.auto.deduct]/2), so the slot becomes that `auto` again and
+// every deduction site reads it unchanged. The type-constraint rides
+// along as the `auto` node's ONE child, where `resolve_auto.cpp` checks
+// it against the deduced type (`check_placeholder_constraint`). A
+// parameter's `C auto` is not touched: it is the abbreviation
+// rewrite's (above).
+void unconstrain_placeholder_slot(NodePtr& slot) {
+    NodePtr* s = &slot;
+    while (*s) {
+        Node& n = **s;
+        if (n.kind == NodeKind::ConstrainedAutoType) {
+            auto a = std::make_unique<Node>();
+            a->kind = NodeKind::BuiltinType;
+            a->keyword_id = KeywordId::Auto;
+            a->start_loc = n.start_loc;
+            a->end_loc = n.end_loc;
+            if (!n.children.empty() && n.children[0])
+                a->children.push_back(std::move(n.children[0]));
+            *s = std::move(a);
+            return;
+        }
+        const bool is_wrapper = n.kind == NodeKind::PointerType
+            || n.kind == NodeKind::ReferenceType
+            || n.kind == NodeKind::QualifiedType
+            || n.kind == NodeKind::DecltypeExpr;
+        if (!is_wrapper || n.children.empty()) return;
+        s = &n.children[0];
+    }
+}
+
+void unconstrain_placeholders_walk(Node& n) {
+    if ((n.kind == NodeKind::VarDecl || n.kind == NodeKind::FuncDef
+         || n.kind == NodeKind::FuncDecl
+         || n.kind == NodeKind::RangeForStmt)
+        && !n.children.empty()) {
+        unconstrain_placeholder_slot(n.children[0]);
+    }
+    for (auto& c : n.children)
+        if (c) unconstrain_placeholders_walk(*c);
+}
+
 }  // namespace
+
+void unconstrain_declared_placeholders(Node& root) {
+    unconstrain_placeholders_walk(root);
+}
 
 void abbreviate_function_templates(SymbolTable& st, Node& root) {
     SynthNamePool pool{st};
