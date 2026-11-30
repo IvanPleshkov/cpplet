@@ -1,0 +1,73 @@
+// #2713 — a braced-init-list operand of a class `operator[]`
+// ([expr.sub]/1): `a[{x, y}]` is `a.operator[]({x, y})`, and the list
+// copy-initialises the picked operator's parameter ([over.sub]/1,
+// [dcl.init.list]/1). It used to lower without the parameter's type:
+// "multi-element brace-init not yet supported" for one `operator[]`,
+// and "subscript: base is not array or pointer" for an overload pair.
+struct K { int a, b; };
+struct M {
+    int v = 0;
+    int& operator[](K k) { v = k.a * 10 + k.b; return v; }
+};
+
+struct C { int a, b; C(int x, int y) : a(x), b(y) {} };
+struct N {
+    int v = 0;
+    int& operator[](const C& k) { v = k.a * 10 + k.b; return v; }
+};
+
+// The std::map shape: a `const Key&` / `Key&&` pair, which the list
+// (a prvalue temporary) resolves to the `&&` one ([over.ics.rank]/3.2.3).
+struct P {
+    int v = 0;
+    int& operator[](const C& k) { v = k.a * 10 + k.b; return v; }
+    int& operator[](C&& k) { v = k.a * 10 + k.b + 100; return v; }
+};
+
+template <class A, class B> struct Pair {
+    A first; B second;
+    Pair(A x, B y) : first(x), second(y) {}
+};
+template <class Key> struct Map {
+    int v = 0;
+    int& operator[](const Key& k) { v = k.first * 10 + k.second; return v; }
+    int& operator[](Key&& k) { v = k.first * 10 + k.second + 100; return v; }
+};
+
+// A one-element list: an aggregate parameter is list-initialised by it
+// ([over.ics.list]/7), a scalar one takes the element. C++23 static and
+// multi-index `operator[]` take the list at their own parameter slot.
+struct One { int x; };
+struct Ix { int operator[](int k) const { return k; } };
+struct Ag { int operator[](One o) const { return o.x; } };
+struct St { static int operator[](K k) { return k.a + k.b; } };
+struct Mi { int operator[](K k, int c) const { return k.a * 10 + k.b + c; } };
+struct CP {
+    int operator[](const K& k) const { return k.a; }
+    int operator[](K&& k) const { return k.b; }
+};
+
+int main() {
+    Ix ix; Ag ag; St st; Mi mi;
+    const CP cp{};
+    if (ix[{5}] != 5) return 57;                 // 57: {x} at a scalar
+    if (ag[{7}] != 7) return 58;                 // 58: {x} at an aggregate
+    if (st[{3, 4}] != 7) return 59;              // 59: static operator[]
+    if (mi[{4, 1}, 1] != 42) return 60;          // 60: multi-index
+    if (cp[{1, 2}] != 2) return 61;              // 61: const receiver, &&
+    int i = 4;
+    M m;
+    if (m[{i, i - 2}] != 42) return 50;          // 50: aggregate by value
+    if (m[{4, 2}] != 42) return 51;              // 51: constant operand
+    m[{1, 2}] = 7;
+    if (m.v != 7) return 52;                     // 52: lvalue result
+    N n;
+    if (n[{i, i - 2}] != 42) return 53;          // 53: ctor, const C&
+    P p;
+    if (p[{i, i - 2}] != 142) return 54;         // 54: overload pair -> &&
+    Map<Pair<int, int>> mp;
+    if (mp[{i, i - 2}] != 142) return 55;        // 55: class template pair
+    C lv(3, 1);
+    if (p[lv] != 31) return 56;                  // 56: lvalue -> const&
+    return 42;
+}

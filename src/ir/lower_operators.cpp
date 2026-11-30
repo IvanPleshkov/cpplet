@@ -4744,6 +4744,39 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         for (auto& a : args) call->children.push_back(std::move(a));
         return sequence_static_receiver(n, std::move(call), std::move(recv));
     };
+    // #2713 — an `operator[]` operand may be a braced-init-list
+    // ([expr.sub]/1): `a[{x, y}]` is `a.operator[]({x, y})`, and the
+    // list copy-initialises the picked operator's PARAMETER
+    // ([over.sub]/1, [dcl.init.list]/1). `lower_expr` alone has no
+    // target type, so `{x, y}` came back as `Placeholder "multi-element
+    // brace-init not yet supported"`. Ask the ONE brace-list-at-a-
+    // parameter route (`build_brace_list_for_param`, #1290) the call
+    // and the overloaded binary operators already use; a list it
+    // declines keeps the historical `lower_expr` answer. A ONE-element
+    // list is its element's value unless the parameter is an aggregate
+    // the list initialises ([over.ics.list]/7) — the #2631 rule of
+    // `build_deferred_brace_args`.
+    auto lower_index = [&](const Node& idx_ast, const Function& m,
+                           std::size_t pidx) -> IrNodePtr {
+        const Variable* p = pidx < m.params.size()
+                                ? m.params[pidx].get() : nullptr;
+        if (idx_ast.kind != NodeKind::InitList || !p || !p->type) {
+            return lower_expr(idx_ast);
+        }
+        if (idx_ast.children.size() == 1) {
+            IrNodePtr elem = lower_expr(idx_ast);
+            if (!elem || elem->kind == IrKind::Placeholder
+                || !callable_select::brace1_aggregate_initialises_param(
+                       module_->target.info, *p, elem->type,
+                       brace1_elem_kind(&idx_ast))) {
+                return elem;
+            }
+        }
+        if (IrNodePtr built = build_brace_list_for_param(idx_ast, p->type)) {
+            return built;
+        }
+        return lower_expr(idx_ast);
+    };
     // #692 — C++23 P2128: `m[r, c]` is a MULTI-INDEX subscript (the
     // comma inside `[ ]` is an argument separator since C++23), which
     // the parser folds into one SubscriptExpr per operand. Only a
@@ -4780,7 +4813,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         std::vector<IrNodePtr> args;
         args.reserve(idx_ast.size());
         for (std::size_t k = 0; k < idx_ast.size(); ++k) {
-            IrNodePtr arg = lower_expr(*idx_ast[k]);
+            IrNodePtr arg = lower_index(*idx_ast[k], *multi, k + poff);
             if (!arg) return placeholder(n, "subscript: child didn't lower");
             // #267 — same converting-ctor rule the single-index path
             // applies, one parameter per index.
@@ -4850,7 +4883,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         IrNodePtr recv = lower_expr(*n.children[0]);
         // D3 — lowered UN-decayed: `pass_arg` below does the
         // `to_rvalue` and needs the value category intact.
-        IrNodePtr arg  = lower_expr(*n.children[1]);
+        IrNodePtr arg  = lower_index(*n.children[1], *method,
+                                     method->is_static ? 0u : 1u);
         if (!recv || !arg) {
             return placeholder(n, "subscript: child didn't lower");
         }
@@ -4985,7 +5019,48 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                                  operand_receiver_is_const(n), 1,
                                  ast_receiver_is_rvalue(*n.children[0]));
         }
+        // #2713 — an overload SET of `operator[]` the resolver left
+        // unpinned (`T& operator[](const Key&)` + `T& operator[](Key&&)`
+        // on every map, indexed by `m[{a, b}]`) is arity-ambiguous to
+        // `find_method`. Recover with the same type-scored re-pick the
+        // written member call `m.operator[]({a, b})` takes in
+        // lower_call.cpp (#541/#2017): `repick_method_by_score` reads
+        // the operand's IR type, and for a braced list its elements'.
+        // It reads its arguments off an ArgList, so the index is
+        // copied into one (the #630 holder pattern of the member-
+        // operator arm above); the copy is only pre-lowered for its
+        // types, the real operand below still lowers from `n`.
+        if (!method && ambig) {
+            std::vector<Function*> hits = callable_select::repick_candidates(
+                probe->class_def, std::string_view("operator[]"));
+            if (hits.size() >= 2) {
+                Node args_holder;
+                args_holder.kind = NodeKind::ArgList;
+                args_holder.start_loc = n.start_loc;
+                args_holder.end_loc = n.end_loc;
+                args_holder.children.push_back(deep_copy(*n.children[1]));
+                std::vector<TypePtr> arg_types;
+                std::vector<std::vector<TypePtr>> list_elem_types;
+                SemanticBindingVeto veto;
+                prelower_repick_args(args_holder, arg_types, list_elem_types,
+                                     &veto);
+                method = callable_select::repick_method_by_score(
+                    module_->target.info, hits, args_holder, arg_types,
+                    /*has_implicit_this=*/true, &list_elem_types, &veto);
+            }
+        }
         if (method) {
+            // #2713 — the operand was lowered above before any
+            // `operator[]` was known, so a braced-init-list came back
+            // without a target type; lower it again against the
+            // picked operator's parameter.
+            if (n.children[1]->kind == NodeKind::InitList) {
+                idx = to_rvalue(lower_index(*n.children[1], *method,
+                                            method->is_static ? 0u : 1u));
+                if (!idx) {
+                    return placeholder(n, "subscript: child didn't lower");
+                }
+            }
             // #692 — see the static branch on the resolved-target path.
             if (method->is_static) {
                 TypePtr spt = (!method->params.empty() && method->params[0])

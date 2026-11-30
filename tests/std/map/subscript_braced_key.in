@@ -1,0 +1,17 @@
+// #2713 — `m[{a, b}]` on a map keyed by a pair: the braced-init-list
+// copy-initialises `operator[]`'s key parameter ([over.sub]/1,
+// [dcl.init.list]/1). It used to fall to the built-in subscript
+// ("subscript: base is not array or pointer").
+#include <map>
+#include <utility>
+
+int main() {
+    std::map<std::pair<int, int>, int> m;
+    int i = 1;
+    m[{i, i + 1}] = 42;
+    m[{3, 4}] = 7;
+    if (m.size() != 2) return 50;                 // 50: two distinct keys
+    if (m[{3, 4}] != 7) return 51;                // 51: constant key
+    if (m.size() != 2) return 52;                 // 52: lookup inserts nothing
+    return m[{1, 2}];                             // 42
+}
