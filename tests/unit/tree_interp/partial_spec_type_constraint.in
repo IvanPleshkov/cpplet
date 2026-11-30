@@ -1,0 +1,46 @@
+// #2715 — a type-constraint on a partial specialisation's template
+// parameter is part of its associated constraints
+// ([temp.spec.partial.match]/2, [temp.param]/4): `template<flt T>
+// struct Y<T*>` matches `Y<double*>` and NOT `Y<int*>`. The scope
+// builder reshaped `flt T` into a plain type parameter and kept the
+// `flt<T>` atom only on the Declaration it built for a PRIMARY, so a
+// partial specialisation (matched by its head clause) lost it and
+// matched every argument its pattern deduced.
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class T> concept big = sizeof(T) >= 8;
+namespace n {
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+}
+template <class T, class U> concept same = __is_same(T, U);
+
+template <class T> struct Y { static constexpr int v = 1; };
+template <flt T> struct Y<T*> { static constexpr int v = 2; };
+
+template <class T> struct Z { int f() { return 1; } };
+template <flt T> struct Z<T> { int f() { return 2; } };
+
+template <class T> struct Q { static constexpr int v = 1; };
+template <n::flt T> struct Q<T> { static constexpr int v = 2; };
+
+template <class T, class U> struct P { static constexpr int v = 1; };
+template <class T, same<T> U> struct P<T, U*> { static constexpr int v = 2; };
+
+// The type-constraint and a written head clause are conjoined.
+template <class T> struct H { static constexpr int v = 1; };
+template <flt T> requires big<T> struct H<T*> { static constexpr int v = 2; };
+
+int main() {
+    if (Y<int*>::v != 1) return 50;
+    if (Y<double*>::v != 2) return 51;
+    if (Y<int>::v != 1) return 52;
+    if (Z<int>{}.f() != 1) return 53;
+    if (Z<float>{}.f() != 2) return 54;
+    if (Q<int>::v != 1) return 55;
+    if (Q<double>::v != 2) return 56;
+    if (P<int, long*>::v != 1) return 57;
+    if (P<int, int*>::v != 2) return 58;
+    if (H<float*>::v != 1) return 59;
+    if (H<double*>::v != 2) return 60;
+    if (H<long*>::v != 1) return 61;
+    return 42;
+}

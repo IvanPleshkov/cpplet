@@ -1,0 +1,19 @@
+// #2715 — `requires obj<T> int g(T t) requires requires { t.v; }`: the
+// trailing clause names the function parameter `t` inside a
+// requires-expression (ordinary C++20; g++ / clang give 21). The clause
+// stays on the declarator and is conjoined with the head, but the
+// requirement `t.v` is not decidable yet: `substitute` drops the pin to
+// the parameter (it lives inside the template), so the walker cannot
+// type the receiver and the constraint is UNDECIDED. The call is then
+// unresolved — LOUD, the trap pinned below, as on the commit before
+// #2715 (an earlier draft moved the clause into the head and answered
+// a silent 22). When a requirement can type a function parameter
+// (as `sizeof(x)` can since #2715), re-bless: the answer is 21.
+// Tracked with #2683 (the same root: a function parameter named in a
+// trailing requires-clause is evaluated without its deduced type).
+struct A { int v; };
+struct B { };
+template <class T> concept obj = __is_class(T);
+template <class T> requires obj<T> int g(T t) requires requires { t.v; } { return 2; }
+template <class T> int g(T) { return 1; }
+int main() { return g(A{}) * 10 + g(B{}); }

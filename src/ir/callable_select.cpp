@@ -1641,6 +1641,20 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
             || pt->kind == TypeKind::Float)) {
         return -1;
     }
+    // #2715 — nor the other way: [conv.ptr]/1 converts to a pointer
+    // only a NULL POINTER CONSTANT (an integer literal zero, or a
+    // prvalue of `std::nullptr_t` — the arm above). A floating or
+    // `bool` value is never one, so `C(int*)` is not a candidate for
+    // `C c(1.0)`; scoring it 30 below crowned it over a constructor
+    // template the deduce-and-instantiate rescue would have found
+    // (`template<flt U> C(U)`), and the call passed the double to the
+    // pointer parameter, silently. An INTEGER argument keeps the old
+    // acceptance: this scorer cannot tell the literal `0` from any
+    // other `int`.
+    if (pt->kind == TypeKind::Pointer
+        && (at->kind == TypeKind::Float || at->kind == TypeKind::Bool)) {
+        return -1;
+    }
     // #2020 — except to `bool`: [conv.bool] is a standard conversion
     // from a pointer, so `B(bool)` IS a converting constructor for an
     // `int*` (`std::vector<B> v{ip, ip}`, `B b = ip;`). Ranked below

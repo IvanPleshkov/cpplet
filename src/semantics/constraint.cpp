@@ -459,7 +459,7 @@ NormalForm normalize(const Node& expr,
     if (expr.kind == NodeKind::TemplateId && expr.children.size() >= 2
         && expr.children[0] && expr.children[1]) {
         if (const Declaration* cd = lookup_concept(*expr.children[0], scope)) {
-            if (const Node* body = cd->constraint_expr()) {
+            if (const Node* body = cd->associated_constraints().head) {
                 SubstitutionMap inner;
                 SubstitutionPackMap inner_packs;
                 std::vector<NodePtr> storage;  // keeps `inner` alive
@@ -516,31 +516,45 @@ NormalForm true_cnf() {
 }  // namespace
 
 
-bool is_more_constrained(const Node* constraint_a,
+namespace {
+// The normal form of a declaration's associated constraints: the head
+// root and the trailing root as the conjunction `head && trailing`
+// ([temp.constr.decl]/3) — the `&&` distributes in DNF and
+// concatenates in CNF, exactly as a written `&&` does in `normalize`.
+NormalForm normalize_associated(const AssociatedConstraints& c,
+                                const SubstitutionMap& mapping,
+                                const SubstitutionPackMap& packs,
+                                SymbolTable& st, const Scope* scope,
+                                NF mode) {
+    const bool top = false;  // atoms written here have no concept provenance
+    if (!c.head && !c.trailing)
+        return mode == NF::DNF ? true_dnf() : true_cnf();
+    if (!c.trailing)
+        return normalize(*c.head, mapping, packs, st, scope, mode, 0, top);
+    if (!c.head)
+        return normalize(*c.trailing, mapping, packs, st, scope, mode, 0, top);
+    NormalForm l = normalize(*c.head, mapping, packs, st, scope, mode, 1, top);
+    NormalForm r = normalize(*c.trailing, mapping, packs, st, scope, mode, 1, top);
+    return combine(std::move(l), std::move(r), /*distribute=*/mode == NF::DNF);
+}
+}  // namespace
+
+bool is_more_constrained(const AssociatedConstraints& constraint_a,
                           const SubstitutionMap& mapping_a,
                           const SubstitutionPackMap& packs_a,
-                          const Node* constraint_b,
+                          const AssociatedConstraints& constraint_b,
                           const SubstitutionMap& mapping_b,
                           const SubstitutionPackMap& packs_b,
                           SymbolTable& st,
                           const Scope* scope) {
-    const bool top = false;  // atoms written here have no concept provenance
-    NormalForm a_dnf = constraint_a
-        ? normalize(*constraint_a, mapping_a, packs_a, st, scope,
-                     NF::DNF, 0, top)
-        : true_dnf();
-    NormalForm a_cnf = constraint_a
-        ? normalize(*constraint_a, mapping_a, packs_a, st, scope,
-                     NF::CNF, 0, top)
-        : true_cnf();
-    NormalForm b_dnf = constraint_b
-        ? normalize(*constraint_b, mapping_b, packs_b, st, scope,
-                     NF::DNF, 0, top)
-        : true_dnf();
-    NormalForm b_cnf = constraint_b
-        ? normalize(*constraint_b, mapping_b, packs_b, st, scope,
-                     NF::CNF, 0, top)
-        : true_cnf();
+    NormalForm a_dnf = normalize_associated(constraint_a, mapping_a, packs_a,
+                                            st, scope, NF::DNF);
+    NormalForm a_cnf = normalize_associated(constraint_a, mapping_a, packs_a,
+                                            st, scope, NF::CNF);
+    NormalForm b_dnf = normalize_associated(constraint_b, mapping_b, packs_b,
+                                            st, scope, NF::DNF);
+    NormalForm b_cnf = normalize_associated(constraint_b, mapping_b, packs_b,
+                                            st, scope, NF::CNF);
     const bool a_subsumes_b = p_subsumes_q(a_dnf, b_cnf);
     const bool b_subsumes_a = p_subsumes_q(b_dnf, a_cnf);
     return a_subsumes_b && !b_subsumes_a;
@@ -555,7 +569,7 @@ ConstraintResult eval_concept_id(const Node& tid,
     if (tid.children.size() < 2) return {true, nullptr, true};
     const Declaration* cd = lookup_concept(*tid.children[0], scope);
     if (!cd) return {true, nullptr, true};
-    const Node* ce = cd->constraint_expr();
+    const Node* ce = cd->associated_constraints().head;   // a concept's body
     if (!ce) return {true, nullptr, true};
 
     SubstitutionMap inner_mapping;
@@ -2021,6 +2035,46 @@ bool inline_static_member_constants(Node& n, SymbolTable& st,
 // alias, a real expression operand) are left alone — `try_fold_constant`
 // then fails on the enclosing atom and the caller keeps its fail-open
 // default.
+// Does `n` hold a `sizeof(x)` / `alignof(x)` whose operand is a name
+// pinned to a variable?
+bool has_pinned_variable_sizeof(const Node& n) {
+    if ((n.kind == NodeKind::SizeofExpr || n.kind == NodeKind::SizeofType)
+        && n.children.size() == 1 && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef
+        && n.children[0]->resolved_decl
+        && n.children[0]->resolved_decl->kind == DeclKind::Variable)
+        return true;
+    for (const auto& c : n.children)
+        if (c && has_pinned_variable_sizeof(*c)) return true;
+    return false;
+}
+
+// In a COPY of a constraint atom, replace the operand of every
+// `sizeof(x)` / `alignof(x)` naming a pinned variable with that
+// variable's declared type ([expr.sizeof]/2: a reference names its
+// referenced type). Runs BEFORE `substitute`, which drops a pin to a
+// declaration inside a template (C-2) — exactly the function parameter
+// a trailing `requires (sizeof(x) >= 8)` names ([basic.scope.param]) —
+// so the parameter's dependent type `T` is substituted with the rest
+// of the atom instead of being lost with the pin (#2715). The type is
+// the PIN's, never a lookup of `x` at the checking scope (a call site
+// that may have its own `x`).
+void replace_pinned_variable_sizeof(Node& n, SymbolTable& st) {
+    for (auto& c : n.children)
+        if (c) replace_pinned_variable_sizeof(*c, st);
+    if ((n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType)
+        || n.children.size() != 1 || !n.children[0]) return;
+    const Node& op = *n.children[0];
+    if (op.kind != NodeKind::NameRef || !op.resolved_decl
+        || op.resolved_decl->kind != DeclKind::Variable) return;
+    NodePtr type = infer_type(op, st, nullptr);   // scope-less: the pin
+    if (!type) return;
+    if (type->kind == NodeKind::ReferenceType && type->children.size() == 1
+        && type->children[0])
+        type = std::move(type->children[0]);
+    n.children[0] = std::move(type);
+}
+
 bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
                           const SubstitutionMap& mapping,
                           const SubstitutionPackMap& packs) {
@@ -2036,9 +2090,12 @@ bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
     // Function-parameter expressions keep their declaration's dependent
     // type. Deduce that type, then apply this candidate's mapping before
     // asking the same layout authority used for explicit type operands.
+    // The type is the PIN's, as in `replace_pinned_variable_sizeof`
+    // (which handles the pins `substitute` drops): `scope` is the
+    // checking site, where the name may find another entity or none.
     if (operand->kind == NodeKind::NameRef && operand->resolved_decl
         && operand->resolved_decl->kind == DeclKind::Variable) {
-        if (NodePtr type = infer_type(*operand, st, scope)) {
+        if (NodePtr type = infer_type(*operand, st, nullptr)) {
             SubstitutionResult sub = substitute(*type, mapping, packs, st.target_info());
             if (sub.ok && sub.tree) {
                 inferred = std::move(sub.tree);
@@ -2349,6 +2406,125 @@ bool evaluate_concept_id_to_bool(const Node& tid,
     return true;
 }
 
+namespace {
+// #1152 — `&&` / `||` keep their historical fail-open `satisfied`
+// (short-circuit on the first operand's `satisfied`) and add the
+// Kleene `undecided` bit: a DECIDED false conjunct / true disjunct
+// decides the whole whichever side it is on; otherwise any undecided
+// operand leaves the whole undecided. The right operand is evaluated
+// past the short-circuit only when the left one is undecided — there
+// is nothing else it can change. Shared by a written `l && r` / `l ||
+// r` and by the head-then-trailing conjunction of a declaration's
+// associated constraints (#2715), so the two cannot drift.
+ConstraintResult kleene_logical(const Node& lhs, const Node& rhs, bool is_and,
+                                const SubstitutionMap& mapping,
+                                const SubstitutionPackMap& pack_mapping,
+                                SymbolTable& st, const Scope* scope) {
+    auto l = evaluate_constraint(lhs, mapping, pack_mapping, st, scope);
+    const bool decisive = is_and ? false : true;
+    if (!l.undecided && l.satisfied == decisive) return l;
+    auto r = evaluate_constraint(rhs, mapping, pack_mapping, st, scope);
+    if (!l.undecided) return r;            // l is the neutral value
+    if (!r.undecided && r.satisfied == decisive) return r;
+    // l undecided, r neutral or undecided: the historical
+    // `satisfied` (short-circuit on l's fail-open value).
+    ConstraintResult out = (l.satisfied == decisive) ? l : r;
+    out.undecided = true;
+    return out;
+}
+}  // namespace
+
+ConstraintResult evaluate_associated_constraints(
+        const AssociatedConstraints& c, const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping, SymbolTable& st,
+        const Scope* scope) {
+    if (c.head && c.trailing)
+        return kleene_logical(*c.head, *c.trailing, /*is_and=*/true,
+                              mapping, pack_mapping, st, scope);
+    if (const Node* only = c.first())
+        return evaluate_constraint(*only, mapping, pack_mapping, st, scope);
+    return {true, nullptr, false};
+}
+
+namespace {
+// Does a requires-expression hold a simple (`expr;`) or compound
+// (`{ expr } …;`) requirement — the two forms `eval_requires_expr`
+// decides through the optimistic `well_formed` walker? Its type
+// (`typename X;`) and nested (`requires B;`) requirements are decided
+// by membership checks and by `evaluate_constraint` itself.
+// Does a type spell (through the alias declarations its names are
+// pinned to) a `decltype(expr)` — a type whose validity is that of an
+// EXPRESSION (`typename sel_t<T>;` with `sel_t = decltype(f(…))`)?
+bool type_reaches_decltype(const Node& n, int alias_hops) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    if (alias_hops < 8 && n.resolved_decl && n.resolved_decl->ast_node
+        && (n.resolved_decl->kind == DeclKind::Type
+            || n.resolved_decl->kind == DeclKind::TypeAlias)) {
+        // A `using` alias (or alias template): its target.
+        const Node* a = n.resolved_decl->ast_node;
+        if (a->kind == NodeKind::TemplateDecl && !a->children.empty()
+            && a->children.back())
+            a = a->children.back().get();
+        if (a->kind == NodeKind::UsingAliasDecl
+            && type_reaches_decltype(*a, alias_hops + 1))
+            return true;
+    }
+    for (const auto& c : n.children)
+        if (c && type_reaches_decltype(*c, alias_hops)) return true;
+    return false;
+}
+
+bool has_expression_requirement(const Node& re) {
+    if (re.children.empty() || !re.children.back()) return true;
+    const Node& body = *re.children.back();
+    if (body.kind != NodeKind::Block) return true;
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        const Node* c = body.children[i].get();
+        if (!c) continue;
+        if (c->kind == NodeKind::TokenKw
+            && (c->keyword_id == KeywordId::Typename
+                || c->keyword_id == KeywordId::Requires)) {
+            ++i;   // its operand is the next sibling
+            // A type requirement on a `decltype` type is an expression
+            // requirement in disguise.
+            if (c->keyword_id == KeywordId::Typename
+                && i < body.children.size() && body.children[i]
+                && type_reaches_decltype(*body.children[i], 0))
+                return true;
+            continue;
+        }
+        if (c->kind == NodeKind::ExprStmt || c->kind == NodeKind::Block)
+            return true;
+    }
+    return false;
+}
+
+bool reaches_requires_expr(const Node& n, const Scope* scope, int depth) {
+    if (depth > kSubsumptionDepthLimit) return true;   // concept nesting: give up, unproven
+    if (n.kind == NodeKind::RequiresExpr && has_expression_requirement(n))
+        return true;
+    if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
+        && n.children[0]) {
+        if (const Declaration* cd = lookup_concept(*n.children[0], scope)) {
+            if (const Node* body = cd->associated_constraints().head)
+                if (reaches_requires_expr(*body, scope, depth + 1)) return true;
+        }
+    }
+    for (const auto& c : n.children)
+        if (c && reaches_requires_expr(*c, scope, depth)) return true;
+    return false;
+}
+}  // namespace
+
+bool constraint_reaches_requires_expr(const Node& expr, const Scope* scope) {
+    return reaches_requires_expr(expr, scope, 0);
+}
+
+bool associated_constraints_dependent(const AssociatedConstraints& c) {
+    return (c.head && tree_has_dependent_name_ref(*c.head))
+        || (c.trailing && tree_has_dependent_name_ref(*c.trailing));
+}
+
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
@@ -2373,30 +2549,13 @@ ConstraintResult evaluate_constraint(const Node& expr,
         return evaluate_constraint(*expr.children[0], mapping, pack_mapping,
                                      st, scope);
     }
-    // #1152 — `&&` / `||` keep their historical fail-open `satisfied`
-    // (short-circuit on the first operand's `satisfied`) and add the
-    // Kleene `undecided` bit: a DECIDED false conjunct / true disjunct
-    // decides the whole whichever side it is on; otherwise any
-    // undecided operand leaves the whole undecided. The right operand
-    // is evaluated past the short-circuit only when the left one is
-    // undecided — there is nothing else it can change.
+    // `&&` / `||`: `kleene_logical` above.
     if (expr.kind == NodeKind::BinaryOp && expr.children.size() == 2) {
         const bool is_and = expr.punct_id == PunctuatorId::LogicalAnd;
         const bool is_or = expr.punct_id == PunctuatorId::LogicalOr;
         if (is_and || is_or) {
-            auto l = evaluate_constraint(*expr.children[0], mapping,
-                                           pack_mapping, st, scope);
-            const bool decisive = is_and ? false : true;
-            if (!l.undecided && l.satisfied == decisive) return l;
-            auto r = evaluate_constraint(*expr.children[1], mapping,
-                                           pack_mapping, st, scope);
-            if (!l.undecided) return r;            // l is the neutral value
-            if (!r.undecided && r.satisfied == decisive) return r;
-            // l undecided, r neutral or undecided: the historical
-            // `satisfied` (short-circuit on l's fail-open value).
-            ConstraintResult out = (l.satisfied == decisive) ? l : r;
-            out.undecided = true;
-            return out;
+            return kleene_logical(*expr.children[0], *expr.children[1],
+                                  is_and, mapping, pack_mapping, st, scope);
         }
     }
     if (expr.kind == NodeKind::UnaryOp
@@ -2493,7 +2652,15 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // is the same kind of atom once substituted.
     if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp
         || expr.kind == NodeKind::NameRef) {
-        SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
+        // `sizeof(x)` over a function parameter: see
+        // `replace_pinned_variable_sizeof`.
+        NodePtr typed;
+        if (has_pinned_variable_sizeof(expr)) {
+            typed = deep_copy(expr);
+            replace_pinned_variable_sizeof(*typed, st);
+        }
+        SubstitutionResult sub = substitute(typed ? *typed : expr, mapping,
+                                            pack_mapping, st.target_info());
         if (sub.ok && sub.tree) {
             if (!fold_sizeof_in_place(*sub.tree, st, scope, mapping, pack_mapping))
                 return {false, &expr, false};

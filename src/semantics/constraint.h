@@ -4,6 +4,7 @@
 
 struct Node;
 struct Declaration;
+struct AssociatedConstraints;
 class SymbolTable;
 struct Scope;
 
@@ -82,6 +83,28 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionPackMap& pack_mapping,
                                       SymbolTable& st,
                                       const Scope* scope);
+
+// A declaration's associated constraints ([temp.constr.decl]/3) — the
+// head root, then the trailing root, conjoined with the same Kleene
+// `&&` as a written `head && trailing` (#2715). The ONE evaluator of
+// `Declaration::associated_constraints()`; an unconstrained pair is
+// satisfied and decided.
+ConstraintResult evaluate_associated_constraints(
+    const AssociatedConstraints& c, const SubstitutionMap& mapping,
+    const SubstitutionPackMap& pack_mapping, SymbolTable& st,
+    const Scope* scope);
+
+// Does either root of `c` still name a dependent entity?
+bool associated_constraints_dependent(const AssociatedConstraints& c);
+
+// Does `expr` reach a requires-expression holding a simple or compound
+// (expression) requirement — written in it, or in the body of a concept
+// it names (transitively)? The requires-expression walker answers a
+// DECIDED `true` for every expression requirement it cannot reject (a qualified call whose candidate set the ranker can neither
+// pick from nor prove empty, the #2150 / std::variant FUN shape), so a
+// caller that may act only on a PROVEN satisfaction refuses such a
+// clause (lower_class_init.cpp's `RequireProven`, #2715).
+bool constraint_reaches_requires_expr(const Node& expr, const Scope* scope);
 
 // Expression-SFINAE oracle for an ALREADY-SUBSTITUTED expression.
 // Answers "could this expression appear in valid C++ at this point?"
@@ -186,15 +209,17 @@ bool evaluate_concept_id_to_bool(const Node& tid,
 // Atoms written directly in a requires-clause carry no provenance and
 // compare purely structurally.
 //
-// A null `constraint_*` represents an unconstrained candidate
-// (trivially true); the standard rule then gives "constrained beats
-// unconstrained" for free.
+// Each side is a declaration's whole associated constraints: the head
+// and trailing roots are normalised as the conjunction `head &&
+// trailing` ([temp.constr.decl]/3, #2715). An empty pair represents an
+// unconstrained candidate (trivially true); the standard rule then
+// gives "constrained beats unconstrained" for free.
 //
 // `st` and `scope` are needed to look up concept-ids during expansion.
-bool is_more_constrained(const Node* constraint_a,
+bool is_more_constrained(const AssociatedConstraints& constraint_a,
                           const SubstitutionMap& mapping_a,
                           const SubstitutionPackMap& packs_a,
-                          const Node* constraint_b,
+                          const AssociatedConstraints& constraint_b,
                           const SubstitutionMap& mapping_b,
                           const SubstitutionPackMap& packs_b,
                           SymbolTable& st,

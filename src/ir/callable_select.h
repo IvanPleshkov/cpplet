@@ -353,7 +353,7 @@ bool class_declares_ctor_template(const Class* cls);
 // viable concrete constructor must ask this first. One-sided: an unread
 // shape answers false. A type-constraint scope_builder already rewrote
 // into a plain `typename U` is visible only on the Declaration
-// (`constraint_expr`); the caller asks that half.
+// (`associated_constraints`); the caller asks that half.
 bool ctor_templates_provably_unguarded(const Class* cls);
 
 // The class body's constructor TEMPLATES split by `explicit` (a false

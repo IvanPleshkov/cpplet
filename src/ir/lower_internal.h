@@ -2621,16 +2621,21 @@ private:
     // `evaluate_constraint` against the deduced mapping and drops the
     // member only on a PROVABLE failure — right for the last-resort
     // rescue, where the alternative is no constructor at all.
-    // `RequireUnconstrained` drops any member that carries a
-    // requires-clause at all, decidable or not: the caller is applying
-    // a TIEBREAK over a constructor that already matched, and
-    // `evaluate_constraint` is one-sided (it answers "satisfied" for
-    // every shape it cannot introspect — `sizeof(U) == 1` among them),
-    // so displacing a working pick on the strength of a "no provable
-    // failure" answer would crown a candidate the standard excludes.
     // `RequireSatisfied` allows a clause only when the shared evaluator
-    // proves it true; an undecided clause cannot replace a concrete pick.
-    enum class CtorTemplateConstraints { Decide, RequireUnconstrained, RequireSatisfied };
+    // proves it true: the caller is applying a TIEBREAK over a
+    // constructor that already matched, and `evaluate_constraint` is
+    // one-sided (it answers "satisfied" for every shape it cannot
+    // introspect), so an undecided clause cannot replace a concrete
+    // pick. (#2715 r2 retired `RequireUnconstrained`, which refused
+    // every constrained template there — a satisfied `template<C U>
+    // X(U)` then lost to a converting concrete `X(long)`.)
+    // `RequireProven` is `RequireSatisfied` that also refuses a clause
+    // reaching a requires-expression (`constraint_reaches_requires_
+    // expr`): the requirement walker answers a DECIDED pass for any
+    // requirement it cannot reject, so its "satisfied" proves nothing
+    // (#2715: `requires requires { E<…>::fun(dv<T>()); }` with no viable
+    // `fun` displaced `V(double)`). Used by the scalar tiebreak.
+    enum class CtorTemplateConstraints { Decide, RequireSatisfied, RequireProven };
     // `first_arg_cat` — #2067: the value category of a SINGLE argument
     // when the caller knows better than its spelling (the return route's
     // implicit move, [class.copy.elision]/3: `return d;` names `d` but

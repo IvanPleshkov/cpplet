@@ -2077,16 +2077,18 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
     } guard;
     const Scope* scope = spec.owning_scope;
     // A class partial specialisation's template-head clause is not
-    // wired into `constraint_expr` by the scope builder (that is the
-    // function-template path); the head is read by its one accessor.
-    const Node* constraint = spec.constraint_expr();
+    // wired into `associated_constraints` by the scope builder (that is
+    // the function-template path); the head is read by its one
+    // accessor. It carries the `C<T>` atoms of the type-constraints too
+    // (`template<C T> struct Y<T*>`, #2715).
+    AssociatedConstraints constraint = spec.associated_constraints();
     if (!constraint
         && spec.template_decl_node->kind == NodeKind::TemplateDecl) {
-        constraint = template_head_constraint(*spec.template_decl_node);
+        constraint.head = template_head_constraint(*spec.template_decl_node);
     }
     if (constraint) {
-        ConstraintResult cr = evaluate_constraint(
-            *constraint, m.spec_mapping, m.spec_pack_mapping, st,
+        ConstraintResult cr = evaluate_associated_constraints(
+            constraint, m.spec_mapping, m.spec_pack_mapping, st,
             scope);
         if (g_dbg_spec) {
             std::fprintf(stderr, "spec-match: constraint of %s sat=%d undecided=%d\n",

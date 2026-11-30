@@ -66,6 +66,22 @@ struct OwnedNode : std::unique_ptr<Node> {
     }
 };
 
+// A declaration's associated constraints ([temp.constr.decl]/3), as the
+// roots of its two LIVE clauses: `head` — the template head's `requires`
+// clause, which also carries the `C<T>` atoms of its type-constraints
+// (or a concept's body) — and `trailing`, the `requires` clause after a
+// function declarator. They are conjoined in that order. Either may be
+// null; both null means unconstrained. Never conjoin them into a new
+// tree: evaluate and normalise them through `evaluate_associated_
+// constraints` / `is_more_constrained` (constraint.h), which read both.
+struct AssociatedConstraints {
+    const Node* head = nullptr;
+    const Node* trailing = nullptr;
+    explicit operator bool() const { return head || trailing; }
+    // The first root, for a diagnostic location.
+    const Node* first() const { return head ? head : trailing; }
+};
+
 // Canonical record of "what was declared, where, of what kind." The fields
 // at the top are the active step-6 surface; the placeholder block at the
 // bottom holds the hooks for modules and templates that we want
@@ -276,17 +292,26 @@ struct Declaration {
     // path. The Declaration owns this storage.
     OwnedNode synthesized_type;
 
-    // C++20 concepts: WHERE the constraint expression attached to
-    // this declaration lives in the AST — the node whose child slot
-    // holds its root: a `RequiresClause` (root = child 0; the
-    // template-level `template<…> requires <Expr>` clause or the
-    // trailing one after a function declarator) or the `ConceptDecl`
-    // itself (root = child 1, the concept's body). Null for an
-    // unconstrained declaration and when the constraint is the
-    // Declaration-owned `synthesized_constraint`.
+    // C++20 concepts: WHERE the constraint expressions attached to
+    // this declaration live in the AST — each holder is the node whose
+    // child slot holds a root. `constraint_holder` is the HEAD: the
+    // template-level `template<…> requires <Expr>` RequiresClause
+    // (root = child 0; the scope builder writes the `C<T>` atoms of
+    // the type-constraints `template<C T>` / `template<C auto V>` into
+    // it, #2715) or the `ConceptDecl` itself (root = child 1, the
+    // concept's body). `trailing_constraint_holder` is the trailing
+    // RequiresClause after a function declarator (root = child 0). It
+    // stays ON the declarator, where name lookup sees the function
+    // parameters ([basic.scope.param]: `int f(T x) requires
+    // (sizeof(x) > 4)`) — never move or copy it into the head (#2715
+    // an earlier draft did: `x` then bound to nothing, or to a global `x`).
+    // Either is null when that clause is absent. Nothing owns a
+    // constraint COPY: a copy lives outside the tree resolve_names
+    // walks, its `T` is never marked dependent, and its non-concept
+    // atoms fell open (an earlier draft of #2715).
     //
-    // The ROOT is never cached: `constraint_expr()` reads it out of
-    // the holder's slot on every call. Fold passes replace expression
+    // The ROOTS are never cached: `associated_constraints()` reads
+    // them out of the holders' slots on every call. Fold passes replace expression
     // nodes in their parent's slot (`fold_variable_templates` turns
     // `std::is_pointer_v<T>` into a fresh node, `fold_intrinsics` a
     // `__is_pointer(int)` call into a literal), and the root of a
@@ -298,19 +323,14 @@ struct Declaration {
     // valid across every rewriting pass by construction — there is
     // nothing to re-bind after one.
     const Node* constraint_holder = nullptr;
+    const Node* trailing_constraint_holder = nullptr;
 
-    // Scope-builder-synthesised constraint subtree, owned by the
-    // Declaration. Used when an implicit constraint must be conjoined
-    // with the user-written one — type-constrained template
-    // parameters synthesise `C<T>` per param and `&&` them with any
-    // existing trailing `requires` clause. `constraint_expr()`
-    // answers it when `constraint_holder` is null.
-    OwnedNode synthesized_constraint;
-
-    // The constraint expression — the ONE answer to "what constrains
-    // this declaration": the root in `constraint_holder`'s slot, else
-    // `synthesized_constraint`, else null (unconstrained).
-    const Node* constraint_expr() const;
+    // The associated constraints — the ONE answer to "what constrains
+    // this declaration" (#1052): the head root and the trailing root,
+    // read through the two holders. Every consumer conjoins them, head
+    // first, through constraint.h's `evaluate_associated_constraints` /
+    // `is_more_constrained`; both null = unconstrained.
+    AssociatedConstraints associated_constraints() const;
 
     // Direct base classes for `DeclKind::Type` records that represent
     // class / struct declarations with a `: base, base, ...` clause.
@@ -364,15 +384,18 @@ struct Declaration {
     OwnedNode promise_type_node;
 };
 
-inline const Node* Declaration::constraint_expr() const {
+inline AssociatedConstraints Declaration::associated_constraints() const {
+    AssociatedConstraints out;
     if (constraint_holder) {
         const std::size_t slot =
             constraint_holder->kind == NodeKind::ConceptDecl ? 1 : 0;
-        return constraint_holder->children.size() > slot
-            ? constraint_holder->children[slot].get()
-            : nullptr;
+        if (constraint_holder->children.size() > slot)
+            out.head = constraint_holder->children[slot].get();
     }
-    return synthesized_constraint.get();
+    if (trailing_constraint_holder
+        && !trailing_constraint_holder->children.empty())
+        out.trailing = trailing_constraint_holder->children[0].get();
+    return out;
 }
 
 // The LINK half of the copy contract (the `OwnedNode` comment above): a
@@ -386,7 +409,7 @@ inline const Node* Declaration::constraint_expr() const {
 // (the link is then kept as it is). The
 // identity fields (`owning_scope`, `ast_node`, `creation_order`) are the
 // cloner's, not this function's. The Declaration's OWN owned subtree
-// (`synthesized_constraint`) is copied with it and needs no link.
+// (`synthesized_type`) is copied with it and needs no link.
 template <class NodeMap, class DeclMap, class ScopeMap>
 void remap_declaration_links(Declaration& d, const Declaration& src,
                              NodeMap&& node, DeclMap&& decl,
@@ -416,6 +439,7 @@ void remap_declaration_links(Declaration& d, const Declaration& src,
     }
     d.specialization_args = node(src.specialization_args);
     d.constraint_holder = node(src.constraint_holder);
+    d.trailing_constraint_holder = node(src.trailing_constraint_holder);
     for (auto& p : d.bases) {
         if (Declaration* t = decl(p)) p = t;
     }

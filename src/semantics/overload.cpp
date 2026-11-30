@@ -2191,8 +2191,8 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
                         packs, st, scope)
                     || function_template_signature_prunes(*d->template_decl_node,
                         mapping, packs, st, scope)) continue;
-                if (d->constraint_expr()) {
-                    const auto cr = evaluate_constraint(*d->constraint_expr(), mapping, packs, st, scope);
+                if (d->associated_constraints()) {
+                    const auto cr = evaluate_associated_constraints(d->associated_constraints(), mapping, packs, st, scope);
                     if (cr.undecided && undecided) *undecided = true;
                     if (!cr.satisfied) continue;
                 }
@@ -6678,15 +6678,15 @@ int rank_template_candidate(const Declaration& cand,
     // disjunction or negation doesn't kill the whole constraint
     // unnecessarily. SFINAE-style: unsatisfied → drop the candidate
     // (kRankIncompat), no hard error.
-    if (cand.constraint_expr()) {
-        ConstraintResult cr = evaluate_constraint(*cand.constraint_expr(),
+    if (cand.associated_constraints()) {
+        ConstraintResult cr = evaluate_associated_constraints(cand.associated_constraints(),
                                                     out_mapping,
                                                     out_pack_mapping,
                                                     st, scope);
         if (cr.undecided && std::getenv("CPPLET_DBG_CONSTRAINT")) {
             std::fprintf(stderr, "[constraint] undecided template clause at %u:%u sat=%d\n",
-                         cand.constraint_expr()->start_loc.line,
-                         cand.constraint_expr()->start_loc.column, (int)cr.satisfied);
+                         cand.associated_constraints().first()->start_loc.line,
+                         cand.associated_constraints().first()->start_loc.column, (int)cr.satisfied);
         }
         if (cr.undecided && constraint_undecided) *constraint_undecided = true;
         if (!cr.satisfied) return kRankIncompat;
@@ -7674,15 +7674,15 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             // A still-DEPENDENT clause (the primary's own body) is
             // not decidable and is left alone: only the concrete
             // spelling is judged, which keeps this one-sided.
-            if (d->constraint_expr()
-                && !tree_has_dependent_name_ref(*d->constraint_expr())) {
+            if (d->associated_constraints()
+                && !associated_constraints_dependent(d->associated_constraints())) {
                 ConstraintResult cr =
-                    evaluate_constraint(*d->constraint_expr(), {}, {}, st,
+                    evaluate_associated_constraints(d->associated_constraints(), {}, {}, st,
                                         scope);
                 if (cr.undecided && std::getenv("CPPLET_DBG_CONSTRAINT")) {
                     std::fprintf(stderr, "[constraint] undecided member clause at %u:%u sat=%d\n",
-                                 d->constraint_expr()->start_loc.line,
-                                 d->constraint_expr()->start_loc.column, (int)cr.satisfied);
+                                 d->associated_constraints().first()->start_loc.line,
+                                 d->associated_constraints().first()->start_loc.column, (int)cr.satisfied);
                 }
                 if (!cr.satisfied) continue;
             }
@@ -8133,7 +8133,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         // and differ only in their (already substituted)
         // requires-clause, and [temp.constr.order] makes the more
         // constrained one the winner. Unconstrained candidates carry
-        // a null `constraint_expr`, which `is_more_constrained`
+        // an empty `associated_constraints()`, which `is_more_constrained`
         // reads as the empty atom set, so "constrained beats
         // unconstrained" needs no special case. No unique dominator
         // → fall through to the existing tiers, i.e. unchanged.
@@ -8144,9 +8144,9 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             bool dominates_all_others = true;
             for (std::size_t b : user_written) {
                 if (a == b) continue;
-                if (!is_more_constrained(survivors[a].decl->constraint_expr(),
+                if (!is_more_constrained(survivors[a].decl->associated_constraints(),
                                          kNoMap, kNoPacks,
-                                         survivors[b].decl->constraint_expr(),
+                                         survivors[b].decl->associated_constraints(),
                                          kNoMap, kNoPacks, st, scope)) {
                     dominates_all_others = false;
                     break;
@@ -8163,7 +8163,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         if ((reference_comparison_refined || report_equal_sequences) && probe) {
             bool unconstrained = true;
             for (std::size_t k : user_written)
-                unconstrained &= !survivors[k].decl->constraint_expr();
+                unconstrained &= !survivors[k].decl->associated_constraints();
             if (unconstrained && (reference_comparison_refined
                 || !namespace_ambiguity_only || distinct_namespace_tie)) {
                 probe->ambiguous = true;
@@ -8274,9 +8274,9 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                 for (std::size_t b : templates) {
                     if (a == b) continue;
                     if (!is_more_constrained(
-                            survivors[a].decl->constraint_expr(),
+                            survivors[a].decl->associated_constraints(),
                             survivors[a].mapping, survivors[a].pack_mapping,
-                            survivors[b].decl->constraint_expr(),
+                            survivors[b].decl->associated_constraints(),
                             survivors[b].mapping, survivors[b].pack_mapping,
                             st, scope)) {
                         dominates_all_others = false;
@@ -8306,7 +8306,7 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             for (std::size_t a : templates) {
                 if (!proved_tie) break;
                 const Declaration* da = survivors[a].decl;
-                if (da->constraint_expr() || !da->template_decl_node) {
+                if (da->associated_constraints() || !da->template_decl_node) {
                     proved_tie = false;
                     break;
                 }
@@ -9259,7 +9259,7 @@ void drop_forward_redeclarations(
         if (distinct_function_namespaces(a, b, ti)) return false;
         if (a->is_template != b->is_template) return false;
         if (a->name != b->name) return false;
-        if (a->constraint_expr() || b->constraint_expr()) return false;
+        if (a->associated_constraints() || b->associated_constraints()) return false;
         return same_parameters(a, b);
     };
     for (std::size_t i = 0; i < functions.size(); ++i) {
@@ -16242,7 +16242,7 @@ NumericLiteralProtocol numeric_literal_protocol_impl(const Declaration& d,
 bool same_literal_function_identity(const Declaration& a, const Declaration& b, const target::TargetInfo& ti) {
     return a.owning_scope && a.owning_scope == b.owning_scope
         && a.name == b.name && a.is_noexcept == b.is_noexcept && a.is_deleted == b.is_deleted
-        && !a.constraint_expr() && !b.constraint_expr()
+        && !a.associated_constraints() && !b.associated_constraints()
         && a.ast_node && !a.ast_node->children.empty() && a.ast_node->children[0]
         && b.ast_node && !b.ast_node->children.empty() && b.ast_node->children[0]
         && same_canonical_type(*a.ast_node->children[0], *b.ast_node->children[0], ti);
@@ -19001,8 +19001,8 @@ bool probe_construct(const Node& target_type,
         if (!ctor || ctor->is_compiler_builtin) continue;
         if (require_trivial && !ctor_looks_trivial(*ctor)) continue;
         if (require_nothrow && !function_is_nothrow(*ctor->ast_node, st, ctor->owning_scope, undecided)) continue;
-        if (ctor->constraint_expr()
-            && !evaluate_constraint(*ctor->constraint_expr(), {}, {}, st, scope).satisfied)
+        if (ctor->associated_constraints()
+            && !evaluate_associated_constraints(ctor->associated_constraints(), {}, {}, st, scope).satisfied)
             continue;
         const std::size_t pc = ctor_param_count(*ctor);
         // Match arity exactly. Default-arg handling would need a
@@ -20325,7 +20325,7 @@ bool user_conversion_exists(const Node& from_type,
                                 specialization, canonical::Pos::Arg))) { complete = false; break; }
                     }
                     if (!complete || request_key_is_dependent(mapping, packs)) continue;
-                    if (d->constraint_expr() && !evaluate_constraint(*d->constraint_expr(), mapping, packs, st, d->owning_scope).satisfied)
+                    if (d->associated_constraints() && !evaluate_associated_constraints(d->associated_constraints(), mapping, packs, st, d->owning_scope).satisfied)
                         continue;
                     auto sub = substitute(*result, mapping, packs, st.target_info());
                     if (!sub.ok || !sub.tree) continue;
@@ -21016,7 +21016,7 @@ const Declaration* single_ordinary_function(
     for (const Declaration* d : candidates) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node
             || d->is_template || d->template_decl_node || d->is_specialization
-            || d->is_dependent || d->constraint_expr() || !d->owning_scope)
+            || d->is_dependent || d->associated_constraints() || !d->owning_scope)
             return nullptr;
         // Member functions have additional object-parameter identity and
         // target-selection rules; this query owns ordinary free functions.

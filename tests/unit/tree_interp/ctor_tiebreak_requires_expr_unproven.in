@@ -1,0 +1,41 @@
+// #2715 — the scalar constructor tiebreak (`prefer_better_ctor_template`)
+// lets a CONSTRAINED converting template displace a concrete `V(double)`
+// only on a PROVEN satisfaction. A requires-expression's expression
+// requirement (a call, or `typename` of a `decltype` alias) is no proof:
+// its walker passes every call it cannot rank. Round 2 of #2715 crowned
+// the template for `V1<int*, char*>(l)`, where no FUN is viable (exit 50).
+// The corpus program w124-probes/v/m2 minus its V3 (SFINAE-default) arm
+// and its positive arms: `V1<int*, long>(l)` must pick the template
+// (clang), which needs a PROOF the walker cannot give yet (V1(double) on
+// the commit before #2715 and after it alike).
+using size_t = decltype(sizeof(0));
+template<class T> T&& dv();
+template<class T> struct dec { using type = T; };
+template<class T> struct dec<T&> { using type = T; };
+template<class S, size_t I, class... Ts> struct E;
+template<class S, size_t I> struct E<S, I> { static void fun(); };
+template<class S, size_t I, class T0, class... Ts>
+struct E<S, I, T0, Ts...> : E<S, I + 1, Ts...> {
+    using E<S, I + 1, Ts...>::fun;
+    static T0 fun(T0);
+};
+template<class T, class... Ts>
+using sel_t = decltype(E<typename dec<T>::type, 0, Ts...>::fun(dv<T>()));
+template<class... Ts> struct V1 {
+    int k = 0;
+    template<class T> requires requires { E<typename dec<T>::type, 0, Ts...>::fun(dv<T>()); }
+    V1(T&&) : k(1) {}
+    V1(double) : k(2) {}
+};
+template<class... Ts> struct V2 {
+    int k = 0;
+    template<class T> requires requires { typename sel_t<T, Ts...>; }
+    V2(T&&) : k(1) {}
+    V2(double) : k(2) {}
+};
+int main() {
+    long l = 7;
+    if (V1<int*, char*>(l).k != 2) return 50;   // no viable FUN: V1(double)
+    if (V2<int*, char*>(l).k != 2) return 51;
+    return 42;
+}

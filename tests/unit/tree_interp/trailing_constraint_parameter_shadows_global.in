@@ -1,0 +1,20 @@
+// #2715 — a parameter named by a trailing requires-clause is the
+// PARAMETER, never a namespace-scope entity of the same name
+// ([basic.scope.param]). Round 2 of the fix moved the clause into the
+// template head, where `x` bound the global `char x` below (pf: 11,
+// qf: 22); the constraint is also checked from a call site, whose
+// own `x` must not be looked up either.
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+char x;
+template <class T> requires flt<T> int pf(T x) requires (sizeof(x) >= 8) { return 2; }
+template <class T> int pf(T) { return 1; }
+template <class T> requires flt<T> int qf(T x) requires (sizeof(x) <= 4) { return 2; }
+template <class T> int qf(T) { return 1; }
+int main() {
+    long long x = 0;
+    if (pf(1.0f) != 1) return 50;   // sizeof(float) < 8
+    if (pf(1.0) != 2) return 51;    // sizeof(double) >= 8
+    if (qf(1.0f) != 2) return 52;
+    if (qf(1.0) != 1) return 53;
+    return 42 + (int)x;
+}

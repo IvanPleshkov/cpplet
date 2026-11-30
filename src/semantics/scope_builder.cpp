@@ -738,12 +738,12 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
     // TEMPLATE turns into once the class is instantiated
     // (`constexpr iterator end() const requires (!same_as<Bound,
     // unreachable_sentinel_t>)` in `repeat_view`). Only the
-    // TemplateDecl path wired `constraint_expr`, so in the instance
+    // TemplateDecl path wired the constraint, so in the instance
     // the clause was dropped on the floor: the constrained and the
     // unconstrained `end()` became two indistinguishable
     // user-written candidates, `pick_best` had no tie-break for
     // them and the call resolved to NOTHING.
-    decl->constraint_holder = trailing_requires_clause_of(fd);
+    decl->trailing_constraint_holder = trailing_requires_clause_of(fd);
     // C++26 reflection — Tier 5 modifier predicates read these:
     // method cv-qualifier (`void f() const`) is stored on the
     // FuncDef node's keyword_id slot; `final` rides on `is_final`.
@@ -824,7 +824,7 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
     }
     decl->location = fd.start_loc;
     decl->is_noexcept = fd.is_noexcept;
-    decl->constraint_holder = trailing_requires_clause_of(fd);   // #1124, as above
+    decl->trailing_constraint_holder = trailing_requires_clause_of(fd);   // #1124, as above
     if (fd.keyword_id == KeywordId::Const) {
         decl->is_const_method = true;
     }
@@ -879,7 +879,7 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
         // string view points to the class identifier in source either way.
         decl = st.make_declaration(nm, DeclKind::Function, parent, &cd);
         decl->location = cd.start_loc;
-        decl->constraint_holder = trailing_requires_clause_of(cd);
+        decl->trailing_constraint_holder = trailing_requires_clause_of(cd);
         decl->is_noexcept = cd.is_noexcept;
         decl->is_deleted = cd.is_deleted;
         decl->deleted_reason = cd.deleted_reason;
@@ -2348,7 +2348,7 @@ void register_concept_decl(SymbolTable& st, const Node& cd, Scope* parent) {
 // Pull the trailing `RequiresClause` child off a FuncDecl / FuncDef
 // if the source had a non-empty trailing requires-clause on the
 // declarator. Returns the CLAUSE (the Expr is its child 0 — see
-// `Declaration::constraint_holder`), or null. Borrowed pointer into
+// `Declaration::trailing_constraint_holder`), or null. Borrowed pointer into
 // the AST.
 const Node* trailing_requires_clause_of(const Node& wrapped) {
     if (wrapped.kind != NodeKind::FuncDecl && wrapped.kind != NodeKind::FuncDef
@@ -2393,6 +2393,33 @@ NodePtr synth_concept_id(std::string_view concept_name,
     tid->children.push_back(std::move(cname));
     tid->children.push_back(std::move(args));
     return tid;
+}
+
+// Structural equality of two constraint subtrees (kind, spelling,
+// operator, value), locations and pins ignored.
+bool same_constraint_tree(const Node& a, const Node& b) {
+    if (a.kind != b.kind || a.text != b.text || a.keyword_id != b.keyword_id
+        || a.punct_id != b.punct_id || a.int_value != b.int_value
+        || a.children.size() != b.children.size()) return false;
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        if (!a.children[i] || !b.children[i]) {
+            if (a.children[i] != b.children[i]) return false;
+            continue;
+        }
+        if (!same_constraint_tree(*a.children[i], *b.children[i])) return false;
+    }
+    return true;
+}
+
+// Does the `&&` spine of `expr` have a conjunct equal to `atom`?
+bool conjunct_spine_contains(const Node& expr, const Node& atom) {
+    if (expr.kind == NodeKind::BinaryOp
+        && expr.punct_id == PunctuatorId::LogicalAnd
+        && expr.children.size() == 2 && expr.children[0] && expr.children[1]) {
+        return conjunct_spine_contains(*expr.children[0], atom)
+            || conjunct_spine_contains(*expr.children[1], atom);
+    }
+    return same_constraint_tree(expr, atom);
 }
 
 NodePtr synth_logical_and(NodePtr lhs, NodePtr rhs) {
@@ -2700,9 +2727,30 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     // resolves to a `DeclKind::Concept` in the enclosing scope, the
     // shape is a type-constrained type parameter. Mutate the AST
     // node in place to a `TemplateTypeParam` with just the name —
-    // the constraint contribution lives in `synth_atoms` and is
-    // folded into `synthesized_constraint` further down.
-    std::vector<NodePtr> synth_atoms;
+    // and, because that reshape erases the type-constraint from the
+    // parameter, its `C<T>` contribution is written back INTO the
+    // tree as the head `requires` clause (`head_atoms`, below), the
+    // same desugaring abbreviated_templates.cpp gives `f(C auto)`.
+    // #2715 #2718 — it used to live only on the Declaration built
+    // here (`synthesized_constraint`), so every OTHER consumer of the
+    // template's AST saw an unconstrained parameter: a class partial
+    // specialisation (which returns before that store and is matched
+    // by its head clause) and a member template of a class template
+    // (whose instance member is re-registered from the reshaped copy).
+    // A constrained-placeholder NTTP (`template<C auto V>`) keeps its
+    // placeholder (deduction reads it), so its `C<decltype(V)>` atom is
+    // re-synthesised on every registration of the tree; it joins the
+    // head clause only when that clause does not already carry it.
+    // Nothing is deep-copied into a Declaration: a copy lives outside
+    // the tree resolve_names walks, so its `T` is never marked
+    // dependent and a non-concept atom (`sizeof(T) >= 8`) evaluated
+    // from it falls open (the round-1 #2715 review).
+    std::vector<NodePtr> head_atoms;
+    const Node* written_head =
+        (td.children.size() >= 3 && td.children[1]
+         && td.children[1]->kind == NodeKind::RequiresClause
+         && !td.children[1]->children.empty())
+        ? td.children[1]->children[0].get() : nullptr;
     Node& params_mut = const_cast<Node&>(*td.children[0]);
     if (params_mut.kind == NodeKind::TemplateParamList) {
         for (auto& p : params_mut.children) {
@@ -2749,7 +2797,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     fold->children.push_back(std::move(atom));
                     atom = std::move(fold);
                 }
-                synth_atoms.push_back(std::move(atom));
+                if (!written_head
+                    || !conjunct_spine_contains(*written_head, *atom))
+                    head_atoms.push_back(std::move(atom));
                 continue;
             }
             if (nm_n.kind != NodeKind::NameRef) continue;
@@ -2805,7 +2855,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 fold->children.push_back(std::move(atom));
                 atom = std::move(fold);
             }
-            synth_atoms.push_back(std::move(atom));
+            head_atoms.push_back(std::move(atom));
             // Reshape into TemplateTypeParam(NameRef name [, default]).
             p->kind = NodeKind::TemplateTypeParam;
             p->keyword_id = KeywordId::Typename;
@@ -2815,6 +2865,35 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             p->children.clear();
             p->children.push_back(std::move(name_owned));
             if (default_owned) p->children.push_back(std::move(default_owned));
+        }
+    }
+    // The type-constraints come first in the associated constraints,
+    // then the written head clause ([temp.constr.decl]/3.1-3.2); the
+    // trailing clause stays on the declarator (see the wiring below).
+    if (!head_atoms.empty()) {
+        NodePtr combined = std::move(head_atoms.front());
+        for (std::size_t k = 1; k < head_atoms.size(); ++k) {
+            combined = synth_logical_and(std::move(combined),
+                                         std::move(head_atoms[k]));
+        }
+        Node& td_mut = const_cast<Node&>(td);
+        if (td_mut.children.size() >= 3 && td_mut.children[1]
+            && td_mut.children[1]->kind == NodeKind::RequiresClause) {
+            Node& rc = *td_mut.children[1];
+            if (!rc.children.empty() && rc.children[0]) {
+                rc.children[0] = synth_logical_and(std::move(combined),
+                                                   std::move(rc.children[0]));
+            } else {
+                rc.children.clear();
+                rc.children.push_back(std::move(combined));
+            }
+        } else {
+            auto rc = std::make_unique<Node>();
+            rc->kind = NodeKind::RequiresClause;
+            rc->start_loc = combined->start_loc;
+            rc->end_loc = combined->end_loc;
+            rc->children.push_back(std::move(combined));
+            td_mut.children.insert(td_mut.children.begin() + 1, std::move(rc));
         }
     }
 
@@ -3223,42 +3302,20 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     d->template_decl_node = &td;
     st.bind_template_decl(&td, d);
 
-    // Wire the constraint expression. Sources of constraints:
-    //   1. Template-level: `template<...> requires <Expr> Decl`
-    //   2. Trailing on declarator: `<Decl> requires <Expr>`
-    //   3. Type-constrained param: `template<C T>` synthesises a
-    //      `C<T>` atomic constraint per such param.
-    // When multiple sources are present they are conjoined via `&&`.
-    // The synthesised conjunction is owned by `d->synthesized_constraint`;
-    // `d->constraint_holder` is the user-written clause; it stays null
-    // when this function built `synthesized_constraint` instead, which
-    // `constraint_expr()` then answers.
-    const Node* user_clause = template_clause
-        ? template_clause
-        : trailing_requires_clause_of(wrapped);
-    const Node* user_constraint =
-        user_clause ? user_clause->children[0].get() : nullptr;
-
-    // The reclassification pass above collected one synthesised
-    // `C<T>` atom per type-constrained param. Conjoin them (and
-    // the user-written constraint, if any) into a single
-    // `synthesized_constraint` tree, which `constraint_expr()` answers
-    // once the holder is cleared.
-    if (!synth_atoms.empty()) {
-        NodePtr combined = std::move(synth_atoms.front());
-        for (std::size_t k = 1; k < synth_atoms.size(); ++k) {
-            combined = synth_logical_and(std::move(combined),
-                                          std::move(synth_atoms[k]));
-        }
-        if (user_constraint) {
-            combined = synth_logical_and(std::move(combined),
-                                          deep_copy(*user_constraint));
-        }
-        d->synthesized_constraint = std::move(combined);
-        d->constraint_holder = nullptr;
-    } else if (user_clause) {
-        d->constraint_holder = user_clause;
-    }
+    // Wire the constraint expressions. Their sources, in the order
+    // [temp.constr.decl]/3 conjoins them — the type-constraints
+    // (`template<C T>`, `template<C auto V>`), the template-level
+    // `template<...> requires <Expr>` and the trailing `<Decl>
+    // requires <Expr>` — live in TWO clauses of the tree: the first
+    // two in the head clause (the type-constraint atoms were written
+    // into it above), the third in the trailing clause, which stays on
+    // the declarator because only there do the function parameters
+    // scope its names. `associated_constraints()` reads both roots and
+    // every consumer conjoins them (#2715). A concept's holder (its own
+    // ConceptDecl, set when the concept was registered) is kept.
+    if (template_clause) d->constraint_holder = template_clause;
+    if (const Node* trailing = trailing_requires_clause_of(inner_decl))
+        d->trailing_constraint_holder = trailing;
     if (d->introduced_scope) {
         Scope* inner = d->introduced_scope;
         // Redeclaration path: a previous TemplateDecl of the same

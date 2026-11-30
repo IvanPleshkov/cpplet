@@ -1,0 +1,46 @@
+// #2718 — a type-constraint on a member template of a CLASS TEMPLATE
+// is part of its associated constraints ([temp.param]/4), so a
+// candidate whose constraint fails is not viable
+// ([over.match.viable]/3). The scope builder reshaped `flt U` into a
+// plain type parameter and kept `flt<U>` only on the Declaration it
+// built for the primary; the instance's member is re-registered from
+// the reshaped copy, so `O<int>::f(1)` picked the constrained
+// template as an exact match over `f(long)`.
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class T> concept big = sizeof(T) >= 8;
+namespace n {
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+}
+template <class T, class U> concept same = __is_same(T, U);
+
+template <class T> struct O {
+    static int f(long) { return 1; }
+    template <flt U> static int f(U) { return 2; }
+    static int g(long) { return 1; }
+    template <same<T> U> static int g(U) { return 2; }
+    static int q(long) { return 1; }
+    template <n::flt U> static int q(U) { return 2; }
+    int m(long) { return 1; }
+    template <flt U> int m(U) { return 2; }
+    static int e(...) { return 1; }
+    template <flt U> static int e(U) { return 2; }
+    // Type-constraint and trailing clause are conjoined.
+    static int t(long) { return 1; }
+    template <flt U> static int t(U) requires big<U> { return 2; }
+};
+
+int main() {
+    if (O<int>::f(1) != 1) return 50;
+    if (O<int>::f(1.0) != 2) return 51;
+    if (O<int>::g(1) != 2) return 52;
+    if (O<int>::g(1.0) != 1) return 53;
+    if (O<int>::q(1) != 1) return 54;
+    if (O<int>::q(1.0f) != 2) return 55;
+    if (O<int>{}.m(1) != 1) return 56;
+    if (O<int>{}.m(1.0) != 2) return 57;
+    if (O<int>::e(1) != 1) return 58;
+    if (O<int>::e(1.0) != 2) return 59;
+    if (O<int>::t(1.0f) != 1) return 60;
+    if (O<int>::t(1.0) != 2) return 61;
+    return 42;
+}

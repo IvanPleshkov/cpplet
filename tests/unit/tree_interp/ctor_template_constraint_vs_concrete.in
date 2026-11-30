@@ -1,0 +1,63 @@
+// #2715 — a constrained constructor template whose constraint is
+// satisfied takes part in constructor overload resolution like any other
+// candidate ([over.match.viable]/3), and a concrete constructor that is
+// not viable is never picked. `C(int*)` scored a `double` argument as
+// convertible, so `C c(1.0)` passed the double to the pointer parameter;
+// and the "better template" tiebreak refused EVERY constrained template,
+// so an exact `template<flt U> C(U)` lost to a converting `C(long)`.
+// Both spellings of the constraint, every initialisation form.
+// Exit 42 = every check passed.
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class T> concept integ = __is_same(T, int) || __is_same(T, long);
+
+struct P {   // non-viable pointer sibling, type-constraint
+    int k;
+    P(int*) : k(1) {}
+    template <flt U> P(U) : k(2) {}
+};
+struct R {   // non-viable pointer sibling, requires-clause
+    int k;
+    R(int* p) : k(p ? 7 : 1) {}
+    template <class U> requires flt<U> R(U) : k(2) {}
+};
+struct S {   // non-viable string sibling
+    int k;
+    S(const char*) : k(1) {}
+    template <flt U> S(U) : k(2) {}
+};
+struct L {   // viable but converting sibling
+    int k;
+    L(long) : k(1) {}
+    template <flt U> L(U) : k(2) {}
+};
+struct A {   // two disjoint constrained templates
+    int k;
+    template <flt U> A(U) : k(2) {}
+    template <integ U> A(U) : k(3) {}
+};
+template <class T> struct B {
+    int k;
+    template <flt U> B(U) : k(2) {}
+    template <integ U> B(U) : k(3) {}
+};
+
+int main() {
+    int x = 0;
+    P p1(1.0);   if (p1.k != 2) return 50;   // 50: direct-init
+    P p2 = 1.0;  if (p2.k != 2) return 51;   // 51: copy-init
+    P p3{1.0f};  if (p3.k != 2) return 52;   // 52: brace-init
+    P p4(&x);    if (p4.k != 1) return 53;   // 53: the pointer ctor still wins its own
+    R r1(1.0);   if (r1.k != 2) return 54;   // 54
+    R r2 = 2.0;  if (r2.k != 2) return 55;   // 55
+    R r3{1.0};   if (r3.k != 2) return 56;   // 56
+    S s1("x");   if (s1.k != 1) return 57;   // 57
+    S s2(1.0);   if (s2.k != 2) return 58;   // 58
+    L l1(1.0);   if (l1.k != 2) return 59;   // 59: exact template beats long conversion
+    L l2(1);     if (l2.k != 1) return 60;   // 60: flt<int> fails, L(long) remains
+    L l3 = 1.0f; if (l3.k != 2) return 61;   // 61
+    A a1(1.0);   if (a1.k != 2) return 62;   // 62
+    A a2(1);     if (a2.k != 3) return 63;   // 63
+    B<int> b1(1.0); if (b1.k != 2) return 64; // 64
+    B<int> b2{7};   if (b2.k != 3) return 65; // 65
+    return 42;
+}

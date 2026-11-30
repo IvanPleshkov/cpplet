@@ -17,6 +17,11 @@
     (TemplateParamList
       (TemplateTypeParam typename
         (NameRef T dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef Yes -> Yes@1:22)
+        (TemplateArgList
+          (NameRef T dependent))))
     (FuncDef
       (NameRef T dependent)
       (NameRef good)
@@ -31,6 +36,11 @@
     (TemplateParamList
       (TemplateTypeParam typename
         (NameRef T dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef No -> No@2:22)
+        (TemplateArgList
+          (NameRef T dependent))))
     (FuncDef
       (NameRef T dependent)
       (NameRef bad)
@@ -49,8 +59,8 @@
       (VarDecl
         (BuiltinType int)
         (NameRef a)
-        (CallExpr -> good@9:17
-          (NameRef good -> good@9:17)
+        (CallExpr -> good<int>@9:17
+          (NameRef good -> good<int>@9:17)
           (ArgList
             (IntegerLit 1))))
       (VarDecl

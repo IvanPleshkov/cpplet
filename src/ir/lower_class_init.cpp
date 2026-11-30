@@ -3616,13 +3616,13 @@ Function* Lowerer::try_instantiate_own_ctor_template(
                                     const SubstitutionPackMap& packs) {
         const Node* ce = template_head_constraint(member);
         if (!ce) return true;
-        if (constraints == CtorTemplateConstraints::RequireUnconstrained) {
-            return false;   // see the enum's comment: undecidable is not
-        }                   // the same as satisfied, and a tiebreak
-                            // may not guess.
+        if (constraints == CtorTemplateConstraints::RequireProven
+            && constraint_reaches_requires_expr(*ce, enclosing_scope)) {
+            return false;   // see the enum: no proof available
+        }
         const auto result = evaluate_constraint(*ce, mapping, packs, st_, enclosing_scope);
         return result.satisfied
-            && (constraints != CtorTemplateConstraints::RequireSatisfied || !result.undecided);
+            && (constraints == CtorTemplateConstraints::Decide || !result.undecided);
     };
 
     // Deduce + instantiate the ctor wrapped by template-decl `member`,
@@ -4404,7 +4404,7 @@ static bool class_declares_constrained_ctor(SymbolTable& st, const Class& cls) {
     if (!cs) return true;
     if (const auto* hits = cs->find_direct(cls.leaf)) {
         for (const Declaration* d : *hits) {
-            if (d && d->constraint_expr()) return true;
+            if (d && d->associated_constraints()) return true;
         }
     }
     return false;
@@ -4426,9 +4426,10 @@ Function* Lowerer::prefer_better_ctor_template(
     // SCALAR arguments, the `V(const bool&)` / `V(5)` shape): a
     // class-typed argument is the forwarding tiebreak's
     // (`prefer_forwarding_ctor_template`) and the copy / move
-    // constructor's business, and a CONSTRAINED template is refused
-    // outright for the reason that tiebreak gives — `evaluate_
-    // constraint` is fail-open on the shapes it cannot introspect.
+    // constructor's business, and a constrained template whose
+    // constraint the evaluator cannot DECIDE is refused for the reason
+    // that tiebreak gives — `evaluate_constraint` is fail-open on the
+    // shapes it cannot introspect (`RequireSatisfied`).
     //
     // refbind S5 (#2275) — except a class argument `crowned` binds to a
     // BASE of its class (by reference, or by value: the slice). That is
@@ -4503,9 +4504,19 @@ Function* Lowerer::prefer_better_ctor_template(
     if (!converts) return crowned;
     // The instantiated candidate below carries its own explicitness,
     // including a dependent explicit(condition) (#2021).
+    // #2715 — a constrained template takes part when its
+    // associated constraints are PROVABLY satisfied for the deduced
+    // arguments ([over.match.viable]/3), exactly as in the forwarding
+    // tiebreak above; only an undecided clause is refused (the
+    // evaluator's fail-open answer is no evidence). Refusing every
+    // constrained template crowned the converting `C(long)` over an
+    // exact `template<flt U> C(U)` for `C c(1.0)`. A clause reaching a
+    // requires-expression is refused outright (`RequireProven`): the
+    // walker's "decided" pass there is no proof (corpus m2: a FUN call
+    // with no viable candidate crowned the template over `V(double)`).
     Function* tf = try_instantiate_ctor_template(
         cls, args_holder, loc_src,
-        CtorTemplateConstraints::RequireUnconstrained);
+        CtorTemplateConstraints::RequireProven);
     if (!tf || tf == crowned || (!allow_explicit && tf->is_explicit)) {
         return crowned;
     }

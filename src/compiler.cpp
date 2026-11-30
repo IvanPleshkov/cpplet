@@ -1542,7 +1542,7 @@ int Compiler::run_pipeline(Stage stop) {
         STEP("reduce_member_alias_args", reduce_member_alias_args(*root, st));
         STEP("validate_volatile_template_args", semantics::validate_volatile_template_args(*root, diagnostics_, st.target_info()));
         // A fold may free the root of a requires-clause; no re-bind is
-        // needed after it, because `Declaration::constraint_expr()` reads
+        // needed after it, because `Declaration::associated_constraints()` reads
         // the root out of its clause on every call (CB-213, which this
         // spot used to answer with a `rebind_constraint_exprs` pass that
         // missed every non-template constrained member).
@@ -1579,7 +1579,7 @@ int Compiler::run_pipeline(Stage stop) {
             // never saw; without this the picker can't see tag-typed args and
             // fails overload resolution (e.g. coroutine promise member-calls
             // left as Placeholders). This pass (with the constraint re-bind
-            // that `constraint_expr()` made unnecessary) was historically only
+            // that `associated_constraints()` made unnecessary) was historically only
             // in dump_tree_ir — see docs/pipeline-inventory.md divergence #6;
             // they are load-bearing, so the unified pipeline runs them in both
             // --dump-tree-ir and --execute.

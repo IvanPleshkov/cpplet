@@ -1,0 +1,27 @@
+// #2715 — a trailing requires-clause stays on the function declarator,
+// where its names see the function parameters ([basic.scope.param]),
+// and it is conjoined AFTER the head clause and the type-constraints
+// ([temp.constr.decl]/3). Round 2 of the fix moved it into the head,
+// out of the parameters' scope, and `sizeof(x)` fell open (pf: 22);
+// before that a parameter's `sizeof` never folded at all (rf: 22),
+// because `substitute` drops the pin to a declaration inside a template.
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class T> requires flt<T> int pf(T x) requires (sizeof(x) >= 8) { return 2; }
+template <class T> int pf(T) { return 1; }
+template <flt T> int qf(T x) requires (sizeof(x) <= 4) { return 2; }
+template <class T> int qf(T) { return 1; }
+template <class T> int rf(T x) requires (sizeof(x) >= 8) { return 2; }
+template <class T> int rf(T) { return 1; }
+template <class T> requires flt<T> int sf(const T& x) requires (sizeof(x) >= 8) { return 2; }
+template <class T> int sf(const T&) { return 1; }
+int main() {
+    if (pf(1.0f) != 1) return 50;   // head holds, trailing fails
+    if (pf(1.0) != 2) return 51;    // both hold
+    if (qf(1.0f) != 2) return 52;   // type-constraint + trailing
+    if (qf(1.0) != 1) return 53;
+    if (rf(1.0f) != 1) return 54;   // trailing clause alone
+    if (rf(1.0) != 2) return 55;
+    if (sf(1.0f) != 1) return 56;   // a reference parameter: sizeof(T)
+    if (sf(1.0) != 2) return 57;
+    return 42;
+}

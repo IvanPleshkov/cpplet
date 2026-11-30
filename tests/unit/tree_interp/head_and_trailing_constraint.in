@@ -1,0 +1,18 @@
+// #2715 / #2718 — a function template's associated constraints conjoin
+// its type-constraints, its head `requires` clause AND its trailing one
+// ([temp.constr.decl]/3). The type-constraints now live in the head
+// clause, so a head clause must no longer hide the trailing one (it
+// did for a written head clause: `g(1.0)` found no viable candidate).
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class T> concept big = sizeof(T) >= 8;
+template <class T> int f(T) { return 1; }
+template <flt T> int f(T) requires big<T> { return 2; }
+template <class T> int g(T) { return 1; }
+template <class T> requires flt<T> int g(T) requires big<T> { return 2; }
+int main() {
+    if (f(1.0f) != 1) return 50;
+    if (f(1.0) != 2) return 51;
+    if (g(1.0f) != 1) return 52;
+    if (g(1.0) != 2) return 53;
+    return 42;
+}
