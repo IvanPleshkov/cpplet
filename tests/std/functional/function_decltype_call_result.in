@@ -1,0 +1,17 @@
+// #2736 — `decltype(f(args))` for a `std::function<R(Args...)>` object
+// is `R`: the call is `f.operator()(args)` ([over.call.object]), and
+// `function<R(Args...)>` is the partial specialisation whose `R` is
+// bound by matching its pattern, not the whole `R(Args...)`.
+#include <functional>
+struct S { std::function<void()> cb; };
+int main() {
+    std::function<void()> l;
+    std::function<int(int)> g;
+    S s;
+    if (!__is_same(decltype(l()), void)) return 50;      // 50: void()
+    if (!__is_same(decltype(g(1)), int)) return 51;      // 51: int(int)
+    if (!__is_same(decltype(s.cb()), void)) return 52;   // 52: data member
+    g = [](int x) { return x + 1; };
+    if (g(41) != 42) return 53;                          // 53: runs
+    return 42;
+}

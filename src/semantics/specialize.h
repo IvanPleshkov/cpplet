@@ -137,6 +137,16 @@ struct NttpArgEvaluationGuard {
 // instantiator: the object-call collector and `try_member_operator`
 // (overload.cpp), and since w110 (#2122) the scope builder's
 // using-declaration whose qualifier is such a TemplateId.
+//
+// #2736 — `select_specialization_for_template_id` is the same pick with
+// its whole SpecMatch: for a partial specialisation, the bindings of
+// the spec's OWN parameters deduced from its pattern
+// ([temp.spec.partial.match]/2). A member of `P<T*>` read through a
+// `P<int*>` receiver substitutes `T = int` from these, never the
+// receiver's argument list positionally (`substitute_member_ret`).
+SpecMatch select_specialization_for_template_id(SymbolTable& st,
+                                                const Declaration& cls,
+                                                const Node& tid);
 const Declaration* specialization_for_template_id(SymbolTable& st,
                                                   const Declaration& cls,
                                                   const Node& tid);

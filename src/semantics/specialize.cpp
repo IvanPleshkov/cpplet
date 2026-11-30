@@ -2235,13 +2235,13 @@ SpecMatch select_specialization(SymbolTable& st,
 }
 
 // w31 / w110 — see specialize.h.
-const Declaration* specialization_for_template_id(
+SpecMatch select_specialization_for_template_id(
         SymbolTable& st, const Declaration& cls, const Node& tid) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
         || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList
         || !cls.is_template || !cls.template_decl_node) {
-        return nullptr;
+        return SpecMatch{};
     }
     std::vector<const Node*> requested;
     for (const auto& c : tid.children[1]->children) {
@@ -2260,6 +2260,11 @@ const Declaration* specialization_for_template_id(
             requested.push_back(defv);
         }
     }
-    SpecMatch sm = select_specialization(st, cls, requested);
+    return select_specialization(st, cls, requested);
+}
+
+const Declaration* specialization_for_template_id(
+        SymbolTable& st, const Declaration& cls, const Node& tid) {
+    SpecMatch sm = select_specialization_for_template_id(st, cls, tid);
     return (sm.spec && sm.spec->introduced_scope) ? sm.spec : nullptr;
 }

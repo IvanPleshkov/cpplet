@@ -2320,26 +2320,44 @@ NodePtr substitute_member_ret(const Declaration& member,
     const Node& params = *tdecl->children[0];
     const Node& targs = *base_t->children[1];
     SubstitutionMap mapping;
-    for (std::size_t k = 0;
-         k < params.children.size() && k < targs.children.size(); ++k) {
-        const Node& p = *params.children[k];
-        const Node* pname = nullptr;
-        if (p.kind == NodeKind::TemplateTypeParam
-            && !p.children.empty()
-            && p.children[0]->kind == NodeKind::NameRef) {
-            pname = p.children[0].get();
+    SubstitutionPackMap pack_mapping;
+    // #2736 — the owner is a PARTIAL specialisation (`template<class T>
+    // struct P<T*>`): its parameters are not the receiver's arguments
+    // in order but what matching its pattern against them deduces
+    // ([temp.spec.partial.match]/2 — `P<int*>` binds `T = int`). Ask the
+    // specialisation picker the instantiator asks; when it picks another
+    // pattern for this receiver, the member is not the receiver's and
+    // the substitution declines. `spec_match` owns the bindings.
+    SpecMatch spec_match;
+    if (owner_decl.specialization_of && owner_decl.specialization_args) {
+        spec_match = select_specialization_for_template_id(
+            st, *owner_decl.specialization_of, *base_t);
+        if (spec_match.spec != &owner_decl) return nullptr;
+        mapping = spec_match.spec_mapping;
+        pack_mapping = spec_match.spec_pack_mapping;
+    } else {
+        for (std::size_t k = 0;
+             k < params.children.size() && k < targs.children.size(); ++k) {
+            const Node& p = *params.children[k];
+            const Node* pname = nullptr;
+            if (p.kind == NodeKind::TemplateTypeParam
+                && !p.children.empty()
+                && p.children[0]->kind == NodeKind::NameRef) {
+                pname = p.children[0].get();
+            }
+            if (!pname) continue;
+            mapping[pname->text] = targs.children[k].get();
         }
-        if (!pname) continue;
-        mapping[pname->text] = targs.children[k].get();
     }
-    if (mapping.empty()) return nullptr;
+    if (mapping.empty() && pack_mapping.empty()) return nullptr;
     // A slot spelled through a class-scope alias (`reference`) carries
     // no `resolved_decl` on this copy, so peel it by name against the
     // primary's class scope first — otherwise `substitute` finds no
     // template param to replace and the caller keeps a dependent name.
     NodePtr peeled =
         peel_class_scope_aliases(ret, *member.owning_scope, mapping, 0);
-    SubstitutionResult sr = substitute(peeled ? *peeled : ret, mapping, st.target_info());
+    SubstitutionResult sr = substitute(peeled ? *peeled : ret, mapping,
+                                       pack_mapping, st.target_info());
     if (!sr.ok || !sr.tree) return nullptr;
     const std::string_view cls_name =
         member.owning_scope->owning_decl->name;

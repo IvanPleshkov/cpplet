@@ -1,0 +1,53 @@
+// #2736 — `decltype(l())` where `l` is an object of a class-template
+// instance made from a PARTIAL specialisation: `l()` is
+// `l.operator()()` ([over.call.object]), and the operator's return type
+// spells the partial spec's OWN parameter, bound by matching its pattern
+// ([temp.spec.partial.match]/2): `P<int*>` from `P<T*>` binds T = int,
+// never the primary's argument `int*`.
+template <class> struct P;
+template <class T> struct P<T*> {
+    T operator()() const { return T(7); }
+    T operator()(int k) const { return T(k); }
+};
+
+template <class> struct Fv;
+template <class R> struct Fv<R()> {
+    R operator()() const { return R(5); }
+};
+
+template <class> struct Fn;
+template <class R, class... A> struct Fn<R(A...)> {
+    R operator()(A... a) const { return R((a + ... + 0)); }
+};
+template <class... A> struct Fn<void(A...)> {
+    void operator()(A...) const {}
+};
+
+struct S {
+    P<int*> p;
+    Fn<void()> fv;
+};
+
+int main() {
+    P<int*> l;
+    const P<int*> cl{};
+    P<int*>& rl = l;
+    S s;
+    Fv<short()> v;
+    Fn<void()> f0;
+    Fn<long(int, int)> f2;
+    if (!__is_same(decltype(l()), int)) return 50;     // 50: local, no args
+    if (!__is_same(decltype(l(1)), int)) return 51;    // 51: local, overload
+    if (!__is_same(decltype(cl()), int)) return 52;    // 52: const object
+    if (!__is_same(decltype(rl()), int)) return 53;    // 53: reference
+    if (!__is_same(decltype(s.p()), int)) return 54;   // 54: data member
+    if (!__is_same(decltype(s.p(1)), int)) return 55;  // 55: member, overload
+    if (!__is_same(decltype(v()), short)) return 56;   // 56: R() pattern
+    if (!__is_same(decltype(f0()), void)) return 57;   // 57: void(A...) spec
+    if (!__is_same(decltype(s.fv()), void)) return 58; // 58: member, void
+    if (!__is_same(decltype(f2(1, 2)), long)) return 59;   // 59: R(A...)
+    auto a = l(3);
+    if (a != 3) return 60;                             // 60: value at run time
+    if (f2(20, 22) != 42) return 61;                   // 61: pack fold
+    return 42;
+}
