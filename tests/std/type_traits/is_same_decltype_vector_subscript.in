@@ -1,0 +1,21 @@
+// #2717 — `std::is_same_v<decltype(vec[0]), int&>` over a
+// `std::vector<int>`: `vec[0]` is `vec.operator[](0)`, whose return is
+// `reference` (`int&`), so the trait is true ([dcl.type.decltype]/1.5).
+#include <type_traits>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2};
+    const std::vector<int>& cv = v;
+    static_assert(std::is_same_v<decltype(v[0]), int&>);
+    static_assert(std::is_same_v<decltype(cv[0]), const int&>);
+    // 50: the same answer read at run time
+    if (!std::is_same<decltype(v[0]), int&>::value) return 50;
+    // 51: `int` is not `int&`
+    if (std::is_same_v<decltype(v[0]), int>) return 51;
+    // 52: the element written through the deduced reference
+    decltype(v[1]) r = v[1];
+    r = 9;
+    if (v[1] != 9) return 52;
+    return 42;
+}

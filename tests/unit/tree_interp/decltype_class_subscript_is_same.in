@@ -1,0 +1,86 @@
+// #2717 — `v[0]` over a class is `v.operator[](0)` ([over.sub]/1), so
+// `decltype(v[0])` is that function's return type with the call's value
+// category ([dcl.type.decltype]/1.5). The `__is_same` intrinsic (what
+// `std::is_same` is built on) read it as no type at all: an unpinned
+// class subscript fell to the built-in subscript arm, which types only
+// an array or pointer base, and the trait compared the raw `decltype`.
+struct Elem { int v; };
+
+struct V {
+    int x[2];
+    int& operator[](int i) { return x[i]; }
+};
+
+struct Box {
+    Elem e[2];
+    Elem& operator[](int i) { return e[i]; }
+};
+
+struct CV {
+    int x[2];
+    const int& operator[](int i) const { return x[i]; }
+    int& operator[](int i) { return x[i]; }
+};
+
+struct ByValue {
+    long operator[](int i) const { return i; }
+};
+
+struct RVal {
+    int x;
+    int&& operator[](int) { return static_cast<int&&>(x); }
+};
+
+// The `std::vector` shape: a class TEMPLATE whose `operator[]` returns a
+// member alias. Before `W<int>` is instantiated nothing can select its
+// `operator[]`, so the trait must wait for the pin instead of answering.
+template<class T> struct W {
+    using reference = T&;
+    T x[2];
+    reference operator[](int i) { return x[i]; }
+};
+
+template<class T, class U> struct same {
+    static constexpr bool value = __is_same(T, U);
+};
+
+int main() {
+    V v{};
+    Box b{};
+    const CV c{};
+    CV m{};
+    ByValue bv{};
+    RVal rv{};
+    int a[2]{};
+    // 50: an lvalue-reference `operator[]` gives `int&`
+    if (!__is_same(decltype(v[0]), int&)) return 50;
+    // 51: ... and not `int`
+    if (__is_same(decltype(v[0]), int)) return 51;
+    // 52: the address of the element is `int*`
+    if (!__is_same(decltype(&v[0]), int*)) return 52;
+    // 53: a class element type
+    if (!__is_same(decltype(&b[0]), Elem*)) return 53;
+    // 54: the const overload is selected on a const object
+    if (!__is_same(decltype(c[0]), const int&)) return 54;
+    // 55: the non-const overload on a non-const object
+    if (!__is_same(decltype(m[0]), int&)) return 55;
+    // 56: a by-value return is a prvalue: `long`
+    if (!__is_same(decltype(bv[0]), long)) return 56;
+    // 57: an rvalue-reference return is an xvalue: `int&&`
+    if (!__is_same(decltype(rv[0]), int&&)) return 57;
+    // 58: the built-in subscript is unchanged
+    if (!__is_same(decltype(a[0]), int&)) return 58;
+    // 59: the write through the element still lands
+    decltype(v[1]) r = v[1];
+    r = 7;
+    if (v.x[1] != 7) return 59;
+    W<int> w{};
+    // 60: a class template's alias-typed `operator[]`
+    if (!__is_same(decltype(w[0]), int&)) return 60;
+    // 61: the same through a user trait (instantiation, not the intrinsic)
+    if (!same<decltype(w[0]), int&>::value) return 61;
+    // 62: and in a constant expression
+    static_assert(__is_same(decltype(w[1]), int&));
+    static_assert(same<decltype(v[0]), int&>::value);
+    return 42;
+}

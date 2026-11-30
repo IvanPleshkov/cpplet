@@ -1,0 +1,46 @@
+// #2717 round 2 — an operator expression over a class operand is a call
+// to an `operator@` only when one can be selected ([over.match.oper]/3).
+// A class with no `operator@` at all reaches the BUILT-IN operator
+// through its conversion function (`s + 1` is `int(s) + 1`), which
+// nothing ever pins. `__is_same(decltype(s + 1), …)` must still answer:
+// waiting for a pin there waited forever (a "call target unresolved:
+// __is_same" trap), where the answer `false` below is right.
+struct S { operator int() const { return 3; } };
+struct P { int buf[2]; operator int*() { return buf; } };
+struct F { int x; };
+long& operator+(F&, int);
+struct M {
+    operator int() const { return 3; }
+    int operator-(int) const { return 0; }
+};
+enum E { e0, e1 };
+enum class SE { a, b };
+
+int main() {
+    S s{};
+    P p{};
+    F f{};
+    M m{};
+    E e = e1;
+    SE se = SE::a;
+    // 50: the built-in `+` through `operator int()` is not `long`
+    if (__is_same(decltype(s + 1), long)) return 50;
+    // 51: ... nor a unary one
+    if (__is_same(decltype(-s), long)) return 51;
+    // 52: the built-in subscript through `operator int*()` is not `long&`
+    if (__is_same(decltype(p[0]), long&)) return 52;
+    // 53: a free `operator+` IS selected: `long&`
+    if (!__is_same(decltype(f + 1), long&)) return 53;
+    // 54: a member `operator-` beats the conversion: `int`, not `long`
+    if (__is_same(decltype(m - 1), long)) return 54;
+    // 55: an unscoped enumeration's built-in `+` is not `long`
+    if (__is_same(decltype(e + 1), long)) return 55;
+    // 56: a scoped enumeration's built-in `==` is not `int`
+    if (__is_same(decltype(se == SE::b), int)) return 56;
+    // 57: the value is the built-in one
+    if (s + 1 != 4) return 57;
+    static_assert(!__is_same(decltype(s + 1), long));
+    static_assert(!__is_same(decltype(-s), long));
+    static_assert(!__is_same(decltype(p[0]), long&));
+    return 42;
+}

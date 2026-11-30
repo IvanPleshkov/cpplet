@@ -247,6 +247,109 @@ const Declaration* resolve_type_name(const Node& name,
 // overload set though — a prototype plus its definition are two
 // Declarations of one function — so candidates that agree on their
 // return type answer, and only a genuine disagreement declines.
+
+// #2717 — does a `decltype` operand hold an operator expression that
+// nothing has pinned yet and that an OPERATOR FUNCTION could still
+// answer: `w[0]`, `*it`, `a + b` over a class or enumeration operand
+// whose `operator@` candidate set is not provably empty of viable
+// functions ([over.match.oper]/3.1-3.2, [over.sub]/1 — members only for
+// a subscript). Such an expression is a call, and the authority can
+// answer it only once that function is known — through the unevaluated
+// ranker (`unevaluated_member_operator_type`) or, when the ranker
+// cannot see the members yet (`W<int>::operator[]` before `W<int>` is
+// instantiated, which `operator_candidates` reports as an incomplete
+// set), from resolve_overloads' pin.
+//
+// The candidate question is the operator resolution's own
+// (`operator_candidates`, #2509), asked as every other "no user
+// operator applies" reader asks it: `complete && !any_viable` is the
+// built-in operator. A built-in operator — over a fundamental, pointer
+// or array operand, or over a class with no `operator@` at all, reached
+// through a conversion function (`struct S { operator int() const; }`,
+// `s + 1`) — never gets a pin, so a decline over it would be permanent
+// (the #2717 review): it is not counted, and the fold answers as
+// it did before.
+//
+// The decline is bounded by the pipeline's LAST fold (`t_final_fold`):
+// `operator_candidates` counts a template candidate as possibly viable
+// (`std::true_type{} + 1` sees std's `operator+` templates through
+// ADL), and a pin that has not come by then never will — that pass
+// answers as the fold did before this decline existed.
+thread_local bool t_final_fold = false;
+
+struct FinalFoldScope {
+    bool saved;
+    explicit FinalFoldScope(bool final_pass) : saved(t_final_fold) {
+        if (final_pass) t_final_fold = true;
+    }
+    ~FinalFoldScope() { t_final_fold = saved; }
+    FinalFoldScope(const FinalFoldScope&) = delete;
+    FinalFoldScope& operator=(const FinalFoldScope&) = delete;
+};
+
+bool has_unpinned_operator_call(const Node& n, SymbolTable& st,
+                                const Scope* scope) {
+    if (n.kind == NodeKind::DecltypeExpr) return false;
+    const bool subscript = n.kind == NodeKind::SubscriptExpr;
+    const bool postfix = n.kind == NodeKind::PostfixUnaryOp;
+    const bool op = subscript || postfix
+        || n.kind == NodeKind::UnaryOp
+        || n.kind == NodeKind::BinaryOp;
+    bool all_children = !n.children.empty();
+    for (const auto& c : n.children) all_children = all_children && c;
+    if (op && !n.resolved_decl && all_children) {
+        // Only a class or enumeration left operand (seen through
+        // references, cv and alias spellings) can have an `operator@`
+        // candidate the written operands select; a type nothing names
+        // is left to the fold, as before.
+        NodePtr lt = infer_unevaluated_type(*n.children[0], st, scope);
+        auto peel = [](const Node* t) {
+            while (t && (t->kind == NodeKind::ReferenceType
+                         || t->kind == NodeKind::QualifiedType)) {
+                t = t->children.empty() ? nullptr : t->children[0].get();
+            }
+            return t;
+        };
+        const Node* l = peel(lt.get());
+        if (l && (l->kind == NodeKind::NameRef
+                  || l->kind == NodeKind::QualifiedName
+                  || l->kind == NodeKind::TemplateId)) {
+            if (const Node* pv = peel(
+                    peel_type_alias_chain(l, st, scope, nullptr))) {
+                l = pv;
+            }
+        }
+        const std::string_view name = subscript
+            ? std::string_view("operator[]")
+            : op_name_for_punct(n.punct_id);
+        if (l && !name.empty()
+            && (l->kind == NodeKind::NameRef
+                || l->kind == NodeKind::QualifiedName
+                || l->kind == NodeKind::TemplateId)) {
+            // The operands as the candidates see them: `a[i]` is
+            // `(a).operator[](i)`, `a@` (postfix) `(a).operator@(0)`
+            // ([over.inc]/1).
+            std::vector<const Node*> args;
+            for (const auto& c : n.children) args.push_back(c.get());
+            Node zero;
+            if (postfix) {
+                zero.kind = NodeKind::IntegerLit;
+                zero.text = "0";
+                zero.int_value = 0;
+                zero.start_loc = n.start_loc;
+                zero.end_loc = n.end_loc;
+                args.push_back(&zero);
+            }
+            const OperatorCandidates cands =
+                operator_candidates(st, args, scope, name, nullptr);
+            if (!cands.complete || cands.any_viable) return true;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && has_unpinned_operator_call(*c, st, scope)) return true;
+    }
+    return false;
+}
 }  // namespace
 
 const Node* unique_callee_return_type(const Node& callee,
@@ -2841,6 +2944,20 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                        && !inner->children.empty() && inner->children[0]) {
                     inner = inner->children[0].get();
                 }
+                // #2717 — no answer YET for an unpinned operator that an
+                // operator function could still answer (`decltype(w[0])`
+                // with `W<int>` not yet instantiated, so the ranker sees
+                // no `operator[]`):
+                // the same early state as an unpinned call by name,
+                // which `decltype_answer_not_yet_a_value` declines.
+                // Committing it compared the raw `DecltypeExpr`
+                // structurally — `std::is_same_v<decltype(vec[0]),
+                // int&>` read `false`. Abandon; a later pass answers
+                // from the pin.
+                if (!t_final_fold
+                    && has_unpinned_operator_call(*inner, st, scope)) {
+                    return nullptr;
+                }
                 NodePtr raw = infer_unevaluated_type(*inner, st, scope);
                 if (!raw && inner->kind == NodeKind::NameRef
                     && inner->resolved_decl) {
@@ -4645,6 +4762,7 @@ void fold_intrinsics_in_registry_tail(SymbolTable& st,
                                       InstanceRegistry& registry,
                                       Diagnostics* diagnostics,
                                       std::size_t from, bool final_pass) {
+    FinalFoldScope final_fold(final_pass);
     bool deferred = false;
     fold_registry_entries(st, file_name, registry, diagnostics, from,
                           /*fold_in_defaults=*/false, &deferred);
@@ -4659,6 +4777,7 @@ void fold_intrinsics(Node& root, SymbolTable& st,
                      InstanceRegistry* registry,
                      Diagnostics* diagnostics,
                      bool final_pass) {
+    FinalFoldScope final_fold(final_pass);
     // A `reduce_member_alias_args(root, st)` used to run here so the
     // alias-shaped TYPE args of intrinsic calls and template-arg lists
     // (`__is_convertible_to(T, common_reference_t<T, U>)`, fresh from a

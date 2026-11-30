@@ -4879,10 +4879,23 @@ NodePtr infer_type(const Node& expr,
             // member-only, it is the member call's type (see
             // `unevaluated_member_operator_type`); otherwise the arms
             // below, as before.
+            //
+            // #2717 — a SUBSCRIPT over a class operand is the same
+            // question: `v[0]` is `(v).operator[](0)` ([over.sub]/1),
+            // and `unevaluated_member_operator_type` already answers it
+            // (w118 r6). Left out of this gate, an unpinned `v[0]` fell
+            // to the built-in subscript arm below, which types only an
+            // array / pointer base — so `decltype(v[0])` read as no
+            // type in an early `fold_intrinsics`, and `__is_same(
+            // decltype(v[0]), int&)` committed a structural `false`
+            // over the raw `DecltypeExpr`. The category side
+            // (`operator_expr_category`) already reads the subscript
+            // through the same selection.
             if (t_unevaluated_operand && !expr.resolved_decl
                 && (expr.kind == NodeKind::PostfixUnaryOp
                     || expr.kind == NodeKind::UnaryOp
-                    || expr.kind == NodeKind::BinaryOp)) {
+                    || expr.kind == NodeKind::BinaryOp
+                    || expr.kind == NodeKind::SubscriptExpr)) {
                 const Scope* sc =
                     scope ? scope : t_unevaluated_operand->scope();
                 if (NodePtr rt = unevaluated_member_operator_type(

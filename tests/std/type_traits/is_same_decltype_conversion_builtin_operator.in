@@ -1,0 +1,23 @@
+// #2717 round 2 — `std::is_same_v<decltype(s + 1), long>` over a class
+// with no `operator+` and an `operator int()`: the expression is the
+// built-in `int(s) + 1`, which nothing pins, so the trait must answer
+// (`false`) instead of waiting for a pin that never comes.
+#include <type_traits>
+
+struct S { operator int() const { return 3; } };
+
+int main() {
+    S s;
+    static_assert(!std::is_same_v<decltype(s + 1), long>);
+    // 50: the same answer read at run time
+    if (std::is_same<decltype(s + 1), long>::value) return 50;
+    // 51: the built-in value
+    if (s + 1 != 4) return 51;
+    // `std::true_type{} + 1` is the built-in `+` through
+    // `operator bool()`; ADL sees std's `operator+` templates, none of
+    // which is ever selected, so no pin comes here either.
+    static_assert(!std::is_same_v<decltype(std::true_type{} + 1), long>);
+    // 52: the same at run time
+    if (std::is_same<decltype(std::true_type{} + 1), long>::value) return 52;
+    return 42;
+}
