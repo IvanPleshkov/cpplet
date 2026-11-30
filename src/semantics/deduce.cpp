@@ -2769,20 +2769,126 @@ bool has_unpinned_named_call(const Node& n) {
 // a dependent name in it, or an id-expression naming a variable /
 // parameter / member declared with a dependent type (`x` of a generic
 // lambda's `auto x`, `t` of `T t`)?
-bool operand_is_type_dependent(const Node& n) {
-    if (n.is_dependent) return true;
+// #2729 — and [temp.dep.expr]/3.3: an id-expression naming a variable
+// declared with a PLACEHOLDER type whose initializer is type-dependent
+// (`auto x = u;`, `const auto y = u;` for `U u`, and a structured
+// binding `auto& [c, n] = t;` for `T& t`): the slot says `auto`,
+// nothing in it is dependent, yet its type is the instance's.
+// `depth` bounds the walk through such initializers.
+//
+// #2729 — also a declared type that names the INJECTED-CLASS-NAME of
+// an enclosing class template ([temp.dep.type]/1: the current
+// instantiation, `S` for `S<T>` inside `S`'s own definition — `const
+// S& o` of a member function). The name is pinned to the class
+// template itself and carries no flag; it is dependent only where the
+// declaration lives inside that template (a bare template name
+// elsewhere is a placeholder for a deduced class type, not this).
+bool names_enclosing_class_template(const Node& t, const Scope* where) {
+    if (t.kind == NodeKind::TemplateId) {
+        // `S<int>` names a specialization; its arguments decide.
+        for (std::size_t i = 1; i < t.children.size(); ++i) {
+            if (t.children[i]
+                && names_enclosing_class_template(*t.children[i], where)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (t.kind == NodeKind::NameRef && t.resolved_decl
+        && t.resolved_decl->is_template && t.resolved_decl->ast_node
+        && t.resolved_decl->ast_node->kind == NodeKind::ClassDecl) {
+        for (const Scope* s = where; s; s = s->parent) {
+            if (s->ast_node == t.resolved_decl->ast_node) return true;
+        }
+        return false;
+    }
+    for (const auto& c : t.children) {
+        if (c && names_enclosing_class_template(*c, where)) return true;
+    }
+    return false;
+}
+
+// #2729 — `N` of `template<int N>` is VALUE-dependent only
+// ([temp.dep.constexpr]/2): its type is `int` in every instance, so
+// `auto x = N;` is not a type-dependent declaration and `decltype(x)`
+// is `int` in the pattern already. The flag on the NameRef does not
+// tell a non-type parameter from a type parameter (a dependent name is
+// left unpinned), so the parameter is looked up from the scope the
+// expression was written in; without a symbol table or a scope the
+// answer stays the conservative "dependent".
+bool names_value_dependent_only_nttp(const Node& n, const SymbolTable* st,
+                                     const Scope* scope) {
+    if (!st || !scope || n.kind != NodeKind::NameRef || n.resolved_decl
+        || n.text.empty()) {
+        return false;
+    }
+    LookupRequest req;
+    req.path = {n.text};
+    req.from_scope = const_cast<Scope*>(scope);
+    const LookupResult r = lookup(*st, req);
+    if (r.candidates.size() != 1 || !r.candidates[0]) return false;
+    const Declaration* d = r.candidates[0];
+    if (d->kind != DeclKind::TemplateParam || !d->ast_node
+        || d->ast_node->kind != NodeKind::TemplateNonTypeParam
+        || d->ast_node->is_pack || d->ast_node->children.empty()
+        || !d->ast_node->children[0]) {
+        return false;
+    }
+    std::function<bool(const Node&)> spells_auto = [&](const Node& t) {
+        if (ast_helpers::is_auto_builtin(t)) return true;
+        for (const auto& c : t.children) {
+            if (c && spells_auto(*c)) return true;
+        }
+        return false;
+    };
+    const Node& ty = *d->ast_node->children[0];
+    return !c6f4b_any_dependent(ty) && !spells_auto(ty);
+}
+
+// `st` / `scope` (#2729): the symbol table and the scope `n` was
+// written in, for `names_value_dependent_only_nttp`; null keeps every
+// dependent name type-dependent.
+// `names_count` false: only the VARIABLE arms below decide — the
+// question `substitute` asks of a pattern operand (a dependent name is
+// replaced by substitution; a variable's pin is the pattern's until the
+// instance is re-marked).
+bool operand_is_type_dependent(const Node& n, int depth = 0,
+                               const SymbolTable* st = nullptr,
+                               const Scope* scope = nullptr,
+                               bool names_count = true) {
+    if (names_count && n.is_dependent
+        && !names_value_dependent_only_nttp(n, st, scope)) {
+        return true;
+    }
     if (n.kind == NodeKind::NameRef && n.resolved_decl
         && n.resolved_decl->ast_node) {
         const Node& an = *n.resolved_decl->ast_node;
         if ((an.kind == NodeKind::VarDecl || an.kind == NodeKind::ParamDecl
              || an.kind == NodeKind::FieldDecl)
             && !an.children.empty() && an.children[0]
-            && c6f4b_any_dependent(*an.children[0])) {
+            && (c6f4b_any_dependent(*an.children[0])
+                || names_enclosing_class_template(
+                       *an.children[0], n.resolved_decl->owning_scope))) {
+            return true;
+        }
+        // A structured binding ([dcl.struct.bind]) is declared the same
+        // way — `auto& [c, n] = t;` — its slot and initializer at the
+        // VarDecl's indices.
+        if ((an.kind == NodeKind::VarDecl
+             || an.kind == NodeKind::StructuredBindingDecl)
+            && depth < 8
+            && an.children.size() >= 3 && an.children[0] && an.children[2]
+            && type_contains_auto_anchor(*an.children[0])
+            && operand_is_type_dependent(*an.children[2], depth + 1, st,
+                                         n.resolved_decl->owning_scope)) {
             return true;
         }
     }
     for (const auto& c : n.children) {
-        if (c && operand_is_type_dependent(*c)) return true;
+        if (c && operand_is_type_dependent(*c, depth, st, scope,
+                                           names_count)) {
+            return true;
+        }
     }
     return false;
 }
@@ -2870,6 +2976,27 @@ bool spells_alias_template_id(const Node& t) {
     return false;
 }
 }  // namespace
+
+// #2729 — see deduce.h.
+bool decltype_is_type_dependent(const Node& decltype_expr,
+                                const SymbolTable* st) {
+    if (decltype_expr.kind != NodeKind::DecltypeExpr
+        || decltype_expr.children.empty() || !decltype_expr.children[0]) {
+        return false;
+    }
+    return operand_is_type_dependent(*decltype_expr.children[0], 0, st,
+                                     decltype_expr.decltype_definition_scope);
+}
+
+// #2729 — see deduce.h.
+bool decltype_dependent_through_variable(const Node& decltype_expr) {
+    if (decltype_expr.kind != NodeKind::DecltypeExpr
+        || decltype_expr.children.empty() || !decltype_expr.children[0]) {
+        return false;
+    }
+    return operand_is_type_dependent(*decltype_expr.children[0], 0, nullptr,
+                                     nullptr, /*names_count=*/false);
+}
 
 // w118 r2 (#2136) — see deduce.h.
 bool decltype_answer_not_yet_a_value(const Node& decltype_expr,

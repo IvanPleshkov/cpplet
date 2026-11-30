@@ -4,6 +4,7 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/canonical_name.h"
+#include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
@@ -1500,6 +1501,19 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             mark_walk(st, *node.children[i], here, node.kind, i, &node,
                       child_declaration_head);
         }
+    }
+    // #2729 — [temp.dep.type]/10: `decltype(e)` with a type-dependent
+    // `e` is a dependent type. No NameRef under it carries the flag
+    // when `e` names a VARIABLE of dependent type (`decltype(u)` for
+    // `U u`, `decltype(x)` for `auto x = u;`), so without a stamp on
+    // the DecltypeExpr itself a template-id over it (`Id<decltype(u)>
+    // ::type`, `std::decay_t<decltype(u)>`) read as concrete, and the
+    // trait over it was folded against the primary in the pattern.
+    // Decided after the operand's names are pinned, and re-decided
+    // (both ways) when this walk re-fires on a substituted instance,
+    // whose copy carries the pattern's flag (#472).
+    if (node.kind == NodeKind::DecltypeExpr) {
+        node.is_dependent = decltype_is_type_dependent(node, &st);
     }
     // `R(name) = init;` at the head of a statement is a declaration,
     // not a reference cast assignment. Do not make the parser's still

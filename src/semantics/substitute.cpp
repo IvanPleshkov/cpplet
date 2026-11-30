@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/fold_constants.h"
 #include "semantics/scope.h"
@@ -1039,6 +1040,21 @@ NodePtr walk(const Node& subtree,
                 }
             }
         }
+    }
+
+    // #2729 — a `decltype` the pattern's `mark_dependent_names`
+    // stamped type-dependent ([temp.dep.type]/10) is copied with the
+    // stamp (#472); re-decide it from the substituted operand, the way
+    // a substituted template-parameter name loses its flag by being
+    // replaced. An alias-template target (`decltype(declval<T&>()
+    // .begin())` for T = Vec) is never re-marked, so a stale stamp
+    // there kept a concrete type dependent for good. An operand that
+    // is dependent through a VARIABLE keeps the stamp: substitution may
+    // drop or keep the pattern's pin on it, and only the instance's
+    // re-mark can answer.
+    if (out->kind == NodeKind::DecltypeExpr && out->is_dependent
+        && !decltype_dependent_through_variable(subtree)) {
+        out->is_dependent = decltype_is_type_dependent(*out);
     }
 
     // `__underlying_type<E>` whose argument substitution just made

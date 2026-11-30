@@ -309,6 +309,29 @@ NodePtr infer_unevaluated_type(const Node& expr, SymbolTable& st,
 bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
                                      const Node* answer);
 
+// #2729 — is `decltype_expr` a DEPENDENT TYPE ([temp.dep.type]/10:
+// `decltype(e)` with a type-dependent `e`)? The operand test is the one
+// `decltype_answer_not_yet_a_value` asks: a dependent name in it, an
+// id-expression naming a variable / parameter / member whose declared
+// type is dependent, or a variable declared with a placeholder type
+// whose initializer is type-dependent ([temp.dep.expr]/3.3, `auto x =
+// u;` for `U u`). `mark_dependent_names` stamps the answer into the
+// node's `is_dependent`, so every reader that walks a type for the
+// flag — a trait fold's bail, a key's dependence gate, an alias fold —
+// sees a `decltype` nested in a template-id the way it sees `T`.
+// `st` (optional) lets a dependent name that is a non-type template
+// parameter of a concrete type (`N` of `template<int N>`) read as
+// value-dependent only; without it every dependent name counts.
+bool decltype_is_type_dependent(const Node& decltype_expr,
+                                const SymbolTable* st = nullptr);
+
+// #2729 — is `decltype_expr` type-dependent through a VARIABLE it names
+// (a declared type, or an `auto` initializer, that is dependent) rather
+// than only through a dependent name? Substitution replaces the names;
+// the variable's pin stays the pattern's until the instance is
+// re-marked, so `substitute` keeps the stamp for these.
+bool decltype_dependent_through_variable(const Node& decltype_expr);
+
 // w118 r4 (#2136) — the type of an UNPINNED operator expression
 // (`PostfixUnaryOp`, `UnaryOp`, `BinaryOp`) whose left operand is of
 // class type, when its candidate set is MEMBER-ONLY: unqualified

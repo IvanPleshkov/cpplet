@@ -277,6 +277,16 @@ bool args_are_concrete_at(const Node& subtree,
                           bool unpinned_ok = false,
                           std::vector<const Declaration*>* active_aliases = nullptr) {
     if (decltype_of_placeholder_typed_name(subtree)) return false;
+    // #2729 — `decltype(e)` with a type-dependent `e` is a dependent
+    // type ([temp.dep.type]/10; stamped by `mark_dependent_names`). In
+    // a freshly substituted instance body the stamp is still the
+    // pattern's until the instance is re-marked, and so is the
+    // operand's pin: a reduction run then (`reduce_typename_member_
+    // aliases_in_template_args`) read `Rc<decltype(y)>::type` through
+    // the PATTERN's `y` and committed the primary's `type`.
+    if (subtree.kind == NodeKind::DecltypeExpr && subtree.is_dependent) {
+        return false;
+    }
     // A `BuiltinType auto` anchor is a PLACEHOLDER, not a type: it has
     // no identity until `resolve_auto_types` replaces it with the
     // deduced one ([dcl.spec.auto]/1 — a placeholder "is replaced" by
@@ -9064,7 +9074,34 @@ Instance* materialize_one(const Node& template_decl,
     // the args themselves contained dependent shapes the outer
     // template's resolver hadn't seen.
     resolve_ambiguous(st, *inst->tree);
+    // #2729 — a `decltype` the PATTERN stamped dependent arrives here
+    // still stamped, its operand still pinned to the pattern's
+    // declaration, so the substituted-body reductions above
+    // (`reduce_typename_member_aliases_in_template_args`,
+    // `fold_nttp_args_in_instance_body`) refused every argument that
+    // holds one (`args_are_concrete`). The re-mark below re-pins the
+    // operand to this instance's own declaration and re-decides the
+    // stamp; the same two reductions then get their turn on exactly
+    // those arguments — `Rc<decltype(y)>::type` reduced through the
+    // instance's `const int y`, `BTag<__is_same(decltype(u), int)>`
+    // folded to `BTag<true>` before the next round keys it.
+    std::function<bool(const Node&)> has_dependent_decltype =
+        [&](const Node& n) -> bool {
+        if (n.kind == NodeKind::DecltypeExpr && n.is_dependent) return true;
+        for (const auto& c : n.children) {
+            if (c && has_dependent_decltype(*c)) return true;
+        }
+        return false;
+    };
+    const bool redo_arg_reductions = has_dependent_decltype(*inst->tree);
     mark_dependent_names(st, *inst->tree);
+    if (redo_arg_reductions) {
+        reduce_typename_member_aliases_in_template_args(*inst->tree, st);
+        if (registry.root_ast()) {
+            fold_nttp_args_in_instance_body(*inst->tree, st,
+                                            registry.root_ast());
+        }
+    }
 
     // #1186 (C-3b) — fold this instance's NON-TYPE template arguments
     // to their values BEFORE its body is scanned for requests. The

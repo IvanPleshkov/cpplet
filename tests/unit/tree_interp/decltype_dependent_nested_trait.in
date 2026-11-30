@@ -1,0 +1,69 @@
+// #2729 — inside a template, `decltype(e)` with a type-dependent `e` is
+// a dependent type ([temp.dep.type]/10), and so is every template-id
+// that has it as an argument: a trait over `Id<decltype(u)>::type` is
+// answered per instantiation, never against the primary in the pattern.
+template <class T> struct Id { using type = T; };
+template <class T> struct Rc { using type = T; };
+template <class T> struct Rc<const T> { using type = T; };
+template <class T> using Rc_t = typename Rc<T>::type;
+template <class T> struct Tag { static constexpr int v = 0; };
+template <> struct Tag<int> { static constexpr int v = 7; };
+template <bool B> struct BTag { static constexpr int v = B ? 7 : 8; };
+
+template <class U> int f(U u) {
+    auto x = u;
+    const auto y = u;
+    const U z = u;
+    // 50: a parameter of dependent type
+    if (!__is_same(typename Id<decltype(u)>::type, int)) return 50;
+    // 51: a local `auto` copy of one ([temp.dep.expr]/3.3)
+    if (!__is_same(typename Id<decltype(x)>::type, int)) return 51;
+    // 52: a `const auto` copy picks the `Rc<const T>` partial spec
+    if (!__is_same(typename Rc<decltype(y)>::type, int)) return 52;
+    // 53: an expression operand
+    if (!__is_same(typename Id<decltype(u + 1)>::type, int)) return 53;
+    // 54: through an alias template, read as a class template argument
+    if (Tag<Rc_t<decltype(y)>>::v != 7) return 54;
+    // 55: a `const U` local through the alias template
+    if (Tag<Rc_t<decltype(z)>>::v != 7) return 55;
+    // 56: a trait intrinsic over the bare decltype as a non-type argument
+    if (BTag<__is_same(decltype(u), int)>::v != 7) return 56;
+    // 57: the same over a local
+    if (BTag<__is_same(decltype(x), int)>::v != 7) return 57;
+    return 42;
+}
+
+struct M { int c; long n; };
+template <class T> int g(T& t) {
+    auto& [c, n] = t;
+    // 58: a structured binding over a dependent initializer
+    if (BTag<__is_same(decltype(n), long)>::v != 7) return 58;
+    return 42;
+}
+
+template <class T> struct S {
+    T t;
+    int m(const S& o) const {
+        const auto d = o;
+        const S<T> e = o;
+        // 60: a member function of a class template (`S` is the
+        // injected-class-name of the current instantiation)
+        if (!__is_same(typename Rc<decltype(d)>::type, S<T>)) return 60;
+        // 61: the same over a `const S<T>` local
+        if (!__is_same(typename Rc<decltype(e)>::type, S<T>)) return 61;
+        return 42;
+    }
+};
+
+int main() {
+    int r = f(1);
+    if (r != 42) return r;
+    // the same body materialised before its `auto` locals are typed
+    r = f<int>(2);
+    if (r != 42) return r;
+    M mm{1, 2};
+    r = g(mm);
+    if (r != 42) return r;
+    S<int> s{1};
+    return s.m(s);
+}

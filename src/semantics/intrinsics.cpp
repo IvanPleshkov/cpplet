@@ -2736,6 +2736,49 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     stage(deep_copy(*peeled));
                 }
             }
+            // #2729 — a member of a template-id over a `decltype`
+            // (`Rc<decltype(y)>::type`) names the type its
+            // specialisation picks, and the traits below compare it
+            // STRUCTURALLY: left as written it reads as unequal to
+            // everything (a silent `false` for `const auto y = u;`).
+            // Reduce it the way its registry key is reduced; while the
+            // operand is still an `auto` local the pick cannot be made
+            // (the matcher reads a declared type), so the whole fold
+            // waits for `resolve_auto_types` like a top-level
+            // `decltype` of a placeholder does below.
+            if (a->kind == NodeKind::QualifiedName) {
+                std::function<bool(const Node&, bool&)> scan =
+                    [&](const Node& n, bool& placeholder) -> bool {
+                    bool found = false;
+                    if (n.kind == NodeKind::DecltypeExpr) {
+                        found = true;
+                        const Node* op = n.children.size() == 1
+                            ? n.children[0].get() : nullptr;
+                        const Declaration* d =
+                            op && op->kind == NodeKind::NameRef
+                                ? op->resolved_decl : nullptr;
+                        if (d && d->kind == DeclKind::Variable && d->ast_node
+                            && d->ast_node->kind == NodeKind::VarDecl
+                            && !d->ast_node->children.empty()
+                            && d->ast_node->children[0]
+                            && type_contains_auto_anchor(
+                                   *d->ast_node->children[0])) {
+                            placeholder = true;
+                        }
+                    }
+                    for (const auto& c : n.children) {
+                        if (c && scan(*c, placeholder)) found = true;
+                    }
+                    return found;
+                };
+                bool placeholder = false;
+                if (scan(*a, placeholder)) {
+                    if (placeholder) return nullptr;
+                    if (NodePtr r = reduce_member_alias_for_key(*a, st)) {
+                        stage(std::move(r));
+                    }
+                }
+            }
             if (a->kind != NodeKind::DecltypeExpr) continue;
             if (a->children.empty() || !a->children[0]) continue;
             // w118 (#2136, #1052) — the ONE answer to "what type does
