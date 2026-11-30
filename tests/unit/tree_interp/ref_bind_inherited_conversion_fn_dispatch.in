@@ -1,0 +1,51 @@
+// #2730 r2 — a reference (variable, parameter) bound through a conversion
+// function INHERITED from a base of the source binds to the glvalue it returns
+// ([over.match.ref]/1.1: the conversion functions of S and its base classes);
+// a class value is copied from it. clang 42.
+struct A { int x; };
+struct Base {
+    int pad = 7;
+    A a;
+    A b;
+    operator A&() { return a; }
+    virtual ~Base() {}
+};
+struct Hide : Base {
+    operator A&() { return b; }          // hides Base::operator A&
+};
+struct V {
+    int pad = 1;
+    A a;
+    virtual operator A&() { return a; }
+    virtual ~V() {}
+};
+struct VD : V {
+    A other;
+    operator A&() override { return other; }
+};
+struct E : V {};
+struct RQ {
+    int pad = 2;
+    A a;
+    operator A&() & { return a; }
+};
+struct RQD : RQ {};
+int g(A& a) { return a.x; }
+A& id(A& a) { return a; }
+int main() {
+    Hide h; h.a.x = 1; h.b.x = 2;
+    A& rh = h;
+    if (&rh != &h.b) return 50;              // the derived function hides the base's
+    VD vd; vd.a.x = 3; vd.other.x = 4;
+    E e; e.a.x = 5;
+    V& vr = vd;
+    A& rv = vr;                              // virtual: VD's override
+    if (&rv != &vd.other) return 51;
+    if (g(e) != 5) return 52;                // inherited virtual, no override
+    RQD q; q.a.x = 6;
+    if (&id(q) != &q.a) return 53;           // ref-qualified `&`, lvalue source
+    A& rq = q;
+    rq.x = 7;
+    if (q.a.x != 7) return 54;
+    return 42;
+}

@@ -1,0 +1,44 @@
+// #2730 r2 — a reference (variable, parameter) bound through a conversion
+// function INHERITED from a base of the source binds to the glvalue it returns
+// ([over.match.ref]/1.1: the conversion functions of S and its base classes);
+// a class value is copied from it. clang 42.
+struct A { int x; };
+struct Base {
+    int pad = 7;
+    A a;
+    operator A&() { return a; }
+    operator const A&() const { return a; }
+};
+struct C : Base { int tail = 9; };
+struct CB {
+    int pad2 = 3;
+};
+struct D : CB, Base { };       // Base at a nonzero offset
+int g(A& a) { return a.x; }
+int gc(const A& a) { return a.x; }
+int h(A a) { a.x = 1; return a.x; }
+void set(A& a, int v) { a.x = v; }
+struct U { int take(A& a) { return a.x; } };
+int main() {
+    C c; c.a.x = 42;
+    if (g(c) != 42) return 50;                 // A& param, inherited operator A&
+    A& r = c;                                  // A& var
+    r.x = 43;
+    if (c.a.x != 43) return 51;                // aliasing
+    const C& cc = c;
+    const A& cr = cc;                          // inherited operator const A&() const
+    if (&cr != &c.a) return 52;
+    if (gc(c) != 43) return 53;                // const A& param
+    if (h(c) != 1 || c.a.x != 43) return 54;   // by-value copy, no aliasing
+    set(c, 44);
+    if (c.a.x != 44) return 55;                // write through param
+    U u;
+    if (u.take(c) != 44) return 56;            // member fn taking A&
+    D d; d.a.x = 60;
+    A& rd = d;
+    if (&rd != &d.a) return 57;                // base at offset
+    set(d, 61);
+    if (d.a.x != 61) return 58;
+    if (gc(d) != 61) return 59;
+    return 42;
+}

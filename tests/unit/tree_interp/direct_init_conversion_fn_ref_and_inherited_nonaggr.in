@@ -1,0 +1,49 @@
+// #2730 — the NON-aggregate twin: `M` has a user-declared constructor,
+// so `M m(s);` / `: m(s)` with `s` of an unrelated class run `M`'s copy
+// constructor bound to the result of `s`'s conversion function — a
+// reference-returning one, or one inherited from a base of the source
+// ([over.match.ctor], [class.conv.fct]/5). cpplet refused the
+// declaration ("aggregate route on a class with constructors") and the
+// mem-initializer read uninitialised memory.
+struct M { int v; int w; M(int x) : v(x), w(x + 1) {} };
+M g(5);
+
+struct S { operator const M&() const { return g; } };
+struct SM { operator M&() { return g; } };
+struct SB { int k; operator M() const { return M(k); } };
+struct D : SB {};
+
+struct HoldS { M m; HoldS(SM& s) : m(s) {} };
+struct HoldD { M m; HoldD(const D& d) : m(d) {} };
+
+struct X;
+struct SX { int k; operator X() const; };
+struct X {
+    int v;
+    X(int x) : v(x) {}
+    X(const SX& s, int) : X(s) {} // delegating, through operator X()
+};
+SX::operator X() const { return X(k); }
+
+int main() {
+    S s;
+    M a(s);                       // 50: operator const M&()
+    if (a.v != 5 || a.w != 6) return 50;
+    SM sm;
+    M a2(sm);                     // 51: operator M&()
+    if (a2.v != 5 || a2.w != 6) return 51;
+    HoldS hs(sm);                 // 52: mem-initializer
+    if (hs.m.v != 5 || hs.m.w != 6) return 52;
+    M a3 = s;                     // 53: copy-init keeps working
+    if (a3.v != 5 || a3.w != 6) return 53;
+
+    D d; d.k = 7;
+    M b(d);                       // 54: operator M() inherited from SB
+    if (b.v != 7 || b.w != 8) return 54;
+    HoldD hd(d);                  // 55: mem-initializer
+    if (hd.m.v != 7 || hd.m.w != 8) return 55;
+    SX sx; sx.k = 9;
+    X x(sx, 0);                   // 56: delegating constructor
+    if (x.v != 9) return 56;
+    return 42;
+}

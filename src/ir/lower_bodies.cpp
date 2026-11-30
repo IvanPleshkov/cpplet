@@ -586,15 +586,17 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // function (`operator B()`): direct-initialisation
             // ([class.base.init]/7) of the base from that prvalue, whose
             // copy is the same trivial one. Anything else is left to
-            // the routes below, argument intact.
-            IrNodePtr conv = apply_user_conversion(std::move(arg_irs[0]), bt, asrc,
-                                                   ConvInit::Direct);
-            if (!conv || !conv->type || conv->type->kind != TypeKind::Struct
-                || conv->type->class_def != base) {
-                arg_irs[0] = std::move(conv);
+            // the routes below, argument intact. #2730 — through the
+            // ONE direct-init conversion leg (#1052), so a
+            // reference-returning (`operator const B&()`) and an
+            // inherited conversion function reach the base too; this
+            // site's own Struct-only check declined the former and
+            // left the base uninitialised.
+            if (!convert_via_source_conversion_fn(arg_irs[0], bt, asrc,
+                                                  ConvInit::Direct)) {
                 return false;
             }
-            rd = to_rvalue(std::move(conv));
+            rd = to_rvalue(std::move(arg_irs[0]));
             if (!rd) return false;
         }
         auto deref = make_node(IrKind::UnaryOp, src);
@@ -997,6 +999,50 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (collect_meminit_args(delegating_mi, arg_irs, arg_types,
                                  arg_asts)) {
             Function* target = pick_constructor(cls, arg_types);
+            // #2730 — the delegating twin of #1488's direct-init leg:
+            // `X(const S& s, int) : X(s) {}` with `s` of an UNRELATED
+            // class and no constructor of `X` accepting it initialises
+            // the object from the result of `s`'s `operator X()`
+            // ([class.base.init]/6 → [over.match.ctor]; the prvalue is
+            // elided into the object, as the declaration leg does for
+            // `X x(s);`). `pick_constructor` alone found nothing and
+            // the delegation was DROPPED below — the object ran
+            // unwritten ("read of uninitialised memory"). The store is
+            // the field mem-initializer's same-class one (the ownership
+            // funnel, then a constructing `Assign` into `*this`), and
+            // it is the whole construction boundary like a delegated
+            // call. A class with a delegating constructor has a
+            // declared constructor, so `direct_init_reaches_conversion_fn`
+            // holds for braces too.
+            if (!target && arg_irs.size() == 1 && arg_irs[0]
+                && arg_asts.size() == 1 && arg_asts[0]
+                && direct_init_reaches_conversion_fn(cls, *delegating_mi)
+                && convert_via_source_conversion_fn(
+                       arg_irs[0], module_->types.struct_of(cls),
+                       *delegating_mi, ConvInit::Direct, arg_asts[0])) {
+                TypePtr self_t = module_->types.struct_of(cls);
+                IrNodePtr rhs =
+                    own_into(std::move(arg_irs[0]), self_t, *arg_asts[0],
+                             ConsumerKind::AssignRhs,
+                             SlotPolicy::ConsumerOwns)
+                        .as_value(*this, *arg_asts[0]);
+                auto this_ref = make_node(IrKind::VarRef, *delegating_mi);
+                this_ref->var_ref = this_param;
+                this_ref->type = this_param->type;
+                auto deref = make_node(IrKind::UnaryOp, *delegating_mi);
+                deref->un_op = UnOp::Deref;
+                deref->type = self_t;
+                deref->children.push_back(std::move(this_ref));
+                auto assign = make_node(IrKind::Assign, *delegating_mi);
+                assign->type = self_t;
+                assign->children.push_back(std::move(deref));
+                assign->children.push_back(std::move(rhs));
+                auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
+                stmt->children.push_back(std::move(assign));
+                stmt->ctor_inits_slot = kCtorInitsAllSlots;
+                block->children.push_back(std::move(stmt));
+                return block;
+            }
             // Self-delegation is UB and would loop forever; a
             // declared-only / defaulted target has no body for the
             // runtime to enter.

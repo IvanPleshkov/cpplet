@@ -5814,8 +5814,21 @@ private:
             // dst_cls->name` silently missed every alias-spelled
             // conversion (all of chrono's calendar → sys_days ones).
             std::vector<Function*> yielding;
-            for (Function* m : cls->methods) {
-                if (!m || m->owning_class != cls) continue;
+            // #2730 — the candidates are the conversion functions of
+            // the source class AND of its bases that name lookup finds
+            // ([class.conv.fct]/5, [over.match.copy]/1.2 — "those of S
+            // and its base classes"), the same hierarchy walk the
+            // scalar arm's one pick reads. Own-class only, `M b(d);`
+            // with `SB::operator M()` inherited by `D` found nothing:
+            // the declaration took the P0960 route and stored `d`
+            // positionally (silent), and `M m = d;` stored the `D`
+            // object itself into the `M` slot (trap). The emitted call
+            // keeps the DERIVED object as `this`; the base-subobject
+            // adjustment is the call's, as for an inherited
+            // `operator int()`.
+            for (Function* m :
+                 callable_select::conversion_functions_in_hierarchy(cls)) {
+                if (!m) continue;
                 if (!is_conversion_op(m)) continue;
                 // #1069 — [over.match.conv]/1 again. Blocking is
                 // SILENT here, unlike the scalar arm: `dst` is a class,
@@ -5876,8 +5889,21 @@ private:
                 return expr;
             }
             std::vector<Function*> same_kind, other_kind;
-            for (Function* m : cls->methods) {
-                if (!m || m->owning_class != cls) continue;
+            // #2730 — the candidates are those of the source class
+            // AND of its bases ([over.match.ref]/1.1: "the conversion
+            // functions of S and its base classes"), the class arm's
+            // and the scalar arm's same hierarchy walk. Own-class only,
+            // `A& r = c;` with `Base::operator A&()` inherited by `C`
+            // found nothing and the caller bound the reference to `c`
+            // ITSELF, read as an `A` (right only when `a` sat at offset
+            // 0); once the class arm saw the inherited function, a
+            // `g(A&)` argument fell to the constructor route, which
+            // copied the referent into a temporary that no reference
+            // can bind ("bound to a value that is no address"). The
+            // emitted call keeps the DERIVED object as `this`, as there.
+            for (Function* m :
+                 callable_select::conversion_functions_in_hierarchy(cls)) {
+                if (!m) continue;
                 if (!is_conversion_op(m)) continue;
                 if (!allow_explicit && m->is_explicit) continue;
                 const TypePtr& rt = m->return_type;

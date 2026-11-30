@@ -1,0 +1,45 @@
+// #2730 — the ownership side: a delegating constructor initialised through
+// `operator X()` elides the prvalue (no copy, one destructor), and a
+// `const Y&`-returning conversion function (own, or inherited through a
+// base at an offset) copy-constructs the object from the returned glvalue.
+int ctors = 0, dtors = 0, copies = 0;
+struct X;
+struct SX { int k; operator X() const; };
+struct Y;
+struct SY { operator const Y&() const; };
+struct X {
+    int v;
+    X(int x) : v(x) { ++ctors; }
+    X(const X& o) : v(o.v) { ++copies; }
+    ~X() { ++dtors; }
+    X(const SX& s, int) : X(s) {}
+};
+SX::operator X() const { return X(k); }
+struct Y {
+    int v;
+    Y(int x) : v(x) { ++ctors; }
+    Y(const Y& o) : v(o.v + 100) { ++copies; }
+    ~Y() { ++dtors; }
+};
+Y gy(4);
+SY::operator const Y&() const { return gy; }
+struct Base { int b = 1; };
+struct DSY : Base, SY {};
+int main() {
+    {
+        SX sx; sx.k = 9;
+        X x(sx, 0);
+        if (x.v != 9) return 50;
+    }
+    if (ctors != 2 || dtors != 1 || copies != 0) return 51;
+    {
+        SY sy;
+        Y y(sy);                   // copy ctor from the returned glvalue
+        if (y.v != 104) return 52;
+        DSY d;
+        Y y2(d);                   // inherited, base at an offset
+        if (y2.v != 104) return 53;
+    }
+    if (copies != 2 || dtors != 3) return 54;
+    return 42;
+}

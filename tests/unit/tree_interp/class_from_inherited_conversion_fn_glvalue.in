@@ -1,0 +1,28 @@
+// #2730 r2 — a reference (variable, parameter) bound through a conversion
+// function INHERITED from a base of the source binds to the glvalue it returns
+// ([over.match.ref]/1.1: the conversion functions of S and its base classes);
+// a class value is copied from it. clang 42.
+struct A { int x; };
+struct Base {
+    int pad = 7;
+    int k = 0;
+    operator A() const { return A{k}; }
+};
+struct C : Base {};
+struct BR { int pad = 1; A a; operator const A&() const { return a; } };
+struct CR : BR {};
+int gc(const A& a) { return a.x; }
+int h(A a) { return a.x; }
+int main() {
+    C c; c.k = 5;
+    if (gc(c) != 5) return 50;               // const A& from inherited by-value: temporary
+    if (h(c) != 5) return 51;
+    CR cr; cr.a.x = 8;
+    const A& rr = cr;
+    if (&rr != &cr.a) return 52;             // binds directly, no copy
+    if (h(cr) != 8) return 53;               // by-value copy from the glvalue
+    A a2 = cr;
+    a2.x = 9;
+    if (cr.a.x != 8) return 54;
+    return 42;
+}

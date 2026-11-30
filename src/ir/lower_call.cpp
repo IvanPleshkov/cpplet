@@ -5129,10 +5129,20 @@ bool Lowerer::convert_via_source_conversion_fn(IrNodePtr& arg,
     // T&()`) comes back as the `T` object the funnel copy-constructed
     // from the returned glvalue — a `Construct`, not the `Call`. The
     // source is a DIFFERENT class, so a result typed `T` can only be
-    // the conversion's.
+    // the conversion's. #2730 — for a class the funnel copies BITWISE
+    // (no constructor to run), that object is the `LValueToRValue`
+    // load of the returned glvalue, which keeps the call's
+    // `Reference(T)` type: the same value `T t = s;` stores. Declining
+    // it sent `M a(s);` with `S::operator const M&()` to the P0960
+    // aggregate route, which stored `s` into `a.v` (silent).
+    TypePtr conv_t = conv ? conv->type : nullptr;
+    if (conv_t && conv_t->kind == TypeKind::Reference
+        && conv->kind == IrKind::LValueToRValue) {
+        conv_t = conv_t->pointee;
+    }
     const bool converted =
-        conv && conv->type && conv->type->kind == TypeKind::Struct
-        && conv->type->class_def == class_t->class_def;
+        conv_t && conv_t->kind == TypeKind::Struct
+        && conv_t->class_def == class_t->class_def;
     arg = std::move(conv);
     return converted;
 }

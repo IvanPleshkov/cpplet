@@ -1,0 +1,58 @@
+// #2730 — direct-initialisation of an AGGREGATE `M` from an object of an
+// unrelated class reaches the source's conversion function when that
+// function returns a REFERENCE (`operator const M&()`, `operator M&()`)
+// or is INHERITED from a base of the source ([class.conv.fct]/5,
+// [over.match.copy]/1.2): overload resolution finds `M`'s copy
+// constructor, so P0960 aggregate init never applies
+// ([dcl.init.general]/16.6.2). cpplet used to store the source
+// positionally into `M::v` (silent).
+struct M { int v; int w; };
+M g{5, 6};
+M gm{7, 8};
+
+struct S { operator const M&() const { return g; } };
+struct SM { operator M&() { return gm; } };
+struct SB { int k; operator M() const { return M{k, 6}; } };
+struct D : SB {};
+struct Pad { int p = 99; };
+struct D2 : Pad, SB {};          // the converting base is not the first one
+
+struct HoldS { M m; HoldS(const S& s) : m(s) {} };
+struct HoldD { M m; HoldD(const D& d) : m(d) {} };
+struct BaseS : M { BaseS(const S& s) : M(s) {} };   // base mem-initializer
+struct BaseD : M { BaseD(const D& d) : M(d) {} };
+
+int main() {
+    S s;
+    M a(s);                       // 50: operator const M&()
+    if (a.v != 5 || a.w != 6) return 50;
+    HoldS hs(s);                  // 51: mem-initializer
+    if (hs.m.v != 5 || hs.m.w != 6) return 51;
+    M a2 = M(s);                  // 52: functional cast
+    if (a2.v != 5 || a2.w != 6) return 52;
+    SM sm;
+    M a3(sm);                     // 53: operator M&()
+    if (a3.v != 7 || a3.w != 8) return 53;
+    M a4 = s;                     // 54: copy-init keeps working
+    if (a4.v != 5 || a4.w != 6) return 54;
+
+    D d; d.k = 5;
+    M b(d);                       // 55: operator M() inherited from SB
+    if (b.v != 5 || b.w != 6) return 55;
+    HoldD hd(d);                  // 56: mem-initializer
+    if (hd.m.v != 5 || hd.m.w != 6) return 56;
+    M b2 = M(d);                  // 57: functional cast
+    if (b2.v != 5 || b2.w != 6) return 57;
+    M b3 = d;                     // 58: copy-init (used to trap)
+    if (b3.v != 5 || b3.w != 6) return 58;
+    D2 d2; d2.k = 3;
+    M b4(d2);                     // 59: base at a non-zero offset
+    if (b4.v != 3 || b4.w != 6) return 59;
+    a.v = 1;                      // 60: a copy, not an alias of g
+    if (g.v != 5) return 60;
+    BaseS bs(s);                  // 61: base mem-initializer, const M&
+    if (bs.v != 5 || bs.w != 6) return 61;
+    BaseD bd(d);                  // 62: base mem-initializer, inherited
+    if (bd.v != 5 || bd.w != 6) return 62;
+    return 42;
+}
