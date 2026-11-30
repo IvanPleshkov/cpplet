@@ -465,6 +465,20 @@ bool class_has_base(const Class* derived, const Class* base) {
     }
     return false;
 }
+
+// #2716 — is `from` -> `to` (both pointer types) the [conv.ptr]/3
+// conversion of a pointer to a class into a pointer to one of its
+// bases? Yes/no only, like `class_has_base`: ambiguity is decided by
+// the emitting side (`convert_arg_via_ctor`, `path_to_subobject`).
+bool pointer_converts_derived_to_base(const Type* from, const Type* to) {
+    if (!from || !to || from->kind != TypeKind::Pointer
+        || to->kind != TypeKind::Pointer) return false;
+    const Type* fp = from->pointee;
+    const Type* tp = to->pointee;
+    return fp && tp && fp->kind == TypeKind::Struct
+        && tp->kind == TypeKind::Struct
+        && class_has_base(fp->class_def, tp->class_def);
+}
 }  // namespace
 
 bool ctor_param_takes_pointer_as_bool(TypePtr param_t) {
@@ -505,9 +519,14 @@ static bool has_converting_ctor(const ::target::TargetInfo& ti, Class* cls,
     // Same exactness rule `convert_arg_via_ctor` enforces: a pointer
     // argument only feeds a ctor taking that EXACT pointer type, so a
     // catch-all `C(void*)` can't swallow every unrelated pointer.
+    // #2716 — and the [conv.ptr]/3 derived-to-base pointer conversion
+    // `convert_arg_via_ctor` accepts in front of a converting ctor
+    // taking a pointer to a base by value.
     if (probe->kind == TypeKind::Pointer && cp != probe
         && !(cp && cp->kind == TypeKind::Pointer
              && function_pointer_type_compatible(probe->pointee, cp->pointee))
+        && !(cp && cp->kind == TypeKind::Pointer
+             && pointer_converts_derived_to_base(probe, cp))
         && !(c->params.size() == 1 && ctor_has_c_ellipsis(*c))
         && !ctor_param_takes_pointer_as_bool(cp)) return false;
     return true;

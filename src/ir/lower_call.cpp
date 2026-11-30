@@ -5761,7 +5761,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // `coroutine_handle(void*)` turns into a real handle object here.
     // Before, the raw pointer reached the class slot and the executor
     // guessed — "a class whose one member is a pointer" — what it
-    // meant. Other pointer conversions (derived → base) stay excluded.
+    // meant. A derived → base pointer conversion is accepted below
+    // (#2716); every other pointer conversion stays excluded.
     //
     // #801 — a NULL POINTER CONSTANT is the standing exception. The
     // `nullptr` literal lowers to `NullPtrConst` typed `Pointer(Void)`
@@ -5801,7 +5802,30 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         const bool to_void_ptr = pp && pp->kind == TypeKind::Pointer
             && pp->pointee && pp->pointee->kind == TypeKind::Void
             && probe_t->pointee && probe_t->pointee->kind != TypeKind::Function;
+        // #2716 — [conv.ptr]/3: a pointer to a class converts to a
+        // pointer to an unambiguous base, and that standard conversion
+        // may precede the converting constructor ([over.ics.user]/1):
+        // `H(B*)` IS the converting constructor of `get(&d)` at an `H`
+        // parameter when `D : B`, and of `H h = &d;`. Only a BY-VALUE
+        // pointer parameter (`pass_arg` below emits the base
+        // adjustment, a non-zero offset included); an ambiguous base
+        // stays refused.
+        bool derived_to_base = false;
+        if (ctor_param_t && ctor_param_t->kind == TypeKind::Pointer
+            && pp->pointee && pp->pointee->kind == TypeKind::Struct
+            && pp->pointee->class_def && probe_t->pointee
+            && probe_t->pointee->kind == TypeKind::Struct
+            && probe_t->pointee->class_def
+            && probe_t->pointee->class_def != pp->pointee->class_def) {
+            std::vector<std::size_t> path;
+            bool ambig = false;
+            derived_to_base = path_to_subobject(probe_t->pointee->class_def,
+                                                pp->pointee->class_def,
+                                                path, ambig)
+                && !ambig;
+        }
         if (pp != probe_t && !function_conversion && !to_void_ptr
+            && !derived_to_base
             && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {
             return false;
         }

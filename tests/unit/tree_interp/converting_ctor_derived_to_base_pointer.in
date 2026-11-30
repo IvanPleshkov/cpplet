@@ -1,0 +1,68 @@
+// #2716 / #2392 — a `D*` argument reaches a class `H` through the
+// converting constructor `H(B*)` when `D : B`: [conv.ptr]/3 (the
+// derived-to-base pointer conversion) is the standard conversion in
+// front of the user-defined one ([over.ics.user]/1). Both at a by-value
+// class parameter ([expr.call]/7) and in copy-initialisation
+// ([dcl.init]/17.6.3), with a non-zero base offset too.
+struct B { int b = 42; };
+struct D : B {};
+struct A { int a = 7; };
+struct M : A, B {};            // B at a non-zero offset
+struct H { B* p; H(B* q) : p(q) {} };
+int get(H h) { return h.p->b; }
+
+// [over.ics.rank]/4: identity beats D* -> B*, which beats D* -> void*.
+struct K {
+    int which;
+    K(B*) : which(1) {}
+    K(D*) : which(2) {}
+};
+struct V {
+    int which;
+    V(void*) : which(1) {}
+    V(B*) : which(2) {}
+};
+// [over.ics.rank]/4.4.3: E* -> D* beats E* -> B* (the nearer base).
+struct E : D {};
+struct N {
+    int which;
+    N(B*) : which(1) {}
+    N(D*) : which(2) {}
+};
+int pick_k(K k) { return k.which; }
+int pick_n(N n) { return n.which; }
+int pick_v(V v) { return v.which; }
+
+int main() {
+    D d;
+    // 50: by-value class parameter, single inheritance.
+    if (get(&d) != 42) return 50;
+    // 51: by-value class parameter, base at a non-zero offset.
+    M m;
+    M* pm = &m;
+    m.b = 43;
+    if (get(pm) != 43) return 51;
+    // 52: copy-initialisation.
+    H h = &d;
+    if (h.p != &d || h.p->b != 42) return 52;
+    // 53: copy-initialisation, non-zero offset — the stored pointer is
+    // the B subobject's address, not the M object's.
+    H hm = pm;
+    if (hm.p != static_cast<B*>(pm) || hm.p->b != 43) return 53;
+    // 54: an exact-match K(D*) beats K(B*).
+    if (pick_k(&d) != 2) return 54;
+    // 55: a B* argument picks K(B*).
+    B b;
+    if (pick_k(&b) != 1) return 55;
+    // 56: D* -> B* beats D* -> void*.
+    if (pick_v(&d) != 2) return 56;
+    // 57: an unrelated object pointer still reaches V(void*).
+    A a;
+    if (pick_v(&a) != 1) return 57;
+    // 58: the nearer base wins, at a parameter and in copy-init.
+    E e;
+    if (pick_n(&e) != 2) return 58;
+    N n = &e;
+    if (n.which != 2) return 59;
+    return 42;
+}
