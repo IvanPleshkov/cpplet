@@ -12847,6 +12847,38 @@ void resolve_member_call(SymbolTable& st,
             class_path.push_back(nested->name);
         }
     }
+    // #2734 — identity beats the name for a MEMBER class template too.
+    // `It<false> begin();` inside `struct TV` names `TV::It<false>`
+    // ([temp.names]/1), and `auto it = v.begin();` deduces that return
+    // type as written: a bare `It<false>` whose head the resolver
+    // pinned at `TV::It` where it was written. From the use site the
+    // by-name lookup below cannot see `It` at all (it is a member of
+    // TV), and the CB-106 scope-walk spelling `It<false>` lacks the
+    // owner the instance is filed under (`TV::It<false>`), so the
+    // call `it.get()` was never pinned and `auto x = it.get()` stayed
+    // untyped. The pinned primary knows its owning class; the shared
+    // type resolver reads the instance from that owner's bucket.
+    bool member_template_instance_receiver = false;
+    if (!class_d && base_p->kind == NodeKind::TemplateId
+        && !base_p->children.empty() && base_p->children[0]
+        && base_p->children[0]->kind == NodeKind::NameRef) {
+        const Declaration* primary =
+            class_template_primary(*base_p->children[0]);
+        if (primary && scope_pred::is_class(primary->owning_scope)) {
+            // The instance BY IDENTITY of `primary` only — never the
+            // by-name fallback of `class_decl_for_type`, which can hand
+            // back a same-named class of another owner (a namespace
+            // `It` beside `TV::It`) and pin the wrong member.
+            const Declaration* inst =
+                class_template_instance_decl(*base_p, primary);
+            if (inst && scope_pred::is_class(inst->introduced_scope)
+                && !inst->is_template && !inst->is_dependent) {
+                class_d = inst;
+                class_path.push_back(inst->name);
+                member_template_instance_receiver = true;
+            }
+        }
+    }
     // Names inside an alias's target are written in the ALIAS'S OWN
     // scope (`using string = basic_string<...>` spells a bare
     // `basic_string` only resolvable from inside std) — after the
@@ -12993,7 +13025,10 @@ void resolve_member_call(SymbolTable& st,
     // name (A<int> inside D : A<int>). Written template arguments still
     // select their own specialization, e.g. A<char>, even when that
     // lookup result is already a concrete class.
-    if (base.kind == NodeKind::TemplateId) {
+    // #2734: a member-template receiver resolved by identity above is
+    // already the instance; its scope IS the member scope to read.
+    if (base.kind == NodeKind::TemplateId
+        && !member_template_instance_receiver) {
         receiver_class_proven = false;
         std::string instance_canon;
         // #1049 A5/A7 — CHECK the speller's verdict. A failed spell

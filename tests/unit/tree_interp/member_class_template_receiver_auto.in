@@ -1,0 +1,51 @@
+// #2734 — a member call on an object whose type is a specialisation of
+// a MEMBER class template, reached through a function returning it:
+// `It<false> begin();` inside `struct TV` names `TV::It<false>`
+// ([temp.names]/1), so `auto it = v.begin(); it.get()` is an ordinary
+// class member access ([expr.ref]/2) typed by `get`'s return type.
+struct TV {
+    template <bool C> struct It {
+        int get() const { return 40; }
+        int add(int k) const { return C ? -k : k; }
+    };
+    It<false> begin() { return It<false>{}; }
+    It<true> rbegin() { return It<true>{}; }
+};
+
+struct TW {
+    template <class T> struct Jt {
+        T v;
+        T get() const { return v; }
+    };
+    Jt<long> make(long x) { return Jt<long>{x}; }
+};
+
+template <class U> struct TO {
+    template <bool C> struct Kt {
+        U get() const { return U(7); }
+    };
+    Kt<false> begin() { return Kt<false>{}; }
+};
+
+int main() {
+    TV v;
+    auto it = v.begin();
+    auto x = it.get();
+    if (x != 40) return 50;                 // 50: auto var receiver
+    auto y = v.begin().get();
+    if (y != 40) return 51;                 // 51: prvalue receiver
+    auto r = v.rbegin();
+    auto z = r.add(3);
+    if (z != -3) return 52;                 // 52: the other specialisation
+    TW w;
+    auto m = w.make(9);
+    auto g = m.get();
+    long* pg = &g;                          // g must be a long
+    if (*pg != 9) return 53;                // 53: type template parameter
+    TO<int> o;
+    auto oi = o.begin();
+    auto og = oi.get();
+    int* pog = &og;                         // og must be an int
+    if (*pog != 7) return 54;               // 54: outer class template
+    return 42;
+}
