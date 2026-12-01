@@ -11862,6 +11862,15 @@ bool patterns_more_specialized(
     return b_absorbs_a && !a_absorbs_b;
 }
 
+bool patterns_equivalent(
+    const std::vector<const Node*>& a_args,
+    const std::unordered_set<std::string_view>& a_type_params,
+    const std::vector<const Node*>& b_args,
+    const std::unordered_set<std::string_view>& b_type_params, const target::TargetInfo& ti) {
+    return patterns_match(a_args, b_args, b_type_params, ti)
+        && patterns_match(b_args, a_args, a_type_params, ti);
+}
+
 bool deduce_pattern_public(
     const Node& pattern,
     const Node& arg,

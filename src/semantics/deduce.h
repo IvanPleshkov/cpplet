@@ -569,6 +569,16 @@ bool patterns_more_specialized(
     const std::vector<const Node*>& b_args,
     const std::unordered_set<std::string_view>& b_type_params, const target::TargetInfo& ti);
 
+// #2753 — true iff each pattern list absorbs the other: the two
+// partial specialisations are EQUIVALENT under deduction alone, the one
+// case [temp.func.order]/6.4 hands to the associated constraints
+// ([temp.spec.partial.order]/1). Same arguments as above.
+bool patterns_equivalent(
+    const std::vector<const Node*>& a_args,
+    const std::unordered_set<std::string_view>& a_type_params,
+    const std::vector<const Node*>& b_args,
+    const std::unordered_set<std::string_view>& b_type_params, const target::TargetInfo& ti);
+
 // c6-r2 (#1657) — the template-parameter list the template-template-
 // parameter arm of `deduce_pattern` reads a ttp's OWN parameter list
 // from ([temp.arg.template]/3 fit check: `template<class, class...>

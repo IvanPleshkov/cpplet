@@ -1,0 +1,50 @@
+// #2753 — two class partial specialisations with EQUIVALENT patterns are
+// ordered by their associated constraints ([temp.spec.partial.order]/1
+// via [temp.func.order]/6.4, [temp.constr.order]): the more constrained
+// one is more specialised. Before, neither won and the PRIMARY was used.
+template <class T> concept flt = __is_same(T, float) || __is_same(T, double);
+template <class T> concept integ = __is_same(T, int) || __is_same(T, char);
+template <class T> concept num = sizeof(T) >= 1;
+template <class T> concept big = num<T> && sizeof(T) >= 8;
+
+// Unconstrained vs constrained (type-constraint spelling).
+template <class T> struct S { static constexpr int v = 1; int f() { return 1; } };
+template <class T> struct S<T*> { static constexpr int v = 2; int f() { return 2; } };
+template <flt T> struct S<T*> { static constexpr int v = 3; int f() { return 3; } };
+
+// Unconstrained vs constrained (requires-clause spelling).
+template <class T> struct Q { static constexpr int v = 1; };
+template <class T> struct Q<T*> { static constexpr int v = 2; };
+template <class T> requires flt<T> struct Q<T*> { static constexpr int v = 3; };
+
+// Subsumption between two constrained specialisations.
+template <class T> struct U { static constexpr int v = 1; };
+template <num T> struct U<T*> { static constexpr int v = 2; };
+template <big T> struct U<T*> { static constexpr int v = 3; };
+
+// Disjoint constraints (worked before; kept as a guard).
+template <class T> struct R { static constexpr int v = 1; };
+template <flt T> struct R<T*> { static constexpr int v = 2; };
+template <integ T> struct R<T*> { static constexpr int v = 3; };
+
+// A more specialised PATTERN still beats a more constrained one.
+template <class T> struct P { static constexpr int v = 1; };
+template <num T> struct P<T*> { static constexpr int v = 2; };
+template <class T> struct P<T**> { static constexpr int v = 3; };
+
+int main() {
+    if (S<int*>::v != 2) return 50;        // only the unconstrained one matches
+    if (S<double*>::v != 3) return 51;     // constrained beats unconstrained
+    S<double*> s;
+    if (s.f() != 3) return 52;             // the members come from it too
+    if (Q<int*>::v != 2) return 53;
+    if (Q<float*>::v != 3) return 54;      // requires-clause spelling
+    if (U<char*>::v != 2) return 55;       // only `num` holds
+    if (U<double*>::v != 3) return 56;     // `big` subsumes `num`
+    if (R<int*>::v != 3) return 57;
+    if (R<float*>::v != 2) return 58;
+    if (R<long*>::v != 1) return 59;
+    if (P<float*>::v != 2) return 60;
+    if (P<int**>::v != 3) return 61;       // `T**` vs `num T*`: pattern wins
+    return 42;
+}

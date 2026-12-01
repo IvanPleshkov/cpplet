@@ -2061,6 +2061,21 @@ bool mapping_has_dependent_binding(const SpecMatch& m) {
 
 int g_spec_viability_depth = 0;
 
+// A class partial specialisation's template-head clause is not wired
+// into `associated_constraints` by the scope builder (that is the
+// function-template path); the head is read by its one accessor. It
+// carries the `C<T>` atoms of the type-constraints too (`template<C T>
+// struct Y<T*>`, #2715). Read by the viability check AND by the
+// constraint tie-break of the ordering (#2753), so both see one answer.
+AssociatedConstraints spec_associated_constraints(const Declaration& spec) {
+    AssociatedConstraints constraint = spec.associated_constraints();
+    if (!constraint && spec.template_decl_node
+        && spec.template_decl_node->kind == NodeKind::TemplateDecl) {
+        constraint.head = template_head_constraint(*spec.template_decl_node);
+    }
+    return constraint;
+}
+
 bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
                             const SpecMatch& m) {
     // Explicit specialisations carry no constraint and nothing to
@@ -2076,16 +2091,7 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
         ~DepthGuard() { --g_spec_viability_depth; }
     } guard;
     const Scope* scope = spec.owning_scope;
-    // A class partial specialisation's template-head clause is not
-    // wired into `associated_constraints` by the scope builder (that is
-    // the function-template path); the head is read by its one
-    // accessor. It carries the `C<T>` atoms of the type-constraints too
-    // (`template<C T> struct Y<T*>`, #2715).
-    AssociatedConstraints constraint = spec.associated_constraints();
-    if (!constraint
-        && spec.template_decl_node->kind == NodeKind::TemplateDecl) {
-        constraint.head = template_head_constraint(*spec.template_decl_node);
-    }
+    AssociatedConstraints constraint = spec_associated_constraints(spec);
     if (constraint) {
         ConstraintResult cr = evaluate_associated_constraints(
             constraint, m.spec_mapping, m.spec_pack_mapping, st,
@@ -2202,13 +2208,48 @@ SpecMatch select_specialization(SymbolTable& st,
                               renamed_params, spec_tp_cache[i], st.target_info());
     }
 
+    // #2753 — [temp.spec.partial.order]/1 orders the specialisations as
+    // the rewritten function templates, so [temp.func.order]/6.4 applies:
+    // when the PATTERNS are equivalent (each absorbs the other), the one
+    // whose associated constraints are more constrained
+    // ([temp.constr.order]) is more specialised — `template<flt T>
+    // S<T*>` over `S<T*>`, `template<big T> U<T*>` over `template<num
+    // T> U<T*>`. Without it neither dominated and the pick fell to the
+    // PRIMARY. The constraints are compared under each candidate's own
+    // deduced bindings, exactly as the function-template ranker's tier 5
+    // does (overload.cpp): both sides then name the same use-site
+    // arguments, and an unconstrained side is the trivially-true form,
+    // so "constrained beats unconstrained" needs no special case.
+    std::vector<AssociatedConstraints> constraint_cache(matches.size());
+    for (std::size_t i = 0; i < matches.size(); ++i) {
+        constraint_cache[i] = spec_associated_constraints(*matches[i].spec);
+    }
+    auto more_specialized = [&](std::size_t i, std::size_t j) {
+        if (patterns_more_specialized(spec_args_cache[i], spec_tp_cache[i],
+                                      spec_args_cache[j], spec_tp_cache[j],
+                                      st.target_info())) {
+            return true;
+        }
+        if (!constraint_cache[i]) return false;   // cannot be MORE constrained
+        if (!patterns_equivalent(spec_args_cache[i], spec_tp_cache[i],
+                                 spec_args_cache[j], spec_tp_cache[j],
+                                 st.target_info())) {
+            return false;
+        }
+        return is_more_constrained(
+            constraint_cache[i], matches[i].match.spec_mapping,
+            matches[i].match.spec_pack_mapping,
+            constraint_cache[j], matches[j].match.spec_mapping,
+            matches[j].match.spec_pack_mapping, st,
+            matches[i].spec->owning_scope);
+    };
+
     std::size_t winner = SIZE_MAX;
     for (std::size_t i = 0; i < matches.size(); ++i) {
         bool dominates_all = true;
         for (std::size_t j = 0; j < matches.size(); ++j) {
             if (i == j) continue;
-            if (!patterns_more_specialized(spec_args_cache[i], spec_tp_cache[i],
-                                            spec_args_cache[j], spec_tp_cache[j], st.target_info())) {
+            if (!more_specialized(i, j)) {
                 dominates_all = false;
                 break;
             }
