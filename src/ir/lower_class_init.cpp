@@ -3485,7 +3485,9 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // is, `static_cast<T&&>(arg)` with T the argument's own (cv-kept,
     // reference-peeled) type. Only an lvalue SHAPE is rewritten, and
     // only when its type is known; anything else deduces as before.
-    if (first_arg_cat == InitCategory::Rvalue
+    // #2767 — a `ConstRvalue` too: the cv-kept type makes the cast
+    // `static_cast<const C&&>(c)`, so `U` deduces `const C`.
+    if (init_category_is_xvalue(first_arg_cat)
         && !synth_args.children.empty() && synth_args.children[0]
         && value_category::is_lvalue_expr_shape(*synth_args.children[0])) {
         NodePtr at = infer_type(*synth_args.children[0], st_, current_scope_);
@@ -3661,6 +3663,8 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             const std::size_t i = k++;
             if (pd->is_pack) return false;       // positions shift
             if (i >= args_holder.children.size()) break;
+            // #2767 — not a `ConstRvalue`: a non-forwarding `X&&` cannot
+            // bind a const xvalue either ([dcl.init.ref]/5).
             if (i == 0 && first_arg_cat == InitCategory::Rvalue) continue;
             const Node* a = args_holder.children[i].get();
             if (!a || (a->kind != NodeKind::NameRef
@@ -4386,7 +4390,7 @@ SemanticBindingVeto Lowerer::binding_veto(
         }
         // [class.copy.elision]/3 — the caller treats the operand as an
         // rvalue in the first overload resolution.
-        if (k == 0 && cat0 == InitCategory::Rvalue) xv = true;
+        if (k == 0 && init_category_is_xvalue(cat0)) xv = true;
         v.proven_xvalue.push_back(xv ? 1 : 0);
     }
     return v;

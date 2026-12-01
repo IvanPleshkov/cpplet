@@ -5445,7 +5445,11 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // fallback needs nothing else, since `ctor_param_score` still
     // scores `const M&` for it.
     TypePtr pick_probe_t = probe_t;
-    if (cat == InitCategory::Rvalue && probe_t
+    // #2767 — a `ConstRvalue` is an xvalue too: the `&&` probe ranks
+    // `W(const C&&)` over `W(const C&)`, and the veto below — an
+    // xvalue (`proven_xvalue`) of the operand's declared const type —
+    // refuses the `W(C&&)` the cv-less probe would otherwise crown.
+    if (init_category_is_xvalue(cat) && probe_t
         && probe_t->kind == TypeKind::Struct) {
         pick_probe_t = module_->types.reference_to(probe_t, RefKind::RValue);
     } else if (cat == InitCategory::Lvalue && probe_t

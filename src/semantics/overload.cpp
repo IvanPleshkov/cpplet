@@ -1677,6 +1677,18 @@ bool is_concrete_referent(const Node& t) {
     }
     if (!x) return false;
     if (x->kind == NodeKind::BuiltinType) return true;
+    // #2767 — a POINTER is as concrete as what it points to, and
+    // [dcl.init.ref]/5's cv rule applies to it identically: an `int*
+    // const` xvalue (`return p;` of a const pointer local, P2266, or a
+    // `static_cast<int* const&&>(p)`) must not bind `int*&&`. Without
+    // this arm the cv guard skipped every pointer referent and the
+    // `&&` overload won. The pointee's own cv is the pointer's
+    // VALUE's, not the referent's top level, so it is peeled by the
+    // recursive call exactly like the referent's.
+    if (x->kind == NodeKind::PointerType && !x->children.empty()
+        && x->children[0]) {
+        return is_concrete_referent(*x->children[0]);
+    }
     // #1385 — a class-template SPECIALISATION is as concrete a referent
     // as a plain class once its arguments are, and [dcl.init.ref]/5
     // applies to it identically: `const vector<int>` must not bind

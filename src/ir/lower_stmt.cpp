@@ -1852,7 +1852,7 @@ IrNodePtr Lowerer::build_returned_aggregate(const Node& init_list,
 // #1050 B4 — see lower_internal.h. These are the #621 / #653 predicates
 // the #469 return leg used to compute inline, kept verbatim: a bare name
 // of a by-value parameter or a registered block-local of the class
-// itself (an automatic object, [class.copy.elision]/3), or a NON-const
+// itself (an automatic object, [class.copy.elision]/3), or an
 // rvalue-reference parameter / automatic local (P1825; `param_is_rvalue_
 // ref` is the shared `&&` probe, #466, because the IR collapses `T&` and
 // `T&&` into one `Reference`). A reference local never enters
@@ -1860,8 +1860,8 @@ IrNodePtr Lowerer::build_returned_aggregate(const Node& init_list,
 // so automatic storage is read off `current_fn_->locals` minus the
 // `static` / `thread_local` ones that outlive the frame (#594). A
 // `const S&` parameter fails both tests and copies (#469); `const S&&`
-// is implicitly movable but the first round cannot bind a const rvalue
-// to `S(S&&)`, so it copies too (#648).
+// is implicitly movable (an xvalue of `const S`, #2767), and it still
+// copies into `S` because `S(S&&)` cannot bind a const rvalue (#648).
 static bool variable_is_param_of(const Function& fn, const Variable* v) {
     for (const auto& p : fn.params) {
         if (p.get() == v) return true;
@@ -1901,8 +1901,32 @@ bool Lowerer::operand_scope_ends_in_innermost_try(const Variable* v) const {
 // consumers [class.copy.elision]/3 names. `throw_scope` adds that
 // paragraph's try-block clause; everything else — which names are
 // eligible (#621 by-value parameter or block-local of the class,
-// #653/P1825 non-const rvalue-reference parameter or automatic local,
-// #648 const rvalue keeps copying) — is shared by construction.
+// #653/P1825 rvalue-reference parameter or automatic local) — is shared
+// by construction.
+//
+// #2767 — the paragraph's cv rule is about VOLATILE only: an implicitly
+// movable entity is "a non-volatile object or an rvalue reference to a
+// non-volatile object type". A volatile one stays an lvalue in every
+// arm (`AsWritten`), its qualifier read through aliases. A CONST one
+// qualifies, and its returned name is an xvalue of the CONST type
+// (P2266) — `ConstRvalue`, so the one fact this predicate owns (the
+// entity's declared cv) travels with the category instead of being
+// re-derived from the operand by each consumer. The converting-ctor
+// pick reads it as an xvalue whose type is const: a forwarding
+// constructor template deduces `U = const C`, `W(const C&&)` beats
+// `W(const C&)`, and the [dcl.init.ref]/5 veto refuses `M&&` / `int*&&`
+// for it. The funnel's cv-less same-class / slice pick reads it as the
+// lvalue probe (#648), so the copy constructor is still what a const
+// object selects whatever node reaches the pick (a derived-to-base
+// `FieldAccess`, the read through a `const D&&` parameter). Before
+// #2767 this predicate answered `AsWritten` for a const name (#1381's
+// veto), which made the operand an LVALUE everywhere.
+static bool declared_cv(const Variable& v, KeywordId qualifier) {
+    return v.ast_back && !v.ast_back->children.empty()
+        && value_category::is_cv_qualified_type(
+               v.ast_back->children[0].get(), qualifier, {});
+}
+
 InitCategory Lowerer::implicit_move_category(const IrNode& expr,
                                              bool throw_scope) const {
     if (!current_fn_ || expr.kind != IrKind::VarRef || !expr.var_ref
@@ -1913,97 +1937,52 @@ InitCategory Lowerer::implicit_move_category(const IrNode& expr,
     if (throw_scope && !operand_scope_ends_in_innermost_try(v)) {
         return InitCategory::AsWritten;
     }
+    if (declared_cv(*v, KeywordId::Volatile)) return InitCategory::AsWritten;
+    bool movable = false;
     if (v->type->kind == TypeKind::Struct) {
-        // #1381 — #648's const veto, which only the reference branch
-        // below used to carry. [class.copy.elision]/3's first round
-        // treats the named object as an rvalue, but [dcl.init.ref]/5
-        // then refuses to bind a CONST rvalue to a `T&&` parameter, so
-        // the round finds nothing and the second one — the operand as
-        // an lvalue — is what selects: `const M m; return m;` COPIES.
-        // Latent for a SAME-class return (the funnel elides the local
-        // into the return object before any constructor runs, measured
-        // in run/local/1381/constsame.cpp — clang elides it too), and
-        // LIVE the moment the destination is a different class, where
-        // there is nothing to elide and the pick is all there is:
-        // `Box f() { const M m(4); return m; }` ran `Box(M&&)` over
-        // `Box(const M&)`, i.e. moved out of a const object.
-        if (v->ast_back && !v->ast_back->children.empty()
-            && value_category::is_const_qualified_type(
-                   v->ast_back->children[0].get())) {
-            return InitCategory::AsWritten;
-        }
-        return (variable_is_param_of(*current_fn_, v)
-                || is_registered_block_local(v))
-                   ? InitCategory::Rvalue
-                   : InitCategory::AsWritten;
+        // #621 — a by-value parameter or a registered block-local of
+        // the class itself. #1381's const veto lived here; it is the
+        // `ConstRvalue` answer below now.
+        movable = variable_is_param_of(*current_fn_, v)
+               || is_registered_block_local(v);
+    } else if (v->type->kind == TypeKind::Int
+               || v->type->kind == TypeKind::Bool
+               || v->type->kind == TypeKind::Float
+               || v->type->kind == TypeKind::Pointer) {
+        // S5 review R2 — a SCALAR object is an implicitly movable entity
+        // too ([class.copy.elision]/3: "a non-volatile object or rvalue
+        // reference to non-volatile object type" of automatic storage).
+        // It only matters where the destination is a CLASS whose
+        // converting constructors bind the operand by reference: `R f()
+        // { int i = 0; return i; }` with `R(const int&)` + `R(int&&)`
+        // takes `R(int&&)` (g++). Before the refbind S5 veto the scorer
+        // ranked `int&&` first for every `int`, so the missing category
+        // was invisible; with it, the operand read as an lvalue and
+        // `R(int&&)` was vetoed.
+        movable = variable_is_param_of(*current_fn_, v)
+               || variable_is_automatic_local_of(*current_fn_, v);
+    } else if (v->type->kind == TypeKind::Reference && v->type->pointee
+               && callable_select::param_is_rvalue_ref(*v)) {
+        // #653 / #2283 r2 — an rvalue reference to a non-volatile class
+        // or SCALAR is an implicitly movable entity as well (P1825 /
+        // P2266): `R f(int&& r) { return r; }` binds `R(int&&)`. The arm
+        // used to admit a class referent only, so the operand read as an
+        // lvalue and `R(int&&)` was vetoed. `declared_cv` peels the
+        // reference, so a `const S&&` is a `ConstRvalue` (#648: it still
+        // copies into `S`).
+        const TypePtr pt = v->type->pointee;
+        const bool scalar = pt->kind == TypeKind::Int
+            || pt->kind == TypeKind::Bool || pt->kind == TypeKind::Float
+            || pt->kind == TypeKind::Pointer;
+        movable = (pt->kind == TypeKind::Struct
+                   || (scalar && v->ast_back
+                       && !v->ast_back->children.empty()))
+               && (variable_is_param_of(*current_fn_, v)
+                   || variable_is_automatic_local_of(*current_fn_, v));
     }
-    // S5 review R2 — a SCALAR object is an implicitly movable entity too
-    // ([class.copy.elision]/3: "a non-volatile object or rvalue
-    // reference to non-volatile object type" of automatic storage).
-    // It only matters where the destination is a CLASS whose converting
-    // constructors bind the operand by reference: `R f() { int i = 0;
-    // return i; }` with `R(const int&)` + `R(int&&)` takes `R(int&&)`
-    // (g++). Before the refbind S5 veto the scorer ranked `int&&` first
-    // for every `int`, so the missing category was invisible; with it,
-    // the operand read as an lvalue and `R(int&&)` was vetoed. A const
-    // or volatile object keeps `AsWritten`, as #1381's class arm does.
-    if (v->type->kind == TypeKind::Int || v->type->kind == TypeKind::Bool
-        || v->type->kind == TypeKind::Float
-        || v->type->kind == TypeKind::Pointer) {
-        if (v->ast_back && !v->ast_back->children.empty()) {
-            const Node* t = v->ast_back->children[0].get();
-            if (value_category::is_const_qualified_type(t)) {
-                return InitCategory::AsWritten;
-            }
-            for (const Node* q = t; q && q->kind == NodeKind::QualifiedType;
-                 q = q->children.empty() ? nullptr : q->children[0].get()) {
-                if (q->keyword_id == KeywordId::Volatile) {
-                    return InitCategory::AsWritten;
-                }
-            }
-        }
-        return (variable_is_param_of(*current_fn_, v)
-                || variable_is_automatic_local_of(*current_fn_, v))
-                   ? InitCategory::Rvalue
-                   : InitCategory::AsWritten;
-    }
-    // #2283 r2 — an rvalue reference to a non-volatile SCALAR is an
-    // implicitly movable entity as well ([class.copy.elision]/3, P1825 /
-    // P2266): `R f(int&& r) { return r; }` binds `R(int&&)`. The arm used
-    // to admit a class referent only, so the operand read as an lvalue
-    // and `R(int&&)` was vetoed.
-    const auto referent_movable = [](const Variable& var) {
-        const TypePtr pt = var.type->pointee;
-        if (!pt) return false;
-        if (pt->kind == TypeKind::Struct) return true;
-        if (pt->kind != TypeKind::Int && pt->kind != TypeKind::Bool
-            && pt->kind != TypeKind::Float && pt->kind != TypeKind::Pointer) {
-            return false;
-        }
-        const Node* t = var.ast_back && !var.ast_back->children.empty()
-            ? var.ast_back->children[0].get() : nullptr;
-        if (!t) return false;
-        if (t->kind == NodeKind::ReferenceType && !t->children.empty()) {
-            t = t->children[0].get();
-        }
-        for (const Node* q = t; q && q->kind == NodeKind::QualifiedType;
-             q = q->children.empty() ? nullptr : q->children[0].get()) {
-            if (q->keyword_id == KeywordId::Volatile) return false;
-        }
-        return true;
-    };
-    if (v->type->kind == TypeKind::Reference && v->type->pointee
-        && referent_movable(*v)
-        && callable_select::param_is_rvalue_ref(*v)
-        && !(v->ast_back && !v->ast_back->children.empty()
-             && value_category::is_const_qualified_type(
-                    v->ast_back->children[0].get()))) {
-        return (variable_is_param_of(*current_fn_, v)
-                || variable_is_automatic_local_of(*current_fn_, v))
-                   ? InitCategory::Rvalue
-                   : InitCategory::AsWritten;
-    }
-    return InitCategory::AsWritten;
+    if (!movable) return InitCategory::AsWritten;
+    return declared_cv(*v, KeywordId::Const) ? InitCategory::ConstRvalue
+                                             : InitCategory::Rvalue;
 }
 
 // #2420 — does every return statement of `body` (not those of a lambda,
@@ -2332,7 +2311,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         InitCategory conv_cat = InitCategory::AsWritten;
         if (ret_t && expr && expr->type) {
             conv_cat = return_operand_category(*expr);
-            if (conv_cat != InitCategory::Rvalue
+            if (conv_cat == InitCategory::AsWritten
                 && expr->type->kind == TypeKind::Struct) {
                 TypePtr promoted =
                     ctor_pick_arg_type(operand, expr->type,

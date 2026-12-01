@@ -584,7 +584,26 @@ struct TempSpec {
 // leg reads that verdict off `ctor_pick_arg_type` — the ONE syntactic
 // classifier that owns the const veto — and passes it in, exactly as
 // the `return` route passes `Rvalue`.
-enum class InitCategory { AsWritten, Rvalue, Lvalue };
+//
+// #2767 — `ConstRvalue` is [class.copy.elision]/3's answer for an
+// implicitly movable entity whose declared type is CONST (`const C c;
+// return c;`, a `const S&&` parameter): an xvalue of `const T` (P2266).
+// The implicit-move predicate is the one place that knows the entity's
+// declared cv, so it says so here instead of every consumer re-reading
+// it off whatever node reaches it. Two readings, by consumer:
+//   * the converting-ctor pick (`convert_arg_via_ctor`, its template
+//     deduction and its [dcl.init.ref]/5 veto) reads an XVALUE of a
+//     const type — a forwarding `U&&` deduces `U = const T`, `W(const
+//     T&&)` beats `W(const T&)`, and `T&&` / `int*&&` cannot bind it;
+//   * the funnel's cv-less same-class / slice copy-or-move pick reads
+//     `Lvalue` (#648: a const rvalue is spelled with the lvalue probe),
+//     so the COPY constructor is what it selects — never `T(T&&)`.
+// `init_category_is_xvalue` is the first reading's one test.
+enum class InitCategory { AsWritten, Rvalue, Lvalue, ConstRvalue };
+
+inline bool init_category_is_xvalue(InitCategory c) {
+    return c == InitCategory::Rvalue || c == InitCategory::ConstRvalue;
+}
 
 // What `own_into` decided about the raw value. The accessors below
 // shape the node per this verdict, which is why a Placeholder is never
@@ -3822,9 +3841,11 @@ private:
                             std::vector<Variable*>& elided);
     // #1050 B4 — [class.copy.elision]/3 for a `return` operand that is
     // a bare NAME: `Rvalue` when it names a by-value parameter or a
-    // registered block-local of the class itself (#621), or a non-const
-    // rvalue-reference parameter / automatic local (#653, P1825; the
-    // const rvalue keeps copying, #648); `AsWritten` otherwise, which
+    // registered block-local of the class itself (#621), or an
+    // rvalue-reference parameter / automatic local (#653, P1825);
+    // `ConstRvalue` for such a name whose declared type is const
+    // (#2767 — an xvalue of `const T`, which still copies, #648) and
+    // `AsWritten` for a volatile one or anything else, which
     // is also every non-name operand — an xvalue (`std::move(s)`) is
     // read off the operand AST by the funnel's own classifier.
     InitCategory return_operand_category(const IrNode& expr) const;

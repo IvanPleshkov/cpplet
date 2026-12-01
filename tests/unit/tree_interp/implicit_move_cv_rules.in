@@ -1,0 +1,125 @@
+// #2767 — [class.copy.elision]/3 (C++23, P2266): a returned name of an
+// implicitly movable entity — an automatic "non-volatile object", or an
+// rvalue reference to a non-volatile object type — is an XVALUE. CONST
+// qualifies, so `const C c; return c;` is an xvalue of `const C`: a
+// forwarding constructor template deduces `U = const C`, and `W(const
+// C&&)` beats `W(const C&)` ([over.ics.rank]/3.2.3). VOLATILE does not,
+// so a volatile local stays an lvalue (`U = volatile C&`). cpplet had
+// both backwards: a const local read as an lvalue, a volatile one moved.
+//
+// The const xvalue must still never MOVE out of the object: `M&&`
+// cannot bind it ([dcl.init.ref]/5), so the copy constructor and
+// `Box(const M&)` keep winning (checks 61-63, #648 / #1381) — also when
+// the object is SLICED to a base (`const Derived d; return d;` into
+// `Base`, checks 64-68: the copy reaches the funnel as a derived-to-base
+// `FieldAccess`, not a bare name, and through a `const Derived&&`
+// parameter it would empty the CALLER's object), and for a const
+// POINTER, which `int*&&` must refuse too (checks 70-71).
+//
+// Host (clang++ -std=c++23): 42.
+
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+
+struct C { int v = 1; };
+
+int kind = 0;
+struct W {
+    template<class U> W(U&&) {
+        if (same<U, const C>::value) kind = 1;              // xvalue const C
+        else if (same<U, const C&>::value) kind = 2;        // lvalue const C
+        else if (same<U, volatile C&>::value) kind = 3;     // lvalue volatile C
+        else if (same<U, volatile C>::value) kind = 4;      // xvalue volatile C
+        else if (same<U, const int>::value) kind = 5;       // xvalue const int
+        else if (same<U, volatile int&>::value) kind = 6;   // lvalue volatile int
+        else kind = 9;
+    }
+};
+
+W from_const_local() { const C c; return c; }
+W from_volatile_local() { volatile C c; return c; }
+W from_const_rref(const C&& r) { return r; }
+W from_const_int() { const int i = 3; return i; }
+W from_volatile_int() { volatile int i = 3; return i; }
+
+int which = 0;
+struct X {
+    X(const C&) { which = 1; }
+    X(const C&&) { which = 2; }
+};
+X pick_const_local() { const C c; return c; }
+X pick_const_rref(const C&& r) { return r; }
+
+int copies = 0, moves = 0;
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v) { ++copies; }
+    M(M&& o) : v(o.v) { o.v = -1; ++moves; }
+};
+M two_consts(bool b) { const M a(1); const M c(2); if (b) return a; return c; }
+struct Box {
+    int how;
+    Box(const M&) : how(1) {}
+    Box(M&&) : how(2) {}
+};
+Box box_const_local() { const M m(4); return m; }
+
+// Slicing a const derived object: Base(const Base&) must run.
+struct Derived : M { Derived(int x) : M(x) {} };
+M slice_local() { const Derived d(5); return d; }
+M slice_two(bool b) { const Derived d(5); const Derived e(6); if (b) return d; return e; }
+M slice_param(const Derived d) { return d; }
+M slice_rref(const Derived&& r) { return r; }
+Box box_derived() { const Derived d(7); return d; }
+
+// A const pointer is an xvalue of `int* const`: `P(int*&&)` cannot bind.
+int pw = 0;
+struct P { P(int* const&) { pw = 1; } P(int*&&) { pw = 2; } };
+int gi;
+P from_const_ptr() { int* const p = &gi; return p; }
+
+int main() {
+    from_const_local();
+    if (kind != 1) return 50;            // 50: const local not a const xvalue
+    from_volatile_local();
+    if (kind != 3) return 51;            // 51: volatile local was moved
+    from_const_rref(C{});
+    if (kind != 1) return 52;            // 52: const C&& param not a const xvalue
+    from_const_int();
+    if (kind != 5) return 53;            // 53: const scalar not a const xvalue
+    from_volatile_int();
+    if (kind != 6) return 54;            // 54: volatile scalar was moved
+
+    pick_const_local();
+    if (which != 2) return 55;           // 55: W(const C&) beat W(const C&&)
+    pick_const_rref(C{});
+    if (which != 2) return 56;           // 56: same, through a const C&& param
+
+    M x = two_consts(true);
+    if (x.v != 1) return 60;             // 60: wrong object returned
+    if (copies != 1 || moves != 0) return 61;   // 61: moved out of a const local
+    Box b = box_const_local();
+    if (b.how != 1) return 62;           // 62: Box(M&&) bound a const xvalue
+    if (moves != 0) return 63;           // 63: something moved
+
+    copies = 0;
+    M s1 = slice_local();
+    if (s1.v != 5 || copies != 1 || moves != 0) return 64;  // 64: sliced local moved
+    M s2 = slice_two(true);
+    if (s2.v != 5 || moves != 0) return 65;  // 65: sliced local (no NRVO) moved
+    Derived src(8);
+    M s3 = slice_param(src);
+    if (s3.v != 8 || moves != 0) return 66;  // 66: const by-value param moved
+    M s4 = slice_rref(static_cast<const Derived&&>(src));
+    if (src.v != 8 || s4.v != 8) return 67;  // 67: caller's object moved from
+    if (box_derived().how != 1) return 68;   // 68: Box(M&&) bound a const Derived
+    if (moves != 0) return 69;               // 69: something moved
+
+    from_const_ptr();
+    if (pw != 1) return 70;              // 70: int*&& bound an int* const xvalue
+    int* const cp = &gi;
+    P q(static_cast<int* const&&>(cp));
+    if (pw != 1) return 71;              // 71: same, through an explicit cast
+    return 42;
+}

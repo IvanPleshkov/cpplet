@@ -1218,6 +1218,14 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                   << " has no producer yet (B5)\n";
         std::abort();
     }
+    // #2767 — an xvalue of a CONST type (`InitCategory::ConstRvalue`,
+    // [class.copy.elision]/3's answer for a const entity) can bind only
+    // `const T&` / `const T&&`. This funnel's copy/move pick is cv-less
+    // (IR types carry no cv), so it spells that rvalue as #648 does —
+    // with the lvalue probe — and the COPY constructor is selected for
+    // whatever node reaches it: the bare name, a derived-to-base slice
+    // `FieldAccess`, the read through a `const D&&` parameter.
+    if (cat == InitCategory::ConstRvalue) cat = InitCategory::Lvalue;
     const OwnTraits tr = traits_for(kind);
     // Not a class-typed slot: nothing to own. The raw node goes back
     // untouched and the accessor decides whether it decays.
