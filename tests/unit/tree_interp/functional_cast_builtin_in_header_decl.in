@@ -1,0 +1,59 @@
+// #2744 — a declaration in a for / if / switch / while header whose
+// initializer STARTS with a functional cast to a builtin type
+// ([expr.type.conv]/1) is a declaration ([stmt.pre]/1); so is the same
+// cast after `=` in a lambda init-capture and after `?` / `:` inside
+// parentheses. Each used to leave `BuiltinType / ParenExpr` loose in the
+// header's ParenGroup. The one `=` that must NOT fold is a type
+// template-parameter's default: its operand is a TYPE-ID, so `int()` is
+// the function type `int()` there (checks 65-71).
+template<class F> int app(F f) { return f(); }
+template<class T = int()> struct S { static constexpr int n = sizeof(T*); };
+template<class = int()> struct S2 { static constexpr int n = 3; };
+template<typename T = long()> int g() { return sizeof(T*); }
+int main() {
+  unsigned n = 3;
+  int s = 0;
+  for (int i = int(n) - 1; i >= 0; --i) s += 1;
+  if (s != 3) return 50;                                   // 50: for init
+  if (int a = int(n); a != 3) return 51;                   // 51: if init
+  for (auto i = int(3); i > 3;) return 52;                 // 52: auto init
+  double sum = 0;
+  for (double d = double(1); d < 3; d += 1) sum += d;
+  if (sum != 3) return 53;                                 // 53: double init
+  while (int k = int(0)) return 54;                        // 54: while cond
+  if (int a = int(42)) { if (a != 42) return 55; }         // 55: if cond
+  else return 56;                                          // 56: if cond
+  switch (int a = int(42); a) {
+    case 42: break;
+    default: return 57;                                    // 57: switch init
+  }
+  int t = 0;
+  for (long m = long(3); m < 5; ++m) t += int(m);
+  if (t != 7) return 58;                                   // 58: long init
+  int u = 0;
+  for (int i = int(3), j = 0; j < i; ++j) u += 1;
+  if (u != 3) return 59;                                   // 59: first of two
+  u = 0;
+  for (int i = 0, m = int(n); i < m; ++i) u += 1;
+  if (u != 3) return 60;                                   // 60: second of two
+  if (int a = 40, b = int(2); a + b != 42) return 61;      // 61: if two decls
+  bool c = true;
+  int r = (c ? int(n) : 1);
+  if (r != 3) return 62;                                   // 62: `?` arm
+  int q = (!c ? 1 : int(n));
+  if (q != 3) return 63;                                   // 63: `:` arm
+  auto f = [x = int(n)] { return x; };
+  if (f() != 3) return 64;                                 // 64: init-capture
+  if (S<>::n != sizeof(void*)) return 65;                  // 65: template head
+  auto l = []<class T = int()>() { return sizeof(T*); };
+  if (l() != sizeof(void*)) return 66;                     // 66: Block, lambda
+  int v = app([]<class T = long()>() { return int(sizeof(T*)); });
+  if (v != int(sizeof(void*))) return 67;                  // 67: in arg parens
+  auto r2 = ([]<class T = int()>() { return 7; })();
+  if (r2 != 7) return 68;                                  // 68: in parens
+  auto k = []<class U = char, class T = int(U)>() { return sizeof(T*); };
+  if (k() != sizeof(void*)) return 69;                     // 69: `int(U)`
+  if (S2<>::n != 3) return 70;                             // 70: unnamed param
+  if (g() != sizeof(void*)) return 71;                     // 71: fn template
+  return 42;
+}

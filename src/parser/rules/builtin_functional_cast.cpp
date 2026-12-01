@@ -247,6 +247,31 @@ public:
             const Node* before = peek(p, i, -2);
             return before && is_expr_kind(before->kind);
         };
+        // #2744 — the one `=` that does NOT introduce an expression: the
+        // default template argument of a type template-parameter
+        // ([temp.param]/1 `type-parameter-key identifier(opt) =
+        // type-id`). Its operand is a TYPE-ID, so `int()` there is the
+        // function type `int()` and `int(U)` the function type taking a
+        // `U` — never a value-init or a cast. A lambda's template head
+        // stays loose tokens in the enclosing Block or ParenGroup until
+        // the lambda folds (`[]<class T = int()>() {…}`), so both gates
+        // below see `TokenKw class|typename, NameRef T, =` to our left.
+        // The NameRef must be a plain identifier: `typename T::X = …`
+        // declares a NON-type parameter, whose default is an expression.
+        // Not covered: a constrained type parameter (`<C T = int()>`),
+        // which no token-local test can tell from `<Type N = int()>`.
+        auto is_type_param_default_assign = [&]() {
+            if (!is_punct(peek(p, i, -1), PunctuatorId::Assign)) return false;
+            const Node* before = peek(p, i, -2);
+            auto is_key = [](const Node* n) {
+                return is_kw(n, KeywordId::Class)
+                    || is_kw(n, KeywordId::Typename);
+            };
+            if (is_key(before)) return true;  // unnamed: `class = int()`
+            return before && before->kind == NodeKind::NameRef
+                && before->children.empty()
+                && is_key(peek(p, i, -3));
+        };
         const Node* left = peek_prev_alive(p, i);
         const bool unmatched_less = is_punct(left, PunctuatorId::Less)
             && !angle::match_forward(p, index_alive_offset(p, i, -1),
@@ -266,9 +291,31 @@ public:
                 ok_context = true;
             } else {
                 const Node* prev = peek(p, i, -1);
+                // #2744 — `=`, `?` and `:` introduce an expression
+                // here exactly as they do at Block scope below: the
+                // initializer of a declaration in a for / if / switch /
+                // while header (`for (int i = int(n) - 1; …)`,
+                // `if (int a = int(n); …)`), a default argument, a
+                // lambda init-capture (`[x = int(n)]`), and either arm
+                // of a parenthesised conditional (`(c ? int(n) : 1)`).
+                // No declarator can continue after any of the three,
+                // and a ParenGroup never holds a raw `(` or a
+                // `return`, which is why only these three of the
+                // Block set below are mirrored. The function-type
+                // readings (`int (*p)(int)`, `int(int)`) are refused
+                // above or never reach a call-shaped tail. A TYPE-ID
+                // can follow `=` too — a type template-parameter's
+                // default (`([]<class T = int()>() {…})()`) — and
+                // `is_type_param_default_assign` excludes it here and
+                // in the Block branch alike.
                 if (prev && is_punct(prev, PunctuatorId::Comma)) {
                     ok_context = true;
                 } else if (is_unary_prefix_punct(prev)) {
+                    ok_context = true;
+                } else if ((is_punct(prev, PunctuatorId::Assign)
+                            && !is_type_param_default_assign())
+                           || is_punct(prev, PunctuatorId::Question)
+                           || is_punct(prev, PunctuatorId::Colon)) {
                     ok_context = true;
                 }
             }
@@ -279,7 +326,8 @@ public:
             if (i > 0) {
                 const Node* prev = peek(p, i, -1);
                 if (prev) {
-                    if (is_punct(prev, PunctuatorId::Assign)
+                    if ((is_punct(prev, PunctuatorId::Assign)
+                         && !is_type_param_default_assign())
                         || is_punct(prev, PunctuatorId::LeftParen)
                         || is_punct(prev, PunctuatorId::Comma)
                         || is_punct(prev, PunctuatorId::Question)
