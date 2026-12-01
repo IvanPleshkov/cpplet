@@ -4281,6 +4281,95 @@ static NodePtr object_call_operator_type(const Declaration& op_decl,
     return nullptr;
 }
 
+// #2741 — the type of an unpinned `x = y` whose left operand is of
+// class type X when the implicitly-declared copy / move assignment is
+// PROVABLY the selected function: no user-declared `operator=` of X (or
+// a base) and no non-member is viable (`operator_candidates`, the
+// resolver's own lookup and ranking), X declares an implicit copy or
+// move assignment, and `y` is an X or of a class derived from X (the
+// reference binding [class.copy.assign] takes without a user-defined
+// conversion). The result is `X&`, an lvalue naming the left operand.
+// Null when any of it is not known — a const receiver, an unresolved
+// class or a converting right operand included.
+//
+// #2741 r2 — without a USE SITE (`scope`; a decltype typed early
+// through the scope-less key hook) `operator_candidates` ranks the
+// operands in each candidate's own scope, where a LOCAL operand is
+// invisible and reads Incompat, so "nothing viable" is a proof there
+// only when there was nothing to rank: an EMPTY candidate set. And
+// only when the implicit function the resolution would pick is USABLE for the right operand's value category
+// ([over.match.funcs]/8 drops a defaulted-as-deleted move): an lvalue
+// needs a non-deleted copy whose `const X&` (or `X&`, then a non-const
+// operand) binds it; a provable rvalue the move, else that copy with a
+// `const X&` parameter. Anything else — a deleted copy, a volatile
+// operand, a category not proven — declines, so an ill-formed `a = b`
+// is never typed `X&`.
+static NodePtr implicit_class_assignment_type(const Node& expr,
+                                              const NodePtr& l,
+                                              const NodePtr& r,
+                                              SymbolTable& st,
+                                              const Scope* scope,
+                                              const InstanceRegistry* registry) {
+    if (!l || !r || expr.children.size() != 2 || !expr.children[0]
+        || !expr.children[1])
+        return nullptr;
+    if (value_category::is_cv_qualified_type(l.get(), KeywordId::Const, {})
+        || value_category::is_cv_qualified_type(l.get(), KeywordId::Volatile, {}))
+        return nullptr;
+    const Declaration* cls = class_decl_for_type(*l, st, scope, registry);
+    const Declaration* rhs_cls = class_decl_for_type(*r, st, scope, registry);
+    if (!cls || !rhs_cls || cls->kind != DeclKind::Type || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl)
+        return nullptr;
+    if (rhs_cls != cls && !is_derived_from(rhs_cls, cls)) return nullptr;
+    const OperatorCandidates cands = operator_candidates(
+        st, std::vector<const Node*>{expr.children[0].get(),
+                                     expr.children[1].get()},
+        scope, "operator=", registry);
+    if (!cands.complete || cands.any_viable || (!scope && cands.any()))
+        return nullptr;
+    const semantics::ImplicitAssignmentSignatures sig =
+        semantics::implicit_assignment_signatures(cls, st);
+    if (!sig.known || (!sig.copy_present && !sig.move_present))
+        return nullptr;
+    if (value_category::is_cv_qualified_type(r.get(), KeywordId::Volatile, {}))
+        return nullptr;
+    const bool rhs_const =
+        value_category::is_cv_qualified_type(r.get(), KeywordId::Const, {});
+    const bool copy_usable = sig.copy_present && !sig.copy_deleted;
+    // An explicit type conversion in functional notation, `M{…}` /
+    // `M(…)` ([expr.type.conv]/2), is a prvalue too: the callee names a
+    // TYPE, which `is_rvalue_expr_shape_proven` does not read.
+    auto functional_cast = [](const Node& e) {
+        const Node* c = e.kind == NodeKind::CallExpr && !e.children.empty()
+            ? e.children[0].get() : nullptr;
+        return c && c->resolved_decl
+            && c->resolved_decl->kind == DeclKind::Type;
+    };
+    const Node& rhs = *expr.children[1];
+    if (value_category::is_lvalue_expr_shape(rhs)) {
+        if (!copy_usable || (rhs_const && !sig.copy_const)) return nullptr;
+    } else if (value_category::is_rvalue_expr_shape_proven(rhs)
+               || functional_cast(rhs)) {
+        const bool move_picked = sig.move_present && !rhs_const;
+        if (!move_picked && (!copy_usable || !sig.copy_const)) return nullptr;
+    } else {
+        return nullptr;
+    }
+    if (l->kind == NodeKind::ReferenceType) {
+        if (l->children.size() != 1 || !l->children[0]) return nullptr;
+        if (l->punct_id == PunctuatorId::Amp) return deep_copy(*l);
+    }
+    auto ref = std::make_unique<Node>();
+    ref->kind = NodeKind::ReferenceType;
+    ref->punct_id = PunctuatorId::Amp;
+    ref->start_loc = expr.start_loc;
+    ref->end_loc = expr.end_loc;
+    ref->children.push_back(deep_copy(
+        l->kind == NodeKind::ReferenceType ? *l->children[0] : *l));
+    return ref;
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
@@ -4717,23 +4806,51 @@ NodePtr infer_type(const Node& expr,
                 // aliases — and otherwise declines (untyped stays loud; an
                 // unknown operand type is not a proof, and a class operand
                 // the resolver has not seen yet may still dispatch).
+                //
+                // #2741 — a class or enumeration operand is decided too
+                // when the operator resolution's OWN candidate set
+                // (`operator_candidates`, the lookup `resolve_operator`
+                // runs) is complete and holds nothing viable: then no
+                // `operator,` can be selected and the built-in comma is
+                // the reading — `auto& [c, d] = (n, m);` typed its
+                // initialiser as nothing, and a tuple-like `m` was
+                // decomposed member-wise.
                 if (expr.children.size() < 2) return nullptr;
+                bool user_operator_possible = false;
                 for (const auto& op : expr.children) {
                     if (!op) return nullptr;
                     NodePtr ot = infer_type(*op, st, scope, registry);
                     peel_arith_operand_type(ot, expr, st.target_info());
                     reduce_arith_operand_aliases(ot, st, expr);
+                    if (!ot) return nullptr;
                     // #1723 — an ARRAY, a pointer-to-member and a
                     // function operand are no class or enumeration
                     // either ([over.match.oper]/1), so no `operator,`
                     // can take them: `(arr, arr[1])` is decided too.
-                    if (!ot || (ot->kind != NodeKind::BuiltinType
-                                && ot->kind != NodeKind::PointerType
-                                && ot->kind != NodeKind::ArrayType
-                                && ot->kind != NodeKind::MemberPointerType
-                                && ot->kind != NodeKind::FunctionType)) {
-                        return nullptr;
+                    if (ot->kind != NodeKind::BuiltinType
+                        && ot->kind != NodeKind::PointerType
+                        && ot->kind != NodeKind::ArrayType
+                        && ot->kind != NodeKind::MemberPointerType
+                        && ot->kind != NodeKind::FunctionType) {
+                        user_operator_possible = true;
                     }
+                }
+                if (user_operator_possible) {
+                    if (expr.children.size() != 2) return nullptr;
+                    const OperatorCandidates cands = operator_candidates(
+                        st, std::vector<const Node*>{expr.children[0].get(),
+                                                     expr.children[1].get()},
+                        scope, "operator,", registry);
+                    // #2741 r2 — scope-less (the key hook typing a
+                    // decltype early), `operator_candidates` ranks a LOCAL
+                    // operand in the candidate's own scope, where it is
+                    // invisible and reads Incompat: `same<decltype((x,
+                    // y)), int>` with a viable `operator,(const X&, const
+                    // Y&)` was typed as `y`. Its "nothing viable" is a
+                    // proof there only when nothing was ranked.
+                    if (!cands.complete || cands.any_viable
+                        || (!scope && cands.any()))
+                        return nullptr;
                 }
                 return infer_type(*expr.children.back(), st, scope, registry);
             }
@@ -6262,6 +6379,23 @@ NodePtr infer_type(const Node& expr,
                     if (expr.punct_id == PunctuatorId::Assign && left
                         && (left->kind == NodeKind::BuiltinType
                             || left->kind == NodeKind::PointerType)) return l;
+                    // #2741 — an UNPINNED class assignment whose only
+                    // candidates are the implicitly-declared copy / move
+                    // `operator=` ([class.copy.assign]/2-4): the operator
+                    // resolution's own candidate set is complete and none
+                    // of it viable, and the right operand is of the
+                    // receiver's class (or one derived from it), so the
+                    // expression is a call to `X& X::operator=(…)` and
+                    // its type is `X&` — the answer the pinned-template
+                    // arm above gives through `pick_implicit_assignment`.
+                    // Typed as nothing, `auto& [e, f] = (m = n);` was
+                    // decomposed member-wise for a tuple-like `M`.
+                    if (expr.punct_id == PunctuatorId::Assign
+                        && !expr.resolved_decl) {
+                        if (NodePtr t = implicit_class_assignment_type(
+                                expr, l, r, st, scope, registry))
+                            return t;
+                    }
                     const bool arrow = expr.punct_id == PunctuatorId::ArrowStar;
                     if ((arrow || expr.punct_id == PunctuatorId::DotStar)
                         && (!arrow || (left && left->kind == NodeKind::PointerType))) {

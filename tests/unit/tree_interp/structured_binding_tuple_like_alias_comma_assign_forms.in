@@ -1,0 +1,43 @@
+// #2741 — the related shapes of structured_binding_tuple_like_alias_
+// comma_assign: a `typedef` reference alias (as a return type and as a
+// variable's declared type), `auto&&` over an implicit assignment and a
+// comma expression (both lvalues, so `get() &` is chosen), a reference
+// bound to an implicit assignment's result, a `const` reference alias
+// (E is `const M`, `get() const&`), and a by-value copy of a comma
+// expression (the hidden variable is an xvalue, `get() &&`).
+namespace std {
+using size_t = decltype(sizeof 0);
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+}
+struct M {
+  int x, y;
+  template <std::size_t I> int get() & { return 10 + I; }
+  template <std::size_t I> int get() const& { return 20 + I; }
+  template <std::size_t I> int get() && { return 30 + I; }
+};
+namespace std {
+template <> struct tuple_size<M> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, M> { using type = int; };
+template <class T> struct tuple_size<const T> : tuple_size<T> {};
+template <size_t I, class T> struct tuple_element<I, const T> {
+  using type = const typename tuple_element<I, T>::type;
+};
+}
+M gm{0, 0};
+typedef M& TR;
+using CMR = const M&;
+TR ft() { return gm; }
+CMR fc() { return gm; }
+int main() {
+  M m{0, 0}, n{0, 0};
+  { auto& [a, b] = ft(); if (a + b != 21) return 50; }            // 50
+  { TR q = gm; auto& [a, b] = q; if (a + b != 21) return 51; }    // 51
+  { auto&& [a, b] = (m = n); if (a + b != 21) return 52; }        // 52
+  { auto&& [a, b] = (n, m); if (a + b != 21) return 53; }         // 53
+  { auto& r = (m = n); auto&& [a, b] = r; if (a + b != 21) return 54; }  // 54
+  { auto& [a, b] = fc(); if (a + b != 41) return 55; }            // 55
+  { auto [a, b] = ((void)n, m); if (a + b != 61) return 56; }     // 56
+  { auto&& [a, b] = ft(); if (a + b != 21) return 57; }           // 57
+  return 42;
+}

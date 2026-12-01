@@ -1,0 +1,36 @@
+// #2741 — [dcl.struct.bind]/4: a class E for which `std::tuple_size<E>`
+// names a complete class with a `value` member is decomposed through
+// `get<i>`, whatever the initialiser's spelling. The trigger was asked of
+// the type `infer_type` gave the initialiser, and in three shapes that
+// type was either not alias-reduced or not inferred at all, so the
+// binding fell back to the member-wise rule and silently bound the data
+// members: a call returning a reference ALIAS (`MR` is `M&`), a
+// parenthesised comma expression over class operands with no
+// `operator,`, and an assignment through the implicitly-declared copy
+// assignment operator.
+namespace std {
+using size_t = decltype(sizeof 0);
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+}
+struct M {
+  int x, y;   // both 0 below; get<I>() returns 10 + I
+  template <std::size_t I> int get() & { return 10 + I; }
+};
+namespace std {
+template <> struct tuple_size<M> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, M> { using type = int; };
+}
+M gm{0, 0};
+using MR = M&;
+MR fr() { return gm; }
+int main() {
+  M m{0, 0}, n{0, 0};
+  auto& [a, b] = fr();
+  if (a + b != 21) return 50;   // 50: through a reference alias
+  auto& [c, d] = (n, m);
+  if (c + d != 21) return 51;   // 51: comma expression
+  auto& [e, f] = (m = n);
+  if (e + f != 21) return 52;   // 52: implicit copy assignment
+  return 42;
+}

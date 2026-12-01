@@ -1,0 +1,25 @@
+// #2741 r3 — a binding source typed through a CLASS-MEMBER alias (an
+// iterator's `reference`, here `reverse_iterator<…>::reference` =
+// `pair<int, long>&`) binds `first` / `second` and stays writable;
+// only an alias declared outside a class is seen through by the
+// tuple-like trigger.
+#include <vector>
+#include <utility>
+int main() {
+    std::vector<std::pair<int, long>> w;
+    w.push_back({5, 7L});
+    auto jt = w.rbegin();
+    auto& s = *jt;
+    auto& [a, b] = s;
+    if (a != 5 || b != 7) return 50;
+    a = 6;
+    if (w[0].first != 6) return 51;
+    auto& [c, d] = *jt;
+    c = 9;
+    if (w[0].first != 9 || d != 7) return 52;
+    auto it = w.begin();
+    auto& [e, f] = *it;
+    f = 11;
+    if (w[0].second != 11 || e != 9) return 53;
+    return 42;
+}

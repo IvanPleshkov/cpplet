@@ -1,0 +1,26 @@
+// #2741 r2 — a comma whose operands are of class type is typed as its
+// RIGHT operand only when no `operator,` can be selected. A viable user
+// `operator,` keeps the call's return type, with LOCAL operands too, in
+// a decltype used as a template argument (typed early, before its use
+// site is known): the round-1 fix ranked the locals in the operator's
+// own scope, where they are invisible, read "nothing viable" and typed
+// `(x, y)` as `Y&`.
+template <class T, class U> struct same { static constexpr bool value = false; };
+template <class T> struct same<T, T> { static constexpr bool value = true; };
+struct X { int v; };
+struct Y { int w; long long pad; };
+int operator,(const X&, const Y&) { return 77; }
+struct Z { int z; long operator,(const Y&) { return 5; } };
+template <class T> struct S { static constexpr int v = sizeof(T); };
+X gx{1}; Y gy{2, 0};
+int main() {
+  X x{1}; Y y{2, 0}; Z z{0};
+  if (!same<decltype((x, y)), int>::value) return 50;     // 50 locals
+  if (!same<decltype((gx, gy)), int>::value) return 51;   // 51 globals
+  if (!same<decltype((z, y)), long>::value) return 52;    // 52 member operator,
+  using T = decltype((x, y));
+  if (S<T>::v != sizeof(int)) return 53;                  // 53 through an alias
+  if (S<decltype((x, y))>::v != sizeof(int)) return 54;   // 54 direct
+  if ((x, y) != 77) return 55;                            // 55 the call runs
+  return 42;
+}

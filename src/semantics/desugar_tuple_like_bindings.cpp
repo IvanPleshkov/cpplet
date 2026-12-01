@@ -325,16 +325,61 @@ bool has_tuple_size_spec(SymbolTable& st, const Scope* scope,
         && tuple_size_spec_names_value(st, scope, *primary, match, depth);
 }
 
+// #2741 — E's class as the trigger asks about it: the reference and cv
+// wrappers of the inferred type peeled, and an ALIAS that hides one of
+// them seen through (`using MR = M&; MR fr();` infers `MR`, and
+// `tuple_size<MR>` would be `tuple_size<M&>`, which no specialisation
+// matches). An alias of the class itself is left as spelled:
+// `select_specialization` reads it on its own.
+const Node* peel_to_binding_class(const Node* t, SymbolTable& st,
+                                  const Scope* scope) {
+    for (int hops = 0; hops < 32; ++hops) {
+        while ((t->kind == NodeKind::ReferenceType
+                || t->kind == NodeKind::QualifiedType)
+               && t->children.size() == 1 && t->children[0]) {
+            t = t->children[0].get();
+        }
+        // #2741 r3 — only an UNQUALIFIED alias declared OUTSIDE a class
+        // (`using MR = M&;` / `typedef M& MR;` at namespace or block
+        // scope). A class-member alias — an iterator's `reference`
+        // (`reverse_iterator<…>::reference` = `pair<…>&`) — stays
+        // unpeeled: the tuple-like rewrite cannot yet type
+        // `get<i>(__sb)` over a source spelled through an instance's
+        // member alias, and the member-wise route it keeps is right for
+        // every such std:: source (`pair`).
+        if (t->kind != NodeKind::NameRef) break;
+        {
+            const Declaration* ad = t->resolved_decl;
+            if (!ad) {
+                LookupRequest req;
+                req.path = {t->text};
+                req.from_scope = const_cast<Scope*>(scope);
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                if (!res.found_any() || res.is_ambiguous
+                    || res.candidates.size() != 1)
+                    break;
+                ad = res.candidates[0];
+            }
+            if (!ad || ad->kind != DeclKind::Type || !ad->owning_scope
+                || ad->owning_scope->kind == ScopeKind::Class)
+                break;
+        }
+        const Node* peeled = peel_type_alias_chain(t, st, scope, nullptr);
+        if (!peeled || peeled == t
+            || (peeled->kind != NodeKind::ReferenceType
+                && peeled->kind != NodeKind::QualifiedType))
+            break;
+        t = peeled;
+    }
+    return t;
+}
+
 }  // namespace
 
 bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
                                   const Node& source_type) {
-    const Node* t = &source_type;
-    while ((t->kind == NodeKind::ReferenceType
-            || t->kind == NodeKind::QualifiedType)
-           && t->children.size() == 1 && t->children[0]) {
-        t = t->children[0].get();
-    }
+    const Node* t = peel_to_binding_class(&source_type, st, scope);
     if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
         && t->kind != NodeKind::TemplateId) {
         return false;
@@ -344,12 +389,7 @@ bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
 
 int tuple_like_binding_arity(SymbolTable& st, const Scope* scope,
                              const Node& source_type) {
-    const Node* t = &source_type;
-    while ((t->kind == NodeKind::ReferenceType
-            || t->kind == NodeKind::QualifiedType)
-           && t->children.size() == 1 && t->children[0]) {
-        t = t->children[0].get();
-    }
+    const Node* t = peel_to_binding_class(&source_type, st, scope);
     if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
         && t->kind != NodeKind::TemplateId) {
         return -1;

@@ -193,6 +193,39 @@ inline const Node* decl_return_slot(const Declaration& d) {
     return rt;
 }
 
+// #2741 r3 — the return-type slot of a call through a VARIABLE of
+// pointer-to-function or reference-to-function type (`M& (*fp)() =
+// getref; fp()`, `using RFn = M& (*)(); RFn fq; fq()`): the declared
+// type is walked through cv, `*` / `&` and PINNED alias hops down to its
+// FunctionType, whose first child is the return type. A variable of
+// class type (a functor) or an unpinned spelling has none — null, the
+// historical prvalue answer — so `d = fp()` no longer reads the
+// `M&`-returning call as a prvalue and MOVES out of the referent.
+inline const Node* alias_hop_through_pin(const Node* t);
+inline const Node* callee_variable_return_slot(const Declaration& d) {
+    const Node* t = nullptr;
+    if (d.ast_node
+        && (d.ast_node->kind == NodeKind::VarDecl
+            || d.ast_node->kind == NodeKind::ParamDecl)
+        && !d.ast_node->children.empty()) {
+        t = d.ast_node->children[0].get();
+    }
+    for (int hops = 0; t && hops < 16; ++hops) {
+        if (t->kind == NodeKind::FunctionType) {
+            return t->children.empty() ? nullptr : t->children[0].get();
+        }
+        if ((t->kind == NodeKind::QualifiedType
+             || t->kind == NodeKind::PointerType
+             || t->kind == NodeKind::ReferenceType)
+            && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        t = alias_hop_through_pin(t);
+    }
+    return nullptr;
+}
+
 // True iff `t` is an lvalue-reference type node (`T&`, not `T&&`).
 // The parser folds the written punctuator into `punct_id`, so `&&`
 // reads back as `LogicalAnd`; a synthesised ReferenceType carrying no
@@ -736,7 +769,8 @@ inline bool is_lvalue_expr_shape(const Node& e,
                 }
             }
             if (!d || !d->ast_node) return false;
-            const Node* ret = decl_return_slot(*d);
+            const Node* ret = d->kind == DeclKind::Variable
+                ? callee_variable_return_slot(*d) : decl_return_slot(*d);
             // #1613 — a `decltype(e)` return slot (`auto f(C& c) ->
             // decltype((c.m))`) denotes `T&` by the operand's own
             // rules; reading only a written ReferenceType called the

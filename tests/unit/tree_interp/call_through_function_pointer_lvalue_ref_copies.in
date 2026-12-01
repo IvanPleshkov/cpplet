@@ -1,0 +1,31 @@
+// #2741 r3 — a call through a VARIABLE of pointer-to-function type
+// whose function returns `M&` is an lvalue ([expr.call]/14): `d = fp()`
+// selects the COPY assignment, also through an alias of the pointer type
+// and as the right operand of a built-in comma. The call used to read
+// as a prvalue and MOVED out of the referent.
+struct M {
+    int v;
+    M() : v(0) {}
+    M(int x) : v(x) {}
+    M& operator=(const M& o) { v = o.v + 100; return *this; }
+    M& operator=(M&& o) { v = o.v; o.v = 0; return *this; }
+};
+M gref(9);
+M& getref() { return gref; }
+using RFn = M& (*)();
+M& (&rf)() = getref;
+int main() {
+    M& (*fp)() = getref;
+    RFn fq = getref;
+    M d; d = fp();
+    if (d.v != 109 || gref.v != 9) return 50;      // plain pointer
+    M e; e = fq();
+    if (e.v != 109 || gref.v != 9) return 51;      // pointer through an alias
+    M c; c = (0, fp());
+    if (c.v != 109 || gref.v != 9) return 52;      // comma, plain pointer
+    M b; b = (0, fq());
+    if (b.v != 109 || gref.v != 9) return 53;      // comma, alias
+    M a; a = rf();
+    if (a.v != 109 || gref.v != 9) return 54;      // reference to function
+    return 42;
+}
