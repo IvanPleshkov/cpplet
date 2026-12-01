@@ -1546,7 +1546,10 @@ bool type_mentions_dependent(const Node& n) {
 // callee into `std::pair<int, double>` ([dcl.type.class.deduct]/1 —
 // a placeholder for a deduced class type, not a type). Not an answer
 // yet: a caller that adopted it would fix a variable's type as the
-// template name and never see the CTAD result (#2678 r5).
+// template name and never see the CTAD result (#2678 r5). Declared in
+// deduce.h (#2760: the trait fold asks it of a `decltype` operand's
+// declared type), so defined outside the anonymous namespace.
+}  // namespace
 bool type_is_pending_ctad_name(const Node& t) {
     const Node* p = &t;
     while (p && (p->kind == NodeKind::ReferenceType
@@ -1568,6 +1571,7 @@ bool type_is_pending_ctad_name(const Node& t) {
            && d->template_decl_node && d->ast_node
            && d->ast_node->kind == NodeKind::ClassDecl;
 }
+namespace {
 
 // The reference-wrapper spelling of a still-unresolved `auto` slot:
 // `auto&`, `auto&&`, `const auto&` — a Reference/Qualified wrapper
@@ -3018,6 +3022,17 @@ bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
                                      const Node* answer) {
     if (!answer) return operand_is_type_dependent(decltype_expr)
         || has_unpinned_named_call(decltype_expr);
+    // #2760 — the answer is still the bare NAME of a class template:
+    // the operand names a variable declared with a placeholder for a
+    // deduced class type (`B b(3);`, `std::vector v{1, 2, 3};`) read
+    // before `apply_ctad` has rewritten its slot into the deduced
+    // specialisation ([dcl.type.class.deduct]/1 — the variable's type
+    // is `B<int>`, never `B`). A trait or a specialisation pick that
+    // committed it compared the template name structurally (a silent
+    // `false` for `__is_same(decltype(b), B<int>)`, the primary's
+    // `Tag<decltype(b)>::k`). Not an answer yet; the folds after
+    // `apply_ctad` retry with the deduced slot.
+    if (type_is_pending_ctad_name(*answer)) return true;
     return (names_unlooked_member(*answer) || spells_decltype(*answer)
             || spells_alias_template_id(*answer))
         && typed_through_unpinned_call(decltype_expr, 0);

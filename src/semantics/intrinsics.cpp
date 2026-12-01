@@ -3000,6 +3000,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                         found = true;
                         const Node* op = n.children.size() == 1
                             ? n.children[0].get() : nullptr;
+                        // `decltype((y))` names the same variable: the
+                        // parentheses change the category, not whose
+                        // declared type is still pending (#2760).
+                        while (op && op->kind == NodeKind::ParenExpr
+                               && op->children.size() == 1) {
+                            op = op->children[0].get();
+                        }
                         const Declaration* d =
                             op && op->kind == NodeKind::NameRef
                                 ? op->resolved_decl : nullptr;
@@ -3007,8 +3014,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                             && d->ast_node->kind == NodeKind::VarDecl
                             && !d->ast_node->children.empty()
                             && d->ast_node->children[0]
-                            && type_contains_auto_anchor(
-                                   *d->ast_node->children[0])) {
+                            && (type_contains_auto_anchor(
+                                    *d->ast_node->children[0])
+                                // #2760 — `B b(3);` before
+                                // `apply_ctad`: the slot is the class
+                                // template's name, the same
+                                // not-yet-a-type as `auto`.
+                                || type_is_pending_ctad_name(
+                                       *d->ast_node->children[0]))) {
                             placeholder = true;
                         }
                     }

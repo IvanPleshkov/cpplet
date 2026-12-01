@@ -1,0 +1,25 @@
+// #2760 — `decltype` of a std container / pair declared with class
+// template argument deduction is the deduced specialisation; the
+// `std::is_same_v` and `remove_reference_t` folds answered from the
+// class template's bare name before `apply_ctad` had run.
+#include <vector>
+#include <utility>
+#include <type_traits>
+template <class T> struct Tag { static constexpr int k = 0; };
+template <> struct Tag<std::vector<int>> { static constexpr int k = 7; };
+int main() {
+    std::vector v{1, 2, 3};
+    // 50: the vector's deduced element type
+    if (!std::is_same_v<decltype(v), std::vector<int>>) return 50;
+    std::pair p{1, 2L};
+    // 51: a pair through its deduction guide
+    if (!std::is_same_v<decltype(p), std::pair<int, long>>) return 51;
+    // 52: an explicit specialisation picked through decltype
+    if (Tag<decltype(v)>::k != 7) return 52;
+    // 53: an alias template over the parenthesised form
+    if (!std::is_same_v<std::remove_reference_t<decltype((p))>,
+                        std::pair<int, long>>) return 53;
+    // 54: the object itself
+    if (v.size() != 3 || p.second != 2L) return 54;
+    return 42;
+}

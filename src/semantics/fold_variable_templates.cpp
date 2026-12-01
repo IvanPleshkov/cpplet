@@ -2688,6 +2688,43 @@ bool has_unresolved_decltype_argument(const Node& n, SymbolTable* st,
     return false;
 }
 
+// #2760 — `n` mentions `decltype(v)` / `decltype((v))` of a variable
+// whose declared type is still the bare name of a class template
+// (`B b(3);` before `apply_ctad` rewrites the slot into `B<int>`), also
+// through a non-template alias (`using X = decltype(b);`). One-sided:
+// anything else — a dependent or not-yet-answerable `decltype` — is
+// NOT this, and is left to the callers' own rules.
+bool mentions_pending_ctad_decltype(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr && n.children.size() == 1) {
+        const Node* op = n.children[0].get();
+        while (op && op->kind == NodeKind::ParenExpr
+               && op->children.size() == 1) {
+            op = op->children[0].get();
+        }
+        const Declaration* d =
+            op && op->kind == NodeKind::NameRef ? op->resolved_decl : nullptr;
+        return d && d->kind == DeclKind::Variable && d->ast_node
+            && d->ast_node->kind == NodeKind::VarDecl
+            && !d->ast_node->children.empty() && d->ast_node->children[0]
+            && type_is_pending_ctad_name(*d->ast_node->children[0]);
+    }
+    static thread_local std::vector<const Declaration*> active;
+    const Declaration* decl = n.resolved_decl;
+    if (decl && decl->ast_node && !decl->is_template) {
+        if (const Node* target = ast_helpers::alias_target_of(*decl->ast_node)) {
+            if (std::find(active.begin(), active.end(), decl) != active.end())
+                return false;
+            active.push_back(decl);
+            const bool hit = mentions_pending_ctad_decltype(*target);
+            active.pop_back();
+            if (hit) return true;
+        }
+    }
+    for (const auto& child : n.children)
+        if (child && mentions_pending_ctad_decltype(*child)) return true;
+    return false;
+}
+
 NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
                                   const TargetMaps& maps) {
     // Bail out if any requested arg still references a dependent
@@ -2708,6 +2745,26 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     // #2058 (round 3, G1): the template the head's pin names.
     const Node* primary_tdecl = type_alias_template_for_use(head, maps);
     if (!primary_tdecl) return nullptr;
+    // #2760 — with specialisations to choose from, an argument that
+    // is `decltype` of a variable whose slot still holds a placeholder
+    // for a deduced class type cannot pick one. The matcher reads a
+    // `decltype` operand's DECLARED type, so before `apply_ctad`
+    // `RR<decltype((b))>::type` for `B b(3);` matched `RR<T&>` with
+    // `T = B` — the template's bare name — and committed it, with no
+    // `decltype` left in the result for the check below to see. Keep
+    // the member alias; a later fold retries it. Deliberately NOT the
+    // value fold's wider `has_unresolved_decltype_argument`: that also
+    // declines a `decltype` merely not answerable YET (an unpinned
+    // member call inside std/iterator's `iter_const_reference_t`), which
+    // no later pass re-folds here (`std::const_iterator<I>`, 991rv-f).
+    if (head.children.size() >= 2 && head.children[1]
+        && mentions_pending_ctad_decltype(*head.children[1])) {
+        Declaration* primary = maps.st
+            ? maps.st->primary_for_template_decl(primary_tdecl) : nullptr;
+        if (primary && !maps.st->specializations_of(primary).empty()) {
+            return nullptr;
+        }
+    }
     const Node* body_tdecl = primary_tdecl;
     SpecMatch spec_match;
     std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults

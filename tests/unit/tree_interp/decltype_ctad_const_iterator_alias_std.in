@@ -1,0 +1,23 @@
+// #2760 round 2 — guard for the CTAD deferral in
+// `inline_type_alias_target`: it must decline ONLY a `decltype` of a
+// variable whose slot is still a placeholder for a deduced class type.
+// Round 1 declined every `decltype` not answerable yet, which left the
+// member aliases under C++23 `std::const_iterator<I>`
+// (`iter_const_reference_t` …) unfolded: `ci + 1` lost its type and
+// CPPLET_UNTYPED_STRICT=1 rejected the program (it ran under a plain
+// run). No CTAD here at all.
+#include <array>
+#include <cstdint>
+#include <iterator>
+int main() {
+    std::array<std::uint64_t, 4> a{1, 2, 4, 8};
+    std::const_iterator<std::uint64_t*> ci = a.data();
+    if (*(ci + 1) != 2) return 50;          // 50: explicit alias template
+    using CI = std::const_iterator<const std::uint64_t*>;
+    CI ci2 = a.data();
+    if (*(ci2 + 3) != 8) return 51;         // 51: through a `using`
+    std::array<std::uint64_t, 4>::const_iterator ai = a.cbegin();
+    ai += 2;
+    if (*ai != 4) return 52;                // 52: the container's own
+    return 42;
+}

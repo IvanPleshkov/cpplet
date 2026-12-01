@@ -1,0 +1,40 @@
+// #2760 — `decltype` of a variable declared with class template
+// argument deduction (`B b(3);`) is the deduced specialisation
+// ([dcl.type.class.deduct]/1). The trait folds ran BEFORE `apply_ctad`
+// and answered from the slot as written — the template's bare name —
+// so every type-identity consumer committed a silent false / the
+// primary.
+template <class T> struct B { T v; B(T x) : v(x) {} };
+template <class T> struct Tag { static constexpr int k = 0; };
+template <> struct Tag<B<int>> { static constexpr int k = 7; };
+template <class T> struct A { T v; };
+template <class T> A(T) -> A<T>;
+template <class T> struct G { T v; G(T x) : v(x) {} };
+template <class T> G(T) -> G<long>;
+template <class T> struct RR { using type = T; };
+template <class T> struct RR<T&> { using type = T; };
+int main() {
+    B b(3);
+    // 50: a trait over the implicit-guide deduction
+    if (!__is_same(decltype(b), B<int>)) return 50;
+    // 51: an explicit specialisation picked through decltype
+    if (Tag<decltype(b)>::k != 7) return 51;
+    A a{3};
+    // 52: an aggregate with a user guide
+    if (!__is_same(decltype(a), A<int>)) return 52;
+    G g(3);
+    // 53: a user guide that changes the argument
+    if (!__is_same(decltype(g), G<long>)) return 53;
+    // 54: the object is the deduced one
+    if (sizeof(g.v) != sizeof(long)) return 54;
+    // 55: the parenthesised form is an lvalue reference to it
+    if (!__is_same(decltype((a)), A<int>&)) return 55;
+    // 56: a partial specialisation picked through `decltype((a))`
+    if (!__is_same(typename RR<decltype((a))>::type, A<int>)) return 56;
+    // 57: the primary picked through `decltype(a)`
+    if (!__is_same(typename RR<decltype(a)>::type, A<int>)) return 57;
+    // 58: `decltype(b)` still declares a `B<int>`
+    decltype(b) c(4);
+    if (c.v != 4 || !__is_same(decltype(c), B<int>)) return 58;
+    return 42;
+}

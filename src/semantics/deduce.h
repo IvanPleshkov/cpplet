@@ -56,6 +56,13 @@ NodePtr infer_type(const Node& expr,
 // yet (an undeduced return read back as an expression's type).
 bool type_contains_auto_anchor(const Node& t);
 
+// #2678 r5 / #2760 — a type that is still the bare NAME of a class
+// template (under any reference / cv wrapper): a placeholder for a
+// deduced class type ([dcl.type.class.deduct]/1) that `apply_ctad` has
+// not replaced yet — `B b(3);`'s slot, `std::pair{1, 2}`'s callee. Not
+// a type: a reader that answers from it must wait for the deduction.
+bool type_is_pending_ctad_name(const Node& t);
+
 // The lexical `this` pointer, including the enclosing member's cv.
 // Also used to type a lambda's captured `this` before body rewriting.
 NodePtr infer_this_type(const Node& source, const Scope* scope);
