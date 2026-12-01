@@ -1,0 +1,32 @@
+// #2765: std::expected::operator->, std::get_if (variant) and std::any_cast
+// (pointer form) yield the object's REAL address, never what a user
+// `operator&` returns. Returns 42 on success; failing checks from 50.
+#include <any>
+#include <expected>
+#include <variant>
+struct T {
+    int v;
+    T(int x) : v(x) {}
+    T* operator&() { return nullptr; }
+    const T* operator&() const { return nullptr; }
+};
+int main() {
+    std::expected<T, int> e(T(5));
+    if (e->v != 5) return 50;
+    const std::expected<T, int>& ce = e;
+    if (ce->v != 5) return 51;
+    std::variant<int, T> var(T(7));
+    T* p = std::get_if<T>(&var);
+    if (!p || p->v != 7) return 52;
+    const std::variant<int, T>& cvar = var;
+    const T* cp = std::get_if<T>(&cvar);
+    if (!cp || cp->v != 7) return 53;
+    if (std::get<T>(var).v != 7) return 54;
+    std::any a = T(9);
+    T* ap = std::any_cast<T>(&a);
+    if (!ap || ap->v != 9) return 55;
+    const std::any& ca = a;
+    const T* cap = std::any_cast<T>(&ca);
+    if (!cap || cap->v != 9) return 56;
+    return 42;
+}

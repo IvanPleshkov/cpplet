@@ -113,13 +113,13 @@ template<class T> const T* any_cast(const any* operand) noexcept {
     if (!operand || !operand->__ptr()) return nullptr;
     const void* want = reinterpret_cast<const void*>(&__any_tag<T>::run);
     if (operand->__ptr()->__tag() != want) return nullptr;
-    return &static_cast<const __any_holder<T>*>(operand->__ptr())->val;
+    return __builtin_addressof(static_cast<const __any_holder<T>*>(operand->__ptr())->val);  // #2765
 }
 template<class T> T* any_cast(any* operand) noexcept {
     if (!operand || !operand->__ptr()) return nullptr;
     const void* want = reinterpret_cast<const void*>(&__any_tag<T>::run);
     if (operand->__ptr()->__tag() != want) return nullptr;
-    return &static_cast<__any_holder<T>*>(operand->__ptr())->val;
+    return __builtin_addressof(static_cast<__any_holder<T>*>(operand->__ptr())->val);  // #2765
 }
 template<class T> T any_cast(const any& operand) {
     const T* p = any_cast<T>(&operand);

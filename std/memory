@@ -426,16 +426,20 @@ template<class T, class... Args> constexpr T* construct_at(T* p, Args&&... args)
     return ::new ((void*)p) T(static_cast<Args&&>(args)...);
 }
 // https://en.cppreference.com/w/cpp/memory/destroy
+//
+// [specialized.algorithms] act on `voidify(*first)`, the element's real
+// address: every element address below is `__builtin_addressof(*it)`,
+// never `&*it`, which would call a user `operator&` (#2765).
 template<class InputIt> constexpr void destroy(InputIt first, InputIt last) {
     while (first != last) {
-        destroy_at(&*first);
+        destroy_at(__builtin_addressof(*first));
         ++first;
     }
 }
 // https://en.cppreference.com/w/cpp/memory/destroy_n
 template<class InputIt, class Size> constexpr InputIt destroy_n(InputIt first, Size n) {
     while (n > 0) {
-        destroy_at(&*first);
+        destroy_at(__builtin_addressof(*first));
         ++first;
         --n;
     }
@@ -478,7 +482,7 @@ template<class TIn, class TOut> constexpr void __move_assign(TIn* src, TOut* dst
 template<class InputIt, class ForwardIt>
 ForwardIt uninitialized_move(InputIt first, InputIt last, ForwardIt d_first) {
     while (first != last) {
-        __move_assign(&*first, &*d_first);
+        __move_assign(__builtin_addressof(*first), __builtin_addressof(*d_first));
         ++first;
         ++d_first;
     }
@@ -488,7 +492,7 @@ ForwardIt uninitialized_move(InputIt first, InputIt last, ForwardIt d_first) {
 template<class InputIt, class Size, class ForwardIt>
 pair<InputIt, ForwardIt> uninitialized_move_n(InputIt first, Size count, ForwardIt d_first) {
     while (count > 0) {
-        __move_assign(&*first, &*d_first);
+        __move_assign(__builtin_addressof(*first), __builtin_addressof(*d_first));
         ++first;
         ++d_first;
         --count;
@@ -521,13 +525,13 @@ template<class ForwardIt, class Size> ForwardIt uninitialized_default_construct_
 // T()` shape that doesn't fold for built-in pointer iterators.
 template<class ForwardIt> void uninitialized_value_construct(ForwardIt first, ForwardIt last) {
     while (first != last) {
-        __value_init(&*first);
+        __value_init(__builtin_addressof(*first));
         ++first;
     }
 }
 template<class ForwardIt, class Size> ForwardIt uninitialized_value_construct_n(ForwardIt first, Size n) {
     while (n > 0) {
-        __value_init(&*first);
+        __value_init(__builtin_addressof(*first));
         ++first;
         --n;
     }

@@ -143,8 +143,9 @@ public:
     }
 
     // https://en.cppreference.com/w/cpp/utility/expected/operator*
-    constexpr const T* operator->() const noexcept { return &value_; }
-    constexpr T* operator->() noexcept { return &value_; }
+    // The real address ([expected.object.obs]: addressof), never a user operator& (#2765).
+    constexpr const T* operator->() const noexcept { return __builtin_addressof(value_); }
+    constexpr T* operator->() noexcept { return __builtin_addressof(value_); }
     constexpr const T& operator*() const& noexcept { return value_; }
     constexpr T& operator*() & noexcept { return value_; }
     constexpr T&& operator*() && noexcept { return static_cast<T&&>(value_); }

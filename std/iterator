@@ -685,7 +685,7 @@ public:
     istream_iterator(const istream_iterator&) = default;
     ~istream_iterator() = default;
     const T& operator*() const { return value_; }
-    const T* operator->() const { return &value_; }
+    const T* operator->() const { return __builtin_addressof(value_); }  // #2765
     istream_iterator& operator++() { throw 0; }
     istream_iterator operator++(int) { throw 0; }
     friend bool operator==(const istream_iterator& x, const istream_iterator& y) { return x.stream_ == y.stream_; }

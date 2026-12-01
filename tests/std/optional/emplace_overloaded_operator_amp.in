@@ -1,0 +1,28 @@
+// #2765 — [optional.assign]: `emplace` constructs the new value at the
+// slot's real address, and `operator->` returns that address
+// (`addressof(val)`), so a class that overloads unary `operator&`
+// observes neither.
+
+#include <optional>
+
+struct T {
+    int v;
+    T(int x) : v(x) {}
+    T* operator&() { return nullptr; }              // hostile unary &
+    const T* operator&() const { return nullptr; }
+};
+
+int main() {
+    std::optional<T> o;
+    o.emplace(5);
+    if (!o) return 50;                              // 50: emplace did not engage
+    if ((*o).v != 5) return 51;                     // 51: first emplace lost its value
+    if (o->v != 5) return 52;                       // 52: operator-> called T::operator&
+    o.emplace(7);
+    if ((*o).v != 7) return 53;                     // 53: re-emplace lost its value
+    T& r = o.emplace(9);
+    if (r.v != 9) return 54;                        // 54: emplace's returned reference
+    const std::optional<T>& co = o;
+    if (co->v != 9) return 55;                      // 55: const operator->
+    return 42;
+}

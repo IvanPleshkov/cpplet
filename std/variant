@@ -108,7 +108,7 @@ template<> struct aslot<> {
 template<class Head, class... Tail>
 struct aslot<Head, Tail...> {
     static constexpr const void* run(const storage<Head, Tail...>& s, size_t k) {
-        if (k == 0) return &s.head_;
+        if (k == 0) return __builtin_addressof(s.head_);  // never a user operator& (#2765)
         return aslot<Tail...>::run(s.tail_, k - 1);
     }
 };
@@ -400,14 +400,14 @@ constexpr T* get_if(V* pv) noexcept {
     if (!pv) return nullptr;
     if (!holds_alternative<T>(*pv)) return nullptr;
     T& r = get<T>(*pv);
-    return &r;
+    return __builtin_addressof(r);  // [variant.get]: addressof (#2765)
 }
 template<class T, class V>
 constexpr const T* get_if(const V* pv) noexcept {
     if (!pv) return nullptr;
     if (!holds_alternative<T>(*pv)) return nullptr;
     const T& r = get<T>(*pv);
-    return &r;
+    return __builtin_addressof(r);  // [variant.get]: addressof (#2765)
 }
 
 // https://en.cppreference.com/w/cpp/utility/variant/visit

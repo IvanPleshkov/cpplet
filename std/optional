@@ -131,11 +131,13 @@ public:
     //     the program never asked for.
     // The T built here is ended by the optional's own member-destruction
     // sequence, so every emplaced value is destroyed exactly once.
+    // The slot's address is the real one (`__builtin_addressof`), never
+    // a user `T::operator&` (#2765); `operator->` below likewise.
     template<class... Args> constexpr T& emplace(Args&&... args) {
         if (has_value_) {
             storage_.~T();
         }
-        ::new ((void*)&storage_) T(static_cast<Args&&>(args)...);
+        ::new ((void*)__builtin_addressof(storage_)) T(static_cast<Args&&>(args)...);
         has_value_ = true;
         return storage_;
     }
@@ -160,8 +162,8 @@ public:
     constexpr void reset() noexcept { has_value_ = false; }
 
     // https://en.cppreference.com/w/cpp/utility/optional/operator*
-    constexpr const T* operator->() const noexcept { return &storage_; }
-    constexpr T* operator->() noexcept { return &storage_; }
+    constexpr const T* operator->() const noexcept { return __builtin_addressof(storage_); }
+    constexpr T* operator->() noexcept { return __builtin_addressof(storage_); }
     constexpr const T& operator*() const& noexcept { return storage_; }
     constexpr T& operator*() & noexcept { return storage_; }
     constexpr const T&& operator*() const&& noexcept {

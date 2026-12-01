@@ -1,0 +1,51 @@
+// #2765 — [specialized.algorithms] act on `voidify(*first)`, the element's
+// real address, so a class that overloads unary `operator&` is never
+// asked for it by destroy / destroy_n / uninitialized_move(_n) /
+// uninitialized_value_construct(_n).
+
+#include <memory>
+
+int dtors = 0;
+
+struct T {
+    int v = 1;
+    ~T() { ++dtors; }
+    T* operator&() { return nullptr; }              // hostile unary &
+    const T* operator&() const { return nullptr; }
+};
+
+int main() {
+    alignas(T) unsigned char buf[sizeof(T) * 2];
+    T* p = ::new ((void*)buf) T;
+    ::new ((void*)(buf + sizeof(T))) T;
+    std::destroy(p, p + 2);
+    if (dtors != 2) return 50;                      // 50: destroy ran the wrong count
+
+    T* q = ::new ((void*)buf) T;
+    ::new ((void*)(buf + sizeof(T))) T;
+    dtors = 0;
+    if (std::destroy_n(q, 2) != q + 2) return 51;   // 51: destroy_n's result
+    if (dtors != 2) return 52;                      // 52: destroy_n ran the wrong count
+
+    T a[2], b[2];
+    a[0].v = 10; a[1].v = 11;
+    if (std::uninitialized_move(a, a + 2, b) != b + 2) return 53;  // 53: result
+    if (b[0].v != 10 || b[1].v != 11) return 54;    // 54: uninitialized_move values
+
+    T c[2], d[2];
+    c[0].v = 20; c[1].v = 21;
+    auto mr = std::uninitialized_move_n(c, 2, d);
+    if (mr.first != c + 2 || mr.second != d + 2) return 55;  // 55: result pair
+    if (d[0].v != 20 || d[1].v != 21) return 56;    // 56: uninitialized_move_n values
+
+    T e[2];
+    e[0].v = 30; e[1].v = 31;
+    std::uninitialized_value_construct(e, e + 2);
+    if (e[0].v != 1 || e[1].v != 1) return 57;      // 57: uninitialized_value_construct
+
+    T f[2];
+    f[0].v = 40; f[1].v = 41;
+    if (std::uninitialized_value_construct_n(f, 2) != f + 2) return 58;  // 58: result
+    if (f[0].v != 1 || f[1].v != 1) return 59;      // 59: uninitialized_value_construct_n
+    return 42;
+}
