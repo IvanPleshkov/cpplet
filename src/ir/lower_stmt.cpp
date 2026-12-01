@@ -4,6 +4,7 @@
 #include <functional>
 
 #include "ir/callable_select.h"
+#include "ir/result_lend.h"
 #include "semantics/aggregate.h"
 #include "parser/rule_helpers.h"
 #include "semantics/validate_member_access.h"
@@ -72,9 +73,10 @@ bool is_ref_bind_shape(const IrNode* x) {
 
 }  // namespace
 
-// #2504 — defined next to `collect_ref_bound_temps` below.
+// #2504 / #2743 — defined next to `collect_ref_bound_temps` below.
 static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                                     const Node& vd);
+static void extend_closure_reference_capture_temps(const IrNode& decl);
 
 IrNodePtr Lowerer::lower_stmt(const Node& n) {
     Scope* saved = current_scope_;
@@ -138,8 +140,10 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             const bool ref_decl = out && out->kind == IrKind::VarDecl
                 && out->var_ref && out->var_ref->type
                 && out->var_ref->type->kind == TypeKind::Reference;
-            if (out && !ref_decl)
+            if (out && !ref_decl) {
                 extend_aggregate_reference_member_temps(*out, n);   // #2504
+                extend_closure_reference_capture_temps(*out);       // #2743
+            }
             out = frame.close_around(std::move(out), n, /*extend=*/ref_decl);
             break;
         }
@@ -1741,7 +1745,16 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
 }
 
 IrNodePtr Lowerer::lower_for_init(const Node& n) {
-    if (n.kind == NodeKind::VarDecl) return lower_var_decl(n);
+    // The initializer of an init-statement's declaration is a
+    // full-expression ([intro.execution]/5.4): a temporary it creates
+    // dies at its end ([class.temporary]/4), before the condition, the
+    // body or the iteration expression runs. `lower_stmt`'s VarDecl
+    // arm owns that frame (and its reference-extension exception) —
+    // calling `lower_var_decl` directly left the temporaries on the
+    // caller's Scope frame, alive until the whole if / for ended
+    // (#2743). The declared variable itself still goes back to that
+    // Scope frame, so its dtor stays at the statement's end.
+    if (n.kind == NodeKind::VarDecl) return lower_stmt(n);
     if (n.kind == NodeKind::ExprStmt) return lower_expr_stmt(n);
     // `for (constexpr int k = 2; …)` / `for (static int k = 0; …)` —
     // the decl-specifier keywords fold into a DeclModifierList
@@ -1760,7 +1773,9 @@ IrNodePtr Lowerer::lower_for_init(const Node& n) {
         for (const auto& c : n.children) {
             if (!c) continue;
             if (c->kind == NodeKind::VarDecl) {
-                block->children.push_back(lower_var_decl(*c));
+                // Each declarator's initializer is its own
+                // full-expression (#2743 — see above).
+                block->children.push_back(lower_stmt(*c));
             } else if (c->kind == NodeKind::ExprStmt) {
                 block->children.push_back(lower_expr_stmt(*c));
             } else if (c->kind == NodeKind::DeclModifierList
@@ -3296,6 +3311,44 @@ static void extend_aggregate_reference_member_temps(const IrNode& decl,
                                && obj->type->kind != TypeKind::Array))
         return;
     mark_reference_member_temps(decl, obj);
+}
+
+// #2743 — a by-reference INIT-CAPTURE (`[&r = static_cast<const R&>(R(2))]`)
+// declares a reference ([expr.prim.lambda.capture]/6), so a temporary it
+// binds persists as long as that reference ([class.temporary]/6), i.e. as
+// long as the closure object. When the declared object IS the closure
+// (`auto f = [&r = …] {…};`, `auto f{[…]{…}}`, in a block or in an if / for
+// init-statement), its declaration lowers to `VarDecl f (Construct
+// __lambda_N …)` — an aggregate `Construct` (no callee) whose children are
+// the captures in field order; a child stored into a REFERENCE field is the
+// binding of a by-reference capture. The temporaries it binds
+// (`collect_ref_bound_temps`) get `lives_with_declaration`, exactly as an
+// aggregate's reference member does (#2504). A plain `[&x]` binds no
+// temporary, and a by-copy capture's field is not a reference, so neither
+// is touched. Not extended, as in clang: a closure that is itself a
+// temporary (`F g = F([&r = …]{…})`, a `std::function` built from it).
+static void extend_closure_reference_capture_temps(const IrNode& decl) {
+    const Variable* obj = declared_object_of(decl);
+    if (!obj || !obj->type || obj->type->kind != TypeKind::Struct) return;
+    const IrNode* vd = declaration_of(decl, obj);
+    if (!vd || vd->children.empty() || !vd->children.back()) return;
+    const IrNode& init = *vd->children.back();
+    if (init.kind != IrKind::Construct || init.callee || !init.class_ref
+        || init.type != obj->type || !class_is_lambda_closure(init.class_ref))
+        return;
+    const Class& c = *init.class_ref;
+    const std::vector<int> slots = result_lend::aggregate_child_slots(init);
+    for (std::size_t k = 0; k < slots.size(); ++k) {
+        if (slots[k] < 0) continue;
+        const std::size_t i = static_cast<std::size_t>(slots[k]);
+        if (i >= c.fields.size() || !c.fields[i].type
+            || c.fields[i].type->kind != TypeKind::Reference)
+            continue;
+        std::vector<Variable*> bound;
+        collect_ref_bound_temps(result_lend::construct_arg(init, k), bound);
+        for (Variable* v : bound)
+            if (v && v != obj) v->lives_with_declaration = true;
+    }
 }
 
 // [stmt.dcl]/4 + [basic.start.term]/1 (#640) — a block-scope variable

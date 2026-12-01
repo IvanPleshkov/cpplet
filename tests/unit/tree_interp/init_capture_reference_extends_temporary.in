@@ -1,0 +1,70 @@
+// #2743 — a by-reference init-capture declares a reference
+// ([expr.prim.lambda.capture]/6), so a temporary it binds lives as long
+// as the closure object ([class.temporary]/6): in a block, in an if / for
+// init-statement, in a lambda body. A by-copy init-capture extends
+// nothing, and a closure that is itself a temporary does not extend
+// the temporary past its own full-expression.
+int live = 0;
+struct R {
+  int id;
+  R(int i) : id(i) { ++live; }
+  R(const R& o) : id(o.id) { ++live; }
+  ~R() { --live; id = -1; }
+};
+template <class F> int run(F fn) { return fn(); }
+int twice() {
+  static auto f = [&r = static_cast<const R&>(R(11))] { return r.id; };
+  return f();
+}
+template <class T> int in_template() {
+  auto f = [&r = static_cast<const R&>(R(12))] { return r.id; };
+  return live * 100 + f();
+}
+int main() {
+  {
+    auto f = [&r = static_cast<const R&>(R(2))] { return r.id; };
+    if (live != 1) return 50;               // block: R(2) still alive
+    if (f() != 2) return 51;                // ... and readable
+  }
+  if (live != 0) return 52;                 // dies with the closure
+  if (auto f = [&r = static_cast<const R&>(R(3))] { return r.id; };
+      live != 1 || f() != 3)
+    return 53;                              // if-init
+  if (live != 0) return 54;
+  int n = 0;
+  for (auto f = [&r = static_cast<const R&>(R(4))] { return r.id; }; n < 2; ++n)
+    if (live != 1 || f() != 4) return 55;   // for-init, every iteration
+  if (live != 0) return 56;
+  auto g = [] {
+    auto h = [&q = static_cast<const R&>(R(5))] { return q.id; };
+    return live * 10 + h();                 // nested: alive in the body
+  };
+  if (g() != 15) return 57;
+  if (live != 0) return 58;
+  {
+    auto f = [c = R(6)] { return c.id; };   // by-copy: the member only
+    if (live != 1 || f() != 6) return 59;
+  }
+  if (live != 0) return 60;
+  {
+    auto f = [v = R(7).id] { return v; };   // by-copy of a member of a temp
+    if (live != 0 || f() != 7) return 61;
+  }
+  {
+    auto f = [&r = static_cast<const R&>(R(8)), v = R(9).id] {
+      return r.id * 10 + v;
+    };
+    if (live != 1 || f() != 89) return 62; // only the bound one lives
+  }
+  if (live != 0) return 63;
+  // A closure temporary: R(10) lives to the end of the call's
+  // full-expression, no longer.
+  int x = run([&r = static_cast<const R&>(R(10))] { return live * 100 + r.id; });
+  if (x != 110) return 64;
+  if (live != 0) return 65;
+  if (in_template<R>() != 112) return 68;   // a closure in an instance
+  if (live != 0) return 69;
+  if (twice() != 11 || twice() != 11) return 66;  // static closure
+  if (live != 1) return 67;                 // its R lives to program exit
+  return 42;
+}

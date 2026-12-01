@@ -1,0 +1,29 @@
+// #2743 — a temporary in the initializer of an `if` condition-
+// declaration, or of a structured-binding init-statement, dies at the
+// end of that full-expression, before the branch / condition runs.
+#include <utility>
+int live = 0;
+struct R {
+  R() { ++live; }
+  R(const R&) { ++live; }
+  ~R() { --live; }
+  int v() const { return 1; }
+};
+struct B {
+  int x;
+  B(const R&) : x(live) {}
+  operator bool() const { return true; }
+};
+int main() {
+  // 50: condition-declaration with a scalar initializer.
+  if (int k = R().v()) { if (live != 0) return 50; }
+  // 51/52: condition-declaration of a class — the argument temporary
+  // was alive while `b` was built (52), and is gone in the branch (51).
+  if (B b = B(R())) { if (live != 0) return 51; if (b.x != 1) return 52; }
+  // 60+live: structured-binding init-statement — only the pair's own
+  // `R` member is alive at the condition.
+  if (auto [i, s] = std::pair<int, R>{0, R{}}; live != 1) return 60 + live;
+  // 53: everything is gone after the statements.
+  if (live != 0) return 53;
+  return 42;
+}

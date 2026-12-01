@@ -1,0 +1,45 @@
+// #2743 — the initializer of a declaration in an `if` / `for`
+// init-statement is a full-expression ([intro.execution]/5.4), so a
+// temporary it creates is destroyed at its end ([class.temporary]/4),
+// before the condition, the body or the iteration expression runs.
+int live = 0;
+int order[64];
+int n = 0;
+struct R {
+  int id;
+  R() : id(0) { ++live; }
+  R(int i) : id(i) { ++live; }
+  R(const R& o) : id(o.id) { ++live; }
+  ~R() { --live; order[n++] = 1; }
+  int v() const { return 1; }
+};
+struct H {
+  R r;
+  H(const R& x) : r(x) {}
+};
+int main() {
+  // 50: `if` init — the member-call temporary is gone at the condition.
+  if (int k = R().v(); live != 0) return 50;
+  // 51: `for` init — likewise, and the body sees it gone too.
+  for (int k = R().v(); live != 0;) return 51;
+  for (int k = R().v(); k < 2; ++k) {
+    if (live != 0) return 52;               // 52: body of the for
+  }
+  // 53/54: destructor ORDER — the temporary dies before the body runs.
+  n = 0;
+  if (int k = R().v(); k == 1) { order[n++] = 2; }
+  if (n != 2) return 53;
+  if (order[0] != 1 || order[1] != 2) return 54;
+  // 55/56: an argument temporary bound to a `const R&` parameter dies
+  // at the end of the init; the declared `h` (holding a copy) lives on.
+  if (H h = H(R{1}); live != 1) return 55;
+  if (live != 0) return 56;
+  // 57/58: the `for` form, condition and body.
+  for (H h = H(R{1}); live != 1;) return 57;
+  for (H h = H(R{1}); live == 1;) { if (h.r.id != 1) return 58; break; }
+  // 59: multi-declarator init keeps the same rule per declarator.
+  for (int a = R().v(), b = R().v(); live != 0;) return 59;
+  // 60: the declared variable itself is destroyed when the statement ends.
+  if (live != 0) return 60;
+  return 42;
+}
