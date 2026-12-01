@@ -92,17 +92,6 @@ bool mentions_initializer_list(const Node& n) {
     return false;
 }
 
-// True when this TemplateDecl wraps a constructor — a template ctor can
-// deduce any parameter types, and (with a pack) any arity, so the class
-// it lives in is not decidable here.
-bool wraps_ctor(const Node& template_decl) {
-    const Node* inner = template_wrapped_decl(template_decl);
-    if (!inner) return false;
-    if (inner->kind == NodeKind::TemplateDecl) return wraps_ctor(*inner);
-    inner = semantics::peel_member(inner);
-    return inner && semantics::is_ctor_node(*inner);
-}
-
 // Collect one arity window per constructor of `body`. Returns false
 // when ANY shape in the class body makes the answer uncertain — the
 // caller must then emit nothing at all for that class:
@@ -119,7 +108,7 @@ bool collect_ctor_windows(const Node& body, std::vector<ArityWindow>& out) {
         if (c->kind == NodeKind::UsingDecl
             || c->kind == NodeKind::UsingDirective) return false;
         if (c->kind == NodeKind::TemplateDecl) {
-            if (wraps_ctor(*c)) return false;
+            if (semantics::template_wraps_ctor(*c)) return false;
             continue;
         }
         const Node* probe = semantics::peel_member(c.get());

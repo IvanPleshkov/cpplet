@@ -64,6 +64,14 @@ bool is_ctor_node(const Node& n) {
     return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
 }
 
+bool template_wraps_ctor(const Node& template_decl) {
+    const Node* inner = template_wrapped_decl(template_decl);
+    if (!inner) return false;
+    if (inner->kind == NodeKind::TemplateDecl) return template_wraps_ctor(*inner);
+    inner = peel_member(inner);
+    return inner && is_ctor_node(*inner);
+}
+
 const Node* class_body_of(const Declaration* d) {
     if (!d || d->kind != DeclKind::Type || !d->ast_node) return nullptr;
     if (d->ast_node->kind != NodeKind::ClassDecl) return nullptr;
@@ -131,10 +139,23 @@ namespace {
 // a destructor is on none of those lists. This helper used to reject
 // one and answered `false` for the well-formed
 // `struct D { ~D(){} int a; };` (#911).
+//
+// #2768 — a constructor TEMPLATE is a user-declared constructor too
+// (`template<class U> S(U);`), and it sits in the body wrapped in a
+// TemplateDecl, which `peel_member` does not open. Missing it stamped
+// such a class `Aggregate`, so `return {41};` — whose lowering asks
+// this verdict before running constructor selection — wrote the list
+// into the fields member-wise and the constructor never ran. The
+// `__is_aggregate` facts walk (intrinsics.cpp `collect_decl_facts`)
+// always opened the wrapper; this is the same reading.
 bool has_no_declared_ctor(const Node& class_body) {
     for (const auto& c : class_body.children) {
         const Node* probe = peel_member(c.get());
         if (!probe) continue;
+        if (probe->kind == NodeKind::TemplateDecl) {
+            if (template_wraps_ctor(*probe)) return false;
+            continue;
+        }
         if (is_ctor_node(*probe)) return false;
     }
     return true;

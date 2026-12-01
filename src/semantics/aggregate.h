@@ -39,6 +39,13 @@ const Node* peel_member(const Node* member);
 
 bool is_ctor_node(const Node& n);
 
+// True when this TemplateDecl wraps a constructor (`template<class U>
+// S(U);`, nested template heads included) — a constructor template is a
+// user-declared constructor ([dcl.init.aggr]/1). The one predicate for
+// that question (#2768): the aggregate verdict and the brace-init arity
+// validator both ask it.
+bool template_wraps_ctor(const Node& template_decl);
+
 // The ClassBody AST node of a class Declaration, or null (forward
 // declaration, non-class, no AST).
 const Node* class_body_of(const Declaration* d);

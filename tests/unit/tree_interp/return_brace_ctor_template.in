@@ -1,0 +1,60 @@
+// #2768 — `return {x};` copy-list-initialises the return object
+// ([stmt.return]/2, [dcl.init.list]/3.7): a class whose only
+// constructor is a constructor TEMPLATE is not an aggregate
+// ([dcl.init.aggr]/1), so the template runs. cpplet classified such a
+// class as an aggregate and wrote the list into its first member.
+template<class T> struct is_lref { static constexpr bool value = false; };
+template<class T> struct is_lref<T&> { static constexpr bool value = true; };
+
+struct Opt {
+  int tag;
+  template<class U> Opt(U v) : tag(v + 1) {}
+};
+Opt g() { return {41}; }
+
+struct C { int k = 5; };
+struct Fwd {
+  int tag;
+  C val;
+  template<class U> Fwd(U&& v) : tag(7), val(v) {}
+};
+Fwd f() { C m; m.k = 9; return {m}; }
+
+struct LR {
+  bool lr;
+  C val;
+  template<class U> LR(U&& v) : lr(is_lref<U>::value), val(v) {}
+};
+LR h() { C m; return {m}; }
+
+struct Ref {
+  int tag;
+  template<class U> Ref(U&& v) : tag(v * 2) {}
+};
+Ref r1(int m) { return {m}; }
+Ref r2() { return {21}; }
+
+struct Ex {
+  int tag;
+  template<class U> constexpr Ex(U v) : tag(v + 3) {}
+};
+Ex e() { return {1}; }
+
+int take(Opt o) { return o.tag; }
+
+int main() {
+  if (g().tag != 42) return 50;          // 50: by-value template ctor
+  Fwd a = f();
+  if (a.tag != 7) return 51;             // 51: forwarding template ctor
+  if (a.val.k != 9) return 52;           // 52: member built from the argument
+  LR b = h();
+  if (!b.lr) return 53;                  // 53: U deduced as C&
+  if (b.val.k != 5) return 54;           // 54
+  if (r1(5).tag != 10) return 55;        // 55: lvalue int argument
+  if (r2().tag != 42) return 56;         // 56: prvalue int argument
+  if (e().tag != 4) return 57;           // 57: constexpr-modified template
+  Opt o = {6};
+  if (o.tag != 7) return 58;             // 58: copy-list-init of a variable
+  if (take({41}) != 42) return 59;       // 59: brace argument
+  return 42;
+}
