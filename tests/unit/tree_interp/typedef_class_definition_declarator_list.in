@@ -1,0 +1,59 @@
+// #2749 — `typedef` is a decl-specifier of the whole declaration
+// ([dcl.typedef]/1): when its type is a class / enum DEFINITION, every
+// declarator of the list names a type, not only the first one.
+
+// Unnamed class, a pointer alias after the first name.
+typedef struct { int x; } S, *PS;
+// Named class, a reference alias.
+typedef struct T { int x; } TS, &RS;
+// An array alias.
+typedef struct { int x; } U, A2[2];
+// An enum definition.
+typedef enum { R = 40, G } E, *PE;
+// `const` and `typedef` together, the cv-qualifier on every declarator.
+typedef const struct { int x; } CS, *PCS;
+// Three declarators, the class name usable afterwards too.
+typedef struct Node { int v; Node* next; } NodeT, *NodePtr, **NodePtrPtr;
+
+TS g{7};
+
+int main() {
+    S s{42};
+    PS p = &s;
+    if (p->x != 42) return 50;              // 50: pointer alias
+
+    RS r = g;
+    r.x = 9;
+    if (g.x != 9) return 51;                // 51: reference alias
+
+    A2 a{{40}, {2}};
+    if (a[0].x + a[1].x != 42) return 52;   // 52: array alias
+    if (sizeof(A2) != 2 * sizeof(U)) return 53;  // 53: array alias size
+
+    E e = G;
+    PE pe = &e;
+    if (*pe + 1 != 42) return 54;           // 54: enum pointer alias
+
+    CS c{5};
+    PCS pc = &c;
+    if (pc->x != 5) return 55;              // 55: const class pointer alias
+
+    Node n2{2, nullptr};
+    NodeT n1{1, &n2};
+    NodePtr np = &n1;
+    NodePtrPtr npp = &np;
+    if ((*npp)->next->v != 2) return 56;    // 56: three declarators
+
+    // Block scope: the same idiom inside a function body.
+    typedef struct { int y; } L, *PL;
+    L l{3};
+    PL pl = &l;
+    if (pl->y != 3) return 57;              // 57: block-scope pointer alias
+
+    typedef enum { J, K } BE, *PBE;
+    BE be = K;
+    PBE pbe = &be;
+    if (*pbe != K) return 58;               // 58: block-scope enum alias
+
+    return 42;
+}

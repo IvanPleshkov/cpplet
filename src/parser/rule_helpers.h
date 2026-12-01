@@ -2295,8 +2295,17 @@ inline std::string_view spell_operator_punct(PunctuatorId p) {
 // them in source order, to be spliced back in front of the trailing
 // type name so the rest reads `static const T v;`. One-sided: only a
 // run that starts a declaration (preceded by nothing, `;`, `{`, `}`,
-// `:` or an already-folded node) moves; `typedef`, `friend`, attributes
-// and anything else stop the run and stay where they are.
+// `:` or an already-folded node) moves; `friend`, attributes and
+// anything else stop the run and stay where they are.
+//
+// #2749 — `typedef` moves with the run: it is a decl-specifier of the
+// whole declaration ([dcl.typedef]/1), so in `typedef struct { … } S,
+// *PS;` EVERY declarator names a type. Left in front of the ClassDecl,
+// `typedef-decl`'s `[typedef, ClassDecl, VarDecl]` window claimed only
+// the first declarator, and the declarator-list splitters found no
+// `typedef` to replay (`clone_leading_decl_modifiers` stops at the
+// ClassDecl), so `PS`, `&RS`, `A2[2]` became untyped variables. Moved,
+// the rest reads `typedef T S, *PS;` — the #2733 replay path.
 inline bool is_declarator_specifier_kw(const Node* n) {
     if (!n || n->kind != NodeKind::TokenKw) return false;
     switch (n->keyword_id) {
@@ -2324,7 +2333,7 @@ inline std::vector<NodePtr> take_leading_declarator_specifiers(Node& p,
         --j;
         const Node* n = p.children[j].get();
         if (!n) continue;  // tombstone
-        if (is_declarator_specifier_kw(n)) {
+        if (is_declarator_specifier_kw(n) || is_kw(n, KeywordId::Typedef)) {
             idx.push_back(j);
             continue;
         }
