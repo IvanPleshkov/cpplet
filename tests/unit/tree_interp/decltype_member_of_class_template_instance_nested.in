@@ -1,0 +1,44 @@
+// #2755 — a `decltype` of a member of a class-template INSTANCE denotes
+// the member's declared type wherever it sits in a trait's argument:
+// under a cv / pointer / reference wrapper, as a template
+// argument, through a plain alias, or as an operand of a built-in
+// operator. Before the fix the intrinsic fold ran before the instance
+// existed and committed `false` over the raw nested `decltype`.
+template <class T> struct P { T v{}; int k{}; static T sv; };
+template <class T> T P<T>::sv{};
+template <class T> struct Box { T t; };
+template <class T> struct Id { using type = T; };
+struct S { short v{}; };
+
+P<int> gp;
+static_assert(__is_same(const decltype(gp.v)*, const int*));
+
+int main() {
+    P<long> p;
+    P<char>* pp = nullptr;
+    S s;
+    // 50: pointer to the member's type
+    if (!__is_same(decltype(p.v)*, long*)) return 50;
+    // 51: cv-qualified
+    if (!__is_same(const decltype(p.v), const long)) return 51;
+    // 52: lvalue reference
+    if (!__is_same(decltype(p.v)&, long&)) return 52;
+    // 53: as a template argument
+    if (!__is_same(Box<decltype(p.v)>, Box<long>)) return 53;
+    // 54: built-in operator over the member (long + int is long)
+    if (!__is_same(decltype(p.v + 1), long)) return 54;
+    // 55: through a plain alias, under a wrapper
+    using A = decltype(p.k);
+    if (!__is_same(A*, int*)) return 55;
+    // 56: a member alias of an instance over it
+    if (!__is_same(Id<decltype(p.v)>::type, long)) return 56;
+    // 57: through a pointer
+    if (!__is_same(const decltype(pp->v)*, const char*)) return 57;
+    // 58: a static data member named through the specialisation
+    if (!__is_same(decltype(P<short>::sv)&&, short&&)) return 58;
+    // 59: and not some other type
+    if (__is_same(decltype(p.v)*, int*)) return 59;
+    // 60: a non-template class is unchanged
+    if (!__is_same(decltype(s.v)*, short*)) return 60;
+    return 42;
+}

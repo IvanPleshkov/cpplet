@@ -28,6 +28,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace semantics {
@@ -349,6 +350,136 @@ bool has_unpinned_operator_call(const Node& n, SymbolTable& st,
         if (c && has_unpinned_operator_call(*c, st, scope)) return true;
     }
     return false;
+}
+
+// #2755 — does a `decltype` operand name a member THROUGH ITS CLASS
+// anywhere in it: a class member access (`p.v`, `pp->v`, `n.m.v`, the
+// `p.v` of `p.v + 1`) or a qualified name whose qualifier is a
+// template-id (`P<long>::si`). The member's declared type
+// ([dcl.type.decltype]/1.1) is the INSTANCE's — the primary's pattern
+// spells it in the primary's own parameters (`T v;`), and a partial or
+// explicit specialisation may declare it differently or not at all —
+// so before `instantiate_all` has made the instance the authority has
+// nothing to look in. This is only the FILTER; the decline below asks
+// the authority and declines only when it has no answer.
+bool names_member_through_class(const Node& operand) {
+    if (operand.kind == NodeKind::MemberAccess) return true;
+    if (operand.kind == NodeKind::QualifiedName) {
+        for (std::size_t i = 0; i + 1 < operand.children.size(); ++i) {
+            if (operand.children[i]
+                && operand.children[i]->kind == NodeKind::TemplateId) {
+                return true;
+            }
+        }
+    }
+    for (const auto& c : operand.children) {
+        if (c && names_member_through_class(*c)) return true;
+    }
+    return false;
+}
+
+bool contains_dependent_node(const Node& n) {
+    if (n.is_dependent) return true;
+    for (const auto& c : n.children) {
+        if (c && contains_dependent_node(*c)) return true;
+    }
+    return false;
+}
+
+// #2755 — the ONE question a trait fold asks of each argument before
+// it may commit: does the argument's type tree hold a `decltype` whose
+// answer is not available YET because its operand names a member
+// through its class (above)? The walk reaches every place such a
+// `decltype` can sit in a written argument — the argument itself, a
+// cv / pointer / reference / array wrapper, a template argument
+// (`Box<decltype(p.v)>`, `remove_cvref_t<decltype(p.v)>`), the target
+// of a plain alias it names (`using A = decltype(p.v);` then
+// `remove_cvref_t<A>`), the operand of another `decltype` — and, for
+// each such `decltype`, the authority's answer: none, or an answer
+// that still holds such a `decltype` (`decltype(x)` for
+// `decltype(p.v) x;`). That absence was read as "not this type": the
+// traits compare a raw `DecltypeExpr` structurally, so
+// `__is_same(decltype(p.v)*, long*)` committed false for `P<long> p`.
+// One-sided: an operand the authority answers (a member of a
+// non-template class, an instance already made) never declines, and a
+// dependent operand is left to the fold's own dependence bail. The
+// caller asks only before the pipeline's last fold (`t_final_fold`),
+// which answers as the fold always did, so the decline is bounded.
+// `seen` holds every alias / variable declaration already followed: a
+// second visit adds nothing (a DAG of aliases is walked once, and a
+// valid program holds no alias cycle). `depth` counts the alias targets
+// and answers followed; past the bound the walk DECLINES rather than
+// answers, so a long chain only delays the fold to the final pass,
+// which answers as the fold always did — never a silent `false`.
+bool holds_unanswered_member_decltype(
+        const Node& t, SymbolTable& st, const Scope* scope,
+        std::unordered_set<const Declaration*>& seen, int depth) {
+    if (depth > 64) return true;
+    if (t.kind == NodeKind::DecltypeExpr && t.children.size() == 1
+        && t.children[0] && names_member_through_class(*t.children[0])
+        && !contains_dependent_node(*t.children[0])) {
+        NodePtr ty = infer_decltype_type(t, st, scope);
+        if (!ty) return true;
+        return holds_unanswered_member_decltype(*ty, st, scope, seen,
+                                                depth + 1);
+    }
+    // `decltype(x)` for a variable declared `decltype(p.v) x;`: its
+    // answer is that declared type, so the question is asked of it.
+    if (t.kind == NodeKind::DecltypeExpr && t.children.size() == 1
+        && t.children[0]) {
+        const Node* op = t.children[0].get();
+        while (op->kind == NodeKind::ParenExpr && op->children.size() == 1
+               && op->children[0]) {
+            op = op->children[0].get();
+        }
+        const Declaration* d =
+            op->kind == NodeKind::NameRef ? op->resolved_decl : nullptr;
+        if (d && d->ast_node && seen.insert(d).second
+            && (d->ast_node->kind == NodeKind::VarDecl
+                || d->ast_node->kind == NodeKind::ParamDecl
+                || d->ast_node->kind == NodeKind::FieldDecl)
+            && !d->ast_node->children.empty() && d->ast_node->children[0]
+            && holds_unanswered_member_decltype(*d->ast_node->children[0],
+                                                st, scope, seen, depth + 1)) {
+            return true;
+        }
+    }
+    // A plain alias (`using A = decltype(p.v);`, `typedef … A;`) names
+    // its target; an alias TEMPLATE's pattern is written in its own
+    // parameters and reaches the argument only through them, which
+    // this walk visits where they are written.
+    if (t.kind == NodeKind::NameRef || t.kind == NodeKind::QualifiedName) {
+        const Declaration* d = type_node_decl(&t);
+        if (d && !d->is_template && d->ast_node && seen.insert(d).second) {
+            const Node& an = *d->ast_node;
+            const Node* target = nullptr;
+            if (an.kind == NodeKind::UsingAliasDecl
+                && an.children.size() >= 2) {
+                target = an.children[1].get();
+            } else if (an.kind == NodeKind::TypedefDecl
+                       && !an.children.empty()) {
+                target = an.children[0].get();
+            }
+            if (target && target != &t
+                && holds_unanswered_member_decltype(*target, st, scope, seen,
+                                                    depth + 1)) {
+                return true;
+            }
+        }
+    }
+    for (const auto& c : t.children) {
+        if (c && holds_unanswered_member_decltype(*c, st, scope, seen,
+                                                  depth)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool holds_unanswered_member_decltype(const Node& t, SymbolTable& st,
+                                      const Scope* scope) {
+    std::unordered_set<const Declaration*> seen;
+    return holds_unanswered_member_decltype(t, st, scope, seen, 0);
 }
 }  // namespace
 
@@ -2816,6 +2947,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // one is built, so the two rewrite steps below chain the
             // way they did when they wrote through the AST.
             const Node* a = args.children[ai].get();
+            // #2755 — no answer YET for a `decltype` of a member named
+            // through its class, wherever it sits in the argument
+            // (`decltype(p.v)`, `decltype(p.v)*`, `Box<decltype(p.v)>`,
+            // `decltype(p.v + 1)`, an alias of one): before
+            // `instantiate_all` a class-template specialisation has no
+            // members to find, and the same argument answers from the
+            // instance one pass later. Abandon the whole fold, as the
+            // placeholder rule below does.
+            if (!t_final_fold
+                && holds_unanswered_member_decltype(*a, st, scope)) {
+                return nullptr;
+            }
             // Park a replacement without touching the caller's AST.
             auto stage = [&pending, &a, ai](NodePtr repl) {
                 for (auto& p : pending) {

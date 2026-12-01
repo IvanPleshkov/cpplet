@@ -1,0 +1,32 @@
+// #2755 — `std::is_same_v` / `std::is_same<>::value` over `decltype` of
+// a member of a class-template instance read the member's declared type.
+#include <type_traits>
+
+template <class T> struct P { T v{}; int k{}; };
+
+int main() {
+    P<int> p;
+    P<double> d;
+    // 50: is_same_v over a dependent-type member
+    if (!std::is_same_v<decltype(p.v), int>) return 50;
+    // 51: through a local alias
+    using A = decltype(p.v);
+    if (!std::is_same_v<A, int>) return 51;
+    // 52: is_same<>::value over a non-dependent member
+    if (!std::is_same<decltype(p.k), int>::value) return 52;
+    // 53: a different instance answers its own argument
+    if (!std::is_same_v<decltype(d.v), double>) return 53;
+    // 54: and not the other instance's
+    if (std::is_same_v<decltype(d.v), int>) return 54;
+    // 55: nested under a trait alias
+    if (!std::is_same_v<std::remove_cvref_t<decltype(p.v)>, int>) return 55;
+    // 56: the same through a local alias
+    if (!std::is_same_v<std::remove_cvref_t<A>, int>) return 56;
+    // 57: under a pointer
+    if (!std::is_same_v<decltype(d.v)*, double*>) return 57;
+    // 58: add_pointer_t over it
+    if (!std::is_same_v<std::add_pointer_t<decltype(p.k)>, int*>) return 58;
+    // 59: a built-in operator over the member
+    if (!std::is_same_v<decltype(d.v * 2), double>) return 59;
+    return 42;
+}

@@ -1,0 +1,44 @@
+// #2755 — `decltype` of a member of a class-template INSTANCE is the
+// member's declared type in that instance ([dcl.type.decltype]/1.3),
+// at `__is_same`, `if constexpr` and `static_assert` alike. Before the
+// fix the intrinsic fold ran before the instance existed, got no answer
+// for `p.v`, and committed `false` over the raw `decltype`.
+template <class T> struct P { T v{}; int k{}; static T sv; static int si; };
+template <class T> T P<T>::sv{};
+template <class T> int P<T>::si{};
+template <class T> struct P<T*> { char v{}; };
+struct N { P<long> m; };
+
+P<int> gp;
+static_assert(__is_same(decltype(gp.v), int));
+static_assert(__is_same(decltype(gp.k), int));
+
+int main() {
+    P<long> p;
+    P<long>* pp = &p;
+    N n;
+    P<int*> q;
+    // 50: a member of dependent type
+    if (!__is_same(decltype(p.v), long)) return 50;
+    // 51: a member of non-dependent type
+    if (!__is_same(decltype(p.k), int)) return 51;
+    // 52: through a pointer
+    if (!__is_same(decltype(pp->v), long)) return 52;
+    // 53: through a non-template owner
+    if (!__is_same(decltype(n.m.v), long)) return 53;
+    // 54, 55: static data members named through the specialisation
+    if (!__is_same(decltype(P<long>::si), int)) return 54;
+    if (!__is_same(decltype(P<long>::sv), long)) return 55;
+    // 56: a variable declared with that decltype
+    decltype(p.v) x = 1;
+    if (!__is_same(decltype(x), long)) return 56;
+    // 57: if constexpr
+    if constexpr (!__is_same(decltype(p.v), long)) return 57;
+    // 58: the parenthesised form is an lvalue reference
+    if (!__is_same(decltype((p.v)), long&)) return 58;
+    // 59: a partial specialisation declares the member differently
+    if (!__is_same(decltype(q.v), char)) return 59;
+    // 60: and it is not the primary's type
+    if (__is_same(decltype(p.v), int)) return 60;
+    return 42;
+}
