@@ -1,0 +1,35 @@
+// #2761 — [expr.sub]/2: `E1[E2]` is `*((E1)+(E2))`, so either operand
+// may be the array / pointer. The reversed form `1[a]` / `0[p]` is an
+// lvalue of the element type in the front end too: `auto`, `auto&&`,
+// `decltype` and `__is_same` see `int` / `int&`, as for `a[1]` / `p[0]`.
+enum E { Zero, One };
+struct S { int v; };
+template <class T> auto second(T* p) { auto v = 1[p]; return v; }
+
+int main() {
+    int a[2] = {1, 2};
+    int* ip = a;
+    auto x = 1[a];                                   // copy of a[1]
+    if (x != 2) return 50;                           // 50: auto from 1[a]
+    if (!__is_same(decltype(0[ip]), int&)) return 51; // 51: decltype(0[p])
+    if (!__is_same(decltype(1[a]), int&)) return 52;  // 52: decltype(1[a])
+    decltype(1[ip]) q = a[1];                        // int&
+    q = 7;
+    if (a[1] != 7) return 53;                        // 53: decltype(1[p]) binds
+    auto&& r = 0[ip];                                // int&
+    r = 5;
+    if (a[0] != 5) return 54;                        // 54: auto&& from 0[p]
+    auto y = One[a];                                 // unscoped-enum index
+    if (y != 7) return 55;                           // 55: auto from One[a]
+    if (!__is_same(decltype(Zero[ip]), int&)) return 56; // 56: enum index
+    decltype(auto) z = 1[a];                         // int&
+    z = 40;
+    if (a[1] != 40) return 57;                       // 57: decltype(auto)
+    long la[2] = {1, 9};
+    if (second(la) != 9) return 58;                  // 58: auto from 1[p], T*
+    S s[2] = {{1}, {2}};
+    auto& e = 1[s];                                  // S&
+    if (e.v != 2) return 59;                         // 59: class element
+    0[ip] += 2;
+    return a[0] + a[1] - 5 + 0 * x;                  // 5+2+40-5 = 42
+}

@@ -696,6 +696,24 @@ NodePtr usual_arith_result_type(const Node& l, const Node& r,
         loc_src);
 }
 
+// The EnumDecl a type node names through its own pin (`E`) or the last
+// component of a qualified name (`N::E`), else null. One predicate for
+// "does this type name an enumeration" across infer_type's arms (#1052):
+// operand promotion, the enum target of a conversion and the reversed
+// built-in subscript (#2761) all ask it.
+const Node* enum_decl_named_by_type(const Node* n) {
+    if (!n) return nullptr;
+    const Declaration* d = n->resolved_decl;
+    if (!d && n->kind == NodeKind::QualifiedName
+        && !n->children.empty() && n->children.back()) {
+        d = n->children.back()->resolved_decl;
+    }
+    if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
+        return d->ast_node;
+    }
+    return nullptr;
+}
+
 // [expr.arith.conv]/1 + [conv.prom]/3-4 — an operand of UNSCOPED
 // enumeration type undergoes the integral promotions before the usual
 // arithmetic conversions run. `arith_operand_kind` knows only BuiltinTypes,
@@ -720,16 +738,7 @@ NodePtr usual_arith_result_type(const Node& l, const Node& r,
 void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
                                    const Node& loc_src, const target::TargetInfo& ti) {
     auto enum_of_type = [](const Node* n) -> const Node* {
-        if (!n) return nullptr;
-        const Declaration* d = n->resolved_decl;
-        if (!d && n->kind == NodeKind::QualifiedName
-            && !n->children.empty() && n->children.back()) {
-            d = n->children.back()->resolved_decl;
-        }
-        if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
-            return d->ast_node;
-        }
-        return nullptr;
+        return enum_decl_named_by_type(n);
     };
     const Node* ed = t ? enum_of_type(t.get()) : nullptr;
     if (!ed && (e.kind == NodeKind::NameRef
@@ -4030,12 +4039,7 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
             if (!scalar || scalar->kind == NodeKind::BuiltinType
                 || scalar->kind == NodeKind::PointerType)
                 return nullptr;
-            const Declaration* te = scalar->resolved_decl;
-            if (!te && scalar->kind == NodeKind::QualifiedName
-                && !scalar->children.empty() && scalar->children.back())
-                te = scalar->children.back()->resolved_decl;
-            return te && te->ast_node && te->ast_node->kind == NodeKind::EnumDecl
-                ? te->ast_node : nullptr;
+            return enum_decl_named_by_type(scalar);
         };
         if (d->is_template || !tgt) {
             exact = false;           // a deduced or unknown target
@@ -5900,6 +5904,30 @@ NodePtr infer_type(const Node& expr,
                      || base->kind == NodeKind::PointerType)
                     && !base->children.empty()) {
                     return deep_copy(*base->children[0]);
+                }
+                // #2761 — [expr.sub]/2: `E1[E2]` is `*((E1)+(E2))`, so
+                // either operand may be the array / pointer and the
+                // other the integral / unscoped-enum index: `1[a]`,
+                // `0[p]`. A class left operand was the `operator[]`
+                // arm's above; only a built-in index (an arithmetic
+                // or enumeration type, never a pointer, which the
+                // first test already took) lets the RIGHT operand
+                // supply the element type. Like the forward form, this
+                // types a scoped-enum or floating index too, which is
+                // ill-formed — typing is not the place that rejects it.
+                if (base->kind != NodeKind::BuiltinType
+                    && !enum_decl_named_by_type(base)) {
+                    return nullptr;
+                }
+                NodePtr rhs_owner = infer_type(*expr.children[1], st, scope, registry);
+                if (!rhs_owner) return nullptr;
+                const Node* rbase = strip_wrappers_and_aliases(
+                    rhs_owner.get(), st, scope, registry);
+                if (rbase
+                    && (rbase->kind == NodeKind::ArrayType
+                        || rbase->kind == NodeKind::PointerType)
+                    && !rbase->children.empty()) {
+                    return deep_copy(*rbase->children[0]);
                 }
                 return nullptr;
             }
