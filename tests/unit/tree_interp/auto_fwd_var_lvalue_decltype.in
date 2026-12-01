@@ -1,0 +1,80 @@
+// #2740 — `auto&& r = <lvalue>;` is a forwarding reference: `auto`
+// deduces `T&` and the declared type collapses to `T&`, so
+// `decltype(r)` is `T&`, not `T&&` ([dcl.type.auto.deduct]/2.1,
+// [temp.deduct.call]/3, [dcl.ref]/6, [dcl.type.decltype]/1.3).
+template <class T> struct K { static constexpr int v = 0; };
+template <class T> struct K<T&> { static constexpr int v = 1; };
+template <class T> struct K<T&&> { static constexpr int v = 2; };
+
+int g = 7;
+int& lref() { return g; }
+int rv() { return 3; }
+int&& xv() { return static_cast<int&&>(g); }
+
+enum Color { red, green };
+
+struct S { int m; };
+
+template <class T> int in_template(T& t) {
+  auto&& r = t;
+  return K<decltype(r)>::v;
+}
+
+// A scalar non-type template parameter is a PRVALUE ([temp.param]/8):
+// `auto&&` over it keeps `&&`, in the primary's every instance.
+template <int N> int nt() {
+  auto&& x = N;
+  auto&& y = (N);
+  return K<decltype(x)>::v * 10 + K<decltype(y)>::v;
+}
+template <int N> struct A {
+  int f() { auto&& x = N; return K<decltype(x)>::v * 10 + (x == N); }
+};
+// ... while a reference NTTP names an lvalue.
+template <int& R> int rn() { auto&& x = R; return K<decltype(x)>::v; }
+
+// The `auto&&` RETURN leg asks the same question (#994, #1052).
+auto&& fr() { return lref(); }  // `int&` call: an lvalue
+auto&& fg() { return (g); }     // parenthesised lvalue
+auto&& fx() { return xv(); }    // xvalue call
+
+int main() {
+  int i = 0;
+  const int ci = 1;
+  int arr[3] = {1, 2, 3};
+  S s{4};
+  auto&& r = i;
+  auto&& t = 3;
+  auto&& c = ci;
+  auto&& l = lref();
+  auto&& p = rv();
+  auto&& x = xv();
+  auto&& a = arr[0];
+  auto&& e = red;
+  auto&& m = s.m;
+  if (K<decltype(r)>::v != 1) return 50;               // lvalue name
+  if (K<decltype(t)>::v != 2) return 51;               // prvalue literal
+  if (!__is_same(decltype(c), const int&)) return 52;  // const lvalue
+  if (K<decltype(l)>::v != 1) return 53;               // T& call
+  if (K<decltype(p)>::v != 2) return 54;               // prvalue call
+  if (K<decltype(x)>::v != 2) return 55;               // xvalue call
+  if (K<decltype(a)>::v != 1) return 56;               // array subscript
+  if (K<decltype(e)>::v != 2) return 57;               // enumerator prvalue
+  if (K<decltype(m)>::v != 1) return 58;               // member access
+  if (!__is_same(decltype(r), int&)) return 59;
+  if (in_template(i) != 1) return 60;                  // template body
+  int n = 0;
+  for (auto&& el : arr) n += K<decltype(el)>::v;
+  if (n != 3) return 61;                               // range-for
+  r = 5;                                               // binds to i
+  if (i != 5) return 62;
+  if (nt<7>() != 22) return 63;                        // NTTP prvalue
+  if (A<3>{}.f() != 21) return 64;                     // ... class member
+  if (K<decltype(fr())>::v != 1) return 65;            // return: T& call
+  if (K<decltype(fg())>::v != 1) return 66;            // return: (lvalue)
+  if (K<decltype(fx())>::v != 2) return 67;            // return: xvalue
+  fr() = 9;                                            // returns g itself
+  if (g != 9) return 68;
+  if (rn<g>() != 1) return 69;                         // reference NTTP
+  return 42;
+}

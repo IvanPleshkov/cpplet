@@ -329,7 +329,11 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
     }
     switch (e.kind) {
         case NodeKind::NameRef:
-            return true;
+            // An ENUMERATOR is a prvalue ([expr.prim.id.unqual]/3), as
+            // the QualifiedName arm below already reads it (#2740: an
+            // `auto&& e = red;` must keep its `&&`).
+            return !e.resolved_decl
+                || e.resolved_decl->kind != DeclKind::Enumerator;
         case NodeKind::ThisExpr:
             // `this` is a PRVALUE ([expr.prim.this]/2): `decltype(this)` is
             // `S*`, never `S*&` (#2300 T7d-4 review r2).
@@ -496,6 +500,44 @@ bool decltype_names_an_entity(const Node& e) {
 // means `infer_type` surfaced the reference itself (a `T&`/`T&&`-
 // returning call), and wrapping again would spell `T& &`.
 }  // namespace
+
+namespace {
+// #2740 — the value category of `e` depends on a template argument: a
+// NameRef the resolver left unbound and marked dependent (a non-type
+// template parameter in its primary). `is_lvalue_expr`'s NameRef arm
+// reads every unbound name as an lvalue, which a `template <int N>`'s
+// `N` — a prvalue ([temp.param]/8) — is not, and the primary's slot is
+// what every instance copies. Parentheses and the built-in comma pass
+// the category through, as in `is_lvalue_expr`.
+bool category_is_template_dependent(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::NameRef:
+            return !e.resolved_decl && e.is_dependent;
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && e.children[0]
+                && category_is_template_dependent(*e.children[0]);
+        case NodeKind::CommaExpr:
+            return !value_category::is_overloaded_comma(e)
+                && !e.children.empty() && e.children.back()
+                && category_is_template_dependent(*e.children.back());
+        default:
+            return false;
+    }
+}
+}  // namespace
+
+// #2740 — see resolve_auto.h.
+bool forwarding_auto_deduces_lvalue_ref(const Node& pattern,
+                                        const Node* inferred,
+                                        const Node& init,
+                                        const DecltypeCategoryContext& ctx) {
+    if (!is_forwarding_placeholder(pattern)) return false;
+    if (inferred && inferred->kind == NodeKind::ReferenceType
+        && inferred->punct_id == PunctuatorId::Amp)
+        return true;
+    if (category_is_template_dependent(init)) return false;
+    return is_lvalue_expr(init, ctx);
+}
 
 // See resolve_auto.h — the ONE place the cv of a class member access
 // (`obj.m`, `p->m`, and the implicit `(*this).m` of a bare member name)
@@ -1092,6 +1134,8 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     // break condition counts that as forward motion forever (the
     // night-7 non-convergence). Leave the slot open for a later hop.
     if (contains_auto_anchor(*inferred)) return false;
+    bool fwd_slot = false;    // a cv-free `auto&&` (#2740)
+    bool fwd_lvalue = false;  // ... over an lvalue: the slot became `&`
     // Template-style deduction per [dcl.spec.auto.deduct]:
     //   - bare `auto` / non-reference wrapper (`const auto`): full
     //     decay — strip top-level ref + cv, decay arrays / functions.
@@ -1113,6 +1157,23 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
             std::move(inferred), init,
             DecltypeCategoryContext{&st, scope, reg});
     } else if (wrapper_chain_has_reference(type)) {
+        // #2740 — a cv-free `auto&&` variable is a FORWARDING reference
+        // ([dcl.type.auto.deduct]/2.1 → [temp.deduct.call]/3): an
+        // LVALUE initializer deduces `auto = A&` and the declared type
+        // collapses to `A&` ([dcl.ref]/6). The splice below kept the
+        // written `&&`, so `decltype(r)` of `auto&& r = i;` read `int&&`
+        // and `std::forward<decltype(r)>(r)` moved from the lvalue.
+        // Asked BEFORE the top reference is stripped (an `int&`-typed
+        // call is an lvalue); the early reader `infer_through_auto_init`
+        // (deduce.cpp) asks the same predicate, so the two agree.
+        // Anything not proven an lvalue keeps the written `&&`.
+        fwd_slot = is_forwarding_placeholder(type);
+        if (forwarding_auto_deduces_lvalue_ref(
+                type, inferred.get(), init,
+                DecltypeCategoryContext{&st, scope, reg})) {
+            type.punct_id = PunctuatorId::Amp;
+            fwd_lvalue = true;
+        }
         inferred = strip_top_reference(std::move(inferred));
         inferred = strip_reference_pattern_cv(type, std::move(inferred), st,
                                               scope, reg);
@@ -1179,9 +1240,10 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
         // [dcl.type.auto.deduct]/2 constrains the type deduced FOR THE
         // PLACEHOLDER, not the referent the splice below stores:
         // `C auto&& x = lvalue;` deduces `U&`.
-        if (is_forwarding_placeholder(type)) {
+        // #2740: the slot already reads `&` once `fwd_lvalue` is set.
+        if (fwd_slot) {
             NodePtr lref = lvalue_reference_to(*inferred);
-            if (is_lvalue_expr(init, DecltypeCategoryContext{&st, scope, reg}))
+            if (fwd_lvalue)
                 check_placeholder_constraint(type, *lref, nullptr, vd, what,
                                              st, scope);
             else
@@ -1655,7 +1717,6 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
             std::move(inferred), *returns[ref].expr,
             DecltypeCategoryContext{&st, returns[ref].scope, reg});
     } else if (wrapper_chain_has_reference(type)) {
-        inferred = strip_top_reference(std::move(inferred));
         // #994 — a cv-free `auto&&` return is a FORWARDING reference
         // ([dcl.spec.auto.deduct]/4 → [temp.deduct.call]/3): an LVALUE
         // operand deduces `auto = A&` and the slot collapses to `A&`
@@ -1663,22 +1724,20 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
         // `auto&& get() { return (gs); }` read as returning `const
         // S&&` — an xvalue — and `f(get())` bound `f(const S&&)`
         // (review t03), and the [over.ics.rank]/3.2.3 arm then trusted
-        // it (r01 / s02 / t02). Asked of the one category reader this
-        // file's `decltype(auto)` leg uses (`is_lvalue_expr`); an
-        // operand it cannot prove an lvalue keeps the written `&&`
-        // exactly as before. `this` is a prvalue ([expr.prim.this]).
-        const Node& r = *returns[ref].expr;
+        // it (r01 / s02 / t02). #2740 (#1052): asked of the SAME
+        // predicate the variable leg asks, BEFORE the top reference is
+        // stripped, so `auto&& f() { return lref(); }` (an `int&` call,
+        // an lvalue) reads `int&` exactly as `auto&& v = lref();` does.
+        // An operand not proven an lvalue keeps the written `&&`.
+        // `this` is a prvalue ([expr.prim.this]).
         fwd_slot = is_forwarding_placeholder(type);
-        if (type.kind == NodeKind::ReferenceType
-            && type.punct_id == PunctuatorId::LogicalAnd
-            && !type.children.empty() && type.children[0]
-            && is_auto_builtin(*type.children[0])
-            && r.kind != NodeKind::ThisExpr
-            && is_lvalue_expr(r, DecltypeCategoryContext{
-                   &st, returns[ref].scope, reg})) {
+        if (forwarding_auto_deduces_lvalue_ref(
+                type, inferred.get(), *returns[ref].expr,
+                DecltypeCategoryContext{&st, returns[ref].scope, reg})) {
             type.punct_id = PunctuatorId::Amp;
             fwd_lvalue = true;
         }
+        inferred = strip_top_reference(std::move(inferred));
     } else {
         inferred = decay_auto_inference(std::move(inferred));
     }

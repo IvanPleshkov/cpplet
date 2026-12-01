@@ -84,6 +84,23 @@ NodePtr strip_reference_pattern_cv(const Node& pattern, NodePtr referent,
                                    SymbolTable& st, const Scope* scope,
                                    const InstanceRegistry* reg);
 
+// #2740 — [dcl.type.auto.deduct]/2.1 + [temp.deduct.call]/3: whether
+// the slot `pattern`, a cv-free `auto&&` (a FORWARDING reference),
+// deduces `auto = A&` from `init` — an lvalue — so the declared type
+// collapses to `A&` ([dcl.ref]/6). `inferred` is the initializer's
+// type BEFORE its top reference is stripped (an `A&` there is an
+// lvalue: `lref()`). False for any other pattern and for an
+// initializer not proven an lvalue — including one whose category
+// depends on a template argument (an unbound dependent name: a
+// `template <int N>`'s `N` is a prvalue, [temp.param]/8) — so the
+// written `&&` stands. The ONE answer for the variable leg
+// (`resolve_var_decl`), the return leg (`deduce_return_type`, #994)
+// and the early reader (deduce.cpp `infer_through_auto_init`) — #1052.
+bool forwarding_auto_deduces_lvalue_ref(const Node& pattern,
+                                        const Node* inferred,
+                                        const Node& init,
+                                        const DecltypeCategoryContext& ctx);
+
 // M5 (narrow): infer `auto` types from initializers and rewrite the
 // type slots in place. Runs after overload resolution so call sites
 // have their `resolved_decl` populated and `infer_type` can see

@@ -1688,6 +1688,11 @@ NodePtr infer_through_auto_init(const Declaration& d,
     // splice, the same two steps resolve_auto.cpp's
     // `wrapper_chain_has_reference` leg takes.
     if (type_contains_auto_anchor(*inferred)) return nullptr;
+    // #2740 — `auto&& r = <lvalue>;` deduces `auto = A&` and reads `A&`,
+    // the rule `resolve_var_decl` applies later (same predicate).
+    const bool fwd_lvalue = forwarding_auto_deduces_lvalue_ref(
+        *slot, inferred.get(), *vd->children[2],
+        DecltypeCategoryContext{&st, init_scope, st.instance_registry()});
     if (inferred->kind == NodeKind::ReferenceType
         && inferred->children.size() == 1) {
         hoist_child(inferred, 0);
@@ -1699,6 +1704,7 @@ NodePtr infer_through_auto_init(const Declaration& d,
     if (!out || !splice_auto_anchor_copy(*out, std::move(inferred))) {
         return nullptr;
     }
+    if (fwd_lvalue) out->punct_id = PunctuatorId::Amp;
     return out;
 }
 

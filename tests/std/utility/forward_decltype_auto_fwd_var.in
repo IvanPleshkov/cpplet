@@ -1,0 +1,16 @@
+// #2740 — `std::forward<decltype(r)>(r)` over `auto&& r = <lvalue>;`
+// forwards an LVALUE: the source string is copied, never moved from.
+#include <utility>
+#include <string>
+
+int main() {
+  std::string a = "hello";
+  auto&& r = a;
+  std::string b = std::forward<decltype(r)>(r);
+  if (a != "hello") return 50;   // moved from the lvalue
+  if (b != "hello") return 51;
+  auto&& t = std::string("tmp");
+  std::string c = std::forward<decltype(t)>(t);
+  if (c != "tmp") return 52;
+  return 42;
+}
