@@ -1,0 +1,54 @@
+// #2770 -- a conversion function hides a base's only when both convert
+// to the SAME type ([class.member.lookup], [class.conv.fct]/1).
+// `operator const A&()` and `operator A&()` name DIFFERENT types (the
+// IR return type has no const bit, #1435, so the hiding key must read
+// the declared cv), so both stay candidates and overload resolution
+// decides by the implicit object parameter: on a non-const source the
+// non-const `operator A&()` (no qualification added) wins; on a const
+// source only the const one is viable.
+// Success = 42; failing checks numbered from 50.
+struct A { int x; };
+A g1{1}, g2{2};
+struct B { operator A&() { return g2; } };
+struct D : B { operator const A&() const { return g1; } };
+struct B2 { operator const A&() const { return g1; } };
+struct D2 : B2 { operator A&() { return g2; } };
+
+struct M { int v; int w; };
+M m1{1, 1}, m2{2, 2};
+struct MB { operator M&() { return m2; } };
+struct MD : MB { operator const M&() const { return m1; } };
+
+// The same type through an alias IS the same conversion function: the
+// derived one hides the base's (no ambiguity).
+using CA = const A;
+struct B3 { operator const A&() const { return g2; } };
+struct D3 : B3 { operator CA&() const { return g1; } };
+
+int g;
+struct P { operator int*() { return &g; } };
+struct Q : P { operator const int*() const { return nullptr; } };
+
+int main() {
+    D d;
+    const A& r = d;      // B::operator A& (D&) beats D::operator const A& (const D&)
+    if (&r != &g2) return 50;   // 50: the base's operator A& was hidden
+    D2 d2;
+    const A& r2 = d2;    // D2::operator A& beats the inherited const one
+    if (&r2 != &g2) return 51;  // 51: wrong pick on a non-const source
+    const D2 cd2{};
+    const A& r3 = cd2;   // only the inherited const one is viable
+    if (&r3 != &g1) return 52;  // 52: inherited const one not found
+    MD md;
+    M mv(md);            // class destination, direct-initialisation
+    if (mv.v != 2) return 53;   // 53: MB::operator M& was hidden
+    M mc = md;           // class destination, copy-initialisation
+    if (mc.v != 2) return 54;   // 54: same, copy-init arm
+    D3 d3;
+    const A& r4 = d3;    // D3::operator CA& hides B3::operator const A&
+    if (&r4 != &g1) return 55;  // 55: an alias-spelled same type not hidden
+    Q q;
+    int* ip = q;         // only P::operator int* converts to int*
+    if (ip != &g) return 56;    // 56: P::operator int* was hidden
+    return 42;
+}

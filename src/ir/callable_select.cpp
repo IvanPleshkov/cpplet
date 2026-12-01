@@ -743,16 +743,68 @@ static const Node* conversion_declared_enum(const Function* m) {
     return nullptr;
 }
 
+// #2770 — the cv-qualifiers a conversion function's declared return
+// type carries at EVERY level, outermost first: one entry per pointer
+// level plus the final pointee / referent (`const A&` -> {const},
+// `A&` -> {}, `int* const` -> {const, -}, `const int*` -> {-, const}).
+// The IR `Type` has no const bit (#1435), so `operator const A&()`
+// and `operator A&()` share ONE IR return type while naming two
+// different conversion functions ([class.conv.fct]/1: the
+// conversion-type-ids denote different types) — a nearer class's one
+// must not hide a base's, and overload resolution then decides by the
+// implicit object parameter. Type aliases are peeled through their
+// pinned declaration; a cv applied to a reference is ignored
+// ([dcl.ref]/1), so the reference itself contributes no entry (the IR
+// type already tells `A&` from `A&&` from `A`).
+static std::vector<unsigned> conversion_declared_cv(const Function* m) {
+    std::vector<unsigned> out;
+    unsigned cur = 0;
+    const Node* t = m ? m->ret_type_ast : nullptr;
+    for (int hop = 0; t && hop < 32; ++hop) {
+        if (t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Const) cur |= 1u;
+            if (t->keyword_id == KeywordId::Volatile) cur |= 2u;
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        if (t->kind == NodeKind::ReferenceType) {
+            cur = 0;
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        if (t->kind == NodeKind::PointerType) {
+            out.push_back(cur);
+            cur = 0;
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        if (const Node* next = value_category::alias_hop_through_pin(t)) {
+            t = next;
+            continue;
+        }
+        break;
+    }
+    out.push_back(cur);
+    return out;
+}
+
 // One hiding key of a conversion function: its IR return type plus the
-// enumeration it names (see `conversion_declared_enum`).
+// enumeration it names (see `conversion_declared_enum`) plus the cv it
+// declares at every level (see `conversion_declared_cv`).
 struct ConvDestKey {
     TypePtr type;
     const Node* enum_decl = nullptr;
+    std::vector<unsigned> cv;
 };
+static ConvDestKey conversion_dest_key(const Function* m) {
+    return {m->return_type, conversion_declared_enum(m),
+            conversion_declared_cv(m)};
+}
 static bool same_conversion_name(const ConvDestKey& k, const Function* m) {
     return (k.type == m->return_type
             || same_scalar_destination(k.type, m->return_type))
-           && k.enum_decl == conversion_declared_enum(m);
+           && k.enum_decl == conversion_declared_enum(m)
+           && k.cv == conversion_declared_cv(m);
 }
 
 std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls) {
@@ -777,8 +829,7 @@ std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls) {
                     }
                 }
                 if (hidden) continue;
-                tier_dests.push_back({m->return_type,
-                                      conversion_declared_enum(m)});
+                tier_dests.push_back(conversion_dest_key(m));
                 out.push_back(m);
             }
             for (const Class* b : c->bases) {
@@ -951,8 +1002,7 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
                     }
                 }
                 if (hidden) continue;
-                tier_dests.push_back({m->return_type,
-                                      conversion_declared_enum(m)});
+                tier_dests.push_back(conversion_dest_key(m));
                 consider(m, /*is_template=*/false);
             }
         }
