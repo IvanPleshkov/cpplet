@@ -1,0 +1,26 @@
+// #2431 gap 1 — an EMPTY class has no value representation: storing its
+// value into a subobject writes no byte. With the empty-base optimisation
+// an empty base (or a `[[no_unique_address]]` empty member) shares its
+// offset with a sibling, so the aggregate prvalue `Agg{{5}, {}, 7}` used to
+// write Empty's one indeterminate byte over `Pb::a`, and reading `g.a`
+// trapped as a read of uninitialised memory.
+struct Empty {};
+struct Pb { int a = 1; };
+struct Agg : Pb, Empty { int x; };
+struct Agg2 : Empty, Pb { int x; };
+struct Mem { int a; [[no_unique_address]] Empty e; int b; };
+
+int main() {
+    Agg g = Agg{{5}, {}, 7};
+    if (g.a != 5 || g.x != 7) return 50;   // 50: empty base after Pb
+    Agg2 h = Agg2{{}, {6}, 8};
+    if (h.a != 6 || h.x != 8) return 51;   // 51: empty base before Pb
+    Empty e;
+    Agg k = Agg{{9}, e, 3};
+    if (k.a != 9 || k.x != 3) return 52;   // 52: an lvalue empty element
+    Mem m = Mem{4, {}, 5};
+    if (m.a != 4 || m.b != 5) return 53;   // 53: [[no_unique_address]] member
+    Agg d{{5}, {}, 7};
+    if (d.a != 5 || d.x != 7) return 54;   // 54: the declaration spelling
+    return 42;
+}

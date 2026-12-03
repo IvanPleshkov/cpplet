@@ -5350,7 +5350,17 @@ private:
     void store_object(TypePtr t, GuestAddr g, const Value& v,
                       bool narrowed = false) {
         if (t && t->kind == TypeKind::Struct) {
-            store_class(t, g, v, gmem().data_size(t));
+            // #2431 gap 1 — an EMPTY class (Itanium 2.4: no data, no vptr,
+            // only empty bases) has no value representation: its one byte
+            // is padding, and as a base or `[[no_unique_address]]`
+            // subobject it shares its offset with a sibling (the empty-base
+            // optimisation). Storing its value therefore writes no byte —
+            // `Agg{{5}, {}, 7}` with `struct Agg : Pb, Empty` must not
+            // overwrite `Pb::a` with Empty's indeterminate byte.
+            const std::uint64_t ds = gmem().data_size(t);  // lays `t` out
+            const bool empty = t->class_def && t->class_def->layout.record.valid
+                               && t->class_def->layout.record.empty;
+            store_class(t, g, v, empty ? 0 : ds);
             return;
         }
         if (t && t->kind == TypeKind::Array) {
