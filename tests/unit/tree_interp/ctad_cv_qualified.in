@@ -1,0 +1,40 @@
+// #2796: a cv-qualified placeholder for a deduced class type still
+// deduces — `const B cb(42L);` declares `cb` as `const B<long>`
+// ([dcl.type.class.deduct]/1), at block and namespace scope, with
+// `static`, `volatile` and `const volatile`, paren and brace init,
+// and in a new-type-id (`new const B(5L)`).
+template<class T> struct B { T v; constexpr B(T x) : v(x) {} };
+template<class T> struct P { T a; T b; };
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+
+const B gb(40L);
+static const B sb{2};
+
+int main() {
+  const B cb(42L);
+  if ((int)cb.v != 42) return 50;                              // 50
+  if (!same<decltype(cb), const B<long>>::v) return 51;        // 51
+  if (!__is_same(decltype(cb), const B<long>)) return 52;      // 52
+  if ((int)gb.v + sb.v != 42) return 53;                       // 53
+  if (!same<decltype(sb), const B<int>>::v) return 54;         // 54
+  volatile B vb(7L);
+  if ((int)vb.v != 7) return 55;                               // 55
+  if (!same<decltype(vb), volatile B<long>>::v) return 56;     // 56
+  const volatile B cvb{'x'};
+  if (cvb.v != 'x') return 57;                                 // 57
+  if (!same<decltype(cvb), const volatile B<char>>::v) return 58; // 58
+  const P ap{1, 2};                                            // aggregate guide
+  if (ap.a + ap.b != 3) return 59;                             // 59
+  if (!same<decltype(ap), const P<int>>::v) return 60;         // 60
+  const B copy(cb);                                            // copy deduction
+  if (!same<decltype(copy), const B<long>>::v) return 61;      // 61
+  B<long> mb(cb);                                              // cv dropped on copy
+  if ((int)mb.v != 42) return 62;                              // 62
+  const auto* np = new const B(5L);                            // new-type-id
+  if (!same<decltype(np), const B<long>*>::v) return 63;       // 63
+  int n = (int)np->v;
+  delete np;
+  if (n != 5) return 64;                                       // 64
+  return 42;
+}

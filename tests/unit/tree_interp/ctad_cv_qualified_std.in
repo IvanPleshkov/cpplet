@@ -1,0 +1,18 @@
+// #2796: a cv-qualified CTAD declaration over the standard library —
+// `const std::pair p(40, 2L);`, `const std::vector v(w);`.
+#include <utility>
+#include <vector>
+#include <type_traits>
+
+int main() {
+  const std::pair p(40, 2L);
+  if (p.first + (int)p.second != 42) return 50;                         // 50
+  if (!std::is_same_v<decltype(p), const std::pair<int, long>>) return 51; // 51
+  const std::vector<int> w{1, 2, 3};
+  const std::vector v(w);
+  if (v.size() != 3 || v[2] != 3) return 52;                            // 52
+  if (!std::is_same_v<decltype(v), const std::vector<int>>) return 53;  // 53
+  const std::vector l{4, 5};
+  if (l.size() != 2 || l[0] != 4) return 54;                            // 54
+  return 42;
+}

@@ -1511,10 +1511,27 @@ NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
     return nullptr;
 }
 
+// [dcl.type.class.deduct]/1: the placeholder for a deduced class
+// type may be cv-qualified — `const B cb(42L);` declares `cb` as
+// `const B<long>`, `new const B(42L)` allocates a `const B<long>`. The
+// parser wraps the template name in one `QualifiedType` per cv keyword
+// (child 0 is the qualified type), so deduction runs on the innermost
+// slot and only that slot is replaced, keeping the cv wrappers around
+// the deduced specialisation (#2796).
+NodePtr& cv_peeled_type_slot(NodePtr& type_slot) {
+    NodePtr* slot = &type_slot;
+    while (*slot && (*slot)->kind == NodeKind::QualifiedType
+           && !(*slot)->children.empty() && (*slot)->children[0]) {
+        slot = &(*slot)->children[0];
+    }
+    return *slot;
+}
+
 void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     if (var_decl.children.size() < 3) return;
     if (!var_decl.children[0] || !var_decl.children[2]) return;
-    const Node& type_n = *var_decl.children[0];
+    NodePtr& slot = cv_peeled_type_slot(var_decl.children[0]);
+    const Node& type_n = *slot;
     const Node& init_n = *var_decl.children[2];
     bool is_brace = false;
     const Node* args_holder = call_args_of_init(init_n, is_brace);
@@ -1522,7 +1539,7 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     if (args_holder->children.empty()) return;
     if (NodePtr deduced = deduce_class_template_id(st, scope, type_n,
                                                    *args_holder, is_brace)) {
-        var_decl.children[0] = std::move(deduced);
+        slot = std::move(deduced);
     }
 }
 
@@ -1532,19 +1549,28 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
 // declaration. Both shapes park the callee in child 0 and the argument
 // holder (ArgList for parens, InitList for braces) in child 1, so the
 // same deduction that fills a VarDecl's type slot fills the callee.
+// A new-type-id may carry cv (`new const W(7)`) — a functional cast
+// may not — and the parser then folds a single parenthesised
+// initialiser as a `ParenExpr`, the VarDecl init shape.
 void apply_functional_cast(SymbolTable& st, Node& call, const Scope* scope) {
     if (call.children.size() < 2) return;
     if (!call.children[0] || !call.children[1]) return;
-    const Node& callee = *call.children[0];
-    const Node& args_holder = *call.children[1];
+    const bool is_new = call.kind == NodeKind::NewExpr;
+    NodePtr& slot = is_new ? cv_peeled_type_slot(call.children[0])
+                           : call.children[0];
+    const Node& callee = *slot;
+    const Node* args_holder = call.children[1].get();
     bool is_brace = false;
-    if (args_holder.kind == NodeKind::InitList) is_brace = true;
-    else if (args_holder.kind != NodeKind::ArgList) return;
+    if (args_holder->kind == NodeKind::InitList) is_brace = true;
+    else if (is_new && args_holder->kind != NodeKind::ArgList) {
+        args_holder = call_args_of_init(*args_holder, is_brace);
+        if (!args_holder) return;
+    } else if (args_holder->kind != NodeKind::ArgList) return;
     // `W()` / `W{}` give nothing to deduce from; leave them alone.
-    if (args_holder.children.empty()) return;
+    if (args_holder->children.empty()) return;
     if (NodePtr deduced = deduce_class_template_id(st, scope, callee,
-                                                   args_holder, is_brace)) {
-        call.children[0] = std::move(deduced);
+                                                   *args_holder, is_brace)) {
+        slot = std::move(deduced);
     }
 }
 
