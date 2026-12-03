@@ -1,0 +1,58 @@
+// #2802 — an init-capture's initializer is evaluated once, by the
+// lambda-expression ([expr.prim.lambda.capture]/6, /15). Storing the
+// closure into a member of another object (an aggregate, a
+// mem-initializer, a local class) copies the closure; it never runs the
+// initializer again, and an object the initializer built is destroyed
+// exactly once.
+int calls = 0;
+int mk() { return ++calls; }
+int g = 7;
+int lcalls = 0;
+int& mkref() { ++lcalls; return g; }
+int live = 0;
+struct R {
+  int id;
+  R(int i) : id(i) { ++live; }
+  R(const R& o) : id(o.id) { ++live; }
+  ~R() { --live; }
+};
+template <class F> struct Holder { F f; };
+template <class F> struct Holder2 { F f; Holder2(const F& x) : f(x) {} };
+template <class F> int use(const F& c) { Holder<F> h{c}; return h.f(); }
+int main() {
+  // 50/51 — aggregate member of a class template.
+  if (use([v = mk()] { return v; }) != 1) return 50;
+  if (calls != 1) return 51;
+  // 52/53 — the initializer is an lvalue.
+  if (use([v = mkref()] { return v; }) != 7) return 52;
+  if (lcalls != 1) return 53;
+  // 54..57 — a mem-initializer copies a closure owning an R.
+  {
+    auto c = [r = R(4)] { return r.id; };
+    {
+      Holder2<decltype(c)> h(c);
+      if (h.f() != 4) return 54;
+      if (live != 2) return 55;
+    }
+    if (live != 1) return 56;
+  }
+  if (live != 0) return 57;
+  // 58/59 — an aggregate local class.
+  calls = 0;
+  {
+    auto c = [v = mk()] { return v; };
+    struct H { decltype(c) f; } h{c};
+    if (h.f() != 1) return 58;
+    if (calls != 1) return 59;
+  }
+  // 60/61 — aggregate member holding a closure that owns an R.
+  {
+    auto c = [r = R(9)] { return r.id; };
+    Holder<decltype(c)> h{c};
+    if (h.f() != 9) return 60;
+    if (live != 2) return 61;
+  }
+  // 62 — everything built was destroyed.
+  if (live != 0) return 62;
+  return 42;
+}

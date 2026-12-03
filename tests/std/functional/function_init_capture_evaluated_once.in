@@ -1,0 +1,33 @@
+// #2802 — a std::function built from a lambda with an init-capture
+// copies the closure into its holder; the init-capture's initializer
+// ran once, at the lambda-expression, and is never re-run by that copy
+// ([expr.prim.lambda.capture]/6, /15). An object it built is destroyed
+// with the closure that owns it.
+#include <functional>
+int calls = 0;
+int mk() { return ++calls; }
+int live = 0;
+struct R {
+  int id;
+  R(int i) : id(i) { ++live; }
+  R(const R& o) : id(o.id) { ++live; }
+  ~R() { --live; }
+};
+int run(std::function<int()> f) { return f(); }
+int main() {
+  {
+    std::function<int()> fn = [v = mk()] { return v; };
+    if (fn() != 1) return 50;   // 50 — the stored value
+    if (calls != 1) return 51;  // 51 — mk() ran once
+  }
+  {
+    std::function<int()> fn = [r = R(4)] { return r.id; };
+    if (fn() != 4) return 52;   // 52
+  }
+  if (live != 0) return 53;     // 53 — no R leaked by the holder
+  if (run([r = R(5)] { return r.id; }) != 5) return 54;
+  if (live != 0) return 55;     // 55
+  if (run([&r = static_cast<const R&>(R(6))] { return r.id; }) != 6) return 56;
+  if (live != 0) return 57;     // 57 — by-reference init-capture
+  return 42;
+}

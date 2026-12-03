@@ -841,6 +841,23 @@ void Lowerer::flatten_one_class(Class* cls) {
                             && m->children[init_idx]) {
                             init_ast = m->children[init_idx].get();
                         }
+                        // #2802 — a closure's init-capture is NOT a
+                        // default member initializer: it is evaluated
+                        // once, by the lambda-expression, which direct-
+                        // initialises the member ([expr.prim.lambda.
+                        // capture]/6, /15 — the `Construct` child
+                        // lower_expr builds from the capture itself).
+                        // `lower_lambdas` parks the initializer on the
+                        // synthesized member only so the capture's
+                        // `auto` can be deduced; recorded here it made
+                        // every storage build of the closure (a member
+                        // of an aggregate `Holder<F>{c}`, of a class
+                        // whose ctor says `f(x)`, std::function's
+                        // holder) evaluate it a second time, and leak
+                        // any object it built.
+                        if (init_ast && class_is_lambda_closure(cls)) {
+                            init_ast = nullptr;
+                        }
                         cls->nv_field_init_ast.push_back(init_ast);
                     }
                 }
