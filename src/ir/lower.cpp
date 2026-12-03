@@ -261,6 +261,24 @@ std::unique_ptr<Module> lower_to_ir(const Node& root,
                                      InstanceRegistry& reg,
                                      const target::Target& tgt,
                                      std::string_view input_path) {
+    // #2791 — the global variables are collected from `root` once, at
+    // the start of lowering, and nothing can insert a declaration into
+    // it afterwards: a variable-template object first named by an
+    // instance lowering itself creates (`instantiate_member_template_
+    // late`) could never be emitted. While lowering runs, such a use
+    // keeps the value fold it always had; an object declared before
+    // lowering is still named.
+    struct CloseVarTemplateObjects {
+        SymbolTable& st;
+        bool prev;
+        explicit CloseVarTemplateObjects(SymbolTable& s)
+            : st(s), prev(s.var_template_objects_closed()) {
+            st.set_var_template_objects_closed(true);
+        }
+        ~CloseVarTemplateObjects() {
+            st.set_var_template_objects_closed(prev);
+        }
+    } close_objects(st);
     detail::Lowerer L(st, diag, reg, tgt, input_path);
     return L.lower(root);
 }

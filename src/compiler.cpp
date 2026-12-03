@@ -1628,6 +1628,10 @@ int Compiler::run_pipeline(Stage stop) {
                         : "resolve_auto_types#hop" + std::to_string(hop);
             const std::string cap_name =
                 "resolve_capture_auto_types#hop" + std::to_string(hop);
+            // #2791 — the variable-template objects an instance body
+            // declared since the last round join the tree before the
+            // round reads it.
+            semantics::drain_var_template_objects(*root, st);
             STEP(ro_name.c_str(), progress = resolve_overloads(st, registry, diagnostics_, *root));
             // #1701 — a chain an instance BODY kept requesting was
             // refused for depth; every later pass would re-request it
@@ -1686,6 +1690,7 @@ int Compiler::run_pipeline(Stage stop) {
             // filed here, at the round's head, through the one request
             // path; the instances they add keep the loop going, so the
             // round's resolve + auto passes deduce their returns.
+            semantics::drain_var_template_objects(*root, st);   // #2791
             timed(("sweep_declared_type_object_calls#chain" + suffix).c_str(), [&] {
                 sweep_declared_type_object_calls(st, *root, registry, decl_type_sweep);
             });
@@ -1877,6 +1882,7 @@ int Compiler::run_pipeline(Stage stop) {
     // ---- LOWER: AST → Tree IR → backend compile -----------------------------
     std::unique_ptr<ir::Module> module;
     timed("mark_superseded_pattern_closures", [&] { mark_superseded_pattern_closures(st, *root, registry); });
+    semantics::drain_var_template_objects(*root, st);   // #2791
     timed("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry, *target_, input_path_); });
     // C2 / P2900 — thread TU-level contract config into the module so the
     // tree-interp's `ContractCheck` handler picks the semantic + reports the
@@ -1918,11 +1924,15 @@ int Compiler::run_pipeline(Stage stop) {
     });
     if (any_folded) {
         timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+        semantics::drain_var_template_objects(*root, st);   // #2791
         timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, st); });
         timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
         timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("mark_superseded_pattern_closures#2", [&] { mark_superseded_pattern_closures(st, *root, registry); });
+        // #2791 — the objects the instances of this second wave named
+        // (`resolve_overloads#2` files member-template instances too).
+        semantics::drain_var_template_objects(*root, st);
         timed("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry, *target_, input_path_); });
         // Re-lowering builds a FRESH Module, so the driver-side fields
         // have to be restamped before the backend sees it (#951).

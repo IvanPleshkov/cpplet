@@ -1,0 +1,52 @@
+// #2791 — a variable-template specialisation's object is identified by
+// its arguments as an instance KEY spells them: an alias template, a
+// pointer alias, an alias through a member typedef, `std::decay_t` and
+// a constant expression in a non-type position all name the SAME
+// object as the plain spelling ([temp.type]/1) — and so does the
+// injected-class-name `B` of a class template, under a pointer, `const`
+// or a reference, which each instance spells `B<int>`.
+#include <type_traits>
+template<class T> int vt = 0;
+template<int N> int nv = 0;
+template<class T> int counter = 0;
+template<class T> using Id = T;
+template<class T> using Ptr = T*;
+template<class T> struct Box { using type = T; };
+template<class T> using BoxT = typename Box<T>::type;
+template<class T> int& via() { return vt<Ptr<T>>; }
+template<class T> void bump() { ++counter<std::decay_t<T>>; }
+template<class T> int pv = 1;
+template<class T> int pv<T*> = 30;
+template<class T> struct B {
+  int& p() { return pv<B*>; }
+  int r() { return vt<const B>; }
+  int& s() { return vt<B&>; }
+};
+int main() {
+  vt<Id<int>> = 1;
+  if (vt<int> != 1) return 50;                      // 50: alias template Id<int> is int
+  vt<Ptr<char>> = 2;
+  if (vt<char*> != 2) return 51;                    // 51: Ptr<char> is char*
+  if (&via<char>() != &vt<char*>) return 52;        // 52: same, from a template body
+  vt<BoxT<long>> = 3;
+  if (vt<long> != 3) return 53;                     // 53: alias through Box<long>::type
+  counter<std::decay_t<int>> = 4;
+  if (counter<int> != 4) return 54;                 // 54: std::decay_t<int> is int
+  bump<const int&>();
+  if (counter<int> != 5) return 55;                 // 55: decay_t<const int&> is int
+  nv<1 + 2> = 6;
+  if (nv<3> != 6) return 56;                        // 56: a constant expression
+  nv<'\x05'> = 7;
+  if (nv<5> != 7) return 57;                        // 57: converted to the parameter's type
+  if (vt<Id<Ptr<char>>> != 2) return 58;            // 58: nested aliases
+  B<int> b;
+  if (b.p() != 30) return 59;                       // 59: partial spec pv<T*> picked
+  b.p() += 12;
+  if (pv<B<int>*> != 42) return 60;                 // 60: B* in B<int> is B<int>*
+  if (&b.p() != &pv<B<int>*>) return 61;            // 61: one address
+  vt<const B<int>> = 7;
+  if (b.r() != 7) return 62;                        // 62: const B is const B<int>
+  b.s() = 9;
+  if (vt<B<int>&> != 9) return 63;                  // 63: B& is B<int>&
+  return 42;
+}

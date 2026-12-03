@@ -1,0 +1,58 @@
+// #2791 — a specialisation of a variable template that is neither
+// `constexpr` nor `const` names a VARIABLE ([temp.pre]/1): an lvalue of
+// the declared type with one address, whose writes every later read
+// sees — not a copy of its initialiser.
+struct M { int v = 42; };
+template<class T> int vt = 5;
+template<class T> int counter = 0;
+template<class T> M mt;
+template<class T> T dt;
+namespace ns { template<class T> int nv = 3; }
+template<class T> int sv = 1;
+template<> int sv<long> = 2;
+template<class T, class U = int> int dv = 0;
+template<class T> constexpr int cv = 6;
+
+int k(int&) { return 1; }
+int k(int&&) { return 2; }
+template<class T> T&& fwd(T& t) { return static_cast<T&&>(t); }
+void bump(int& c) { c += 10; }
+template<class T> int& get() { return counter<T>; }
+template<class T> void incr() { ++counter<T>; }
+
+int main() {
+  int& b = vt<int>;
+  b = 42;
+  if (vt<int> != 42) return 50;                  // 50: write through a reference
+  get<int>() = 7;                                 // 7
+  incr<int>();                                    // 8
+  bump(counter<int>);                             // 18
+  int* p = &counter<int>;
+  *p += 1;                                        // 19
+  counter<int> = counter<int> + 23;               // 42
+  if (counter<int> != 42) return 51;              // 51: one object for every use
+  if (counter<long> != 0) return 52;              // 52: one object per specialisation
+  if (&get<int>() != &counter<int>) return 53;    // 53: one address
+  if (mt<int>.v != 42) return 54;                 // 54: class type, default-initialised
+  M& s = mt<int>;
+  s.v = 7;
+  if (mt<int>.v != 7) return 55;                  // 55
+  M& dm = dt<M>;
+  dm.v = 9;
+  M& dm2 = dt<M>;
+  if (dm2.v != 9 || &dm2 != &dm) return 56;       // 56: dependent declared type
+  if (&dm == &mt<int>) return 57;                 // 57
+  dt<int> = 3;
+  if (dt<int> + dt<long> != 3) return 58;         // 58
+  ns::nv<int> += 4;
+  if (ns::nv<int> != 7) return 59;                // 59: namespace member
+  sv<long> += 10;
+  if (sv<long> != 12 || sv<int> != 1) return 60;  // 60: explicit specialisation
+  dv<char> = 4;
+  if (dv<char, int> != 4) return 61;              // 61: default argument filled
+  auto&& a = vt<int>;
+  if (k(fwd<decltype(a)>(a)) != 1) return 62;     // 62: `auto&&` binds an lvalue
+  int arr[cv<int>];
+  if (sizeof(arr) != 6 * sizeof(int)) return 63;  // 63: constexpr still folds
+  return 42;
+}

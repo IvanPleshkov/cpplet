@@ -235,6 +235,17 @@ private:
 // registry under different keys and downstream lookups miss.
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st);
 
+// #2791 — ONE template argument spelled exactly as an instance KEY
+// spells it (`spell_canonical`'s per-argument contract): an integral
+// non-type argument by value against its parameter `param` (null: none
+// known), else the registry contract through the CB-212 hook, so
+// `Id<int>` / `Ptr<char>` / `decay_t<int>` key as `int` / `char*` /
+// `int`. For identities that are not registry instances but must agree
+// with them (a variable-template specialisation's object). False: the
+// argument has no identity (`out` restored).
+bool spell_template_argument_for_key(const Node& arg, const Node* param,
+                                     std::string& out, SymbolTable& st);
+
 // C-5a (#1193) — the environment half of the canonical engine's
 // instance-member alias leg (`canonical::MemberAliasReduceFn`), and
 // the ONLY half: it needs no instance, so the engine is given no way

@@ -1,0 +1,27 @@
+// #2791 — a DEPENDENT use of a non-const variable template (`counter<T>`
+// in a template body) names the object of the specialisation each
+// instance substitutes: class-template members, a member template, a
+// default member initialiser and a generic lambda all reach ONE
+// `counter<int>`.
+template<class T> int counter = 0;
+template<class T> struct S {
+  void inc() { ++counter<T>; }
+  static int& ref() { return counter<T>; }
+  template<class U> void add(U u) { counter<T> = counter<T> + u; }
+};
+template<class T> struct W { int* p = &counter<T>; };
+int main() {
+  S<int> s;
+  s.inc();                                           // 1
+  s.add(3);                                          // 4
+  S<int>::ref() += 1;                                // 5
+  auto l = [](auto x) { counter<decltype(x)> += 10; };
+  l(1);                                              // 15
+  W<int> w;
+  *w.p += 27;                                        // 42
+  if (counter<long> != 0) return 50;                 // 50: one object per specialisation
+  if (&S<int>::ref() != &counter<int>) return 51;    // 51: one address
+  if (w.p != &counter<int>) return 52;               // 52
+  if (counter<int> != 42) return 53;                 // 53: every write seen
+  return 42;
+}

@@ -1,6 +1,7 @@
 #include "semantics/fold_variable_templates.h"
 
 #include "semantics/ast_helpers.h"
+#include "semantics/canonical_name.h"
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
@@ -3120,6 +3121,272 @@ const Node* var_decl_from_spec_node(const Node& n) {
     return nullptr;
 }
 
+// #2791 — does the declaration `vd` (reached through `wrapper`: the
+// TemplateDecl, the DeclModifierList or the VarDecl itself) of a
+// variable template, at the declared type `type` (substituted), name
+// an OBJECT whose identity a use can observe? Only a `constexpr` or a
+// `const` variable is a value every read may replace by its
+// initialiser; a variable template of reference type keeps the fold
+// too (a reference names its referent, whose object the initialiser
+// already is).
+// The modifier list a variable template's declaration sits in:
+// `TemplateDecl(params, [RequiresClause,] DeclModifierList(kw…, VarDecl))`
+// (`template_wrapped_decl` already looks through it, to the VarDecl),
+// or the spec's registered node itself.
+const Node* modifier_list_of(const Node* n) {
+    if (n && n->kind == NodeKind::TemplateDecl) {
+        for (const auto& c : n->children) {
+            if (c && c->kind == NodeKind::DeclModifierList) return c.get();
+        }
+        return nullptr;
+    }
+    return n && n->kind == NodeKind::DeclModifierList ? n : nullptr;
+}
+
+bool has_modifier(const Node* n, KeywordId k) {
+    for (n = modifier_list_of(n);
+         n && n->kind == NodeKind::DeclModifierList && !n->children.empty();
+         n = n->children.back().get()) {
+        for (const auto& kw : n->children) {
+            if (kw && kw->kind == NodeKind::TokenKw && kw->keyword_id == k)
+                return true;
+        }
+    }
+    return false;
+}
+
+bool has_constexpr_modifier(const Node* n) {
+    return has_modifier(n, KeywordId::Constexpr);
+}
+
+bool has_thread_local_modifier(const Node* n) {
+    return has_modifier(n, KeywordId::ThreadLocal);
+}
+
+bool var_template_names_object(const Node* wrapper, const Node* type) {
+    if (!type || has_constexpr_modifier(wrapper)) return false;
+    const Node* t = type;
+    while (t && t->kind == NodeKind::QualifiedType
+           && t->keyword_id != KeywordId::Const && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->kind == NodeKind::ReferenceType) return false;
+    return !type_is_const_through_aliases(type);
+}
+
+// The primary's own answer, read before any argument is known: an
+// object-naming primary's DEPENDENT use is left as written, so that
+// each instance body names its own specialisation's object
+// (`materialize_var_template_objects_in`) instead of a copy of the
+// primary's initialiser.
+bool primary_names_object(const Node& primary_tdecl) {
+    const Node* vd = var_decl_from_template(primary_tdecl);
+    if (!vd || vd->children.empty() || !vd->children[0]) return false;
+    const Node* type = vd->children[0].get();
+    // A dependent declared type (`T v;`) is decided per use, after
+    // substitution; here only `const` WRITTEN on it settles it.
+    if (type->kind == NodeKind::QualifiedType
+        && type->keyword_id == KeywordId::Const) {
+        return false;
+    }
+    if (type->is_dependent) return !has_constexpr_modifier(&primary_tdecl);
+    return var_template_names_object(&primary_tdecl, type);
+}
+
+// The TemplateParamList of the template a TemplateId head (or a
+// TemplateDecl) names; null when unknown.
+const Node* template_params_of(const Node* tdecl) {
+    return tdecl && tdecl->kind == NodeKind::TemplateDecl
+                && !tdecl->children.empty() && tdecl->children[0]
+                && tdecl->children[0]->kind == NodeKind::TemplateParamList
+        ? tdecl->children[0].get() : nullptr;
+}
+
+const Node* template_param_at_index(const Node* params, std::size_t i) {
+    if (!params || params->children.empty()) return nullptr;
+    const Node* p = params->children[std::min(i, params->children.size() - 1)].get();
+    if (i >= params->children.size() && p && !p->is_pack) return nullptr;
+    return p;
+}
+
+bool mentions_injected_class_name(const Node& n, const Node* param,
+                                  bool type_slot);
+
+// The arguments of a TemplateArgList, each against its parameter of
+// `params` (null: unknown, and a bare class-template name there is
+// taken as a template-template argument).
+bool args_mention_injected_class_name(const Node& args, const Node* params) {
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        const Node* a = args.children[i].get();
+        if (a && mentions_injected_class_name(
+                     *a, template_param_at_index(params, i), false)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// #2791 — does the template argument `n` name a class template's
+// INJECTED-CLASS-NAME (`B` written inside `template<class T> struct B`)?
+// That is the dependent current specialisation, which instantiation
+// replaces by `B<int>`; nothing marks it `is_dependent`, so a fold over
+// the pattern would otherwise spell `sv<B*>` literally. The test is the
+// instantiator's own (`is_dependent_injected_class_name_arg`): a bare
+// class-template name binding a TYPE parameter; and a bare class-template
+// name under a declarator (`B*`, `const B`, `B&`, `B::type`) can only be
+// one (`type_slot`).
+bool mentions_injected_class_name(const Node& n, const Node* param,
+                                  bool type_slot) {
+    if (n.kind == NodeKind::NameRef || n.kind == NodeKind::QualifiedName) {
+        if (param && is_dependent_injected_class_name_arg(*param, &n))
+            return true;
+        if (type_slot) {
+            const Declaration* d = n.resolved_decl;
+            if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
+                && n.children.back()) {
+                d = n.children.back()->resolved_decl;
+            }
+            if (d && d->kind == DeclKind::Type && d->is_template) return true;
+        }
+        if (n.kind == NodeKind::NameRef) return false;
+    }
+    if (n.kind == NodeKind::TemplateId) {
+        // The head names a template, never the injected-class-name.
+        if (n.children.size() < 2 || !n.children[1]) return false;
+        const Node* head = n.children[0].get();
+        if (head && head->kind == NodeKind::QualifiedName
+            && !head->children.empty()) {
+            head = head->children.back().get();
+        }
+        const Declaration* hd = head ? head->resolved_decl : nullptr;
+        return args_mention_injected_class_name(
+            *n.children[1],
+            template_params_of(hd ? hd->template_decl_node : nullptr));
+    }
+    for (const auto& c : n.children) {
+        if (c && mentions_injected_class_name(*c, nullptr, true)) return true;
+    }
+    return false;
+}
+
+// #2791 — the one object of the specialisation `tid` (concrete
+// arguments) of the object-naming variable template `primary_tdecl`,
+// declared at namespace scope next to the primary under the name
+// `vt<args>` (registry spelling, defaults filled) and found again by
+// that name: every use of `vt<int>`, in any body, names ONE variable.
+// Its definition (`type` and `init` already substituted) is parked in
+// `SymbolTable::pending_var_template_objects` until
+// `drain_var_template_objects` can insert it. Null: not declarable
+// (a class-scope member template, an argument the speller refuses) —
+// the caller keeps the fold.
+const Declaration* declare_var_template_object(
+        const Node& tid, const Node& primary_tdecl, const Node& body_vd,
+        const Node* wrapper, NodePtr type, NodePtr init,
+        const TargetMaps& maps, const std::string& use_ns) {
+    SymbolTable* st = maps.st;
+    if (!st || !type) return nullptr;
+    Declaration* primary = st->primary_for_template_decl(&primary_tdecl);
+    if (!primary || !primary->owning_scope) return nullptr;
+    Scope* scope = primary->owning_scope;
+    if (scope->kind != ScopeKind::Global
+        && scope->kind != ScopeKind::Namespace) {
+        return nullptr;
+    }
+    std::vector<const Node*> requested;
+    for (const auto& a : tid.children[1]->children) {
+        if (!a) return nullptr;
+        requested.push_back(a.get());
+    }
+    std::vector<NodePtr> pad_storage;
+    pad_requested_with_primary_defaults(requested, &primary_tdecl,
+                                        pad_storage, *maps.ti);
+    // The object's identity is spelled under the INSTANCE-KEY contract
+    // (`spell_template_argument_for_key`: the integral NTTP by value
+    // against the primary's parameter, else the registry key through
+    // the CB-212 alias hook) — never a speller of its own: `vt<Id<int>>`,
+    // `vt<std::decay_t<int>>` and `vt<int>` are ONE variable.
+    const Node* params =
+        !primary_tdecl.children.empty() && primary_tdecl.children[0]
+                && primary_tdecl.children[0]->kind
+                       == NodeKind::TemplateParamList
+            ? primary_tdecl.children[0].get() : nullptr;
+    std::string name(primary->name);
+    name += '<';
+    for (std::size_t i = 0; i < requested.size(); ++i) {
+        if (!requested[i]) return nullptr;
+        const Node* param = nullptr;
+        if (params && !params->children.empty()) {
+            const std::size_t pi = std::min(i, params->children.size() - 1);
+            param = params->children[pi].get();
+            if (i >= params->children.size() && param && !param->is_pack)
+                param = nullptr;
+        }
+        if (i) name += ", ";
+        if (!spell_template_argument_for_key(*requested[i], param, name,
+                                             *st)) {
+            return nullptr;
+        }
+    }
+    name += '>';
+    if (const auto* bucket = scope->find_direct(name)) {
+        for (Declaration* d : *bucket) {
+            if (d && d->kind == DeclKind::Variable) return d;
+        }
+    }
+    // Lowering has collected the globals already: an object declared
+    // now would never be emitted (`ir::lower_to_ir`). The caller keeps
+    // the value fold for this use.
+    if (st->var_template_objects_closed()) return nullptr;
+    const std::string_view interned = st->intern(name);
+    auto vd = std::make_unique<Node>();
+    vd->kind = NodeKind::VarDecl;
+    vd->start_loc = body_vd.start_loc;
+    vd->end_loc = body_vd.end_loc;
+    vd->tu_index = primary_tdecl.tu_index;
+    vd->tu_order = primary_tdecl.tu_order;
+    auto nm = std::make_unique<Node>();
+    nm->kind = NodeKind::NameRef;
+    nm->text = interned;
+    nm->start_loc = body_vd.start_loc;
+    nm->end_loc = body_vd.end_loc;
+    vd->children.push_back(std::move(type));
+    vd->children.push_back(std::move(nm));
+    if (init) vd->children.push_back(std::move(init));
+    Declaration* d = st->make_declaration(interned, DeclKind::Variable,
+                                          scope, vd.get());
+    d->location = vd->start_loc;
+    // A templated variable's initialisation is unordered
+    // ([basic.start.dynamic]/1): the first-read route of an `inline`
+    // variable, which is also what makes every TU's `vt<int>` one.
+    d->is_inline = true;
+    vd->children[1]->resolved_decl = d;
+    // Its initialiser may use other variable templates; declared first,
+    // so a cycle (`a<T> = b<T>`, `b<T> = a<T>`) finds this object.
+    if (vd->children.size() >= 3 && vd->children[2]) {
+        rewrite(*vd, maps, maps.cur_inline_depth + 1, use_ns);
+    }
+    auto mods = std::make_unique<Node>();
+    mods->kind = NodeKind::DeclModifierList;
+    mods->start_loc = vd->start_loc;
+    mods->end_loc = vd->end_loc;
+    mods->tu_index = vd->tu_index;
+    mods->tu_order = vd->tu_order;
+    auto add_kw = [&](KeywordId k) {
+        auto kw = std::make_unique<Node>();
+        kw->kind = NodeKind::TokenKw;
+        kw->keyword_id = k;
+        kw->start_loc = vd->start_loc;
+        kw->end_loc = vd->start_loc;
+        mods->children.push_back(std::move(kw));
+    };
+    add_kw(KeywordId::Inline);
+    if (has_thread_local_modifier(wrapper)) add_kw(KeywordId::ThreadLocal);
+    mods->children.push_back(std::move(vd));
+    st->pending_var_template_objects().push_back(
+        {&primary_tdecl, std::move(mods)});
+    return d;
+}
+
 // Path (1) of the rewrite loop: `name<args>` where `name` is a
 // registered variable template → the (spec-selected) initializer
 // with template parameters substituted. Returns null when the fold
@@ -3144,8 +3411,23 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
         : nullptr;
     const bool has_specs =
         primary && !maps.st->specializations_of(primary).empty();
-    if (has_specs && (any_dependent_name_ref(*tid.children[1])
-        || has_unresolved_decltype_argument(*tid.children[1], maps.st))) {
+    // #2791 — likewise for a variable template that names an object:
+    // `vt<T>` in a template body is the object of the specialisation
+    // each instance substitutes, never the primary's initialiser.
+    const bool object_primary = primary && primary_names_object(*primary_tdecl);
+    const bool dependent_args =
+        any_dependent_name_ref(*tid.children[1])
+        || has_unresolved_decltype_argument(*tid.children[1], maps.st);
+    if (dependent_args && (has_specs || object_primary)) {
+        return nullptr;
+    }
+    // …and so is an argument naming a class template's injected-class-
+    // name (`sv<B*>` inside `template<class T> struct B`): each instance
+    // substitutes `B<int>` and names THAT object; spelled now it would
+    // be a second object, `sv<B*>`, that no instance shares.
+    if (object_primary
+        && args_mention_injected_class_name(
+               *tid.children[1], template_params_of(primary_tdecl))) {
         return nullptr;
     }
     // Const-fold NTTP args (`fact<(4 - 1)>` → `fact<3>`) before
@@ -3197,7 +3479,9 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     if (!body_vd) body_vd = var_decl_from_template(*primary_tdecl);
     if (!body_vd) return nullptr;
     const Node* init = var_decl_init(*body_vd);
-    if (!init) return nullptr;
+    // #2791 — an object-naming template may have no initialiser
+    // (`template<class T> M mt;`): its object is default-initialised.
+    if (!init && !object_primary) return nullptr;
     SubstitutionMap mapping;
     SubstitutionPackMap pack_map;
     // #1341 — home for a substituted DEPENDENT default arg; the
@@ -3213,6 +3497,42 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
                               &owned_defaults)) {
         return nullptr;
     }
+    // #2791 — `vt<int>` names a variable ([temp.pre]/1): an lvalue of
+    // the declared type with ONE address, which a write through any
+    // reference to it is seen by. Replacing the use by its initialiser
+    // is right only for a `constexpr` / `const` variable read as a
+    // value; any other specialisation becomes its own namespace-scope
+    // variable and the use a name of it.
+    if (!dependent_args && body_vd->children.size() >= 2
+        && body_vd->children[0]) {
+        SubstitutionResult ty_sub =
+            substitute(*body_vd->children[0], mapping, pack_map, *maps.ti);
+        const Node* wrapper = used_spec ? spec_match.spec->ast_node
+                                        : primary_tdecl;
+        if (ty_sub.ok && ty_sub.tree
+            && var_template_names_object(wrapper, ty_sub.tree.get())) {
+            NodePtr obj_init;
+            if (init) {
+                SubstitutionResult init_sub =
+                    substitute(*init, mapping, pack_map, *maps.ti);
+                if (!init_sub.ok || !init_sub.tree) return nullptr;
+                obj_init = std::move(init_sub.tree);
+            }
+            const Declaration* d = declare_var_template_object(
+                *use_tid, *primary_tdecl, *body_vd, wrapper,
+                std::move(ty_sub.tree), std::move(obj_init), maps, use_ns);
+            if (d) {
+                auto ref = std::make_unique<Node>();
+                ref->kind = NodeKind::NameRef;
+                ref->text = d->name;
+                ref->resolved_decl = d;
+                ref->start_loc = tid.start_loc;
+                ref->end_loc = tid.end_loc;
+                return ref;
+            }
+        }
+    }
+    if (!init) return nullptr;
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     NodePtr replacement = std::move(sub.tree);
@@ -3538,6 +3858,9 @@ void fold_variable_templates(Node& root, SymbolTable* st) {
     // parameter's type does.
     normalize_fixed_nttp_args_in(root, st->target_info());
     rewrite(root, maps);
+    // #2791 — only into a TU: a constraint's one-expression wrapper
+    // (constraint.cpp) is a temporary the objects would be lost with.
+    drain_var_template_objects(root, *st);
 }
 
 namespace {
@@ -3819,6 +4142,134 @@ bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st) {
     bool changed = false;
     evaluate_nttp_args_for_key_walk(n, st, *tu_root, changed);
     return changed;
+}
+
+namespace {
+// #2791 — the head of `tid` pins an object-naming variable template.
+const Node* object_var_template_of(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return nullptr;
+    }
+    const Node* head = tid.children[0].get();
+    if (head->kind == NodeKind::QualifiedName && !head->children.empty())
+        head = head->children.back().get();
+    const Declaration* d = head ? head->resolved_decl : nullptr;
+    if (!d || d->kind != DeclKind::Variable || !d->is_template
+        || !d->template_decl_node
+        || d->template_decl_node->kind != NodeKind::TemplateDecl) {
+        return nullptr;
+    }
+    return primary_names_object(*d->template_decl_node)
+        ? d->template_decl_node : nullptr;
+}
+
+bool mentions_object_var_template(const Node& n) {
+    if (object_var_template_of(n)) return true;
+    for (const auto& c : n.children) {
+        if (c && mentions_object_var_template(*c)) return true;
+    }
+    return false;
+}
+
+void rewrite_object_var_templates(Node& n, const TargetMaps& maps) {
+    for (auto& c : n.children) {
+        if (!c) continue;
+        // `decltype` observes the declared type, not an object (#2357);
+        // a specialisation's own declarator is its pattern.
+        if (c->kind == NodeKind::DecltypeExpr) continue;
+        if (const Node* primary = object_var_template_of(*c)) {
+            if (NodePtr ref = try_inline_var_template(*c, maps, std::string())) {
+                c = std::move(ref);
+                continue;
+            }
+            // An argument no fold can map — the injected-class-name
+            // `A` of a class-template pattern, in the decoy instance
+            // `bump<A>` its body requests — names no specialisation.
+            // Before #2791 the primary's body had already folded the
+            // use to its initialiser; keep that value when it does not
+            // depend on the parameters, rather than an untyped id.
+            const Node* vd = var_decl_from_template(*primary);
+            const Node* init = vd ? var_decl_init(*vd) : nullptr;
+            // Only for CONCRETE arguments: a dependent one (a member
+            // template's `counter<U>`, a generic lambda's
+            // `counter<decltype(x)>`) is named by a later instance.
+            if (init && !any_dependent_name_ref(*init)
+                && !any_dependent_name_ref(*c->children[1])
+                && !has_unresolved_decltype_argument(*c->children[1],
+                                                     maps.st)) {
+                if (NodePtr value = deep_copy(*init)) {
+                    value->start_loc = c->start_loc;
+                    value->end_loc = c->end_loc;
+                    c = std::move(value);
+                    continue;
+                }
+            }
+        }
+        rewrite_object_var_templates(*c, maps);
+    }
+}
+
+// Find the namespace-scope container (Root / NamespaceBody) holding
+// `anchor` — directly or under a modifier list — and its index there:
+// the containers `collect_globals` walks.
+bool find_anchor_slot(Node& container, const Node* anchor, Node*& out,
+                      std::size_t& index) {
+    for (std::size_t i = 0; i < container.children.size(); ++i) {
+        Node* c = container.children[i].get();
+        if (!c) continue;
+        for (const Node* w = c; w;
+             w = (w->kind == NodeKind::DeclModifierList
+                  && !w->children.empty())
+                     ? w->children.back().get() : nullptr) {
+            if (w == anchor) {
+                out = &container;
+                index = i;
+                return true;
+            }
+        }
+        if (c->kind != NodeKind::NamespaceDecl) continue;
+        for (const auto& cc : c->children) {
+            if (cc && cc->kind == NodeKind::NamespaceBody
+                && find_anchor_slot(*cc, anchor, out, index)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+}  // namespace
+
+void materialize_var_template_objects_in(Node& body, SymbolTable& st,
+                                         const Node* tu_root) {
+    if (!tu_root || !mentions_object_var_template(body)) return;
+    NttpArgEvaluationGuard own_evaluation;   // #2171 — see above
+    TargetMaps maps(st.target_info());
+    maps.st = &st;
+    if (!collect_maps_from({tu_root}, maps)) return;
+    rewrite_object_var_templates(body, maps);
+}
+
+void drain_var_template_objects(Node& root, SymbolTable& st) {
+    if (root.kind != NodeKind::Root) return;
+    auto& pending = st.pending_var_template_objects();
+    while (!pending.empty()) {
+        auto batch = std::move(pending);
+        pending.clear();
+        for (auto& p : batch) {
+            Node* container = nullptr;
+            std::size_t index = 0;
+            if (!find_anchor_slot(root, p.anchor, container, index)) {
+                root.children.push_back(std::move(p.var_decl));
+                continue;
+            }
+            container->children.insert(
+                container->children.begin()
+                    + static_cast<std::ptrdiff_t>(index + 1),
+                std::move(p.var_decl));
+        }
+    }
 }
 
 }  // namespace semantics

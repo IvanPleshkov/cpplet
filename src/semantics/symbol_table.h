@@ -180,6 +180,31 @@ public:
     // Measurement (the memory census): every node parked here.
     const std::vector<NodePtr>& synth_nodes() const { return synth_nodes_; }
 
+    // #2791 — the definitions of variable-template SPECIALISATIONS that
+    // name an OBJECT (`template<class T> int vt = 5;` — neither
+    // `constexpr` nor `const`: `vt<int>` is an lvalue with one address,
+    // [temp.pre]/1). `fold_variable_templates` declares each one when a
+    // concrete use first meets it and parks its namespace-scope
+    // `VarDecl` here, next to the TemplateDecl it belongs after
+    // (`anchor`); `drain_var_template_objects` moves it into the tree at
+    // a point where no walk is iterating the container.
+    struct PendingVarTemplateObject {
+        const Node* anchor = nullptr;
+        NodePtr var_decl;
+    };
+    std::vector<PendingVarTemplateObject>& pending_var_template_objects() {
+        return pending_var_template_objects_;
+    }
+    // True while `ir::lower_to_ir` runs: no new object may be declared
+    // (lowering has already collected the tree's globals), so a use
+    // whose object does not exist yet keeps the value fold.
+    bool var_template_objects_closed() const {
+        return var_template_objects_closed_;
+    }
+    void set_var_template_objects_closed(bool v) {
+        var_template_objects_closed_ = v;
+    }
+
     // #1397 — `lower_lambdas` records, for each closure class it hoists
     // out of a function body, the innermost Block node the lambda was
     // written in. `build_scopes` runs afterwards and turns each pair
@@ -371,6 +396,8 @@ private:
     // `adopt_synth_node` — compiler-builtin declarations
     // (`__builtin_va_list`, etc.) that don't live in the parsed AST.
     std::vector<NodePtr> synth_nodes_;
+    std::vector<PendingVarTemplateObject> pending_var_template_objects_;
+    bool var_template_objects_closed_ = false;
     // #1397 — (hoisted closure ClassDecl, enclosing Block) pairs; see
     // `note_closure_block`.
     std::vector<std::pair<const Node*, const Node*>> closure_blocks_;

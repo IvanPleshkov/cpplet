@@ -96,4 +96,20 @@ bool pick_specialization_evaluating_args(
 bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st);
 void reset_evaluate_first_pick_memo();
 
+// #2791 — a specialisation of a variable template that is neither
+// `constexpr` nor `const` names an OBJECT ([temp.pre]/1): the fold
+// above declares one namespace-scope variable per specialisation
+// (`vt<int>`, next to the primary) and rewrites each concrete use to a
+// name of it, instead of to the initialiser. A DEPENDENT use is left as
+// written; `materialize_var_template_objects_in` rewrites it in each
+// freshly substituted instance body (`tu_root`: the live TU, for the
+// maps). The definitions wait in
+// `SymbolTable::pending_var_template_objects`;
+// `drain_var_template_objects` inserts them into `root` after their
+// primaries — called by the fold itself and once more before lowering,
+// for the objects instance bodies declared later.
+void materialize_var_template_objects_in(Node& body, SymbolTable& st,
+                                         const Node* tu_root);
+void drain_var_template_objects(Node& root, SymbolTable& st);
+
 }  // namespace semantics

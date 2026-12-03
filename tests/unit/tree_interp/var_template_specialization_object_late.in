@@ -1,0 +1,38 @@
+// #2791 — a variable-template specialisation first named by an instance
+// that is born late still reads its value, and names its one object
+// when that object exists: the backend-folded template argument
+// `A<f(1)>` re-runs instantiation and overload resolution after the
+// first lowering, and lowering itself instantiates a conversion-function
+// or constructor template it picks.
+template<class T> int base = 39;
+template<class T> int counter = 40;
+constexpr int f(int x) { return x * 3; }
+template<class T> int bump() { return ++counter<T>; }
+template<int N> struct A {
+  template<class U> int get(U) { return base<U> + N; }
+  int run() { return bump<A>(); }
+  template<class U> int run2(U) { return ++counter<U> + N; }
+};
+struct X { template<class T> operator T() const { return base<T> + 3; } };
+template<class U> struct Y {
+  int v;
+  template<class T> Y(T) : v(base<T> + 3) {}
+};
+int main() {
+  A<f(1)> a;
+  if (a.get(1L) != 42) return 50;                   // 50: read-only use
+  a.run();
+  if (a.run() != 42) return 51;                     // 51: counter<A<3>> 40 -> 42
+  if (a.run2(1L) != 44) return 52;                  // 52: counter<long> 41 + 3
+  if (counter<A<3>> != 42) return 53;               // 53: one object
+  if (counter<long> != 41) return 54;               // 54
+  int i = X{};
+  short s = X{};
+  if (i != 42 || s != 42) return 55;                // 55: conversion template
+  Y<int> y(1.0f);
+  if (y.v != 42) return 56;                         // 56: constructor template
+  base<double> = 1;
+  Y<int> y2(2.0);
+  if (y2.v != 4) return 57;                         // 57: names the existing object
+  return 42;
+}

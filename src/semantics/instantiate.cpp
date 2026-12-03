@@ -3513,6 +3513,21 @@ bool spell_canonical(const Node& template_decl,
     return true;
 }
 
+}  // namespace
+
+bool spell_template_argument_for_key(const Node& arg, const Node* param,
+                                     std::string& out, SymbolTable& st) {
+    const std::size_t pre = out.size();
+    if (param
+        && canonical::spell_nttp_argument(arg, *param, out, st.target_info())) {
+        return true;
+    }
+    out.resize(pre);
+    return spell_with_st(arg, out, st);
+}
+
+namespace {
+
 // #1228 (slow path) — an UNNAMED defaulted template parameter's default
 // is substituted HERE, during `instantiate_all`, so it is the ONE
 // template argument in the program that the pipeline's
@@ -8704,6 +8719,11 @@ Instance* materialize_one(const Node& template_decl,
         if (registry.root_ast()) {
             fold_nttp_args_in_instance_body(*sub_result.tree, st,
                                             registry.root_ast());
+            // …and each variable-template specialisation it names that
+            // is an object (`counter<T>` → `counter<int>`), a name of
+            // that one variable — #2791.
+            semantics::materialize_var_template_objects_in(
+                *sub_result.tree, st, registry.root_ast());
         }
     }
     Instance* inst = registry.add(std::move(canonical),
@@ -9100,6 +9120,8 @@ Instance* materialize_one(const Node& template_decl,
         if (registry.root_ast()) {
             fold_nttp_args_in_instance_body(*inst->tree, st,
                                             registry.root_ast());
+            semantics::materialize_var_template_objects_in(   // #2791
+                *inst->tree, st, registry.root_ast());
         }
     }
 
