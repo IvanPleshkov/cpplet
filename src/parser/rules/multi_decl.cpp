@@ -13,14 +13,20 @@ namespace {
 // — `pointer-type` (93) runs well ahead of us (276) — but the standard
 // says `q` is a plain `int`. Same for `int a[2], b;` (`array-type`
 // already folded `ArrayType(int,2)`) and `int &r = x, y;`. #489.
+//
+// #2781 — a cv-qualifier on a POINTER belongs to the declarator too:
+// `int *const p, q;` arrives as `QualifiedType(const, PointerType(int))`,
+// and `q` is still a plain `int`. Only a QualifiedType wrapping a
+// PointerType is peeled — `const int *p` is `PointerType(QualifiedType
+// (int))`, whose inner `const` is the decl-specifier's and stays.
 const Node* peel_declarator_layers(const Node* t) {
-    while (t
+    while (t && !t->children.empty() && t->children[0]
            && (t->kind == NodeKind::PointerType
                || t->kind == NodeKind::ReferenceType
                || t->kind == NodeKind::ArrayType
-               || t->kind == NodeKind::FunctionType)
-           && !t->children.empty()
-           && t->children[0]) {
+               || t->kind == NodeKind::FunctionType
+               || (t->kind == NodeKind::QualifiedType
+                   && t->children[0]->kind == NodeKind::PointerType))) {
         t = t->children[0].get();
     }
     return t;
@@ -293,7 +299,61 @@ public:
                                 || trailer->kind == NodeKind::BracketGroup);
             }
         }
+        // #2781 — a post-comma declarator whose ptr-operator carries a
+        // cv-qualifier: `int q = 42, *const p = &q;`. `unary-prefix`
+        // cannot fold `*const p` (the `const` sits between the `*` and
+        // its would-be operand), so the run arrives as raw `*` / cv
+        // tokens, and nothing to its left is a type for `pointer-type`
+        // or `qualified-type-const` to grow from. Collect the run here
+        // and build the pointer layers in this same firing, as the
+        // folded silhouettes above are rebuilt. What FOLLOWS the run
+        // may meanwhile have folded as an expression — there is no
+        // type to its left either — so the tail is a NameRef, a
+        // #489 folded declarator (`*const *p`), an `=` BinaryOp over
+        // one of those (`*const p = &q, …`), or any of these swallowed
+        // by `expr-stmt` when it is the last declarator.
+        std::vector<std::size_t> cv_run;  // raw indices, source order
+        std::size_t cv_tail_idx = SIZE_MAX;
+        if (decl_scope && is_punct(next_name, PunctuatorId::Star)) {
+            bool saw_cv = false;
+            for (long off = 1;; ++off) {
+                const std::size_t at = index_alive_offset(p, comma_idx, off);
+                if (at == static_cast<std::size_t>(-1)) {
+                    cv_run.clear();
+                    break;
+                }
+                const Node* n = p.children[at].get();
+                if (is_punct(n, PunctuatorId::Star)) {
+                    cv_run.push_back(at);
+                    continue;
+                }
+                if (is_kw(n, KeywordId::Const) || is_kw(n, KeywordId::Volatile)) {
+                    saw_cv = true;
+                    cv_run.push_back(at);
+                    continue;
+                }
+                const Node* tail = n;
+                if (tail->kind == NodeKind::ExprStmt
+                    && tail->children.size() == 1 && tail->children[0]) {
+                    tail = tail->children[0].get();
+                }
+                if (tail->kind == NodeKind::BinaryOp
+                    && tail->punct_id == PunctuatorId::Assign
+                    && tail->children.size() == 2
+                    && tail->children[0] && tail->children[1]) {
+                    tail = tail->children[0].get();
+                }
+                if (saw_cv && is_folded_declarator(tail)) {
+                    cv_tail_idx = at;
+                } else {
+                    cv_run.clear();
+                }
+                break;
+            }
+        }
+
         if (next_name->kind != NodeKind::NameRef
+            && cv_tail_idx == SIZE_MAX
             && !next_is_folded_declarator
             && !next_is_paren_declarator
             && !next_is_direct_init
@@ -461,6 +521,42 @@ public:
             rebuild_declarator(*base_type, std::move(decl_node),
                                cloned, rebuilt_name);
             last_idx = decl_idx;
+        } else if (cv_tail_idx != SIZE_MAX) {
+            // #2781 — wrap the base left to right, the nesting
+            // `pointer-type` + `qualified-type-const` give the leading
+            // declarator: `* const * volatile` is
+            // `QualifiedType(volatile, PointerType(QualifiedType(const,
+            // PointerType(base))))`.
+            NodePtr ty = deep_copy(*base_type);
+            for (std::size_t at : cv_run) {
+                const Node& tok = *p.children[at];
+                const bool star = is_punct(&tok, PunctuatorId::Star);
+                auto wrap = fresh(star ? NodeKind::PointerType
+                                       : NodeKind::QualifiedType,
+                                  *ty, tok);
+                if (!star) wrap->keyword_id = tok.keyword_id;
+                wrap->children.push_back(std::move(ty));
+                ty = std::move(wrap);
+            }
+            NodePtr tail = std::move(p.children[cv_tail_idx]);
+            if (tail->kind == NodeKind::ExprStmt) {
+                rebuilt_semi = fresh(NodeKind::TokenPunct, *tail, *tail);
+                rebuilt_semi->punct_id = PunctuatorId::Semicolon;
+                hoist_child(tail, 0);
+            }
+            NodePtr init;
+            if (tail->kind == NodeKind::BinaryOp) {
+                // Hand `Name = Init` back raw, the shape `var-decl` and
+                // this rule take after a type.
+                auto eq = fresh(NodeKind::TokenPunct, *tail, *tail);
+                eq->punct_id = PunctuatorId::Assign;
+                init = std::move(tail->children[1]);
+                hoist_child(tail, 0);
+                unfolded.push_back(std::move(eq));
+                unfolded.push_back(std::move(init));
+            }
+            rebuild_declarator(*ty, std::move(tail), cloned, rebuilt_name);
+            last_idx = cv_tail_idx;
         } else if (next_is_direct_init) {
             // The later declarator can fold as a call before its shared
             // declaration type is replayed, especially inside if-init.

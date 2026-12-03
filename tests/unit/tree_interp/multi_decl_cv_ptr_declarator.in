@@ -1,0 +1,36 @@
+// #2781 — a declarator after the first in an init-declarator-list whose
+// ptr-operator carries a cv-qualifier (`*const p`, `*volatile p`,
+// `*const *const pp`) folds into the declaration, and a cv-qualified
+// pointer in the FIRST declarator does not leak into the later ones
+// (`int *const p = &q, r = 42;` declares an `int` r).
+int g = 42, *const gp = &g;
+const int cg = 40, *const cgp = &cg, *volatile vp = &cg;
+
+struct S {
+  int a, *const p, * const * volatile pp;
+  S(int* x) : a(1), p(x), pp(&p) {}
+};
+
+int main() {
+  int q = 42, *const p = &q;
+  if (*p != 42) return 50;                       // 50: the issue's repro
+  int *const p1 = &q, *const r1 = p1;
+  if (*r1 != 42) return 51;                      // 51: two `*const` declarators
+  const int *p2 = &q, *const r2 = p2;
+  if (!__is_same(decltype(r2), const int* const)) return 52;  // 52: base keeps its const
+  int x = 1, &rx = x, *const p3 = &rx;
+  if (*p3 != 1) return 53;                       // 53: after a reference declarator
+  int *const p4 = &q, r4 = 7;
+  if (!__is_same(decltype(r4), int) || r4 != 7) return 54;    // 54: no leak of `*const`
+  int y = 1, * const * const pp = &p, z = 2;
+  if (**pp + y + z != 45) return 55;             // 55: `*const *const`, mid-list
+  int w = 0, *volatile vp2{&q};
+  if (*vp2 != 42 || w != 0) return 56;           // 56: `*volatile`, brace init
+  int u = 0, *const a[2] = {&q, &u};
+  if (*a[0] != 42 || *a[1] != 0) return 57;      // 57: array of const pointers
+  if (*gp != 42 || *cgp != 40 || *vp != 40) return 58;  // 58: namespace scope
+  S s(&q);
+  if (**s.pp != 42) return 59;                   // 59: class-scope member list
+  if (int i = 3, *const pi = &i; *pi != 3) return 60;   // 60: if init-statement
+  return 42;
+}
