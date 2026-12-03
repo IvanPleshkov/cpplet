@@ -1,0 +1,52 @@
+// #2785 — a class assignment whose selected function is the implicitly
+// declared copy / move assignment is typed `X&`, the type of that call:
+// beside a declared `operator=` template it beats (a tie, and a
+// non-template wins, [over.match.best]/2.4), and reached through a
+// converting constructor (`p = k` with `P(K)`), where the resolver
+// leaves the node unpinned and nothing used to type it.
+template<class A, class B> struct same { static const bool value = false; };
+template<class A> struct same<A, A> { static const bool value = true; };
+
+struct V {
+    int k = 0;
+    template<class T> long operator=(const T&) { return 1; }
+};
+
+struct K {};
+struct P {
+    int v = 0;
+    P() = default;
+    P(K) : v(42) {}
+};
+
+int main() {
+    V v, v2;
+    v2.k = 42;
+    // 50: the implicit copy assignment wins over the template
+    if (!same<decltype(v = v2), V&>::value) return 50;
+    // 51: the same through the builtin trait
+    if (!__is_same(decltype(v = v2), V&)) return 51;
+    // 52: a binding to the result names the left operand
+    auto&& r = (v = v2);
+    if (r.k != 42 || &r != &v) return 52;
+    // 53: `auto` deduces the class, not the template's `long`
+    auto a = (v = v2);
+    if (!__is_same(decltype(a), V)) return 53;
+    // 54: the template still wins where it is better (an `int` operand)
+    if (!same<decltype(v = 5), long>::value) return 54;
+    if ((v = 5) != 1) return 55;
+
+    P p;
+    K k;
+    // 56: the implicit assignment through `P(K)` is `P&`
+    if (!same<decltype(p = k), P&>::value) return 56;
+    // 57: the same through the builtin trait
+    if (!__is_same(decltype(p = k), P&)) return 57;
+    // 58: a binding to the result names `p`, assigned from `P(k)`
+    auto&& q = (p = k);
+    if (q.v != 42 || &q != &p) return 58;
+    // 59: through a non-class operand too (`P(K)` only takes a `K`)
+    P p2;
+    if (!__is_same(decltype(p2 = K{}), P&)) return 59;
+    return 42;
+}

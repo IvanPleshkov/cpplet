@@ -21014,13 +21014,20 @@ bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st,
     return adl_lookup_functions(name, associated.namespaces, associated.classes).empty();
 }
 
-ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
+// The comparison behind `pick_implicit_assignment` and
+// `select_implicit_assignment`. A null `selected` means no declared
+// `operator=` of the receiver's class is viable, so the implicit copy /
+// move assignment is the whole candidate set ([over.match.oper]/3: an
+// assignment has no non-member candidate, and [over.match.oper]/7
+// keeps a class left operand out of the built-in ones).
+static ImplicitAssignmentPick pick_implicit_assignment_among(const Node& expr,
     const Declaration* selected, SymbolTable& st, const Scope* scope) {
     if (expr.kind != NodeKind::BinaryOp || expr.punct_id != PunctuatorId::Assign
-        || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]
-        || !selected) return {};
+        || expr.children.size() != 2 || !expr.children[0] || !expr.children[1])
+        return {};
     const Declaration* competing = selected;
-    if (competing->specialization_of && competing->specialization_of->is_template)
+    if (competing && competing->specialization_of
+        && competing->specialization_of->is_template)
         competing = competing->specialization_of;
     // #1905 — a NON-template `operator=` competes too: the implicitly
     // declared copy / move assignment is a candidate beside every
@@ -21040,8 +21047,18 @@ ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
     // with `B::operator=(bool)` and a `D : B` that has `operator bool`
     // is the implicit copy (a standard conversion beats a user-defined
     // one, [over.ics.rank]/2.1). `pick_best` below ranks the binding.
-    const Declaration* rhs_cls = rhs ? class_decl_for_type(*rhs, st, scope, registry) : nullptr;
-    if (!cls || !rhs_cls || (rhs_cls != cls && !is_derived_from(rhs_cls, cls))) return {};
+    //
+    // #2785 — with NO declared candidate the right operand may be of
+    // any type: `p = k` with a converting `P(K)` reaches the implicit
+    // `const P&` / `P&&` through that user-defined conversion
+    // ([over.best.ics]/4 allows it for an assignment operand), and
+    // `pick_best` ranks it. Beside a declared candidate the class gate
+    // stays: there the comparison decides which function RUNS.
+    if (!cls || !rhs) return {};
+    if (competing) {
+        const Declaration* rhs_cls = class_decl_for_type(*rhs, st, scope, registry);
+        if (!rhs_cls || (rhs_cls != cls && !is_derived_from(rhs_cls, cls))) return {};
+    }
     const auto signatures = semantics::implicit_assignment_signatures(cls, st);
     if (!signatures.known) return {};
     if (!signatures.copy_present && !signatures.move_present)
@@ -21096,7 +21113,8 @@ ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
     copy.ast_node = copy_ast.get();
     move.ast_node = move_ast.get();
     copy.is_deleted = signatures.copy_deleted;
-    std::vector<const Declaration*> candidates{competing};
+    std::vector<const Declaration*> candidates;
+    if (competing) candidates.push_back(competing);
     if (signatures.copy_present) candidates.push_back(&copy);
     if (signatures.move_present) candidates.push_back(&move);
     PickProbe probe;
@@ -21106,6 +21124,43 @@ ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
     if (pick.concrete == &copy) return {ImplicitAssignmentPick::Copy, copy.is_deleted, true};
     if (pick.concrete == &move) return {ImplicitAssignmentPick::Move, false, true};
     return {ImplicitAssignmentPick::None, false, true};
+}
+
+ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
+    const Declaration* selected, SymbolTable& st, const Scope* scope) {
+    if (!selected) return {};
+    return pick_implicit_assignment_among(expr, selected, st, scope);
+}
+
+ImplicitAssignmentPick select_implicit_assignment(const Node& expr,
+    SymbolTable& st, const Scope* scope) {
+    if (!scope || expr.resolved_decl || expr.kind != NodeKind::BinaryOp
+        || expr.punct_id != PunctuatorId::Assign || expr.children.size() != 2
+        || !expr.children[0] || !expr.children[1]) return {};
+    // `pick_best` types the right operand, which may hold another
+    // class assignment; the same bound `assignment_provably_deleted`
+    // keeps.
+    static thread_local int depth = 0;
+    if (depth >= 8) return {};
+    struct Guard { int& depth; explicit Guard(int& d) : depth(d) { ++depth; }
+                   ~Guard() { --depth; } } guard(depth);
+    const InstanceRegistry* registry = st.instance_registry();
+    NodePtr lhs = infer_operand_type(*expr.children[0], st, scope, registry);
+    // The implicit assignment is a non-const, non-volatile member: a
+    // cv-qualified receiver does not bind its implicit object parameter.
+    if (!lhs || value_category::is_cv_qualified_type(lhs.get(), KeywordId::Const, {})
+        || value_category::is_cv_qualified_type(lhs.get(), KeywordId::Volatile, {}))
+        return {};
+    if (!class_decl_for_type(*lhs, st, scope, registry)) return {};
+    // The declared half: the member ranker's winner among the class's
+    // own `operator=` (a template's primary when it was not
+    // materialised). An undecided or ambiguous declared set is no proof.
+    PickProbe probe;
+    const Declaration* selected = nullptr;
+    (void)try_member_operator(st, {expr.children[0].get(), expr.children[1].get()},
+        scope, "operator=", nullptr, nullptr, &probe, &selected, registry);
+    if (probe.undecided || probe.ambiguous) return {};
+    return pick_implicit_assignment_among(expr, selected, st, scope);
 }
 
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope) {

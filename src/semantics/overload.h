@@ -605,6 +605,17 @@ struct ImplicitAssignmentPick {
 ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
     const Declaration* selected, SymbolTable& st, const Scope* scope);
 
+// #2785 — the same comparison for an UNPINNED class assignment `x = y`,
+// selecting the declared half itself (the member ranker's winner among
+// the class's `operator=`, or none) at the use site `scope`: Copy / Move
+// when the implicit copy / move assignment is the function the
+// expression calls — beside a declared `operator=` it beats, or alone,
+// reached through a converting constructor (`p = k` with `P(K)`). None
+// for a pinned node, no scope, a cv-qualified receiver, an undecided or
+// ambiguous declared set, or a declared winner.
+ImplicitAssignmentPick select_implicit_assignment(const Node& expr,
+    SymbolTable& st, const Scope* scope);
+
 // #2509 — the user-declared candidates of an operator expression `@x` /
 // `x @ y` ([over.match.oper]/3.1-3.2), assembled by the SAME lookup the
 // operator resolution runs: the first operand's class (and bases) members

@@ -4281,6 +4281,8 @@ static NodePtr object_call_operator_type(const Declaration& op_decl,
     return nullptr;
 }
 
+static NodePtr class_assignment_result_type(const Node& expr, const NodePtr& l);
+
 // #2741 — the type of an unpinned `x = y` whose left operand is of
 // class type X when the implicitly-declared copy / move assignment is
 // PROVABLY the selected function: no user-declared `operator=` of X (or
@@ -4356,6 +4358,14 @@ static NodePtr implicit_class_assignment_type(const Node& expr,
     } else {
         return nullptr;
     }
+    return class_assignment_result_type(expr, l);
+}
+
+// The type of a class assignment that calls the implicitly-declared
+// copy / move assignment `X& X::operator=(…)`: `X&`, an lvalue naming
+// the left operand (typed `l`). Null for a malformed reference.
+static NodePtr class_assignment_result_type(const Node& expr, const NodePtr& l) {
+    if (!l) return nullptr;
     if (l->kind == NodeKind::ReferenceType) {
         if (l->children.size() != 1 || !l->children[0]) return nullptr;
         if (l->punct_id == PunctuatorId::Amp) return deep_copy(*l);
@@ -5011,6 +5021,35 @@ NodePtr infer_type(const Node& expr,
                         reduce_inferred_operand_type(rt, st);
                     }
                     return rt;
+                }
+            }
+            // #2785 — an UNPINNED class assignment whose selected
+            // function is the implicitly-declared copy / move
+            // assignment ([class.copy.assign]/2-4) is a call to
+            // `X& X::operator=(…)`, typed `X&`. The operator resolution
+            // leaves exactly that node unpinned, and two shapes were
+            // typed as another function or as nothing: beside a
+            // declared `operator=` it beats (`template<class T> long
+            // operator=(const T&)` against `v = v2` — tied, and a
+            // non-template wins, [over.match.best]/2.4), the member
+            // arm below answered the template's `long`; reached
+            // through a converting constructor (`p = k` with `P(K)`),
+            // nothing answered. Both ask the one comparison the
+            // resolver and the lowering run (`pick_implicit_assignment`).
+            if (expr.kind == NodeKind::BinaryOp
+                && expr.punct_id == PunctuatorId::Assign
+                && !expr.resolved_decl && expr.children.size() == 2
+                && expr.children[0] && expr.children[1]) {
+                const Scope* sc = scope ? scope
+                    : t_unevaluated_operand ? t_unevaluated_operand->scope()
+                    : nullptr;
+                const ImplicitAssignmentPick implicit =
+                    select_implicit_assignment(expr, st, sc);
+                if (implicit.kind != ImplicitAssignmentPick::None
+                    && !implicit.is_deleted) {
+                    if (NodePtr t = class_assignment_result_type(
+                            expr, infer_type(*expr.children[0], st, sc, registry)))
+                        return t;
                 }
             }
             // w118 r4 (#2136) — an UNPINNED operator over a class
