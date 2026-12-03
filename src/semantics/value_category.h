@@ -202,6 +202,7 @@ inline const Node* decl_return_slot(const Declaration& d) {
 // historical prvalue answer — so `d = fp()` no longer reads the
 // `M&`-returning call as a prvalue and MOVES out of the referent.
 inline const Node* alias_hop_through_pin(const Node* t);
+inline const Node* function_type_return_slot(const Node* t);
 inline const Node* callee_variable_return_slot(const Declaration& d) {
     const Node* t = nullptr;
     if (d.ast_node
@@ -210,6 +211,14 @@ inline const Node* callee_variable_return_slot(const Declaration& d) {
         && !d.ast_node->children.empty()) {
         t = d.ast_node->children[0].get();
     }
+    return function_type_return_slot(t);
+}
+
+// The return type of the function type the TYPE node `t` denotes —
+// walked through cv, `*` / `&` and PINNED alias hops down to its
+// FunctionType, whose first child is the return type. Anything else (a
+// class type, an unpinned spelling) has none: null.
+inline const Node* function_type_return_slot(const Node* t) {
     for (int hops = 0; t && hops < 16; ++hops) {
         if (t->kind == NodeKind::FunctionType) {
             return t->children.empty() ? nullptr : t->children[0].get();
@@ -224,6 +233,52 @@ inline const Node* callee_variable_return_slot(const Declaration& d) {
         t = alias_hop_through_pin(t);
     }
     return nullptr;
+}
+
+// #2789 — true iff the CallExpr `e` calls through the RESULT of another
+// call (`chooser()()` with `int& (*chooser())()`, `(mk())()`): `e` is
+// unpinned and its callee, through parentheses, is itself a CallExpr.
+// Then the called function is the one that result points or refers to,
+// and the outer call's category is THAT function type's return type
+// ([expr.call]/14) — `slot` receives it, or null when the inner call's
+// result type does not reduce to a function type (a functor, an
+// unpinned spelling: the historical prvalue answer). The inner call's
+// own pin is the wrong declaration to read: `chooser` returns a
+// pointer, so the outer call read as a prvalue, `k(chooser()())` picked
+// `k(int&&)` and `d = chooser()()` MOVED out of the live referent.
+inline bool call_through_call_result(const Node& e, const Node*& slot) {
+    slot = nullptr;
+    if (e.kind != NodeKind::CallExpr || e.resolved_decl
+        || e.children.empty() || !e.children[0]) {
+        return false;
+    }
+    const Node* c = e.children[0].get();
+    while (c && c->kind == NodeKind::ParenExpr && !c->children.empty()) {
+        c = c->children[0].get();
+    }
+    if (!c || c->kind != NodeKind::CallExpr) return false;
+    // The inner call's declared return type: through its own nested
+    // call, or through its pin — the call node's, else its callee's (a
+    // member-access callee's member name), exactly as the category arm
+    // of `is_lvalue_expr_shape` reads it.
+    const Node* inner = nullptr;
+    if (!call_through_call_result(*c, inner)) {
+        const Declaration* d = c->resolved_decl;
+        if (!d && !c->children.empty() && c->children[0]) {
+            const Node& callee = *c->children[0];
+            d = callee.resolved_decl;
+            if (!d && callee.kind == NodeKind::MemberAccess
+                && callee.children.size() == 2 && callee.children[1]) {
+                d = callee.children[1]->resolved_decl;
+            }
+        }
+        if (d && d->ast_node) {
+            inner = d->kind == DeclKind::Variable
+                ? callee_variable_return_slot(*d) : decl_return_slot(*d);
+        }
+    }
+    slot = function_type_return_slot(inner);
+    return true;
 }
 
 // True iff `t` is an lvalue-reference type node (`T&`, not `T&&`).
@@ -505,7 +560,11 @@ inline bool is_const_qualified_expr_shape(
         case NodeKind::CallExpr: {
             // Read the const off the callee's declared return type,
             // the same pin `is_lvalue_expr_shape` uses for the
-            // value-category half.
+            // value-category half — #2789: through a call's RESULT, its
+            // function type's return.
+            if (const Node* via = nullptr; call_through_call_result(e, via)) {
+                return is_const_qualified_type(via, reduce);
+            }
             const Declaration* d = e.resolved_decl;
             if (!d && !e.children.empty() && e.children[0]) {
                 d = e.children[0]->resolved_decl;
@@ -757,7 +816,12 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // The call node itself is usually pinned; when it is not,
             // fall back to the callee child, and through a member-access
             // callee to its member name. An unresolved callee keeps the
-            // historical prvalue answer.
+            // historical prvalue answer. #2789 — a callee that is itself
+            // a call is read through its RESULT's function type.
+            if (const Node* via = nullptr; call_through_call_result(e, via)) {
+                return is_lvalue_ref_type(via) || decltype_names_lvalue_ref(via)
+                    || return_type_category(via) == OpCallCategory::LValue;
+            }
             const Declaration* d = e.resolved_decl;
             if (!d && !e.children.empty() && e.children[0]) {
                 d = e.children[0]->resolved_decl;
@@ -1002,6 +1066,10 @@ inline bool is_rvalue_expr_shape_proven(const Node& e) {
             return !e.children.empty() && e.children[0]
                 && is_rvalue_expr_shape_proven(*e.children[0]);
         case NodeKind::CallExpr: {
+            // #2789 — through a call's RESULT: its function type's return.
+            if (const Node* via = nullptr; call_through_call_result(e, via)) {
+                return rvalue_type(via);
+            }
             const Declaration* d = e.resolved_decl;
             if (!d && !e.children.empty() && e.children[0]) {
                 d = e.children[0]->resolved_decl;

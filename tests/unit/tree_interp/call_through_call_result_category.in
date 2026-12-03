@@ -1,0 +1,70 @@
+// #2789 — a call through a function pointer RETURNED BY A CALL has the
+// value category of that pointer's function type's return type
+// ([expr.call]/14): `chooser()()` with `int& (*chooser())()` is an
+// lvalue. cpplet read the inner call's pin (`chooser`, which returns a
+// pointer) and called the outer call a prvalue: `k(chooser()())` picked
+// `k(int&&)` and `d = chooser()()` MOVED out of the referent.
+int k(int&) { return 1; }
+int k(int&&) { return 2; }
+int c(const int&) { return 1; }
+int c(int&) { return 2; }
+
+int g = 7;
+int& getl() { return g; }
+int getv() { return 9; }
+int&& getx() { return static_cast<int&&>(g); }
+const int& getc() { return g; }
+
+int& (*chooser())() { return getl; }
+int (*vchooser())() { return getv; }
+int&& (*xchooser())() { return getx; }
+const int& (*cchooser())() { return getc; }
+
+using LFn = int& (*)();
+LFn achooser() { return getl; }
+
+int& (&rchooser())() { return getl; }
+
+// A pointer returned by a call that itself came from a pointer returned
+// by a call.
+int& (*(*chooser2())())() { return chooser; }
+
+struct Tr {
+  int v;
+  Tr(int x) : v(x) {}
+  Tr(const Tr& o) : v(o.v) {}
+  Tr(Tr&& o) : v(o.v) { o.v = -1; }
+  Tr& operator=(const Tr& o) = default;
+  Tr& operator=(Tr&& o) { v = o.v; o.v = -1; return *this; }
+};
+Tr gt{7};
+Tr& gettr() { return gt; }
+Tr& (*trchooser())() { return gettr; }
+
+struct H {
+  int& (*get())() { return getl; }
+};
+
+int main() {
+  if (k(chooser()()) != 1) return 50;        // lvalue: k(int&)
+  if (k(vchooser()()) != 2) return 51;       // prvalue: k(int&&)
+  if (k(xchooser()()) != 2) return 52;       // xvalue: k(int&&)
+  if (k(achooser()()) != 1) return 53;       // through a pointer alias
+  if (k(rchooser()()) != 1) return 54;       // through a returned reference
+  if (k((chooser())()) != 1) return 55;      // parenthesised callee
+  if (k(chooser2()()()) != 1) return 56;     // two levels deep
+  H h;
+  if (k(h.get()()) != 1) return 57;          // member function returns it
+  if (c(cchooser()()) != 1) return 58;       // const int&: c(const int&)
+  if (c(chooser()()) != 2) return 59;        // int&: c(int&)
+
+  Tr d{0};
+  d = trchooser()();                         // copy-assigns, never moves
+  if (gt.v != 7 || d.v != 7) return 60;
+  Tr e(trchooser()());                       // copy-constructs
+  if (gt.v != 7 || e.v != 7) return 61;
+
+  chooser()() = 11;                          // assignable lvalue
+  if (g != 11) return 62;
+  return 42;
+}

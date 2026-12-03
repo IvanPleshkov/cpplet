@@ -5266,12 +5266,16 @@ refbind::Category proven_rvalue_category(const Node& arg,
         // rvalue shape is a prvalue.
         const Node* t = nullptr;
         if (e->kind == NodeKind::CallExpr) {
-            const Declaration* d = e->resolved_decl;
-            if (!d && !e->children.empty() && e->children[0]) {
-                d = e->children[0]->resolved_decl;
-            }
-            if (d && d->kind == DeclKind::Function && d->ast_node) {
-                t = value_category::decl_return_slot(*d);
+            // #2789 — a call through a call's RESULT reads that
+            // result's function type, never the inner call's pin.
+            if (!value_category::call_through_call_result(*e, t)) {
+                const Declaration* d = e->resolved_decl;
+                if (!d && !e->children.empty() && e->children[0]) {
+                    d = e->children[0]->resolved_decl;
+                }
+                if (d && d->kind == DeclKind::Function && d->ast_node) {
+                    t = value_category::decl_return_slot(*d);
+                }
             }
         } else if ((e->kind == NodeKind::NamedCast
                     || e->kind == NodeKind::CastExpr)
