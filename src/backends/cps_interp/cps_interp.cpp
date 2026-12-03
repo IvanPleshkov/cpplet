@@ -723,6 +723,15 @@ void layout_frame_record(const Module& m, const Function& fn) {
         if (TypePtr st = frame_slot_type(m, pp.get(), true))
             frame_add(m, pp.get(), st, &fn, off, al);
     }
+    // #2689 — the `__most_derived` flag of a constructor / destructor is
+    // a hidden parameter: `call_function` stores it at entry, before the
+    // body, so it too is bound for the whole activation. A destructor
+    // body with an early exit keeps its member / base / VIRTUAL-base tail
+    // as its wrapping Block's cleanup, and `cleanup_target` of the
+    // virtual-base step `if (__most_derived) { ~V(); }` is this flag:
+    // read as an ordinary local, no declaration of it was ever reached,
+    // `cleanup_live` said "never built" and `~V` was skipped.
+    if (fn.most_derived_local) fn.most_derived_local->frame_param = true;
     for (const auto& l : fn.locals)
         if (TypePtr st = frame_slot_type(m, l.get(), false))
             frame_add(m, l.get(), st, &fn, off, al);

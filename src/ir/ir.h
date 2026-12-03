@@ -1497,6 +1497,8 @@ struct Variable {
     mutable TypePtr frame_type = nullptr;
     mutable bool frame_binding = false;
     // A parameter of its frame record: bound for the whole activation.
+    // Also set on a function's hidden `__most_derived` local (#2689),
+    // which call_function stores at entry like a parameter.
     mutable bool frame_param = false;
     // NOTE: there is deliberately no `is_rvalue_ref_param` here any
     // more (it existed for #466). A parameter's `T&` vs `T&&` form

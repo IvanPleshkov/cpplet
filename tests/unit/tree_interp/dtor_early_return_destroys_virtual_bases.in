@@ -1,0 +1,58 @@
+// #2689 — [class.dtor]/13: a `return` in a destructor body ends the body,
+// and the complete-object destructor still destroys the VIRTUAL bases
+// afterwards. A body with an early exit (or with top-level automatic
+// objects) is wrapped as `Block { body ; cleanup: tail }`, and the
+// virtual-base step of that tail is `if (__most_derived) { ~V(); }`,
+// whose condition variable was never "constructed here" — so the
+// interpreter skipped it.
+int vdtor = 0, mdtor = 0, ldtor = 0;
+struct V { ~V() { ++vdtor; } };
+struct M { ~M() { ++mdtor; } };
+struct L { ~L() { ++ldtor; } };
+struct B : V { M m; ~B() { if (vdtor >= 0) return; } };
+struct A : virtual V { M m; ~A() { if (vdtor >= 0) return; } };
+
+// Diamond: the early exit is in the MOST-DERIVED class's destructor.
+struct DA : virtual V { ~DA() {} };
+struct DB : virtual V {};
+struct DC : DA, DB { ~DC() { if (vdtor >= 0) return; } };
+
+// Early exit in a base's destructor only: V destroyed once, by ~EC.
+struct EA : virtual V { ~EA() { if (vdtor >= 0) return; } };
+struct EB : virtual V {};
+struct EC : EA, EB { ~EC() {} };
+
+// Early exits at both levels: still exactly once.
+struct FC : EA, EB { ~FC() { if (vdtor >= 0) return; } };
+
+// A top-level automatic object in the body (wrapped the same way).
+struct G : virtual V { ~G() { L l; } };
+
+// A virtual destructor reached through a base pointer.
+struct PB { virtual ~PB() {} };
+struct PD : PB, virtual V { ~PD() override { if (vdtor >= 0) return; } };
+
+int main() {
+  { B b; }
+  if (vdtor != 1 || mdtor != 1) return 50;      // non-virtual base
+  { A a; }
+  if (mdtor != 2) return 51;                    // member
+  if (vdtor != 2) return 52;                    // virtual base
+  vdtor = 0;
+  { DC c; }
+  if (vdtor != 1) return 53;                    // diamond, early return in most-derived
+  vdtor = 0;
+  { EC c; }
+  if (vdtor != 1) return 54;                    // early return in a base only
+  vdtor = 0;
+  { FC c; }
+  if (vdtor != 1) return 55;                    // early returns at both levels
+  vdtor = 0;
+  { G g; }
+  if (vdtor != 1 || ldtor != 1) return 56;      // body-level automatic object
+  vdtor = 0;
+  PB* p = new PD;
+  delete p;
+  if (vdtor != 1) return 57;                    // virtual dtor through a base pointer
+  return 42;
+}
