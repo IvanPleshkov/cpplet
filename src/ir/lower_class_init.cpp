@@ -1022,13 +1022,15 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     // which is what makes it the active member — the same shape a
     // plain `u.d = 2.5` store leaves in the shared slot (#675).
     auto own_idx_by_name = [&](std::string_view nm,
-                               TypePtr& out_type) -> std::size_t {
+                               TypePtr& out_type,
+                               std::size_t& out_field) -> std::size_t {
         std::size_t k = 0;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
             if (i >= cls->field_origin.size()
                 || cls->field_origin[i] != cls) continue;
             if (cls->fields[i].name == nm) {
                 out_type = cls->fields[i].type;
+                out_field = i;
                 if (!cls->is_union_shadow_slot(i)) return k;
                 // Shadow member: count the positions up to its
                 // representative instead.
@@ -1051,12 +1053,13 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         if (!elem) continue;
         std::size_t slot;
         TypePtr slot_type = nullptr;
+        std::size_t named_field = SIZE_MAX;
         const Node* val_ast = elem.get();
         if (elem->kind == NodeKind::DesignatedInit) {
             if (elem->children.size() < 2) return nullptr;
             const Node& fname = *elem->children[0];
             if (fname.kind != NodeKind::NameRef) return nullptr;
-            slot = own_idx_by_name(fname.text, slot_type);
+            slot = own_idx_by_name(fname.text, slot_type, named_field);
             if (slot == SIZE_MAX) return nullptr;
             val_ast = elem->children[1].get();
         } else {
@@ -1070,6 +1073,11 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                                                                     ? own_field_index[slot]
                                                                     : SIZE_MAX));
         if (!arg_irs[slot]) return nullptr;
+        // #2431 — a designator naming a union member other than its
+        // group's first: record WHICH member this element initialises
+        // (`IrNodePayload::union_member`); the executor stores through it.
+        if (named_field != SIZE_MAX && cls->is_union_shadow_slot(named_field))
+            arg_irs[slot]->union_member = static_cast<std::int32_t>(named_field);
     }
     // [dcl.init.aggr]/5 — an OMITTED element with no default member
     // initializer is copy-initialised from an empty list, which for a

@@ -1252,6 +1252,15 @@ struct IrNodePayload {
     // class has base slots carrying state (#667); the interpreter's
     // `assemble_construct` reads it to place the children.
     bool construct_covers_bases = false;
+    // #2431 — on a CHILD of an aggregate `Construct` whose element is a
+    // union group (one element however many members, #675): the field
+    // index of the member it initialises, recorded where the lowering
+    // knows it — a designator naming a member other than the group's
+    // first (`U{.d = 2.5}`). -1 (every other node): the slot's own field,
+    // i.e. the group's FIRST member ([dcl.init.aggr]/16), the value
+    // converted to its type on the store. The executor stores through it
+    // (`assemble_construct`); it never infers the member from the value.
+    std::int32_t union_member = -1;
     // #1050 — on an `Assign` whose LHS is a class object: the ownership
     // funnel's assignment leg (`Lowerer::own_assign_trivial`,
     // lower_byval.cpp) decided that the class's selected copy / move

@@ -1,0 +1,58 @@
+// #2431 gap 2 — a union is ONE aggregate element: a designated
+// initializer names the member it initialises (`U{.d = 2.5}` makes `d`
+// active, [dcl.init.aggr]/3.1, [class.union]/2), and a positional one
+// initialises the FIRST member, its value converted to that member's type
+// ([dcl.init.aggr]/16). The aggregate prvalue stored a designated value
+// through the first member (an `int` 2), so `.d`'s bytes were never
+// written and reading it trapped. The lowering now RECORDS which member a
+// designated element initialises (`IrNodePayload::union_member`); the
+// member is never inferred from the value's type, which would put the
+// positional `char` of `UC{ch}` into `c` and leave `i` unwritten.
+union U { int i; double d; };
+union W { char c; long long l; };
+struct P { short a; short b; };
+union Q { int i; P p; };
+union UC { int i; char c; };
+union U4 { int i; short s; };
+union U5 { long l; int i; };
+union U6 { unsigned u; unsigned char uc; };
+struct S { int tag; UC u; };
+struct DU { int tag; union { int i; double d = 2.5; }; int z; };
+
+int main() {
+    U ud = U{.d = 2.5};
+    if (ud.d != 2.5) return 50;                      // 50: named double member
+    U ui = U{.i = 7};
+    if (ui.i != 7) return 51;                        // 51: the first member
+    W w = W{.l = 0x123456789LL};
+    if (w.l != 0x123456789LL) return 52;             // 52: a wider member
+    Q q = Q{.p = {4, 5}};
+    if (q.p.a != 4 || q.p.b != 5) return 53;         // 53: a class member
+    Q q2 = Q{.p = P{6, 7}};
+    if (q2.p.a != 6 || q2.p.b != 7) return 54;       // 54: ... from a prvalue
+    U dv{.d = 3.5};
+    if (dv.d != 3.5) return 55;                      // 55: the declaration spelling
+    char ch = 'a';
+    UC uc = UC{ch};
+    if (uc.i != 97) return 56;                       // 56: positional char -> first member int
+    short sv = 5;
+    U4 a = U4{sv};
+    if (a.i != 5) return 57;                         // 57: positional short -> int
+    int iv = 6;
+    U5 b = U5{iv};
+    if (b.l != 6) return 58;                         // 58: positional int -> long
+    unsigned char uv = 7;
+    U6 c = U6{uv};
+    if (c.u != 7) return 59;                         // 59: positional uchar -> unsigned
+    UC d1{ch};
+    if (d1.i != 97) return 60;                       // 60: declaration, positional
+    UC d2 = {ch};
+    if (d2.i != 97) return 61;                       // 61: copy-list, positional
+    S s{1, {ch}};
+    if (s.tag != 1 || s.u.i != 97) return 62;        // 62: nested union element
+    UC dc = UC{.c = 'z'};
+    if (dc.c != 'z') return 63;                      // 63: designated non-first char
+    DU du = DU{7};
+    if (du.d != 2.5 || du.z != 0) return 64;         // 64: the group's NSDMI names its member
+    return 42;
+}

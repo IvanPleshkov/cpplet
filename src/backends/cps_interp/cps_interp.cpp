@@ -5028,6 +5028,26 @@ private:
             }
             store_object(fd.type, fa, fv);
         };
+        // #2431 gap 2 — the member a supplied element `v` (a pointer into
+        // `childVals`) initialises: a union group is ONE element, and the
+        // lowering RECORDS which member its child initialises
+        // (`IrNodePayload::union_member`: the one a designator names); with
+        // no record it is the slot itself — the group's first member
+        // ([dcl.init.aggr]/16), the value converted to its type by the
+        // store. Never inferred from the value's type.
+        auto union_target = [&](std::size_t i, const Value* v) -> std::size_t {
+            if (!v || v < childVals.data() || v >= childVals.data() + childVals.size())
+                return i;
+            const IrNode* src = construct_arg(n, static_cast<std::size_t>(v - childVals.data()));
+            if (!src || src->union_member < 0) return i;
+            const std::size_t j = static_cast<std::size_t>(src->union_member);
+            if (j < cls->field_union_rep.size() && i < cls->field_union_rep.size()
+                && cls->field_union_rep[j] == static_cast<int>(i))
+                return j;
+            boom("internal: an aggregate element records union member "
+                 + std::to_string(j) + ", which is not in the group of its slot (#2431)");
+            return i;
+        };
         // A member (or base subobject) the list does not reach and that has
         // no default member initializer: copy-initialised from `{}`
         // ([dcl.init.aggr]/5.2) — value-initialised (zero, then its own
@@ -5069,6 +5089,10 @@ private:
                 const IrNode* own_init =
                     (i < cls->field_init_ir.size() && cls->field_init_ir[i])
                         ? cls->field_init_ir[i].get() : nullptr;
+                // #2431 gap 2 — the member that CARRIES the initializer is
+                // the one it initialises (`union { int i; double d = 2.5; }`
+                // makes `d` active), never the group's first.
+                std::size_t init_member = i;
                 if (!own_init && i < cls->field_union_rep.size()
                     && cls->field_union_rep[i] == static_cast<int>(i)) {
                     for (std::size_t j = i + 1; j < cls->fields.size(); ++j) {
@@ -5078,25 +5102,27 @@ private:
                         if (j < cls->field_init_ir.size()
                             && cls->field_init_ir[j]) {
                             own_init = cls->field_init_ir[j].get();
+                            init_member = j;
                             break;
                         }
                     }
                 }
                 if (supplied) {
-                    store_member(i, std::move(*supplied));   // w61
+                    store_member(union_target(i, supplied), std::move(*supplied));   // w61
                 } else if (by_slot.empty() && own_pos < childVals.size()) {
-                    store_member(i, std::move(childVals[own_pos]));
+                    store_member(union_target(i, &childVals[own_pos]),
+                                 std::move(childVals[own_pos]));
                 } else if (own_init) {
                     // #2300 T7c-2c review r1 F2 — the member is the result
                     // object of its default initializer's producers.
-                    const GuestAddr fat = member_at(i);
-                    const bool bit = cls->fields[i].bit_width >= 0;
+                    const GuestAddr fat = member_at(init_member);
+                    const bool bit = cls->fields[init_member].bit_width >= 0;
                     Machine sub(*this, Nested{});
                     Value fv = sub.eval_standalone(
                         *own_init, cls->field_init_this, &self_at,
-                        bit ? nullptr : &fat, cls->fields[i].type);
+                        bit ? nullptr : &fat, cls->fields[init_member].type);
                     propagate_nested_throw(sub);   // #2508
-                    store_member(i, std::move(fv));
+                    store_member(init_member, std::move(fv));
                 } else {
                     value_init_member(i, /*as_base=*/false);
                 }
