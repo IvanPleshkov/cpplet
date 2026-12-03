@@ -1,0 +1,13 @@
+// #2431 — a class with a user-declared constructor is not an aggregate:
+// when no constructor claims a declaration's initializer, the answer is
+// the block route's refusal (a Placeholder naming the class), never the
+// member-wise aggregate `Construct` the declaration route builds for an
+// aggregate — `X x(cl)` with only `X(int)` must not store the closure
+// into `k` (ill-formed: clang rejects, no conversion to int).
+struct X { int k; X(int kk) : k(kk) {} };
+int main() {
+    int c = 1;
+    auto cl = [c](int v) { return v + c; };
+    X x(cl);
+    return x.k;
+}

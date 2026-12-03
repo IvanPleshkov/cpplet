@@ -25,13 +25,9 @@
     (Local w (Struct W<int>))
     (Body
       (Block
-        (Block
-          (VarDecl a)
-          (ExprStmt
-            (Assign
-              (FieldAccess T.p
-                (VarRef a))
-              (IntConst 6))))
+        (VarDecl a
+          (Construct T
+            (IntConst 6)))
         (VarDecl w)
         (Return
           (BinaryOp Add
@@ -64,14 +60,10 @@
     (Local g (Struct __lambda_3_1))
     (Body
       (Block
-        (Block
-          (VarDecl c)
-          (ExprStmt
-            (Assign
-              (FieldAccess W<int>::Ctx.k
-                (VarRef c))
-              (LValueToRValue
-                (VarRef seed)))))
+        (VarDecl c
+          (Construct W<int>::Ctx
+            (LValueToRValue
+              (VarRef seed))))
         (VarDecl f
           (Construct __lambda_2_0
             (LValueToRValue

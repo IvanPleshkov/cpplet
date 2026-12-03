@@ -25,13 +25,9 @@
     (Local s (Struct Slots<S*>))
     (Body
       (Block
-        (Block
-          (VarDecl a)
-          (ExprStmt
-            (Assign
-              (FieldAccess S.m
-                (VarRef a))
-              (IntConst 3))))
+        (VarDecl a
+          (Construct S
+            (IntConst 3)))
         (VarDecl q
           (UnaryOp AddrOf
             (VarRef a)))

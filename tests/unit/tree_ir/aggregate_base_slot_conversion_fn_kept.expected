@@ -36,43 +36,21 @@
     (Body
       (Block
         (VarDecl q)
-        (Block
-          (VarDecl d1)
-          (ExprStmt
-            (Assign
-              (FieldAccess Base.a
-                (FieldAccess D.Base
-                  (VarRef d1)))
+        (VarDecl d1
+          (Construct D
+            (Construct Base
               (LValueToRValue
-                (VarRef q))))
-          (ExprStmt
-            (Assign
-              (FieldAccess Base.b
-                (FieldAccess D.Base
-                  (VarRef d1)))
+                (VarRef q))
               (IntConst 5))))
         (VarDecl r)
-        (Block
-          (VarDecl d2)
-          (ExprStmt
-            (Assign
-              (FieldAccess Base.a
-                (FieldAccess D.Base
-                  (VarRef d2)))
+        (VarDecl d2
+          (Construct D
+            (Construct Base
               (Call operator int
                 (UnaryOp AddrOf
-                  (VarRef r)))))
-          (ExprStmt
-            (Assign
-              (FieldAccess Base.b
-                (FieldAccess D.Base
-                  (VarRef d2)))
-              (IntConst 8)))
-          (ExprStmt
-            (Assign
-              (FieldAccess D.c
-                (VarRef d2))
-              (IntConst 5))))
+                  (VarRef r)))
+              (IntConst 8))
+            (IntConst 5)))
         (Return
           (BinaryOp Add
             (LValueToRValue

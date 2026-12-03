@@ -57,14 +57,10 @@
     (Body
       (Block
         (Block)
-        (Block
-          (VarDecl out)
-          (ExprStmt
-            (Assign
-              (FieldAccess Outer.v
-                (VarRef out))
-              (LValueToRValue
-                (VarRef x)))))
+        (VarDecl out
+          (Construct Outer
+            (LValueToRValue
+              (VarRef x))))
         (Return
           (LValueToRValue
             (VarRef out)))

@@ -66,23 +66,15 @@
     (Local __tmp_1 (Struct T))
     (Body
       (Block
-        (Block
-          (VarDecl x)
-          (ExprStmt
-            (Assign
-              (FieldAccess Box.t
-                (VarRef x))
-              (ExprBlock
-                (ExprStmt
-                  (Construct T
-                    (IntConst 3)))
-                (LValueToRValue
-                  (VarRef __tmp_1)))))
-          (ExprStmt
-            (Assign
-              (FieldAccess Box.k
-                (VarRef x))
-              (IntConst 1))))
+        (VarDecl x
+          (Construct Box
+            (ExprBlock
+              (ExprStmt
+                (Construct T
+                  (IntConst 3)))
+              (LValueToRValue
+                (VarRef __tmp_1)))
+            (IntConst 1)))
         (Return
           (LValueToRValue
             (FieldAccess T.v

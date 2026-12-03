@@ -132,16 +132,20 @@
     (Local bx (Struct Box<D[2]>))
     (Local __tmp_4 (Struct D))
     (Local __tmp_5 (Struct D))
-    (Local pr (Struct main()::Pr))
     (Local __tmp_6 (Struct D))
     (Local __tmp_7 (Struct D))
+    (Local pr (Struct main()::Pr))
     (Local __tmp_8 (Struct D))
-    (Local __sb_9 (Struct main()::Pr))
-    (Local __tmp_10 (Struct main()::Pr))
+    (Local __tmp_9 (Struct D))
+    (Local __tmp_10 (Struct D))
+    (Local __tmp_11 (Struct D))
+    (Local __tmp_12 (Struct D))
+    (Local __sb_13 (Struct main()::Pr))
+    (Local __tmp_14 (Struct main()::Pr))
     (Local px (Reference (Struct D)))
     (Local py (Reference (Struct D)))
     (Local tb (Struct Box<D>))
-    (Local __tmp_11 (Struct D))
+    (Local __tmp_15 (Struct D))
     (Local q (Pointer (Struct D)))
     (Local h (Struct Holder))
     (Local r (Int int))
@@ -154,41 +158,25 @@
               (UnaryOp AddrOf
                 (VarRef src))
               (IntConst 3))))
-        (Block
-          (VarDecl a)
-          (ExprStmt
-            (Assign
-              (FieldAccess Agg.a
-                (VarRef a))
-              (IntConst 1)))
-          (ExprStmt
-            (Assign
-              (FieldAccess Agg.d
-                (VarRef a))
-              (ExprBlock
-                (ExprStmt
-                  (Construct D
-                    (UnaryOp AddrOf
-                      (VarRef src))))
-                (LValueToRValue
-                  (VarRef __tmp_0))))))
-        (Block
-          (VarDecl b)
-          (ExprStmt
-            (Assign
-              (FieldAccess Agg.a
-                (VarRef b))
-              (IntConst 2)))
-          (ExprStmt
-            (Assign
-              (FieldAccess Agg.d
-                (VarRef b))
-              (ExprBlock
-                (ExprStmt
-                  (Construct D
-                    (IntConst 4)))
-                (LValueToRValue
-                  (VarRef __tmp_2))))))
+        (VarDecl a
+          (Construct Agg
+            (IntConst 1)
+            (ExprBlock
+              (ExprStmt
+                (Construct D
+                  (UnaryOp AddrOf
+                    (VarRef src))))
+              (LValueToRValue
+                (VarRef __tmp_0)))))
+        (VarDecl b
+          (Construct Agg
+            (IntConst 2)
+            (ExprBlock
+              (ExprStmt
+                (Construct D
+                  (IntConst 4)))
+              (LValueToRValue
+                (VarRef __tmp_2)))))
         (Block
           (VarDecl arr)
           (ExprStmt
@@ -224,7 +212,7 @@
                     (UnaryOp AddrOf
                       (VarRef src))))
                 (LValueToRValue
-                  (VarRef __tmp_4)))))
+                  (VarRef __tmp_6)))))
           (ExprStmt
             (Assign
               (Subscript
@@ -236,7 +224,7 @@
                   (Construct D
                     (IntConst 7)))
                 (LValueToRValue
-                  (VarRef __tmp_5))))))
+                  (VarRef __tmp_7))))))
         (Block)
         (Block
           (VarDecl pr)
@@ -250,7 +238,7 @@
                     (UnaryOp AddrOf
                       (VarRef src))))
                 (LValueToRValue
-                  (VarRef __tmp_7)))))
+                  (VarRef __tmp_11)))))
           (ExprStmt
             (Assign
               (FieldAccess main()::Pr.y
@@ -260,37 +248,33 @@
                   (Construct D
                     (IntConst 8)))
                 (LValueToRValue
-                  (VarRef __tmp_8))))))
+                  (VarRef __tmp_12))))))
         (Block
-          (VarDecl __sb_9
+          (VarDecl __sb_13
             (ExprBlock
               (ExprStmt
                 (Construct main()::Pr
                   (UnaryOp AddrOf
                     (VarRef pr))))
               (LValueToRValue
-                (VarRef __tmp_10))))
+                (VarRef __tmp_14))))
           (VarDecl px
             (UnaryOp AddrOf
               (FieldAccess main()::Pr.x
-                (VarRef __sb_9))))
+                (VarRef __sb_13))))
           (VarDecl py
             (UnaryOp AddrOf
               (FieldAccess main()::Pr.y
-                (VarRef __sb_9)))))
-        (Block
-          (VarDecl tb)
-          (ExprStmt
-            (Assign
-              (FieldAccess Box<D>.t
-                (VarRef tb))
-              (ExprBlock
-                (ExprStmt
-                  (Construct D
-                    (UnaryOp AddrOf
-                      (VarRef src))))
-                (LValueToRValue
-                  (VarRef __tmp_11))))))
+                (VarRef __sb_13)))))
+        (VarDecl tb
+          (Construct Box<D>
+            (ExprBlock
+              (ExprStmt
+                (Construct D
+                  (UnaryOp AddrOf
+                    (VarRef src))))
+              (LValueToRValue
+                (VarRef __tmp_15)))))
         (VarDecl q
           (New
             (Call make
@@ -363,7 +347,7 @@
           (ExprStmt
             (Call ~Pr
               (UnaryOp AddrOf
-                (VarRef __sb_9))))
+                (VarRef __sb_13))))
           (ExprStmt
             (Call ~Pr
               (UnaryOp AddrOf

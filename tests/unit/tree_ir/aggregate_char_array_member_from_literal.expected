@@ -7,35 +7,12 @@
     (Local a (Struct S))
     (Body
       (Block
-        (Block
-          (VarDecl a)
-          (ExprStmt
-            (Assign
-              (Subscript
-                (FieldAccess S.d
-                  (VarRef a))
-                (IntConst 0))
-              (IntConst 97)))
-          (ExprStmt
-            (Assign
-              (Subscript
-                (FieldAccess S.d
-                  (VarRef a))
-                (IntConst 1))
-              (IntConst 98)))
-          (ExprStmt
-            (Assign
-              (Subscript
-                (FieldAccess S.d
-                  (VarRef a))
-                (IntConst 2))
-              (IntConst 99)))
-          (ExprStmt
-            (Assign
-              (Subscript
-                (FieldAccess S.d
-                  (VarRef a))
-                (IntConst 3))
+        (VarDecl a
+          (Construct S
+            (Construct ?
+              (IntConst 97)
+              (IntConst 98)
+              (IntConst 99)
               (IntConst 0))))
         (Return
           (Ternary

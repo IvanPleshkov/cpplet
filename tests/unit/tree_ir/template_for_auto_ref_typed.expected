@@ -15,18 +15,10 @@
     (Local __cr_3 (Int int))
     (Body
       (Block
-        (Block
-          (VarDecl p)
-          (ExprStmt
-            (Assign
-              (FieldAccess n::P.a
-                (VarRef p))
-              (IntConst 1)))
-          (ExprStmt
-            (Assign
-              (FieldAccess n::P.b
-                (VarRef p))
-              (IntConst 2))))
+        (VarDecl p
+          (Construct n::P
+            (IntConst 1)
+            (IntConst 2)))
         (Block
           (VarDecl __tfor_range_1
             (UnaryOp AddrOf

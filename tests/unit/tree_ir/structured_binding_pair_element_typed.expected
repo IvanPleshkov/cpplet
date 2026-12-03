@@ -159,26 +159,18 @@
                   (VarRef a)
                   (IntConst 0)))
               (IntConst 2))))
-        (Block
-          (VarDecl c)
-          (ExprStmt
-            (Assign
-              (FieldAccess Cont.first
-                (VarRef c))
+        (VarDecl c
+          (Construct Cont
+            (UnaryOp AddrOf
+              (Subscript
+                (VarRef elems)
+                (IntConst 0)))
+            (BinaryOp Add
               (UnaryOp AddrOf
                 (Subscript
                   (VarRef elems)
-                  (IntConst 0)))))
-          (ExprStmt
-            (Assign
-              (FieldAccess Cont.last
-                (VarRef c))
-              (BinaryOp Add
-                (UnaryOp AddrOf
-                  (Subscript
-                    (VarRef elems)
-                    (IntConst 0)))
-                (IntConst 1)))))
+                  (IntConst 0)))
+              (IntConst 1))))
         (VarDecl sum
           (IntConst 0))
         (Block

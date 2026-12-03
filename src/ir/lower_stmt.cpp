@@ -3258,7 +3258,9 @@ static void collect_ref_bound_temps(const IrNode* e,
 // by the aggregate initialization of a declared object from a BRACED
 // list (`A a{T(40), 2};`, `A a = {T(40), 2};`, nested braces and array
 // elements included) persists as long as that object. The declaration
-// lowers to the object's `VarDecl` plus one `Assign` per member; for a
+// lowers to the object's `VarDecl` of an aggregate `Construct` (#2431;
+// `mark_aggregate_element_temps`) or, where that builder declines, to the
+// `VarDecl` plus one `Assign` per member; for a
 // reference member rooted at the declared object (through member /
 // element places), the temporaries its initializer binds
 // (`collect_ref_bound_temps`) get `lives_with_declaration`, so the
@@ -3277,10 +3279,47 @@ static const IrNode* member_place_root(const IrNode* e) {
     return e;
 }
 
+// #2431 — the same, for the declaration's aggregate `Construct` (`VarDecl
+// a (Construct A …)`, the prvalue route `build_declared_aggregate_init`
+// lends `a` to): a child stored into a REFERENCE member binds the
+// temporaries `collect_ref_bound_temps` finds; a child that is itself an
+// aggregate `Construct` (a nested braced element, an array element) is
+// part of the same object, so its reference members are walked too. A
+// child with a constructor (`callee`) is a separate initialization whose
+// temporaries end with the full-expression, as in clang.
+static void mark_aggregate_element_temps(const IrNode* e, const Variable* obj) {
+    if (!e || e->kind != IrKind::Construct || e->callee) return;
+    const std::vector<int> slots = result_lend::aggregate_child_slots(*e);
+    for (std::size_t k = 0; k < slots.size(); ++k) {
+        const IrNode* ch = result_lend::construct_arg(*e, k);
+        if (slots[k] < 0 || !ch) continue;
+        TypePtr ft = nullptr;
+        if (e->class_ref) {
+            const std::size_t i = static_cast<std::size_t>(slots[k]);
+            if (i < e->class_ref->fields.size()) ft = e->class_ref->fields[i].type;
+        } else if (e->type && e->type->kind == TypeKind::Array) {
+            ft = e->type->array.elem;
+        }
+        if (!ft) continue;
+        if (ft->kind == TypeKind::Reference) {
+            std::vector<Variable*> bound;
+            collect_ref_bound_temps(ch, bound);
+            for (Variable* v : bound)
+                if (v && v != obj) v->lives_with_declaration = true;
+        } else if (ft->kind == TypeKind::Struct || ft->kind == TypeKind::Array) {
+            mark_aggregate_element_temps(ch, obj);
+        }
+    }
+}
+
 static void mark_reference_member_temps(const IrNode& node, const Variable* obj) {
     if (node.kind == IrKind::Block) {
         for (const auto& c : node.children)
             if (c) mark_reference_member_temps(*c, obj);
+        return;
+    }
+    if (node.kind == IrKind::VarDecl && node.var_ref == obj && !node.children.empty()) {
+        mark_aggregate_element_temps(node.children.back().get(), obj);
         return;
     }
     if (node.kind != IrKind::ExprStmt || node.children.empty() || !node.children[0])
@@ -4650,7 +4689,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 return block;
             }
             if (auto block =
-                    build_class_brace_init_block(n, v_ptr, *n.children[2])) {
+                    build_declared_aggregate_init(n, v_ptr, *n.children[2])) {
                 register_with_frame(v_ptr);
                 return block;
             }
@@ -4754,7 +4793,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 }
                 return nullptr;
             }
-            return build_class_brace_init_block(n, v_ptr, args_holder);
+            return build_declared_aggregate_init(n, v_ptr, args_holder);
         };
         // ArgList nested inside ParenGroup — `A a(8, 9)`.
         if (init->kind == NodeKind::ParenGroup

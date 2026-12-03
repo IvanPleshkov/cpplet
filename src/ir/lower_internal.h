@@ -2958,6 +2958,18 @@ private:
     void report_deleted_call_pick(const Node& site, const Function& fn);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
+    // #2431 — the AGGREGATE initialisation of a DECLARED object
+    // (`A a{1};`, `A a = {1};`, `A a(1);`): the prvalue's own
+    // `Construct` (`lower_class_construct`) the variable is lent to,
+    // exactly as `A a = A{1};`, so every element — a default member
+    // initializer included — is initialised once, in place. Only where
+    // that builder declines does the default-initialise-then-assign
+    // block (`build_class_brace_init_block`) remain, as for the prvalue.
+    IrNodePtr build_declared_aggregate_init(const Node& var_decl_ast, Variable* v_ptr,
+                                            const Node& args_holder);
+    // Can an initialisation in the aggregate `Construct` `agg` throw after
+    // an element needing destruction was built (which it would leak)?
+    bool aggregate_init_may_leak_on_throw(const IrNode& agg);
 
     // Append the per-member `Assign` statements of an aggregate
     // brace-init into `block`. `base_lvalue` is the lvalue IR of the

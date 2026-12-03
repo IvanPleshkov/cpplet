@@ -23,13 +23,9 @@
         (Block)
         (VarDecl g
           (Construct __lambda_0))
-        (Block
-          (VarDecl x)
-          (ExprStmt
-            (Assign
-              (FieldAccess f()::L.k
-                (VarRef x))
-              (IntConst 7))))
+        (VarDecl x
+          (Construct f()::L
+            (IntConst 7)))
         (Return
           (Call operator()
             (UnaryOp AddrOf

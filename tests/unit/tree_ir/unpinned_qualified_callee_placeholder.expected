@@ -19,13 +19,9 @@
     (Local r (Int int))
     (Body
       (Block
-        (Block
-          (VarDecl t)
-          (ExprStmt
-            (Assign
-              (FieldAccess c::T.v
-                (VarRef t))
-              (IntConst 5))))
+        (VarDecl t
+          (Construct c::T
+            (IntConst 5)))
         (VarDecl r
           (Placeholder "call target unresolved: c::probe (1 args: t)" @15:13))
         (Return

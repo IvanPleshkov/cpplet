@@ -147,20 +147,12 @@
     (Local __cr_5 (Int int))
     (Body
       (Block
-        (Block
-          (VarDecl a)
-          (ExprStmt
-            (Assign
-              (FieldAccess D.v
-                (VarRef a))
-              (IntConst 3))))
-        (Block
-          (VarDecl b)
-          (ExprStmt
-            (Assign
-              (FieldAccess D.v
-                (VarRef b))
-              (IntConst 4))))
+        (VarDecl a
+          (Construct D
+            (IntConst 3)))
+        (VarDecl b
+          (Construct D
+            (IntConst 4)))
         (Block
           (VarDecl __il_arr)
           (ExprStmt

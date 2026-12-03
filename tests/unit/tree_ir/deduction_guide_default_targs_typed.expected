@@ -21,20 +21,12 @@
     (Local __tmp_1 (Int int))
     (Body
       (Block
-        (Block
-          (VarDecl lo)
-          (ExprStmt
-            (Assign
-              (FieldAccess IntIter.v
-                (VarRef lo))
-              (IntConst 1))))
-        (Block
-          (VarDecl hi)
-          (ExprStmt
-            (Assign
-              (FieldAccess IntIter.v
-                (VarRef hi))
-              (IntConst 4))))
+        (VarDecl lo
+          (Construct IntIter
+            (IntConst 1)))
+        (VarDecl hi
+          (Construct IntIter
+            (IntConst 4)))
         (Block
           (VarDecl s)
           (ExprStmt

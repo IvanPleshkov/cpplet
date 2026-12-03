@@ -54,13 +54,9 @@
                 (VarRef a)
                 (IntConst 2))
               (IntConst 3))))
-        (Block
-          (VarDecl d)
-          (ExprStmt
-            (Assign
-              (FieldAccess D.v
-                (VarRef d))
-              (IntConst 1))))
+        (VarDecl d
+          (Construct D
+            (IntConst 1)))
         (Return
           (LValueToRValue
             (Subscript

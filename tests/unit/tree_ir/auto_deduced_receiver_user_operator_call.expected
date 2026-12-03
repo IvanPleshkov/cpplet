@@ -29,25 +29,17 @@
     (Local w (Struct ns::V))
     (Body
       (Block
-        (Block
-          (VarDecl storage)
-          (ExprStmt
-            (Assign
-              (FieldAccess P.v
-                (VarRef storage))
-              (Construct ns::V
-                (IntConst 7)))))
+        (VarDecl storage
+          (Construct P
+            (Construct ns::V
+              (IntConst 7))))
         (VarDecl p
           (Call mk<P>
             (UnaryOp AddrOf
               (VarRef storage))))
-        (Block
-          (VarDecl w)
-          (ExprStmt
-            (Assign
-              (FieldAccess ns::V.x
-                (VarRef w))
-              (IntConst 7))))
+        (VarDecl w
+          (Construct ns::V
+            (IntConst 7)))
         (If
           (UnaryOp LogicalNot
             (Call operator==

@@ -29,13 +29,9 @@
           (NullPtrConst null))
         (VarDecl inl
           (NullPtrConst null))
-        (Block
-          (VarDecl h)
-          (ExprStmt
-            (Assign
-              (FieldAccess Holder.m
-                (VarRef h))
-              (NullPtrConst null))))
+        (VarDecl h
+          (Construct Holder
+            (NullPtrConst null)))
         (Return
           (Ternary
             (BinaryOp LogicalAnd

@@ -20,18 +20,10 @@
     (Local p (Struct Point))
     (Body
       (Block
-        (Block
-          (VarDecl p)
-          (ExprStmt
-            (Assign
-              (FieldAccess Point.x
-                (VarRef p))
-              (IntConst 1)))
-          (ExprStmt
-            (Assign
-              (FieldAccess Point.y
-                (VarRef p))
-              (IntConst 2))))
+        (VarDecl p
+          (Construct Point
+            (IntConst 1)
+            (IntConst 2)))
         (Return
           (Call sum_xy
             (LValueToRValue

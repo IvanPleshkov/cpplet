@@ -16,22 +16,13 @@
     (Body
       (Block
         (Block
-          (Block
-            (VarDecl d)
-            (ExprStmt
-              (Assign
-                (FieldAccess Base.a
-                  (FieldAccess D.Base
-                    (VarRef d)))
+          (VarDecl d
+            (Construct D
+              (Construct Base
                 (Call operator T<int>
                   (UnaryOp AddrOf
                     (Materialize
-                      (Construct C))))))
-            (ExprStmt
-              (Assign
-                (FieldAccess Base.b
-                  (FieldAccess D.Base
-                    (VarRef d)))
+                      (Construct C))))
                 (IntConst 5))))
           (Cleanup
             (ExprStmt

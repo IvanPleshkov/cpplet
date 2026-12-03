@@ -1,0 +1,99 @@
+// #2431 — the aggregate initialisation of a DECLARED object (`A a{1};`,
+// `A a = {1};`, `A a(1);`) uses a default member initializer only for an
+// element the list leaves out, and then exactly once, in place
+// ([dcl.init.aggr]/5). cpplet default-initialised the variable first
+// (running every NSDMI) and then stored the list's elements: a supplied
+// member's initializer ran for nothing, an unsupplied scalar one ran
+// twice, and a class-typed one whose class has a constructor ran never.
+// Also #2393 (an empty braced base element ran the base's NSDMIs twice,
+// and its `this` named the wrong object).
+int calls = 0;
+int f() { ++calls; return 3; }
+struct A { int x; int y = f(); };
+
+int dtors = 0;
+struct T {
+    T* self; int v;
+    explicit T(int x) : self(this), v(x) {}
+    T(const T& o) : self(this), v(o.v) {}
+    ~T() { if (self == this) ++dtors; else dtors += 100; }
+};
+T mk(int k) { return T(k); }
+struct W { int x; T t = mk(5); };
+
+int made = 0;
+int make() { ++made; return 1; }
+struct H { int a = make(); };
+struct L { int v = make(); };
+struct Holder { L f; };
+
+int bumps = 0;
+int bump() { return ++bumps; }
+struct B { int x = bump(); int y; };
+struct DA : B { int z; };
+struct In { int x = 1; const In* self = this; };
+struct DI : In { int z; };
+struct C { int v; C() : v(9) {} };
+struct U { int a; C c; int b = bump(); };
+// #2431 gap 6 — omitted elements of an array member (and an omitted
+// array member) run their class's default constructor once each.
+int cmade = 0;
+struct CC { int v; CC() : v(11) { ++cmade; } CC(int x) : v(x) {} };
+struct HA2 { CC cs[2]; };
+struct HA3 { int k; CC cs[2]; };
+// Unnamed bit-fields are no elements; a declaration whose later element
+// can throw after a member needing destruction was built keeps the
+// block route, which destroys that member on unwind.
+struct BZ { int x : 3; int : 0; char y; };
+int dd = 0;
+int thrower() { throw 5; }
+struct DD { int v; ~DD() { ++dd; } };
+struct AT { DD d; int y = thrower(); };
+
+int main() {
+    {
+        A a{1};
+        if (a.x != 1 || a.y != 3) return 50;      // 50: values
+        if (calls != 1) return 51;                // 51: `f` ran twice
+        A b = {2};
+        if (b.y != 3 || calls != 2) return 52;    // 52: copy-list form
+        A c(4);
+        if (c.y != 3 || calls != 3) return 53;    // 53: paren aggregate form
+    }
+    {
+        W w{1};
+        if (w.t.self != &w.t) return 54;          // 54: member never built
+        if (w.t.v != 5 || w.x != 1) return 55;    // 55: values
+    }
+    if (dtors != 1) return 56;                    // 56: ~T on an unbuilt member
+    {
+        H h{5};
+        if (made != 0 || h.a != 5) return 57;     // 57: supplied NSDMI ran
+        L l;
+        made = 0;
+        Holder ho{l};
+        if (made != 0 || ho.f.v != 1) return 58;  // 58: copied member's NSDMI ran
+    }
+    {
+        DA d{{}, 4};
+        if (bumps != 1 || d.x != 1 || d.z != 4) return 59;   // 59: #2393
+        DI di{{}, 3};
+        if (di.self != static_cast<In*>(&di)) return 60;     // 60: #2393 `this`
+        bumps = 0;
+        U u{1};
+        if (bumps != 1 || u.b != 1 || u.c.v != 9) return 61; // 61: ctor member
+    }
+    {
+        HA2 h{{CC(4)}};
+        if (h.cs[0].v != 4 || h.cs[1].v != 11 || cmade != 1) return 62;  // 62: omitted element
+        HA3 e{1};
+        if (e.cs[0].v != 11 || e.cs[1].v != 11 || cmade != 3) return 63; // 63: omitted array member
+    }
+    {
+        BZ bz{1, 2};
+        if (bz.x != 1 || bz.y != 2) return 64;              // 64: unnamed bit-field skipped
+    }
+    try { AT a{DD{1}}; return 65; } catch (int) {}           // 65: thrower() must throw
+    if (dd != 1) return 66;                                  // 66: d destroyed on unwind
+    return 42;
+}

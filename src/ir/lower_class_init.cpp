@@ -5889,6 +5889,131 @@ IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {
     return out;
 }
 
+// #2431 — see lower_internal.h. The block route default-initialises the
+// variable FIRST (its storage build applies every default member
+// initializer) and then stores the list's elements: a supplied member's
+// initializer ran for nothing (`H h{5}` with `int a = mk();`), an
+// unsupplied scalar one ran twice (the storage build, then #910's
+// re-emitted assign), and a class-typed one whose class has a
+// constructor ran nowhere. The prvalue `Construct` has none of that:
+// `assemble_construct` builds each element once, at its offset in the
+// variable (the lend `own_declared_object` sets up). The order is the
+// prvalue route's own (lower_call.cpp: `lower_class_construct`, then the
+// block only on a decline), so the two spellings stay one initialisation.
+// #2431 — see build_declared_aggregate_init: walk the aggregate
+// `Construct`'s initialisations in the order the executor runs them (its
+// children, a nested aggregate element's own children first, then the
+// default member initializers `assemble_construct` evaluates) and answer
+// whether one that can throw (any call, construction by a constructor,
+// `new` or `throw`) runs after an element whose type needs destruction.
+static bool ir_may_throw(const IrNode* n) {
+    if (!n) return false;
+    if (n->kind == IrKind::Call || n->kind == IrKind::VirtualCall
+        || n->kind == IrKind::New || n->kind == IrKind::Throw
+        || (n->kind == IrKind::Construct && n->callee))
+        return true;
+    for (const auto& c : n->children)
+        if (ir_may_throw(c.get())) return true;
+    return false;
+}
+
+bool Lowerer::aggregate_init_may_leak_on_throw(const IrNode& agg) {
+    bool built_needs_dtor = false;
+    bool leak = false;
+    auto needs_dtor = [&](TypePtr t) {
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        return t && t->kind == TypeKind::Struct && t->class_def
+               && class_needs_destruction(t->class_def);
+    };
+    std::function<void(const IrNode&, TypePtr)> walk = [&](const IrNode& e, TypePtr t) {
+        if (leak) return;
+        const bool aggregate = e.kind == IrKind::Construct && !e.callee
+                               && (e.class_ref || (e.type && e.type->kind == TypeKind::Array));
+        if (!aggregate) {
+            if (built_needs_dtor && ir_may_throw(&e)) { leak = true; return; }
+            if (needs_dtor(t)) built_needs_dtor = true;
+            return;
+        }
+        const std::vector<int> slots = result_lend::aggregate_child_slots(e);
+        std::vector<bool> taken;
+        if (e.class_ref) taken.assign(e.class_ref->fields.size(), false);
+        for (std::size_t k = 0; k < slots.size(); ++k) {
+            const IrNode* ch = result_lend::construct_arg(e, k);
+            if (!ch) continue;
+            TypePtr ct = nullptr;
+            if (e.class_ref) {
+                if (slots[k] < 0) continue;
+                const std::size_t i = static_cast<std::size_t>(slots[k]);
+                if (i < taken.size()) taken[i] = true;
+                if (i < e.class_ref->fields.size()) ct = e.class_ref->fields[i].type;
+            } else {
+                ct = e.type->array.elem;
+            }
+            walk(*ch, ct);
+        }
+        // The default member initializers run after every child.
+        if (const Class* c = e.class_ref) {
+            for (std::size_t i = 0; i < c->fields.size() && !leak; ++i) {
+                if (i < taken.size() && taken[i]) continue;
+                if (i < c->field_init_ast.size() && c->field_init_ast[i]) {
+                    const IrNode* ni = i < c->field_init_ir.size()
+                                           ? c->field_init_ir[i].get() : nullptr;
+                    // Not lowered yet: any initializer may throw.
+                    if (built_needs_dtor && (!ni || ir_may_throw(ni))) leak = true;
+                    if (needs_dtor(c->fields[i].type)) built_needs_dtor = true;
+                }
+            }
+        }
+        // The aggregate element itself, once built, needs destruction
+        // when its class does (a user destructor of its own).
+        if (needs_dtor(t)) built_needs_dtor = true;
+    };
+    walk(agg, agg.type);
+    return leak;
+}
+
+IrNodePtr Lowerer::build_declared_aggregate_init(const Node& var_decl_ast,
+                                                 Variable* v_ptr,
+                                                 const Node& args_holder) {
+    Class* cls = v_ptr && v_ptr->type ? v_ptr->type->class_def : nullptr;
+    if (!cls) return nullptr;
+    // A class proved NOT an aggregate (a user-declared constructor, …)
+    // reaches here only when no constructor claimed the initializer: the
+    // block route's refusal (`nonaggregate_refusal_reason`) is the
+    // answer, never a member-wise `Construct` (`X x(closure)` with only
+    // `X(int)` ran).
+    if (cls->aggregate_verdict
+        > static_cast<signed char>(semantics::AggregateVerdict::Aggregate))
+        return build_class_brace_init_block(var_decl_ast, v_ptr, args_holder);
+    IrNodePtr built = lower_class_construct(args_holder, cls, v_ptr->type);
+    // The `Construct` builds its elements in order but cannot unwind
+    // them: an element that throws after a sibling needing destruction
+    // was built leaves that sibling undestroyed. The block route's
+    // per-member statements carry construction progress (#1184), so an
+    // initialisation that can throw AFTER such an element keeps that
+    // route (the prvalue spelling's leak is the open residue).
+    if (built && built->kind != IrKind::Placeholder && aggregate_init_may_leak_on_throw(*built))
+        built.reset();
+    if (built) {
+        auto vd = make_node(IrKind::VarDecl, var_decl_ast);
+        vd->var_ref = v_ptr;
+        if (built->kind == IrKind::Placeholder) {
+            vd->children.push_back(std::move(built));
+            return vd;
+        }
+        // The same funnel and progress mark as the generic tail gives
+        // `A a = A{1};` (lower_var_decl): an elided / constructed
+        // initializer runs a constructor into `v`.
+        OwnedValue owned = own_declared_object(std::move(built), v_ptr, args_holder);
+        if (owned.decision() == OwnDecision::Constructed
+            || owned.decision() == OwnDecision::Elided)
+            mark_ctor_progress(*vd, v_ptr, 0);
+        vd->children.push_back(to_rvalue(owned.release()));
+        return vd;
+    }
+    return build_class_brace_init_block(var_decl_ast, v_ptr, args_holder);
+}
+
 IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
                                          Variable* v_ptr,
                                          const Node& init_list) {

@@ -125,13 +125,9 @@
             (BoolConst true)))
         (ExprStmt
           (Call dsink))
-        (Block
-          (VarDecl s)
-          (ExprStmt
-            (Assign
-              (FieldAccess Stub.v
-                (VarRef s))
-              (IntConst 1))))
+        (VarDecl s
+          (Construct Stub
+            (IntConst 1)))
         (Return
           (Call picks
             (LValueToRValue

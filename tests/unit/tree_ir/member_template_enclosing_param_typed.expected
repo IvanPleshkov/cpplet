@@ -12,13 +12,9 @@
       (Block
         (VarDecl i
           (IntConst 0))
-        (Block
-          (VarDecl a)
-          (ExprStmt
-            (Assign
-              (FieldAccess alloc<int>.u
-                (VarRef a))
-              (IntConst 0))))
+        (VarDecl a
+          (Construct alloc<int>
+            (IntConst 0)))
         (ExprStmt
           (Call plain
             (UnaryOp AddrOf

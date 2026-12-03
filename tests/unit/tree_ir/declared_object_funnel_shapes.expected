@@ -160,13 +160,9 @@
                 (VarRef a))
               (UnaryOp AddrOf
                 (VarRef m)))))
-        (Block
-          (VarDecl t0)
-          (ExprStmt
-            (Assign
-              (FieldAccess T.v
-                (VarRef t0))
-              (IntConst 5))))
+        (VarDecl t0
+          (Construct T
+            (IntConst 5)))
         (VarDecl u
           (LValueToRValue
             (VarRef t0)))

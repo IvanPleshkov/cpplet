@@ -42,19 +42,10 @@
     (Local w (Struct Wrap))
     (Body
       (Block
-        (Block
-          (VarDecl w)
-          (ExprStmt
-            (Assign
-              (FieldAccess Box.v
-                (FieldAccess Wrap.b
-                  (VarRef w)))
-              (IntConst 7)))
-          (ExprStmt
-            (Assign
-              (FieldAccess Box.nc
-                (FieldAccess Wrap.b
-                  (VarRef w)))
+        (VarDecl w
+          (Construct Wrap
+            (Construct Box
+              (IntConst 7)
               (IntConst 99))))
         (Return
           (Call q

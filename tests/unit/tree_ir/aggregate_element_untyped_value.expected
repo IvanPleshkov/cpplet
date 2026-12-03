@@ -38,13 +38,9 @@
       (Block
         (VarDecl r
           (Placeholder "reference to a type that did not lower: Bad<...>::type&" @21:14))
-        (Block
-          (VarDecl w)
-          (ExprStmt
-            (Assign
-              (FieldAccess Wrap.b
-                (VarRef w))
-              (Placeholder "aggregate element of Box: argument has no type (r)" @22:12))))
+        (VarDecl w
+          (Construct Wrap
+            (Placeholder "aggregate element of Box: argument has no type (r)" @22:12)))
         (ExprStmt
           (LValueToRValue
             (VarRef w)))

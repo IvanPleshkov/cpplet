@@ -223,13 +223,9 @@
         (VarDecl e
           (Call cond
             (BoolConst true)))
-        (Block
-          (VarDecl x)
-          (ExprStmt
-            (Assign
-              (FieldAccess D.v
-                (VarRef x))
-              (IntConst 5))))
+        (VarDecl x
+          (Construct D
+            (IntConst 5)))
         (VarDecl y
           (Call dtor_only
             (UnaryOp AddrOf

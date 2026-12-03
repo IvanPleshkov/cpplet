@@ -77,18 +77,10 @@
     (Local l (Struct ir::L))
     (Body
       (Block
-        (Block
-          (VarDecl i)
-          (ExprStmt
-            (Assign
-              (FieldAccess ir::T.kind
-                (VarRef i))
-              (IntConst 0)))
-          (ExprStmt
-            (Assign
-              (FieldAccess ir::T.pointee
-                (VarRef i))
-              (NullPtrConst null))))
+        (VarDecl i
+          (Construct ir::T
+            (IntConst 0)
+            (NullPtrConst null)))
         (VarDecl l)
         (Return
           (Ternary

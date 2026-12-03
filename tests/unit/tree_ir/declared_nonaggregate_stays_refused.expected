@@ -1,0 +1,87 @@
+(Module
+  (Class __lambda_0
+    (Field c (Int int))
+    (Methods operator() __lambda_0 operator= operator= ~__lambda_0))
+  (Class X
+    (Field k (Int int))
+    (Methods X ~X))
+  (Function __lambda_0::operator()
+    (Returns (Int int))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param v (Int int))
+    (Body
+      (Block
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (VarRef v))
+            (LValueToRValue
+              (FieldAccess __lambda_0.c
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function X::X
+    (Returns (Void))
+    (Param this (Pointer (Struct X)))
+    (Param kk (Int int))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess X.k
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (VarRef kk)))))))
+  (Function main
+    (Returns (Int int))
+    (Local c (Int int))
+    (Local cl (Struct __lambda_0))
+    (Local x (Struct X))
+    (Body
+      (Block
+        (VarDecl c
+          (IntConst 1))
+        (VarDecl cl
+          (Construct __lambda_0
+            (LValueToRValue
+              (VarRef c))))
+        (Block
+          (VarDecl x)
+          (ExprStmt
+            (Placeholder "aggregate route on a class with constructors: 'X' has a user-declared constructor, so the brace list of 1 element(s) is constructor overload resolution ([dcl.init.list]/3), not a member-wise write; no constructor claimed it here" @11:8)))
+        (Return
+          (LValueToRValue
+            (FieldAccess X.k
+              (VarRef x))))
+        (Cleanup
+          (ExprStmt
+            (Call ~X
+              (UnaryOp AddrOf
+                (VarRef x))))
+          (ExprStmt
+            (Call ~__lambda_0
+              (UnaryOp AddrOf
+                (VarRef cl))))))))
+  (Function __lambda_0::__lambda_0 deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0))))
+  (Function __lambda_0::operator= deleted
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (Reference (Struct __lambda_0))))
+  (Function __lambda_0::operator= deleted
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (RvalueReference (Struct __lambda_0))))
+  (Function __lambda_0::~__lambda_0
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Body
+      (Block)))
+  (Function X::~X
+    (Returns (Void))
+    (Param this (Pointer (Struct X)))
+    (Body
+      (Block)))
+  (Entry main))

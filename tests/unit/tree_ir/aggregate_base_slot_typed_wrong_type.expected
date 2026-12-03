@@ -16,15 +16,8 @@
     (Local d (Struct D))
     (Body
       (Block
-        (Block
-          (VarDecl d)
-          (ExprStmt
-            (Placeholder "base subobject of Base: a value of class Other is neither that base nor derived from it" @25:19))
-          (ExprStmt
-            (Assign
-              (FieldAccess D.c
-                (VarRef d))
-              (IntConst 5))))
+        (VarDecl d
+          (Placeholder "base subobject of Base: a value of class Other is neither that base nor derived from it" @25:19))
         (Return
           (Ternary
             (BinaryOp Eq
