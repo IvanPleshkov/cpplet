@@ -1,0 +1,8 @@
+// #2750 round 2: must keep its declaration reading; 42 = pass, 50 = misread.
+// Elaborated-type-specifier type X; X also a lambda PARAMETER earlier in the same block.
+struct X* gp = nullptr;
+int main() {
+    auto l = [](int X) { return X; };
+    X (*q)() = nullptr;
+    return q == nullptr && l(1) == 1 ? 42 : 50;
+}

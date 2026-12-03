@@ -1,0 +1,29 @@
+// #2750 — `f(*p)(1)` inside a parenthesised EXPRESSION is a call
+// through the result of a call. `func-pointer-param` used to read it as
+// a parameter `Type (*Name)(Params)` in any non-header ParenGroup and
+// dropped the `(1)`, stranding the whole statement: `if` / `while`
+// headers left raw tokens, and `int k = (…, 5);` lost its declaration.
+int one(int x) { return x - 1; }
+int (*f(int))(int) { return one; }
+int v = 7;
+int* p = &v;
+
+// The parameter reading stays where it belongs.
+int apply(int (*cb)(int), int x) { return cb(x); }
+int apply_default(int (*cb)(int) = one) { return cb(5); }
+
+int main() {
+    int n = 0;
+    if (f(*p)(1) == 0) n += 1;               // header, `==` after the call
+    if (n != 1) return 50;
+    int spins = 0;
+    while (f(*p)(spins) != 0) ++spins;       // header, `!=`
+    if (spins != 1) return 51;
+    int k = (f(*p)(1), 5);                   // a comma expression
+    if (k != 5) return 52;
+    int m = (f(*p)(3) + 1);                  // `+` after the call
+    if (m != 3) return 53;
+    if (apply(one, 10) != 9) return 54;
+    if (apply_default() != 4) return 55;
+    return 42;
+}

@@ -34,6 +34,13 @@ namespace semantics {
 // impossible and the statement is rewritten back into the binary
 // operator that was spelled.
 //
+// And a second one of the same family (#2750): `f(*p)() = 4;` folds
+// into `VarDecl(PointerType(FunctionType(NameRef f, ParamList)),
+// NameRef p, 4)` — a declaration of `p` — whatever `f` is. In a Block,
+// when `f` was declared as a function or variable on the way down AND
+// no declaration anywhere in the TU names `f` a type, the statement is
+// rewritten back into the call-and-assign `f(*p)() = 4` it spells.
+//
 // Also stamps explicit class-instantiation definitions at namespace scope;
 // the sibling keyword spelling is consumed here, not reinterpreted in IR.
 //

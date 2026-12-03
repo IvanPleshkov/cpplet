@@ -1928,6 +1928,51 @@ public:
         // wrapped by paren-expr) for the trailing param list.
         if (params_pg->kind != NodeKind::ParenGroup
             && params_pg->kind != NodeKind::ParenExpr) return {};
+        // #2750 — `f(*p)(1)` is the same three slots as a CALL through
+        // the result of a call, and the enclosing group need not be a
+        // parameter list at all: `if (f(*p)(1) == 0)`,
+        // `int k = (f(*p)(1), 5);`. Two shapes no parameter can have:
+        //  - a lone EXPRESSION in the trailing group that no
+        //    parameter-declaration-clause can fold to — a literal, a
+        //    member access, a conditional, or a binary operator other
+        //    than `*` / `&` / `&&` — whether `paren-expr` has lifted it
+        //    yet or the group is still raw. NOT a `*` / `&` / `&&`
+        //    BinaryOp (`(Node* n)`, `(T& n)`, `(T&& n)`), a subscript
+        //    (`(Arr[3])`) or a call (`(Arr())`, a function-typed
+        //    parameter): each of those is a real parameter clause, and
+        //    declining it drops the whole enclosing declaration;
+        //  - an operator after the group: a parameter declarator ends at
+        //    `,`, `=` (default argument), `...`, `->` (trailing return)
+        //    or the closing `)`, never at `==` / `+` / `?`.
+        if (params_pg->children.size() == 1 && params_pg->children[0]) {
+            const Node* lone = params_pg->children[0].get();
+            switch (lone->kind) {
+                case NodeKind::IntegerLit: case NodeKind::FloatLit:
+                case NodeKind::StringLit: case NodeKind::CharLit:
+                case NodeKind::BoolLit: case NodeKind::NullPtrLit:
+                case NodeKind::TernaryExpr: case NodeKind::MemberAccess:
+                    return {};
+                case NodeKind::BinaryOp:
+                    if (lone->punct_id != PunctuatorId::Star
+                        && lone->punct_id != PunctuatorId::Amp
+                        && lone->punct_id != PunctuatorId::LogicalAnd)
+                        return {};
+                    break;
+                default:
+                    break;
+            }
+        }
+        if (const Node* after = peek(p, i, 3);
+            after && after->kind == NodeKind::TokenPunct) {
+            switch (after->punct_id) {
+                case PunctuatorId::Comma: case PunctuatorId::Assign:
+                case PunctuatorId::Ellipsis: case PunctuatorId::Arrow:
+                case PunctuatorId::LeftBracket:
+                    break;
+                default:
+                    return {};
+            }
+        }
 
         // Build a synthetic ParenGroup for build_function_type when
         // we got a ParenExpr (single-arg) — unwrap.

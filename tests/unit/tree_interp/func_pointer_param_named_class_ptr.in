@@ -1,0 +1,6 @@
+// #2750 round 2: must keep its declaration reading; 42 = pass, 50 = misread.
+// Pass-through function-pointer parameter whose own parameter is NAMED and class-typed.
+struct Node { int v; };
+int cb(Node* n) { return n->v; }
+int keep(int (*fn)(Node* n)) { return fn == nullptr ? 50 : 42; }
+int main() { return keep(cb); }

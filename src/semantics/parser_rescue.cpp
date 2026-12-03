@@ -3,6 +3,10 @@
 #include "parser/ast.h"
 #include "parser/rule_helpers.h"
 
+#include <string_view>
+#include <unordered_set>
+#include <vector>
+
 namespace semantics {
 
 namespace {
@@ -326,16 +330,36 @@ void walk(Node& node) {
 // there is nothing here to rewrite — that one needs a parser-side
 // arg-list-vs-param-list marker.
 
-// Value names declared per enclosing AST scope, innermost last.
-using ValueScopes = std::vector<std::vector<std::string_view>>;
+// Names declared per enclosing AST scope, innermost last. A FUNCTION
+// name is recorded too (#2750) but flagged, so the #230 rescue's
+// "declared as a VALUE" evidence stays exactly what it was.
+struct DeclaredName {
+    std::string_view name;
+    bool is_function = false;
+};
+using ValueScopes = std::vector<std::vector<DeclaredName>>;
 
-bool opens_value_scope(NodeKind k) {
+// A node whose ParamList's parameters are in scope in a body it also
+// holds, so they belong in ITS frame, one above the body's.
+bool owns_param_scope(NodeKind k) {
+    return k == NodeKind::FuncDef
+        || k == NodeKind::CtorDef
+        || k == NodeKind::LambdaExpr
+        || k == NodeKind::RequiresExpr;
+}
+
+bool opens_value_scope(NodeKind k, NodeKind parent) {
     return k == NodeKind::Root
         || k == NodeKind::Block
         || k == NodeKind::ClassBody
         || k == NodeKind::NamespaceBody
         // Holds the ParamList, so params land one frame above the body.
-        || k == NodeKind::FuncDef;
+        || owns_param_scope(k)
+        // Every OTHER parameter list — a prototype's `void g(int X);`,
+        // a function type's `int (*fp)(int X)`, a deduction guide's —
+        // scopes its names to itself (#2750): they must not read as
+        // values declared in the enclosing scope.
+        || (k == NodeKind::ParamList && !owns_param_scope(parent));
 }
 
 // The name a value declaration introduces: the first NameRef past the
@@ -354,8 +378,8 @@ std::string_view declared_value_name(const Node& n) {
 bool is_known_value(const ValueScopes& scopes, std::string_view name) {
     if (name.empty()) return false;
     for (const auto& frame : scopes) {
-        for (std::string_view declared : frame) {
-            if (declared == name) return true;
+        for (const DeclaredName& declared : frame) {
+            if (!declared.is_function && declared.name == name) return true;
         }
     }
     return false;
@@ -443,6 +467,248 @@ void absorb_comma_continuations(ChildList& children, std::size_t i,
                    children.begin() + static_cast<std::ptrdiff_t>(j));
 }
 
+// ---- `f(*p)() = e;` — declarator-vs-call rescue (#2750) ----
+//
+// `Name (ptr-declarator)(…) = e;` at statement start is a DECLARATION
+// only when `Name` is a type ([stmt.ambig]/1). The parser cannot ask
+// (func-call.cpp's #2733 gate and grouped-declarator both decide from
+// the token shape), so with `f` a FUNCTION it folds
+// `f(*p)() = 4;` into `VarDecl(PointerType(FunctionType(NameRef f,
+// ParamList)), NameRef p, IntegerLit 4)` — a new local `p` shadowing
+// the global, and none of the calls run. Undo that here, before
+// `build_scopes` registers the phantom `p`.
+//
+// One-sided, on TWO independent pieces of evidence: the head name is
+// visible as a function or variable on the way down (`ValueScopes`),
+// AND nothing anywhere in the translation unit declares that name a
+// type (`TypeNames`, collected up front). The second one is what keeps
+// a type that shadows the function — a template parameter, a member
+// typedef, a block-scope class, a reopened namespace's class — on the
+// declaration reading without modelling any of those scopes.
+using TypeNames = std::unordered_set<std::string_view>;
+
+// The name a declaration introduces as a TYPE (or may introduce: a
+// using-declaration can name either, and counts). Empty otherwise.
+void add_declared_type_name(const Node& n, TypeNames& out) {
+    auto add_last_component = [&](const Node* c) {
+        if (!c) return;
+        if (c->kind == NodeKind::QualifiedName && !c->children.empty()) {
+            c = c->children.back().get();
+        }
+        if (c && c->kind == NodeKind::NameRef && !c->text.empty()) {
+            out.insert(c->text);
+        }
+    };
+    switch (n.kind) {
+        case NodeKind::ClassDecl:
+        case NodeKind::EnumDecl:
+        case NodeKind::UsingAliasDecl:
+        case NodeKind::UsingDecl:
+            if (!n.children.empty()) add_last_component(n.children[0].get());
+            return;
+        case NodeKind::TypedefDecl:
+            for (std::size_t i = 1; i < n.children.size(); ++i) {
+                add_last_component(n.children[i].get());
+            }
+            return;
+        case NodeKind::TemplateTypeParam:
+        case NodeKind::TemplateTemplateParam:
+        // A CONSTRAINED type parameter (`template <C T>`,
+        // `template <Same<int> T>`) folds to the non-type shape
+        // `(NameRef C, NameRef T)`; collecting a real non-type
+        // parameter's name only makes the rescue more conservative.
+        case NodeKind::TemplateNonTypeParam:
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::NameRef && !c->text.empty()) {
+                    out.insert(c->text);
+                }
+            }
+            return;
+        case NodeKind::NameRef:
+            // An elaborated-type-specifier `struct X` / `class X` /
+            // `union X` keeps its class-key here (#1825) and may be the
+            // ONLY declaration of `X` ([dcl.type.elab]/2). `enum X` is
+            // unmarked: it must name an EnumDecl, collected above.
+            if ((n.keyword_id == KeywordId::Struct
+                 || n.keyword_id == KeywordId::Class
+                 || n.keyword_id == KeywordId::Union)
+                && !n.text.empty()) {
+                out.insert(n.text);
+            }
+            return;
+        default:
+            return;
+    }
+}
+
+void collect_type_names(const Node& n, TypeNames& out) {
+    add_declared_type_name(n, out);
+    for (const auto& c : n.children) {
+        if (c) collect_type_names(*c, out);
+    }
+}
+
+// The name a FuncDef / FuncDecl introduces (an unqualified NameRef in
+// slot 1 — an out-of-line `S::f` or an operator declares nothing new
+// for ordinary lookup at this point). Empty for every other node.
+std::string_view declared_function_name(const Node& n) {
+    if ((n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl)
+        || n.children.size() < 2 || !n.children[1]
+        || n.children[1]->kind != NodeKind::NameRef) {
+        return {};
+    }
+    return n.children[1]->text;
+}
+
+bool is_known_value_or_function(const ValueScopes& scopes,
+                                std::string_view name) {
+    if (name.empty()) return false;
+    for (const auto& frame : scopes) {
+        for (const DeclaredName& declared : frame) {
+            if (declared.name == name) return true;
+        }
+    }
+    return false;
+}
+
+// Matches the parser's declaration reading of `head(D)(args) = init;`:
+//   VarDecl( Ptr|Ref&( … FunctionType(NameRef head, ParamList) … ),
+//            NameRef p, init )
+// where every step between the VarDecl's type and the FunctionType is
+// a `*` or an `&` (the declarator's ptr-operators, outside-in from the
+// TYPE, i.e. inside-out from `p`), every parameter is a lone unnamed
+// type NAME (`(x, y)` — a name that is also an expression), and the
+// initialiser is an expression, not a braced list. Returns the head
+// NameRef, or nullptr.
+const Node* call_declarator_head(const Node& vd) {
+    if (vd.kind != NodeKind::VarDecl || vd.is_pack
+        || vd.children.size() != 3 || !vd.children[0] || !vd.children[1]
+        || !vd.children[2]
+        || vd.children[1]->kind != NodeKind::NameRef
+        || vd.children[2]->kind == NodeKind::InitList) {
+        return nullptr;
+    }
+    const Node* t = vd.children[0].get();
+    std::size_t steps = 0;
+    while (t && t->children.size() == 1
+           && (t->kind == NodeKind::PointerType
+               || (t->kind == NodeKind::ReferenceType
+                   && t->punct_id == PunctuatorId::Amp))) {
+        t = t->children[0].get();
+        ++steps;
+    }
+    if (steps == 0 || !t || t->kind != NodeKind::FunctionType
+        || t->children.size() != 2 || !t->children[0] || !t->children[1]
+        || t->children[0]->kind != NodeKind::NameRef
+        || t->children[1]->kind != NodeKind::ParamList) {
+        return nullptr;
+    }
+    for (const auto& pd : t->children[1]->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack
+            || pd->children.size() != 1 || !pd->children[0]
+            || (pd->children[0]->kind != NodeKind::NameRef
+                && pd->children[0]->kind != NodeKind::QualifiedName)) {
+            return nullptr;
+        }
+    }
+    return t->children[0].get();
+}
+
+NodePtr make_expr_node(NodeKind k, const Node& src) {
+    auto n = make_node(k, src);
+    n->tu_order = src.tu_order;
+    n->tu_index = src.tu_index;
+    return n;
+}
+
+// `VarDecl(…FunctionType(head, ParamList(ParamDecl(a)…)), p, init)` →
+// `ExprStmt(BinaryOp(=, CallExpr(CallExpr(head, ArgList(*…p)),
+// ArgList(a…)), init))`. Steals every name and the initialiser out of
+// `vd`, which the caller then drops.
+NodePtr call_expr_stmt_from_decl(Node& vd) {
+    std::vector<PunctuatorId> ops;  // outside-in from the type
+    Node* t = vd.children[0].get();
+    while (t->kind != NodeKind::FunctionType) {
+        ops.push_back(t->kind == NodeKind::PointerType ? PunctuatorId::Star
+                                                       : PunctuatorId::Amp);
+        t = t->children[0].get();
+    }
+    // The ptr-operator nearest `p` is the OUTERMOST type step, so it
+    // applies to `p` first: `T (*&p)()` is a reference to a pointer,
+    // and the call reads `f(*&p)()`.
+    NodePtr operand = std::move(vd.children[1]);
+    for (PunctuatorId op : ops) {
+        auto u = make_expr_node(NodeKind::UnaryOp, vd);
+        u->punct_id = op;
+        u->children.push_back(std::move(operand));
+        operand = std::move(u);
+    }
+    auto inner_args = make_expr_node(NodeKind::ArgList, vd);
+    inner_args->children.push_back(std::move(operand));
+    auto inner = make_expr_node(NodeKind::CallExpr, vd);
+    inner->children.push_back(std::move(t->children[0]));
+    inner->children.push_back(std::move(inner_args));
+
+    auto outer_args = make_expr_node(NodeKind::ArgList, vd);
+    for (auto& pd : t->children[1]->children) {
+        outer_args->children.push_back(std::move(pd->children[0]));
+    }
+    auto outer = make_expr_node(NodeKind::CallExpr, vd);
+    outer->children.push_back(std::move(inner));
+    outer->children.push_back(std::move(outer_args));
+
+    auto assign = make_expr_node(NodeKind::BinaryOp, vd);
+    assign->punct_id = PunctuatorId::Assign;
+    assign->children.push_back(std::move(outer));
+    assign->children.push_back(std::move(vd.children[2]));
+    auto stmt = make_expr_node(NodeKind::ExprStmt, vd);
+    stmt->children.push_back(std::move(assign));
+    return stmt;
+}
+
+// `f(*p)() = 4, x = 2, y;` — `multi-decl` replays the head `f` as the
+// type of every later declarator: `VarDecl(NameRef f, NameRef x, 2)`,
+// `VarDecl(NameRef f, NameRef y)`. With `f` proven not a type those are
+// the comma expression's later operands; fold the simple ones back in
+// (a declarator with its own `(…)` matches `call_declarator_head` on
+// its own and becomes the next statement).
+void absorb_call_comma_continuations(ChildList& children, std::size_t i,
+                                     std::string_view head) {
+    Node& stmt = *children[i];
+    std::vector<NodePtr> tail;
+    std::size_t j = i + 1;
+    for (; j < children.size(); ++j) {
+        Node* n = children[j].get();
+        if (!n || n->kind != NodeKind::VarDecl || n->is_pack
+            || (n->children.size() != 2 && n->children.size() != 3)
+            || !n->children[0] || n->children[0]->kind != NodeKind::NameRef
+            || n->children[0]->text != head || !n->children[1]
+            || n->children[1]->kind != NodeKind::NameRef
+            || (n->children.size() == 3
+                && (!n->children[2]
+                    || n->children[2]->kind == NodeKind::InitList))) {
+            break;
+        }
+        if (n->children.size() == 2) {
+            tail.push_back(std::move(n->children[1]));
+        } else {
+            auto assign = make_expr_node(NodeKind::BinaryOp, *n);
+            assign->punct_id = PunctuatorId::Assign;
+            assign->children.push_back(std::move(n->children[1]));
+            assign->children.push_back(std::move(n->children[2]));
+            tail.push_back(std::move(assign));
+        }
+    }
+    if (tail.empty()) return;
+    auto comma = make_expr_node(NodeKind::CommaExpr, stmt);
+    comma->children.push_back(std::move(stmt.children[0]));
+    for (auto& e : tail) comma->children.push_back(std::move(e));
+    stmt.children[0] = std::move(comma);
+    stmt.children.refresh_kind(0);
+    children.erase(children.begin() + static_cast<std::ptrdiff_t>(i + 1),
+                   children.begin() + static_cast<std::ptrdiff_t>(j));
+}
+
 // The parser retains explicit-instantiation keywords as siblings of the
 // class declaration. Preserve that source fact once, before semantic copies.
 // Only namespace declaration lists admit this syntax; `extern template`
@@ -472,12 +738,19 @@ void mark_explicit_class_instantiations(Node& node) {
     }
 }
 
-void walk_decl_stmts(Node& node, ValueScopes& scopes) {
-    const bool frame = opens_value_scope(node.kind);
+void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
+                     const TypeNames& types) {
+    // A function's name belongs to the ENCLOSING scope, so it is
+    // recorded before a FuncDef opens its own frame (#2750).
+    if (std::string_view fn = declared_function_name(node);
+        !fn.empty() && !scopes.empty()) {
+        scopes.back().push_back({fn, true});
+    }
+    const bool frame = opens_value_scope(node.kind, parent);
     if (frame) scopes.emplace_back();
     if (std::string_view name = declared_value_name(node);
         !name.empty() && !scopes.empty()) {
-        scopes.back().push_back(name);
+        scopes.back().push_back({name, false});
     }
 
     // Children in source order, so a candidate only sees the value
@@ -495,8 +768,24 @@ void walk_decl_stmts(Node& node, ValueScopes& scopes) {
             children.refresh_kind(i);
             absorb_comma_continuations(children, i, head, scopes);
             c = children[i].get();
+        } else if (node.kind == NodeKind::Block) {
+            if (const Node* head = call_declarator_head(*c);
+                head && !types.count(head->text)
+                && is_known_value_or_function(scopes, head->text)) {
+                const std::string_view name = head->text;
+                children[i] = call_expr_stmt_from_decl(*c);
+                children.refresh_kind(i);
+                absorb_call_comma_continuations(children, i, name);
+                c = children[i].get();
+            }
         }
-        walk_decl_stmts(*c, scopes);
+        // A ParenGroup is transparent for parameter ownership: a
+        // requires-expression keeps its ParamList inside one,
+        // `RequiresExpr(ParenGroup(ParamList…), Block)`.
+        walk_decl_stmts(*c,
+                        node.kind == NodeKind::ParenGroup ? parent
+                                                          : node.kind,
+                        scopes, types);
     }
 
     if (frame) scopes.pop_back();
@@ -507,8 +796,10 @@ void walk_decl_stmts(Node& node, ValueScopes& scopes) {
 void parser_rescue(Node& root) {
     walk(root);
     mark_explicit_class_instantiations(root);
+    TypeNames types;
+    collect_type_names(root, types);
     ValueScopes scopes;
-    walk_decl_stmts(root, scopes);
+    walk_decl_stmts(root, NodeKind::Root, scopes, types);
 }
 
 }  // namespace semantics

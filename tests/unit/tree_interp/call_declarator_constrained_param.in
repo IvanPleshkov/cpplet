@@ -1,0 +1,7 @@
+// #2750 round 2: must keep its declaration reading; 42 = pass, 50 = misread.
+// Constrained template type parameter shadowing a namespace-scope variable (no leak).
+template <class U> concept C = true;
+int T = 0;
+int one() { return 1; }
+template <C T> int h() { T (*q)() = one; return q(); }
+int main() { return h<int>() == 1 ? 42 : 50; }

@@ -1,0 +1,74 @@
+// #2750 — `f(*p)() = 4;` is a declaration only when `f` names a TYPE
+// ([stmt.ambig]/1). With `f` a function (or a variable) it is a call of
+// `f(*p)`, a call of the result, and an assignment to what that returns.
+// The parser reads the token shape alone and used to fold the statement
+// into a VarDecl of a new local `p`, so none of the calls ran.
+struct R {
+    int n = 0;
+    R& operator=(int v) { n = v; return *this; }
+};
+struct Calls {
+    R r;
+    R& operator()() { return r; }
+    R& operator()(int k) { r.n += k; return r; }
+};
+Calls c;
+int hits = 0;
+Calls& f(int) { ++hits; return c; }
+Calls& g(int*) { ++hits; return c; }
+Calls& h(int**) { ++hits; return c; }
+int v = 7;
+int* p = &v;
+int** pp = &p;
+int w = 0;
+
+struct M {
+    int run() { f(*p)() = 11; return c.r.n; }
+};
+
+template <class T>
+int in_template() {
+    f(*p)() = 12;
+    return c.r.n;
+}
+
+// The declaration reading stays when the head IS a type: here `T` is a
+// template type parameter, and `q` a pointer to function returning `T`.
+int one() { return 1; }
+template <class T>
+int still_a_declaration() {
+    T (*q)() = one;
+    return q();
+}
+
+int main() {
+    f(*p)() = 4;                       // the issue's statement
+    if (c.r.n != 4 || hits != 1) return 50;
+    {
+        f(*p)() = 5;                   // a nested block
+    }
+    if (c.r.n != 5 || hits != 2) return 51;
+    int* lp = &v;
+    f(*lp)() = 6;                      // a local declared earlier
+    if (c.r.n != 6 || hits != 3) return 52;
+    h(&*pp)() = 7;                     // `&` then `*`: a pointer to a
+    if (c.r.n != 7 || hits != 4) return 53;  // reference as a declarator
+    f(**pp)() = 8;                     // two ptr-operators
+    if (c.r.n != 8 || hits != 5) return 54;
+    g(&v)() = 9;                       // a `&` declarator
+    if (c.r.n != 9 || hits != 6) return 55;
+    int k = 3;
+    c.r.n = 0;
+    f(*p)(k) = 10;                     // the second call takes an argument
+    if (c.r.n != 10 || hits != 7) return 56;
+    f(*p)() = 13, w = 14;              // a comma expression, not a list
+    if (c.r.n != 13 || w != 14 || hits != 8) return 57;
+    M m;
+    if (m.run() != 11 || hits != 9) return 58;
+    if (in_template<int>() != 12 || hits != 10) return 59;
+    auto fv = &f;
+    fv(*p)() = 15;                     // the head is a variable
+    if (c.r.n != 15 || hits != 11) return 60;
+    if (still_a_declaration<int>() != 1) return 61;
+    return 42;
+}

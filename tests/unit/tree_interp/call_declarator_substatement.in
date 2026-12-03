@@ -1,0 +1,13 @@
+// #2750: f(*p)() = e; as a for / if substatement is a call, not a declaration.
+struct R { int n = 0; R& operator=(int v) { n = v; return *this; } };
+struct Calls { R r; R& operator()() { return r; } };
+Calls c;
+Calls& f(int) { return c; }
+int v = 7; int* p = &v;
+int main() {
+    for (int i = 0; i < 1; ++i) f(*p)() = 4;   // a non-Block substatement
+    if (c.r.n != 4) return 50;
+    if (true) f(*p)() = 5;
+    if (c.r.n != 5) return 51;
+    return 42;
+}

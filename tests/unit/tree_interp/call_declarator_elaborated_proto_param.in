@@ -1,0 +1,8 @@
+// #2750 round 2: must keep its declaration reading; 42 = pass, 50 = misread.
+// A prototype parameter named X, then X declared by an elaborated-type-specifier.
+void proto(int X);
+struct X* gp = nullptr;
+int main() {
+    X (*q)() = nullptr;
+    return q == nullptr ? 42 : 50;
+}
