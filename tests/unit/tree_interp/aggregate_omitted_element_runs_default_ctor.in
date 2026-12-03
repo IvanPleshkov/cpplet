@@ -1,0 +1,69 @@
+// #2431 gap 6 — an aggregate element no initializer-clause reaches is
+// initialised from its default member initializer or, failing that,
+// copy-initialised from `{}` ([dcl.init.aggr]/5): for a class with a
+// user-provided default constructor that RUNS it, once per element, in
+// element order; for an aggregate class, recursively the same; for a
+// scalar, zero. The aggregate prvalue value-initialised such an element
+// instead: the constructor never ran (`v` read 0, not 11), and the
+// object's destructor later ran on it. (The declaration spellings are in
+// declared_aggregate_nsdmi_once, which routes them here.) Assumes the
+// 2431d raw-position child map: a filled slot can follow a null one.
+int made = 0;
+int gone = 0;
+int order = 0;
+struct C {
+    int v;
+    int seq;
+    C() : v(11), seq(++made) { order = order * 10 + 1; }
+    C(int x) : v(x), seq(0) { ++made; order = order * 10 + 2; }
+    C(const C& o) : v(o.v), seq(o.seq) { ++made; }
+    ~C() { ++gone; }
+};
+struct HA2 { C cs[2]; };
+struct HA3 { int k; C cs[2]; };
+struct G { C grid[2][2]; };
+struct In { int n = 7; C c; int z; };
+struct HI { In ins[2]; };
+struct Three { C a[3]; };
+int last(HA2 h) { return h.cs[1].v; }
+
+int main() {
+    {
+        HA2 p = HA2{{C(4)}};
+        if (p.cs[0].v != 4) return 50;                // 50: the supplied element
+        if (p.cs[1].v != 11) return 51;               // 51: omitted element not constructed
+        if (made != 2 || order != 21) return 52;      // 52: one C(), after C(4)
+        if (gone != 0) return 53;                     // 53: an element destroyed early
+    }
+    if (gone != 2) return 54;                         // 54: one destructor per element
+    made = gone = 0;
+    {
+        HA3 e = HA3{1};
+        if (e.k != 1 || e.cs[0].v != 11 || e.cs[1].v != 11) return 55;    // 55: omitted array member
+        if (made != 2 || e.cs[0].seq != 1 || e.cs[1].seq != 2) return 56; // 56: once each, in order
+    }
+    made = gone = 0;
+    {
+        G g = G{{{C(1)}}};
+        if (g.grid[0][0].v != 1 || g.grid[0][1].v != 11) return 57;   // 57: 2-D, inner row
+        if (g.grid[1][0].v != 11 || g.grid[1][1].v != 11) return 58;  // 58: 2-D, omitted row
+        if (made != 4) return 59;                                     // 59: three C() + C(1)
+    }
+    if (gone != 4) return 60;                                         // 60: four destructors
+    made = 0;
+    {
+        HI hi = HI{{{3}}};
+        if (hi.ins[0].n != 3 || hi.ins[0].c.v != 11 || hi.ins[0].z != 0) return 61;  // 61: nested aggregate
+        if (hi.ins[1].n != 7 || hi.ins[1].c.v != 11 || hi.ins[1].z != 0) return 62;  // 62: its NSDMI, ctor, zero
+        if (made != 2) return 63;                                                   // 63: two C()
+    }
+    made = gone = 0;
+    if (last(HA2{{C(2)}}) != 11) return 64;           // 64: as a by-value argument
+    if (made != gone) return 65;                      // 65: constructions and destructions pair up
+    made = 0;
+    {
+        Three t = Three{C(1), C(2)};
+        if (t.a[1].v != 2 || t.a[2].v != 11 || made != 3) return 66;  // 66: brace-elided array tail
+    }
+    return 42;
+}

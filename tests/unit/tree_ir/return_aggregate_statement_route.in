@@ -6,3 +6,10 @@
 struct M { int x; M() : x(0) {} M(int v) : x(v) {} ~M() {} };
 struct R { M a; M b; };
 R f() { return {M(1)}; }
+// #2431 gap 6 (2431e): the omitted element `b` of `f` is now built as an
+// element of its own (`build_omitted_element`), so `return {M(1)}` takes
+// the aggregate `Construct` route (lent the return object). `g` keeps the
+// statement route pinned: its SPELLED `{}` element of a class with a
+// constructor still declines `lower_class_construct` (#881), so `g` is
+// the `__retagg_` shape this golden is about.
+R g() { return {M(2), {}}; }

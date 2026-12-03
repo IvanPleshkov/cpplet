@@ -395,6 +395,68 @@ bool class_needs_ctor_call(Class* c, std::size_t argc) {
     return !ctors_accepting(c, argc).empty();
 }
 
+// #2431 — [dcl.init.aggr]/5: an element with no initializer-clause is
+// initialised from its default member initializer or, failing that,
+// copy-initialised from `{}`. For a scalar that is zero and for an
+// aggregate free of constructors the executor's value-initialisation
+// (`assemble_construct`), so no IR is needed; it IS needed where `{}`
+// runs a constructor: a class whose default constructor must run, an
+// array of one, an aggregate one of whose members (with no default
+// member initializer) is such.
+bool Lowerer::omitted_element_needs_init(TypePtr t, int depth) {
+    while (t && t->kind == TypeKind::Array) t = t->array.elem;
+    if (!t || t->kind != TypeKind::Struct || !t->class_def || depth > 32) return false;
+    Class* c = t->class_def;
+    if (c->aggregate_verdict
+        != static_cast<signed char>(semantics::AggregateVerdict::Aggregate))
+        return class_needs_ctor_call(c, 0);
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (i >= c->field_origin.size() || c->field_origin[i] != c) continue;
+        if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
+        if (i < c->field_init_ast.size() && c->field_init_ast[i]) continue;
+        if (omitted_element_needs_init(c->fields[i].type, depth + 1)) return true;
+    }
+    return false;
+}
+
+// The value of such an element (`omitted_element_needs_init`): `T{}` of
+// its class — the default constructor for a class with one, the
+// aggregate initialisation from an empty list (recursively the same
+// rule) for an aggregate — and for an array every element so. Null when
+// a builder declines (the caller declines with it).
+IrNodePtr Lowerer::build_omitted_element(TypePtr t, const Node& site) {
+    if (!t) return nullptr;
+    auto empty = std::make_unique<Node>();
+    empty->kind = NodeKind::InitList;
+    empty->start_loc = site.start_loc;
+    empty->end_loc = site.end_loc;
+    empty->tu_index = site.tu_index;
+    const Node& list = own_synth_node(std::move(empty));
+    if (t->kind == TypeKind::Array) {
+        if (t->array.size <= 0) return nullptr;
+        auto arr = make_node(IrKind::Construct, list);
+        arr->type = t;
+        arr->class_ref = nullptr;
+        for (std::int64_t i = 0; i < t->array.size; ++i) {
+            IrNodePtr e = build_omitted_element(t->array.elem, site);
+            if (!e) return nullptr;
+            arr->children.push_back(std::move(e));
+        }
+        return arr;
+    }
+    if (t->kind != TypeKind::Struct || !t->class_def) return nullptr;
+    Class* c = t->class_def;
+    if (c->aggregate_verdict
+        == static_cast<signed char>(semantics::AggregateVerdict::Aggregate))
+        return lower_class_construct(list, c, t);
+    // Through the element funnel like a spelled `C()` element: the
+    // aggregate's element becomes the object's sole owner (its temp's
+    // full-expression destruction is revoked, #1042).
+    IrNodePtr built = build_class_init_prvalue(site, list, t, /*allow_il_ctor=*/true);
+    if (!built) return nullptr;
+    return own_aggregate_element(std::move(built), t, list);
+}
+
 // See declaration in lower_internal.h.
 bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
     if (!c) return false;
@@ -593,6 +655,17 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
                                                   /*array element: no reference*/ nullptr);
                 if (!ev) return nullptr;
                 arr->children.push_back(std::move(ev));
+            }
+            // #2431 — the elements the list leaves out are copy-
+            // initialised from `{}` ([dcl.init.aggr]/5.2); where that
+            // runs a constructor each one is a child of its own.
+            if (target->array.size > 0 && omitted_element_needs_init(target->array.elem)) {
+                for (std::size_t i = arr->children.size();
+                     i < static_cast<std::size_t>(target->array.size); ++i) {
+                    IrNodePtr ev = build_omitted_element(target->array.elem, val_ast);
+                    if (!ev) return nullptr;
+                    arr->children.push_back(std::move(ev));
+                }
             }
             return arr;
         }
@@ -1009,6 +1082,19 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             if (!val_ir) return nullptr;
             inner->children.push_back(std::move(val_ir));
         }
+        // #2431 — the elements the elided list leaves out are copy-
+        // initialised from `{}` like the braced array member's
+        // (`lower_aggregate_element`): `Three t3{c, d}` with `T a[3]`
+        // runs `T()` for `a[2]`.
+        if (single_field_type->array.size > 0
+            && omitted_element_needs_init(elided_elem_t)) {
+            for (std::size_t i = inner->children.size();
+                 i < static_cast<std::size_t>(single_field_type->array.size); ++i) {
+                IrNodePtr ev = build_omitted_element(elided_elem_t, init_list);
+                if (!ev) return nullptr;
+                inner->children.push_back(std::move(ev));
+            }
+        }
         auto out = make_node(IrKind::Construct, init_list);
         out->class_ref = cls;
         out->type = cls_type;
@@ -1094,10 +1180,15 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     // reach it. Where no fallback exists the result is a Placeholder,
     // i.e. a loud miss rather than a wrong value — the same trade the
     // #865 comment records.
+    //
+    // #2431 — the decline is now the last resort: an omitted element
+    // whose `{}` must run a constructor (a class's default constructor,
+    // an array of such, an aggregate holding one) gets that construction
+    // as its own child (`build_omitted_element`), built in place like a
+    // spelled element. Only where that builder declines does this route.
     for (std::size_t s = 0; s < own_types.size(); ++s) {
         if (arg_irs[s]) continue;
         TypePtr t = own_types[s];
-        if (!t || t->kind != TypeKind::Struct || !t->class_def) continue;
         // A default member initializer wins over value-initialisation
         // ([dcl.init.aggr]/5.1) and is applied elsewhere; only a slot
         // with nothing at all needs the constructor.
@@ -1105,7 +1196,10 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         if (fi < cls->field_init_ast.size() && cls->field_init_ast[fi]) {
             continue;
         }
-        if (class_needs_ctor_call(t->class_def, 0)) return nullptr;
+        if (fi < cls->field_union_rep.size() && cls->field_union_rep[fi] >= 0) continue;
+        if (!omitted_element_needs_init(t)) continue;
+        arg_irs[s] = build_omitted_element(t, init_list);
+        if (!arg_irs[s]) return nullptr;
     }
     auto out = make_node(IrKind::Construct, init_list);
     out->class_ref = cls;

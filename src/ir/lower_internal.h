@@ -2382,6 +2382,11 @@ private:
     // `emit_member_ctor_call` runs the IL arm this predicate promises,
     // so the gate and the builder cannot drift apart.
     bool list_init_needs_call(Class* c, const Node& init_list);
+    // #2431 gap 6 — an aggregate element no initializer-clause reaches
+    // ([dcl.init.aggr]/5): does its `{}` run a constructor, and the IR
+    // value that does it (lower_class_init.cpp).
+    bool omitted_element_needs_init(TypePtr t, int depth = 0);
+    IrNodePtr build_omitted_element(TypePtr t, const Node& site);
 
     // Find an own-field by name in `cls`'s own field list, skipping
     // inherited base slots.
