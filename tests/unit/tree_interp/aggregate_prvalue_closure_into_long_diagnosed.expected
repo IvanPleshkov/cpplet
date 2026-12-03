@@ -1,0 +1,3 @@
+<unknown>:12:13: error: no viable conversion from a lambda to '(Int long)' (a closure converts only to a pointer to function, or to bool)
+<unknown>:13:20: error: no viable conversion from a lambda to '(Int long)' (a closure converts only to a pointer to function, or to bool)
+<unknown>:14:16: error: no viable conversion from a lambda to '(Float double)' (a closure converts only to a pointer to function, or to bool)

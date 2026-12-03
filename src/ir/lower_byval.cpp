@@ -3138,37 +3138,59 @@ struct ClassIntoScalarCheck {
         // as the closure class (#2462) while the value is right — a
         // valid program would be rejected. Filed instead.
         if (n.kind == IrKind::Assign && n.children.size() == 2 && n.children[0]
-            && n.children[1]) {
-            TypePtr dt = peel(n.children[0]->type);
-            TypePtr vt = peel(n.children[1]->type);
-            if (dt && vt && vt->kind == TypeKind::Struct && vt->class_def
-                && (dt->kind == TypeKind::Int || dt->kind == TypeKind::Bool
-                    || dt->kind == TypeKind::Float || dt->kind == TypeKind::Pointer)
-                && !converts_somehow(vt->class_def)
-                && !(is_closure(vt->class_def) && closure_destination(dt))
-                && type_is_certain(n.children[1].get())) {
-                Module::UntypedSite s;
-                s.line = n.start_loc.line;
-                s.column = n.start_loc.column;
-                s.tu_index = n.tu_index;
-                s.fn = fn;
-                if (is_closure(vt->class_def)) {
-                    s.text = "no viable conversion from a lambda to '"
-                             + spell_ir_type_for_reason(dt)
-                             + "' (a closure converts only to a pointer to "
-                               "function, or to bool)";
-                } else {
-                    s.text = "internal: a class object stored into a "
-                             "non-class slot in '";
-                    if (fn) s.text.append(fn->name.data(), fn->name.size());
-                    s.text += "' (#2300 T7d-2a: a lowering bug, not your "
-                              "program)";
-                }
-                out->push_back(std::move(s));
+            && n.children[1])
+            scalar_store(n, peel(n.children[0]->type), n.children[1].get());
+        // #2431 gap 3 — an AGGREGATE `Construct` (no callee) stores each
+        // child into its element the same way an `Assign` does (the
+        // declaration's block route spells it as one): a closure reaching
+        // a `long` member through `A{[] { return 1; }}` is the same
+        // ill-formed conversion. Reported at the element. A union group's
+        // element is skipped: its child is typed as the member it NAMES,
+        // which need not be the representative slot's (#675).
+        if (n.kind == IrKind::Construct && !n.callee && n.class_ref) {
+            const Class* c = n.class_ref;
+            const std::vector<int> slots = result_lend::aggregate_child_slots(n);
+            for (std::size_t k = 0; k < slots.size(); ++k) {
+                if (slots[k] < 0 || static_cast<std::size_t>(slots[k]) >= c->fields.size())
+                    continue;
+                const std::size_t i = static_cast<std::size_t>(slots[k]);
+                if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0) continue;
+                if (const IrNode* e = result_lend::construct_arg(n, k))
+                    scalar_store(*e, c->fields[i].type, e);
             }
         }
         for (const auto& c : n.children) if (c) walk(*c);
         for (const auto& c : n.cleanup) if (c) walk(*c);
+    }
+    // A CLASS value stored into a SCALAR slot of type `dt` (an `Assign`'s
+    // destination, an aggregate element), reported at `at`.
+    void scalar_store(const IrNode& at, TypePtr dt, const IrNode* value) {
+        TypePtr vt = value ? peel(value->type) : nullptr;
+        if (!dt || !vt || vt->kind != TypeKind::Struct || !vt->class_def
+            || !(dt->kind == TypeKind::Int || dt->kind == TypeKind::Bool
+                 || dt->kind == TypeKind::Float || dt->kind == TypeKind::Pointer)
+            || converts_somehow(vt->class_def)
+            || (is_closure(vt->class_def) && closure_destination(dt))
+            || !type_is_certain(value))
+            return;
+        Module::UntypedSite s;
+        s.line = at.start_loc.line;
+        s.column = at.start_loc.column;
+        s.tu_index = at.tu_index;
+        s.fn = fn;
+        if (is_closure(vt->class_def)) {
+            s.text = "no viable conversion from a lambda to '"
+                     + spell_ir_type_for_reason(dt)
+                     + "' (a closure converts only to a pointer to "
+                       "function, or to bool)";
+        } else {
+            s.text = "internal: a class object stored into a "
+                     "non-class slot in '";
+            if (fn) s.text.append(fn->name.data(), fn->name.size());
+            s.text += "' (#2300 T7d-2a: a lowering bug, not your "
+                      "program)";
+        }
+        out->push_back(std::move(s));
     }
 };
 }  // namespace

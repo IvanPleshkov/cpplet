@@ -1,0 +1,16 @@
+// #2431 gap 3 — ILL-FORMED: a closure as an element of an aggregate
+// PRVALUE whose member is a `long` (g++ and clang reject: no viable
+// conversion). `verify_class_into_scalar_stores` saw only an `Assign`
+// (the declaration's block route), so the prvalue `Construct` stored the
+// closure object into the `long` silently and the program ran. Each
+// element store of an aggregate `Construct` is now judged like an
+// `Assign`: reported at the element.
+struct A { long v; };
+struct B { int tag; double d; };
+long use(A a) { return a.v; }
+int main() {
+    A a = A{[] { return 1; }};
+    long r = use(A{[](int y) { return y; }});
+    B b = B{1, [] { return 2.0; }};
+    return (int)(a.v + r + (long)b.d);
+}
