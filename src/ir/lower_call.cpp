@@ -3273,6 +3273,29 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     }
                 }
             }
+            // #666 / [temp.variadic]/7 — an argument that `substitute`
+            // left as an UNEXPANDED pack expansion because its pattern
+            // names bound packs of different lengths is what made the
+            // call unresolvable: no candidate takes a PackExpansion. The
+            // program is ill-formed, so report the mismatch (as the
+            // expression arm in lower_expr.cpp does for a marked node
+            // lowered on its own) instead of the generic unresolved-call
+            // Placeholder, which no diagnostic accompanies. Reached once
+            // `(int)x...` parses with the whole cast as its pattern
+            // (#2746) — before, the marked node sat under the cast and
+            // was lowered as an operand.
+            if (n.children.size() >= 2 && n.children[1]) {
+                for (const auto& arg : n.children[1]->children) {
+                    if (arg && arg->kind == NodeKind::PackExpansion
+                        && arg->pack_length_mismatch) {
+                        report_lowering_error(diag_loc(*arg),
+                            "mismatched argument pack lengths while "
+                            "expanding a pack expansion");
+                        return placeholder(*arg,
+                            "mismatched argument pack lengths");
+                    }
+                }
+            }
             {
                 // #979 — name the callee and the argument shapes so a
                 // whole-program ladder histograms this bucket by

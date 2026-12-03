@@ -78,6 +78,66 @@ public:
         if (pattern->kind == NodeKind::ParenExpr) {
             const Node* head = peek(p, i, -1);
             if (head && is_expr_kind(head->kind)) return {};
+            // #2746 — the same theft by a FUNCTIONAL CAST to a builtin
+            // or decltype type: in `cnt(int(a)...)` the pattern is the
+            // whole `int(a)` ([temp.variadic]/5), but `int` is a type,
+            // not an expression, so the guard above let the rule claim
+            // `(a)` and strand `int` — `builtin-functional-cast`
+            // (registered later) never saw the pair again and the
+            // statement reached the lowerer as loose tokens. Stand down
+            // so the cast folds first; the rule then re-fires on the
+            // resulting CallExpr. Composed argument lists are excluded
+            // exactly as builtin-functional-cast excludes them: there
+            // adjacent children are separate arguments.
+            if (head
+                && (head->kind == NodeKind::BuiltinType
+                    || head->kind == NodeKind::DecltypeExpr)
+                && p.kind != NodeKind::TemplateArgList
+                && p.kind != NodeKind::ArgList) {
+                return {};
+            }
+        }
+
+        // Left-context guard #3 (#2746): a pattern whose left neighbour
+        // is a still-unfolded C-STYLE CAST type-id `(T)` is only the
+        // OPERAND of that cast — in `cnt((int)a...)` the pattern is the
+        // whole cast-expression `(int)a` ([temp.variadic]/5). Rules apply
+        // RULE-major and this one outranks `cast-builtin` /
+        // `cast-named-primary-ambig`, so without the guard it folded
+        // `a...` first and the cast then wrapped the expansion —
+        // `CastExpr(int, PackExpansion(a))`, which expands to ONE element,
+        // silently. Stand down while the group still waits for its
+        // operand; the rule re-fires on the CastExpr / Ambiguous the cast
+        // rule builds.
+        //
+        // An unfolded ParenGroup immediately followed by an expression
+        // has no other reading in an expression: a call's argument list
+        // follows its callee, and the keyword-owned groups (`sizeof (T)`,
+        // `alignof`, `alignas`, `decltype`, `if (c)`, …) are refused by
+        // the same `paren_group_may_start_cast` the cast rules consult.
+        // The group may still be several raw tokens (`(const int)`,
+        // `(unsigned long)`) when this rule first sees it — the type
+        // composes later in the pass — so its contents are not inspected
+        // beyond being non-empty. A keyword-spelled builtin keeps
+        // cast-builtin's unguarded reach.
+        {
+            const Node* group = peek(p, i, -1);
+            if (group && group->kind == NodeKind::ParenGroup
+                && !group->children.empty()
+                && is_expr_kind(pattern->kind)) {
+                const Node* before = peek(p, i, -2);
+                const bool owned_by_keyword =
+                    is_kw(before, KeywordId::Sizeof)
+                    || is_kw(before, KeywordId::Alignof)
+                    || is_kw(before, KeywordId::Alignas);
+                const bool builtin_spec =
+                    group->children.size() == 1 && group->children[0]
+                    && group->children[0]->kind == NodeKind::BuiltinType;
+                if (!owned_by_keyword
+                    && (builtin_spec || paren_group_may_start_cast(before))) {
+                    return {};
+                }
+            }
         }
 
         const Node* next = peek(p, i, 2);

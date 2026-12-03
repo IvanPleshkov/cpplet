@@ -1,0 +1,51 @@
+// #2746 — a pack expansion whose pattern is a CAST: the pattern is the
+// whole cast-expression ([temp.variadic]/5), so `(int)a...` and
+// `int(a)...` expand to one element per pack element. The C-style form
+// used to wrap the expansion (`(int)(a...)`, ONE element, silently) and
+// the functional form to strand `int` as a loose token.
+using I = int;
+
+template <class... T> int cnt(T... a) { return sizeof...(a); }
+
+template <class... T> int c_style(T... a) { return cnt((int)a...); }
+template <class... T> int functional(T... a) { return cnt(int(a)...); }
+template <class... T> int c_style_alias(T... a) { return cnt((I)a...); }
+template <class... T> int functional_alias(T... a) { return cnt(I(a)...); }
+template <class... T> int c_style_cv(T... a) { return cnt((const long)a...); }
+template <class... T> int c_style_paren_operand(T... a) { return cnt((int)(a)...); }
+template <class... T> int sum_c_style(T... a) {
+  int arr[] = {(int)a...};
+  int s = 0;
+  for (int x : arr) s += x;
+  return s;
+}
+template <class... T> int len_functional_braced(T... a) {
+  int arr[]{int(a)...};
+  return sizeof(arr) / sizeof(int);
+}
+template <class... T> int len_functional_copy(T... a) {
+  int arr[] = {int(a)...};
+  return sizeof(arr) / sizeof(int);
+}
+template <class... T> int decl_init(T... a) {
+  int r = cnt(int(a)...);
+  return r;
+}
+template <class... T> int two_casts(T... a) {
+  return cnt((long)a...) + cnt((unsigned)a...) * 10;
+}
+
+int main() {
+  if (c_style(40L, 2L, 3L) != 3) return 50;            // (int)a...
+  if (functional(40L, 2L, 3L) != 3) return 51;         // int(a)...
+  if (c_style_alias(40L, 2L, 3L) != 3) return 52;      // (I)a...
+  if (functional_alias(40L, 2L, 3L) != 3) return 53;   // I(a)...
+  if (c_style_cv(1, 2, 3, 4) != 4) return 54;          // (const long)a...
+  if (c_style_paren_operand(1L, 2L) != 2) return 55;   // (int)(a)...
+  if (sum_c_style(40L, 2L, 3L) != 45) return 56;       // {(int)a...}
+  if (len_functional_braced(1L, 2L, 3L) != 3) return 57;  // arr[]{int(a)...}
+  if (len_functional_copy(1L, 2L, 3L) != 3) return 58;    // arr[] = {int(a)...}
+  if (decl_init(1L, 2L, 3L) != 3) return 59;           // int r = cnt(int(a)...)
+  if (two_casts(1, 2) != 22) return 60;                // (long)a... / (unsigned)a...
+  return 42;
+}
