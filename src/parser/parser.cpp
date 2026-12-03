@@ -1301,6 +1301,67 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             if (!initializer) decl_context = true;
         }
         if (decl_context) group->is_pack = true;
+        // #2699 — an UNMARKED group right after `<decl-specifier>
+        // <identifier>` (`T n(`, `int g(`, `A* g(`, `V<int> v(`) is the
+        // [dcl.ambig.res] shape: at block scope no silhouette above
+        // marks it, so only lookup can tell `int g(A = A{}, B = B{});`
+        // (a function declaration) from `T n(a = 1, b);` (an object
+        // direct-initialised with a comma expression). Record it so
+        // `param-list` keeps the declaration reading there; every
+        // other left context (`=`, `(`, `return`, an operator, a
+        // statement start) is an expression position.
+        if (!decl_context && prev
+            && (prev->kind == NodeKind::TokenId
+                || prev->kind == NodeKind::NameRef)) {
+            const Node* before = nullptr;
+            bool seen_prev = false;
+            for (std::size_t k = sibs.size(); k-- > 0;) {
+                if (!sibs[k]) continue;
+                if (!seen_prev) { seen_prev = true; continue; }
+                before = sibs[k].get();
+                break;
+            }
+            bool spec = false;
+            if (before) {
+                switch (before->kind) {
+                    case NodeKind::TokenId:
+                    case NodeKind::NameRef:
+                    case NodeKind::QualifiedName:
+                    case NodeKind::TemplateId:
+                    case NodeKind::BuiltinType:
+                    case NodeKind::PointerType:
+                    case NodeKind::ReferenceType:
+                        spec = true;
+                        break;
+                    case NodeKind::TokenPunct:
+                        spec = before->punct_id == PunctuatorId::Star
+                            || before->punct_id == PunctuatorId::Amp
+                            || before->punct_id == PunctuatorId::LogicalAnd
+                            || before->punct_id == PunctuatorId::Greater;
+                        break;
+                    case NodeKind::TokenKw:
+                        switch (before->keyword_id) {
+                            case KeywordId::Void: case KeywordId::Bool:
+                            case KeywordId::Char: case KeywordId::Char8T:
+                            case KeywordId::Char16T: case KeywordId::Char32T:
+                            case KeywordId::WCharT: case KeywordId::Short:
+                            case KeywordId::Int: case KeywordId::Long:
+                            case KeywordId::Signed: case KeywordId::Unsigned:
+                            case KeywordId::Float: case KeywordId::Double:
+                            case KeywordId::Auto: case KeywordId::Const:
+                            case KeywordId::Volatile:
+                                spec = true;
+                                break;
+                            default:
+                                break;
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+            if (spec) group->paren_decl_ambiguous = true;
+        }
     }
     stack.back().children.push_back(std::move(group));
 }

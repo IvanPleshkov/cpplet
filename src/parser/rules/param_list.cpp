@@ -300,16 +300,69 @@ public:
                 // type are vanishingly rare and live in is_pack-marked
                 // declarator ParenGroups; multi-param lists (a comma)
                 // and defaults after a NAMED param are unaffected.
+                //
+                // #2699 — the same holds WITH a comma when every
+                // comma-separated segment keeps that expression
+                // silhouette: a bare name alone or a bare name followed
+                // by `=` — `(t = t + 1, t)`, `(a = 1, b = 2)`. Read as
+                // parameters that is a list of UNNAMED bare-name-typed
+                // parameters, nothing in it a declarator name or a
+                // type-only shape, in a ParenGroup close_frame did not
+                // prove a function declarator; read as an expression it
+                // is a comma expression whose operands are assignments.
+                // The raw `=` is then no default-argument marker, so
+                // defer to `binary-op` / the comma fold exactly as the
+                // one-operand form does. One segment that is anything
+                // else (`int a`, `T x = 0`, a builtin type) keeps the
+                // parameter reading.
+                //
+                // Not deferred when close_frame stamped the group
+                // `paren_decl_ambiguous` — the `T n(` / `T* n(` left
+                // context, where only lookup decides ([dcl.ambig.res]):
+                // block-scope `int g(A = A{}, B = B{});` is a FUNCTION
+                // declaration and must stay one. The price is that
+                // `S s(a, b = 2);` / `T n(a = 1, b);` (an object
+                // direct-initialised with a comma expression) keep
+                // main's parameter reading there; deciding that shape
+                // needs lookup of the names in the group — a follow-up.
                 if (!p.is_pack
                     && is_punct(peek(p, j), PunctuatorId::Assign)) {
                     bool has_comma = false;
-                    for (const auto& c : p.children) {
-                        if (is_punct(c.get(), PunctuatorId::Comma)) {
+                    bool all_expr_shaped = true;
+                    bool seg_start = true;
+                    for (std::size_t z = 0; z < p.children.size(); ++z) {
+                        const Node* c = p.children[z].get();
+                        if (!c) continue;  // tombstone (#314)
+                        if (is_punct(c, PunctuatorId::Comma)) {
                             has_comma = true;
-                            break;
+                            seg_start = true;
+                            continue;
+                        }
+                        if (!seg_start) continue;
+                        seg_start = false;
+                        if (c->kind != NodeKind::NameRef
+                            && c->kind != NodeKind::QualifiedName) {
+                            all_expr_shaped = false;
+                            continue;
+                        }
+                        const Node* after = nullptr;
+                        for (std::size_t y = z + 1;
+                             y < p.children.size(); ++y) {
+                            if (p.children[y]) {
+                                after = p.children[y].get();
+                                break;
+                            }
+                        }
+                        if (after
+                            && !is_punct(after, PunctuatorId::Comma)
+                            && !is_punct(after, PunctuatorId::Assign)) {
+                            all_expr_shaped = false;
                         }
                     }
-                    if (!has_comma) return {};
+                    if (!has_comma
+                        || (all_expr_shaped && !p.paren_decl_ambiguous)) {
+                        return {};
+                    }
                 }
                 // Bare NameRef as the "type" with no following name is
                 // indistinguishable from a single-identifier argument

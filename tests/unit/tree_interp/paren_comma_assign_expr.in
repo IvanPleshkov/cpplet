@@ -1,0 +1,56 @@
+// #2699 — a parenthesised COMMA expression whose operands are simple
+// assignments `name = expr` is an expression, not a parameter list of
+// unnamed defaulted bare-name-typed parameters. #226 (CB-240) fixed the
+// one-operand form `(name = expr)`; these are the comma forms, in every
+// position the issue names, plus genuine declarations that must keep
+// their parameter-list reading.
+struct A { int v; };
+int f(int x) { return x; }
+int g(A, A = A{7});               // unnamed bare-name-typed defaulted param
+int g(A a, A b) { return a.v + b.v; }
+int h(int a = 1, int b = 2) { return a * 10 + b; }
+
+// Block-scope `T n(...)` declarations: only lookup can tell them from a
+// direct-initialisation ([dcl.ambig.res]), so they keep the function-
+// declaration reading (review probes b1, b2, b3, m3).
+struct B { int v = 2; };
+int g1(A a, B b) { return a.v + b.v; }
+int g2(A a, B b) { return a.v * b.v + 20; }
+A* g3(A, B) { static A s{7}; return &s; }
+int use_g1() { int g1(A = A{1}, B = B{}); return g1(); }
+int use_g2() { int g2(A, B = B{}); return g2(A{1}); }
+int use_g3() { A* g3(A = A{1}, B = B{}); return g3()->v; }
+int gm(A a, B b) { return a.v + b.v; }
+struct M {
+  void run(int& out) {
+    int gm(A, B = B{});  // a block-scope function declaration
+    out = gm(A{1});
+  }
+};
+
+int main() {
+  int t = 9;
+  int u = (t = t + 1, t);              // initializer
+  if (u != 10) return 50;
+  (t = 20, t);                         // expression statement
+  if (t != 20) return 51;
+  u = (t = t + 1, t);                  // assignment RHS
+  if (u != 21) return 52;
+  if (f((t = 5, t)) != 5) return 53;   // call argument
+  int a = 0, b = 0;
+  int c = (a = 1, b = 2);              // every operand an assignment
+  if (a != 1 || b != 2 || c != 2) return 54;
+  int d = (a = 3, b = 4, a + b);       // three operands
+  if (d != 7) return 55;
+  int e = (a = 6, b);                  // trailing bare name
+  if (a != 6 || e != 4) return 56;
+  if (g(A{1}) != 8) return 57;         // declarations keep param lists
+  if (h() != 12 || h(3) != 32) return 58;
+  if (use_g1() != 3) return 59;
+  if (use_g2() != 22) return 60;
+  if (use_g3() != 7) return 61;
+  int o = 0;
+  M{}.run(o);
+  if (o != 3) return 62;
+  return 42;
+}

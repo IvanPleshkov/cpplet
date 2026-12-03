@@ -1039,6 +1039,14 @@ struct NodePayload {
     // substitution / deduction layer reads this to decide whether a
     // single Node or a vector of Nodes binds to the name.
     bool is_pack = false;
+    // #2699 — parser-only marker on a `ParenGroup` that `is_pack` left
+    // UNMARKED but whose left context is the `T n(` / `T* n(` silhouette
+    // (an identifier right after a decl-specifier or ptr-operator). Only
+    // lookup decides such a group ([dcl.ambig.res]): `int g(A = A{}, B =
+    // B{});` at block scope is a function declaration, `T n(a = 1, b);`
+    // a direct-initialisation. `param-list` keeps its declaration reading
+    // there instead of deferring an all-`name =` group to the comma fold.
+    bool paren_decl_ambiguous = false;
     // S12 marker: set on `FuncDecl` / `FuncDef` when the source spelled
     // a trailing `= default` (or for ctors/dtors, the `= default` after
     // the param list). Used by `derive_comparison_ops` to find defaulted
