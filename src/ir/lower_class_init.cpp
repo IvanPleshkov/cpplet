@@ -948,7 +948,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     std::vector<std::size_t> own_field_index;
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
-            if (cls->is_union_shadow_slot(i)) continue;
+            if (cls->is_element_gap(i)) continue;
             if (own_count == 0) single_field_type = cls->fields[i].type;
             own_types.push_back(cls->fields[i].type);
             own_field_index.push_back(i);
@@ -1040,11 +1040,11 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                 for (std::size_t j = 0; j < rep; ++j) {
                     if (j < cls->field_origin.size()
                         && cls->field_origin[j] == cls
-                        && !cls->is_union_shadow_slot(j)) ++r;
+                        && !cls->is_element_gap(j)) ++r;
                 }
                 return r;
             }
-            if (!cls->is_union_shadow_slot(i)) ++k;
+            if (!cls->is_element_gap(i)) ++k;
         }
         return SIZE_MAX;
     };
@@ -1166,7 +1166,7 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
         if (i < cls->field_origin.size() && cls->field_origin[i] != cls) {
             continue;
         }
-        if (cls->is_union_shadow_slot(i)) continue;   // #675
+        if (cls->is_element_gap(i)) continue;   // #675
         slots.push_back(i);
     }
 

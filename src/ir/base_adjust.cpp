@@ -488,7 +488,7 @@ private:
             for (std::size_t i = 0; i < cls->fields.size(); ++i)
                 if (!own(i)) order.push_back(i);
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-            if (!own(i) || cls->is_union_shadow_slot(i)) continue;
+            if (!own(i) || cls->is_element_gap(i)) continue;
             order.push_back(i);
         }
         for (std::size_t k = 0; k < x.children.size() && k < order.size(); ++k) {

@@ -8,8 +8,8 @@ namespace ir::result_lend {
 std::vector<int> aggregate_child_slots(const IrNode& n) {
     std::vector<int> out;
     const Class* cls = n.class_ref;
-    const std::size_t kids = construct_arg_count(n);
     if (!cls) {
+        const std::size_t kids = construct_arg_count(n);
         for (std::size_t k = 0; k < kids; ++k) out.push_back(static_cast<int>(k));
         return out;
     }
@@ -22,9 +22,17 @@ std::vector<int> aggregate_child_slots(const IrNode& n) {
             if (i < cls->field_origin.size() && cls->field_origin[i] != cls)
                 order.push_back(i);
     for (std::size_t i = 0; i < cls->fields.size(); ++i)
-        if (own(i) && !cls->is_union_shadow_slot(i)) order.push_back(i);
-    for (std::size_t k = 0; k < kids; ++k)
-        out.push_back(k < order.size() ? static_cast<int>(order[k]) : -1);
+        if (own(i) && !cls->is_element_gap(i)) order.push_back(i);
+    // #2431 — a NULL child is an element the list leaves out (a designated
+    // list skipping a member: `P{.y = 4}` is `(Construct P (null) 4)`,
+    // lower_class_construct): it consumes its element position but is no
+    // argument, so the k-th NON-null child takes the element at its RAW
+    // position — never the k-th element, which put `4` into `x`.
+    std::size_t raw = 0;
+    for (const auto& c : n.children) {
+        if (c) out.push_back(raw < order.size() ? static_cast<int>(order[raw]) : -1);
+        ++raw;
+    }
     return out;
 }
 
@@ -82,7 +90,7 @@ bool has_producer(const IrNode* e, TypePtr dt) {
                     // default member initializer naming `this`: built in
                     // bytes at the aggregate's destination
                     // (`assemble_construct`).
-                    if (!taken[i] && !c->is_union_shadow_slot(i)
+                    if (!taken[i] && !c->is_element_gap(i)
                         && (i >= c->field_init_ir.size() || !c->field_init_ir[i])
                         && default_init_names_this(c->fields[i].type))
                         return true;

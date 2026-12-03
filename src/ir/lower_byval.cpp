@@ -2849,7 +2849,7 @@ struct DynImageCensus {
         for (std::size_t i = 0; i < c->fields.size(); ++i) {
             if (taken[i] || !dyn(c->fields[i].type)) continue;
             if (i >= c->field_origin.size() || c->field_origin[i] != c) continue;
-            if (c->is_union_shadow_slot(i)) continue;
+            if (c->is_element_gap(i)) continue;
             const IrNode* init = i < c->field_init_ir.size() ? c->field_init_ir[i].get()
                                                              : nullptr;
             if (!init) return b;

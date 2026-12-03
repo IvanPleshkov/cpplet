@@ -1790,6 +1790,13 @@ struct Class {
         return i < field_union_rep.size() && field_union_rep[i] >= 0
                && static_cast<std::size_t>(field_union_rep[i]) != i;
     }
+    // #2431 — a layout slot that is NOT an aggregate element of its own:
+    // a union's shadow member (above), or an unnamed bit-field, which is
+    // not a member at all ([class.bit]/2) and so takes no initializer
+    // ([dcl.init.aggr]/1). Every child -> element mapping skips it.
+    bool is_element_gap(std::size_t i) const {
+        return is_union_shadow_slot(i) || (i < fields.size() && fields[i].bit_unnamed);
+    }
     // Non-owning back-pointers into Module::functions. Includes
     // inherited methods (each appears once per inheritance path).
     // A method is just a Function whose first parameter is `this`.

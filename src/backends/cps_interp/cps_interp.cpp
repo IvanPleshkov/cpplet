@@ -4948,33 +4948,18 @@ private:
         // the own-members-only shape uses.
         // w61 — the children are this construct's to consume: each is
         // MOVED into its field (see KLToR's relocating read).
-        std::vector<Value*> by_slot;
-        if (n.construct_covers_bases) {
-            by_slot.assign(cls->fields.size(), nullptr);
-            std::vector<std::size_t> order;
-            order.reserve(cls->fields.size());
-            // Same base/own test the lowerer used when it filled the
-            // children — a slot with no `field_origin` entry counts as
-            // own on both sides.
-            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-                if (i < cls->field_origin.size()
-                    && cls->field_origin[i] != cls) order.push_back(i);
-            }
-            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-                if (i < cls->field_origin.size()
-                    && cls->field_origin[i] != cls) continue;
-                // A union is ONE element however many members share
-                // its storage — the lowerer left the shadow slots
-                // out of the child list, so skip them here too or
-                // every element after the union lands one slot off
-                // (#675).
-                if (cls->is_union_shadow_slot(i)) continue;
-                order.push_back(i);
-            }
-            for (std::size_t k = 0;
-                 k < childVals.size() && k < order.size(); ++k) {
-                by_slot[order[k]] = &childVals[k];
-            }
+        // #2431 — through the ONE child -> slot mapping
+        // (`aggregate_child_slots`, shared with `collect_aggregate_lends`
+        // and the lowering's verifiers): a union is one element, the bases
+        // come first when `construct_covers_bases`, and a NULL child (an
+        // element a designated list leaves out) keeps its position, so
+        // `P{.y = 4}` stores 4 into `y`, never into `x`.
+        std::vector<Value*> by_slot(cls->fields.size(), nullptr);
+        {
+            const std::vector<int> slots = aggregate_child_slots(n);
+            for (std::size_t k = 0; k < slots.size() && k < childVals.size(); ++k)
+                if (slots[k] >= 0 && static_cast<std::size_t>(slots[k]) < by_slot.size())
+                    by_slot[static_cast<std::size_t>(slots[k])] = &childVals[k];
         }
         // Aggregate brace-init: own fields from children, base subobjects
         // default, field-init fallback for missing trailing own fields.
@@ -5070,17 +5055,16 @@ private:
                 default_init_bytes(fa, ft, NsdmiMode::Eager, /*value_init=*/true);
             }
         };
-        std::size_t own_pos = 0;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
             const bool is_own = (i < cls->field_origin.size())
                                 && cls->field_origin[i] == cls;
-            Value* supplied = by_slot.empty() ? nullptr : by_slot[i];
+            Value* supplied = by_slot[i];
             // A member that shares a union's storage without owning
             // its representative slot never consumes an element and
             // is never written — its storage is the representative's,
             // whose arm below picks up the group's default member
             // initializer, if any (#675).
-            if (is_own && cls->is_union_shadow_slot(i)) continue;
+            if (is_own && cls->is_element_gap(i)) continue;
             if (is_own) {
                 // The initializer of ANY member of this union group
                 // initialises the shared slot ([class.union]/8 allows
@@ -5109,9 +5093,6 @@ private:
                 }
                 if (supplied) {
                     store_member(union_target(i, supplied), std::move(*supplied));   // w61
-                } else if (by_slot.empty() && own_pos < childVals.size()) {
-                    store_member(union_target(i, &childVals[own_pos]),
-                                 std::move(childVals[own_pos]));
                 } else if (own_init) {
                     // #2300 T7c-2c review r1 F2 — the member is the result
                     // object of its default initializer's producers.
@@ -5126,7 +5107,6 @@ private:
                 } else {
                     value_init_member(i, /*as_base=*/false);
                 }
-                ++own_pos;
             } else if (supplied) {
                 store_member(i, std::move(*supplied));
             } else {

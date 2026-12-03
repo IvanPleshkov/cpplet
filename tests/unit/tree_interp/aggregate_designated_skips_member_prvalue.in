@@ -1,0 +1,37 @@
+// #2431 gap 5 — a designated list that SKIPS a member (`P{.y = 4}`)
+// lowers to `(Construct P (null) (IntConst 4))`: the null child is the
+// element the list leaves out. The executor counted only the non-null
+// children, so `4` was stored into `x` and `y` took its default member
+// initializer. A skipped member is copy-initialised from `{}` (its default
+// member initializer, else value-initialised: [dcl.init.aggr]/5).
+struct P { int x; int y = 7; };
+struct R { int x; int y; int z; };
+struct B { int b = 1; };
+struct D : B { int c; int d = 8; };
+struct E { int pad = 3; P p; int tail; };
+// An unnamed bit-field is not a member ([class.bit]/2), so it is no
+// element either: `C{1, 2}` puts 2 into `y`, past the zero-width break.
+struct BZ { int x : 3; int : 0; char y; };
+struct BW { int x : 3; int : 2; char y; };
+struct BM { int x : 3; mutable int : 0; char y; };
+
+int main() {
+    P dz = P{.y = 4};
+    if (dz.y != 4) return 50;                       // 50: value in the wrong member
+    if (dz.x != 0) return 51;                       // 51: skipped member not zero
+    R r = R{.y = 5};
+    if (r.x != 0 || r.y != 5 || r.z != 0) return 52;  // 52: middle member
+    R r2 = R{.x = 1, .z = 3};
+    if (r2.x != 1 || r2.y != 0 || r2.z != 3) return 53;  // 53: a gap between two
+    E e = E{.p = {2}, .tail = 6};
+    if (e.pad != 3 || e.p.x != 2 || e.p.y != 7 || e.tail != 6) return 54;  // 54: nested
+    P dv{.y = 9};
+    if (dv.x != 0 || dv.y != 9) return 55;          // 55: the declaration spelling
+    BZ bz = BZ{1, 2};
+    if (bz.x != 1 || bz.y != 2) return 56;          // 56: zero-width unnamed bit-field
+    BW bw = BW{1, 2};
+    if (bw.x != 1 || bw.y != 2) return 57;          // 57: unnamed bit-field with a width
+    BM bm = BM{1, 2};
+    if (bm.x != 1 || bm.y != 2) return 58;          // 58: a mutable unnamed bit-field
+    return 42;
+}
