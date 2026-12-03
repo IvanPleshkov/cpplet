@@ -183,21 +183,44 @@ bool scan_enumerator(const ChildList& bc, std::size_t j, EnumeratorShape& out) {
 }  // namespace
 
 std::optional<Match> try_match_impl(Node& p, std::size_t i,
-                                    bool before_compose);
+                                    bool before_compose,
+                                    bool* deferred);
 
 std::optional<Match> try_match(Node& p, std::size_t i) {
-    return try_match_impl(p, i, /*before_compose=*/false);
+    return try_match_impl(p, i, /*before_compose=*/false, nullptr);
 }
 
 // #2173 — the enum-specifier-WITH-DECLARATOR form only, split before the
 // skeleton's compose pass at every scope (see class_decl_logic::
 // try_match_before_compose for why a Block needs it).
 std::optional<Match> try_match_before_compose(Node& p, std::size_t i) {
-    return try_match_impl(p, i, /*before_compose=*/true);
+    return try_match_impl(p, i, /*before_compose=*/true, nullptr);
+}
+
+// #2777 — the same split for a body the before-compose matcher cannot
+// fold YET: an enumerator value is still raw tokens (`enum { K = 1 }
+// be, *pbe;` — binary-op has not paired `K = 1`, and an initializer can
+// be any constant-expression, which only the main fixpoint folds). The
+// specifier is not folded here; the declaration is rewritten IN PLACE
+// into the two declarations it stands for,
+//     enum NAME { K = 1 } ;   lead... NAME be, *pbe ;
+// so the type name is in front of the declarators while the composers
+// run (the #2173 reason), and the definition folds later as a plain
+// `enum NAME { … };`. Left whole, the main fixpoint's comma-expr /
+// unary-prefix claimed `be, *pbe` long before enum-decl could see a
+// folded body, and neither the enumerators nor the variables were
+// declared. For an unnamed enum NAME is the one `unnamed_enum_name`
+// would mint at the fold, inserted into the head so the later fold and
+// the declarators share it. Returns true when it rewrote `p`.
+bool defer_raw_body_before_compose(Node& p, std::size_t i) {
+    bool deferred = false;
+    (void)try_match_impl(p, i, /*before_compose=*/true, &deferred);
+    return deferred;
 }
 
 std::optional<Match> try_match_impl(Node& p, std::size_t i,
-                                    bool before_compose) {
+                                    bool before_compose,
+                                    bool* deferred) {
     const Node* k = peek(p, i);
     if (!is_kw(k, KeywordId::Enum)) return std::nullopt;
     // Refuse `using enum Name;` — that's a using-enum-declaration
@@ -282,14 +305,61 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
 
     // Dry-run body validation before any moves.
     auto& bc_ref = p.children[cur]->children;
+    bool body_folded = true;
     for (std::size_t jj = 0; jj < bc_ref.size();) {
         const Node* c = bc_ref[jj].get();
         if (!c) return std::nullopt;
         if (is_punct(c, PunctuatorId::Comma)) { ++jj; continue; }
         EnumeratorShape sh;
-        if (!scan_enumerator(bc_ref, jj, sh)) return std::nullopt;
+        if (!scan_enumerator(bc_ref, jj, sh)) { body_folded = false; break; }
         jj = sh.end;
     }
+    if (deferred) {
+        // #2777 — see defer_raw_body_before_compose. Only a body that
+        // does NOT fold yet takes this path (a folded one is
+        // try_match_before_compose's), and only a declarator form; an
+        // unnamed scoped enum is ill-formed and keeps today's path.
+        if (body_folded || !before_compose || !declarator_form
+            || (scoped && name_idx == SIZE_MAX)) {
+            return std::nullopt;
+        }
+        const Node& body_n = *p.children[cur];
+        const std::string_view name =
+            name_idx != SIZE_MAX ? p.children[name_idx]->text
+                                 : unnamed_enum_name(body_n, *k);
+        auto semi = fresh(NodeKind::TokenPunct, body_n, body_n);
+        semi->punct_id = PunctuatorId::Semicolon;
+        semi->text = ";";
+        auto tn = fresh(NodeKind::NameRef, body_n, body_n);
+        tn->text = name;
+        NodePtr head_name;
+        if (name_idx == SIZE_MAX) {
+            head_name = fresh(NodeKind::NameRef, *k, *k);
+            head_name->text = name;
+        }
+        // Leading `typedef` / `static` / … belong to the declarators
+        // (#1828 / #2749): they move behind the new `;`. They are
+        // tombstoned, so every index at or after `i` stays put.
+        std::vector<NodePtr> lead = take_leading_declarator_specifiers(p, i);
+        std::size_t pos = cur + 1;
+        auto put = [&](NodePtr n) {
+            p.children.insert(p.children.begin()
+                                  + static_cast<std::ptrdiff_t>(pos),
+                              std::move(n));
+            ++pos;
+        };
+        put(std::move(semi));
+        for (auto& l : lead) put(std::move(l));
+        put(std::move(tn));
+        if (head_name) {
+            p.children.insert(p.children.begin()
+                                  + static_cast<std::ptrdiff_t>(i) + 1,
+                              std::move(head_name));
+        }
+        *deferred = true;
+        return std::nullopt;
+    }
+    if (!body_folded) return std::nullopt;
 
     auto rep = fresh(NodeKind::EnumDecl, *k,
                       plain_definition ? *term : *body);

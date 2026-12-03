@@ -1,0 +1,53 @@
+// #2777 — an enum-specifier whose body carries an enumerator INITIALIZER,
+// followed by an init-declarator-list of more than one declarator, is
+// one simple-declaration ([dcl.pre]/1, [dcl.enum]) at every scope.
+// Before the fix a block-scope one folded nothing: the enumerators and
+// every declarator were "use of undeclared identifier".
+enum { NK = 3 } nbe, *npbe = &nbe;          // namespace scope
+
+struct S {
+  enum { MK = 4 } m, *pm;                    // class scope
+};
+
+int main() {
+  enum { K = 1 } be, *pbe;                   // the issue's repro
+  be = K;
+  pbe = &be;
+  if (*pbe != 1) return 50;                  // 50: unnamed, `be, *pbe`
+
+  enum E { A = 2, B } e1, *pe1 = &e1;        // named, pointer with init
+  e1 = B;
+  if (*pe1 != 3) return 51;                  // 51: named enum
+  if (sizeof(E) != sizeof(e1)) return 52;    // 52: E names the type
+
+  enum class C { X = 5, Y } c1 = C::Y, c2;   // scoped, two declarators
+  c2 = C::X;
+  if (static_cast<int>(c1) != 6) return 53;  // 53: scoped c1
+  if (static_cast<int>(c2) != 5) return 54;  // 54: scoped c2
+
+  enum { P = 7 } p1 = P, p2 = p1;            // two initialised declarators
+  if (p1 != 7 || p2 != 7) return 55;         // 55: initialised list
+
+  enum { Q = 1 << 3, R } qa[2], &qr = qa[1];
+  qa[0] = Q;
+  qa[1] = R;
+  if (qa[0] != 8 || qr != 9) return 56;      // 56: array + reference
+
+  static enum { T = 11 } st1, st2;           // leading specifier
+  st1 = T;
+  st2 = st1;
+  if (st2 != 11) return 57;                  // 57: static declarators
+
+  typedef enum { U = 12 } UT, *UPT;          // typedef declarator list
+  UT u = U;
+  UPT up = &u;
+  if (*up != 12) return 58;                  // 58: typedef list
+
+  nbe = NK;
+  if (*npbe != 3) return 59;                 // 59: namespace scope
+  S s;
+  s.m = S::MK;
+  s.pm = &s.m;
+  if (*s.pm != 4) return 60;                 // 60: class scope
+  return 42;
+}

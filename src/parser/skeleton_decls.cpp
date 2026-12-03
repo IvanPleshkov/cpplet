@@ -31,7 +31,7 @@ namespace linkage_spec_logic       { struct Match { NodePtr node; std::size_t co
 // enum-specifier-with-declarator form (#584), same design as
 // class_decl_logic (#566). Keep the layout identical to the definition
 // in rules/enum_decl.cpp.
-namespace enum_decl_logic          { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); std::optional<Match> try_match_before_compose(Node& p, std::size_t i); }
+namespace enum_decl_logic          { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; std::vector<NodePtr> trailing_lead; }; std::optional<Match> try_match(Node& p, std::size_t i); std::optional<Match> try_match_before_compose(Node& p, std::size_t i); bool defer_raw_body_before_compose(Node& p, std::size_t i); }
 namespace template_param_list_logic {
     struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; };
     std::optional<Match> try_match(Node& p, std::size_t i);
@@ -156,6 +156,10 @@ void split_specifiers_with_declarators(Node& parent) {
                 commit_match(parent, i, *m, "enum_decl_logic");
                 commit_trailing_seq(parent, i, consumed, std::move(lead),
                                     std::move(trailing));
+            } else {
+                // #2777 — an enumerator value still raw: rewrite into
+                // `enum NAME { … } ; NAME <declarators> ;` in place.
+                enum_decl_logic::defer_raw_body_before_compose(parent, i);
             }
         }
     }
