@@ -1,0 +1,104 @@
+// #2798 — a suspend point inside an `if` / `while` / `switch` whose
+// header declares a variable: an init-statement (`if (int k = e; c)`,
+// `switch (int k = e; k)`) or a condition declaration (`if (int k = e)`,
+// `while (int k = e)`). Flattening the statement around its suspend
+// labels used to leave the header's VarDecl in the condition slot
+// (Placeholder "unsupported expression kind: VarDecl"), and a `switch`
+// with an init-statement was not flattened at all.
+#include <coroutine>
+int result = 0;
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+std::suspend_never sn;
+Task if_init(int a) {
+    if (int k = a + 1; k == 6) {
+        co_await sn;
+        result = k == 6 ? 1 : 100;
+    } else result = 200;
+}
+Task if_init_else(int a) {
+    if (int k = a + 1; k == 6) result = 100;
+    else {
+        co_await sn;
+        result = k == 3 ? 1 : 200;
+    }
+}
+Task if_cond_decl(int a) {
+    if (int k = a + 1) {
+        std::suspend_never s;
+        co_await s;
+        result = k == 6 ? 1 : 100;
+    } else result = 200;
+}
+Task if_cond_decl_false(int a) {
+    if (int k = a - 5) {
+        co_await sn;
+        result = 100;
+    } else result = k == 0 ? 1 : 200;
+}
+Task if_multi_init(int a) {
+    if (int i = a, j = a * 2; i + j == 15) {
+        co_await sn;
+        result = i * 10 + j;
+    } else result = 200;
+}
+Task while_cond_decl(int a) {
+    int n = 0;
+    while (int k = a - n) {
+        std::suspend_never s;
+        co_await s;
+        result += k;
+        ++n;
+    }
+}
+Task while_break_continue(int a) {
+    int n = 0;
+    while (int k = a - n++) {
+        if (k == 4) continue;
+        co_await sn;
+        if (k == 2) break;
+        result += k;
+    }
+}
+Task switch_init(int a) {
+    switch (int k = a + 1; k) {
+        case 6: {
+            std::suspend_never s;
+            co_await s;
+            result = k == 6 ? 1 : 100;
+            break;
+        }
+        default: result = 200;
+    }
+}
+Task switch_cond_decl(int a) {
+    switch (int k = a + 1) {
+        case 6:
+            co_await sn;
+            result = k == 6 ? 1 : 100;
+            break;
+        default: result = 200;
+    }
+}
+int main() {
+    result = 0; if_init(5);              if (result != 1) return 50;
+    result = 0; if_init(1);              if (result != 200) return 51;
+    result = 0; if_init_else(2);         if (result != 1) return 52;
+    result = 0; if_cond_decl(5);         if (result != 1) return 53;
+    result = 0; if_cond_decl(-1);        if (result != 200) return 54;
+    result = 0; if_cond_decl_false(5);   if (result != 1) return 55;
+    result = 0; if_multi_init(5);        if (result != 60) return 56;
+    result = 0; while_cond_decl(5);      if (result != 15) return 57;
+    result = 0; while_break_continue(5); if (result != 8) return 58;   // 5 + 3
+    result = 0; switch_init(5);          if (result != 1) return 59;
+    result = 0; switch_init(0);          if (result != 200) return 60;
+    result = 0; switch_cond_decl(5);     if (result != 1) return 61;
+    return 42;
+}

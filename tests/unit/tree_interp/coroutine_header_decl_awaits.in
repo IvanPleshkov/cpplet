@@ -1,0 +1,36 @@
+// #2798 — a suspend point IN the declaration an `if` / `while` header
+// carries (`if (int k = co_await a; k == 7)`, `while (int k = co_await a
+// - n)`): flattening lifts the declaration into the coroutine's statement
+// list, where the embedded `co_await` is rewritten like any other
+// declaration's. Before, the coroutine never finished compiling.
+#include <coroutine>
+int result = 0;
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+struct Val {
+    int v;
+    bool await_ready() { return true; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return v; }
+};
+Val a7{7};
+Task if_init_awaits() {
+    if (int k = co_await a7; k == 7) result = 1;
+    else result = 200;
+}
+Task while_decl_awaits() {
+    int n = 0;
+    while (int k = co_await a7 - n) { n += 7; result += k; }
+}
+int main() {
+    result = 0; if_init_awaits();    if (result != 1) return 50;
+    result = 0; while_decl_awaits(); if (result != 7) return 51;
+    return 42;
+}

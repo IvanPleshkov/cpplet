@@ -6,6 +6,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "parser/rule_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/scope.h"
@@ -553,18 +554,46 @@ void record_local_decl(Node& c, Scope* func_scope, LifetimeFrame& f) {
 void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
                               Scope* func_scope);
 
-// A `for` statement that is NOT directly in a block (an `if` / `else`
-// branch, an unbraced loop body, a `case` label's statement): its init
-// declaration still dies when the loop ends, and there is no block to put
-// that end in after it, so the statement becomes `{ for (...) ...; <ends> }`,
-// which is what a substatement's own scope is ([stmt.pre]/8) (#2095
-// review r2).
-void wrap_for_init_ends(NodePtr& slot, Scope* func_scope) {
-    if (!slot || slot->kind != NodeKind::ForStmt || slot->children.empty()
-        || !slot->children[0])
+// #2798 — the declaration an `if` / `switch` / `while` HEADER carries:
+// the init-statement of `if (T k = e; c)` / `switch (T k = e; c)` or
+// the condition declaration of `if (T k = e)` / `switch (T k = e)` /
+// `while (T k = e)`. The parser parks either in slot 0 (lower_stmt.cpp
+// `lower_if`); a multi-declarator init arrives wrapped in a `Block`.
+const Node* header_decl(const Node& s) {
+    if (s.kind != NodeKind::IfStmt && s.kind != NodeKind::SwitchStmt
+        && s.kind != NodeKind::WhileStmt)
+        return nullptr;
+    if (s.children.empty() || !rules::is_header_stmt(s.children[0].get()))
+        return nullptr;
+    return s.children[0].get();
+}
+
+void record_header_decls(const Node& s, Scope* func_scope, LifetimeFrame& f) {
+    const Node* h = header_decl(s);
+    if (!h) return;
+    if (h->kind == NodeKind::Block) {
+        for (const NodePtr& c : h->children)
+            if (c) record_local_decl(*c, func_scope, f);
         return;
+    }
+    record_local_decl(*const_cast<Node*>(h), func_scope, f);
+}
+
+// A `for` (init declaration) or an `if` / `switch` (header declaration)
+// that is NOT directly in a block (an `if` / `else` branch, an unbraced
+// loop body, a `case` label's statement): its declaration still dies
+// when the statement ends, and there is no block to put that end in
+// after it, so the statement becomes `{ for (...) ...; <ends> }`, which
+// is what a substatement's own scope is ([stmt.pre]/8) (#2095 review r2,
+// #2798). A `while` condition declaration dies per iteration instead
+// (see the loop arm below), so it is not wrapped.
+void wrap_header_decl_ends(NodePtr& slot, Scope* func_scope) {
+    if (!slot || slot->children.empty() || !slot->children[0]) return;
     LifetimeFrame init;
-    record_local_decl(*slot->children[0], func_scope, init);
+    if (slot->kind == NodeKind::ForStmt)
+        record_local_decl(*slot->children[0], func_scope, init);
+    else if (slot->kind == NodeKind::IfStmt || slot->kind == NodeKind::SwitchStmt)
+        record_header_decls(*slot, func_scope, init);
     if (init.decls.empty()) return;
     auto block = make_block(*slot);
     block->children.push_back(std::move(slot));
@@ -590,16 +619,19 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
             Node& c = *n.children[i];
             mark_local_lifetime_ends(c, stack, func_scope);
             record_local_decl(c, func_scope, stack.back());
-            // A `for` init declaration lives until the loop ends.
-            if (c.kind == NodeKind::ForStmt && !c.children.empty() && c.children[0]) {
-                LifetimeFrame init;
+            // A `for` init declaration lives until the loop ends, an
+            // `if` / `switch` header declaration until the statement
+            // ends (#2798).
+            LifetimeFrame init;
+            if (c.kind == NodeKind::ForStmt && !c.children.empty() && c.children[0])
                 record_local_decl(*c.children[0], func_scope, init);
-                std::vector<NodePtr> ends;
-                append_frame_ends(init, ends);
-                for (auto& e : ends)
-                    n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(++i),
-                                      std::move(e));
-            }
+            else if (c.kind == NodeKind::IfStmt || c.kind == NodeKind::SwitchStmt)
+                record_header_decls(c, func_scope, init);
+            std::vector<NodePtr> ends;
+            append_frame_ends(init, ends);
+            for (auto& e : ends)
+                n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(++i),
+                                  std::move(e));
         }
         std::vector<NodePtr> ends;
         append_frame_ends(stack.back(), ends);
@@ -613,24 +645,68 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
         LifetimeFrame f;
         f.kind = loop ? LifetimeFrame::Loop : LifetimeFrame::Switch;
         stack.push_back(std::move(f));
+        // #2798 — `while (T k = e) body` declares `k` afresh on every
+        // iteration ([stmt.while]/2): it dies at the end of the body, at
+        // a `break` / `continue` out of it (both leave the iteration),
+        // and when the condition fails — the last one is not a statement
+        // of the body, so its ends are parked on the WhileStmt itself
+        // for `flatten_while_with_co`'s exit `goto`.
+        const bool per_iteration_decl = n.kind == NodeKind::WhileStmt
+                                        && header_decl(n);
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             if (!n.children[i]) continue;
+            if (per_iteration_decl && i == 1) {
+                LifetimeFrame iter;
+                record_header_decls(n, func_scope, iter);
+                stack.push_back(std::move(iter));
+                mark_local_lifetime_ends(*n.children[i], stack, func_scope);
+                wrap_header_decl_ends(n.children[i], func_scope);
+                LifetimeFrame done = std::move(stack.back());
+                stack.pop_back();
+                if (done.decls.empty()) continue;
+                NodePtr& body = n.children[i];
+                if (body->kind != NodeKind::Block) {
+                    auto block = make_block(*body);
+                    block->children.push_back(std::move(body));
+                    body = std::move(block);
+                }
+                std::vector<NodePtr> ends;
+                append_frame_ends(done, ends);
+                for (auto& e : ends) body->children.push_back(std::move(e));
+                std::vector<NodePtr> exit_ends;
+                append_frame_ends(done, exit_ends);
+                lifetime_end_at_jump[&n] = std::move(exit_ends);
+                continue;
+            }
             mark_local_lifetime_ends(*n.children[i], stack, func_scope);
             // The `for` init declaration belongs to the loop's frame: a
             // `co_return` in the body destroys it, a `break` does not.
+            // So does a `switch` header declaration: a `break` leaves
+            // for the statement's end, which destroys it (#2798).
             if (n.kind == NodeKind::ForStmt && i == 0)
                 record_local_decl(*n.children[i], func_scope, stack.back());
+            else if (n.kind == NodeKind::SwitchStmt && i == 0)
+                record_header_decls(n, func_scope, stack.back());
             else
-                wrap_for_init_ends(n.children[i], func_scope);
+                wrap_header_decl_ends(n.children[i], func_scope);
         }
         stack.pop_back();
         return;
     }
+    // #2798 — an `if` header declaration is in scope in both branches:
+    // a jump out of either leaves its scope.
+    const bool if_decl = n.kind == NodeKind::IfStmt && header_decl(n);
+    if (if_decl) {
+        LifetimeFrame hdr;
+        record_header_decls(n, func_scope, hdr);
+        stack.push_back(std::move(hdr));
+    }
     for (auto& c : n.children) {
         if (!c) continue;
         mark_local_lifetime_ends(*c, stack, func_scope);
-        wrap_for_init_ends(c, func_scope);
+        wrap_header_decl_ends(c, func_scope);
     }
+    if (if_decl) stack.pop_back();
     const bool is_break = n.kind == NodeKind::BreakStmt;
     const bool is_continue = n.kind == NodeKind::ContinueStmt;
     if (n.kind != NodeKind::CoReturnStmt && !is_break && !is_continue) return;
@@ -1148,23 +1224,109 @@ void rewrite_break_continue(Node& node, std::string_view continue_label,
     }
 }
 
+// A header / for-init declaration was registered by scope-builder in
+// the statement's OWN scope; flattening lifts it into the enclosing
+// statement list, so re-expose it in the enclosing scope for post-flatten
+// lookup (lower_var_decl's `current_scope_->find_direct`).
+void expose_in_enclosing_scope(SymbolTable& st, const Node& stmt,
+                               const Node& vd) {
+    Scope* own = st.scope_for(&stmt);
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 2
+        || !vd.children[1] || vd.children[1]->kind != NodeKind::NameRef
+        || !own || !own->parent)
+        return;
+    const std::string_view nm = vd.children[1]->text;
+    auto* hits = own->find_direct(nm);
+    if (!hits) return;
+    auto& bucket = own->parent->by_name[nm];
+    for (Declaration* d : *hits) {
+        if (!d || d->ast_node != &vd) continue;
+        bool already = false;
+        for (Declaration* e : bucket) if (e == d) {
+            already = true;
+            break;
+        }
+        if (!already) bucket.push_back(d);
+    }
+}
+
+// #2798 — a header declaration (`header_decl`) can be flattened when it
+// is one plain VarDecl or a Block of them (a multi-declarator init): the
+// declarations then sit in the flattened statement list, where
+// `spill_locals` moves them into the frame like any other local, which
+// a suspend point in the statement's body needs. Anything else (a
+// structured binding, an `ExprStmt` init) — or, for a condition
+// declaration, anything but one plain VarDecl — leaves the statement
+// unflattened, as before.
+bool header_is_flattenable(const Node& h) {
+    auto plain = [](const Node& v) {
+        return v.kind == NodeKind::VarDecl && v.children.size() >= 2
+               && v.children[1] && v.children[1]->kind == NodeKind::NameRef;
+    };
+    if (plain(h)) return true;
+    if (h.kind != NodeKind::Block || h.children.empty()) return false;
+    for (const NodePtr& c : h.children)
+        if (!c || !plain(*c)) return false;
+    return true;
+}
+
+// Lift the header declaration(s) into `out`.
+void hoist_header_decl(SymbolTable& st, const Node& stmt, NodePtr hdr,
+                       std::vector<NodePtr>& out) {
+    if (hdr->kind == NodeKind::Block) {
+        for (NodePtr& c : hdr->children) {
+            expose_in_enclosing_scope(st, stmt, *c);
+            out.push_back(std::move(c));
+        }
+        return;
+    }
+    expose_in_enclosing_scope(st, stmt, *hdr);
+    out.push_back(std::move(hdr));
+}
+
+// The controlling value of a condition declaration ([stmt.pre]/4) — the
+// declared variable — as a NameRef bound to its Declaration (the uses
+// `rewrite_local_refs` routes through the frame), or null.
+NodePtr condition_decl_ref(SymbolTable& st, const Node& stmt, Node& vd) {
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 2
+        || !vd.children[1] || vd.children[1]->kind != NodeKind::NameRef)
+        return nullptr;
+    Declaration* d = find_decl_for_vardecl(st.scope_for(&stmt), &vd);
+    if (!d) return nullptr;
+    auto nr = make_name_ref(d->name, vd);
+    nr->resolved_decl = d;
+    return nr;
+}
+
 std::vector<NodePtr> flatten_while_with_co(SymbolTable& st, Node& ws) {
     std::vector<NodePtr> out;
     if (ws.children.size() < 2) return out;
+    // #2798 — `while (T k = e)`: the condition is `k`, declared afresh
+    // at the top of every iteration ([stmt.while]/2).
+    NodePtr cond;
+    const bool decl_cond = header_decl(ws) != nullptr;
+    if (decl_cond) {
+        if (ws.children[0]->kind != NodeKind::VarDecl) return out;
+        cond = condition_decl_ref(st, ws, *ws.children[0]);
+        if (!cond) return out;
+    }
     int k = ++flatten_label_counter;
     std::string_view top_lbl = st.intern("__while_top_" + std::to_string(k));
     std::string_view end_lbl = st.intern("__while_end_" + std::to_string(k));
 
     // __while_top_K: {}
     out.push_back(make_label_stmt(top_lbl, nullptr, ws));
+    if (decl_cond) hoist_header_decl(st, ws, std::move(ws.children[0]), out);
+    else cond = std::move(ws.children[0]);
 
-    // if (!cond) goto __while_end_K;
+    // if (!cond) goto __while_end_K;  — a condition declaration's
+    // variable dies on that exit too (`mark_local_lifetime_ends`).
     auto not_cond = make_node(NodeKind::UnaryOp, ws);
     not_cond->punct_id = PunctuatorId::LogicalNot;
-    not_cond->children.push_back(std::move(ws.children[0]));
+    not_cond->children.push_back(std::move(cond));
     auto if_goto = make_node(NodeKind::IfStmt, ws);
     if_goto->children.push_back(std::move(not_cond));
-    if_goto->children.push_back(make_goto_stmt(end_lbl, ws));
+    if_goto->children.push_back(goto_ending_lifetimes(ws, end_lbl));
     out.push_back(std::move(if_goto));
 
     // Splice body children, rewriting break/continue to gotos.
@@ -1274,13 +1436,31 @@ void rewrite_switch_break(Node& node, std::string_view end_label) {
 }
 
 std::vector<NodePtr> flatten_switch_with_co(SymbolTable& st, Node& ss) {
-    // SwitchStmt children: (cond, body-Block).
+    // SwitchStmt children: (cond, body-Block), or with a header
+    // declaration (#2798) (init, cond, body-Block) / (decl, body-Block).
     std::vector<NodePtr> out;
-    if (ss.children.size() < 2 || !ss.children[1]
-        || ss.children[1]->kind != NodeKind::Block) {
+    const Node* hdr = header_decl(ss);
+    std::size_t body_i = 1;
+    NodePtr cond;
+    if (hdr) {
+        if (!header_is_flattenable(*hdr)) return out;
+        if (ss.children.size() >= 3 && ss.children[1]
+            && rules::is_expr_kind(ss.children[1]->kind))
+            body_i = 2;
+        else if (hdr->kind != NodeKind::VarDecl)
+            return out;
+    }
+    if (ss.children.size() <= body_i || !ss.children[body_i]
+        || ss.children[body_i]->kind != NodeKind::Block) {
         return out;
     }
-    Node& body = *ss.children[1];
+    if (hdr && body_i == 1) {
+        cond = condition_decl_ref(st, ss, *ss.children[0]);
+        if (!cond) return out;
+    }
+    if (hdr) hoist_header_decl(st, ss, std::move(ss.children[0]), out);
+    if (!cond) cond = std::move(ss.children[body_i - 1]);
+    Node& body = *ss.children[body_i];
     int k = ++flatten_label_counter;
     std::string_view end_lbl = st.intern("__sw_end_" + std::to_string(k));
 
@@ -1312,7 +1492,7 @@ std::vector<NodePtr> flatten_switch_with_co(SymbolTable& st, Node& ss) {
             make_goto_stmt(labels[i], *dispatch_body->children.back()));
     }
     auto dispatch = make_node(NodeKind::SwitchStmt, ss);
-    dispatch->children.push_back(std::move(ss.children[0]));
+    dispatch->children.push_back(std::move(cond));
     dispatch->children.push_back(std::move(dispatch_body));
     out.push_back(std::move(dispatch));
 
@@ -1354,28 +1534,9 @@ std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs) {
     // registered by scope-builder in the for-loop's OWN scope; we
     // re-expose it in the enclosing scope so post-flatten lookup
     // (lower_var_decl's `current_scope_->find_direct`) finds it.
-    Scope* for_scope = st.scope_for(&fs);
     NodePtr init = std::move(fs.children[0]);
     if (init && init->kind != NodeKind::EmptyStmt) {
-        if (init->kind == NodeKind::VarDecl
-            && init->children.size() >= 2
-            && init->children[1]->kind == NodeKind::NameRef
-            && for_scope && for_scope->parent) {
-            const std::string_view nm = init->children[1]->text;
-            if (auto* hits = for_scope->find_direct(nm)) {
-                Scope* outer = for_scope->parent;
-                auto& bucket = outer->by_name[nm];
-                for (Declaration* d : *hits) {
-                    if (!d || d->ast_node != init.get()) continue;
-                    bool already = false;
-                    for (Declaration* e : bucket) if (e == d) {
-                        already = true;
-                        break;
-                    }
-                    if (!already) bucket.push_back(d);
-                }
-            }
-        }
+        expose_in_enclosing_scope(st, fs, *init);
         out.push_back(std::move(init));
     }
 
@@ -1436,15 +1597,36 @@ std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs) {
 std::vector<NodePtr> flatten_if_with_co(SymbolTable& st, Node& ifs) {
     std::vector<NodePtr> out;
     if (ifs.children.size() < 2) return out;
+    // #2798 — `if (init; cond)` / `if (T k = e)`: the header declaration
+    // is lifted in front of the test (its lifetime end follows the
+    // statement, `mark_local_lifetime_ends`), and slot 0 is then not the
+    // condition — the same slot rule as lower_stmt.cpp `lower_if`.
+    const Node* hdr = header_decl(ifs);
+    std::size_t then_i = 1;
+    NodePtr cond;
+    if (hdr) {
+        if (!header_is_flattenable(*hdr)) return out;
+        if (ifs.children.size() >= 3 && ifs.children[1]
+            && rules::is_expr_kind(ifs.children[1]->kind)) {
+            then_i = 2;
+        } else {
+            if (hdr->kind != NodeKind::VarDecl) return out;
+            cond = condition_decl_ref(st, ifs, *ifs.children[0]);
+            if (!cond) return out;
+        }
+    }
+    if (ifs.children.size() <= then_i) return out;
+    if (hdr) hoist_header_decl(st, ifs, std::move(ifs.children[0]), out);
+    if (!cond) cond = std::move(ifs.children[then_i - 1]);
     int k = ++flatten_label_counter;
     std::string_view endif_lbl = st.intern("__endif_" + std::to_string(k));
     std::string_view else_lbl  = st.intern("__else_"  + std::to_string(k));
-    bool has_else = ifs.children.size() >= 3 && ifs.children[2];
+    bool has_else = ifs.children.size() > then_i + 1 && ifs.children[then_i + 1];
 
     // Synthesise `if (!cond) goto __endif_K;` (or else `__else_K`).
     auto not_cond = make_node(NodeKind::UnaryOp, ifs);
     not_cond->punct_id = PunctuatorId::LogicalNot;
-    not_cond->children.push_back(std::move(ifs.children[0]));
+    not_cond->children.push_back(std::move(cond));
     auto gt = make_goto_stmt(has_else ? else_lbl : endif_lbl, ifs);
     auto if_goto = make_node(NodeKind::IfStmt, ifs);
     if_goto->children.push_back(std::move(not_cond));
@@ -1463,13 +1645,13 @@ std::vector<NodePtr> flatten_if_with_co(SymbolTable& st, Node& ifs) {
             out.push_back(std::move(branch));
         }
     };
-    splice_branch(std::move(ifs.children[1]));
+    splice_branch(std::move(ifs.children[then_i]));
 
     if (has_else) {
         // goto __endif_K (so the then-fallthrough doesn't run the else)
         out.push_back(make_goto_stmt(endif_lbl, ifs));
         out.push_back(make_label_stmt(else_lbl, nullptr, ifs));
-        splice_branch(std::move(ifs.children[2]));
+        splice_branch(std::move(ifs.children[then_i + 1]));
     }
     out.push_back(make_label_stmt(endif_lbl, nullptr, ifs));
 

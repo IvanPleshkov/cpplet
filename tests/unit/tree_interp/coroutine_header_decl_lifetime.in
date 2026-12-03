@@ -1,0 +1,112 @@
+// #2798 — the variable an `if` / `switch` / `while` header declares in a
+// coroutine lives in the frame across a suspend point in the statement's
+// body, and dies where its scope ends: after the `if` / `switch` (also
+// when the statement is an unbraced `if` branch), at the end of each
+// `while` iteration, when the `while` condition fails, at a `break` /
+// `continue` out of the loop body, and at a `co_return` from inside.
+#include <coroutine>
+int ctors = 0, dtors = 0, live = 0;
+struct D {
+    int v;
+    D(int x) : v(x) { ++ctors; ++live; }
+    D(const D& o) : v(o.v) { ++ctors; ++live; }
+    ~D() { ++dtors; --live; }
+    explicit operator bool() const { return v != 0; }
+};
+struct Gen {
+    struct promise_type {
+        int current = -1;
+        Gen get_return_object() {
+            return Gen{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+    int next() { h.resume(); return h.done() ? -1 : h.promise().current; }
+};
+Gen if_init() {
+    if (D d(7); d.v == 7) co_yield d.v + live * 10;
+    co_yield live;
+}
+Gen if_branch(int n) {
+    if (n > 0)
+        if (D d(n); d.v > 0) co_yield d.v + live * 10;
+    co_yield live;
+}
+Gen while_decl(int n) {
+    while (D d = D(n--)) co_yield d.v + live * 10;
+    co_yield live;
+}
+Gen while_jumps(int n) {
+    while (D d = D(n--)) {
+        if (d.v == 3) continue;
+        co_yield d.v + live * 10;
+        if (d.v == 2) break;
+    }
+    co_yield live;
+}
+Gen switch_init() {
+    switch (D d(2); d.v) {
+        case 2: co_yield d.v + live * 10; break;
+        default: break;
+    }
+    co_yield live;
+}
+Gen co_return_inside() {
+    if (D d(4); d.v == 4) {
+        co_yield d.v + live * 10;
+        co_return;
+    }
+    co_yield 100;
+}
+int main() {
+    {
+        Gen g = if_init();
+        if (g.next() != 17) return 50;   // d alive while suspended
+        if (g.next() != 0) return 51;    // d died after the `if`
+    }
+    if (ctors != 1 || dtors != 1) return 52;
+    ctors = dtors = 0;
+    {
+        Gen g = if_branch(3);
+        if (g.next() != 13) return 53;
+        if (g.next() != 0) return 54;    // the unbraced branch's `if` ended d
+    }
+    if (ctors != 1 || dtors != 1) return 55;
+    ctors = dtors = 0;
+    {
+        Gen g = while_decl(2);
+        if (g.next() != 12) return 56;   // one d per iteration
+        if (g.next() != 11) return 57;   // the previous iteration's d died
+        if (g.next() != 0) return 58;    // the failing condition's d died
+    }
+    if (ctors != 3 || dtors != 3) return 59;
+    ctors = dtors = 0;
+    {
+        Gen g = while_jumps(4);
+        if (g.next() != 14) return 60;
+        if (g.next() != 12) return 61;   // `continue` destroyed d(3)
+        if (g.next() != 0) return 62;    // `break` destroyed d(2)
+    }
+    if (ctors != 3 || dtors != 3) return 63;
+    ctors = dtors = 0;
+    {
+        Gen g = switch_init();
+        if (g.next() != 12) return 64;
+        if (g.next() != 0) return 65;    // `break` left the switch; d died
+    }
+    if (ctors != 1 || dtors != 1) return 66;
+    ctors = dtors = 0;
+    {
+        Gen g = co_return_inside();
+        if (g.next() != 14) return 67;
+        if (g.next() != -1) return 68;   // `co_return` ran to final suspend
+    }
+    if (ctors != 1 || dtors != 1 || live != 0) return 69;
+    return 42;
+}
