@@ -14733,6 +14733,71 @@ std::vector<const Declaration*> operator_non_member_candidates(
     return functions;
 }
 
+// Viability through the resolver's own argument ranking: a candidate
+// counts unless `rank_args_vec` proves an argument incompatible (a
+// member ranks the operands after the receiver). A template, or a
+// declaration without an AST, is counted as possibly viable.
+// #2509 review 11 — the ranker's Incompat is a PROOF of non-viability
+// only for types it reads fully: every name in them a class or an
+// enumeration (no alias, typedef, template parameter or unresolved
+// name — `const BA&` with `using BA = B` read Incompat for a `D : B`).
+// Anything else keeps the candidate. Shared by `operator_candidates`
+// and the #2786 deleted-selection proof.
+static bool type_fully_read(const Node* n) {
+    if (!n) return false;
+    switch (n->kind) {
+    case NodeKind::BuiltinType:
+        return true;
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName:
+    case NodeKind::TemplateId: {
+        const Declaration* d = n->resolved_decl;
+        if (!d && n->kind == NodeKind::QualifiedName && !n->children.empty()
+            && n->children.back())
+            d = n->children.back()->resolved_decl;
+        return d && d->ast_node
+            && (d->ast_node->kind == NodeKind::ClassDecl
+                || d->ast_node->kind == NodeKind::EnumDecl);
+    }
+    case NodeKind::QualifiedType:
+    case NodeKind::ReferenceType:
+    case NodeKind::PointerType:
+        for (const auto& c : n->children)
+            if (!type_fully_read(c.get())) return false;
+        return !n->children.empty();
+    default:
+        return false;
+    }
+}
+
+static bool operator_args_fully_read(SymbolTable& st,
+                                     const std::vector<const Node*>& args,
+                                     const Scope* scope) {
+    for (const Node* a : args) {
+        NodePtr at = a ? infer_type(*a, st, scope) : nullptr;
+        if (!type_fully_read(at.get())) return false;
+    }
+    return true;
+}
+
+// `args` are ALL the operands (a member ranks those after the receiver);
+// `args_read` is `operator_args_fully_read(args)`.
+static bool operator_candidate_may_be_viable(SymbolTable& st,
+                                             const Declaration* d, bool member,
+                                             const std::vector<const Node*>& args,
+                                             bool args_read, const Scope* scope) {
+    if (!d || !d->ast_node || d->is_template) return true;
+    if (!args_read) return true;
+    for (std::size_t i = 0; i + (member ? 1 : 0) < args.size(); ++i)
+        if (!type_fully_read(param_type_at(*d, static_cast<int>(i)))) return true;
+    std::vector<const Node*> ranked(args.begin() + (member ? 1 : 0), args.end());
+    // Without a use site, rank in the candidate's own scope (where
+    // its parameter types are named).
+    const Scope* rs = scope ? scope : d->owning_scope;
+    if (!rs) return true;
+    return rank_args_vec(*d, ranked, st, rs) != kRankIncompat;
+}
+
 // #2509 — every user-declared candidate of `@x` / `x @ y`
 // ([over.match.oper]/3.1-3.2): the members named `operator@` of the first
 // operand's class and its bases, and `operator_non_member_candidates`.
@@ -14819,64 +14884,18 @@ OperatorCandidates operator_candidates(SymbolTable& st,
             out.non_members.push_back(d);
         }
     }
-    // Viability through the resolver's own argument ranking: a candidate
-    // counts unless `rank_args_vec` proves an argument incompatible (a
-    // member ranks the operands after the receiver). A template, or a
-    // declaration without an AST, is counted as possibly viable.
-    // #2509 review 11 — the ranker's Incompat is a PROOF of non-viability
-    // only for types it reads fully: every name in them a class or an
-    // enumeration (no alias, typedef, template parameter or unresolved
-    // name — `const BA&` with `using BA = B` read Incompat for a `D : B`).
-    // Anything else keeps the candidate.
-    std::function<bool(const Node*)> fully_read = [&](const Node* n) -> bool {
-        if (!n) return false;
-        switch (n->kind) {
-        case NodeKind::BuiltinType:
-            return true;
-        case NodeKind::NameRef:
-        case NodeKind::QualifiedName:
-        case NodeKind::TemplateId: {
-            const Declaration* d = n->resolved_decl;
-            if (!d && n->kind == NodeKind::QualifiedName && !n->children.empty()
-                && n->children.back())
-                d = n->children.back()->resolved_decl;
-            return d && d->ast_node
-                && (d->ast_node->kind == NodeKind::ClassDecl
-                    || d->ast_node->kind == NodeKind::EnumDecl);
-        }
-        case NodeKind::QualifiedType:
-        case NodeKind::ReferenceType:
-        case NodeKind::PointerType:
-            for (const auto& c : n->children)
-                if (!fully_read(c.get())) return false;
-            return !n->children.empty();
-        default:
-            return false;
-        }
-    };
-    bool args_read = true;
-    for (const Node* a : args) {
-        NodePtr at = a ? infer_type(*a, st, scope) : nullptr;
-        if (!fully_read(at.get())) { args_read = false; break; }
-    }
-    auto may_be_viable = [&](const Declaration* d, bool member) {
-        if (!d || !d->ast_node || d->is_template) return true;
-        if (!args_read) return true;
-        for (std::size_t i = 0; i + (member ? 1 : 0) < args.size(); ++i)
-            if (!fully_read(param_type_at(*d, static_cast<int>(i)))) return true;
-        std::vector<const Node*> ranked(args.begin() + (member ? 1 : 0),
-                                        args.end());
-        // Without a use site, rank in the candidate's own scope (where
-        // its parameter types are named).
-        const Scope* rs = scope ? scope : d->owning_scope;
-        if (!rs) return true;
-        return rank_args_vec(*d, ranked, st, rs) != kRankIncompat;
-    };
+    const bool args_read = operator_args_fully_read(st, args, scope);
     for (const Declaration* d : out.members)
-        if (may_be_viable(d, true)) { out.any_viable = true; break; }
+        if (operator_candidate_may_be_viable(st, d, true, args, args_read, scope)) {
+            out.any_viable = true;
+            break;
+        }
     if (!out.any_viable)
         for (const Declaration* d : out.non_members)
-            if (may_be_viable(d, false)) { out.any_viable = true; break; }
+            if (operator_candidate_may_be_viable(st, d, false, args, args_read, scope)) {
+                out.any_viable = true;
+                break;
+            }
     return out;
 }
 
@@ -19904,6 +19923,257 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                      static_cast<unsigned>(call.start_loc.column));
     }
     return true;
+}
+
+namespace {
+
+bool decl_is_deleted(const Declaration* d) {
+    return d && (d->is_deleted || (d->ast_node && d->ast_node->is_deleted));
+}
+
+// #2786 — a NON-deleted candidate the explicit arguments provably cannot
+// call: the arity excludes it, or one position is
+// `param_provably_unreachable` — the #2150 / #2790 per-candidate proof,
+// independent of the ranker. Anything unreadable → false (no proof).
+// The callers below also accept the #2509 proof
+// (`operator_candidate_may_be_viable` false: the ranker's Incompat over
+// fully-read types), which covers a class argument against an unrelated
+// class parameter.
+bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
+                                   const std::vector<const Node*>& args,
+                                   const std::vector<NodePtr>& arg_types,
+                                   const std::vector<const Declaration*>& raw,
+                                   const Scope* scope) {
+    if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
+    if (decl_has_c_ellipsis(*d) || param_list_has_pack(*d)) return false;
+    if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) return false;
+    const int pc = param_count(*d);
+    const int pmin = merged_param_count_min(st, *d, raw);
+    if (pc < 0 || pmin < 0) return false;
+    const int n = static_cast<int>(args.size());
+    if (n > pc || n < pmin) return true;
+    for (int i = 0; i < n; ++i) {
+        const Node* pt = param_type_at(*d, i);
+        if (!pt || !args[i] || !arg_types[i]) return false;
+        if (param_provably_unreachable(*pt, *arg_types[i], *args[i], st, scope))
+            return true;
+    }
+    return false;
+}
+
+// A complete non-template class with no conversion function in itself or
+// any base: no built-in operator candidate ([over.built] — every one
+// takes only fundamental, enumeration and pointer parameters) can take
+// an operand of this type ([over.best.ics]/6, [over.ics.user]).
+bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
+                                      const Scope* scope) {
+    const RefCvShape s = peel_ref_cv(type);
+    if (!s.core || (s.core->kind != NodeKind::NameRef
+                    && s.core->kind != NodeKind::QualifiedName
+                    && s.core->kind != NodeKind::TemplateId)) {
+        return false;
+    }
+    const InstanceRegistry* registry = st.instance_registry();
+    const Declaration* cls = class_decl_for_type(*s.core, st, scope, registry);
+    return cls && cls->kind == DeclKind::Type && !cls->is_template
+        && !cls->template_decl_node && cls->ast_node
+        && cls->ast_node->kind == NodeKind::ClassDecl
+        && !verdict_is_closure_class(cls)
+        && !class_has_unfolded_operator_member(cls)
+        && class_has_no_conversion_function(*cls, 0, &st, registry);
+}
+
+}  // namespace
+
+// #2786 — see overload.h.
+bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
+                                         const Scope* scope) {
+    const InstanceRegistry* registry = st.instance_registry();
+    auto typed = [&](const std::vector<const Node*>& args,
+                     std::vector<NodePtr>& out) {
+        for (const Node* a : args) {
+            if (!a) return false;
+            NodePtr t = infer_operand_type(*a, st, scope, registry);
+            if (!t || tree_has_dependent_name_ref(*t)) return false;
+            out.push_back(std::move(t));
+        }
+        return true;
+    };
+    // ── member call `recv.m(args)` / `p->m(args)` ───────────────────
+    // Class member lookup of `m` in the receiver's class names the whole
+    // candidate set (a declaration of `m` hides every base one,
+    // [class.member.lookup]). A member call has no built-in fallback:
+    // when every NON-deleted candidate is provably not viable and the
+    // set holds a deleted one, the best viable function is either that
+    // deleted one or none — ill-formed either way ([over.match.best]/2,
+    // [dcl.fct.def.delete]/2). The object argument is never needed: a
+    // candidate excluded by its explicit arguments is excluded for any
+    // object.
+    if (e.kind == NodeKind::CallExpr && e.children.size() == 2
+        && e.children[0] && e.children[1]
+        && e.children[0]->kind == NodeKind::MemberAccess
+        && e.children[1]->kind == NodeKind::ArgList) {
+        const Node& mem = *e.children[0];
+        if (mem.children.size() != 2 || !mem.children[0] || !mem.children[1]
+            || mem.children[1]->kind != NodeKind::NameRef) {
+            return false;
+        }
+        if (tree_has_dependent_name_ref(e)) return false;
+        NodePtr recv = infer_operand_type(*mem.children[0], st, scope, registry);
+        if (!recv || tree_has_dependent_name_ref(*recv)) return false;
+        const Node* obj = recv.get();
+        if (mem.punct_id == PunctuatorId::Arrow) {
+            const RefCvShape p = peel_ref_cv(*obj);
+            if (!p.core || p.core->kind != NodeKind::PointerType
+                || p.core->children.empty() || !p.core->children[0]) {
+                return false;
+            }
+            obj = p.core->children[0].get();
+        }
+        const RefCvShape o = peel_ref_cv(*obj);
+        if (!o.core || (o.core->kind != NodeKind::NameRef
+                        && o.core->kind != NodeKind::QualifiedName
+                        && o.core->kind != NodeKind::TemplateId)) {
+            return false;
+        }
+        const Declaration* cls = class_decl_for_type(*o.core, st, scope, registry);
+        if (!cls || cls->kind != DeclKind::Type || cls->is_template
+            || cls->template_decl_node || !cls->ast_node
+            || cls->ast_node->kind != NodeKind::ClassDecl
+            || !cls->introduced_scope) {
+            return false;
+        }
+        const auto* hit = cls->introduced_scope->find_direct(mem.children[1]->text);
+        if (!hit || hit->empty()) return false;
+        std::vector<const Node*> args;
+        for (const auto& c : e.children[1]->children) {
+            if (!c || c->kind == NodeKind::PackExpansion
+                || c->kind == NodeKind::InitList) {
+                return false;
+            }
+            args.push_back(c.get());
+        }
+        std::vector<NodePtr> arg_types;
+        if (!typed(args, arg_types)) return false;
+        const std::vector<const Declaration*> raw(hit->begin(), hit->end());
+        const bool args_read = operator_args_fully_read(st, args, scope);
+        bool any_deleted = false;
+        for (const Declaration* d : raw) {
+            if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
+            if (decl_is_deleted(d)) { any_deleted = true; continue; }
+            if (!candidate_provably_not_viable(st, d, args, arg_types, raw, scope)
+                && operator_candidate_may_be_viable(st, d, false, args, args_read,
+                                                    scope))
+                return false;
+        }
+        return any_deleted;
+    }
+    // ── operator expression `a @ b` / `@a` / `a, b` ─────────────────
+    std::string name;
+    std::vector<const Node*> operands;
+    bool builtin_fallback = false;   // [over.match.oper]/9: `,` and unary `&`
+    if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
+        && e.children[0] && e.children[1]) {
+        switch (e.punct_id) {
+        case PunctuatorId::Plus: case PunctuatorId::Minus:
+        case PunctuatorId::Star: case PunctuatorId::Slash:
+        case PunctuatorId::Percent: case PunctuatorId::Amp:
+        case PunctuatorId::Pipe: case PunctuatorId::Caret:
+        case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+        case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
+        case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
+        case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign:
+        case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
+        case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
+        case PunctuatorId::LeftShiftAssign: case PunctuatorId::RightShiftAssign:
+            break;
+        // Comparisons are left out: their rewritten and reversed
+        // candidates ([over.match.oper]/3.4) are not modelled here.
+        default:
+            return false;
+        }
+        name = "operator" + std::string(punct_spelling(e.punct_id));
+        operands = {e.children[0].get(), e.children[1].get()};
+    } else if (e.kind == NodeKind::UnaryOp && e.children.size() == 1
+               && e.children[0]) {
+        switch (e.punct_id) {
+        case PunctuatorId::Plus: case PunctuatorId::Minus:
+        case PunctuatorId::Tilde: case PunctuatorId::LogicalNot:
+        case PunctuatorId::Star:
+            break;
+        case PunctuatorId::Amp:
+            builtin_fallback = true;
+            break;
+        default:
+            return false;
+        }
+        name = "operator" + std::string(punct_spelling(e.punct_id));
+        operands = {e.children[0].get()};
+    } else if (e.kind == NodeKind::CommaExpr && e.children.size() >= 2
+               && e.children[0] && e.children[1]) {
+        // The FIRST comma only: `a, b, c` is `(a, b), c`, and the left
+        // operand of the second one is the first one's result.
+        name = "operator,";
+        operands = {e.children[0].get(), e.children[1].get()};
+        builtin_fallback = true;
+    } else {
+        return false;
+    }
+    if (tree_has_dependent_name_ref(e)) return false;
+    std::vector<NodePtr> types;
+    if (!typed(operands, types)) return false;
+    // No built-in candidate can be viable: one operand is a class that
+    // converts to nothing. (`,` and unary `&` have no built-in candidates
+    // at all, [over.match.oper]/3.3, but fall back to the built-in
+    // meaning when no function is viable — handled below.)
+    if (!builtin_fallback) {
+        bool blocked = false;
+        for (const NodePtr& t : types)
+            if (type_reaches_no_builtin_operator(st, *t, scope)) { blocked = true; break; }
+        if (!blocked) return false;
+    }
+    const OperatorCandidates cands = operator_candidates(st, operands, scope, name, registry);
+    if (!cands.complete || !cands.any()) return false;
+    std::vector<const Node*> explicit_args(operands.begin() + 1, operands.end());
+    std::vector<NodePtr> explicit_types;
+    if (!typed(explicit_args, explicit_types)) return false;
+    const bool args_read = operator_args_fully_read(st, operands, scope);
+    bool any_deleted = false;
+    for (const Declaration* d : cands.members) {
+        if (decl_is_deleted(d)) { any_deleted = true; continue; }
+        if (!candidate_provably_not_viable(st, d, explicit_args, explicit_types,
+                                           cands.members, scope)
+            && operator_candidate_may_be_viable(st, d, true, operands, args_read,
+                                                scope))
+            return false;
+    }
+    std::vector<const Declaration*> deleted_non_members;
+    for (const Declaration* d : cands.non_members) {
+        if (decl_is_deleted(d)) {
+            any_deleted = true;
+            deleted_non_members.push_back(d);
+            continue;
+        }
+        if (!candidate_provably_not_viable(st, d, operands, types,
+                                           cands.non_members, scope)
+            && operator_candidate_may_be_viable(st, d, false, operands, args_read,
+                                                scope))
+            return false;
+    }
+    if (!any_deleted) return false;
+    if (!builtin_fallback) return true;
+    // `,` / unary `&`: only a deleted candidate that IS viable makes the
+    // expression ill-formed; with none viable the built-in operator
+    // applies. A deleted member's viability depends on the object's cv
+    // and value category, so only a non-member is read, through the
+    // ranker: a unique, decided winner among the deleted non-members.
+    if (deleted_non_members.empty()) return false;
+    UnevaluatedOperandScope unevaluated(scope);
+    PickProbe probe;
+    const PickResult pick = pick_best(deleted_non_members, operands, st, scope,
+                                      nullptr, nullptr, &probe);
+    const Declaration* winner = pick.template_decl ? pick.template_decl : pick.concrete;
+    return winner && decl_is_deleted(winner) && !probe.ambiguous && !probe.undecided;
 }
 
 // #2790 — see overload.h. The callee's TYPE alone decides: no argument

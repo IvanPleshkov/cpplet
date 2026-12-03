@@ -1,0 +1,72 @@
+// #2786 — selecting a DELETED function in expression-SFINAE or in a
+// requires-expression is a substitution failure ([dcl.fct.def.delete]/2,
+// [temp.deduct.general]/8, [expr.prim.req.general]/5): the guarded
+// overload drops out and the fallback is chosen.
+struct X { void m() = delete; void k(int) = delete; int k(int*); };
+void operator+(const X&, int) = delete;
+void operator-(const X&) = delete;
+void operator,(const X&, int) = delete;
+void g(int) = delete;
+
+struct Y { int m() { return 1; } };           // a usable member: kept
+int operator+(const Y&, int) { return 1; }     // a usable operator: kept
+void operator,(const X&, double) = delete;
+
+struct D : X {};                               // reaches X's deleted operator+
+struct Z { void m(int) = delete; int m(long) { return 0; } };
+void operator,(const Z&, int*) = delete;       // not viable: built-in comma
+struct W {};
+void operator&(const W&) = delete;             // deleted unary &
+struct V {};
+void operator&(const V&, int*) = delete;       // a BINARY &: unary & is built-in
+
+template<class T> auto add(T t) -> decltype(t + 1, 1) { return 1; }
+int add(...) { return 2; }
+
+template<class T> auto neg(T t) -> decltype(-t, 1) { return 1; }
+int neg(...) { return 2; }
+
+template<class T> auto call(T t) -> decltype(g(t), 1) { return 1; }
+int call(...) { return 2; }
+
+template<class T> auto mem(T t) -> decltype(t.m(), 1) { return 1; }
+int mem(...) { return 2; }
+
+template<class T> auto memk(T t) -> decltype(t.k(0.5), 1) { return 1; }
+int memk(...) { return 2; }
+
+template<class T> auto comma(T t) -> decltype((t, 1), 1) { return 1; }
+int comma(...) { return 2; }
+
+template<class T> auto memL(T t) -> decltype(t.m(1L), 1) { return 1; }
+int memL(...) { return 2; }
+
+template<class T> auto addr(T t) -> decltype(&t, 1) { return 1; }
+int addr(...) { return 2; }
+
+template<class T> int req(T) requires requires(T t) { t + 1; } { return 1; }
+template<class T> int req(T) { return 2; }
+
+template<class T> int reqm(T) requires requires(T t) { t.m(); } { return 1; }
+template<class T> int reqm(T) { return 2; }
+
+int main() {
+    if (add(X{}) != 2) return 50;      // deleted free operator+
+    if (neg(X{}) != 2) return 51;      // deleted unary operator-
+    if (call(1) != 2) return 52;       // deleted free function
+    if (mem(X{}) != 2) return 53;      // deleted member function
+    if (memk(X{}) != 2) return 54;     // deleted member; the other is not viable
+    if (comma(X{}) != 2) return 55;    // deleted operator,
+    if (req(X{}) != 2) return 56;      // requires-expression, deleted operator+
+    if (reqm(X{}) != 2) return 57;     // requires-expression, deleted member
+    if (add(Y{}) != 1) return 58;      // usable operator+: the template stays
+    if (mem(Y{}) != 1) return 59;      // usable member: the template stays
+    if (req(Y{}) != 1) return 60;      // usable operator+: constraint holds
+    if (add(1) != 1) return 61;        // built-in +: the template stays
+    if (add(D{}) != 2) return 62;      // derived-to-base reaches the deleted +
+    if (memL(Z{}) != 1) return 63;     // m(long) is selected, not the deleted m(int)
+    if (comma(Z{}) != 1) return 64;    // the deleted `,` is not viable: built-in
+    if (addr(W{}) != 2) return 65;     // deleted unary operator&
+    if (addr(V{}) != 1) return 66;     // only a binary &: built-in address-of
+    return 42;
+}

@@ -453,6 +453,21 @@ bool user_conversion_exists(const Node& from_type,
 bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st, const Scope* scope);
 bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope* scope);
 
+// #2786 — `expr` (not its subexpressions) provably selects a DELETED
+// function, so it is ill-formed ([dcl.fct.def.delete]/2) and every
+// SFINAE context reads it as a substitution failure through
+// `expression_well_formed`. Two shapes: a member call `r.m(args)` /
+// `p->m(args)` on a complete non-template class, and a built-in-spelled
+// operator (`a @ b` arithmetic / bitwise / shift / logical / compound
+// assignment, unary `+ - ~ ! * &`, the comma) whose complete candidate
+// set (`operator_candidates`) holds a deleted function while every
+// non-deleted one is provably not viable (arity, or
+// `param_provably_unreachable`) and no built-in candidate can take the
+// operands. Comparisons and `=` (`assignment_provably_deleted`) are not
+// decided here. False = well-formed or unknown.
+bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st,
+                                         const Scope* scope);
+
 // `copy_init` (#1939) asks for a COPY-initialisation of a class from a
 // single argument of that class or of a class derived from it
 // ([dcl.init]/17.6.2, [over.match.ctor]/1): only CONVERTING

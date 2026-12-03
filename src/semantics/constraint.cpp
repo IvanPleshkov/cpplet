@@ -838,6 +838,7 @@ ConstraintResult eval_requires_expr(const Node& re,
     well_formed = [&](const Node& e) -> bool {
         if (const_builtin_mutation_target(e, st, eval_scope)
             || assignment_provably_deleted(e, st, eval_scope)
+            || expression_provably_selects_deleted(e, st, eval_scope)
             || compound_assignment_provably_ambiguous(e, st, eval_scope)) return false;
         // CPO-style dispatcher: `obj(arg)` where `obj` is a
         // namespace-scope `inline constexpr` Variable of class type
