@@ -1,0 +1,43 @@
+// #2698 — a REFERENCE non-type template parameter bound to a `const int`
+// variable binds the OBJECT ([temp.arg.nontype]/3), not its value: two
+// distinct objects equal to 3 give two specialisations, and `&R` is the
+// argument's address.
+namespace ns { const int q1 = 3; }
+template <const int& R> struct S {
+    static const int* addr() { return &R; }
+    static int get() { return R; }
+};
+template <auto& R> struct A { static const int* addr() { return &R; } };
+template <const int& R, int N> struct M {
+    static const int* addr() { return &R; }
+    static int n() { return N; }
+};
+template <const int&... Rs> struct P {
+    static bool has(const int* p) { return ((&Rs == p) || ...); }
+};
+template <const int& R> const int* faddr() { return &R; }
+template <const int& R> const int* vp = &R;
+template <const int& R> struct K { static int k() { return 1; } };
+template <const int& R> int vk = 1;
+int f() { return 3; }
+const int c1 = 3, c2 = 3;
+const int c3 = f();
+template <> struct K<c1> { static int k() { return 2; } };
+template <> int vk<c1> = 2;
+int main() {
+    if (S<c1>::addr() != &c1) return 50;             // 50: class template, c1
+    if (S<c2>::addr() != &c2) return 51;             // 51: c2 is its own instance
+    if (S<c1>::get() + S<c2>::get() != 6) return 52; // 52: read by value
+    if (A<c1>::addr() != &c1 || A<c2>::addr() != &c2) return 53; // 53: auto&
+    if (M<c1, c2>::addr() != &c1) return 54;         // 54: mixed ref / value
+    if (M<c2, c1>::n() != 3) return 55;              // 55: value slot still folds
+    if (!P<c1, c2>::has(&c1) || !P<c1, c2>::has(&c2) || P<c1, c2>::has(&c3))
+        return 56;                                    // 56: pack of references
+    if (faddr<c1>() != &c1 || faddr<c2>() != &c2) return 57; // 57: function template
+    if (S<ns::q1>::addr() != &ns::q1) return 58;     // 58: qualified name
+    if (S<c3>::addr() != &c3 || S<c3>::get() != 3) return 59; // 59: non-constant init
+    if (vp<c1> != &c1 || vp<c2> != &c2) return 60;   // 60: variable template
+    if (K<c1>::k() != 2 || K<c2>::k() != 1) return 61; // 61: explicit class spec
+    if (vk<c1> != 2 || vk<c2> != 1) return 62;       // 62: explicit var-template spec
+    return 42;
+}

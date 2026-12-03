@@ -3442,9 +3442,19 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     {
         NodePtr copy = deep_copy(tid);
         bool any_folded = false;
+        const Node* tparams =
+            primary_tdecl->kind == NodeKind::TemplateDecl
+                    && !primary_tdecl->children.empty()
+                ? primary_tdecl->children[0].get()
+                : nullptr;
         if (copy && copy->children.size() >= 2 && copy->children[1]) {
-            for (auto& a : copy->children[1]->children) {
+            auto& slots = copy->children[1]->children;
+            for (std::size_t i = 0; i < slots.size(); ++i) {
+                NodePtr& a = slots[i];
                 if (!a) continue;
+                // #2698 — a reference parameter's argument names an
+                // object; its value is not the argument.
+                if (tparams && nttp_param_binds_object(*tparams, i)) continue;
                 if (NodePtr lit = fold_template_arg(*a, *maps.ti)) {
                     a = std::move(lit);
                     any_folded = true;

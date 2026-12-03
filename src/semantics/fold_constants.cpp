@@ -1542,6 +1542,86 @@ NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti) {
     return fold_template_arg_q(arg, ti, nullptr);
 }
 
+// #2698 — see fold_constants.h.
+bool nttp_param_binds_object(const Node& params, std::size_t index) {
+    if (params.kind != NodeKind::TemplateParamList
+        || params.children.empty()) {
+        return false;
+    }
+    const std::size_t pi = std::min(index, params.children.size() - 1);
+    const Node* p = params.children[pi].get();
+    if (!p || p->kind != NodeKind::TemplateNonTypeParam) return false;
+    // Past the last parameter only a trailing PACK absorbs it.
+    if (index >= params.children.size() && !p->is_pack) return false;
+    if (p->children.empty() || !p->children[0]) return false;
+    // The declared type, cv and pinned aliases peeled (`using CR =
+    // const int&; template<CR R>`).
+    const Node* t = p->children[0].get();
+    for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t || t->kind == NodeKind::ReferenceType) break;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName
+            && !t->children.empty() && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        t = (d && d->ast_node) ? ast_helpers::alias_target_of(*d->ast_node)
+                               : nullptr;
+    }
+    return t && t->kind == NodeKind::ReferenceType;
+}
+
+bool template_arg_binds_object(const Node& tid, std::size_t index) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.empty()
+        || !tid.children[0]) {
+        return false;
+    }
+    const Node* h = tid.children[0].get();
+    const Declaration* d = h->resolved_decl;
+    if (!d && h->kind == NodeKind::QualifiedName && !h->children.empty()
+        && h->children.back()) {
+        d = h->children.back()->resolved_decl;
+    }
+    if (!d) return false;
+    const auto params_of = [](const Declaration& t) -> const Node* {
+        const Node* td = t.template_decl_node;
+        if (!td && t.ast_node && t.ast_node->kind == NodeKind::TemplateDecl) {
+            td = t.ast_node;
+        }
+        if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
+            || !td->children[0]) {
+            return nullptr;
+        }
+        return td->children[0].get();
+    };
+    if (const Node* params = params_of(*d)) {
+        return nttp_param_binds_object(*params, index);
+    }
+    if (d->specialization_of) {
+        const Node* params = params_of(*d->specialization_of);
+        return params && nttp_param_binds_object(*params, index);
+    }
+    // A call already resolved re-pins its head to the INSTANCE's
+    // declaration (no parameter list of its own) before the
+    // backend-aware wave walks it again. Read the primaries the
+    // instance shares its scope and name with; every one of them must
+    // agree, so an overload set that mixes a reference and a value
+    // parameter at this position keeps the value fold.
+    if (!d->is_specialization || !d->owning_scope) return false;
+    const std::vector<Declaration*>* same =
+        d->owning_scope->find_direct(d->name);
+    if (!same) return false;
+    bool any = false;
+    for (const Declaration* p : *same) {
+        if (!p || p == d || !p->is_template) continue;
+        const Node* params = params_of(*p);
+        if (!params) continue;
+        if (!nttp_param_binds_object(*params, index)) return false;
+        any = true;
+    }
+    return any;
+}
+
 // w11-r2 — [temp.arg.nontype]/2: a non-type template argument is a
 // converted constant expression OF THE PARAMETER'S TYPE. Substitution
 // copies the argument node as written (`S<2147483647>` for
@@ -2108,11 +2188,15 @@ void normalize_fixed_nttp_args_in(Node& n, const target::TargetInfo& ti) {
 }
 
 namespace {
+// `owner` — the TemplateId whose argument list `n` is, when it is one:
+// a REFERENCE parameter's slot is left as written (#2698).
 void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
-                                   const SizeofQuery* q) {
+                                   const SizeofQuery* q,
+                                   const Node* owner = nullptr) {
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
+            if (owner && template_arg_binds_object(*owner, i)) continue;
             if (auto folded = fold_template_arg_q(arg, ti, q)) {
                 n.children[i] = std::move(folded);
             }
@@ -2130,9 +2214,14 @@ void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
         if (auto folded = fold_template_arg_q(*n.children[2], ti, q))
             n.children[2] = std::move(folded);
     }
+    const Node* child_owner = n.kind == NodeKind::TemplateId ? &n : nullptr;
     for (auto& c : n.children) {
-        if (c) fold_template_arg_constants_q(*c, ti, q);
+        if (c) fold_template_arg_constants_q(*c, ti, q, child_owner);
     }
+    // #2058 N1 — AFTER the arguments are folded (post-order): `Raw<(bool)7>`
+    // folds to `Raw<true>` above and is converted to `Raw<1>` here, in the
+    // same pass, so no request ever sees the intermediate spelling (a
+    // request filed between two passes would key a second instance).
     if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(ti, n);
 }
 }  // namespace
@@ -2144,23 +2233,12 @@ void fold_template_arg_constants(Node& n, SymbolTable& st) {
     fold_template_arg_constants_q(n, st.target_info(), &q);
 }
 
+// The same walk with no layout authority: with a null query the `_q`
+// walker folds exactly what `fold_template_arg` folds and skips the
+// #2452 default fold, and then normalizes each TemplateId post-order
+// (#2058 N1) — one walker, so the #2698 reference-slot rule is in both.
 void fold_template_arg_constants(Node& n, const target::TargetInfo& ti) {
-    if (n.kind == NodeKind::TemplateArgList) {
-        for (std::size_t i = 0; i < n.children.size(); ++i) {
-            Node& arg = *n.children[i];
-            if (auto folded = fold_template_arg(arg, ti)) {
-                n.children[i] = std::move(folded);
-            }
-        }
-    }
-    for (auto& c : n.children) {
-        if (c) fold_template_arg_constants(*c, ti);
-    }
-    // #2058 N1 — AFTER the arguments are folded (post-order): `Raw<(bool)7>`
-    // folds to `Raw<true>` above and is converted to `Raw<1>` here, in the
-    // same pass, so no request ever sees the intermediate spelling (a
-    // request filed between two passes would key a second instance).
-    if (n.kind == NodeKind::TemplateId) normalize_fixed_nttp_args(ti, n);
+    fold_template_arg_constants_q(n, ti, nullptr);
 }
 
 namespace {
@@ -3014,15 +3092,19 @@ bool fold_enum_constants_with_backend(Node& root, InstanceRegistry& registry,
     return changed;
 }
 
-bool fold_template_arg_constants_with_backend(Node& n,
-                                                ir::Module& module,
-                                                ir::Backend& backend,
-                                                Diagnostics& diag) {
+namespace {
+// `owner` — as in `fold_template_arg_constants_q` (#2698).
+bool fold_template_arg_constants_with_backend_rec(Node& n,
+                                                  ir::Module& module,
+                                                  ir::Backend& backend,
+                                                  Diagnostics& diag,
+                                                  const Node* owner) {
     bool changed = false;
     if (n.kind == NodeKind::TemplateArgList) {
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             Node& arg = *n.children[i];
             if (is_template_arg_literal(arg)) continue;
+            if (owner && template_arg_binds_object(*owner, i)) continue;
             // Cheap path first — pure-literal arithmetic.
             if (auto folded = fold_template_arg(arg, module.target.info)) {
                 n.children[i] = std::move(folded);
@@ -3045,28 +3127,42 @@ bool fold_template_arg_constants_with_backend(Node& n,
             }
         }
     }
+    const Node* child_owner = n.kind == NodeKind::TemplateId ? &n : nullptr;
     for (auto& c : n.children) {
         if (c) {
-            if (fold_template_arg_constants_with_backend(
-                    *c, module, backend, diag)) {
+            if (fold_template_arg_constants_with_backend_rec(
+                    *c, module, backend, diag, child_owner)) {
                 changed = true;
             }
         }
     }
     return changed;
 }
+}  // namespace
+
+bool fold_template_arg_constants_with_backend(Node& n,
+                                                ir::Module& module,
+                                                ir::Backend& backend,
+                                                Diagnostics& diag) {
+    return fold_template_arg_constants_with_backend_rec(n, module, backend,
+                                                        diag, nullptr);
+}
 
 namespace {
 
 bool fold_instance_args_rec(Node& n, ir::Module& module,
                                  ir::Backend& backend,
-                                 InstanceRegistry& registry) {
+                                 InstanceRegistry& registry,
+                                 const Node* owner = nullptr) {
     bool changed = false;
     if (n.kind == NodeKind::TemplateArgList) {
-        for (auto& slot : n.children) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            NodePtr& slot = n.children[i];
             if (!slot || is_template_arg_literal(*slot)) {
                 continue;
             }
+            // #2698 — a reference parameter's argument names an object.
+            if (owner && template_arg_binds_object(*owner, i)) continue;
             Diagnostics unused;
             if (NodePtr folded =
                     try_fold_via_backend(*slot, module, backend, unused)) {
@@ -3076,8 +3172,10 @@ bool fold_instance_args_rec(Node& n, ir::Module& module,
             }
         }
     }
+    const Node* child_owner = n.kind == NodeKind::TemplateId ? &n : nullptr;
     for (auto& c : n.children) {
-        if (c && fold_instance_args_rec(*c, module, backend, registry)) {
+        if (c && fold_instance_args_rec(*c, module, backend, registry,
+                                        child_owner)) {
             changed = true;
         }
     }

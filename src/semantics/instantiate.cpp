@@ -3956,6 +3956,8 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
         && nttp_param_type_is_placeholder(*p->children[0])) {
         return false;
     }
+    // #2698 — a reference parameter's argument names an object.
+    if (semantics::nttp_param_binds_object(params, index)) return false;
     return nttp_arg_needs_value_fold(arg, ti);
 }
 

@@ -108,6 +108,19 @@ void normalize_fixed_nttp_args_in(Node& n, const target::TargetInfo& ti);
 // (`fw<'a' + 1>`, `fw<(char)97>` for `template<char C>`).
 NodePtr fold_template_arg(const Node& arg, const target::TargetInfo& ti);
 
+// #2698 — [temp.arg.nontype]/3: the argument at position `index` of a
+// list headed by the template parameter list `params` sits in a
+// REFERENCE non-type parameter's slot (`template<const int& R>`,
+// `template<auto& R>`, a trailing pack of either), so it names an
+// OBJECT, not a value: `S<c1>` and `S<c2>` over two `const int`s equal
+// to 3 are two specialisations, and `&R` is `&c1`. Such an argument is
+// never replaced by its folded value — every walker that rewrites a
+// template-argument slot asks this first. `tid` form: the parameter
+// list read off a TemplateId's head; false when the head names no
+// template parameter list.
+bool nttp_param_binds_object(const Node& params, std::size_t index);
+bool template_arg_binds_object(const Node& tid, std::size_t index);
+
 // w11-r2 — stamp an IntegerLit that stands for a substituted non-type
 // template argument with its PARAMETER's type ([temp.arg.nontype]/2):
 // `type` peeled through cv and pinned aliases to an integral builtin,
