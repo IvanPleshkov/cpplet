@@ -1,0 +1,20 @@
+// #2790 — `std::invocable` is FALSE for a type that supplies nothing to
+// call: a class without `operator()` or conversion function, a scalar.
+// A `requires (!std::invocable<F, int>)` overload is then chosen.
+
+#include <concepts>
+
+struct Empty {};
+struct IntFn { int operator()(int x) const { return x; } };
+
+template<class F> int kv2(F) requires (!std::invocable<F, int>) { return 42; }
+int kv2(...) { return 50; }
+
+int main() {
+    if (std::invocable<Empty, int>) return 51;   // no operator()
+    if (std::invocable<int>) return 52;          // not a class
+    if (std::invocable<Empty>) return 53;
+    if (!std::invocable<IntFn, int>) return 54;  // control
+    if (!std::invocable<int (*)(int), int>) return 55;  // pointer to function
+    return kv2(Empty{});
+}

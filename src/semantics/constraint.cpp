@@ -1059,12 +1059,17 @@ ConstraintResult eval_requires_expr(const Node& re,
         // provably not viable is ill-formed, not "untyped": the one
         // decided answer of the overload ranker
         // (`call_provably_has_no_viable_candidate`, overload.cpp).
-        // Every other call keeps the permissive default.
+        // #2790 — an UNQUALIFIED call too, its ordinary lookup run from
+        // the requirement's definition scope (null for a synthetic
+        // requirement: then qualified calls only), and a call through
+        // an object whose type supplies nothing to call (`f(1)` on a
+        // class without `operator()`, on an `int`). Every other call
+        // keeps the permissive default.
         if (e.kind == NodeKind::CallExpr && e.children.size() == 2
             && e.children[0]
-            && e.children[0]->kind == NodeKind::QualifiedName
-            && call_provably_has_no_viable_candidate(
-                   st, e, const_cast<Scope*>(eval_scope))) {
+            && (call_provably_has_no_viable_candidate(
+                    st, e, const_cast<Scope*>(eval_scope), definition_scope)
+                || object_call_provably_ill_formed(st, e, eval_scope))) {
             return false;
         }
         // #2240 — a qualified name of a member function that is provably

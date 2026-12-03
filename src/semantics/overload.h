@@ -325,10 +325,24 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 // not viable (arity, or a fundamental / pointer mismatch no conversion
 // can bridge). Read as a substitution failure by every SFINAE context
 // through `expression_well_formed` (constraint.cpp); false = typed or
-// unknown.
+// unknown. #2790: an UNQUALIFIED call too, when `definition_scope` (the
+// scope the requirement is written in — its ordinary lookup context)
+// is given and argument-dependent lookup provably adds nothing more.
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
-                                           Scope* scope);
+                                           Scope* scope,
+                                           const Scope* definition_scope = nullptr);
+
+// #2790 — `e(args)` where `e` is an EXPRESSION of object type (a
+// variable, a cast, a temporary — not a function name) whose type can
+// supply nothing to call ([expr.call]/1, [over.call.object]/1-2): a
+// fundamental type, a pointer to an object, a pointer to member, an
+// array, an enumeration, or a complete non-template class with no
+// `operator()` and no conversion function (no surrogate call function)
+// in itself or any base. Ill-formed whatever the arguments; false =
+// callable or unknown.
+bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
+                                     const Scope* scope);
 
 // A selected call's braced argument is provably ill-formed (including
 // narrowing). Null means valid or not yet decidable; shared with SFINAE.

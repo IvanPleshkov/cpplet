@@ -90,6 +90,11 @@ enum class LogicalNotVerdict { Builtin, BuiltinIfWellFormed, IllFormed, Undecide
 // look up from: false PROVES that set empty.
 bool tu_may_declare_nonmember_operator(const SymbolTable& st,
                                        std::string_view op, std::size_t n);
+// A class (or a base of it) whose body still holds an `operator` name the
+// parser did not fold into a member declaration (#2531, #2530): its
+// operator / conversion-function member set is not known. Shared by the
+// `!` verdict and the object-call verdict (#2790, overload.cpp).
+bool class_has_unfolded_operator_member(const Declaration* cls);
 LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                                       const Node& loc_src, SymbolTable& st,
                                       const Scope* scope,

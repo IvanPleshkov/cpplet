@@ -1,0 +1,43 @@
+// #2790 — a call requirement in a requires-expression is satisfied only
+// when the call is well-formed after substitution ([expr.prim.req.simple]/1,
+// [temp.constr.atomic]/3). A call through an object whose type supplies
+// nothing to call (a class without `operator()` or conversion function,
+// a scalar), and an unqualified or qualified call whose every candidate
+// is provably not viable, make the requirement FALSE.
+struct Empty {};
+struct Call { int operator()(int) const { return 0; } };
+struct Base { int operator()(int) const { return 1; } };
+struct Derived : Base {};
+struct ToFn { using F = int (*)(int); operator F() const { return nullptr; } };
+enum Color { Red };
+int g(int*);
+struct A { static int f(int*); };
+
+template<class F> concept call1 = requires(F f) { f(1); };
+template<class F> concept call_g = requires(F f) { g(f); };
+template<class F> concept call_tmp = requires { F{}(1); };
+template<class F> concept call_g_tmp = requires { g(F{}); };
+template<class F> concept call_af = requires { A::f(F{}); };
+template<class U> concept call_g_val = requires { g(U()); };
+
+template<class F> int pick(F) requires (!call1<F>) { return 42; }
+int pick(...) { return 50; }
+
+int main() {
+  if (!call1<Call>) return 51;      // control: operator()(int)
+  if (call1<Empty>) return 52;      // no operator() at all
+  if (call1<int>) return 53;        // not a class
+  if (call_g<Empty>) return 54;     // g(int*) is not viable for Empty
+  if (!call1<Derived>) return 55;   // inherited operator()
+  if (!call1<ToFn>) return 56;      // surrogate call function
+  if (call1<Color>) return 57;      // an enumeration
+  if (call1<int*>) return 58;       // a pointer to an object
+  if (!call1<int (*)(int)>) return 59;  // a pointer to function
+  if (call_tmp<Empty>) return 61;   // F{}(1)
+  if (!call_tmp<Call>) return 62;
+  if (call_g_tmp<Empty>) return 63; // g(F{})
+  if (call_af<Empty>) return 64;    // A::f(F{})
+  if (call_g_val<long>) return 65;  // a long prvalue is no null pointer constant
+  if (!call_g<int*>) return 66;     // control: g(int*) viable
+  return pick(Empty{});
+}

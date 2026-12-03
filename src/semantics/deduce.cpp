@@ -3892,7 +3892,7 @@ static bool class_declares_unary_member_amp(const Node* t, SymbolTable& st,
 // parser did not fold into a member declaration: its member set is not
 // known (`int operator!(this const S&)`, C++23, is one today, #2531;
 // a constrained conversion function another, #2530).
-static bool class_has_unfolded_operator_member(const Declaration* cls) {
+bool class_has_unfolded_operator_member(const Declaration* cls) {
     std::vector<const Declaration*> todo{cls};
     std::vector<const Declaration*> seen;
     while (!todo.empty() && seen.size() < 64) {

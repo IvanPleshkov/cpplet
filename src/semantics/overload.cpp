@@ -19501,8 +19501,10 @@ namespace {
 //     literal 0 is a null pointer constant, [conv.ptr]/1);
 //   - an arithmetic parameter other than `bool` against a pointer
 //     argument (pointer → bool is the one boolean conversion).
-// A class on either side, `nullptr_t`, an enum, anything unreadable:
-// no proof.
+//   - #2790: a class argument against a pointer / pointer-to-member /
+//     fundamental parameter, when the class has no conversion function.
+// A class parameter, a `nullptr_t` argument, an enum, anything
+// unreadable: no proof.
 bool builtin_is_arithmetic(const Node& n) {
     if (n.kind != NodeKind::BuiltinType) return false;
     switch (n.keyword_id) {
@@ -19525,10 +19527,35 @@ bool arg_may_be_null_pointer_constant(const Node& arg) {
 }
 
 bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
-                                const Node& arg) {
+                                const Node& arg, SymbolTable& st,
+                                const Scope* scope) {
     const RefCvShape p = peel_ref_cv(param_type);
     const RefCvShape a = peel_ref_cv(arg_type);
     if (!p.core || !a.core) return false;
+    // #2790 — a CLASS argument against a pointer, pointer-to-member or
+    // fundamental parameter (by value or by reference): only a
+    // conversion function of the class could bridge the two
+    // ([over.best.ics]/6, [over.ics.user]; a `T*` pattern deduces from
+    // no class, [temp.deduct.call]), so a complete non-template class
+    // that declares none, itself or in a base, reaches none of them.
+    if ((p.core->kind == NodeKind::PointerType
+         || p.core->kind == NodeKind::MemberPointerType
+         || (p.core->kind == NodeKind::BuiltinType
+             && p.core->keyword_id != KeywordId::Auto
+             && p.core->keyword_id != KeywordId::Void))
+        && (a.core->kind == NodeKind::NameRef
+            || a.core->kind == NodeKind::QualifiedName
+            || a.core->kind == NodeKind::TemplateId)) {
+        const InstanceRegistry* registry = st.instance_registry();
+        const Declaration* cls = class_decl_for_type(*a.core, st, scope, registry);
+        if (cls && cls->kind == DeclKind::Type && !cls->is_template
+            && !cls->template_decl_node && cls->ast_node
+            && cls->ast_node->kind == NodeKind::ClassDecl
+            && !class_has_unfolded_operator_member(cls)
+            && class_has_no_conversion_function(*cls, 0, &st, registry)) {
+            return true;
+        }
+    }
     if ((p.core->kind == NodeKind::PointerType
          || p.core->kind == NodeKind::MemberPointerType)
         && builtin_is_arithmetic(*a.core)
@@ -19717,17 +19744,44 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 //     `param_provably_unreachable`. One unprovable candidate → false.
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
-                                           Scope* scope) {
+                                           Scope* scope,
+                                           const Scope* definition_scope) {
     if (call.kind != NodeKind::CallExpr || call.children.size() != 2
         || !call.children[0] || !call.children[1]) {
         return false;
     }
-    const Node& callee = *call.children[0];
     const Node& args = *call.children[1];
-    if (callee.kind != NodeKind::QualifiedName
-        || args.kind != NodeKind::ArgList) {
+    if (args.kind != NodeKind::ArgList) return false;
+    // #2790 — an UNQUALIFIED callee (`g(x)`, `g<int>(x)`) is decided
+    // only with the requirement's DEFINITION scope: its ordinary lookup
+    // runs from there ([temp.dep.candidate]: unqualified lookup at the
+    // definition, ADL at the instantiation), stamped on a copy of the
+    // callee as the #2356 `ordinary_lookup_scope` every lookup of it
+    // already honours; the ADL half must be provably complete (below).
+    const Node* head = call.children[0].get();
+    if (head->kind == NodeKind::TemplateId && !head->children.empty()
+        && head->children[0]) {
+        head = head->children[0].get();
+    }
+    if (head->kind != NodeKind::QualifiedName
+        && head->kind != NodeKind::NameRef) {
         return false;
     }
+    if (call.children[0]->kind == NodeKind::TemplateId
+        && head->kind != NodeKind::NameRef) {
+        return false;
+    }
+    const bool unqualified = head->kind == NodeKind::NameRef
+        && !is_global_qualified_name(*call.children[0]);
+    if (unqualified && !definition_scope) return false;
+    NodePtr stamped;
+    if (unqualified && !head->ordinary_lookup_scope) {
+        stamped = deep_copy(*call.children[0]);
+        Node* h = stamped.get();
+        if (h->kind == NodeKind::TemplateId) h = h->children[0].get();
+        h->ordinary_lookup_scope = definition_scope;
+    }
+    const Node& callee = stamped ? *stamped : *call.children[0];
     if (callee.is_dependent || tree_has_dependent_name_ref(call)) return false;
     std::vector<const Node*> args_v;
     for (const auto& c : args.children) {
@@ -19754,7 +19808,9 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     // does not hold → unknown.
     {
         std::string_view leaf;
-        if (!callee.children.empty() && callee.children.back()) {
+        if (head->kind == NodeKind::NameRef) {
+            leaf = head->text;
+        } else if (!callee.children.empty() && callee.children.back()) {
             const Node& l = *callee.children.back();
             if (l.kind == NodeKind::NameRef) {
                 leaf = l.text;
@@ -19806,11 +19862,22 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     for (const NodePtr& t : arg_types) {
         if (!t || tree_has_dependent_name_ref(*t)) return false;
     }
+    // #2790 — the ADL half of an unqualified call: no argument type that
+    // could still bring in an associated namespace's overload.
+    if (unqualified && !callee.is_adl_suppressed
+        && !adl_set_complete(callee, arg_types, args_v.size(),
+                             st.target_info())) {
+        return false;
+    }
     const int n_args = static_cast<int>(args_v.size());
     for (const Declaration* d : cc.functions) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (d->is_deleted) continue;            // viable or not: ill-formed
         if (decl_has_c_ellipsis(*d) || param_list_has_pack(*d)) return false;
+        // An explicit object parameter shifts every position.
+        if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
+            return false;
+        }
         const int pc = param_count(*d);
         const int pmin = merged_param_count_min(st, *d, cc.res.candidates);
         if (pc < 0 || pmin < 0) return false;
@@ -19819,7 +19886,8 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         for (int i = 0; i < n_args && !proved; ++i) {
             const Node* pt = param_type_at(*d, i);
             if (!pt) return false;
-            proved = param_provably_unreachable(*pt, *arg_types[i], *args_v[i]);
+            proved = param_provably_unreachable(*pt, *arg_types[i], *args_v[i],
+                                                st, scope);
         }
         if (!proved) return false;
     }
@@ -19832,6 +19900,164 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                      static_cast<unsigned>(call.start_loc.column));
     }
     return true;
+}
+
+// #2790 — see overload.h. The callee's TYPE alone decides: no argument
+// list makes a non-callable object callable. A callee that is a NAME
+// counts only when it names a variable (a function name or an overload
+// set is `call_provably_has_no_viable_candidate`'s question, a type
+// name is a functional cast); a member access is the member-call
+// shape. Everything this cannot read is "unknown".
+bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
+                                     const Scope* scope) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2
+        || !call.children[0]) {
+        return false;
+    }
+    const Node* callee = call.children[0].get();
+    while (callee->kind == NodeKind::ParenExpr && callee->children.size() == 1
+           && callee->children[0]) {
+        callee = callee->children[0].get();
+    }
+    if (callee->is_dependent || tree_has_dependent_name_ref(*callee)) {
+        return false;
+    }
+    switch (callee->kind) {
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName: {
+        const Declaration* d = callee->resolved_decl;
+        if (!d && callee->kind == NodeKind::QualifiedName
+            && !callee->children.empty() && callee->children.back()) {
+            d = callee->children.back()->resolved_decl;
+        }
+        if (!d && callee->kind == NodeKind::NameRef && scope) {
+            LookupRequest req;
+            req.path = {callee->text};
+            req.from_scope = const_cast<Scope*>(scope);
+            req.kind = LookupKind::Ordinary;
+            const LookupResult res = lookup(st, req);
+            if (!res.is_ambiguous && res.candidates.size() == 1) {
+                d = res.candidates.front();
+            }
+        }
+        if (!d || d->kind != DeclKind::Variable) return false;
+        break;
+    }
+    case NodeKind::TemplateId:
+    case NodeKind::MemberAccess:
+        return false;
+    default:
+        break;
+    }
+    const InstanceRegistry* registry = st.instance_registry();
+    NodePtr t = infer_type(*callee, st, scope, registry);
+    if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) {
+        return false;
+    }
+    auto peel = [&](const Node* v) -> const Node* {
+        for (int hops = 0; v && hops < 16; ++hops) {
+            while (v && (v->kind == NodeKind::ReferenceType
+                         || v->kind == NodeKind::QualifiedType)) {
+                v = v->children.empty() ? nullptr : v->children[0].get();
+            }
+            if (!v || (v->kind != NodeKind::NameRef
+                       && v->kind != NodeKind::QualifiedName
+                       && v->kind != NodeKind::TemplateId)) {
+                return v;
+            }
+            const Node* pv = peel_type_alias_chain(v, st, scope, registry);
+            if (!pv || pv == v) return v;
+            v = pv;
+        }
+        return nullptr;
+    };
+    // A complete, non-template, non-closure class with no `operator()`
+    // and no conversion function in itself or any base (every base
+    // resolved: `class_has_no_conversion_function` checks that too).
+    auto class_has_nothing_to_call = [&](const Declaration* cls) -> bool {
+        if (!cls || cls->kind != DeclKind::Type || cls->is_template
+            || cls->template_decl_node || !cls->ast_node
+            || cls->ast_node->kind != NodeKind::ClassDecl
+            || verdict_is_closure_class(cls)
+            || class_has_unfolded_operator_member(cls)
+            || !class_has_no_conversion_function(*cls, 0, &st, registry)) {
+            return false;
+        }
+        std::vector<const Declaration*> todo{cls};
+        std::vector<const Declaration*> seen;
+        while (!todo.empty()) {
+            const Declaration* c = todo.back();
+            todo.pop_back();
+            if (!c) return false;
+            if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+            if (seen.size() >= 64) return false;
+            seen.push_back(c);
+            if (c->is_template || c->template_decl_node) return false;
+            const Scope* cs = class_scope_of(*c);
+            if (!cs) return false;
+            if (const auto* hit = cs->find_direct("operator()")) {
+                if (!hit->empty()) return false;
+            }
+            for (const Declaration* b : concrete_member_bases(c, st, registry)) {
+                todo.push_back(b);
+            }
+        }
+        return true;
+    };
+    // An enumeration, named by the type's own pin or its last component.
+    auto names_enum = [](const Node* v) -> bool {
+        const Declaration* d = v->resolved_decl;
+        if (!d && v->kind == NodeKind::QualifiedName && !v->children.empty()
+            && v->children.back()) {
+            d = v->children.back()->resolved_decl;
+        }
+        return d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl;
+    };
+    // An object, a pointer to it or an array of it: never a function.
+    auto names_object_type = [&](const Node* v) -> bool {
+        if (!v) return false;
+        if (v->kind == NodeKind::BuiltinType) {
+            return v->keyword_id != KeywordId::Auto;
+        }
+        if (v->kind == NodeKind::PointerType
+            || v->kind == NodeKind::MemberPointerType
+            || v->kind == NodeKind::ArrayType) {
+            return true;
+        }
+        if (v->kind == NodeKind::NameRef || v->kind == NodeKind::QualifiedName
+            || v->kind == NodeKind::TemplateId) {
+            if (names_enum(v)) return true;
+            const Declaration* cls = class_decl_for_type(*v, st, scope, registry);
+            return cls && cls->kind == DeclKind::Type && cls->ast_node
+                && cls->ast_node->kind == NodeKind::ClassDecl;
+        }
+        return false;
+    };
+    const Node* v = peel(t.get());
+    if (!v) return false;
+    switch (v->kind) {
+    case NodeKind::BuiltinType:
+        return v->keyword_id != KeywordId::Auto;
+    case NodeKind::MemberPointerType:
+        // A raw `pm(args)` is ill-formed, but std/concepts spells
+        // `std::invocable` as that raw call instead of INVOKE (#780), where
+        // a member pointer IS invocable — so "unknown", not a decided
+        // "ill-formed" that would flip `invocable<int (S::*)(), S&>`.
+        return false;
+    case NodeKind::ArrayType:
+        return true;
+    case NodeKind::PointerType:
+        // A pointer to function is callable; a pointer to an object type
+        // is not ([expr.call]/1).
+        return !v->children.empty() && names_object_type(peel(v->children[0].get()));
+    case NodeKind::NameRef:
+    case NodeKind::QualifiedName:
+    case NodeKind::TemplateId:
+        if (names_enum(v)) return true;
+        return class_has_nothing_to_call(class_decl_for_type(*v, st, scope, registry));
+    default:
+        return false;
+    }
 }
 
 const Declaration* pick_ctor_template(
