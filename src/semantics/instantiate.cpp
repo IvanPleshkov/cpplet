@@ -4160,9 +4160,21 @@ bool decltype_computed_target_answers(const Node& tgt, SymbolTable& st) {
         return static_cast<bool>(reduce_decltype_template_arg(tgt, st));
     }
     NodePtr r = try_reduce_alias_template_id(tgt, st);
-    // A reduction that is itself still a `decltype` is not an answer.
-    return r && r->kind != NodeKind::DecltypeExpr
-           && !subtree_has_decltype(*r);
+    if (!r) return false;
+    // aliasdecl — an alias template whose pattern IS a `decltype`
+    // (`same_t<T> = decltype(declv<T>())`) reduces to that `decltype`
+    // with its arguments substituted. The engine's peel does not stop
+    // there: `spell_arg_via_hook` spells the replacement THROUGH the
+    // hook again, whose `try_reduce_decltype_arg` leg computes its type.
+    // Ask that same second leg here, or a block alias naming the
+    // alias-template-id (`using X = same_t<double>; W<X>::at()`) is
+    // never answerable and its request is deferred pass after pass —
+    // never filed. A reduction that still CONTAINS a `decltype` below
+    // its root (`Box<decltype(…)>`) is not an answer.
+    if (r->kind == NodeKind::DecltypeExpr) {
+        return decltype_computed_target_answers(*r, st);
+    }
+    return !subtree_has_decltype(*r);
 }
 
 // #2141 / #2149 — a request argument that names a BLOCK-SCOPE alias
@@ -8602,6 +8614,19 @@ Instance* materialize_one(const Node& template_decl,
         const Node* v = kv.second;
         if (v && v->kind == NodeKind::TemplateId) {
             if (NodePtr reduced = try_reduce_alias_template_id(*v, st)) {
+                // aliasdecl — an alias template whose type-id IS a
+                // `decltype` (`it_t<V> = decltype(beg(dv<V&>()))`)
+                // reduces to that DecltypeExpr. The KEY does not stop
+                // there (`spell_arg_via_hook` re-runs the hook, whose
+                // `try_reduce_decltype_arg` leg infers the type), so
+                // neither may the body: the #1481 arm below, for the
+                // same node reached one hop later. Unanswered, the
+                // DecltypeExpr is kept as before.
+                if (reduced->kind == NodeKind::DecltypeExpr) {
+                    if (NodePtr denoted = try_reduce_decltype_arg(*reduced, st)) {
+                        reduced = std::move(denoted);
+                    }
+                }
                 mapping_reduced_storage.push_back(std::move(reduced));
                 reduced_mapping[kv.first] =
                     mapping_reduced_storage.back().get();

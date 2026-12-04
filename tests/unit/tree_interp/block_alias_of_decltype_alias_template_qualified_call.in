@@ -1,0 +1,97 @@
+// aliasdecl — a BLOCK-SCOPE alias of an alias template whose pattern IS
+// a `decltype` (`same_t<T> = decltype(declv<T>())`), used as a template
+// argument of a qualified call. The request's local-alias wait asked
+// whether the alias-template-id's reduction answered it, and refused
+// the `decltype` that reduction yields — although the key's own peel
+// reduces that `decltype` one leg further — so the request was deferred
+// pass after pass and never filed: "call target unresolved: W<...>::at".
+template<class T> T declv();
+template<class T> T&& declr();
+template<class T> using same_t = decltype(declv<T>());
+
+template<class U> struct W { static int at() { return sizeof(U); } };
+
+// FUN(T_i) selection as a TYPE ([variant.ctor]/14's shape, no std).
+template<class S, int I, class... Ts> struct fun_set;
+template<class S, int I> struct fun_set<S, I> { void fun(); };
+template<class S, int I, class T0, class... Ts>
+struct fun_set<S, I, T0, Ts...> : fun_set<S, I + 1, Ts...> {
+    using fun_set<S, I + 1, Ts...>::fun;
+    T0 fun(T0);
+};
+template<class T, class... Types>
+using fun_t = decltype(declr<fun_set<T, 0, Types...>&>().fun(declr<T>()));
+
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class Head, class... Tail>
+struct storage<Head, Tail...> { Head head_{}; storage<Tail...> tail_{}; };
+
+template<class U, class... Ts> struct tget;
+template<class U, class... Tail>
+struct tget<U, U, Tail...> {
+    static U& at(storage<U, Tail...>& s) { return s.head_; }
+};
+template<class U, class Head, class... Tail>
+struct tget<U, Head, Tail...> {
+    static U& at(storage<Head, Tail...>& s) {
+        return tget<U, Tail...>::at(s.tail_);
+    }
+};
+
+template<class... Types>
+struct V {
+    storage<Types...> st;
+    void* active = nullptr;
+    template<class T> V(T&& t) {
+        using Tj = fun_t<T, Types...>;
+        Tj& slot = tget<Tj, Types...>::at(st);
+        slot = Tj(static_cast<T&&>(t));
+        active = &slot;
+    }
+};
+
+// The two shapes: in a function template and in a plain function.
+template<class T> int via_block_alias(T) {
+    using X = same_t<T>;
+    return W<X>::at();
+}
+int via_block_alias_concrete() {
+    using X = same_t<char>;
+    return W<X>::at();
+}
+// A block alias of the block alias: the chain is peeled hop by hop.
+template<class T> int via_alias_chain(T) {
+    using X = same_t<T>;
+    using Y = X;
+    return W<Y>::at();
+}
+
+// Controls: the alias-template-id written in the argument, and the
+// block alias whose target is the bare `decltype`.
+template<class T> int control_written(T) { return W<same_t<T>>::at(); }
+template<class T> int control_bare_decltype(T) {
+    using X = decltype(declv<T>());
+    return W<X>::at();
+}
+
+int main() {
+    // 50: block alias of the decltype alias template, function template
+    if (via_block_alias(2.5) != 8) return 50;
+    // 51: same, in a plain function (a concrete argument)
+    if (via_block_alias_concrete() != 1) return 51;
+    // 52: an alias of that alias
+    if (via_alias_chain(short(1)) != 2) return 52;
+    // 53: control — the alias-template-id written in the argument
+    if (control_written(2.5) != 8) return 53;
+    // 54: control — the block alias of a bare decltype
+    if (control_bare_decltype(2.5) != 8) return 54;
+    // 55-56: FUN(T_i) picks the double alternative for a double source
+    V<char, double> v(2.5);
+    if (v.active != &v.st.tail_.head_) return 55;
+    if (v.st.tail_.head_ != 2.5) return 56;
+    // 57: and the char alternative for a char source
+    V<char, double> w('q');
+    if (w.active != &w.st.head_ || w.st.head_ != 'q') return 57;
+    return 42;
+}
