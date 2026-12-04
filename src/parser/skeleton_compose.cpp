@@ -3,6 +3,10 @@
 #include "parser/rule_helpers.h"
 #include "parser/rules/all.h"
 
+#include <array>
+#include <cstdint>
+#include <vector>
+
 using namespace rules;
 
 namespace skel {
@@ -192,6 +196,66 @@ void compose_leaves_at_scope(Node& parent) {
 // Type / name composer pass
 // ===========================================================================
 
+namespace {
+
+// `try_apply_at`'s `accepts_*` pre-filter for one composer rule,
+// materialized into byte tables. compose_types_at_scope's restart-zero
+// loop re-asks it of every (rule, position) pair after every fire, and
+// the four virtual calls per pair were most of the skeleton's time.
+// The driver already materializes the same predicates for the main
+// fixpoint (TreeRewriter ctor): `accepts_*` are pure functions of
+// their argument. Ids outside the 128-entry tables ask the virtual.
+struct ComposerFilter {
+    std::array<std::uint8_t, kNodeKindSlots> first{};
+    std::array<std::uint8_t, kNodeKindSlots> parent{};
+    std::array<std::uint8_t, 128> kw{};
+    std::array<std::uint8_t, 128> punct{};
+};
+
+ComposerFilter make_composer_filter(const Rule& rule) {
+    ComposerFilter f;
+    for (std::size_t k = 0; k < kNodeKindSlots; ++k) {
+        const NodeKind kind = static_cast<NodeKind>(k);
+        f.first[k] = rule.accepts_first_kind(kind) ? 1 : 0;
+        f.parent[k] = rule.accepts_parent_kind(kind) ? 1 : 0;
+    }
+    for (std::size_t id = 0; id < 128; ++id) {
+        f.kw[id] = rule.accepts_first_keyword_id(static_cast<KeywordId>(id)) ? 1 : 0;
+        f.punct[id] = rule.accepts_first_punct_id(static_cast<PunctuatorId>(id)) ? 1 : 0;
+    }
+    return f;
+}
+
+std::vector<ComposerFilter> make_composer_filters(const Rule* const* rules,
+                                                  std::size_t n) {
+    std::vector<ComposerFilter> out;
+    out.reserve(n);
+    for (std::size_t r = 0; r < n; ++r) out.push_back(make_composer_filter(*rules[r]));
+    return out;
+}
+
+// Exactly `try_apply_at`'s gate (null / first kind / keyword id /
+// punct id / parent kind), from the tables.
+bool passes_composer_filter(const Rule& rule, const ComposerFilter& f,
+                            const Node& c, NodeKind parent_kind) {
+    if (!f.first[static_cast<std::size_t>(c.kind)]) return false;
+    if (c.kind == NodeKind::TokenKw) {
+        const std::size_t id = static_cast<std::size_t>(c.keyword_id);
+        const bool ok = id < 128 ? f.kw[id] != 0
+                                 : rule.accepts_first_keyword_id(c.keyword_id);
+        if (!ok) return false;
+    }
+    if (c.kind == NodeKind::TokenPunct) {
+        const std::size_t id = static_cast<std::size_t>(c.punct_id);
+        const bool ok = id < 128 ? f.punct[id] != 0
+                                 : rule.accepts_first_punct_id(c.punct_id);
+        if (!ok) return false;
+    }
+    return f.parent[static_cast<std::size_t>(parent_kind)] != 0;
+}
+
+}  // namespace
+
 void compose_types_at_scope(Node& parent) {
     const auto& cr = composer_rules();
     // Order matches spike_rules() priority block: template-param-
@@ -335,21 +399,28 @@ void compose_types_at_scope(Node& parent) {
     const bool decl_container = parent.kind == NodeKind::Root
         || parent.kind == NodeKind::NamespaceBody
         || parent.kind == NodeKind::ClassBody;
+    // `try_apply_at`'s `accepts_*` pre-filter, materialized once per
+    // process (see `ComposerFilter` above).
+    const std::size_t n_rules = sizeof(rules) / sizeof(rules[0]);
+    static const std::vector<ComposerFilter> filters =
+        make_composer_filters(rules, n_rules);
     bool restart;
     do {
         restart = false;
         if (decl_container && parent.children.tombstones() != 0) {
             parent.children.compact();
         }
-        for (const Rule* rule : rules) {
+        for (std::size_t r = 0; r < n_rules && !restart; ++r) {
+            const Rule& rule = *rules[r];
+            const ComposerFilter& f = filters[r];
             for (std::size_t i = 0; i < parent.children.size(); ++i) {
-                if (!parent.children[i]) continue;
-                if (try_apply_at(*rule, parent, i)) {
+                const Node* c = parent.children[i].get();
+                if (!c || !passes_composer_filter(rule, f, *c, parent.kind)) continue;
+                if (apply_and_commit_at(rule, parent, i)) {
                     restart = true;
                     break;
                 }
             }
-            if (restart) break;
         }
     } while (restart);
 }

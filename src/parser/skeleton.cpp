@@ -117,7 +117,10 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
     if (c->kind == NodeKind::TokenPunct
         && !rule.accepts_first_punct_id(c->punct_id)) return false;
     if (!rule.accepts_parent_kind(parent.kind)) return false;
+    return apply_and_commit_at(rule, parent, i);
+}
 
+bool apply_and_commit_at(const Rule& rule, Node& parent, std::size_t i) {
     RuleResult r = rule.apply(parent, i);
     if (!r.replacement) return false;
     // Same commit routine the dispatcher runs (rule.h) — including the

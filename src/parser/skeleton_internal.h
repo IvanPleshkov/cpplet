@@ -47,6 +47,10 @@ void trace_decl_attempt(const Node& parent, std::size_t i, bool matched);
 // same routine the dispatcher uses. Increments g_canon on success.
 // Defined in skeleton.cpp.
 bool try_apply_at(const Rule& rule, Node& parent, std::size_t i);
+// The tail of `try_apply_at` once its `accepts_*` pre-filter passed:
+// `rule.apply` + the shared commit. For a caller that ran the same
+// pre-filter from materialized tables (compose_types_at_scope).
+bool apply_and_commit_at(const Rule& rule, Node& parent, std::size_t i);
 
 // Commit a *_logic::try_match result into parent.children. Used by
 // the decl-dispatch path where we have the result struct directly
