@@ -72,31 +72,46 @@ public:
                 && !opens_braceless_body(p, i, -1)) return {};
         }
 
-        // Operand offsets, as live-sibling deltas from `i`.
-        std::vector<long> at{0};
-        long d = 1;
-        while (is_punct(peek(p, i, d), PunctuatorId::Comma)) {
-            const Node* e = peek(p, i, d + 1);
+        // Operand positions, as RAW indices of the live siblings at
+        // alive offsets 0, 2, 4, … from `i`. One forward cursor walks the
+        // list: `peek(p, i, d)` re-walks from `i` on every call, which
+        // made this scan quadratic per attempt over a long comma list
+        // (an initializer table's Block). Same siblings, same answer —
+        // a move-out below leaves `kind_at` untouched, exactly as
+        // `index_alive_offset` saw it.
+        const std::size_t n = p.children.size();
+        auto next_alive = [&p, n](std::size_t pos) {
+            do { ++pos; } while (pos < n && p.children.kind_at(pos) >= kNodeKindSlots);
+            return pos;
+        };
+        auto node_at = [&p, n](std::size_t pos) -> const Node* {
+            return pos < n ? p.children[pos].get() : nullptr;
+        };
+        std::vector<std::size_t> at{i};
+        std::size_t pos = next_alive(i);
+        while (is_punct(node_at(pos), PunctuatorId::Comma)) {
+            const std::size_t epos = next_alive(pos);
+            const Node* e = node_at(epos);
             if (!e || !is_expr_kind(e->kind)) return {};
-            at.push_back(d + 1);
-            d += 2;
+            at.push_back(epos);
+            pos = next_alive(epos);
         }
         if (at.size() < 2) return {};
-        const Node* semi = peek(p, i, d);
+        const Node* semi = node_at(pos);
         if (!is_punct(semi, PunctuatorId::Semicolon)) return {};
 
-        auto comma = fresh(NodeKind::CommaExpr, *first, *peek(p, i, at.back()));
-        for (long off : at) {
-            comma->children.push_back(std::move(p.children[index_alive_offset(p, i, off)]));
+        auto comma = fresh(NodeKind::CommaExpr, *first, *p.children[at.back()]);
+        for (std::size_t raw : at) {
+            comma->children.push_back(std::move(p.children[raw]));
         }
         // The `return` / `co_return` leg: the semicolon was only a shape
         // check — it belongs to the return statement, which folds next.
         if (operand_of_return) {
-            return {index_alive_offset(p, i, at.back()) + 1 - i, std::move(comma), {}, {}};
+            return {at.back() + 1 - i, std::move(comma), {}, {}};
         }
         auto stmt = fresh(NodeKind::ExprStmt, *comma, *semi);
         stmt->children.push_back(std::move(comma));
-        return {index_alive_offset(p, i, d) + 1 - i, std::move(stmt), {}, {}};
+        return {pos + 1 - i, std::move(stmt), {}, {}};
     }
 };
 
