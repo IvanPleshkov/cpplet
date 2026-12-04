@@ -1078,6 +1078,9 @@ private:
     // The root `lower()` was handed — the late drain re-closes the
     // decoy set over it (`stamp_superseded_closure_decoys`, c6f5 r2).
     const Node* lower_root_ = nullptr;
+    // #2568 — the dead closure set those late re-stamps share, so each
+    // reads only the declarations appended since the last one.
+    ClosureDecoyIndex closure_decoy_index_;
 
     void collect_classes(const Node& n);
 

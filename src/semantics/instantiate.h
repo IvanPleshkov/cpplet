@@ -5,6 +5,8 @@
 #include "semantics/key_id.h"
 #include "semantics/substitute.h"
 
+#include <cstdint>
+#include <cstddef>
 #include <iosfwd>
 #include <memory>
 #include <string>
@@ -391,6 +393,26 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
 // to a fixpoint. A null `root` stamps the instance half only.
 void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
                                      const InstanceRegistry& registry);
+// #2568 — the dead set above, remembered between the stamps of ONE
+// lowering (the lowerer re-stamps after every late drain). The set is
+// `{d : d->superseded_pattern_closure}` over `st.all_decls()`, which is
+// append-only, and the flag is written ONLY by
+// `mark_superseded_pattern_closures` and by the stamp's own closure
+// step — each write bumps a process-wide generation. So while the
+// generation is the one this index last saw, the set is the old one
+// plus the flagged declarations appended since: only those are read,
+// and a stamp whose dead set is empty (the common case) costs one pass
+// over the registry instead of one over every declaration of the TU.
+// Any other generation (a `mark_…` in between) rebuilds from scratch.
+struct ClosureDecoyIndex {
+    const SymbolTable* st = nullptr;
+    std::uint64_t generation = 0;
+    std::size_t decls_scanned = 0;
+    std::unordered_map<std::string_view, Declaration*> dead;
+};
+void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
+                                     const InstanceRegistry& registry,
+                                     ClosureDecoyIndex* index);
 
 // Reduce `Tmpl<ConcreteArgs>::member_alias` shapes sitting in
 // TEMPLATE-ARGUMENT position anywhere under `root` to their

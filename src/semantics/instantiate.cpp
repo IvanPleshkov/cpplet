@@ -9228,22 +9228,42 @@ bool instance_belongs_to_closure(
 }
 }  // namespace
 
+// #2568 — bumped on every write of `Declaration::superseded_pattern_
+// closure` (this file is its only writer); `ClosureDecoyIndex` is valid
+// only while it reads the generation it last saw.
+static std::uint64_t g_superseded_closure_generation = 0;
+
 void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
                                      const InstanceRegistry& registry) {
-    std::unordered_map<std::string_view, Declaration*> dead;
-    // Every closure class of the TU by name (a closure name is a
-    // reserved identifier unique in the TU) — where a tag found in a
-    // decoy's tree is looked up when it joins `dead`.
-    std::unordered_map<std::string_view, Declaration*> closures;
-    for (const auto& up : st.all_decls()) {
-        Declaration* d = up.get();
-        if (!d) continue;
-        if (d->superseded_pattern_closure) dead.emplace(d->name, d);
-        if (d->kind == DeclKind::Type && d->ast_node
-            && is_closure_class_decl(*d->ast_node)) {
-            closures.emplace(d->name, d);
-        }
+    stamp_superseded_closure_decoys(st, root, registry, nullptr);
+}
+
+void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
+                                     const InstanceRegistry& registry,
+                                     ClosureDecoyIndex* index) {
+    const auto& decls = st.all_decls();
+    // #2568 — with an index whose generation is current, the dead set
+    // is the remembered one plus the flagged declarations appended since
+    // (the same first-by-name emplace, in the same declaration order, so
+    // the same map a full scan builds). Without one, or after a
+    // `mark_superseded_pattern_closures`, scan from the first.
+    if (index && (index->st != &st
+                  || index->generation != g_superseded_closure_generation
+                  || index->decls_scanned > decls.size())) {
+        index->st = &st;
+        index->generation = g_superseded_closure_generation;
+        index->decls_scanned = 0;
+        index->dead.clear();
     }
+    std::unordered_map<std::string_view, Declaration*> local_dead;
+    std::unordered_map<std::string_view, Declaration*>& dead =
+        index ? index->dead : local_dead;
+    for (std::size_t i = index ? index->decls_scanned : 0;
+         i < decls.size(); ++i) {
+        Declaration* d = decls[i].get();
+        if (d && d->superseded_pattern_closure) dead.emplace(d->name, d);
+    }
+    if (index) index->decls_scanned = decls.size();
     auto stamp = [&] {
         for (const auto& inst : registry.entries()) {
             if (!inst) continue;
@@ -9253,6 +9273,19 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
     };
     stamp();
     if (dead.empty() || !root) return;
+    // Every closure class of the TU by name (a closure name is a
+    // reserved identifier unique in the TU) — where a tag found in a
+    // decoy's tree is looked up when it joins `dead`. Read only here,
+    // with a non-empty dead set, so it is built only here.
+    std::unordered_map<std::string_view, Declaration*> closures;
+    for (const auto& up : decls) {
+        Declaration* d = up.get();
+        if (!d) continue;
+        if (d->kind == DeclKind::Type && d->ast_node
+            && is_closure_class_decl(*d->ast_node)) {
+            closures.emplace(d->name, d);
+        }
+    }
     // c6f5 r2 — the dead set is CLOSED. A decoy's tree is never
     // lowered, so every closure it constructs (a LambdaExpr in it: the
     // per-instance closure `materialize_one` synthesized for the decoy,
@@ -9305,11 +9338,15 @@ void stamp_superseded_closure_decoys(SymbolTable& st, const Node* root,
             auto it = closures.find(tag);
             if (it == closures.end()) continue;
             it->second->superseded_pattern_closure = true;
+            ++g_superseded_closure_generation;
             dead.emplace(it->first, it->second);
             grew = true;
         }
         if (grew) stamp();
     }
+    // The flags written above are already in `dead`: the index stays
+    // valid across its own writes.
+    if (index) index->generation = g_superseded_closure_generation;
 }
 
 void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
@@ -9317,6 +9354,7 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
     // Idempotent — every lowering (`lower_to_ir`, `lower_to_ir#2`)
     // re-derives the verdict from the current tree and registry.
     std::unordered_map<std::string_view, Declaration*> cand;
+    ++g_superseded_closure_generation;   // #2568: every flag is rewritten
     for (const auto& up : st.all_decls()) {
         Declaration* d = up.get();
         if (!d || d->kind != DeclKind::Type || !d->ast_node) continue;
@@ -9384,6 +9422,7 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
         }
     }
     for (auto& kv : cand) kv.second->superseded_pattern_closure = true;
+    ++g_superseded_closure_generation;
     stamp_superseded_closure_decoys(st, &root, registry);
 }
 

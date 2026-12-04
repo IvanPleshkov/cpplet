@@ -2838,7 +2838,8 @@ Function* Lowerer::instantiate_member_template_late(
     // c6f5 — judge the instances this drain minted by the phase-A rule
     // (`Instance::superseded_closure_decoy`); every collection loop
     // below skips a decoy the way `lower()`'s own loops do.
-    stamp_superseded_closure_decoys(st_, lower_root_, reg_);
+    stamp_superseded_closure_decoys(st_, lower_root_, reg_,
+                                    &closure_decoy_index_);
     std::vector<const Node*> new_class_trees;
     // Snapshot the pre-collection class set so we can detect
     // closures synthesized into FuncDef/CtorDef instances below.
