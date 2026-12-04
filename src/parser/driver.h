@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <vector>
 
 // Per-position dispatch filter (offsets 0 / 1 / 2 of the rule's window).
@@ -205,4 +206,28 @@ private:
     // stored in `caring_pairs_` as [ri, F, ri, F, ...].
     std::vector<std::size_t> caring_offsets_;
     std::vector<std::size_t> caring_pairs_;
+    // Indices of the `is_leaf_conversion()` rules, in priority order —
+    // `step`'s leaf sweep visits exactly these (it used to ask the
+    // virtual of every rule on every node).
+    std::vector<std::size_t> leaf_rules_;
+    // rule_is_leaf_[ri] = rules_[ri]->is_leaf_conversion(), cached.
+    std::vector<std::uint8_t> rule_is_leaf_;
+    // fixpoint_rules_by_parent_[k]: the non-leaf rules whose
+    // `parent_accept[k]` holds, in priority order; the extra last row
+    // (index kind_count_) is every non-leaf rule, for a parent kind
+    // outside the table. `scan_rule_in_block` returns false at once,
+    // touching nothing, for any rule left out — so the level fixpoint
+    // iterates this row instead of all of `rules_`.
+    std::vector<std::vector<std::size_t>> fixpoint_rules_by_parent_;
+    // Per-depth scratch for `step` (scan cursors, dirty windows, the
+    // interval list), reused across calls instead of allocated per
+    // node. Indexed by `depth_` after the increment, so a nested
+    // `step` (raw-container fold) gets its own frame; held by pointer
+    // so growing the vector never moves a live frame.
+    struct StepScratch {
+        std::vector<std::size_t> scan_pos;
+        std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> dirty_windows;
+        std::vector<std::pair<std::size_t, std::size_t>> intervals_to_scan;
+    };
+    std::vector<std::unique_ptr<StepScratch>> step_scratch_;
 };

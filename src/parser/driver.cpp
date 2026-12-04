@@ -215,6 +215,22 @@ TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)
         }
     }
 
+    rule_is_leaf_.assign(rules_.size(), 0);
+    for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
+        if (rules_[ri]->is_leaf_conversion()) {
+            rule_is_leaf_[ri] = 1;
+            leaf_rules_.push_back(ri);
+        }
+    }
+    fixpoint_rules_by_parent_.assign(kind_count_ + 1, {});
+    for (std::size_t k = 0; k <= kind_count_; ++k) {
+        for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
+            if (rule_is_leaf_[ri]) continue;
+            if (k < kind_count_ && !dispatch_[ri].parent_accept[k]) continue;
+            fixpoint_rules_by_parent_[k].push_back(ri);
+        }
+    }
+
     // Per-kind: which bounded rules care about that kind and at what
     // lookforward window. Used for dirty-window propagation when a
     // firing produces this kind.
@@ -303,7 +319,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
         return false;
     const RulePtr& r = rules_[ri];
     // Leaf-conversion rules already ran in Phase 1 at step() entry.
-    if (r->is_leaf_conversion()) return false;
+    if (rule_is_leaf_[ri]) return false;
 
     Node& node = ctx.node;
     const std::uint64_t* bm = node.children.kind_mask_words();
@@ -839,6 +855,16 @@ bool TreeRewriter::step(Node& node) {
         std::size_t& d;
         ~DepthPop() { --d; }
     } depth_pop{depth_};
+    // A childless node: no leaf sweep, no rule can find a start
+    // position (every block-mask test fails on an empty mask), nothing
+    // to compact — exactly one level pass that changes nothing. Count
+    // it as the general path would and mark the node clean.
+    if (node.children.empty()) {
+        ++outer_passes;
+        node.parse_clean = true;
+        node.parse_clean_epoch = epoch_;
+        return false;
+    }
     const std::size_t inner_iters_at_entry = inner_iters;
     const std::size_t outer_passes_at_entry = outer_passes;
     const std::size_t apps_at_entry = total_applications;
@@ -875,8 +901,8 @@ bool TreeRewriter::step(Node& node) {
     // fire on every match in a single linear pass with no restarts.
     // This collapses the dominant cost of 100K-entry initializer lists
     // from O(N²) to O(N).
-    for (const RulePtr& r : rules_) {
-        if (!r->is_leaf_conversion()) continue;
+    for (const std::size_t lri : leaf_rules_) {
+        const RulePtr& r = rules_[lri];
         for (std::size_t i = 0; i < node.children.size(); ++i) {
             RuleResult res = r->apply(node, i);
             if (!res.replacement) continue;
@@ -895,11 +921,25 @@ bool TreeRewriter::step(Node& node) {
     bool fired_here = false;
     // Per-rule scan cursor: forward-only. Pull-back is handled by
     // dirty_windows entirely.
-    std::vector<std::size_t> scan_pos(rules_.size(), 0);
     // Per-rule narrow re-scan windows pushed by cross-rule propagation
-    // and the rule's own re-match self-update.
-    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>
-        dirty_windows(rules_.size());
+    // and the rule's own re-match self-update. Both live in this
+    // depth's reused scratch frame, reset to the state a fresh
+    // allocation would have.
+    if (step_scratch_.size() <= depth_) step_scratch_.resize(depth_ + 1);
+    if (!step_scratch_[depth_]) {
+        step_scratch_[depth_] = std::make_unique<StepScratch>();
+        step_scratch_[depth_]->scan_pos.assign(rules_.size(), 0);
+        step_scratch_[depth_]->dirty_windows.resize(rules_.size());
+        step_scratch_[depth_]->intervals_to_scan.reserve(kIntervalsScratchReserve);
+    } else {
+        std::fill(step_scratch_[depth_]->scan_pos.begin(),
+                  step_scratch_[depth_]->scan_pos.end(), 0);
+        for (auto& w : step_scratch_[depth_]->dirty_windows) w.clear();
+    }
+    StepScratch& scratch = *step_scratch_[depth_];
+    std::vector<std::size_t>& scan_pos = scratch.scan_pos;
+    std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>&
+        dirty_windows = scratch.dirty_windows;
     // Block-level kind_mask comes straight from the ChildList — it's
     // maintained as an invariant on every mutation, so we no longer
     // need to recompute it per step() call. Punct/kw masks are kept
@@ -931,8 +971,8 @@ bool TreeRewriter::step(Node& node) {
     const bool parent_kind_in_range = parent_kind_idx < kind_count_;
     // Hoisted scratch — saves a vector allocation per (outer_pass ×
     // active_rule).
-    std::vector<std::pair<std::size_t, std::size_t>> intervals_to_scan;
-    intervals_to_scan.reserve(kIntervalsScratchReserve);
+    std::vector<std::pair<std::size_t, std::size_t>>& intervals_to_scan =
+        scratch.intervals_to_scan;
 
     bool any_progress = true;
     std::size_t local_passes = 0;
@@ -954,14 +994,18 @@ bool TreeRewriter::step(Node& node) {
     // here inside step() preserves the rule contracts. The retry is
     // bounded — one shot regardless of pathology — and only fires
     // when tombstones actually accumulated.
+    // Only the rules this parent kind admits: every other rule's
+    // `scan_rule_in_block` returns false before touching `ctx`.
+    const std::vector<std::size_t>& active = fixpoint_rules_by_parent_[
+        parent_kind_in_range ? parent_kind_idx : kind_count_];
     auto run_fixpoint = [&]() {
         while (any_progress) {
             any_progress = false;
             ++outer_passes;
             ++local_passes;
-            for (std::size_t ri = 0; ri < rules_.size(); ++ri) {
-                if (scan_rule_in_block(ctx, ri)) {
-                    ri = static_cast<std::size_t>(-1);  // ++ri → 0
+            for (std::size_t k = 0; k < active.size(); ++k) {
+                if (scan_rule_in_block(ctx, active[k])) {
+                    k = static_cast<std::size_t>(-1);  // ++k → 0
                 }
             }
         }
