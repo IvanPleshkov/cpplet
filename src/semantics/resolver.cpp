@@ -449,27 +449,38 @@ bool is_run_binary(const Node& n) {
 
 // The operand slot of a PREFIX wrapper (it applies to the first operand
 // of an expansion), or -1.
+//
+// The kind/arity test runs BEFORE `all_children`: the null scan is
+// O(children), and `walk` asks this of every child slot of every node,
+// so testing it first made a 100K-entry initializer list quadratic
+// (src/lexer/named_character_table_data.cpp). Same answer either way.
 int prefix_operand_slot(const Node& n) {
-    if (!all_children(n)) return -1;
-    if (n.kind == NodeKind::UnaryOp && n.children.size() == 1) return 0;
-    if (n.kind == NodeKind::CastExpr && n.children.size() == 2) return 1;
-    return -1;
+    int slot = -1;
+    if (n.kind == NodeKind::UnaryOp && n.children.size() == 1) slot = 0;
+    else if (n.kind == NodeKind::CastExpr && n.children.size() == 2) slot = 1;
+    if (slot < 0 || !all_children(n)) return -1;
+    return slot;
 }
 
 // The operand slot of a POSTFIX wrapper (it applies to the last operand
 // of an expansion), or -1.
+// Kind first, then the O(children) null scan — see above.
 int postfix_operand_slot(const Node& n) {
-    if (n.children.empty() || !all_children(n)) return -1;
+    int slot = -1;
     switch (n.kind) {
         case NodeKind::PostfixUnaryOp:
-            return n.children.size() == 1 ? 0 : -1;
+            slot = n.children.size() == 1 ? 0 : -1;
+            break;
         case NodeKind::CallExpr:
         case NodeKind::MemberAccess:
         case NodeKind::SubscriptExpr:
-            return 0;
+            slot = 0;
+            break;
         default:
             return -1;
     }
+    if (slot < 0 || n.children.empty() || !all_children(n)) return -1;
+    return slot;
 }
 
 struct RelItem {
