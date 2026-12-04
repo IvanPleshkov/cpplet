@@ -1,0 +1,20 @@
+// #2640 — `tget<U, Tail...>::at(n + 1)` with an EMPTY `Tail` names
+// `tget<double>`: the primary is only declared and the partial
+// specialisation needs a `Head`, so the program is ill-formed ([temp.inst]/2;
+// clang: "implicit instantiation of undefined template 'tget<double>'").
+// Before the fix the lowering found no `at` in `tget<double>` and its
+// enclosing-class re-pick (#543) bound the call to the CALLER,
+// `tget<double, int>::at`, which then called itself without bound — the
+// program never finished and grew until it was killed. Now the qualified
+// call is looked up in the qualifier's class only; it stays unpinned and
+// lowers to the loud "call target unresolved" Placeholder, which traps the
+// first time it is reached. (A compile-time diagnostic needs a proof that
+// no pattern matches, which a bodiless instance is not while a
+// forward-declared specialisation defined later can produce one — see
+// qualified_call_forward_declared_specialization_runs.)
+template<class U, class... Ts> struct tget;
+template<class U, class Head, class... Tail>
+struct tget<U, Head, Tail...> {
+    static int at(int n) { return tget<U, Tail...>::at(n + 1); }
+};
+int main() { return tget<double, int>::at(0); }

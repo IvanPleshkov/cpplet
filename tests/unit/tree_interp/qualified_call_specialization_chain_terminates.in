@@ -1,0 +1,23 @@
+// #2640 control — the same by-type walker as
+// qualified_call_undefined_specialization_diagnosed, but the chain ends at
+// a DEFINED partial specialisation (`tget<U, U, Tail...>`), so every
+// `tget<U, Tail...>::at` names a complete class and binds to ITS `at`,
+// never to the caller's. The diagnostic must stay silent here.
+template<class U, class... Ts> struct tget;
+template<class U, class... Tail>
+struct tget<U, U, Tail...> {
+    static int at(int n) { return n; }
+};
+template<class U, class Head, class... Tail>
+struct tget<U, Head, Tail...> {
+    static int at(int n) { return tget<U, Tail...>::at(n + 1); }
+};
+// An ordinary class template qualifier, defined by its primary.
+template<class T> struct holder { static int get() { return 7; } };
+
+int main() {
+    if (tget<double, int, char, double>::at(0) != 2) return 50;  // 50: walked 2 links
+    if (tget<int, int>::at(5) != 5) return 51;                   // 51: first link matches
+    if (holder<int>::get() != 7) return 52;                      // 52: plain static member
+    return 42;
+}

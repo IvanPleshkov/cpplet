@@ -1637,6 +1637,21 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     // "not usable here" is about a BARE NameRef qualifier, where the
     // class name is shadowed in ordinary lookup by the destructor
     // Declaration; a TemplateId carries no such name and is unaffected.
+    //
+    // #2640 — once the qualifier is resolved to a class, THAT class is
+    // where the member is looked up ([basic.lookup.qual]/1): a member it
+    // does not have is not found, and the #543 enclosing-class re-pick
+    // below must not run. It used to: `tget<U, Tail...>::at(n + 1)` with
+    // an empty pack names `tget<double>`, a bodiless instance of the
+    // only-declared primary, so `find_method` found nothing there and
+    // #543 bound the call to the CALLER, `tget<double, int>::at` — a
+    // self-call without bound. Such a call now stays unpinned and lowers
+    // to the loud "call target unresolved" Placeholder. (No "implicit
+    // instantiation of undefined template" diagnostic here: a bodiless
+    // instance is not proof that no pattern matches while the
+    // instantiator can file one off a forward-declared specialisation
+    // that is defined later.)
+    bool qualifier_class_found = false;
     if (!target && callee.kind == NodeKind::QualifiedName
         && callee.children.size() >= 2 && name_node
         && name_node->kind == NodeKind::NameRef) {
@@ -1650,6 +1665,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                     && qual->children.back()->kind == NodeKind::TemplateId));
         if (qual_is_specialization) {
             if (Class* qcls = class_for_qualifier(*qual)) {
+                qualifier_class_found = true;
                 int argc = -1;
                 if (n.children.size() >= 2 && n.children[1]
                     && n.children[1]->kind == NodeKind::ArgList) {
@@ -2210,6 +2226,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     if (!target && current_class_ && name_node
         && name_node->kind == NodeKind::NameRef
         && callee.kind != NodeKind::TemplateId
+        && !qualifier_class_found
         && (!resolved || resolved->kind == DeclKind::Function)) {
         int call_arg_count = -1;
         if (n.children.size() >= 2 && n.children[1]
