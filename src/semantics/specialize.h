@@ -124,6 +124,38 @@ struct NttpArgEvaluationGuard {
     NttpArgEvaluationGuard(const NttpArgEvaluationGuard&) = delete;
     NttpArgEvaluationGuard& operator=(const NttpArgEvaluationGuard&) = delete;
 };
+// gc — the OTHER reason for the pick to be off: an evaluation is in
+// progress (`pick_specialization_evaluating_args`,
+// `evaluate_nttp_args_for_key_in`), and an evaluation never starts
+// another one. Unlike the pass guard above, a foreign question asked
+// inside an evaluation does NOT lift this one.
+void suppress_nttp_arg_reentry(bool on);
+struct NttpArgEvaluationReentryGuard {
+    NttpArgEvaluationReentryGuard() { suppress_nttp_arg_reentry(true); }
+    ~NttpArgEvaluationReentryGuard() { suppress_nttp_arg_reentry(false); }
+    NttpArgEvaluationReentryGuard(const NttpArgEvaluationReentryGuard&) = delete;
+    NttpArgEvaluationReentryGuard& operator=(const NttpArgEvaluationReentryGuard&) = delete;
+};
+// gc — a question FOREIGN to the fold pass in progress: the type of an
+// unevaluated operand (deduce.cpp `UnevaluatedOperandScope`, which
+// `infer_decltype_type` opens). The pass guard keeps the evaluate-first
+// pick off because the pass makes ITS OWN picks with its own maps; the
+// overload ranking that types `decltype(o.f(x))` reaches
+// `select_specialization` through the alias reducer instead
+// (`conversion_rank` -> `try_reduce_alias_template_id_decided`), which
+// no pick of the pass answers, so with the pick off every value-
+// dependent alias parameter (`cond_t<narrows<T>::value, nofun, T>`)
+// read as UNDECIDED and the call was typed by a guess. While one of
+// these is alive the pass guard is set aside (restored on exit); an
+// evaluation's re-entry guard is not.
+struct NttpArgEvaluationForeignQuestion {
+    NttpArgEvaluationForeignQuestion();
+    ~NttpArgEvaluationForeignQuestion();
+    NttpArgEvaluationForeignQuestion(const NttpArgEvaluationForeignQuestion&) = delete;
+    NttpArgEvaluationForeignQuestion& operator=(const NttpArgEvaluationForeignQuestion&) = delete;
+private:
+    int saved_pass_;
+};
 }  // namespace semantics
 
 // w31 — [temp.spec.partial.general]/7 + [temp.expl.spec]: the class a

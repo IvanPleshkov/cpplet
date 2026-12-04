@@ -2019,10 +2019,11 @@ static void stamp_spec_nttp_arguments(SpecMatch& m, const target::TargetInfo& ti
 
 namespace semantics {
 namespace {
-int g_nttp_arg_evaluation_off = 0;
+int g_nttp_arg_evaluation_off = 0;   // pass guards (NttpArgEvaluationGuard)
+int g_nttp_arg_reentry_off = 0;      // evaluations in progress (gc)
 }  // namespace
 bool nttp_arg_evaluation_suppressed() {
-    return g_nttp_arg_evaluation_off > 0;
+    return g_nttp_arg_evaluation_off > 0 || g_nttp_arg_reentry_off > 0;
 }
 void suppress_nttp_arg_evaluation(bool on) {
     if (on) {
@@ -2030,6 +2031,20 @@ void suppress_nttp_arg_evaluation(bool on) {
     } else {
         --g_nttp_arg_evaluation_off;
     }
+}
+void suppress_nttp_arg_reentry(bool on) {
+    if (on) {
+        ++g_nttp_arg_reentry_off;
+    } else {
+        --g_nttp_arg_reentry_off;
+    }
+}
+NttpArgEvaluationForeignQuestion::NttpArgEvaluationForeignQuestion()
+    : saved_pass_(g_nttp_arg_evaluation_off) {
+    g_nttp_arg_evaluation_off = 0;
+}
+NttpArgEvaluationForeignQuestion::~NttpArgEvaluationForeignQuestion() {
+    g_nttp_arg_evaluation_off = saved_pass_;
 }
 }  // namespace semantics
 

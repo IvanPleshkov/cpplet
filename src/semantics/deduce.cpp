@@ -2744,6 +2744,7 @@ UnevaluatedOperandScope::~UnevaluatedOperandScope() {
 NodePtr infer_unevaluated_type(const Node& expr, SymbolTable& st,
                                const Scope* scope) {
     UnevaluatedOperandScope unevaluated(scope);
+    semantics::NttpArgEvaluationForeignQuestion foreign_question;   // gc
     return infer_type(expr, st, scope);
 }
 
@@ -3403,6 +3404,9 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // it answers through the one unevaluated ranker (see
     // `UnevaluatedOperand`).
     UnevaluatedOperandScope unevaluated(scope);
+    // gc — the operand's type is a question foreign to any fold pass
+    // in progress: its specialisation picks evaluate (specialize.h).
+    semantics::NttpArgEvaluationForeignQuestion foreign_question;
     if (assignment_provably_deleted(*inner, st, scope)) return nullptr;
     NodePtr ty = infer_type(*inner, st, scope, registry);
     // A `decltype` operand inside a SUBSTITUTED instance body was

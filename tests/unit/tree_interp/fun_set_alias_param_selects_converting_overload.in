@@ -1,0 +1,73 @@
+// std::variant's FUN(T_i) overload set (libc++ shape): one `f` per
+// alternative, each parameter spelled through an alias template whose
+// body picks a specialisation on a trait's VALUE. An `S&` argument
+// converts only to `Box` (user-defined conversion), so every call below
+// selects `f(Box)` — never `f(int)` / `f(q::M)`, which no conversion
+// reaches.
+//  - inside a trait fold the alias's specialisation pick was left
+//    UNDECIDED (the evaluate-first pick was off there), and the rank
+//    softened the unreduced parameter into a STANDARD conversion that
+//    beat the user-defined one: `f(param_t<int>)` won (checks 50, 51);
+//  - the reduced `q::M` (a namespace-qualified class, pinned on the
+//    QualifiedName and not on its leaf) read as "not concrete", which
+//    fell into the same softening, at the evaluated pick too (52, 53).
+template<class T> T&& declv();
+namespace q { struct M {}; }
+struct S {};
+struct Box { Box(const S&) {} char pad[16]; };
+template<bool B, class X, class Y> struct cond { using type = X; };
+template<class X, class Y> struct cond<false, X, Y> { using type = Y; };
+template<class D> struct narrows { static constexpr bool value = false; };
+template<class Ti> using param_t = typename cond<narrows<Ti>::value, void, Ti>::type;
+template<class T0> struct fs {
+    T0 f(param_t<T0>);
+    Box f(Box);
+};
+template<class... Ts> struct fset;
+template<> struct fset<> { void f(); };
+template<class T0, class... Ts>
+struct fset<T0, Ts...> : fset<Ts...> {
+    using fset<Ts...>::f;
+    T0 f(param_t<T0>);
+};
+template<class T, class... Ts>
+using fun_t = decltype(declv<fset<Ts...>&>().f(declv<T>()));
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+// The same pick as an NTTP default: an `int` argument DOES pick
+// `f(param_t<int>)` (exact, not `Box(int)`), so `tag<int>` is the primary.
+struct Bi { Bi(int) {} };
+template<class T0> struct gs {
+    T0 f(param_t<T0>);
+    Bi f(Bi);
+};
+template<class T> using pick_t = decltype(declv<gs<int>&>().f(declv<T>()));
+template<class T, bool = same<pick_t<T>, int>::value> struct tag { static constexpr int v = 3; };
+template<class T> struct tag<T, false> { static constexpr int v = 4; };
+// An ordinary (evaluated) call through an alias whose trait value is a
+// constexpr CALL, which no pick can evaluate yet: the call still
+// resolves, to the exact `h(cp_t<int>)`.
+template<class D> constexpr bool calc() { return false; }
+template<class D> struct nar { static constexpr bool value = calc<D>(); };
+template<class Ti> using cp_t = typename cond<nar<Ti>::value, char, Ti>::type;
+template<class T0> struct hs { T0 h(cp_t<T0>) { return 7; } Bi h(Bi) { return Bi(0); } };
+int main() {
+    // 50: two members, the alias one declared first.
+    if (!same<decltype(declv<fs<int>&>().f(declv<S&>())), Box>::value) return 50;
+    // 51: the FUN(T_i) chain over <int, Box>.
+    if (!same<fun_t<S&, int, Box>, Box>::value) return 51;
+    // 52: a namespace-qualified class alternative.
+    if (!same<decltype(declv<fs<q::M>&>().f(declv<S&>())), Box>::value) return 52;
+    // 53: the chain with that class first (std::monostate's position).
+    if (!same<fun_t<S&, q::M, int, Box>, Box>::value) return 53;
+    // 54: the selected type is usable as an object type.
+    fun_t<S&, q::M, int, Box> b{S{}};
+    if (sizeof(b) != 16) return 54;
+    // 55: the exact `f(param_t<int>)` wins for an `int` argument.
+    if (tag<int>::v != 3) return 55;
+    // 56: the evaluated call through the constexpr-call trait.
+    hs<int> o;
+    auto r = o.h(5);
+    if (r != 7) return 56;
+    return 42;
+}

@@ -3973,7 +3973,7 @@ bool pick_specialization_evaluating_args(
     if (!tu_root) return false;   // before `instantiate_all`
     // An evaluation never starts another one; the pick below runs this
     // pass's own evaluate-first.
-    NttpArgEvaluationGuard no_reentry;
+    NttpArgEvaluationReentryGuard no_reentry;   // gc — see specialize.h
     std::string key =
         std::to_string(reinterpret_cast<std::uintptr_t>(tu_root));
     key += '|';
@@ -4148,7 +4148,7 @@ bool evaluate_nttp_args_for_key_in(Node& n, SymbolTable& st) {
     const InstanceRegistry* reg = st.instance_registry();
     const Node* tu_root = reg ? reg->root_ast() : nullptr;
     if (!tu_root) return false;   // before `instantiate_all`
-    NttpArgEvaluationGuard no_reentry;
+    NttpArgEvaluationReentryGuard no_reentry;   // gc — see specialize.h
     bool changed = false;
     evaluate_nttp_args_for_key_walk(n, st, *tu_root, changed);
     return changed;

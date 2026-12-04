@@ -4120,6 +4120,27 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                     return false;
                 }
             }
+            // gc — a qualified name pinned as a WHOLE (`q::M ->
+            // M@…`, the shape the resolver leaves on a written
+            // `q::M` argument and every copy of it) carries its pin
+            // on the QualifiedName, never on its leaf NameRef; the
+            // leaf is resolved by that pin. Only the qualifier
+            // components still need their own. Without this a
+            // reduction to a namespace-scope class (`std::monostate`)
+            // read as "not concrete" and fell into the softening
+            // below, so `f(param_t<q::M>)` outranked `f(Box)`.
+            if (n.kind == NodeKind::QualifiedName && n.resolved_decl
+                && n.resolved_decl->kind != DeclKind::TemplateParam
+                && !n.children.empty() && n.children.back()
+                && n.children.back()->kind == NodeKind::NameRef
+                && !n.children.back()->resolved_decl) {
+                for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
+                    if (n.children[i] && !concrete_shape(*n.children[i])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
             for (const auto& c : n.children) {
                 if (c && !concrete_shape(*c)) return false;
             }
