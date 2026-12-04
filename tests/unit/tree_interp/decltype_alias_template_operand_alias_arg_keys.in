@@ -1,0 +1,54 @@
+// aliasdecl2 — an alias template whose `decltype` pattern names ANOTHER
+// alias template (or a `Cls<T>::member`) inside its OPERAND
+// (`same_t<T> = decltype(declv<decay_t<T>>())`, std/variant's `__fun_t`
+// with `decay_t<T>` in `__fun_set`). The alias reduction refused its own
+// result as "not fully reduced" for the `decay_t<double>` in the operand
+// — an expression no key ever spells — so a block alias of it
+// (`using X = same_t<double>; W<X>::at()`) was never keyed:
+// "call target unresolved: W<...>::at".
+template<class T> T declv();
+template<class T> struct rm { using type = T; };
+template<class T> struct rm<T&> { using type = T; };
+template<class T> using decay_t = typename rm<T>::type;
+template<class T> using same_t = decltype(declv<decay_t<T>>());
+template<class T> using qual_t = decltype(declv<typename rm<T>::type>());
+
+template<class U> struct W { static int at() { return sizeof(U); } };
+// The reference category of a parenthesised / lvalue operand survives.
+template<class T> T& lref();
+template<class T> using lref_t = decltype((lref<decay_t<T>>()));
+template<class U> struct K { static int k() { return 1; } };
+template<class U> struct K<U&> { static int k() { return 2; } };
+int category() {
+    using X = lref_t<int&>;
+    return K<X>::k();
+}
+
+int concrete() {
+    using X = same_t<double>;
+    return W<X>::at();
+}
+template<class T> int dependent(T) {
+    using X = same_t<T&>;
+    return W<X>::at();
+}
+template<class T> int qualified(T) {
+    using X = qual_t<T>;
+    return W<X>::at();
+}
+// Control: the same alias-template-id written in the argument.
+template<class T> int written(T) { return W<same_t<T>>::at(); }
+
+int main() {
+    // 50: concrete block alias
+    if (concrete() != 8) return 50;
+    // 51: in a function template, through the T& partial specialization
+    if (dependent(short(1)) != 2) return 51;
+    // 52: a `typename rm<T>::type` in the operand
+    if (qualified('c') != 1) return 52;
+    // 53: control
+    if (written(2.5) != 8) return 53;
+    // 54: `decltype((lref<int>()))` is `int&` — K's T& specialization
+    if (category() != 2) return 54;
+    return 42;
+}

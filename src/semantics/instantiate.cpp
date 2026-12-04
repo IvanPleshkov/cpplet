@@ -4414,7 +4414,20 @@ namespace {
 // than a blanket relaxation. Left null (the default) the check is the
 // strict pre-#1029 one — the qname-member arm stays strict in BOTH
 // modes, because nothing downstream re-reduces `decay<int>::type`.
+//
+// aliasdecl2 — a `decltype` OPERAND is an expression, never a
+// spelling, so it is not judged: the speller's DecltypeExpr arm writes
+// no operand token (it spells a named variable's declared type, a
+// closure's name, or the type the hook's `try_reduce_decltype_arg` leg
+// infers — else it refuses), so an alias-template-id or a
+// `Cls<T>::member` inside the operand can never reach a key verbatim.
+// Judging it refused `same_t<double>` (`= decltype(declv<decay_t<T>>
+// ())`) for the `decay_t<double>` in its operand — although
+// `infer_decltype_type` reads that operand as `double` exactly as it
+// does the same `decltype` written out — so a request naming it was
+// never keyed (std/variant's `__fun_t`, `decay_t<T>` in `__fun_set`).
 bool tree_is_fully_reduced(const Node& n, SymbolTable* reducible_st) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
     if (n.kind == NodeKind::QualifiedName) {
         for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
             if (n.children[i]
