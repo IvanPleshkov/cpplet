@@ -1,0 +1,59 @@
+// opsub — a class-template `operator[]` with the `const K&` / `K&&`
+// pair (std::map's shape) indexed by an LVALUE: the `const K&` overload
+// is selected and its parameter binds the operand ITSELF
+// ([over.ics.rank]/3.2.3 does not apply — `K&&` cannot bind an lvalue;
+// [dcl.init.ref]/5.1: direct binding). The subscript leg that lowers a
+// class-template instance's `operator[]` decayed the index first, so
+// `m[s]` bound a COPY of `s` and a reference-typed `k` reached the
+// callee as a value where an address belongs (an interpreter trap).
+// The binary, compound-assignment and call operators of the same class
+// are the sibling shapes; they must keep picking `const K&` too.
+template<class K> struct M {
+    int x = 0;
+    int rv = 0;
+    const K* seen = nullptr;
+    int& operator[](const K& key) { seen = &key; return x; }
+    int& operator[](K&& key) { seen = &key; rv = 1; return x; }
+    int operator+(const K& key) { seen = &key; return 1; }
+    int operator+(K&&) { rv = 1; return 2; }
+    int operator+=(const K& key) { seen = &key; return 1; }
+    int operator+=(K&&) { rv = 1; return 2; }
+    int operator()(const K& key) { seen = &key; return 1; }
+    int operator()(K&&) { rv = 1; return 2; }
+};
+
+struct Key { int v; };
+
+int main() {
+    M<int> m;
+    int s = 1;
+    const int& k = s;
+    int& w = s;
+    m[k] = 3;                       // a `const int&` variable
+    if (m.rv != 0) return 50;
+    if (m.seen != &s) return 51;
+    if (m.x != 3) return 52;
+    m[w] = 4;                       // an `int&` variable
+    if (m.rv != 0 || m.seen != &s || m.x != 4) return 53;
+    m.seen = nullptr;
+    m[s] = 5;                       // a plain lvalue: no copy either
+    if (m.rv != 0 || m.seen != &s || m.x != 5) return 54;
+    m[7] = 6;                       // a prvalue takes `K&&`
+    if (m.rv != 1 || m.x != 6) return 55;
+    m.rv = 0;
+    m.seen = nullptr;
+    if ((m + k) != 1 || m.rv != 0 || m.seen != &s) return 56;
+    m.seen = nullptr;
+    if ((m += k) != 1 || m.rv != 0 || m.seen != &s) return 57;
+    m.seen = nullptr;
+    if (m(k) != 1 || m.rv != 0 || m.seen != &s) return 58;
+    // A CLASS key through a reference, the `const std::string&` map key.
+    M<Key> mk;
+    Key key{9};
+    const Key& kr = key;
+    mk[kr] = 7;
+    if (mk.rv != 0 || mk.seen != &key || mk.x != 7) return 59;
+    mk[Key{1}] = 8;
+    if (mk.rv != 1 || mk.x != 8) return 60;
+    return 42;
+}

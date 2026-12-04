@@ -4976,7 +4976,17 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             std::swap(base, raw_idx);
         }
     }
-    IrNodePtr idx = to_rvalue(std::move(raw_idx));
+    // opsub — the index stays UN-decayed until the receiver is known: a
+    // CLASS receiver's `operator[]` takes it as a call ARGUMENT, and
+    // `pass_arg` needs the value category to bind a reference parameter
+    // to the operand itself ([dcl.init.ref]/5.1) — the pinned leg above
+    // does the same. Decayed here, `m[s]` bound `operator[](const K&)`
+    // to a COPY of `s`, and a reference-typed `k` (`const int& k = s;
+    // m[k]`, every `const std::string&` key of a map on a class-template
+    // instance) reached the callee as the referent's VALUE where the
+    // parameter expects an address — a trap. Only the built-in subscript
+    // below reads the index as an rvalue.
+    IrNodePtr idx = std::move(raw_idx);
     if (!base || !idx) return placeholder(n, "subscript: child didn't lower");
     if (!base->type) {
         // #979 — name the (AST, pre-#612-swap) base expression instead
@@ -5055,8 +5065,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             // without a target type; lower it again against the
             // picked operator's parameter.
             if (n.children[1]->kind == NodeKind::InitList) {
-                idx = to_rvalue(lower_index(*n.children[1], *method,
-                                            method->is_static ? 0u : 1u));
+                idx = lower_index(*n.children[1], *method,
+                                  method->is_static ? 0u : 1u);
                 if (!idx) {
                     return placeholder(n, "subscript: child didn't lower");
                 }
@@ -5084,11 +5094,9 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                                        /*allow_class_arg=*/true,
                                        ConvInit::Copy, n.children[1].get());
             // D3 (lower_byval.cpp) — one funnel, as on the pinned
-            // path above. `idx` reached here already `to_rvalue`d
-            // (the built-in array/pointer form below shares it), so a
-            // class index is an alias IMAGE and `init_by_value_param`
-            // COPIES it — never a move, which is what an image
-            // deserves.
+            // path above: `idx` reaches here UN-decayed (opsub), so
+            // `pass_arg` binds a reference parameter to the operand
+            // and copy-initialises a by-value class one from it.
             idx = pass_arg(std::move(idx), idx_pt2, *n.children[1]);
             auto this_addr = make_node(IrKind::UnaryOp, n);
             this_addr->un_op = UnOp::AddrOf;
@@ -5108,6 +5116,8 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     } else {
         return placeholder(n, "subscript: base is not array or pointer");
     }
+    idx = to_rvalue(std::move(idx));   // opsub — the built-in form only
+    if (!idx) return placeholder(n, "subscript: child didn't lower");
     auto out = make_node(IrKind::Subscript, n);
     out->type = elem_type;
     out->children.push_back(std::move(base));
