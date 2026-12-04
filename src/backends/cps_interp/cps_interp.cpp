@@ -950,7 +950,7 @@ public:
                 // false and there is nothing to destroy (#651).
                 if (d.guard && !guard_is_set(d.guard)) continue;
                 envs_.push_back({});
-                push(xs(d.stmt.get()));
+                push_node(Ctrl::ExecStmt, d.stmt.get());
                 trampoline();
                 // [basic.start.term]/1, [except.terminate]/(1.5) — a
                 // destructor that exits via an exception at program
@@ -1005,7 +1005,7 @@ public:
                 refuse_variable(self_var);
             envs_.back().live.insert(self_var);
         }
-        push(ev(&expr));
+        push_node(Ctrl::EvalRV, &expr);
         trampoline();
         Value r = reg_;
         if (envs_.size() == depth + 1 && ctrl_.empty()) pop_activation();
@@ -3022,11 +3022,18 @@ private:
         return v;
     }
 
-    void push(Ctrl c) { ctrl_.push_back(std::move(c)); }
+    // A `Ctrl` is ~190 bytes and every step pushes one: taking it by value
+    // cost a move and a destruction per push on top of the vector's own.
+    // `push_node(t, n)` is `push(mk_node(t, n))` built in place (the old
+    // `ev` / `evp` / `xs` builders).
+    void push(Ctrl&& c) { ctrl_.push_back(std::move(c)); }
+    void push(const Ctrl& c) { ctrl_.push_back(c); }
+    void push_node(Ctrl::Tag t, const IrNode* n) {
+        Ctrl& b = ctrl_.emplace_back();
+        b.tag = t;
+        b.node = n;
+    }
     static Ctrl mk(Ctrl::Tag t) { Ctrl c; c.tag = t; return c; }
-    static Ctrl ev(const IrNode* n) { Ctrl c; c.tag = Ctrl::EvalRV; c.node = n; return c; }
-    static Ctrl evp(const IrNode* n) { Ctrl c; c.tag = Ctrl::EvalPlace; c.node = n; return c; }
-    static Ctrl xs(const IrNode* n) { Ctrl c; c.tag = Ctrl::ExecStmt; c.node = n; return c; }
 
     // Bodyless `__cpplet_*` stubs intercepted by name. coro_resume runs
     // the resume function via a NESTED machine (a coroutine resume is a
@@ -4365,8 +4372,8 @@ private:
         act.flag = fn.is_noexcept;   // a throw escaping a noexcept fn terminates
         act.callee = &fn;            // carried for noexcept-violation diagnostics
         act.node = is_entry ? nullptr : g_step_node;  // #980 — call-site, for a backtrace
-        push(act);
-        push(xs(fn.body.get()));
+        push(std::move(act));
+        push_node(Ctrl::ExecStmt, fn.body.get());
         // #2116 — CPPLET_HEAP_STATS: a trajectory line each time this
         // Machine's activation or control stack doubles past 4096 /
         // 65536 entries (a runaway recursion never touches the heap).
@@ -4554,7 +4561,7 @@ private:
             if (*it && cleanup_live(it->get())
                 && (!skip || cleanup_target(it->get()) != skip)
                 && cleanup_in_range(range, it->get()))
-                push(xs(it->get()));
+                push_node(Ctrl::ExecStmt, it->get());
     }
 
     // --- Construct (class/array prvalue) ---
@@ -6005,7 +6012,7 @@ private:
         tv.payload = byte_at;
         k.held = tv;
         push(std::move(k));
-        push(ev(construct_arg(n, baseIdx)));
+        push_node(Ctrl::EvalRV, construct_arg(n, baseIdx));
     }
     // #2300 T7c-2c — the destruction of an object of type `t` in bytes at
     // `g` (a delete-expression's): a class's destructor on its address
@@ -6305,9 +6312,9 @@ private:
     }
 
     void push_loop_advance(const IrNode* loop) {
-        push(mk_node(Ctrl::KLoopHead, loop));
+        push_node(Ctrl::KLoopHead, loop);
         if (loop->kind == IrKind::For)
-            push(mk_node(Ctrl::KForStep, loop));
+            push_node(Ctrl::KForStep, loop);
     }
 
     // Does `n`'s subtree hold a `Label` named `label` at a spot a
@@ -6369,11 +6376,11 @@ private:
                     // Re-arm this scope, queue the statements AFTER
                     // the one we enter, then descend into it (pushed
                     // last, so it runs first).
-                    push(mk_node(Ctrl::FScope, n));
+                    push_node(Ctrl::FScope, n);
                     for (std::size_t k = ch.size(); k-- > j + 1; )
-                        if (ch[k]) push(xs(ch[k].get()));
+                        if (ch[k]) push_node(Ctrl::ExecStmt, ch[k].get());
                     if (c->kind == IrKind::Label && c->label_name == label) {
-                        push(xs(c));
+                        push_node(Ctrl::ExecStmt, c);
                     } else {
                         push_goto_entry(c, label, true);
                     }
@@ -6392,9 +6399,9 @@ private:
                 // through `push_loop_advance` (which is also what runs
                 // a `for`'s iteration-expression) — the same shape
                 // `KLoopCheck` pushes for an ordinary iteration.
-                push(mk_node(Ctrl::FLoop, n));
+                push_node(Ctrl::FLoop, n);
                 if (n->kind == IrKind::DoWhile) {
-                    push(mk_node(Ctrl::KLoopHead, n));
+                    push_node(Ctrl::KLoopHead, n);
                 } else {
                     push_loop_advance(n);
                 }
@@ -6407,7 +6414,7 @@ private:
                     if (!subtree_has_label(br, label)) continue;
                     if (br->kind == IrKind::Label
                         && br->label_name == label) {
-                        push(xs(br));
+                        push_node(Ctrl::ExecStmt, br);
                     } else {
                         push_goto_entry(br, label, true);
                     }
@@ -6416,7 +6423,7 @@ private:
                 return false;
             }
             case IrKind::Label: {
-                if (n->label_name == label) { push(xs(n)); return true; }
+                if (n->label_name == label) { push_node(Ctrl::ExecStmt, n); return true; }
                 if (n->children.empty()) return false;
                 return push_goto_entry(n->children[0].get(), label, entering);
             }
@@ -6484,6 +6491,23 @@ private:
             // across a scheduler run is proof the program ran.
             ++shared_->transitions;
             if (unwinding_) { unwind_one(); continue; }
+            // The three DESCEND tags read nothing but `node`: dispatch them
+            // without moving the whole entry off the stack (about half of
+            // all steps). Same order as the general path below: pop, park
+            // the node, dispatch.
+            {
+                const Ctrl& top = ctrl_.back();
+                const Ctrl::Tag t = top.tag;
+                if (t == Ctrl::EvalRV || t == Ctrl::EvalPlace || t == Ctrl::ExecStmt) {
+                    const IrNode* const n = top.node;
+                    ctrl_.pop_back();
+                    if (n) g_step_node = n;
+                    if (t == Ctrl::EvalRV) eval_rv(*n);
+                    else if (t == Ctrl::EvalPlace) eval_place(*n);
+                    else exec_stmt(*n);
+                    continue;
+                }
+            }
             Ctrl c = std::move(ctrl_.back());
             ctrl_.pop_back();
             // #957 — park the node so a trap raised anywhere below can
@@ -6639,7 +6663,7 @@ private:
                                                         ? dn.children[1].get() : nullptr;
                                 if (!thr) boom("dynamic_cast to reference failed "
                                                "(std::bad_cast)");
-                                push(ev(thr));
+                                push_node(Ctrl::EvalRV, thr);
                                 break;
                             }
                             Value nv; nv.type = dn.type;
@@ -6666,7 +6690,7 @@ private:
                                                 ? dn.children[1].get()
                                                 : nullptr;
                         if (thr) {
-                            push(ev(thr));
+                            push_node(Ctrl::EvalRV, thr);
                             break;
                         }
                         boom("dynamic_cast to reference failed "
@@ -6691,7 +6715,7 @@ private:
                     const GuestAddr* np = ir::get_if<GuestAddr>(&reg_.payload);
                     if (np && np->is_null()) {
                         if (dn.children.size() >= 2 && dn.children[1]) {
-                            push(ev(dn.children[1].get()));
+                            push_node(Ctrl::EvalRV, dn.children[1].get());
                             break;
                         }
                         boom("typeid of null glvalue (std::bad_typeid)");
@@ -6776,7 +6800,7 @@ private:
                     Ctrl kb = mk(Ctrl::KMemPtrBase);
                     kb.node = c.node; kb.held = reg_;
                     push(std::move(kb));
-                    push(evp(c.node->children[0].get()));
+                    push_node(Ctrl::EvalPlace, c.node->children[0].get());
                     break;
                 }
                 case Ctrl::KMemPtrBase: {
@@ -6826,7 +6850,7 @@ private:
                     Ctrl sb = mk(Ctrl::KSubBase); sb.held = reg_; sb.flag = is_array;
                     sb.aux = &sn;   // #2300 T7a — the element type
                     push(std::move(sb));
-                    if (is_array) push(evp(&base_n)); else push(ev(&base_n));
+                    if (is_array) push_node(Ctrl::EvalPlace, &base_n); else push_node(Ctrl::EvalRV, &base_n);
                     break;
                 }
                 case Ctrl::KSubBase: {
@@ -6936,7 +6960,7 @@ private:
                         Ctrl k = mk(Ctrl::KConstructArg); k.node = cn;
                         k.idx = next; k.args = std::move(acc);
                         push(std::move(k));
-                        push(ev(construct_arg(*cn, next)));
+                        push_node(Ctrl::EvalRV, construct_arg(*cn, next));
                     } else {
                         construct_enter(*c.node, c.args);
                     }
@@ -6978,7 +7002,7 @@ private:
                     k.node = c.node; k.idx = 1; k.flag = true;
                     k.held = std::move(reg_);
                     push(std::move(k));
-                    push(ev(c.node->children[0].get()));
+                    push_node(Ctrl::EvalRV, c.node->children[0].get());
                     break;
                 }
                 case Ctrl::KNewAlloc: {
@@ -7131,7 +7155,7 @@ private:
                         k.flag = c.flag;   // owns the allocation (R2-3)
                         k.args = std::move(c.args);
                         push(std::move(k));
-                        push(ev(construct_arg(*c.node, c.idx + 1)));
+                        push_node(Ctrl::EvalRV, construct_arg(*c.node, c.idx + 1));
                     } else {
                         std::vector<Value> args; args.reserve(1 + c.args.size());
                         args.push_back(gptr_val(c.node->type,
@@ -7454,7 +7478,7 @@ private:
                     comb.binop = c.binop; comb.held = reg_; comb.type = c.type;
                     comb.aux = c.aux;    // the BinaryOp: its operands' types (not `node`: that is the step location)
                     push(std::move(comb));
-                    push(ev(c.node));
+                    push_node(Ctrl::EvalRV, c.node);
                     break;
                 }
                 case Ctrl::KBinComb: {
@@ -7482,11 +7506,11 @@ private:
                 }
                 case Ctrl::KAndRhs:
                     if (!to_bool(reg_)) reg_ = bool_val(false, c.type);
-                    else { push(conv_bool(c.type)); push(ev(c.node)); }
+                    else { push(conv_bool(c.type)); push_node(Ctrl::EvalRV, c.node); }
                     break;
                 case Ctrl::KOrRhs:
                     if (to_bool(reg_)) reg_ = bool_val(true, c.type);
-                    else { push(conv_bool(c.type)); push(ev(c.node)); }
+                    else { push(conv_bool(c.type)); push_node(Ctrl::EvalRV, c.node); }
                     break;
                 case Ctrl::KUnaryVal:
                     reg_ = apply_unary_op(tinfo(), c.unop, reg_, c.type,
@@ -7526,7 +7550,7 @@ private:
                         && store.held.type->kind == TypeKind::Reference)
                         ref_bind_node_ = c.node;
                     push(std::move(store));
-                    push(evp(c.node));   // c.node is the lhs
+                    push_node(Ctrl::EvalPlace, c.node);   // c.node is the lhs
                     break;
                 }
                 case Ctrl::KAssignLend: {
@@ -7543,7 +7567,7 @@ private:
                     lhs.idx = 2;               // place known, not a placement
                     lhs.place = reg_place_;
                     push(std::move(lhs));
-                    push(ev(rhs));
+                    push_node(Ctrl::EvalRV, rhs);
                     break;
                 }
                 case Ctrl::KPlaceInit: {
@@ -7565,7 +7589,7 @@ private:
                         && c.type->kind == TypeKind::Struct
                         && reg_place_.btype() == c.type)
                         collect_lends(rhs, reg_place_.gaddr(), c.type);
-                    push(ev(rhs));
+                    push_node(Ctrl::EvalRV, rhs);
                     break;
                 }
                 case Ctrl::KAssignStore: {
@@ -7616,7 +7640,7 @@ private:
                         Ctrl k = mk(Ctrl::KNarrow); k.type = c.type;
                         push(std::move(k));
                     }
-                    push(ev(to_bool(reg_) ? c.node : c.aux));
+                    push_node(Ctrl::EvalRV, to_bool(reg_) ? c.node : c.aux);
                     break;
                 case Ctrl::KNarrow:
                     // A conditional is NOT a binding point (T5 review
@@ -7635,9 +7659,9 @@ private:
                     // [expr.cond]/4: with two lvalue operands of the same
                     // type the conditional IS an lvalue — only the chosen
                     // arm is evaluated, and it is evaluated as a place.
-                    push(evp(to_bool(reg_) ? c.node : c.aux));
+                    push_node(Ctrl::EvalPlace, to_bool(reg_) ? c.node : c.aux);
                     break;
-                case Ctrl::KCallArg: kont_call_arg(std::move(c)); break;
+                case Ctrl::KCallArg: kont_call_arg(c); break;
                 case Ctrl::KVCallThis: {
                     // reg_ = receiver pointer; resolve the dynamic override.
                     const IrNode& vn = *c.node;
@@ -7668,7 +7692,7 @@ private:
                             Ctrl k = mk(Ctrl::KVCallArg); k.node = &vn;
                             k.callee = e.fn; k.idx = 1; k.held = this_v;
                             push(std::move(k));
-                            push(ev(construct_arg(vn, 1)));
+                            push_node(Ctrl::EvalRV, construct_arg(vn, 1));
                         }
                         break;
                     }
@@ -7682,7 +7706,7 @@ private:
                         k.callee = c.callee; k.idx = c.idx + 1;
                         k.held = c.held; k.args = std::move(c.args);
                         push(std::move(k));
-                        push(ev(construct_arg(*c.node, c.idx + 1)));
+                        push_node(Ctrl::EvalRV, construct_arg(*c.node, c.idx + 1));
                     } else {
                         std::vector<Value> args; args.reserve(1 + c.args.size());
                         args.push_back(c.held);   // this
@@ -7864,27 +7888,27 @@ private:
                     unwinding_ = true;
                     break;
                 case Ctrl::KIfBranch:
-                    if (to_bool(reg_)) push(xs(c.node));
-                    else if (c.aux) push(xs(c.aux));
+                    if (to_bool(reg_)) push_node(Ctrl::ExecStmt, c.node);
+                    else if (c.aux) push_node(Ctrl::ExecStmt, c.aux);
                     break;
                 case Ctrl::KLoopHead: {
                     Ctrl chk = mk_node(Ctrl::KLoopCheck, c.node);
                     push(std::move(chk));
-                    push(ev(loop_cond(c.node)));
+                    push_node(Ctrl::EvalRV, loop_cond(c.node));
                     break;
                 }
                 case Ctrl::KLoopCheck:
                     if (to_bool(reg_)) {
                         push_loop_advance(c.node);
-                        push(xs(loop_body(c.node)));
+                        push_node(Ctrl::ExecStmt, loop_body(c.node));
                     }
                     // false: fall through; the FLoop marker pops next.
                     break;
                 case Ctrl::KForStep: {
                     const IrNode* step = c.node->children[2].get();
                     if (step) {
-                        if (step->kind == IrKind::Block) push(xs(step));
-                        else push(ev(step));
+                        if (step->kind == IrKind::Block) push_node(Ctrl::ExecStmt, step);
+                        else push_node(Ctrl::EvalRV, step);
                     }
                     break;
                 }
@@ -8172,7 +8196,7 @@ private:
                         && scope_has_live_cleanup(c.node, nullptr, &range)
                         && subtree_has_label(c.node, uw_.label)) {
                         unwinding_ = false;
-                        push(mk_node(Ctrl::FScope, c.node));
+                        push_node(Ctrl::FScope, c.node);
                         Ctrl resume = mk(Ctrl::KResumeUnwind);
                         resume.idx = static_cast<std::size_t>(uw_.kind);
                         resume.label = uw_.label;
@@ -8218,7 +8242,7 @@ private:
                     // re-pushing we'd run the next iteration with no
                     // loop guard and the second `continue` would
                     // escape past the function frame.
-                    push(mk_node(Ctrl::FLoop, c.node));
+                    push_node(Ctrl::FLoop, c.node);
                     push_loop_advance(c.node);
                 }
                 // Return: keep unwinding past the loop.
@@ -8349,7 +8373,7 @@ private:
                         push(std::move(pop));
                     }
                     if (!cc->children.empty() && cc->children[0])
-                        push(xs(cc->children[0].get()));
+                        push_node(Ctrl::ExecStmt, cc->children[0].get());
                     return;
                 }
                 break;   // no handler matched — keep unwinding
@@ -8734,10 +8758,10 @@ private:
         if (pm) k.held.payload = *pm;
         k.idx = 0; k.args = std::move(seed);
         push(std::move(k));
-        push(ev(arg_node(n, 0)));
+        push_node(Ctrl::EvalRV, arg_node(n, 0));
     }
 
-    void kont_call_arg(Ctrl c) {
+    void kont_call_arg(Ctrl& c) {   // the trampoline's popped entry
         if (c.idx == 0) {
             if (const MemberPtr* pm = ir::get_if<MemberPtr>(&c.held.payload)) {
                 if (pm->is_virtual())   // #2300 T7d-1 — the Virtual form
@@ -8766,6 +8790,8 @@ private:
                         reg_.type = c.callee->params[0]->type;
                 }
             }
+            // Room for every argument up front (the seed, if any, is in).
+            c.args.reserve(c.args.size() + arg_count(*c.node));
         }
         c.args.push_back(reg_);
         if (c.idx + 1 < arg_count(*c.node)) {
@@ -8776,7 +8802,7 @@ private:
             Ctrl k = mk(Ctrl::KCallArg); k.node = call; k.callee = callee;
             k.idx = next; k.args = std::move(acc);
             push(std::move(k));
-            push(ev(arg_node(*call, next)));
+            push_node(Ctrl::EvalRV, arg_node(*call, next));
         } else {
             // #2300 T7d-1 — a call through a pointer to member function no
             // longer re-resolves here by name (#611): a virtual function's
@@ -8847,7 +8873,7 @@ private:
                 collect_lends(n.children[0].get(), g, et);
             }
             push(std::move(k));
-            push(ev(n.children[0].get()));
+            push_node(Ctrl::EvalRV, n.children[0].get());
         }
     }
 
@@ -8973,22 +8999,22 @@ private:
         switch (n.kind) {
             case IrKind::Block: {
                 enter_scope(n);
-                push(mk_node(Ctrl::FScope, &n));
+                push_node(Ctrl::FScope, &n);
                 for (auto it = n.children.rbegin(); it != n.children.rend(); ++it)
-                    if (*it) push(xs(it->get()));
+                    if (*it) push_node(Ctrl::ExecStmt, it->get());
                 break;
             }
             case IrKind::ExprStmt:
                 if (!n.children.empty() && n.children[0]) {
                     if (n.ctor_progress_var && !n.ctor_progress_guard)
-                        push(mk_node(Ctrl::KCtorProgress, &n));
+                        push_node(Ctrl::KCtorProgress, &n);
                     // #2300 T7e review r1 — a discarded id-expression
                     // (`x;`) reads nothing ([expr.context]/2): the census
                     // exempts exactly this operand (`discarded_value_operand`).
                     if (discarded_value_operand(n, 0)
                         && discarded_id_expression(*n.children[0]))
                         break;
-                    push(ev(n.children[0].get()));
+                    push_node(Ctrl::EvalRV, n.children[0].get());
                 }
                 break;
             case IrKind::Return:
@@ -9003,7 +9029,7 @@ private:
                         collect_lends(n.children[0].get(), e.result_dst,
                                       e.fn->return_type, n.var_ref);
                     push(std::move(ret));
-                    push(ev(n.children[0].get()));
+                    push_node(Ctrl::EvalRV, n.children[0].get());
                 } else {
                     uw_ = Unwind{Unwind::Return, scalar_default(nullptr),
                                  {}, nullptr, nullptr};
@@ -9040,7 +9066,7 @@ private:
                         if (bind.idx != 1)   // #2300 T7c-2c
                             lend_result_of(n.var_ref, n.children[0].get());
                         push(std::move(bind));
-                        push(ev(n.children[0].get()));
+                        push_node(Ctrl::EvalRV, n.children[0].get());
                     }
                     break;
                 }
@@ -9072,7 +9098,7 @@ private:
                         if (bind.idx != 1)   // #2300 T7c-2c
                             lend_result_of(n.var_ref, n.children[0].get());
                         push(std::move(bind));
-                        push(ev(n.children[0].get()));
+                        push_node(Ctrl::EvalRV, n.children[0].get());
                     }
                     break;
                 }
@@ -9129,7 +9155,7 @@ private:
                     // once the value is bound, exactly as `ExprStmt`
                     // does for the ctor-call route (#696).
                     if (n.ctor_progress_var && !n.ctor_progress_guard)
-                        push(mk_node(Ctrl::KCtorProgress, &n));
+                        push_node(Ctrl::KCtorProgress, &n);
                     // The Ctrl is ALWAYS pushed: its unwind arm resets `static_inited` /
                     // `thread_local_inited_` when the initializer throws ([stmt.dcl]/4,
                     // #651); only its STORE is skipped for an in-place initializer (`idx`).
@@ -9139,7 +9165,7 @@ private:
                     if (bind.idx != 1)   // #2300 T7c-2c
                         lend_result_of(n.var_ref, n.children[0].get());
                     push(std::move(bind));
-                    push(ev(n.children[0].get()));
+                    push_node(Ctrl::EvalRV, n.children[0].get());
                 } else if (Place bp; var_bytes(n.var_ref, bp)) {
                     // #2300 T7b — default-initialisation of a scalar
                     // object: its value is indeterminate ([dcl.init]/7.3,
@@ -9183,12 +9209,12 @@ private:
                 br.node = n.children[1].get();
                 br.aux = (n.children.size() >= 3) ? n.children[2].get() : nullptr;
                 push(std::move(br));
-                push(ev(n.children[0].get()));
+                push_node(Ctrl::EvalRV, n.children[0].get());
                 break;
             }
             case IrKind::While:
-                push(mk_node(Ctrl::FLoop, &n));
-                push(mk_node(Ctrl::KLoopHead, &n));
+                push_node(Ctrl::FLoop, &n);
+                push_node(Ctrl::KLoopHead, &n);
                 break;
             case IrKind::DoWhile:
                 // Same machinery as While, minus the entry test: the
@@ -9197,14 +9223,14 @@ private:
                 // unwinds to FLoop, which calls push_loop_advance ->
                 // KLoopHead, i.e. jumps to the condition — exactly
                 // `do … while (c);` semantics (#464).
-                push(mk_node(Ctrl::FLoop, &n));
-                push(mk_node(Ctrl::KLoopHead, &n));
-                push(xs(loop_body(&n)));
+                push_node(Ctrl::FLoop, &n);
+                push_node(Ctrl::KLoopHead, &n);
+                push_node(Ctrl::ExecStmt, loop_body(&n));
                 break;
             case IrKind::For:
-                push(mk_node(Ctrl::FLoop, &n));
-                push(mk_node(Ctrl::KLoopHead, &n));
-                if (n.children[0]) push(xs(n.children[0].get()));   // init
+                push_node(Ctrl::FLoop, &n);
+                push_node(Ctrl::KLoopHead, &n);
+                if (n.children[0]) push_node(Ctrl::ExecStmt, n.children[0].get());   // init
                 break;
             case IrKind::Break:    uw_ = Unwind{Unwind::Break, {}, {}}; unwinding_ = true; break;
             case IrKind::Continue: uw_ = Unwind{Unwind::Continue, {}, {}}; unwinding_ = true; break;
@@ -9214,14 +9240,14 @@ private:
                 break;
             case IrKind::Label:
                 if (!n.children.empty() && n.children[0])
-                    push(xs(n.children[0].get()));
+                    push_node(Ctrl::ExecStmt, n.children[0].get());
                 break;
             case IrKind::Throw:
                 begin_throw(n);
                 break;
             case IrKind::Try:
-                push(mk_node(Ctrl::FTry, &n));
-                push(xs(n.children[0].get()));
+                push_node(Ctrl::FTry, &n);
+                push_node(Ctrl::ExecStmt, n.children[0].get());
                 break;
             case IrKind::Catch:
                 break;   // dispatched from FTry during unwind
@@ -9237,14 +9263,14 @@ private:
             case IrKind::InitVPtrs:
                 // #2300 T7d-2b — [class.cdtor]/4's vptr stores (ir.h).
                 if (n.children.empty() || !n.children[0] || !n.class_ref) break;
-                push(mk_node(Ctrl::KInitVPtrs, &n));
-                push(ev(n.children[0].get()));
+                push_node(Ctrl::KInitVPtrs, &n);
+                push_node(Ctrl::EvalRV, n.children[0].get());
                 break;
             case IrKind::ZeroFill: {
                 // #2300 T7c — value-initialisation's zero step (ir.h).
                 if (n.children.empty() || !n.children[0]) break;
-                push(mk_node(Ctrl::KZeroFill, &n));
-                push(evp(n.children[0].get()));
+                push_node(Ctrl::KZeroFill, &n);
+                push_node(Ctrl::EvalPlace, n.children[0].get());
                 break;
             }
             case IrKind::NsdmiInit: {
@@ -9295,9 +9321,9 @@ private:
                 if (sem == 0 || n.children.empty() || !n.children[0]) break;
                 // FContract catches an Unwind::Throw from the predicate so
                 // we can dispatch the "predicate threw" path (det_tag=2).
-                push(mk_node(Ctrl::FContract, &n));
+                push_node(Ctrl::FContract, &n);
                 Ctrl k = mk(Ctrl::KContract); k.node = &n;
-                push(std::move(k)); push(ev(n.children[0].get()));
+                push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
                 break;
             }
             default:
@@ -9414,13 +9440,13 @@ private:
             case IrKind::Subscript:
             case IrKind::Materialize: {
                 Ctrl k = mk(Ctrl::KReadPlace); k.node = &n;
-                push(std::move(k)); push(evp(&n)); return;
+                push(std::move(k)); push_node(Ctrl::EvalPlace, &n); return;
             }
             case IrKind::LValueToRValue: {
                 Ctrl k = mk(Ctrl::KLToR); k.node = n.children[0].get();
                 k.type = n.type;   // #645 — see KLToR
                 push(std::move(k));
-                push(evp(n.children[0].get()));
+                push_node(Ctrl::EvalPlace, n.children[0].get());
                 return;
             }
             case IrKind::Convert: {
@@ -9443,13 +9469,13 @@ private:
                     k.base_idx = n.field_index;
                 }
                 push(std::move(k));
-                push(ev(n.children[0].get()));
+                push_node(Ctrl::EvalRV, n.children[0].get());
                 return;
             }
             case IrKind::DynCast: {
                 Ctrl k = mk(Ctrl::KDynCast); k.node = &n;
                 push(std::move(k));
-                push(ev(n.children[0].get()));
+                push_node(Ctrl::EvalRV, n.children[0].get());
                 return;
             }
             case IrKind::TypeId: {
@@ -9460,7 +9486,7 @@ private:
                 }
                 Ctrl k = mk(Ctrl::KTypeId); k.node = &n;
                 push(std::move(k));
-                push(ev(n.children[0].get()));
+                push_node(Ctrl::EvalRV, n.children[0].get());
                 return;
             }
             case IrKind::BinaryOp: {
@@ -9469,14 +9495,14 @@ private:
                                                               : Ctrl::KOrRhs);
                     k.node = n.children[1].get(); k.type = n.type;
                     push(std::move(k));
-                    push(ev(n.children[0].get()));
+                    push_node(Ctrl::EvalRV, n.children[0].get());
                     return;
                 }
                 Ctrl k = mk(Ctrl::KBinRhs); k.binop = n.bin_op;
                 k.type = n.type; k.node = n.children[1].get();
                 k.aux = &n;
                 push(std::move(k));
-                push(ev(n.children[0].get()));
+                push_node(Ctrl::EvalRV, n.children[0].get());
                 return;
             }
             case IrKind::UnaryOp: {
@@ -9484,26 +9510,26 @@ private:
                     case UnOp::Neg: case UnOp::BitNot: case UnOp::LogicalNot: {
                         Ctrl k = mk(Ctrl::KUnaryVal); k.unop = n.un_op; k.type = n.type;
                         push(std::move(k));
-                        push(ev(n.children[0].get()));
+                        push_node(Ctrl::EvalRV, n.children[0].get());
                         return;
                     }
                     case UnOp::PreInc: case UnOp::PreDec:
                     case UnOp::PostInc: case UnOp::PostDec: {
                         Ctrl k = mk(Ctrl::KIncDec); k.unop = n.un_op; k.type = n.type;
                         push(std::move(k));
-                        push(evp(n.children[0].get()));
+                        push_node(Ctrl::EvalPlace, n.children[0].get());
                         return;
                     }
                     case UnOp::AddrOf: {
                         Ctrl k = mk(Ctrl::KAddrOf); k.type = n.type;
                         push(std::move(k));
-                        push(evp(n.children[0].get()));
+                        push_node(Ctrl::EvalPlace, n.children[0].get());
                         return;
                     }
                     case UnOp::Deref: {
                         Ctrl k = mk(Ctrl::KDeref); k.type = n.type;
                         push(std::move(k));
-                        push(ev(n.children[0].get()));
+                        push_node(Ctrl::EvalRV, n.children[0].get());
                         return;
                     }
                     default:
@@ -9545,7 +9571,7 @@ private:
                     k.node = &n;
                     k.type = lhs.type;
                     push(std::move(k));
-                    push(evp(n.children[0].get()));
+                    push_node(Ctrl::EvalPlace, n.children[0].get());
                     return;
                 }
                 // #2070 — an assignment stores in place; a constructing
@@ -9571,11 +9597,11 @@ private:
                     k.node = &n;
                     k.type = lhs.type;
                     push(std::move(k));
-                    push(evp(n.children[0].get()));
+                    push_node(Ctrl::EvalPlace, n.children[0].get());
                     return;
                 }
                 push(std::move(lhs));
-                push(ev(n.children[1].get()));
+                push_node(Ctrl::EvalRV, n.children[1].get());
                 return;
             }
             case IrKind::Ternary: {
@@ -9586,7 +9612,7 @@ private:
                                || n.type->kind == TypeKind::Float))
                     k.type = n.type;
                 push(std::move(k));
-                push(ev(n.children[0].get()));
+                push_node(Ctrl::EvalRV, n.children[0].get());
                 return;
             }
             case IrKind::Construct: {
@@ -9597,7 +9623,7 @@ private:
                 }
                 Ctrl k = mk(Ctrl::KConstructArg); k.node = &n; k.idx = 0;
                 push(std::move(k));
-                push(ev(construct_arg(n, 0)));
+                push_node(Ctrl::EvalRV, construct_arg(n, 0));
                 return;
             }
             case IrKind::New: {
@@ -9606,12 +9632,12 @@ private:
                 const int mode = static_cast<int>(n.int_value);
                 if (mode == 6) {   // placement array: address before count
                     Ctrl k = mk(Ctrl::KNewArrayPlace); k.node = &n;
-                    push(std::move(k)); push(ev(n.children[1].get()));
+                    push(std::move(k)); push_node(Ctrl::EvalRV, n.children[1].get());
                     return;
                 }
                 if (mode == 4) {   // placement
                     Ctrl k = mk(Ctrl::KNewPlace); k.node = &n;
-                    push(std::move(k)); push(ev(n.children[0].get()));
+                    push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
                     return;
                 }
                 if (mode == 3) {   // class-with-ctor
@@ -9643,13 +9669,13 @@ private:
                     Ctrl k = mk(Ctrl::KNewCopy); k.node = &n;
                     prealloc_new_result(n, k);   // #2300 T7c-2c review r1 F2
                     push(std::move(k));
-                    push(ev(n.children[0].get()));
+                    push_node(Ctrl::EvalRV, n.children[0].get());
                     return;
                 }
                 if (mode == 2) {   // scalar-with-init `new T(v)`
                     Ctrl k = mk(Ctrl::KNewAlloc); k.node = &n; k.idx = 2;
                     prealloc_new_result(n, k);   // #2300 T7c-2c review r1 F2
-                    push(std::move(k)); push(ev(n.children[0].get()));
+                    push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
                     return;
                 }
                 // mode 0/1: array iff a count child is present (matches
@@ -9657,7 +9683,7 @@ private:
                 // specific int_value), else scalar default-init.
                 if (!n.children.empty() && n.children[0]) {
                     Ctrl k = mk(Ctrl::KNewAlloc); k.node = &n; k.idx = 1;
-                    push(std::move(k)); push(ev(n.children[0].get()));
+                    push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
                     return;
                 }
                 if (byte_repr(n.type->pointee)) {   // #2300 T7a: `new T`
@@ -9680,7 +9706,7 @@ private:
                 Ctrl k = mk(Ctrl::KDelete); k.type = n.type;
                 k.node = &n;   // #689 — carries the class `operator delete`
                 k.flag = (n.int_value == 1);
-                push(std::move(k)); push(ev(n.children[0].get()));
+                push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
                 return;
             }
             case IrKind::StringConst: reg_ = eval_string_const(n); return;
@@ -9700,7 +9726,7 @@ private:
                 if (!n.callee) boom("virtual-call with null static callee");
                 if (n.children.empty()) boom("virtual-call missing this");
                 Ctrl k = mk(Ctrl::KVCallThis); k.node = &n;
-                push(std::move(k)); push(ev(n.children[0].get()));
+                push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
                 return;
             }
             case IrKind::ExprBlock: {
@@ -9714,27 +9740,27 @@ private:
                     Ctrl g = mk(Ctrl::KNewInitGuard); g.node = &n; g.idx = 0;
                     const std::size_t gi = ctrl_.size();
                     push(std::move(g));
-                    push(ev(n.children.back().get()));
+                    push_node(Ctrl::EvalRV, n.children.back().get());
                     for (std::size_t i = n.children.size() - 1; i > 0; ) {
                         --i;
                         Ctrl p = mk(Ctrl::KNewInitProgress);
                         p.base_idx = gi; p.idx = i + 1;
                         push(std::move(p));
-                        if (n.children[i]) push(xs(n.children[i].get()));
+                        if (n.children[i]) push_node(Ctrl::ExecStmt, n.children[i].get());
                     }
                     return;
                 }
-                push(ev(n.children.back().get()));
+                push_node(Ctrl::EvalRV, n.children.back().get());
                 for (std::size_t i = n.children.size() - 1; i > 0; ) {
                     --i;
-                    if (n.children[i]) push(xs(n.children[i].get()));
+                    if (n.children[i]) push_node(Ctrl::ExecStmt, n.children[i].get());
                 }
                 return;
             }
             case IrKind::Call: {
                 if (n.callee == nullptr) {
                     Ctrl k = mk(Ctrl::KCallTarget); k.node = &n;
-                    push(std::move(k)); push(ev(n.children[0].get()));
+                    push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get());
                     return;
                 }
                 start_call(n, n.callee, {});
@@ -9775,30 +9801,30 @@ private:
             }
             case IrKind::FieldAccess: {
                 Ctrl k = mk(Ctrl::KFieldBase); k.node = &n;
-                push(std::move(k)); push(evp(n.children[0].get())); return;
+                push(std::move(k)); push_node(Ctrl::EvalPlace, n.children[0].get()); return;
             }
             case IrKind::MemberPtrAccess: {
                 // #611 — the member pointer first (children[1]), the
                 // object second, mirroring `Subscript`.
                 Ctrl k = mk(Ctrl::KMemPtrIdx); k.node = &n;
-                push(std::move(k)); push(ev(n.children[1].get())); return;
+                push(std::move(k)); push_node(Ctrl::EvalRV, n.children[1].get()); return;
             }
             case IrKind::Subscript: {
                 Ctrl k = mk(Ctrl::KSubIndex); k.node = &n;
-                push(std::move(k)); push(ev(n.children[1].get())); return;
+                push(std::move(k)); push_node(Ctrl::EvalRV, n.children[1].get()); return;
             }
             case IrKind::Materialize: {
                 if (!n.var_ref) boom("materialize without temp slot");
                 Ctrl k = mk(Ctrl::KMaterialize); k.node = &n;
                 k.lend_mark = lend_mark();
                 lend_result_of(n.var_ref, n.children[0].get());   // #2300 T7c-2c
-                push(std::move(k)); push(ev(n.children[0].get())); return;
+                push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get()); return;
             }
             case IrKind::UnaryOp:
                 if (n.un_op == UnOp::Deref) {
                     Ctrl k = mk(Ctrl::KDerefPlace);
                     k.type = n.type;
-                    push(std::move(k)); push(ev(n.children[0].get())); return;
+                    push(std::move(k)); push_node(Ctrl::EvalRV, n.children[0].get()); return;
                 }
                 // A Reference-typed `AddrOf` is `bind_ref`'s synthetic
                 // reference binding (`static_cast<T&>(x)` and friends),
@@ -9810,7 +9836,7 @@ private:
                 if (n.un_op == UnOp::AddrOf && n.type
                     && n.type->kind == TypeKind::Reference
                     && n.children.size() == 1 && n.children[0]) {
-                    push(evp(n.children[0].get())); return;
+                    push_node(Ctrl::EvalPlace, n.children[0].get()); return;
                 }
                 // #2500 — a prefix `++` / `--` is the updated operand, an
                 // lvalue ([expr.pre.incr]/1-2): step the object at the
@@ -9820,7 +9846,7 @@ private:
                 if ((n.un_op == UnOp::PreInc || n.un_op == UnOp::PreDec)
                     && n.children.size() == 1 && n.children[0]) {
                     Ctrl k = mk(Ctrl::KIncDec); k.unop = n.un_op; k.type = n.type;
-                    push(std::move(k)); push(evp(n.children[0].get())); return;
+                    push(std::move(k)); push_node(Ctrl::EvalPlace, n.children[0].get()); return;
                 }
                 boom("lvalue unary op not supported in cps");
             case IrKind::Call:
@@ -9835,7 +9861,7 @@ private:
                 if (!n.type || n.type->kind != TypeKind::Reference)
                     boom("non-reference call used as lvalue");
                 Ctrl k = mk(Ctrl::KCallPlace);
-                push(std::move(k)); push(ev(&n));
+                push(std::move(k)); push_node(Ctrl::EvalRV, &n);
                 return;
             }
             case IrKind::Convert:
@@ -9843,7 +9869,7 @@ private:
                 // through a non-first base): its value is the address.
                 if (n.type && n.type->kind == TypeKind::Reference) {
                     Ctrl k = mk(Ctrl::KCallPlace);
-                    push(std::move(k)); push(ev(&n));
+                    push(std::move(k)); push_node(Ctrl::EvalRV, &n);
                     return;
                 }
                 boom(unsupported_kind_msg(n, "lvalue"));
@@ -9853,7 +9879,7 @@ private:
                 Ctrl k = mk(Ctrl::KTernaryPlace);
                 k.node = n.children[1].get(); k.aux = n.children[2].get();
                 push(std::move(k));
-                push(ev(n.children[0].get()));
+                push_node(Ctrl::EvalRV, n.children[0].get());
                 return;
             }
             case IrKind::Assign:
@@ -9866,14 +9892,14 @@ private:
                 // leaves it in `reg_place_` — that place is the result.
                 if (n.children.size() != 2 || !n.children[0] || !n.children[1])
                     boom("assignment lvalue: missing operand");
-                push(ev(&n));
+                push_node(Ctrl::EvalRV, &n);
                 return;
             case IrKind::ExprBlock: {
                 if (n.children.empty()) boom("ExprBlock empty (lvalue)");
-                push(evp(n.children.back().get()));
+                push_node(Ctrl::EvalPlace, n.children.back().get());
                 for (std::size_t i = n.children.size() - 1; i > 0; ) {
                     --i;
-                    if (n.children[i]) push(xs(n.children[i].get()));
+                    if (n.children[i]) push_node(Ctrl::ExecStmt, n.children[i].get());
                 }
                 return;
             }
