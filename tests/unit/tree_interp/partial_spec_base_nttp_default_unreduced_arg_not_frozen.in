@@ -1,0 +1,17 @@
+// G1 r2 — the omitted non-type default of a base-specifier is folded at
+// request time ONLY when every other argument of the request is already
+// reduced. Here the earlier argument `const __underlying_type(S)` stays
+// unreduced under the cv-qualifier (a separate gap), so folding the
+// default `tr<S>::v` now would read `tr`'s PRIMARY and freeze the wrong
+// value 1 into the key (`Q<Color>::k` == 1, exit 50). The right answer
+// is 20 (clang: exit 42); until the cv-qualified `__underlying_type` is
+// reduced, the only acceptable outcome is this LOUD refusal — never 50.
+enum Color { red };
+template<class T> struct tr { static constexpr int v = 1; };
+template<class T> struct tr<const T> { static constexpr int v = 20; };
+template<class S, int K = tr<S>::v> struct W { static constexpr int k = K; };
+template<class S> struct Q : W<const __underlying_type(S)> {};
+int main() {
+    if (Q<Color>::k != 20) return 50;
+    return 42;
+}

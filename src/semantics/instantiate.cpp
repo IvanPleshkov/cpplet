@@ -3712,6 +3712,48 @@ bool nttp_arg_needs_value_fold(const Node& a, const target::TargetInfo& ti) {
     return semantics::fold_template_arg(a, ti) == nullptr;
 }
 
+// One argument slot `a` that `nttp_arg_wants_evaluation` has already
+// accepted, folded to its VALUE: replaced only when the folds produce a
+// literal, so the slot is either its value or exactly what it was.
+// Returns true when it was replaced.
+bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
+                             const Node* tu_root) {
+    const std::vector<const Node*> sources{tu_root};
+    Node wrapper;
+    wrapper.kind = NodeKind::TemplateArgList;
+    wrapper.start_loc = a->start_loc;
+    wrapper.end_loc = a->end_loc;
+    wrapper.children.push_back(deep_copy(*a));
+    // The pipeline interleaves the two folds (`fold_intrinsics`,
+    // `fold_variable_templates`, `fold_intrinsics`, …, and the
+    // post-instantiate pair): an intrinsic the var-template fold
+    // exposes (`is_same_v<int, double>` → `__is_same(int, double)`)
+    // is a value only after the NEXT intrinsic fold, and the alias
+    // it guards (`conditional_t<…>`) is inlined only by the fold
+    // after that. Same order here, to a fixpoint — the structural
+    // signature stops changing — not a fixed count.
+    std::string before;
+    for (;;) {
+        semantics::fold_intrinsics(wrapper, st);
+        semantics::fold_variable_templates_in(wrapper, sources, &st);
+        semantics::fold_template_arg_constants(wrapper, st);
+        if (wrapper.children.size() != 1 || !wrapper.children[0]
+            || semantics::is_template_arg_literal(*wrapper.children[0])) {
+            break;
+        }
+        std::string after;
+        structural_signature(*wrapper.children[0], after);
+        if (after == before) break;
+        before = std::move(after);
+    }
+    if (wrapper.children.size() == 1 && wrapper.children[0]
+        && semantics::is_template_arg_literal(*wrapper.children[0])) {
+        a = std::move(wrapper.children[0]);
+        return true;
+    }
+    return false;
+}
+
 void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
                                      const Node* tu_root) {
     for (auto& c : n.children) {
@@ -3725,44 +3767,75 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
     const Node* params = template_param_list_of_head(n);
     if (!params || params->children.empty()) return;
     Node& args = *n.children[1];
-    const std::vector<const Node*> sources{tu_root};
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         NodePtr& a = args.children[i];
         // #2171 — the one slot / argument test (instantiate.h).
         if (!a || !nttp_arg_wants_evaluation(*a, *params, i, st.target_info())) continue;
-        Node wrapper;
-        wrapper.kind = NodeKind::TemplateArgList;
-        wrapper.start_loc = a->start_loc;
-        wrapper.end_loc = a->end_loc;
-        wrapper.children.push_back(deep_copy(*a));
-        // The pipeline interleaves the two folds (`fold_intrinsics`,
-        // `fold_variable_templates`, `fold_intrinsics`, …, and the
-        // post-instantiate pair): an intrinsic the var-template fold
-        // exposes (`is_same_v<int, double>` → `__is_same(int, double)`)
-        // is a value only after the NEXT intrinsic fold, and the alias
-        // it guards (`conditional_t<…>`) is inlined only by the fold
-        // after that. Same order here, to a fixpoint — the structural
-        // signature stops changing — not a fixed count.
-        std::string before;
-        for (;;) {
-            semantics::fold_intrinsics(wrapper, st);
-            semantics::fold_variable_templates_in(wrapper, sources, &st);
-            semantics::fold_template_arg_constants(wrapper, st);
-            if (wrapper.children.size() != 1 || !wrapper.children[0]
-                || semantics::is_template_arg_literal(
-                       *wrapper.children[0])) {
-                break;
-            }
-            std::string after;
-            structural_signature(*wrapper.children[0], after);
-            if (after == before) break;
-            before = std::move(after);
-        }
-        if (wrapper.children.size() == 1 && wrapper.children[0]
-            && semantics::is_template_arg_literal(*wrapper.children[0])) {
-            a = std::move(wrapper.children[0]);
+        (void)fold_nttp_slot_to_value(a, st, tu_root);
+    }
+}
+
+// G1 — the non-type DEFAULT arguments `build_mapping` appended to a
+// request's TemplateId, folded to their values by the same folds
+// (`fold_nttp_slot_to_value`). A default is substituted at REQUEST time
+// ([temp.param]/15), after every fold the pipeline and #2033's
+// instance-body fold apply to WRITTEN arguments, so a default whose
+// value needs a fold — `bool = __is_enum(S)` / `is_en<S>::value` for
+// `info<__underlying_type(S)>` named in an instance body — reached the
+// key still spelled as an expression and the request was refused as
+// no-identity: the base / member never existed. Only default-filled
+// slots, and only those the #2171 slot test wants evaluated, are
+// touched; the replacement keeps the default-filled marks (CB-120 /
+// CB-167 / CB-201). Returns true when any slot changed — the caller's
+// mapping then points at freed nodes and must be rebuilt.
+bool arg_has_no_identity(const Node& v, const target::TargetInfo& ti);
+
+bool fold_default_filled_nttp_args(const Node& template_decl,
+                                   const Node& tid, SymbolTable& st,
+                                   const Node* tu_root) {
+    if (!tu_root || template_decl.children.empty()
+        || !template_decl.children[0]
+        || template_decl.children[0]->kind != NodeKind::TemplateParamList
+        || tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return false;
+    }
+    const Node& params = *template_decl.children[0];
+    Node& args = const_cast<Node&>(*tid.children[1]);
+    // Never while ANOTHER argument of the request is itself unreduced
+    // (no identity, or an unresolved name — `const __underlying_type(
+    // Color)`, which substitution does not reduce under a cv-qualifier):
+    // the default reads that argument (`tr<S>::v`), and folding it now
+    // would pick `tr`'s primary and freeze a WRONG literal into the
+    // use site. Left as an expression the request is refused exactly as
+    // before, and a later visit — after the argument is reduced — can
+    // still fold it.
+    for (const auto& a : args.children) {
+        if (!a || template_arg_is_default_filled(*a)) continue;
+        if (arg_has_no_identity(*a, st.target_info())
+            || !args_are_concrete_at(*a, /*unresolved_is_concrete=*/false)) {
+            return false;
         }
     }
+    bool changed = false;
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        NodePtr& a = args.children[i];
+        if (!a || !template_arg_is_default_filled(*a)) continue;
+        if (!nttp_arg_wants_evaluation(*a, params, i, st.target_info())) {
+            continue;
+        }
+        const NodeKey old_key{a.get()};
+        const bool in_set = is_default_filled(*a);
+        if (!fold_nttp_slot_to_value(a, st, tu_root)) continue;
+        a->is_default_filled_arg = true;
+        if (in_set) {
+            default_filled_tids().erase(old_key);
+            default_filled_tids().insert(NodeKey{a.get()});
+        }
+        changed = true;
+    }
+    return changed;
 }
 
 // `tu_root` — the live TU root, for #1228's `fold_substituted_default`
@@ -9617,6 +9690,16 @@ int instantiate_all(SymbolTable& st,
             // Malformed request — count mismatch, etc. Silent skip.
             continue;
         }
+        // G1 — a non-type default just appended is a VALUE in the key.
+        if (fold_default_filled_nttp_args(*req.template_decl, *request_id,
+                                          st, registry.root_ast())) {
+            mapping.clear();
+            pack_mapping.clear();
+            if (!build_mapping(*req.template_decl, *request_id,
+                                mapping, pack_mapping, st)) {
+                continue;
+            }
+        }
 
         // CB-214 step 3: resolve `outer_use_site` to a registered
         // outer class instance so `materialize_one` can thread
@@ -9889,6 +9972,16 @@ void drain_pending_instances(SymbolTable& st,
         SubstitutionPackMap pack_mapping;
         if (!build_mapping(*req.template_decl, *request_id,
                             mapping, pack_mapping, st)) continue;
+        // G1 — see the main queue loop above.
+        if (fold_default_filled_nttp_args(*req.template_decl, *request_id,
+                                          st, registry.root_ast())) {
+            mapping.clear();
+            pack_mapping.clear();
+            if (!build_mapping(*req.template_decl, *request_id,
+                                mapping, pack_mapping, st)) {
+                continue;
+            }
+        }
         // #1201 — a request root (see the main queue loop above).
         if (request_key_is_dependent(mapping, pack_mapping)) continue;
         // #2141 — the main loop's local-alias wait.

@@ -1,0 +1,78 @@
+// G1 (#1978, std/variant's `__int_info` through `__narrowing<bool, E>`):
+// a base-specifier, or any template-id written in an instance body,
+// that OMITS a non-type template argument whose default needs a fold
+// (`is_en<S>::value`, `__is_enum(S)`, `sizeof(S) > 2`). The default is
+// substituted at request time, after every fold applied to written
+// arguments; it used to reach the instance key as an expression, the
+// request was refused and the base never existed
+// ("qualified-name: unresolved" at the first use).
+enum Color { red, green = 4 };
+enum Small : unsigned char { s0, s1 };
+
+template<class T> struct is_en { static constexpr bool value = __is_enum(T); };
+
+// (1) default depends on an earlier parameter through a class member.
+template<class S, bool = is_en<S>::value> struct info {
+    static constexpr int bits = sizeof(S) * 8;
+};
+template<class S> struct info<S, true> : info<__underlying_type(S)> {};
+
+// (2) intrinsic default, base names the SAME template.
+template<class S, bool = __is_enum(S)> struct info2 {
+    static constexpr int bits = sizeof(S) * 8 + 1;
+};
+template<class S> struct info2<S, true> : info2<__underlying_type(S)> {};
+
+// (3) a non-bool non-type default computed from the earlier parameter.
+template<class S, int K = (sizeof(S) > 2 ? 3 : 7)> struct width {
+    static constexpr int v = K;
+};
+template<class S> struct widen : width<__underlying_type(S)> {};
+
+// (4) base is a DIFFERENT class template with a defaulted argument.
+template<class S, bool E = is_en<S>::value> struct kind {
+    static constexpr int v = E ? 100 : 200;
+};
+template<class S, bool = __is_enum(S)> struct outer {
+    static constexpr int v = 1;
+};
+template<class S> struct outer<S, true> : kind<__underlying_type(S)> {};
+
+// (5) the base in a PRIMARY (not a partial specialisation).
+template<class S> struct prim : info<__underlying_type(S)> {};
+
+// (6) a member typedef reaching the base's member.
+template<class S> struct user {
+    using base = info<__underlying_type(S)>;
+    static constexpr int value = base::bits;
+    static constexpr int direct = info<S>::bits;
+};
+
+// (7) the default reads an EARLIER argument that a partial
+// specialisation of the trait must see: `tr<const int>` / `tr<int*>`,
+// never `tr`'s primary.
+template<class T> struct id { using type = T; };
+template<class T> struct tr { static constexpr int v = 1; };
+template<class T> struct tr<const T> { static constexpr int v = 20; };
+template<class T> struct tr<T*> { static constexpr int v = 9; };
+template<class S, int K = tr<S>::v> struct Wt { static constexpr int k = K; };
+template<class S> struct Rc : Wt<const typename id<S>::type> {};
+template<class S> struct Rp : Wt<typename id<S>::type*> {};
+template<class S> struct Rd : Wt<decltype(S{} + 1)*> {};
+
+int main() {
+    if (info<Color>::bits != 32) return 50;          // (1)
+    if (info<Small>::bits != 8) return 51;           // (1) narrow enum
+    if (info2<Color>::bits != 33) return 52;         // (2)
+    if (widen<Color>::v != 3) return 53;             // (3)
+    if (widen<Small>::v != 7) return 54;             // (3)
+    if (outer<Color>::v != 200) return 55;           // (4)
+    if (outer<int>::v != 1) return 56;               // (4) primary arm
+    if (prim<Color>::bits != 32) return 57;          // (5)
+    if (user<Color>::value != 32) return 58;         // (6)
+    if (user<Small>::direct != 8) return 59;         // (6)
+    if (Rc<int>::k != 20) return 60;                 // (7)
+    if (Rp<int>::k != 9) return 61;                  // (7)
+    if (Rd<char>::k != 9) return 62;                 // (7)
+    return 42;
+}
