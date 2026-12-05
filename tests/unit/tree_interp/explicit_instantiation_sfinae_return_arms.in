@@ -1,0 +1,22 @@
+// #1786 r2 — [temp.over.link]/4: the return type is part of a function
+// template's signature. Two definitions of `f` share the parameter list
+// `(T)` but differ in their SFINAE return type, so they are DIFFERENT
+// templates; the body-less declaration names the `> 4` one. The explicit
+// instantiation `f<long long>` must come from the `> 4` definition (42), never
+// from the `<= 4` one (1), and file one instance per key (pinned by the
+// instantiations/ twin of this file).
+template <bool B, class T = void> struct ei {};
+template <class T> struct ei<true, T> { using type = T; };
+
+template <class T> typename ei<(sizeof(T) > 4), int>::type f(T);
+template <class T> typename ei<(sizeof(T) <= 4), int>::type f(T) { return 1; }
+template <class T> typename ei<(sizeof(T) > 4), int>::type f(T) { return 42; }
+template int f<long long>(long long);
+
+int main() {
+    // 50: f<long long> is the `> 4` arm.
+    if (f<long long>(5LL) != 42) return 50;
+    // 51: f<char> is the `<= 4` arm.
+    if (f<char>('a') != 1) return 51;
+    return 42;
+}

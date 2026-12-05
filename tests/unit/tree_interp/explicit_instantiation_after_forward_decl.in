@@ -1,0 +1,41 @@
+// #1786 — single-TU shape: a function template declared, then defined,
+// then explicitly instantiated ([temp.explicit]). The forward
+// declaration and the definition are ONE template ([basic.def]/1), so
+// the explicit instantiation instantiates the DEFINITION.
+//
+// Before the fix the request scanner took the first-collected arm —
+// the body-less forward declaration — and filed `tw<int>` without a
+// body; the call then trapped with "function 'tw<int>' has no body".
+template <class T> T tw(T v);
+template <class U> U tw(U v) { return v + v; }
+template int tw<int>(int);
+
+template <class T> T sq(T v);
+int use_sq_before_definition() { return sq<int>(6); }
+template <class T> T sq(T v) { return v * v; }
+template int sq<int>(int);
+
+// #1778's two shapes: decl; def; explicit instantiation; deduced call —
+// and decl; deduced use; def; explicit instantiation.
+template <class T> int h(T);
+template <class T> int h(T t) { return t + 41; }
+template int h<int>(int);
+
+template <class T> int k(T);
+int use_k() { return k(1); }
+template <class T> int k(T t) { return t + 41; }
+template int k<int>(int);
+
+int main() {
+    // 50: the deduced call reaches the explicitly instantiated tw<int>.
+    if (tw(21) != 42) return 50;
+    // 51: the explicit-argument spelling names the same instance.
+    if (tw<int>(4) != 8) return 51;
+    // 52: a use ahead of the definition, explicitly instantiated later.
+    if (use_sq_before_definition() != 36) return 52;
+    // 53: #1778 — decl; def; `template int h<int>(int);`; h(1).
+    if (h(1) != 42) return 53;
+    // 54: #1778 — decl; use; def; `template int k<int>(int);`.
+    if (use_k() != 42) return 54;
+    return 42;
+}

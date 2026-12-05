@@ -9217,6 +9217,56 @@ bool distinct_function_namespaces(const Declaration* a, const Declaration* b,
     return !(external_c_function(a, ti) && external_c_function(b, ti));
 }
 
+// Two function declarations spell the same RETURN type — literally,
+// modulo template-parameter renaming, or through one alias-template
+// hop ([temp.alias]/2); `ti` non-null also compares non-template
+// return types by canonical identity. [temp.over.link]/4: the return
+// type is part of a function template's signature, so two templates
+// whose parameter lists agree but whose return types differ (a SFINAE
+// `enable_if<C, R>::type` on each arm) are DIFFERENT templates.
+bool function_return_types_equal(const Declaration* a, const Declaration* b,
+                                 const target::TargetInfo* ti) {
+    if (!a || !b || !a->ast_node || !b->ast_node) return false;
+    if (a->ast_node->children.empty()
+        || b->ast_node->children.empty()) return false;
+    const Node* ra = a->ast_node->children[0].get();
+    const Node* rb = b->ast_node->children[0].get();
+    if ((ra == nullptr) != (rb == nullptr)) return false;
+    if (!ra) return true;
+    const auto ma = tparam_index_map(a);
+    const auto mb = tparam_index_map(b);
+    return (ti && !a->is_template && !b->is_template
+            && same_canonical_type(*ra, *rb, *ti))
+        || types_equal_modulo_tparams(*ra, *rb, ma, mb)
+        || equal_through_alias_template_hop(*ra, ma, *rb, mb)
+        || equal_through_alias_template_hop(*rb, mb, *ra, ma);
+}
+
+// [temp.over.link]/4,/6: the associated constraints are part of a
+// function template's signature, so two declarations are of ONE template
+// only when each root — the template-head requires-clause (with the
+// type-constraint atoms the scope builder folds into it) and the trailing
+// requires-clause — is absent on both sides or the same expression
+// modulo template-parameter renaming (`types_equal_modulo_tparams`, the
+// structural compare the return-type and parameter checks already use).
+// One-sided: a pair this compare cannot prove equivalent — a trailing
+// clause naming differently-spelled function parameters, say — answers
+// false, i.e. "not shown to be one template".
+bool function_constraints_equivalent(const Declaration* a,
+                                     const Declaration* b) {
+    if (!a || !b) return false;
+    const AssociatedConstraints ca = a->associated_constraints();
+    const AssociatedConstraints cb = b->associated_constraints();
+    if (!ca && !cb) return true;
+    const auto ma = tparam_index_map(a);
+    const auto mb = tparam_index_map(b);
+    auto same_root = [&](const Node* ra, const Node* rb) {
+        if ((ra == nullptr) != (rb == nullptr)) return false;
+        return !ra || types_equal_modulo_tparams(*ra, *rb, ma, mb);
+    };
+    return same_root(ca.head, cb.head) && same_root(ca.trailing, cb.trailing);
+}
+
 void drop_forward_redeclarations(
     std::vector<const Declaration*>& functions,
     const target::TargetInfo* ti = nullptr) {
@@ -9345,21 +9395,7 @@ void drop_forward_redeclarations(
     // declaration arm does.
     auto same_return_type = [&identity_target](const Declaration* a,
                                 const Declaration* b) -> bool {
-        if (!a->ast_node || !b->ast_node) return false;
-        if (a->ast_node->children.empty()
-            || b->ast_node->children.empty()) return false;
-        const Node* ra = a->ast_node->children[0].get();
-        const Node* rb = b->ast_node->children[0].get();
-        if ((ra == nullptr) != (rb == nullptr)) return false;
-        if (!ra) return true;
-        const auto ma = tparam_index_map(a);
-        const auto mb = tparam_index_map(b);
-        const auto* ti = identity_target(a, b);
-        return (ti && !a->is_template && !b->is_template
-                && same_canonical_type(*ra, *rb, *ti))
-            || types_equal_modulo_tparams(*ra, *rb, ma, mb)
-            || equal_through_alias_template_hop(*ra, ma, *rb, mb)
-            || equal_through_alias_template_hop(*rb, mb, *ra, ma);
+        return function_return_types_equal(a, b, identity_target(a, b));
     };
     for (std::size_t i = 0; i < functions.size(); ++i) {
         if (drop[i] || function_has_body(functions[i])) continue;
@@ -20424,6 +20460,24 @@ void collapse_function_redeclarations(
     // #1601 r2 — the same order `filter_functions` uses (#682 first).
     if (call_site) drop_declarations_after(functions, *call_site);
     drop_forward_redeclarations(functions);
+}
+
+bool function_template_definition_of(const Declaration* decl,
+                                     const Declaration* def) {
+    if (!decl || !def || decl == def) return false;
+    if (!decl->is_template || !def->is_template) return false;
+    if (!decl->ast_node || decl->ast_node->kind != NodeKind::FuncDecl
+        || !def->ast_node || def->ast_node->kind != NodeKind::FuncDef) {
+        return false;
+    }
+    // The collapse's forward-declaration arm compares the parameter
+    // lists only; the return type and the associated constraints are
+    // the rest of a template's signature ([temp.over.link]/4).
+    if (!function_return_types_equal(decl, def, nullptr)) return false;
+    if (!function_constraints_equivalent(decl, def)) return false;
+    std::vector<const Declaration*> pair{decl, def};
+    drop_forward_redeclarations(pair);
+    return pair.size() == 1 && pair[0] == def;
 }
 
 // The template-winner tail shared by `call_operator_for_object_call` and

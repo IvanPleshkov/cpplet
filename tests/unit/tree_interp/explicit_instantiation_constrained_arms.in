@@ -1,0 +1,28 @@
+// #1786 r3 — [temp.over.link]/4,/6: a body-less constrained declaration
+// declares the constrained definition, never the unconstrained one of the
+// same parameter list. Head requires-clause (`f`) and trailing
+// requires-clause (`g`), each explicitly instantiated for `long long`; the
+// instantiations/ twin of this file pins one instance per key.
+template <class T> concept Big = sizeof(T) > 4;
+
+template <class T> requires Big<T> int f(T);
+template <class T> int f(T) { return 1; }
+template <class T> requires Big<T> int f(T) { return 42; }
+template int f<long long>(long long);
+
+template <class T> int g(T) requires Big<T>;
+template <class T> int g(T) { return 1; }
+template <class T> int g(T) requires Big<T> { return 42; }
+template int g<long long>(long long);
+
+int main() {
+    // 50: explicit-argument call of the head-constrained template.
+    if (f<long long>(5LL) != 42) return 50;
+    // 51: explicit-argument call of the trailing-constrained template.
+    if (g<long long>(5LL) != 42) return 51;
+    // 52: a deduced call picks the more-constrained arm too.
+    if (g(5LL) != 42) return 52;
+    // 53: a small type satisfies only the unconstrained arm.
+    if (f('a') != 1) return 53;
+    return 42;
+}

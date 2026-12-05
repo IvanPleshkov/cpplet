@@ -2502,6 +2502,42 @@ const Node* pinned_function_template(const Node& tid) {
     return nullptr;
 }
 
+// #1786 — [basic.def]/1: a function template's body-less forward
+// declaration and its definition declare ONE template, not two
+// overloads. `g_fn_overloads` lists both as arms, and the request
+// scanner below — which runs before the picker has pinned anything —
+// takes the first arm whose signature survives the explicit arguments:
+// the forward declaration, collected first. An explicit instantiation
+// `template int tw<int>(int);` behind `template <class T> T tw(T);`
+// therefore filed `tw<int>` from the DECLARATION — a body-less
+// instance the later call found under its key ("function 'tw<int>'
+// has no body"). The answer is the definition, by the same collapse
+// overload resolution applies to the same two declarations
+// (`drop_forward_redeclarations`, the forward folds onto its
+// definition) plus the return-type half of the signature that collapse
+// does not compare ([temp.over.link]/4 — `function_template_definition_of`):
+// `chosen` when it is not a body-less function template or no
+// definition of it exists.
+const Node* function_template_definition(const Node* chosen,
+                                         const SymbolTable& st) {
+    if (!chosen) return chosen;
+    const Node* w = template_wrapped_decl(*chosen);
+    if (!w || w->kind != NodeKind::FuncDecl) return chosen;
+    const Declaration* cd = st.primary_for_template_decl(chosen);
+    if (!cd || !cd->is_template) return chosen;
+    auto it = g_fn_overloads.find(template_decl_name(*w));
+    if (it == g_fn_overloads.end()) return chosen;
+    for (const Node* arm : it->second) {
+        if (!arm || arm == chosen) continue;
+        const Node* aw = template_wrapped_decl(*arm);
+        if (!aw || aw->kind != NodeKind::FuncDef) continue;
+        const Declaration* ad = st.primary_for_template_decl(arm);
+        if (!ad || ad->owning_scope != cd->owning_scope) continue;
+        if (function_template_definition_of(cd, ad)) return arm;
+    }
+    return chosen;
+}
+
 // #1176 — the CLASS-template declaration a qualified TemplateId head
 // is PINNED to, when that pin names a class template owned by a CLASS
 // scope. `templates` is keyed by the BARE name, so two class templates
@@ -3099,6 +3135,9 @@ void scan_for_requests(const Node& n,
                         }
                     }
                 }
+                // #1786 — whichever arm was chosen, a forward
+                // declaration is materialised from its definition.
+                chosen = function_template_definition(chosen, st);
                 // Explicit template-ids are scanned before overload
                 // resolution. They must obey the same default-argument
                 // SFINAE gate as deduced calls, even for one overload.

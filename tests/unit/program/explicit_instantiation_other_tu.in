@@ -1,0 +1,21 @@
+// #1786 — an explicit instantiation definition in ANOTHER TU satisfies
+// this TU's use of the specialization ([temp.explicit]/12). This TU sees
+// only the body-less declarations (aux_1786_explicit_instantiation.h);
+// aux_1786_explicit_instantiation.cpp defines both templates and
+// explicitly instantiates `tw<int>` and `sq<long>`.
+//
+// Before the fix the request scanner instantiated `tw<int>` from the
+// FORWARD declaration (the first collected arm of `tw`), filing a
+// body-less instance the call then found under its key:
+// "function 'tw<int>' has no body".
+#include "aux_1786_explicit_instantiation.h"
+
+int main() {
+    // 50: a deduced call reaches the explicitly instantiated tw<int>.
+    if (tw(21) != 42) return 50;
+    // 51: an explicit-argument call names the same specialization.
+    if (tw<int>(5) != 10) return 51;
+    // 52: the second template, instantiated for long in the other TU.
+    if (sq(7L) != 49L) return 52;
+    return 42;
+}

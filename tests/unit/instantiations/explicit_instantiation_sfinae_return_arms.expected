@@ -1,0 +1,168 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType bool)
+        (NameRef B dependent))
+      (TemplateTypeParam class
+        (NameRef T dependent)
+        (BuiltinType void)))
+    (ClassDecl struct
+      (NameRef ei)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef ei -> ei@8:35)
+        (TemplateArgList
+          (BoolLit true)
+          (NameRef T dependent)))
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type dependent)
+          (NameRef T dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDecl
+      (QualifiedName
+        (TemplateId
+          (NameRef ei -> ei@8:35)
+          (TemplateArgList
+            (ParenExpr
+              (BinaryOp >
+                (SizeofExpr
+                  (NameRef T dependent))
+                (IntegerLit 4)))
+            (BuiltinType int)))
+        (NameRef type))
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (QualifiedName
+        (TemplateId
+          (NameRef ei -> ei@8:35)
+          (TemplateArgList
+            (ParenExpr
+              (BinaryOp <=
+                (SizeofExpr
+                  (NameRef T dependent))
+                (IntegerLit 4)))
+            (BuiltinType int)))
+        (NameRef type))
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (QualifiedName
+        (TemplateId
+          (NameRef ei -> ei@8:35)
+          (TemplateArgList
+            (ParenExpr
+              (BinaryOp >
+                (SizeofExpr
+                  (NameRef T dependent))
+                (IntegerLit 4)))
+            (BuiltinType int)))
+        (NameRef type))
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 42)))))
+  (TokenKw template)
+  (FuncDecl
+    (BuiltinType int)
+    (TemplateId
+      (NameRef f)
+      (TemplateArgList
+        (BuiltinType long long int)))
+    (ParamList
+      (ParamDecl
+        (BuiltinType long long int))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp -
+          (BinaryOp +
+            (CallExpr -> f@13:29
+              (TemplateId -> f@13:29
+                (NameRef f -> f@13:29)
+                (TemplateArgList
+                  (BuiltinType long long int)))
+              (ArgList
+                (IntegerLit 5)))
+            (CallExpr -> f@12:29
+              (TemplateId -> f@12:29
+                (NameRef f -> f@12:29)
+                (TemplateArgList
+                  (BuiltinType char)))
+              (ArgList
+                (CharLit 'a'))))
+          (IntegerLit 1))))))
+
+== Instance: f<long long int> ==
+(FuncDef
+  (QualifiedName
+    (TemplateId
+      (NameRef ei -> ei@8:35)
+      (TemplateArgList
+        (BoolLit true)
+        (BuiltinType int)))
+    (NameRef type))
+  (NameRef f<long long int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType long long int)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 42))))
+
+== Instance: f<char> ==
+(FuncDef
+  (QualifiedName
+    (TemplateId
+      (NameRef ei -> ei@8:35)
+      (TemplateArgList
+        (BoolLit true)
+        (BuiltinType int)))
+    (NameRef type))
+  (NameRef f<char>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType char)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 1))))
+
+== Instance: ei<true, int> ==
+(ClassDecl struct
+  (NameRef ei<true, int>)
+  (ClassBody struct
+    (UsingAliasDecl
+      (NameRef type -> type@9:41)
+      (BuiltinType int))))
+

@@ -217,6 +217,18 @@ void collapse_function_redeclarations(
     std::vector<const Declaration*>& functions,
     const Node* call_site = nullptr);
 
+// #1786 — [basic.def]/1 with [temp.over.link]/4: `def` (a function
+// template DEFINITION) defines the template the body-less `decl`
+// declares. It is the collapse above folding `decl` onto `def` AND the
+// two spelling the same return type and equivalent associated
+// constraints (head and trailing requires-clauses), which that
+// collapse's forward-declaration arm does not check: two SFINAE arms
+// `enable_if<C, R>::type f(T)`, or `requires Big<T> int f(T)` beside an
+// unconstrained `int f(T)`, share a parameter list and are still
+// distinct templates.
+bool function_template_definition_of(const Declaration* decl,
+                                     const Declaration* def);
+
 // #1821 — [over.match.best] for member-template CONSTRUCTORS: the
 // function-template picker (`pick_best`: per-argument conversion
 // ranking, then [temp.func.order] partial ordering through

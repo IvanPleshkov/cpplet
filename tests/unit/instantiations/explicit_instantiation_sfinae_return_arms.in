@@ -1,0 +1,16 @@
+// #1786 r2 — [temp.over.link]/4: a body-less declaration whose SFINAE
+// return type matches only the `> 4` definition. The explicit
+// instantiation `f<long long>` must be ONE instance, materialised from the
+// `> 4` definition (`return 42`). A redirect that compared parameter
+// lists only took the first definition, the `<= 4` one, and filed a
+// decoy `f<long long>` (return `ei<false, int>::type`, body `return 1`) beside
+// the real one — two instances under one key.
+template <bool B, class T = void> struct ei {};
+template <class T> struct ei<true, T> { using type = T; };
+
+template <class T> typename ei<(sizeof(T) > 4), int>::type f(T);
+template <class T> typename ei<(sizeof(T) <= 4), int>::type f(T) { return 1; }
+template <class T> typename ei<(sizeof(T) > 4), int>::type f(T) { return 42; }
+template int f<long long>(long long);
+
+int main() { return f<long long>(5LL) + f<char>('a') - 1; }

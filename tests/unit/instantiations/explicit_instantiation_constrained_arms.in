@@ -1,0 +1,23 @@
+// #1786 r3 — [temp.over.link]/4,/6: the associated constraints are part
+// of a function template's signature. Each name below has an
+// UNCONSTRAINED definition (`return 1`) beside the constrained one
+// (`return 42`) that the body-less declaration declares — the head
+// requires-clause for `f`, the trailing one for `g`. Each explicit
+// instantiation must be ONE instance, materialised from the constrained
+// definition. A redirect that ignored constraints took the first
+// definition, the unconstrained one, and filed a wrong-body decoy (`f<long long
+// int>` returning 1) beside the right instance — two instances under one
+// key.
+template <class T> concept Big = sizeof(T) > 4;
+
+template <class T> requires Big<T> int f(T);
+template <class T> int f(T) { return 1; }
+template <class T> requires Big<T> int f(T) { return 42; }
+template int f<long long>(long long);
+
+template <class T> int g(T) requires Big<T>;
+template <class T> int g(T) { return 1; }
+template <class T> int g(T) requires Big<T> { return 42; }
+template int g<long long>(long long);
+
+int main() { return f<long long>(5LL) + g<long long>(5LL) - 42; }

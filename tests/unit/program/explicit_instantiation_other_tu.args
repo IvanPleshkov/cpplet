@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1786_explicit_instantiation.cpp
+-I
+tests/unit/program

@@ -1,0 +1,174 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef Big)
+      (BinaryOp >
+        (SizeofExpr
+          (NameRef T dependent))
+        (IntegerLit 4))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef Big -> Big@11:20)
+        (TemplateArgList
+          (NameRef T dependent))))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (RequiresClause
+      (TemplateId
+        (NameRef Big -> Big@11:20)
+        (TemplateArgList
+          (NameRef T dependent))))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 42)))))
+  (TokenKw template)
+  (FuncDecl
+    (BuiltinType int)
+    (TemplateId
+      (NameRef f)
+      (TemplateArgList
+        (BuiltinType long long int)))
+    (ParamList
+      (ParamDecl
+        (BuiltinType long long int))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))
+      (RequiresClause
+        (TemplateId
+          (NameRef Big -> Big@11:20)
+          (TemplateArgList
+            (NameRef T dependent))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 42)))
+      (RequiresClause
+        (TemplateId
+          (NameRef Big -> Big@11:20)
+          (TemplateArgList
+            (NameRef T dependent))))))
+  (TokenKw template)
+  (FuncDecl
+    (BuiltinType int)
+    (TemplateId
+      (NameRef g)
+      (TemplateArgList
+        (BuiltinType long long int)))
+    (ParamList
+      (ParamDecl
+        (BuiltinType long long int))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp -
+          (BinaryOp +
+            (CallExpr -> f<long long int>@15:36
+              (TemplateId -> f<long long int>@15:36
+                (NameRef f -> f<long long int>@15:36)
+                (TemplateArgList
+                  (BuiltinType long long int)))
+              (ArgList
+                (IntegerLit 5)))
+            (CallExpr -> g@20:20
+              (TemplateId -> g@20:20
+                (NameRef g -> g@20:20)
+                (TemplateArgList
+                  (BuiltinType long long int)))
+              (ArgList
+                (IntegerLit 5))))
+          (IntegerLit 42))))))
+
+== Instance: f<long long int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef f<long long int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType long long int)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 42))))
+
+== Instance: g<long long int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef g<long long int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType long long int)))
+  (Block
+    (ReturnStmt
+      (IntegerLit 42)))
+  (RequiresClause
+    (TemplateId
+      (NameRef Big -> Big@11:20)
+      (TemplateArgList
+        (BuiltinType long long int)))))
+
