@@ -84,6 +84,12 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       SymbolTable& st,
                                       const Scope* scope);
 
+// #2845 — how many siblings of a requires-expression's body Block,
+// starting at `i`, make up ONE requirement: `typename T` / `requires B`
+// (keyword + operand), a compound requirement (`{ e }` [`noexcept`]
+// [`->` type-constraint]), or a single simple requirement. 0 past the end.
+std::size_t requirement_extent(const Node& body, std::size_t i);
+
 // A declaration's associated constraints ([temp.constr.decl]/3) — the
 // head root, then the trailing root, conjoined with the same Kleene
 // `&&` as a written `head && trailing` (#2715). The ONE evaluator of

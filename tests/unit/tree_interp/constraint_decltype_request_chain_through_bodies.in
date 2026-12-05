@@ -1,0 +1,13 @@
+// chained requests: f<N>'s constraint needs C<N>::g()'s deduced return,
+// whose body calls f<N-1>, whose constraint needs C<N-1> ... (depth 12)
+template<class T> T&& declval();
+template<int N> struct C;
+template<int N> requires (N == 0) int f() { return 0; }
+template<int N> requires (N > 0) && __is_same(decltype(declval<C<N>&>().g()), int)
+int f() { return N; }
+template<int N> struct C { auto g() { return f<N - 1>(); } };
+int main() {
+    // 50: f<4> needs C<4>, whose g() calls f<3> ... down to f<0>
+    if (f<4>() != 4) return 50;
+    return 42;
+}

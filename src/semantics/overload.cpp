@@ -6489,6 +6489,159 @@ bool used_template_default_prunes(const Node& template_decl,
 
 namespace {
 
+// #2845 — the constraint's NORMAL FORM ([temp.constr.normal]),
+// walked left to right with [temp.constr.op]/3–4's short-circuit: a
+// conjunction's right operand is checked only after its left one is
+// DECIDED true, a disjunction's only after its left one is decided
+// false. Each atom the walk reaches asks
+// `request_constraint_decltype_classes` first (substituted); the FIRST
+// atom with a pending request stops the walk (`Pending`). An atom the
+// evaluator cannot decide stops it too (`Undecided`): what follows it
+// may never be reached, so nothing after it is requested.
+enum class NormalFormWalk { True, False, Undecided, Pending };
+
+// Does `n` hold a requires-expression or a fold expression anywhere?
+bool holds_requires_or_fold(const Node& n) {
+    if (n.kind == NodeKind::RequiresExpr || n.kind == NodeKind::FoldExpr)
+        return true;
+    for (const auto& c : n.children)
+        if (c && holds_requires_or_fold(*c)) return true;
+    return false;
+}
+
+NormalFormWalk walk_normal_form_requests(const Node& e,
+                                         const SubstitutionMap& mapping,
+                                         const SubstitutionPackMap& packs,
+                                         SymbolTable& st, const Scope* scope) {
+    // A parenthesised operand and the `ExprStmt` the parser wraps a
+    // nested requirement's operand in are the operand itself.
+    if ((e.kind == NodeKind::ParenExpr || e.kind == NodeKind::ExprStmt)
+        && e.children.size() == 1 && e.children[0]) {
+        return walk_normal_form_requests(*e.children[0], mapping, packs, st,
+                                         scope);
+    }
+    if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
+        && e.children[0] && e.children[1]
+        && (e.punct_id == PunctuatorId::LogicalAnd
+            || e.punct_id == PunctuatorId::LogicalOr)) {
+        const bool is_and = e.punct_id == PunctuatorId::LogicalAnd;
+        const NormalFormWalk l = walk_normal_form_requests(
+            *e.children[0], mapping, packs, st, scope);
+        if (l == NormalFormWalk::Pending || l == NormalFormWalk::Undecided)
+            return l;
+        if (is_and && l == NormalFormWalk::False) return l;
+        if (!is_and && l == NormalFormWalk::True) return l;
+        return walk_normal_form_requests(*e.children[1], mapping, packs, st,
+                                         scope);
+    }
+    const bool reaches = constraint_reaches_decltype(e);
+    // A fold over `&&` / `||` is that conjunction / disjunction once
+    // expanded ([temp.constr.fold]); walk the expansion (the same
+    // substitution `evaluate_constraint` expands it with). Unexpandable:
+    // a stop point.
+    if (e.kind == NodeKind::FoldExpr && reaches) {
+        SubstitutionResult sub = substitute(e, mapping, packs, st.target_info());
+        if (!sub.ok || !sub.tree || sub.tree->kind == NodeKind::FoldExpr)
+            return NormalFormWalk::Undecided;
+        return walk_normal_form_requests(*sub.tree, {}, {}, st, scope);
+    }
+    // A requires-expression is ONE atom, but its requirements are checked
+    // in lexical order and the check stops at the first one that is not
+    // satisfied ([expr.prim.req.general]/5). So its requirements — as
+    // `requirement_extent` (constraint.h) groups the body's siblings —
+    // are walked in order. A nested `requires B;` is walked as a
+    // constraint of its own. Any other requirement first asks for the
+    // classes its operand needs, then is checked ALONE (the same
+    // requires-expression holding only it); a requirement that is not
+    // decided satisfied ends the walk before any later one is asked.
+    if (e.kind == NodeKind::RequiresExpr && reaches) {
+        if (e.children.empty() || !e.children.back()
+            || e.children.back()->kind != NodeKind::Block) {
+            return NormalFormWalk::Undecided;
+        }
+        const Node& body = *e.children.back();
+        for (std::size_t i = 0; i < body.children.size();) {
+            const std::size_t n = requirement_extent(body, i);
+            const Node* r = body.children[i].get();
+            if (r && r->kind == NodeKind::TokenKw
+                && r->keyword_id == KeywordId::Requires && n == 2) {
+                const NormalFormWalk w = walk_normal_form_requests(
+                    *body.children[i + 1], mapping, packs, st, scope);
+                if (w != NormalFormWalk::True) return w;
+                i += n;
+                continue;
+            }
+            bool group_reaches = false;
+            bool group_nests = false;
+            for (std::size_t k = i; k < i + n; ++k) {
+                if (!body.children[k]) continue;
+                group_reaches |= constraint_reaches_decltype(*body.children[k]);
+                group_nests |= holds_requires_or_fold(*body.children[k]);
+            }
+            // A requires-expression / fold inside a simple, type or
+            // compound requirement has its own order: not walked here,
+            // so a stop point.
+            if (group_reaches && group_nests) return NormalFormWalk::Undecided;
+            if (group_reaches) {
+                for (std::size_t k = i; k < i + n; ++k) {
+                    if (!body.children[k]
+                        || !constraint_reaches_decltype(*body.children[k]))
+                        continue;
+                    SubstitutionResult sub = substitute(*body.children[k], mapping,
+                                                        packs, st.target_info());
+                    if (sub.ok && sub.tree
+                        && request_constraint_decltype_classes(*sub.tree, st,
+                                                               scope)) {
+                        return NormalFormWalk::Pending;
+                    }
+                }
+            }
+            NodePtr alone = deep_copy(e);
+            Node& alone_body = *alone->children.back();
+            alone_body.children.clear();
+            for (std::size_t k = i; k < i + n; ++k)
+                alone_body.children.push_back(deep_copy(*body.children[k]));
+            const ConstraintResult cr =
+                evaluate_constraint(*alone, mapping, packs, st, scope);
+            if (cr.undecided) return NormalFormWalk::Undecided;
+            if (!cr.satisfied) return NormalFormWalk::False;
+            i += n;
+        }
+    } else if (reaches) {
+        // Any other atom: one unit. One that holds a requires-expression
+        // or a fold the walk cannot enter (`!requires { … }`, an operand
+        // of a concept-id) is a stop point instead.
+        if (holds_requires_or_fold(e)) return NormalFormWalk::Undecided;
+        SubstitutionResult sub = substitute(e, mapping, packs, st.target_info());
+        if (sub.ok && sub.tree
+            && request_constraint_decltype_classes(*sub.tree, st, scope)) {
+            return NormalFormWalk::Pending;
+        }
+    }
+    const ConstraintResult cr = evaluate_constraint(e, mapping, packs, st, scope);
+    if (cr.undecided) return NormalFormWalk::Undecided;
+    return cr.satisfied ? NormalFormWalk::True : NormalFormWalk::False;
+}
+
+// True when the walk above stops at a pending request. The walk runs
+// only for a constraint that reaches a `decltype` at all, so every
+// other constrained candidate pays one tree scan and no substitution.
+bool constraint_requests_pending(const AssociatedConstraints& ac,
+                                 const SubstitutionMap& mapping,
+                                 const SubstitutionPackMap& packs,
+                                 SymbolTable& st, const Scope* scope) {
+    if (!ac) return false;
+    if (!(ac.head && constraint_reaches_decltype(*ac.head))
+        && !(ac.trailing && constraint_reaches_decltype(*ac.trailing))) {
+        return false;
+    }
+    NormalFormWalk w = NormalFormWalk::True;
+    if (ac.head) w = walk_normal_form_requests(*ac.head, mapping, packs, st, scope);
+    if (w == NormalFormWalk::True && ac.trailing)
+        w = walk_normal_form_requests(*ac.trailing, mapping, packs, st, scope);
+    return w == NormalFormWalk::Pending;
+}
+
 int rank_template_candidate(const Declaration& cand,
                              const std::vector<const Node*>& args,
                              SymbolTable& st,
@@ -6715,6 +6868,27 @@ int rank_template_candidate(const Declaration& cand,
     // disjunction or negation doesn't kill the whole constraint
     // unnecessarily. SFINAE-style: unsatisfied → drop the candidate
     // (kRankIncompat), no hard error.
+    // #2845 — [temp.constr.atomic]/3: the atoms are checked after
+    // substitution, and a class their `decltype` operands need complete
+    // (`fun_set<Ts...>` behind `is_same_v<fun_t<T, Ts...>, Box>`) is
+    // implicitly instantiated. Nothing else may have requested it — the
+    // constraint is reached by no request scan — and a trait folded over
+    // the still-unanswered operand commits a verdict read from no class
+    // (`__is_same(fun_t<Box>, Box)` was `false`, the candidate dropped,
+    // and `v = Box{}` bound the move assignment through the converting
+    // constructor). The request follows the NORMAL FORM
+    // (`constraint_requests_pending`): only an atom the short-circuit
+    // reaches asks, and only for a class its operand needs complete.
+    // While a request is pending the pick is UNDECIDED (no pin this
+    // round), and the round after the drain the constraint decides from
+    // the instance. A caller that cannot wait (no `undecided`
+    // out-parameter) keeps the old path.
+    if (undecided && constraint_requests_pending(cand.associated_constraints(),
+                                                 out_mapping, out_pack_mapping,
+                                                 st, scope)) {
+        *undecided = true;
+        return kRankIncompat;
+    }
     if (cand.associated_constraints()) {
         ConstraintResult cr = evaluate_associated_constraints(cand.associated_constraints(),
                                                     out_mapping,
@@ -20665,17 +20839,24 @@ struct ObjectCallRequestQueue {
         std::vector<std::pair<std::string_view, NodePtr>> mapping;
         std::vector<std::pair<std::string_view, std::vector<NodePtr>>>
             pack_mapping;
+        // #2845 — filed one level below the instance whose body raised it
+        // (#1701), so a chain of new keys meets the depth cap.
+        int depth = 1;
     };
     std::vector<Request> pending;
     std::unordered_set<std::string> seen;
+    // #2845 — the keys of `pending`, so a second request for a key not yet
+    // drained still answers "pending" (`defer_object_call_request`'s
+    // result) while one already drained does not.
+    std::unordered_set<std::string> pending_keys;
 };
 
-void defer_object_call_request(SymbolTable& st,
+bool defer_object_call_request(SymbolTable& st,
                                const Node& template_decl,
                                const SubstitutionMap& mapping,
                                const SubstitutionPackMap& pack_mapping,
                                const Declaration* outer) {
-    if (request_key_is_dependent(mapping, pack_mapping)) return;
+    if (request_key_is_dependent(mapping, pack_mapping)) return false;
     // The dedup key: the template, the enclosing instance and the
     // canonical spelling of every binding, in name order. A binding
     // the engine cannot spell has no identity to dedupe on — no
@@ -20693,28 +20874,30 @@ void defer_object_call_request(SymbolTable& st,
     key += '@';
     key += std::to_string(reinterpret_cast<std::uintptr_t>(outer));
     for (const auto& [name, node] : single) {
-        if (!node) return;
+        if (!node) return false;
         key += '|';
         key += name;
         key += '=';
-        if (!canonical::spell(*node, key, st.target_info())) return;
+        if (!canonical::spell(*node, key, st.target_info())) return false;
     }
     for (const auto& [name, elems] : packs) {
         key += '|';
         key += name;
         key += "=...";
         for (const Node* e : elems) {
-            if (!e) return;
+            if (!e) return false;
             key += ',';
-            if (!canonical::spell(*e, key, st.target_info())) return;
+            if (!canonical::spell(*e, key, st.target_info())) return false;
         }
     }
     auto& q = st.object_call_requests();
     if (!q) q = std::make_shared<ObjectCallRequestQueue>();
-    if (!q->seen.insert(key).second) return;
+    if (!q->seen.insert(key).second) return q->pending_keys.count(key) != 0;
+    q->pending_keys.insert(key);
     ObjectCallRequestQueue::Request r;
     r.template_decl = &template_decl;
     r.outer = outer;
+    r.depth = enclosing_instance_depth() + 1;
     for (const auto& [name, node] : single) {
         r.mapping.emplace_back(name, deep_copy(*node));
     }
@@ -20728,6 +20911,7 @@ void defer_object_call_request(SymbolTable& st,
                      key.c_str());
     }
     q->pending.push_back(std::move(r));
+    return true;
 }
 
 bool has_object_call_requests(SymbolTable& st) {
@@ -20742,6 +20926,7 @@ int drain_object_call_requests(SymbolTable& st,
     if (!q || q->pending.empty()) return 0;
     std::vector<ObjectCallRequestQueue::Request> batch;
     batch.swap(q->pending);
+    q->pending_keys.clear();
     const std::size_t before = registry.entries().size();
     for (const auto& r : batch) {
         SubstitutionMap mapping;
@@ -20756,7 +20941,7 @@ int drain_object_call_requests(SymbolTable& st,
         // The ONE request path — the same call the resolver's
         // `materialise_pick_with_outer` makes for an ordinary call.
         instantiate_on_demand(*r.template_decl, mapping, pack_mapping,
-                              r.outer, st, registry, diagnostics);
+                              r.outer, st, registry, diagnostics, r.depth);
     }
     return static_cast<int>(registry.entries().size() - before);
 }

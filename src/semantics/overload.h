@@ -289,7 +289,10 @@ const Declaration* call_operator_for_object_expression(
 // registry entries it added. Called by the resolve fixpoint
 // (compiler.cpp) at a point no walk iterates the registry; inference
 // itself never materialises (#854).
-void defer_object_call_request(SymbolTable& st,
+// True while the request is PENDING — recorded now, or recorded
+// earlier and not drained yet; false for a key that was drained
+// already (materialised or refused) or that has no identity.
+bool defer_object_call_request(SymbolTable& st,
                                const Node& template_decl,
                                const SubstitutionMap& mapping,
                                const SubstitutionPackMap& pack_mapping,

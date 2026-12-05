@@ -1,0 +1,13 @@
+// #2846 — an explicitly-defaulted
+// `operator==` over an int member is non-throwing, so the concept is
+// TRUE (clang agrees), even though derive_comparison_ops replaces the
+// defaulted declaration with a synthesised body that has no written
+// specification.
+struct S { int x; bool operator==(const S&) const = default; };
+template<class T> concept ne = requires(T a, T b) { { a.operator==(b) } noexcept; };
+static_assert(ne<S>);
+int main() {
+    // 50: the defaulted comparison does not throw
+    if (!ne<S>) return 50;
+    return 42;
+}

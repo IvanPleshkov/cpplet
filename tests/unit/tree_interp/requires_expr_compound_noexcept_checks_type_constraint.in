@@ -1,0 +1,16 @@
+// #2846 — `{ e } noexcept -> C;` is ONE compound requirement
+// ([expr.prim.req.compound]): its type-constraint is checked after the
+// `noexcept`. cpplet's requires-expression evaluator read `noexcept` as a
+// requirement of its own, never checked `-> isbox`, and took `isbox` for a
+// simple requirement (well-formed), so the constraint held for `int`.
+template<class T> T&& declval() noexcept;
+struct Box { int n = 0; };
+template<class U> concept isbox = __is_same(U, Box);
+template<class T> requires requires { { declval<T>() } noexcept -> isbox; }
+int f(T) { return 1; }
+int f(long) { return 2; }
+int main() {
+    // 50: isbox<int&&> is false, so the constrained f is not viable
+    if (f(1) != 2) return 50;
+    return 42;
+}

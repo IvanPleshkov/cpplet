@@ -1679,8 +1679,18 @@ int Compiler::run_pipeline(Stage stop) {
     // resolve_auto) until no new instances AND no new callsite resolutions.
     if (full_pipeline) {
         int chain_round = 0;
+        // #2845 — a round that ends with deferred requests PENDING
+        // (a constraint's `decltype` class, a #1618 `operator()`) has a
+        // reason to run again that the request itself carries: each key
+        // is raised once, ever, and is filed one level deeper than the
+        // instance whose body raised it (#1701), so a chain of NEW keys
+        // — `f<N>`'s constraint needs `C<N>`, whose body calls `f<N-1>`
+        // — climbs one level per round and stops LOUDLY at
+        // `--max-instantiation-depth`. Such rounds extend the
+        // `--max-resolve-rounds` backstop instead of spending it.
+        int request_rounds = 0;
         DeclaredTypeSweepState decl_type_sweep;   // #1618
-        for (; chain_round < max_resolve_rounds_; ++chain_round) {
+        for (; chain_round < max_resolve_rounds_ + request_rounds; ++chain_round) {
             const std::size_t entries_before = registry.entries().size();
             const std::string suffix = (chain_round > 0) ? std::to_string(chain_round + 1) : std::string();
             int inst_created = 0;
@@ -1766,11 +1776,15 @@ int Compiler::run_pipeline(Stage stop) {
             if (entries_after == entries_before && !ro_progress
                 && !auto_progress && !cap_progress
                 && !has_object_call_requests(st)) break;
+            if (has_object_call_requests(st)
+                && request_rounds < max_instantiation_depth_) {
+                ++request_rounds;
+            }
         }
-        if (chain_round == max_resolve_rounds_) {
+        if (chain_round == max_resolve_rounds_ + request_rounds) {
             diagnostics_.error({},
                 "residual instantiation/resolution loop did not converge after "
-                + std::to_string(max_resolve_rounds_)
+                + std::to_string(chain_round)
                 + " rounds (--max-resolve-rounds); refusing to continue with an"
                   " unresolved AST");
             diagnostics_.emit_to(std::cerr);

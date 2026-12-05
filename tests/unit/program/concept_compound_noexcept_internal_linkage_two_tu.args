@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_2846_static_throwing_h.cpp
+-I
+std

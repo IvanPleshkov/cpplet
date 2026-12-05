@@ -1,0 +1,6 @@
+// #2846 — a DECIDED `{ e } noexcept` requirement:
+// a noexcept member satisfies it, so the concept has a value here.
+struct S { int f() noexcept { return 1; } };
+template<class T> concept nf = requires(T t) { { t.f() } noexcept; };
+static_assert(nf<S>);
+int main() { return 42; }

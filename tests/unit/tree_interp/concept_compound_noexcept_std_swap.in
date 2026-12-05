@@ -1,0 +1,11 @@
+// #2846 — `std::swap(a, b)` on ints is
+// noexcept; the std/ overload set holding conditional / throwing
+// declarations of the name must not flip the requirement.
+#include <utility>
+template<class T> concept ns = requires(T& a, T& b) { { std::swap(a, b) } noexcept; };
+static_assert(ns<int>);
+int main() {
+    // 50: swap of ints is noexcept
+    if (!ns<int>) return 50;
+    return 42;
+}

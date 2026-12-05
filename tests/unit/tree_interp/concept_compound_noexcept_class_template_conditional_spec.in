@@ -1,0 +1,15 @@
+// #2846 — a class-template member whose
+// conditional exception specification names T: W<int>::f is noexcept
+// (sizeof(int) < 8). The instance's copy does not carry the deferred
+// specification, so the requirement must not read "no specification"
+// off it and decide "throws".
+template<class T> struct W { void f() noexcept(sizeof(T) < 8) {} };
+template<class T> concept nf = requires(T t) { { t.f() } noexcept; };
+static_assert(nf<W<int>>);
+int main() {
+    W<int> w;
+    w.f();
+    // 50: W<int>::f is noexcept
+    if (!nf<W<int>>) return 50;
+    return 42;
+}

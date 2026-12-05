@@ -1,0 +1,25 @@
+// #2846 — non-template functions whose
+// conditional exception specification is a constant true expression.
+// The parser keeps no NoexceptSpec for these spellings, so "no recorded
+// specification" must not be read as "potentially-throwing": every
+// concept below is TRUE (clang agrees).
+#include <type_traits>
+constexpr int N = 1;
+void a() noexcept(N > 0) {}
+void b() noexcept(1 + 1 == 2) {}
+void c() noexcept(std::is_integral<int>::value) {}
+template<class T> concept na = requires { { a() } noexcept; };
+template<class T> concept nb = requires { { b() } noexcept; };
+template<class T> concept nc = requires { { c() } noexcept; };
+static_assert(na<int>);
+static_assert(nb<int>);
+static_assert(nc<int>);
+int main() {
+    // 50: noexcept(N > 0)
+    if (!na<int>) return 50;
+    // 51: noexcept(1 + 1 == 2)
+    if (!nb<int>) return 51;
+    // 52: noexcept(std::is_integral<int>::value)
+    if (!nc<int>) return 52;
+    return 42;
+}

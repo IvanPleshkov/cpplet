@@ -1,0 +1,40 @@
+// #2845 — std/variant's FUN(T_i) shape: a constraint that reads its
+// type through an alias template whose pattern is a `decltype` over a
+// member call on a class-template specialisation nothing else names.
+// [temp.constr.atomic]/3 + [temp.inst]/2-3: the class is instantiated
+// when the constraint is checked. cpplet folded `__is_same(fun_t<Box>,
+// Box)` with no `fun_set<Box>` instance, committed `false`, dropped the
+// converting `operator=(T&&)` and bound `operator=(V&&)` through the
+// converting constructor — unless something earlier happened to
+// instantiate `fun_set<Box>` (an instantiation-order dependence).
+template<class T> T&& declval();
+template<class T, class U> struct same { static constexpr bool value = __is_same(T, U); };
+struct Box { int n = 0; };
+struct Other { int k = 0; };
+
+template<class S> struct fun_set { S fun(S); };
+template<class T>
+using fun_t = decltype(declval<fun_set<T>&>().fun(declval<T>()));
+
+struct V {
+    int which = 0;
+    V() {}
+    template<class T> V(T&&) : which(2) {}
+    V& operator=(V&& o) { which = 10 + o.which; return *this; }
+    template<class T> requires same<fun_t<T>, Box>::value
+    V& operator=(T&&) { which = 7; return *this; }
+};
+
+int f(long) { return 1; }
+template<class T> requires __is_same(fun_t<T>, Other)
+int f(T&&) { return 3; }
+
+int main() {
+    V p;
+    p = Box{3};
+    // 50: the constrained converting operator= must win (exact match)
+    if (p.which != 7) return 50;
+    // 51: a function template whose constraint needs fun_set<Other>
+    if (f(Other{}) != 3) return 51;
+    return 42;
+}

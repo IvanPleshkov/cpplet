@@ -1,0 +1,14 @@
+// #2846 — `{ E } noexcept` is never
+// answered from the NAME: h(int) is noexcept, and an unrelated throwing
+// overload h(double) must not make the call that picks h(int)
+// potentially-throwing. (`!C<double>` is not asserted: a call is not
+// decided false until the parser records exception specifications.)
+void h(int) noexcept {}
+void h(double) {}
+template<class T> concept C = requires(T t) { { h(t) } noexcept; };
+static_assert(C<int>);
+int main() {
+    // 50: the int call picks the noexcept overload
+    if (!C<int>) return 50;
+    return 42;
+}

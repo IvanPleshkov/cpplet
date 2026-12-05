@@ -64,6 +64,8 @@ void set_instantiation_depth_cap(int cap) {
 
 bool instantiation_depth_exceeded() { return g_instantiation_depth_exceeded; }
 
+int enclosing_instance_depth() { return g_enclosing_instance_depth; }
+
 EnclosingInstanceDepth::EnclosingInstanceDepth(int depth)
     : prev_(g_enclosing_instance_depth) {
     if (depth > g_enclosing_instance_depth) g_enclosing_instance_depth = depth;
@@ -5452,6 +5454,168 @@ void request_decltype_operand_classes(const Node& tree, SymbolTable& st) {
         }
     };
     for (const Node* r : roots) walk(*r);
+}
+
+// #2845 — see instantiate.h.
+namespace {
+// The alias TEMPLATE a template-id's head names, when its pattern
+// computes the type through a `decltype` (null otherwise).
+const Node* decltype_alias_template_of(const Node& n, const Node** pattern) {
+    if (n.kind != NodeKind::TemplateId || n.children.size() < 2
+        || !n.children[0] || !n.children[1]
+        || n.children[1]->kind != NodeKind::TemplateArgList) {
+        return nullptr;
+    }
+    const Node& head = *n.children[0];
+    const Declaration* hd = head.resolved_decl;
+    if (!hd && head.kind == NodeKind::QualifiedName && !head.children.empty()
+        && head.children.back()) {
+        hd = head.children.back()->resolved_decl;
+    }
+    const Node* td = hd ? hd->template_decl_node : nullptr;
+    const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;
+    if (!td || td->kind != NodeKind::TemplateDecl || !wrapped
+        || wrapped->kind != NodeKind::UsingAliasDecl
+        || wrapped->children.size() < 2 || !wrapped->children[1]
+        || !subtree_has_decltype(*wrapped->children[1])) {
+        return nullptr;
+    }
+    if (pattern) *pattern = wrapped->children[1].get();
+    return td;
+}
+
+// The class template-id a type names once references, cv and (for `->`)
+// one pointer level are peeled; null otherwise.
+const Node* class_tid_of_type(const Node* t, bool peel_pointer) {
+    while (t) {
+        if (t->kind == NodeKind::ReferenceType
+            || t->kind == NodeKind::QualifiedType) {
+            t = t->children.empty() ? nullptr : t->children[0].get();
+        } else if (peel_pointer && t->kind == NodeKind::PointerType) {
+            peel_pointer = false;
+            t = t->children.empty() ? nullptr : t->children[0].get();
+        } else {
+            break;
+        }
+    }
+    return (t && t->kind == NodeKind::TemplateId) ? t : nullptr;
+}
+}  // namespace
+
+bool constraint_reaches_decltype(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    if (decltype_alias_template_of(n, nullptr)) return true;
+    for (const auto& c : n.children) {
+        if (c && constraint_reaches_decltype(*c)) return true;
+    }
+    return false;
+}
+
+bool request_constraint_decltype_classes(const Node& tree, SymbolTable& st,
+                                         const Scope* scope) {
+    const InstanceRegistry* registry = st.instance_registry();
+    if (!registry) return false;
+    bool pending = false;
+    std::vector<NodePtr> owned;   // alias expansions and inferred types
+    constexpr int kMaxAliasDepth = 8;
+    // A class whose COMPLETENESS the operand needs: request its instance.
+    auto need = [&](const Node& tid) {
+        if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]
+            || tid.children[1]->kind != NodeKind::TemplateArgList
+            || !args_are_concrete(*tid.children[1])) {
+            return;
+        }
+        const Node& head = *tid.children[0];
+        const Declaration* hd = head.resolved_decl;
+        if (!hd && head.kind == NodeKind::QualifiedName
+            && !head.children.empty() && head.children.back()) {
+            hd = head.children.back()->resolved_decl;
+        }
+        const Node* td = hd ? hd->template_decl_node : nullptr;
+        const Node* wrapped = td ? template_wrapped_decl(*td) : nullptr;
+        if (!td || td->kind != NodeKind::TemplateDecl || !wrapped
+            || wrapped->kind != NodeKind::ClassDecl) {
+            return;
+        }
+        owned.push_back(deep_copy(tid));   // build_mapping fills defaults in place
+        SubstitutionMap mapping;
+        SubstitutionPackMap pack_mapping;
+        if (build_mapping(*td, *owned.back(), mapping, pack_mapping, st)
+            && !find_existing_instance(*td, mapping, pack_mapping, nullptr, st,
+                                       *registry)
+            && defer_object_call_request(st, *td, mapping, pack_mapping,
+                                         nullptr)) {
+            pending = true;
+        }
+    };
+    auto need_type_of = [&](const Node& expr, const Scope* sc, bool peel_ptr) {
+        UnevaluatedOperandScope unevaluated(sc);
+        NodePtr ty = infer_type(expr, st, sc, registry);
+        if (!ty) return;
+        owned.push_back(std::move(ty));
+        if (const Node* tid = class_tid_of_type(owned.back().get(), peel_ptr)) {
+            need(*tid);
+        }
+    };
+    std::function<void(const Node&, bool, int, const Scope*)> walk =
+        [&](const Node& n, bool in_decltype, int alias_depth, const Scope* sc) {
+        if (n.kind == NodeKind::DecltypeExpr) in_decltype = true;
+        const Node* pattern = nullptr;
+        if (alias_depth < kMaxAliasDepth && n.children.size() >= 2
+            && n.children[1] && args_are_concrete(*n.children[1])) {
+            if (const Node* td = decltype_alias_template_of(n, &pattern)) {
+                // The substituted pattern, walked in the alias's own
+                // scope (the arm-A rule of `scan_for_requests`).
+                SubstitutionMap mapping;
+                SubstitutionPackMap pack_mapping;
+                owned.push_back(deep_copy(n));
+                if (build_mapping(*td, *owned.back(), mapping, pack_mapping, st)) {
+                    SubstitutionResult sub = substitute(*pattern, mapping,
+                                                        pack_mapping, st.target_info());
+                    if (sub.ok && sub.tree) {
+                        const Scope* def = st.scope_for(td);
+                        if (!def) def = st.scope_for(template_wrapped_decl(*td));
+                        owned.push_back(std::move(sub.tree));
+                        walk(*owned.back(), in_decltype, alias_depth + 1,
+                             def ? def : sc);
+                    }
+                }
+            }
+        }
+        if (in_decltype) {
+            // [temp.inst]/2–3: only an operand that needs the class
+            // COMPLETE instantiates it — a member access on an object of
+            // that type, a name qualified by it, `sizeof` of it. A
+            // pointer or reference to it, or a mention as a template
+            // argument, does not.
+            if (n.kind == NodeKind::MemberAccess && !n.children.empty()
+                && n.children[0]) {
+                need_type_of(*n.children[0], sc,
+                             n.punct_id == PunctuatorId::Arrow);
+            } else if (n.kind == NodeKind::QualifiedName) {
+                for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
+                    if (n.children[i]
+                        && n.children[i]->kind == NodeKind::TemplateId) {
+                        need(*n.children[i]);
+                    }
+                }
+            } else if (n.kind == NodeKind::SizeofType && !n.children.empty()
+                       && n.children[0]) {
+                if (const Node* tid = class_tid_of_type(n.children[0].get(),
+                                                        false)) {
+                    need(*tid);
+                }
+            } else if (n.kind == NodeKind::SizeofExpr && !n.children.empty()
+                       && n.children[0]) {
+                need_type_of(*n.children[0], sc, false);
+            }
+        }
+        for (const auto& c : n.children) {
+            if (c) walk(*c, in_decltype, alias_depth, sc);
+        }
+    };
+    walk(tree, false, 0, scope);
+    return pending;
 }
 
 namespace {

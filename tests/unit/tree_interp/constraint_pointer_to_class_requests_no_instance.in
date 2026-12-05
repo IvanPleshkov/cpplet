@@ -1,0 +1,19 @@
+// short-circuit: second conjunct must NOT be substituted ([temp.constr.op]/3),
+// so bad<int> must never be instantiated. And a pointer-only use needs no
+// complete class.
+template<class T> T&& declval();
+template<class T> struct bad { static_assert(sizeof(T) == 0, "bad instantiated"); T fun(T); };
+template<class T>
+using bad_t = decltype(declval<bad<T>&>().fun(declval<T>()));
+template<class T> requires (sizeof(T) > 100) && __is_same(bad_t<T>, T)
+int f(T) { return 1; }
+int f(long) { return 2; }
+template<class T> requires __is_same(decltype(static_cast<bad<T>*>(nullptr)), bad<T>*)
+int g(T) { return 3; }
+int g(long) { return 4; }
+int main() {
+
+    // 51: `bad<int>*` needs no complete `bad<int>`; the template wins
+    if (g(1) != 3) return 51;
+    return 42;
+}

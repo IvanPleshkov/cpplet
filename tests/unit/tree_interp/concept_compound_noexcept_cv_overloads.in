@@ -1,0 +1,11 @@
+// #2846 — cv-overloaded member: the
+// non-const f is noexcept, the const f throws; a non-const receiver's
+// requirement must not read the const overload.
+struct S { void f() noexcept {} void f() const {} };
+template<class T> concept nf = requires(T t) { { t.f() } noexcept; };
+static_assert(nf<S>);
+int main() {
+    // 50: a non-const receiver picks the noexcept f
+    if (!nf<S>) return 50;
+    return 42;
+}

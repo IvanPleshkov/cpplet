@@ -1,0 +1,26 @@
+// #2846 — `{ E } noexcept;` is DECIDED, so a concept over it has a
+// value in every context that needs one (static_assert, if constexpr, a
+// constexpr variable): true for a call of a noexcept member, FALSE for
+// a throw-expression. (A call of a member declared `noexcept(false)` or
+// with no specification is not decided false yet: the parser records
+// neither — left to the exception-specification parser fix.)
+struct S { int f() noexcept { return 1; } };
+template<class T> concept nf = requires(T t) { { t.f() } noexcept; };
+template<class T> concept ng = requires(T t) { { throw t } noexcept; };
+static_assert(nf<S>);
+static_assert(!ng<S>);
+template<class T> int ce(T) { if constexpr (nf<T>) return 42; else return 50; }
+template<class T> int cg(T) { if constexpr (ng<T>) return 50; else return 42; }
+constexpr bool b = nf<S>;
+constexpr bool bg = ng<S>;
+int main() {
+    // 50: if constexpr over the noexcept member's requirement
+    if (ce(S{}) != 42) return 50;
+    // 51: a constexpr variable over it
+    if (!b) return 51;
+    // 52: a throw-expression is potentially-throwing
+    if (cg(S{}) != 42) return 52;
+    // 53: a constexpr variable over the throwing one
+    if (bg) return 53;
+    return 42;
+}

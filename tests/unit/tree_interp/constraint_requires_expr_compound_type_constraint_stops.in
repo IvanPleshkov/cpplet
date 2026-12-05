@@ -1,0 +1,16 @@
+// compound -> concept false stops the walk
+template<class T> T&& declval();
+struct Box { int n = 0; static constexpr int value = 1; };
+template<class T> struct bad { static_assert(sizeof(T) == 0, "bad instantiated"); T fun(T); };
+template<class T> using bad_t = decltype(declval<bad<T>&>().fun(declval<T>()));
+template<class S> struct fun_set { S fun(S); static constexpr S value{}; int* self(); };
+template<class T> using fun_t = decltype(declval<fun_set<T>&>().fun(declval<T>()));
+template<class U> concept isbox = __is_same(U, Box);
+template<class T> requires requires { { declval<T>() } -> isbox; typename bad_t<T>; }
+int f(T) { return 1; }
+int f(long) { return 2; }
+int main() {
+    // 50: the compound requirement fails its type-constraint, so bad_t<int> is never checked
+    if (f(1) != 2) return 50;
+    return 42;
+}

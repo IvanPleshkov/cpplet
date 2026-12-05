@@ -564,6 +564,27 @@ NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st);
 // path); the round after, the operand answers and the candidate ranks.
 void request_decltype_operand_classes(const Node& tree, SymbolTable& st);
 
+// #2845 — the same rule for ONE SUBSTITUTED constraint ATOM
+// ([temp.constr.atomic]/3: an atom is checked after substitution, and
+// the classes its `decltype` operands need COMPLETE are instantiated,
+// [temp.inst]/2–3). The caller walks the normal form and asks only of
+// an atom the short-circuit actually reaches ([temp.constr.op]/3–4).
+// An atom names the `decltype` mostly THROUGH an alias template
+// (`is_same_v<fun_t<T, Ts...>, Box>` with `fun_t =
+// decltype(declval<fun_set<Ts...>&>().fun(declval<T>()))`), so every
+// concrete alias-template id whose pattern holds a `decltype` is
+// expanded (bounded) and walked in the alias's scope. Completeness is
+// needed by a member access on an object of the class (`.`, `->`), a
+// name qualified by it, and `sizeof` — never by a pointer / reference
+// to it or a mention as a template argument. A class with no instance
+// is requested through the deferred door; true when such a request is
+// still PENDING (the atom cannot be decided before the next round).
+bool request_constraint_decltype_classes(const Node& atom, SymbolTable& st,
+                                         const Scope* scope);
+// Cheap pre-check (unsubstituted): does the constraint hold a
+// `decltype`, directly or through an alias template's pattern?
+bool constraint_reaches_decltype(const Node& constraint);
+
 
 // On-demand materialisation of a single template instance from a
 // known (TemplateDecl, SubstitutionMap). Returns the concrete
@@ -599,6 +620,9 @@ void set_instantiation_depth_cap(int cap);
 // resolve fixpoints stop on it (that chain can only re-request the same
 // refused instance every pass — compiler.cpp run_pipeline).
 bool instantiation_depth_exceeded();
+// #2845 — the depth of the instance whose BODY is being resolved now (0 at
+// namespace scope): a deferred request filed later keeps it (+1).
+int enclosing_instance_depth();
 class EnclosingInstanceDepth {
 public:
     explicit EnclosingInstanceDepth(int depth);

@@ -1,0 +1,14 @@
+// #2846 — an UNRELATED class's throwing
+// member of the same name does not make `t.f()` on S potentially-
+// throwing (the name-keyed index of #2701 would).
+struct A { void f() {} };
+struct S { void f() noexcept {} };
+template<class T> concept nf = requires(T t) { { t.f() } noexcept; };
+static_assert(nf<S>);
+int main() {
+    A a;
+    a.f();
+    // 50: S's own f is noexcept
+    if (!nf<S>) return 50;
+    return 42;
+}

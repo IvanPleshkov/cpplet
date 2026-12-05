@@ -1,0 +1,13 @@
+// #2846 — TU 2 has its own noexcept
+// internal-linkage h; TU 1's throwing `static void h()`
+// (aux_2846_static_throwing_h.cpp) is invisible here and must not flip
+// the concept evaluated in this TU.
+static void h() noexcept {}
+int tu1();
+template<class T> concept C = requires(T t) { { h() } noexcept; };
+static_assert(C<int>);
+int main() {
+    // 50: this TU's h is noexcept
+    if (!C<int>) return 50;
+    return 42 + tu1();
+}

@@ -1,0 +1,11 @@
+// #2846 — an explicitly-defaulted copy
+// assignment is implicitly noexcept here (S has no members) though it
+// carries no written specification: never "known throwing".
+struct S { S& operator=(const S&) = default; };
+template<class T> concept na = requires(T a, T b) { { a.operator=(b) } noexcept; };
+static_assert(na<S>);
+int main() {
+    // 50: the defaulted operator= does not throw
+    if (!na<S>) return 50;
+    return 42;
+}

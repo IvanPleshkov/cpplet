@@ -1,0 +1,13 @@
+// #2846 — `std::swap` on std::string is
+// noexcept. Its specification `noexcept(noexcept(x.swap(y)))` reaches
+// the requirement already folded by the name-keyed `noexcept(E)`
+// operator (#2701), so it must stay undecided, never "throws".
+#include <string>
+#include <utility>
+template<class T> concept sw = requires(T& a, T& b) { { std::swap(a, b) } noexcept; };
+static_assert(sw<std::string>);
+int main() {
+    // 50: swapping strings is noexcept
+    if (!sw<std::string>) return 50;
+    return 42;
+}

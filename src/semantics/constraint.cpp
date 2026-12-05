@@ -560,6 +560,38 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
     return a_subsumes_b && !b_subsumes_a;
 }
 
+// #2845 — see constraint.h. The sibling layout is the one
+// `eval_requires_expr` below consumes (its header comment lists it).
+std::size_t requirement_extent(const Node& body, std::size_t i) {
+    const std::size_t size = body.children.size();
+    if (i >= size) return 0;
+    const Node* c = body.children[i].get();
+    if (c && c->kind == NodeKind::TokenKw
+        && (c->keyword_id == KeywordId::Typename
+            || c->keyword_id == KeywordId::Requires)) {
+        return i + 1 < size ? 2 : 1;
+    }
+    if (c && c->kind == NodeKind::Block) {
+        std::size_t j = i + 1;
+        if (j < size && body.children[j]
+            && body.children[j]->kind == NodeKind::TokenKw
+            && body.children[j]->keyword_id == KeywordId::Noexcept) {
+            ++j;
+        }
+        if (j < size && body.children[j]
+            && body.children[j]->kind == NodeKind::TokenPunct
+            && body.children[j]->punct_id == PunctuatorId::Arrow) {
+            ++j;
+            if (j < size && body.children[j]
+                && body.children[j]->kind == NodeKind::ExprStmt) {
+                ++j;
+            }
+        }
+        return j - i;
+    }
+    return 1;
+}
+
 namespace {
 
 ConstraintResult eval_concept_id(const Node& tid,
@@ -747,6 +779,26 @@ ConstraintResult check_compound_result_type(const Node& expr,
     SubstitutionPackMap empty_p;
     ConstraintResult cr = eval_concept_id(*tid, empty_m, empty_p, st, scope);
     return cr;
+}
+
+// #2846 — [expr.prim.req.compound]/1.2: `{ E } noexcept` is not
+// satisfied when the substituted E is potentially-throwing. Answered
+// TRUE ("known throwing") only for a throw-expression. A CALL is never
+// decided here, even when its one callee is pinned: the parser keeps no
+// trace of a literal `noexcept(false)` / `noexcept(0)` and drops every
+// multi-token `noexcept(<expr>)` condition (absorb_exception_spec,
+// rule_helpers.h), so a function with no recorded specification may
+// still have been declared non-throwing, and the name-keyed
+// NoexceptIndex the `noexcept(E)` operator folds with (#2701) would
+// flip calls over an unrelated declaration of the same name. Anything
+// but a throw-expression keeps the requirement satisfied.
+bool compound_operand_known_throwing(const Node& expr) {
+    const Node* e = &expr;
+    while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    return e->kind == NodeKind::ThrowExpr;
 }
 
 // Walk a RequiresExpr's body. The body is a flat Block of sibling
@@ -1688,8 +1740,14 @@ ConstraintResult eval_requires_expr(const Node& re,
         return well_formed(*sub.tree);
     };
 
-    std::size_t i = 0;
-    while (i < body.children.size()) {
+    // #2846 — the body's siblings are read one REQUIREMENT at a
+    // time, as `requirement_extent` groups them: the same splitter the
+    // overload picker's normal-form request walk uses, so the two can
+    // never disagree about where a requirement ends (`{ e } noexcept ->
+    // C` used to leave `-> C` unchecked and read `C` as a simple
+    // requirement of its own).
+    for (std::size_t i = 0, n = 0; i < body.children.size(); i += n) {
+        n = requirement_extent(body, i);
         const Node* c = body.children[i].get();
 
         // `typename Type;` — type requirement. Substitute the type
@@ -1703,9 +1761,8 @@ ConstraintResult eval_requires_expr(const Node& re,
         // QualifiedName regardless of whether the inner name exists.
         if (c->kind == NodeKind::TokenKw
             && c->keyword_id == KeywordId::Typename) {
-            ++i;
-            if (i >= body.children.size()) return {false, c};
-            const Node* next = body.children[i].get();
+            if (n < 2) return {false, c};
+            const Node* next = body.children[i + 1].get();
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 const Node& type_expr = *next->children[0];
                 SubstitutionResult sub = substitute(type_expr, mapping,
@@ -1799,7 +1856,6 @@ ConstraintResult eval_requires_expr(const Node& re,
                     }
                 }
             }
-            ++i;
             continue;
         }
 
@@ -1807,16 +1863,14 @@ ConstraintResult eval_requires_expr(const Node& re,
         // the constraint evaluator on the inner expression.
         if (c->kind == NodeKind::TokenKw
             && c->keyword_id == KeywordId::Requires) {
-            ++i;
-            if (i >= body.children.size()) return {false, c};
-            const Node* next = body.children[i].get();
+            if (n < 2) return {false, c};
+            const Node* next = body.children[i + 1].get();
             if (next->kind == NodeKind::ExprStmt && !next->children.empty()) {
                 ConstraintResult cr = evaluate_constraint(
                     *next->children[0], mapping, pack_mapping, st, scope);
                 if (!cr.satisfied) return {false, next, cr.undecided};
                 if (cr.undecided) req_undecided = true;
             }
-            ++i;
             continue;
         }
 
@@ -1833,30 +1887,41 @@ ConstraintResult eval_requires_expr(const Node& re,
             if (expr_inner && !check_substitute_ok(*expr_inner)) {
                 return {false, c};
             }
-            ++i;
-            // Trailing `->` and `ExprStmt(Concept-id)` if present.
-            // A bare `{ expr };` without an arrow falls through here
-            // as a one-sibling compound-degenerate form.
-            if (i < body.children.size()) {
-                const Node* arrow = body.children[i].get();
-                if (arrow->kind == NodeKind::TokenPunct
-                    && arrow->punct_id == PunctuatorId::Arrow) {
-                    ++i;
-                    if (i < body.children.size()
-                        && body.children[i]->kind == NodeKind::ExprStmt
-                        && !body.children[i]->children.empty()) {
-                        const Node& concept_ref =
-                            *body.children[i]->children[0];
-                        if (expr_inner) {
-                            const ConstraintResult result = check_compound_result_type(
-                                *expr_inner, concept_ref, mapping, pack_mapping,
-                                st, eval_scope);
-                            if (!result.satisfied)
-                                return {false, body.children[i].get(), result.undecided};
-                            req_undecided |= result.undecided;
-                        }
-                        ++i;
-                    }
+            // The unit's other parts (`requirement_extent`): an optional
+            // `noexcept`, then an optional `-> type-constraint`. A bare
+            // `{ expr };` is a one-sibling unit.
+            std::size_t k = i + 1;
+            if (k < i + n && body.children[k]
+                && body.children[k]->kind == NodeKind::TokenKw
+                && body.children[k]->keyword_id == KeywordId::Noexcept) {
+                // [expr.prim.req.compound]/1.2: E must not be
+                // potentially-throwing. FALSE only for a throw-expression
+                // (`compound_operand_known_throwing`); otherwise
+                // satisfied, as before (#2701 and the exception-spec
+                // parser gaps own the general case).
+                SubstitutionResult sub_e = expr_inner
+                    ? substitute(*expr_inner, mapping, pack_mapping, st.target_info())
+                    : SubstitutionResult{};
+                if (sub_e.ok && sub_e.tree
+                    && compound_operand_known_throwing(*sub_e.tree)) {
+                    return {false, body.children[k].get()};
+                }
+                ++k;
+            }
+            if (k < i + n && body.children[k]
+                && body.children[k]->kind == NodeKind::TokenPunct
+                && body.children[k]->punct_id == PunctuatorId::Arrow) {
+                ++k;
+                if (k < i + n && body.children[k]
+                    && body.children[k]->kind == NodeKind::ExprStmt
+                    && !body.children[k]->children.empty() && expr_inner) {
+                    const Node& concept_ref = *body.children[k]->children[0];
+                    const ConstraintResult result = check_compound_result_type(
+                        *expr_inner, concept_ref, mapping, pack_mapping,
+                        st, eval_scope);
+                    if (!result.satisfied)
+                        return {false, body.children[k].get(), result.undecided};
+                    req_undecided |= result.undecided;
                 }
             }
             continue;
@@ -1870,7 +1935,6 @@ ConstraintResult eval_requires_expr(const Node& re,
                 }
             }
         }
-        ++i;
     }
     return {true, nullptr, req_undecided};
 }

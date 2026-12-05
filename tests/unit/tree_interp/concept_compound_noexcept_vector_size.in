@@ -1,0 +1,10 @@
+// #2846 — `t.size()` on a const
+// `vector<int>` is noexcept.
+#include <vector>
+template<class T> concept sz = requires(const T& t) { { t.size() } noexcept; };
+static_assert(sz<std::vector<int>>);
+int main() {
+    // 50: vector::size is noexcept
+    if (!sz<std::vector<int>>) return 50;
+    return 42;
+}
