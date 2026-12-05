@@ -204,16 +204,15 @@ bool GuestMemory::byte_repr(const ::target::Target& tg, TypePtr t) {
 
 GuestAddr GuestMemory::allocate(std::uint64_t size, std::uint64_t align,
                                 mem::BlockKind kind, TypePtr alloc_type) {
-    mem::Address a = 0;
+    mem::Block* b = nullptr;
     try {
-        a = space_.allocate(size, align, kind);
+        b = space_.allocate_block(size, align, kind);
     } catch (const mem::MemoryFault& f) {
         throw std::runtime_error("cps-interp: " + f.what);
     }
-    mem::Block* b = space_.block_at(a);
     b->alloc_type = alloc_type;
     GuestAddr g;
-    g.addr = a;
+    g.addr = b->base;
     g.prov = b->id;
     return g;
 }
@@ -1193,7 +1192,9 @@ void GuestMemory::drop_prov_slow(mem::Block& b, std::uint64_t off, std::uint64_t
 }
 
 void GuestMemory::release(GuestAddr base) {
-    space_.release(base.addr);
+    // Its provenance lets a frame skip the lookup by address (#2857);
+    // the result is `release(base.addr)`'s either way.
+    space_.release(base.addr, base.prov);
 }
 
 // ---- #2300 T7c — class objects in bytes ---------------------------------

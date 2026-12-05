@@ -190,7 +190,16 @@ public:
 
     Address allocate(std::uint64_t size, std::uint64_t align,
                      BlockKind kind) override;
+    // `allocate`, answering the new block itself (what `block_at` of the
+    // returned address would answer) — no second lookup by address.
+    Block* allocate_block(std::uint64_t size, std::uint64_t align,
+                          BlockKind kind);
     void release(Address base) override;
+    // `release(base)`, with the provenance the caller holds for it as a
+    // hint: when it names the live FRAME block at `base`, that block is
+    // released without a lookup by address (#2857). Any other case is
+    // `release(base)` itself.
+    void release(Address base, ProvId hint);
     Resolved resolve(Address a, ProvId prov, std::uint64_t len,
                      std::uint64_t align, Access acc) override;
 
@@ -240,7 +249,21 @@ private:
     std::vector<std::unique_ptr<Block>> slots_;
     std::vector<std::uint32_t> generation_;
     std::vector<std::uint32_t> free_slots_;
-    std::map<Address, std::uint32_t> by_base_;   // live + quarantined blocks
+    // Live + quarantined blocks, by base — and (#2857) the range of every
+    // frame waiting in the frame cache, mapped to `kCachedFrame`: a
+    // released frame's entry is not erased but parked, and the next frame
+    // taking that range from the cache reuses the entry in place (no node
+    // allocation, no rebalancing per call). Such an entry stands for NO
+    // block: every reader treats it as absent (`block_containing`,
+    // `block_at`, `release`), which answers what the map without it
+    // would — its range is the cache's alone, so no block overlaps it.
+    using ByBase = std::map<Address, std::uint32_t>;
+    static constexpr std::uint32_t kCachedFrame = 0xffffffffu;
+    ByBase by_base_;
+    // The `by_base_` entry of the live frame in each slot (valid only
+    // while that slot holds a live `Frame` block).
+    std::vector<ByBase::iterator> frame_entry_;
+    void release_frame(std::uint32_t slot, Block* b, ByBase::iterator it);
     struct Quarantined { std::uint32_t slot; };
     std::vector<Quarantined> quarantine_;        // FIFO (head index below)
     std::size_t quarantine_head_ = 0;
@@ -257,7 +280,16 @@ private:
     // through its provenance; one without provenance (an integer cast
     // back) may name a later frame at the same address, as on hardware.
     // The block records themselves are pooled, keeping their buffers.
-    std::map<std::uint64_t, std::vector<Address>> frame_cache_;
+    // #2857 — each cached range is held as its parked `by_base_` entry
+    // (the address is its key), and the per-length stacks are indexed by
+    // `body / min_align` (body = reserved - guard) for the usual frame
+    // sizes, by a map above that: the same stacks, no tree walk per call.
+    using FrameStack = std::vector<ByBase::iterator>;
+    static constexpr std::uint64_t kFrameCacheDirect = 1024;
+    std::vector<FrameStack> frame_cache_small_;
+    std::map<std::uint64_t, FrameStack> frame_cache_big_;
+    // The stack for frames of `reserved` length; null if none was made.
+    FrameStack* frame_stack(std::uint64_t reserved, bool create);
     std::vector<std::unique_ptr<Block>> block_pool_;
     Block* take_block(std::uint32_t slot);
 };

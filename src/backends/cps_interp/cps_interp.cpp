@@ -309,6 +309,53 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
     return false;
 }
 
+// #2857 — a set of the few keys one activation records (`Env::live`,
+// `Env::constructed`): membership and size only — nothing iterates it,
+// so no order of its elements can reach any output. Kept flat (an
+// unsorted vector, linear search) while it is small, so an activation
+// that binds a handful of objects allocates once at most instead of a
+// hash node (and a bucket array) per insert; past `kFlatMax` keys it
+// moves into a hash set, so a function with many bound objects never
+// pays a linear search per question.
+template <class K, class Hash>
+class SmallKeySet {
+public:
+    std::size_t size() const { return big_ ? big_->size() : flat_.size(); }
+    std::size_t count(const K& k) const {
+        if (big_) return big_->count(k);
+        for (const K& x : flat_)
+            if (x == k) return 1;
+        return 0;
+    }
+    void insert(const K& k) {
+        if (big_) { big_->insert(k); return; }
+        if (count(k)) return;
+        if (flat_.size() < kFlatMax) { flat_.push_back(k); return; }
+        big_.reset(new std::unordered_set<K, Hash>(flat_.begin(), flat_.end()));
+        big_->insert(k);
+        flat_.clear();
+    }
+    void erase(const K& k) {
+        if (big_) { big_->erase(k); return; }
+        for (std::size_t i = 0; i < flat_.size(); ++i)
+            if (flat_[i] == k) {
+                flat_[i] = flat_.back();
+                flat_.pop_back();
+                return;
+            }
+    }
+private:
+    static constexpr std::size_t kFlatMax = 16;
+    std::vector<K> flat_;
+    std::unique_ptr<std::unordered_set<K, Hash>> big_;
+};
+struct VarIndexHash {
+    std::size_t operator()(const std::pair<const Variable*, int>& p) const {
+        return std::hash<const Variable*>()(p.first)
+               ^ (std::hash<int>()(p.second) * 0x9e3779b97f4a7c15ull);
+    }
+};
+
 struct Env {
     // #2300 T7e — the variables of this activation that are BOUND: a class
     // object whose declaration (or construction) was reached, a local
@@ -321,7 +368,7 @@ struct Env {
     // built yet is lent its destination (`collect_lends`). Every variable
     // is BYTES since T7e (its frame slot, `Variable::frame_offset`): this
     // set is what is left of the old `vars` map of host cells (its keys).
-    std::unordered_set<const Variable*> live;
+    SmallKeySet<const Variable*, std::hash<const Variable*>> live;
     // [except.ctor]/2 (#696) — slots (local, flat element index) whose
     // constructor call ran to completion in THIS activation. A
     // scope-exit destructor statement stamped with a slot
@@ -331,7 +378,7 @@ struct Env {
     // Per activation, so recursion cannot see an inner call's
     // progress; a Block clears its own cleanup's slots on entry so a
     // loop starts each iteration from "nothing constructed".
-    std::set<std::pair<const Variable*, int>> constructed;
+    SmallKeySet<std::pair<const Variable*, int>, VarIndexHash> constructed;
     // #2300 T7d-3 — the CONSTRUCTION CONTEXT (Q4 a) of a constructor or
     // destructor running on a byte object: the class and address of the
     // complete object under construction / destruction. Its own class and
@@ -1015,6 +1062,11 @@ public:
 private:
     std::vector<Env> envs_;
     std::vector<Ctrl> ctrl_;
+    // #2857 — emptied argument vectors of calls already entered, kept
+    // with their capacity for the next call's `KCallArg` (one host
+    // allocation per call less). Contents never survive: each is
+    // cleared before it is parked here.
+    std::vector<std::vector<Value>> arg_pool_;
     // #2300 T7c-2c — the result address a constructing store into bytes
     // lends to a by-value CALL its initializer makes (`collect_lends`): the
     // call's activation, when it begins at `depth` (`arm_result_lend`),
@@ -3179,6 +3231,17 @@ private:
     bool try_intrinsic(const Function& fn, const std::vector<Value>& args,
                        Value& out) {
         const std::string_view nm = fn.name;
+        // #2857 — every name tested below begins with "__" (`__cpplet_…`,
+        // `__builtin_…`); the one other test is the allocation-function
+        // predicate. Any other function is answered by those two checks
+        // alone, without the chain of name compares.
+        if (nm.size() < 2 || nm[0] != '_' || nm[1] != '_') {
+            if (detail::callable_select::is_executor_served_allocation_fn(fn)) {
+                global_allocation_function(fn, args, out);
+                return true;
+            }
+            return false;
+        }
         if (nm == "__cpplet_terminate") {
             // Silent termination — driver exits non-zero, no `cps-interp:`
             // prefix so the harness treats it as a real result, not UNSUP.
@@ -8754,10 +8817,14 @@ private:
             enter_function(*callee, seed, !n.ctor_subobject_call);
             return;
         }
-        Ctrl k = mk(Ctrl::KCallArg); k.node = &n; k.callee = callee;
-        if (pm) k.held.payload = *pm;
-        k.idx = 0; k.args = std::move(seed);
-        push(std::move(k));
+        // Built in place on the stack (`push(mk(...))` without the
+        // temporary, #2857).
+        {
+            Ctrl& k = ctrl_.emplace_back();
+            k.tag = Ctrl::KCallArg; k.node = &n; k.callee = callee;
+            if (pm) k.held.payload = *pm;
+            k.idx = 0; k.args = std::move(seed);
+        }
         push_node(Ctrl::EvalRV, arg_node(n, 0));
     }
 
@@ -8791,17 +8858,23 @@ private:
                 }
             }
             // Room for every argument up front (the seed, if any, is in).
+            if (c.args.capacity() == 0 && !arg_pool_.empty()) {   // #2857
+                c.args.swap(arg_pool_.back());
+                arg_pool_.pop_back();
+            }
             c.args.reserve(c.args.size() + arg_count(*c.node));
         }
         c.args.push_back(reg_);
         if (c.idx + 1 < arg_count(*c.node)) {
-            std::size_t next = c.idx + 1;
+            // #2857 — the popped entry itself goes back with the next
+            // index, instead of a fresh one built field by field from it.
+            // What it carries beyond those fields is what `start_call`
+            // gave it: `held` (a pointer to member) is read at index 0
+            // alone, and every other field still has `mk`'s default.
+            const std::size_t next = c.idx + 1;
             const IrNode* call = c.node;
-            const Function* callee = c.callee;
-            std::vector<Value> acc = std::move(c.args);
-            Ctrl k = mk(Ctrl::KCallArg); k.node = call; k.callee = callee;
-            k.idx = next; k.args = std::move(acc);
-            push(std::move(k));
+            c.idx = next;
+            push(std::move(c));
             push_node(Ctrl::EvalRV, arg_node(*call, next));
         } else {
             // #2300 T7d-1 — a call through a pointer to member function no
@@ -8818,6 +8891,13 @@ private:
             if (c.node && c.node->ctor_delegating_call)
                 most_derived = arm_delegated_context(c.args);
             enter_function(*c.callee, c.args, most_derived);
+            // The callee has bound its arguments (`enter_function` reads
+            // them, keeps no reference): the vector's storage goes back
+            // to the pool instead of to the host (#2857).
+            if (arg_pool_.size() < 64) {
+                c.args.clear();
+                arg_pool_.push_back(std::move(c.args));
+            }
         }
     }
 
@@ -8884,8 +8964,8 @@ private:
     bool ctor_progress_blocks(const IrNode& n) const {
         if (!n.ctor_progress_guard || !n.ctor_progress_var) return false;
         const auto& done = envs_.back().constructed;
-        return done.find({n.ctor_progress_var, n.ctor_progress_index})
-               == done.end();
+        return done.count(std::pair<const Variable*, int>(
+                   n.ctor_progress_var, n.ctor_progress_index)) == 0;
     }
     // #1184 — record that the slot `n` is stamped for is now CONSTRUCTED.
     // Called from the continuation that a completed fill reaches and an

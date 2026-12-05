@@ -208,8 +208,32 @@ Block* VirtualAddressSpace::take_block(std::uint32_t slot) {
     return slots_[slot].get();
 }
 
+VirtualAddressSpace::FrameStack*
+VirtualAddressSpace::frame_stack(std::uint64_t reserved, bool create) {
+    const std::uint64_t grain = params_.min_align > 1 ? params_.min_align : 1;
+    const std::uint64_t k = (reserved - kGuard) / grain;
+    if (k < kFrameCacheDirect) {
+        if (k >= frame_cache_small_.size()) {
+            if (!create) return nullptr;
+            frame_cache_small_.resize(k + 1);
+        }
+        return &frame_cache_small_[k];
+    }
+    if (!create) {
+        auto it = frame_cache_big_.find(reserved);
+        return it == frame_cache_big_.end() ? nullptr : &it->second;
+    }
+    return &frame_cache_big_[reserved];
+}
+
 Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
                                       BlockKind kind) {
+    return allocate_block(size, align, kind)->base;
+}
+
+Block* VirtualAddressSpace::allocate_block(std::uint64_t size,
+                                           std::uint64_t align,
+                                           BlockKind kind) {
     // Every block starts on at least the target's
     // `__STDCPP_DEFAULT_NEW_ALIGNMENT__`; a stricter request is honoured.
     if (align < params_.min_align) align = params_.min_align;
@@ -218,13 +242,15 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
     if (body < size) throw MemoryFault{"allocation size overflows the address space"};
     Region& r = region_for(kind);
     Address a = 0;
+    // The parked `by_base_` entry of the range the frame cache hands out.
+    ByBase::iterator cached_entry;
     bool cached = false;
     if (kind == BlockKind::Frame) {
-        auto fc = frame_cache_.find(reserved);
-        if (fc != frame_cache_.end() && !fc->second.empty()
-            && fc->second.back() % align == 0) {
-            a = fc->second.back();
-            fc->second.pop_back();
+        FrameStack* fc = frame_stack(reserved, false);
+        if (fc && !fc->empty() && fc->back()->first % align == 0) {
+            cached_entry = fc->back();
+            a = cached_entry->first;
+            fc->pop_back();
             cached = true;
         }
     }
@@ -242,6 +268,7 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
         slot = static_cast<std::uint32_t>(slots_.size());
         slots_.push_back(nullptr);
         generation_.push_back(0);
+        frame_entry_.push_back(ByBase::iterator());
     }
     Block* b = take_block(slot);
     b->base = a;
@@ -256,34 +283,73 @@ Address VirtualAddressSpace::allocate(std::uint64_t size, std::uint64_t align,
         b->bytes.assign(size, 0);
         b->init.assign((size + 63) / 64, 0);
     }
-    by_base_[a] = slot;
+    if (cached) {
+        // The range's parked entry, reused in place.
+        cached_entry->second = slot;
+        frame_entry_[slot] = cached_entry;
+    } else if (kind == BlockKind::Frame) {
+        // A range fresh from the region: no entry has its base (it was
+        // free), so this inserts exactly what `by_base_[a] = slot` would.
+        auto ins = by_base_.emplace(a, slot);
+        ins.first->second = slot;
+        frame_entry_[slot] = ins.first;
+    } else {
+        by_base_[a] = slot;
+    }
     ++live_blocks_;
     ++total_allocs_;
     live_bytes_ += size;
     if (live_bytes_ > peak_bytes_) peak_bytes_ = live_bytes_;
-    return a;
+    return b;
+}
+
+// A stack frame: its id dies now (the generation moves on, so `issued`
+// still answers for it and `block_of` never again), its range waits in
+// the frame cache (its `by_base_` entry parked), its record in the pool.
+void VirtualAddressSpace::release_frame(std::uint32_t slot, Block* b,
+                                        ByBase::iterator it) {
+    b->live = false;
+    --live_blocks_;
+    live_bytes_ -= b->size;
+    it->second = kCachedFrame;
+    frame_stack(b->reserved, true)->push_back(it);
+    block_pool_.push_back(std::move(slots_[slot]));
+    ++generation_[slot];
+    free_slots_.push_back(slot);
+}
+
+void VirtualAddressSpace::release(Address base, ProvId hint) {
+    if (hint != 0) {
+        const std::uint64_t s = (hint & 0xffffffffull) - 1;
+        if (s < slots_.size()) {
+            Block* b = slots_[s].get();
+            // The live frame block at `base`: `by_base_` maps `base` to
+            // this very slot (one entry per base), so this is the block
+            // the lookup by address would find.
+            if (b && b->id == hint && b->live && b->base == base
+                && b->kind == BlockKind::Frame) {
+                const std::uint32_t slot = static_cast<std::uint32_t>(s);
+                release_frame(slot, b, frame_entry_[slot]);
+                return;
+            }
+        }
+    }
+    release(base);
 }
 
 void VirtualAddressSpace::release(Address base) {
     auto it = by_base_.find(base);
-    if (it == by_base_.end()) return;
+    if (it == by_base_.end() || it->second == kCachedFrame) return;
     const std::uint32_t slot = it->second;
     Block* b = slots_[slot].get();
     if (!b || !b->live) return;
+    if (b->kind == BlockKind::Frame) {
+        release_frame(slot, b, it);
+        return;
+    }
     b->live = false;
     --live_blocks_;
     live_bytes_ -= b->size;
-    if (b->kind == BlockKind::Frame) {
-        // A stack frame: its id dies now (the generation moves on, so
-        // `issued` still answers for it and `block_of` never again), its
-        // range waits in the frame cache, its record in the pool.
-        by_base_.erase(it);
-        frame_cache_[b->reserved].push_back(b->base);
-        block_pool_.push_back(std::move(slots_[slot]));
-        ++generation_[slot];
-        free_slots_.push_back(slot);
-        return;
-    }
     // The bytes go back to the host now; the record stays (dead) so a
     // stale pointer is diagnosed as what it is.
     std::vector<std::uint8_t>().swap(b->bytes);
@@ -337,6 +403,10 @@ Block* VirtualAddressSpace::block_containing(Address a) const {
     auto it = by_base_.upper_bound(a);
     if (it == by_base_.begin()) return nullptr;
     --it;
+    // A parked frame-cache range holds no block, and the map without its
+    // entry answers null here too: the block below it ends, guard gap
+    // included, before the range begins, so `a` is past that block's end.
+    if (it->second == kCachedFrame) return nullptr;
     Block* b = slots_[it->second].get();
     if (!b) return nullptr;
     if (a > b->base + b->size) return nullptr;
@@ -345,7 +415,7 @@ Block* VirtualAddressSpace::block_containing(Address a) const {
 
 Block* VirtualAddressSpace::block_at(Address base) const {
     auto it = by_base_.find(base);
-    if (it == by_base_.end()) return nullptr;
+    if (it == by_base_.end() || it->second == kCachedFrame) return nullptr;
     Block* b = slots_[it->second].get();
     return (b && b->live) ? b : nullptr;
 }
