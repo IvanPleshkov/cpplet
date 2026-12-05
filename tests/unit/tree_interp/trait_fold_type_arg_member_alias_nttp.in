@@ -1,0 +1,40 @@
+// A trait folded at block scope whose TYPE argument is a member alias
+// `cond<X<int>::value, A, C>::type` selected by a non-type argument
+// that is a static constexpr member of a class-template instance: the
+// pick must evaluate that argument before it matches `same<A, A>`,
+// never take the primary because the alias could not be read yet.
+template<bool B, class A, class C> struct cond { using type = A; };
+template<class A, class C> struct cond<false, A, C> { using type = C; };
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class S> struct i2 { static constexpr bool sgn = sizeof(S) == 4; };
+template<class S> struct i4 { static constexpr bool value = sizeof(S) == 4; };
+template<class S> struct wide { static constexpr bool value = sizeof(S) > 4; };
+template<int N> struct pick { using type = char; };
+template<> struct pick<4> { using type = int; };
+template<> struct pick<8> { using type = long long; };
+template<class S> struct width { static constexpr int n = sizeof(S); };
+template<class S> struct outer { static constexpr bool value = i4<S>::value; };
+constexpr bool fls(int) { return false; }
+template<class T> struct Fn { static constexpr bool get() { return sizeof(T) == 4; } };
+int main() {
+    if (!same<cond<true, int, long>::type, int>::value) return 50;
+    if (!same<cond<i4<int>::value, int, long>::type, int>::value) return 51;
+    if (!same<cond<i2<int>::sgn, int, long>::type, int>::value) return 52;
+    // A false-valued member selects the specialisation's arm.
+    if (!same<cond<wide<int>::value, int, long>::type, long>::value) return 53;
+    if (same<cond<wide<int>::value, int, long>::type, int>::value) return 54;
+    // An int-valued member selecting an explicit specialisation.
+    if (!same<pick<width<long long>::n>::type, long long>::value) return 55;
+    if (!same<pick<width<short>::n>::type, char>::value) return 56;
+    // The member's own initialiser reads another instance's member.
+    if (!same<cond<outer<char>::value, int, long>::type, long>::value) return 57;
+    // Both arguments member aliases.
+    if (!same<cond<i4<int>::value, int, long>::type,
+              cond<wide<char>::value, long, int>::type>::value) return 58;
+    // A constexpr CALL selecting the arm is not evaluated by the trait
+    // fold; the answer must not come from a guessed arm.
+    if (same<cond<fls(3), int, long>::type, int>::value) return 59;
+    if (same<cond<Fn<char>::get(), int, long>::type, int>::value) return 60;
+    return 42;
+}

@@ -1,0 +1,85 @@
+// `Tmpl<args>::name` where the selected class declares no `name`
+// reads the base's member ([class.member.lookup]): the static
+// constexpr member of a partial specialisation's base, itself a
+// template instance, must fold to the base's value, also as a
+// non-type template argument that picks an overload's parameter type.
+template<class T> T&& declv() noexcept;
+template<bool B, class A, class C> struct cond { using type = A; };
+template<class A, class C> struct cond<false, A, C> { using type = C; };
+template<class T> struct is_en { static constexpr bool value = __is_enum(T); };
+template<class S, bool = is_en<S>::value> struct info {
+    static constexpr bool sgn = __is_signed(S);
+    static constexpr int size = sizeof(S);
+};
+template<class S> struct info<S, true> : info<__underlying_type(S)> {};
+template<class D, class S> struct nar {
+    static constexpr bool value = info<S>::sgn && !info<D>::sgn;
+};
+template<int I> struct no_fun {};
+template<class S, int I, class T>
+using param_t = typename cond<nar<T, S>::value, no_fun<I>, T>::type;
+template<class S, int I, class... Ts> struct fun_set;
+template<class S, int I> struct fun_set<S, I> { void fun(); };
+template<class S, int I, class T0, class... Ts>
+struct fun_set<S, I, T0, Ts...> : fun_set<S, I + 1, Ts...> {
+    using fun_set<S, I + 1, Ts...>::fun;
+    T0 fun(param_t<S, I, T0>);
+};
+template<class T, class... Ts>
+using fun_t = decltype(declv<fun_set<T, 0, Ts...>&>().fun(declv<T>()));
+template<class... Ts> struct V {
+    int index = -1;
+    template<class T> V(T&&) { index = sizeof(fun_t<T, Ts...>) == sizeof(long) ? 1 : 0; }
+};
+enum Signed { neg = -1, pos = 1 };
+enum Unsigned : unsigned { one = 1u };
+
+// Two levels of single inheritance, and a member the derived class
+// declares itself, which hides the base's.
+template<class T> struct L0 { static constexpr int v = 7; static constexpr bool f = false; };
+template<class T> struct L1 : L0<T> {};
+template<class T> struct L2 : L1<T *> {};
+template<class T> struct H : L0<T> { static constexpr int v = 9; };
+template<int N> struct box { static constexpr int n = N; };
+// Several bases: the member comes from whichever one declares it; a
+// using-declaration re-declares it in the derived class.
+template<class T> struct Q0 { static constexpr int w = 3; };
+template<class T> struct M : L0<T>, Q0<T> {};
+template<class T> struct U : L0<T> { using L0<T>::v; };
+// Inherited members whose TYPE is not `bool`: a read keeps the
+// member's declared type wherever it is used.
+template<class T> struct W0 {
+    static constexpr long w = 1;
+    static constexpr unsigned u = 0;
+    static constexpr double d = 1;
+    static constexpr T t = T(-1);
+};
+template<class T> struct W1 : W0<T> {};
+
+int main() {
+    if (!info<Signed>::sgn) return 50;
+    if (info<Unsigned>::sgn) return 51;
+    if (info<Signed>::size != sizeof(int)) return 52;
+    if (!nar<unsigned, Signed>::value) return 53;
+    if (nar<unsigned, Unsigned>::value) return 54;
+    V<unsigned, long> a(5L);
+    if (a.index != 1) return 55;
+    V<unsigned, long> b(neg);
+    if (b.index != 1) return 56;
+    if (L2<int>::v != 7) return 57;
+    if (L2<int>::f) return 58;
+    if (H<int>::v != 9) return 59;
+    if (box<L2<char>::v>::n != 7) return 60;
+    if (box<H<char>::v>::n != 9) return 61;
+    if (sizeof(cond<L1<int>::f, char, long>::type) != sizeof(long)) return 62;
+    if (M<int>::w != 3 || M<int>::v != 7) return 63;
+    if (box<M<int>::w>::n != 3) return 64;
+    if (U<int>::v != 7) return 65;
+    auto wl = W1<char>::w;
+    if (sizeof(wl) != sizeof(long)) return 66;
+    if (!(W1<int>::u - 1 > 0)) return 67;
+    if (W1<int>::d / 2 != 0.5) return 68;
+    if (W1<unsigned char>::t != 255) return 69;
+    if (box<W1<char>::w + 1>::n != 2) return 70;
+    return 42;
+}

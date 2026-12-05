@@ -606,6 +606,24 @@ struct TargetMaps {
     // depth bound or the retry cap stopped, a pick answered past the
     // bound), so an evaluation can tell whether one happened inside it.
     mutable long bound_cuts = 0;
+    // How many base classes deep `try_inline_class_member` is reading
+    // an inherited member (`inherited_member_read`), bounded like the
+    // inline depth.
+    mutable int inherited_read_depth = 0;
+    // > 0 while `rewrite` is inside a template argument list (reset by
+    // a nested body): the one position where an inherited member read
+    // is folded, because there only its VALUE matters.
+    mutable int template_arg_depth = 0;
+    // Every pick answered "the primary" while an argument in a non-type
+    // slot still wanted evaluation (a call the pass does not evaluate,
+    // `cond<f(), …>`): a guess, counted so an evaluation that must not
+    // rest on one can tell (`pick_specialization_for_fold`).
+    mutable long guessed_primary_picks = 0;
+    // The settled picks (`settled_picks`) whose Primary was such a guess.
+    mutable std::unordered_set<std::string> guessed_primary_settled;
+    // Set while a pick answers as the arguments are WRITTEN, ignoring a
+    // guessed type match (`pick_specialization_for_fold`'s fallback).
+    mutable bool ignore_type_guess = false;
     // #2058 (round 4, G1) — > 0 while a pick evaluates COPIES of its
     // arguments (`pick_specialization_for_fold`). Inside it an UNPINNED
     // head whose bare name names several templates is not read
@@ -1246,12 +1264,59 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     std::vector<const Node*> requested;
     for (const auto& c : args.children) requested.push_back(c.get());
     pad_requested_with_primary_defaults(requested, &primary_tdecl, pad_storage, *maps.ti);
+    // A match can rest on a GUESS: `same<cond<i4<int>::value, int,
+    // long>::type, int>` binds `A` twice, and whether the member alias
+    // names `int` hangs on a non-type argument one level down that is
+    // not a value yet. The matcher's type identity then reads the alias
+    // from a primary it cannot prove (`undecided_alias_pick_count`,
+    // instantiate.cpp) — and answers either way on that guess: "not
+    // the same" (the primary `same<A, B>`) or "the same" (`same<A, A>`
+    // for `cond<f(), int, long>::type` read as `int`). Neither is a
+    // verdict. The counter is read around the match; when it rose, the
+    // arguments are evaluated like an undecided non-type one and the
+    // match is asked again on the values, which is a verdict only when
+    // THAT match did not guess and no pick inside the evaluation took
+    // a primary on a guess either. Otherwise nothing was learned, and
+    // the pick answers as it does for the arguments as written
+    // (`as_written`) — the slot is not declined, because the descent
+    // would fold the inner `cond<f(), …>::type` on the same guess the
+    // moment it reaches it.
+    const long undecided_type_picks = undecided_alias_pick_count();
     spec_match = select_specialization(*maps.st, *primary, requested);
-    if (spec_match.spec && spec_match.spec->ast_node) return FoldSpecPick::Spec;
-    auto not_yet_a_value = [&](const std::vector<const Node*>& req) {
+    const bool first_match_guessed =
+        !maps.ignore_type_guess
+        && undecided_alias_pick_count() != undecided_type_picks;
+    if (spec_match.spec && spec_match.spec->ast_node
+        && !first_match_guessed) {
+        return FoldSpecPick::Spec;
+    }
+    auto as_written = [&]() -> FoldSpecPick {
+        const bool saved = maps.ignore_type_guess;
+        maps.ignore_type_guess = true;
+        spec_match = SpecMatch{};
+        const FoldSpecPick r = pick_specialization_for_fold(
+            maps, primary_tdecl, args, spec_match, pad_storage, decided);
+        maps.ignore_type_guess = saved;
+        if (decided) *decided = false;
+        return r;
+    };
+    if (first_match_guessed) spec_match = SpecMatch{};
+    auto nttp_not_yet_a_value = [&](const std::vector<const Node*>& req) {
         return nttp_arg_not_yet_a_value(
             primary_tdecl, req,
             [&](const Node& x) { return arg_has_pending_fold(x, maps); }, *maps.ti);
+    };
+    // The first ask reads the guess recorded above; an evaluated
+    // argument list is re-matched and re-judged in `again` below.
+    bool guessed = first_match_guessed;
+    auto not_yet_a_value = [&](const std::vector<const Node*>& req) {
+        return guessed || nttp_not_yet_a_value(req);
+    };
+    auto primary_answer = [&](const std::vector<const Node*>& req) {
+        if (some_nttp_arg_wants_evaluation(primary_tdecl, req, *maps.ti)) {
+            ++maps.guessed_primary_picks;
+        }
+        return FoldSpecPick::Primary;
     };
     // #2058 (round 3, G2) — a CUT request's answer: the one this pass
     // gave before #2058 evaluated arguments — undecided only for an
@@ -1259,6 +1324,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // (#2033), the primary otherwise (a class member read was not a
     // pending fold then).
     auto pre_2058_pick = [&](const std::vector<const Node*>& req) {
+        if (first_match_guessed) return as_written();
         return nttp_arg_not_yet_a_value(
                    primary_tdecl, req,
                    [&](const Node& x) {
@@ -1266,7 +1332,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
                            x, maps, /*class_member_reads=*/false);
                    }, *maps.ti)
                    ? FoldSpecPick::Undecided
-                   : FoldSpecPick::Primary;
+                   : primary_answer(req);
     };
     if (maps.st->specializations_of(primary).empty()) {
         if (decided) *decided = true;
@@ -1277,7 +1343,7 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             *decided = !some_nttp_arg_wants_evaluation(primary_tdecl,
                                                        requested, *maps.ti);
         }
-        return FoldSpecPick::Primary;
+        return primary_answer(requested);
     }
     // The evaluation continues the caller's #480 depth (one bound for
     // every nested evaluation together, not one per level).
@@ -1303,6 +1369,11 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
             return FoldSpecPick::Undecided;
         case TargetMaps::Settled::InProgress:
         case TargetMaps::Settled::Primary:
+            if (first_match_guessed) return as_written();
+            if (sit->second == TargetMaps::Settled::InProgress
+                || maps.guessed_primary_settled.count(fingerprint)) {
+                ++maps.guessed_primary_picks;
+            }
             return FoldSpecPick::Primary;
         }
     }
@@ -1326,7 +1397,21 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     maps.settled_picks[fingerprint] = TargetMaps::Settled::InProgress;
     const long cuts_before = maps.bound_cuts;
     const long untrusted_before = maps.untrusted_reads;
+    const long guessed_primaries_before = maps.guessed_primary_picks;
     evaluate_arg_copies(maps, holder, depth, not_yet_a_value);
+    // A match that guessed is re-asked on the VALUES only when they are
+    // values: an argument whose evaluation took a pick's primary on a
+    // guess (`cond<fls(3), int, long>::type` read as `int`, the call
+    // never evaluated) would only move the guess one level down. Then
+    // the answer is the one the arguments as written give (a re-match
+    // on them that guesses stays undecided rather than taken). (Declining
+    // would not help: the pass would fold the inner `cond<…>::type`
+    // on the same guess as soon as it descends.)
+    if (first_match_guessed
+        && maps.guessed_primary_picks != guessed_primaries_before) {
+        maps.settled_picks.erase(fingerprint);
+        return as_written();
+    }
     // #2058 (round 4, G1) — the evaluation met a head it could not
     // read: whatever it computed rests on a guess, so the pick is the
     // pre-#2058 one (the prefix's), never a Spec or "undecided" chosen
@@ -1340,11 +1425,17 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
         evaluated.push_back(c.get());
         pad_storage.push_back(std::move(c));
     }
+    const long undecided_again = undecided_alias_pick_count();
     SpecMatch again = select_specialization(*maps.st, *primary, evaluated);
-    if (again.spec && again.spec->ast_node) {
+    guessed = undecided_alias_pick_count() != undecided_again;
+    if (again.spec && again.spec->ast_node && !guessed) {
         maps.settled_picks.erase(fingerprint);
         spec_match = std::move(again);
         return FoldSpecPick::Spec;
+    }
+    if (first_match_guessed && guessed) {
+        maps.settled_picks.erase(fingerprint);
+        return as_written();
     }
     const bool undecided = not_yet_a_value(evaluated);
     // Not a value with a fold below CUT (the depth bound or the slot
@@ -1361,7 +1452,11 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (decided && !undecided && maps.bound_cuts == cuts_before) {
         *decided = !some_nttp_arg_wants_evaluation(primary_tdecl, evaluated, *maps.ti);
     }
-    return undecided ? FoldSpecPick::Undecided : FoldSpecPick::Primary;
+    if (undecided) return FoldSpecPick::Undecided;
+    if (some_nttp_arg_wants_evaluation(primary_tdecl, evaluated, *maps.ti)) {
+        maps.guessed_primary_settled.insert(fingerprint);
+    }
+    return primary_answer(evaluated);
 }
 
 // Spell a TemplateId's head when it is written qualified
@@ -2273,9 +2368,268 @@ NodePtr try_inline_value_alias(
 // fire; missing-member / non-literal-init cases stay as a placeholder
 // at lower-time so unmodelled corners surface visibly.
 bool any_dependent_name_ref(const Node& n);  // defined below
+// Does the class body of `cd` declare `name` in any form a member
+// lookup stops at ([class.member.lookup]/4: the declaration set of the
+// class itself, before any base is looked at)? A data member, a member
+// function (template), a nested class or enumeration, an enumerator of
+// an unscoped member enumeration, a member alias, a using-declaration
+// naming it, or a member of an anonymous union.
+//
+// Plain recursive functions, not a recursive generic lambda: a lambda
+// written inside a generic lambda lives in a function-template instance
+// (`operator()<…>`), whose per-instance closure class the lowerer
+// collects again on every later late member-template instantiation —
+// each one then re-ran the whole-module class passes, and lowering the
+// self-interpretation rungs went quadratic (scopes: 5 min -> > 45 min).
+bool child_named(const Node& m, std::size_t i, std::string_view name) {
+    return m.children.size() > i && m.children[i]
+           && m.children[i]->kind == NodeKind::NameRef
+           && m.children[i]->text == name;
+}
+bool class_body_members_declare(const Node& body, std::string_view name) {
+    for (const auto& member : body.children) {
+        const Node* m = member.get();
+        while (m && (m->kind == NodeKind::DeclModifierList
+                     || m->kind == NodeKind::TemplateDecl)
+               && !m->children.empty()) {
+            m = m->children.back().get();
+        }
+        if (!m) continue;
+        switch (m->kind) {
+        case NodeKind::VarDecl:
+        case NodeKind::FuncDef:
+        case NodeKind::FuncDecl:
+        case NodeKind::TypedefDecl:
+            if (child_named(*m, 1, name)) return true;
+            break;
+        case NodeKind::UsingAliasDecl:
+            if (child_named(*m, 0, name)) return true;
+            break;
+        case NodeKind::ClassDecl:
+            if (child_named(*m, 0, name)) return true;
+            if (m->children.empty() || !m->children[0]
+                || m->children[0]->kind == NodeKind::ClassBody) {
+                for (const auto& c : m->children) {
+                    if (c && c->kind == NodeKind::ClassBody
+                        && class_body_members_declare(*c, name)) {
+                        return true;
+                    }
+                }
+            }
+            break;
+        case NodeKind::EnumDecl:
+            for (const auto& e : m->children) {
+                if (!e) continue;
+                if (e->kind == NodeKind::NameRef && e->text == name) {
+                    return true;
+                }
+                if (m->keyword_id != KeywordId::Class
+                    && e->kind == NodeKind::Enumerator
+                    && !e->children.empty() && e->children[0]
+                    && e->children[0]->kind == NodeKind::NameRef
+                    && e->children[0]->text == name) {
+                    return true;
+                }
+            }
+            break;
+        case NodeKind::UsingDecl:
+            for (const auto& c : m->children) {
+                const Node* nm = c.get();
+                if (nm && nm->kind == NodeKind::QualifiedName
+                    && !nm->children.empty()) {
+                    nm = nm->children.back().get();
+                }
+                if (nm && nm->kind == NodeKind::NameRef
+                    && nm->text == name) {
+                    return true;
+                }
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+bool class_body_declares(const Node& cd, std::string_view name) {
+    // The injected-class-name ([class.pre]/2) is a member too: `Arith<
+    // float>::Arith` names the class (its constructors), not a member
+    // of `Base<float>`.
+    if (!cd.children.empty() && cd.children[0]) {
+        const Node& head = *cd.children[0];
+        std::string_view own = head.kind == NodeKind::NameRef
+                                   ? head.text
+                                   : template_id_name(head);
+        if (!own.empty() && own == name) return true;
+    }
+    for (const auto& c : cd.children) {
+        if (c && c->kind == NodeKind::ClassBody
+            && class_body_members_declare(*c, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The value of an inherited member read, kept only when its TYPE is
+// certain without the member's declaration: the member is declared
+// `bool` (cv allowed) and the folded initialiser is bool-valued as
+// written — a `true`/`false`, a comparison, `!`, `&&` / `||`, or a
+// type-trait intrinsic — or an integer literal, which is converted
+// ([conv.bool]). Anything else (an `int` / `long` / class member, `T(7)`,
+// a call) would lose the member's type in the fold (the member fold
+// returns the initialiser, not a value of the member's type), so the
+// read is left to the instantiator, which types it from the
+// declaration.
+bool bool_valued_shape(const Node& e) {
+    switch (e.kind) {
+    case NodeKind::BoolLit:
+        return true;
+    case NodeKind::ParenExpr:
+        return e.children.size() == 1 && e.children[0]
+               && bool_valued_shape(*e.children[0]);
+    case NodeKind::UnaryOp:
+        return e.punct_id == PunctuatorId::LogicalNot;
+    case NodeKind::BinaryOp:
+        switch (e.punct_id) {
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+        case PunctuatorId::Less: case PunctuatorId::Greater:
+        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+        case PunctuatorId::LogicalAnd: case PunctuatorId::LogicalOr:
+            return true;
+        default:
+            return false;
+        }
+    case NodeKind::CallExpr: {
+        if (e.children.empty() || !e.children[0]
+            || e.children[0]->kind != NodeKind::NameRef) {
+            return false;
+        }
+        std::string_view nm = e.children[0]->text;
+        return nm.rfind("__is_", 0) == 0 || nm.rfind("__has_", 0) == 0;
+    }
+    default:
+        return false;
+    }
+}
+NodePtr bool_member_value(const Node* declared, NodePtr value) {
+    if (!declared || !value) return nullptr;
+    const Node* t = declared;
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->kind != NodeKind::BuiltinType
+        || t->keyword_id != KeywordId::Bool) {
+        return nullptr;
+    }
+    if (value->kind == NodeKind::IntegerLit) {
+        auto b = std::make_unique<Node>();
+        b->kind = NodeKind::BoolLit;
+        b->keyword_id = value->int_value != 0 ? KeywordId::True
+                                              : KeywordId::False;
+        b->int_value = value->int_value != 0 ? 1 : 0;
+        b->start_loc = value->start_loc;
+        b->end_loc = value->end_loc;
+        return b;
+    }
+    return bool_valued_shape(*value) ? std::move(value) : nullptr;
+}
+
+// `member_type_out` (optional): the member's DECLARED type node as
+// written in its class, set when the read folds.
+NodePtr try_inline_class_member(const Node& qname, const TargetMaps& maps,
+                                const Node** member_type_out = nullptr);
+
+// A name nothing bound: neither pinned to a declaration nor a template
+// parameter (`const __underlying_type(S)` parses today as a function
+// type whose return type is the bare NAME `__underlying_type`).
+bool has_unbound_name(const Node& n) {
+    if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.is_dependent) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && has_unbound_name(*c)) return true;
+    }
+    return false;
+}
+
+// `Tmpl<args>::name` where the class `Tmpl<args>` selects declares no
+// `name` of its own: member lookup continues in its base
+// ([class.member.lookup]/5), so the read IS `Base::name` with the
+// base-specifier substituted under the same mapping —
+// `template<class S> struct info<S, true> : info<__underlying_type(S)>
+// {};` makes `info<E>::sgn` the base's `sgn`. This returns that
+// `Base<…>::name` spelling; the caller folds it through the same
+// member fold and keeps only a folded VALUE (a chain of single bases
+// is several such steps), so a name the base declares as anything
+// else — a function, a type, a constructor — is never respelled. Only
+// for a SINGLE non-pack base: with several bases the name may be found
+// in more than one subobject (ambiguous) or in one this fold cannot
+// tell apart without the bases' own lookups, and the read is left
+// unfolded, as before. Null when the base still names a template
+// parameter.
+NodePtr inherited_member_read(const Node& cd, const Node& qname,
+                              std::string_view name,
+                              const SubstitutionMap& mapping,
+                              const SubstitutionPackMap& pack_map,
+                              SymbolTable& st,
+                              const target::TargetInfo& ti) {
+    const Node* base_spec = nullptr;
+    for (const auto& c : cd.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpecList) return nullptr;
+        if (c->kind != NodeKind::BaseSpec) continue;
+        if (base_spec) return nullptr;
+        base_spec = c.get();
+    }
+    if (!base_spec) return nullptr;
+    const Node* base_type = nullptr;
+    for (const auto& c : base_spec->children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::TemplateId || c->kind == NodeKind::NameRef
+            || c->kind == NodeKind::QualifiedName) {
+            base_type = c.get();
+        }
+        break;
+    }
+    if (!base_type) return nullptr;
+    SubstitutionResult sub = substitute(*base_type, mapping, pack_map, ti);
+    if (!sub.ok || !sub.tree || any_dependent_name_ref(*sub.tree)) {
+        return nullptr;
+    }
+    // The base is named as the pipeline would have it: its type
+    // intrinsics reduced (`info<__underlying_type(E)>` is `info<int>`).
+    // A base still holding a name nothing bound has no identity yet,
+    // and a member read through it would pick its specialisation on a
+    // guess (the primary): left unfolded, as before.
+    Node holder;
+    holder.kind = NodeKind::TemplateArgList;
+    holder.children.push_back(std::move(sub.tree));
+    fold_intrinsics(holder, st);
+    if (holder.children.size() != 1 || !holder.children[0]
+        || has_unbound_name(*holder.children[0])) {
+        return nullptr;
+    }
+    sub.tree = std::move(holder.children[0]);
+    auto qn = std::make_unique<Node>();
+    qn->kind = NodeKind::QualifiedName;
+    qn->start_loc = qname.start_loc;
+    qn->end_loc = qname.end_loc;
+    qn->is_global_qualified = false;
+    qn->children.push_back(std::move(sub.tree));
+    auto leaf = std::make_unique<Node>();
+    leaf->kind = NodeKind::NameRef;
+    leaf->text = name;
+    leaf->start_loc = qname.end_loc;
+    leaf->end_loc = qname.end_loc;
+    qn->children.push_back(std::move(leaf));
+    return qn;
+}
+
 NodePtr try_inline_class_member(
     const Node& qname,
-    const TargetMaps& maps) {
+    const TargetMaps& maps,
+    const Node** member_type_out) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
     const Node& leaf = *qname.children.back();
@@ -2397,7 +2751,12 @@ NodePtr try_inline_class_member(
             }
         }
     }
-    if (!init) return nullptr;
+    // A class that declares no member of that name at all reads it
+    // from its base (`inherited_member_read`, below the mapping).
+    const bool read_from_base =
+        !init && !declared_without_init
+        && !class_body_declares(*cd, leaf.text);
+    if (!init && !read_from_base) return nullptr;
     // Substitute the template params with the request's args. Reuse
     // build_mapping which already fills defaults and supports the
     // partial-spec mapping when one was chosen.
@@ -2452,6 +2811,29 @@ NodePtr try_inline_class_member(
             }
         }
     }
+    if (read_from_base) {
+        // Bounded: a base chain that never ends (`X<T> : X<T*>`) is cut
+        // like any other runaway inline (#480's bound).
+        if (!maps.st || maps.inherited_read_depth >= kMaxInlineDepth
+            || maps.template_arg_depth == 0) {
+            return nullptr;
+        }
+        NodePtr via_base = inherited_member_read(*cd, qname, leaf.text,
+                                                 mapping, pack_map,
+                                                 *maps.st, *maps.ti);
+        if (!via_base) return nullptr;
+        ++maps.inherited_read_depth;
+        const Node* base_member_type = nullptr;
+        NodePtr value = try_inline_class_member(*via_base, maps,
+                                                &base_member_type);
+        --maps.inherited_read_depth;
+        if (!value) return nullptr;
+        NodePtr as_bool = bool_member_value(base_member_type,
+                                            std::move(value));
+        if (as_bool && member_type_out) *member_type_out = base_member_type;
+        return as_bool;
+    }
+    if (member_type_out) *member_type_out = member_type;
     SubstitutionResult sub = substitute(*init, mapping, pack_map, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
     // #2359: nullptr_t -> member pointer needs contextual initialization.
@@ -3611,6 +3993,18 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
     // decltype observes the declared type/category, not an initializer
     // substituted for the named object (#2357).
     if (n.kind == NodeKind::DecltypeExpr) return;
+    struct ArgDepthScope {
+        const TargetMaps& m;
+        int saved;
+        ~ArgDepthScope() { m.template_arg_depth = saved; }
+    } arg_depth_scope{maps, maps.template_arg_depth};
+    if (n.kind == NodeKind::TemplateArgList) {
+        ++maps.template_arg_depth;
+    } else if (n.kind == NodeKind::Block || n.kind == NodeKind::LambdaExpr
+               || n.kind == NodeKind::ClassBody
+               || n.kind == NodeKind::FuncDef) {
+        maps.template_arg_depth = 0;
+    }
     std::string child_prefix = ns_prefix;
     if (n.kind == NodeKind::NamespaceDecl && !n.children.empty()
         && n.children[0] && n.children[0]->kind == NodeKind::NameRef
