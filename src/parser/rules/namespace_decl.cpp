@@ -150,19 +150,19 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
 }  // namespace namespace_decl_logic
 
 // `[extern, StringLit, Block]` (`extern "C" { ... }`) → the same
-// (NamespaceDecl (NamespaceBody ...)) shape the anonymous-namespace
-// branch above produces. This isn't a real namespace — it's a
-// linkage-specification block — but scope_builder's no-name-child path
-// [namespace.unnamed]-style already does exactly what we need here:
-// give the body its own scope, mark it inline, and let members become
-// visible unqualified from the enclosing scope (#589). The interpreter
-// backend doesn't model linkage/name-mangling, so the "C linkage" part
-// of `extern "C"` has no separate observable effect; only "declarations
-// inside are folded and visible" matters, and that's what this reuse
-// buys for free through every phase that already handles anonymous
-// namespaces. Unbraced `extern "C" decl;` / `extern "C" ret f() {...}`
-// are unaffected — they're plain siblings of whatever scope they sit
-// in and already fold normally there.
+// (NamespaceDecl (NamespaceBody ...)) container shape the
+// anonymous-namespace branch above produces, so every phase that walks
+// namespace bodies folds and visits the declarations inside (#589). It
+// is NOT a namespace and introduces no scope ([dcl.link]/4): the node
+// is stamped `is_linkage_spec` (and `is_c_linkage_spec` for "C"), and
+// scope_builder's `register_namespace_decl` binds it to the ENCLOSING
+// scope and registers its members there directly (since b0ebb49d — a
+// separate scope made a header included under `extern "C" { }` in one
+// TU only a different entity from the same header elsewhere, #1838).
+// `is_c_linkage_spec` is what gives the functions declared inside C
+// language linkage (`Declaration::has_c_language_linkage`). Unbraced
+// `extern "C" decl;` / `extern "C" ret f() {...}` are not this shape —
+// they're plain siblings of whatever scope they sit in.
 namespace linkage_spec_logic {
 
 struct Match { NodePtr node; std::size_t consumed; };

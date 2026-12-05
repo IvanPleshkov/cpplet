@@ -1,0 +1,19 @@
+// #1501 (#1499 item 2) — this TU forward-declares `struct Q;` at
+// namespace scope and never defines it; TU 2 (aux_1501_anon_q.cpp)
+// defines its own `Q` in an unnamed namespace and builds `Q q{3}`.
+// Under `--program` TU 2's lookup of `Q` used to find this TU's DIRECT
+// global-scope declaration before its own anonymous-namespace class and
+// call TU 2's class an "incomplete type". Since 117f0493a (#1779) a
+// namespace-scope name is visible from a TU only if that TU declares
+// it. TU 2 answers 42 on success and 60 on its own failure.
+struct Q;
+Q* keep_q = nullptr;     // the forward declaration is used here
+
+int tu2();
+
+int main() {
+    if (keep_q != nullptr) return 50;   // 50: TU 1's own Q* use
+    int r = tu2();
+    if (r != 42) return 51;             // 51: TU 2's anonymous-namespace Q
+    return 42;
+}

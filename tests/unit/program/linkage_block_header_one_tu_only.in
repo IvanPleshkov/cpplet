@@ -1,0 +1,27 @@
+// #1838 — a header included inside a linkage-specification block in ONE
+// TU only. [dcl.link]/4: a linkage specification introduces no scope, so
+// `CT` / `CX` here and in TU 2 (aux_1838_tu2.cpp, plain includes) are the
+// same types, `tu2(CT)` / `tu2x(CX)` here are TU 2's functions, and the
+// calls reach TU 2's bodies. Before b0ebb49d the block got a scope of its
+// own, the types keyed apart, and the call bound to the body-less
+// declaration ("function tu2 has no body").
+extern "C" {
+#include "aux_1838_ct.h"
+}
+extern "C++" {
+#include "aux_1838_cxx.h"
+}
+
+int tu2(CT t);
+int tu2x(CX x);
+
+int main() {
+    CT t;
+    t.a = 20;
+    t.b = 22;
+    if (tu2(t) != 42) return 50;    // 50: header under extern "C"
+    CX x;
+    x.c = 21;
+    if (tu2x(x) != 42) return 51;   // 51: header under extern "C++"
+    return 42;
+}
