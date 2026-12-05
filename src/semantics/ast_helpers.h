@@ -119,6 +119,51 @@ inline const Node* peel_cv(const Node* type) {
     return type;
 }
 
+// [basic.link]/3.2 — does a NAMESPACE-scope, non-template variable
+// declaration `var_decl` (VarDecl: Type, declarator, [init]) have
+// INTERNAL linkage because of its const-ness? It does when its type is
+// const-qualified and not volatile — `const int K`, `int* const P`, an
+// array of const (`const int A[2]`, [basic.type.qualifier]/3) — or it
+// is `constexpr` (which makes the object const, [dcl.constexpr]/10),
+// unless it is `extern` or `inline`. `const char* S` is a pointer TO
+// const: external. The caller owns the rest of the rule — a template is
+// excluded, `static` is internal on its own, and a variable PREVIOUSLY
+// declared with external linkage (`extern const int K;` then `const int
+// K = 3;`) stays external, which only scope building can see. A
+// `const` that arrives through a typedef (`typedef const int CI; CI k;`)
+// is not visible to a shape test and reads external.
+inline bool const_gives_internal_linkage(const Node& var_decl,
+                                         bool is_constexpr, bool is_extern,
+                                         bool is_inline) {
+    if (var_decl.kind != NodeKind::VarDecl || is_extern || is_inline) {
+        return false;
+    }
+    // `const int S::k = 4;` defines a static data MEMBER (and `const
+    // int ns::k = 4;` a variable an earlier declaration introduced):
+    // its linkage is the member's / that declaration's, never this rule's.
+    const Node* declarator = child_at(var_decl, 1);
+    if (declarator && declarator->kind == NodeKind::QualifiedName) {
+        return false;
+    }
+    if (is_constexpr) return true;
+    bool is_const = false;
+    for (const Node* t = child_at(var_decl, 0); t;) {
+        if (t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Volatile) return false;
+            if (t->keyword_id == KeywordId::Const) is_const = true;
+            t = child_at(*t, 0);
+            continue;
+        }
+        // An array's cv-qualification is its element's.
+        if (t->kind == NodeKind::ArrayType && !is_const) {
+            t = child_at(*t, 0);
+            continue;
+        }
+        break;
+    }
+    return is_const;
+}
+
 // Strip every enclosing `(...)` off an expression. A `ParenExpr` with no
 // (or a null) child stops the walk and is returned as-is — callers rely
 // on getting back a non-null node whenever they passed one in.

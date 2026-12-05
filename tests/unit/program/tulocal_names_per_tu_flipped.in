@@ -1,0 +1,35 @@
+// Under `--program`, names with INTERNAL linkage or NO linkage are each
+// TU's own ([basic.link]): a namespace-scope const / constexpr variable
+// that is neither `extern` nor `inline` ([basic.link]/3.2), a typedef /
+// alias name, a namespace alias. aux_tulocal_hdr.h's const variables
+// were merged as ONE program-wide entity, so aux_tulocal_own.cpp's own
+// `const int TL_K = 90;` was a "redefinition of 'TL_K'"; TU 1's `using
+// TlT = long long;` and this TU's `using TlT = int;` made `TlT`
+// ambiguous in both; and the header's `namespace tlz = tlq;` made the
+// other TU's `namespace tlz { … }` re-open `tlq`, so `tlz::z` was
+// ambiguous. `inline const` / `extern const` stay one object each.
+// The argv-flipped twin of tulocal_names_per_tu.in: the non-including
+// TU comes FIRST — aux_tulocal_own.cpp (1), aux_tulocal_inc.cpp (2), this
+// file (3). Base: 1 (the redefinition), clang 42.
+#include "aux_tulocal_hdr.h"
+using TlT = int;
+static_assert(sizeof(TlT) == 4);
+int main() {
+    if (TL_K != 3) return 50;
+    if (TL_C != 4) return 51;
+    if (TL_A[0] != 5) return 52;
+    if (TL_P.v != 7) return 53;
+    if (tln::TL_N != 8) return 54;
+    if (tlz::z != 11) return 55;
+    if (sizeof(TlT) != 4) return 56;
+    // Internal linkage: the other including TU has its OWN TL_K.
+    if (tl_inc_k() == &TL_K) return 57;
+    if (*tl_inc_k() != 3) return 58;
+    // External linkage: one object each.
+    if (tl_inc_i() != &TL_I) return 59;
+    if (tl_own_e() != &TL_E) return 60;
+    if (TL_E != 12) return 61;
+    if (tl_inc() != 69) return 62;
+    if (tl_own() != 0) return 63;
+    return 42;
+}

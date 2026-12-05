@@ -146,12 +146,19 @@ private:
     // key, i.e. never the representative itself, so the representative
     // is MOVED (same address) into the program root by its own TU's
     // `merge_into` and survives the release of that TU's tree.
+    //
+    // One record per DISTINCT alias of the key, not only the first: a
+    // typedef-name has no linkage, so TU 1's own `typedef struct {…} P;`
+    // and a header's different `P` included by TUs 2 and 3 are both
+    // valid, and the header's two copies must still fold into one —
+    // keeping only TU 1's record compared each header copy against it
+    // alone and kept both.
     struct AliasRec {
         std::uint32_t tu = 0;
         const Node* decl = nullptr;
         const Node* first_node = nullptr;  // the kept top-level child
     };
-    std::unordered_map<std::string, AliasRec> opaque_alias_;
+    std::unordered_map<std::string, std::vector<AliasRec>> opaque_alias_;
 
     Diagnostics& diag_;
     std::vector<std::string> tu_paths_;  // observation order = argv order

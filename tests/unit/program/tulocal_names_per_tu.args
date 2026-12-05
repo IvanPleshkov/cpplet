@@ -1,0 +1,6 @@
+# TU-local names — TU 1 includes the header, TU 2 never does; this .in is TU 3.
+--program
+-I
+tests/unit/program
+tests/unit/program/aux_tulocal_inc.cpp
+tests/unit/program/aux_tulocal_own.cpp

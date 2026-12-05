@@ -1,23 +1,17 @@
 // D7 measurement — the SAME alias name for DIFFERENT types across two
-// TUs.  The two dedup mechanisms (merge_program's Opaque key,
-// scope_builder's #1024 structural `types_equal`) now AGREE about it
-// through the ONE predicate `alias_decls_equivalent`: neither dedups,
-// both keep the second Declaration.
+// TUs. The two dedup mechanisms (merge_program's Opaque key,
+// scope_builder's #1024 structural `types_equal`) agree about it through
+// the ONE predicate `alias_decls_equivalent`: neither dedups.
 //
-// The GOLDEN BELOW PINS TODAY'S BEHAVIOUR, NOT THE DESIRED ONE: this is
-// ill-formed C++ (ODR) and should be a diagnostic; instead the name goes
-// ambiguous, the program lowers a Placeholder and traps at run time.
-// That is **#1194**.  When #1194 is fixed this test must be re-blessed to
-// the diagnostic, not "fixed" by weakening the check.
-//
-// #1192 moved WHICH Placeholder trips first, from `sizeof(QT)` on line
-// 21 to `b.v` on line 20, and the reason is the point: `QT` is
-// AMBIGUOUS, so the resolver pins nothing on it, so C-4 rule (a) now
-// refuses to file `Box<QT>` (`CPPLET_DBG_CHAIN=1` prints
-// `materialize_one reject unresolved-name Box<QT>`) instead of giving
-// BOTH TUs' conflicting `QT` one shared key.  Same verdict either way —
-// an ill-formed program traps with exit 1 — and #1194 still owns the
-// real fix.
+// The program is VALID: a typedef-name has no linkage ([basic.link]), so
+// TU 1's `QT` (int) and this TU's `QT` (long long) are two names, each
+// its own TU's, and `Box<int>` / `Box<long long>` are two specialisations
+// — no ODR question arises (clang++ / g++: 42). This golden used to pin
+// a run-time trap: both TUs saw both `QT`s, the name went ambiguous and
+// `b.v` lowered to a Placeholder (and #1194 called the program ill-formed,
+// which it is not). Since `--program` makes a namespace-scope alias
+// visible to its own TU alone (scope_builder.cpp, the TypedefDecl case),
+// each TU reads its own `QT`.
 #include "aux_d7_alias_shared.h"
 
 using QT = long long;
@@ -31,5 +25,6 @@ int main() {
     int there = tu1_size();
     if (here != 8) return 50;    // 50: this TU's QT is long long
     if (there != 4) return 51;   // 51: TU 1's QT is int
+    if (sizeof(b.v) != 8) return 52;  // 52: this TU's Box<QT> is Box<long long>
     return 42;                   // 42: ran to the end
 }

@@ -1,0 +1,6 @@
+# TU-local names — the argv-flipped twin: the non-including TU comes FIRST.
+--program
+-I
+tests/unit/program
+tests/unit/program/aux_tulocal_own.cpp
+tests/unit/program/aux_tulocal_inc.cpp

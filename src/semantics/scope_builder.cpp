@@ -585,6 +585,10 @@ Scope* scope_for_path(SymbolTable& st, std::vector<std::string_view> path,
     req.path = std::move(path);
     req.from_scope = parent;
     req.kind = LookupKind::Ordinary;
+    // Under `--program`, from the TU that wrote the definition: another
+    // TU's TU-local `P` (a typedef-name, an unnamed-namespace class) is
+    // not the `P` of `int P::g() {…}`.
+    req.tu = name_node.tu_index;
     apply_global_qualifier(st, name_node, req);
     LookupResult res = lookup(st, req);
     if (!res.found_any() || res.is_ambiguous) return nullptr;
@@ -628,6 +632,7 @@ Scope* scope_for_path(SymbolTable& st, std::vector<std::string_view> path,
             treq.path = std::move(tpath);
             treq.from_scope = d->owning_scope;
             treq.kind = LookupKind::Ordinary;
+            treq.tu = name_node.tu_index;
             apply_global_qualifier(st, *tgt, treq);
             LookupResult tres = lookup(st, treq);
             if (!tres.found_any() || tres.is_ambiguous) break;
@@ -1413,9 +1418,21 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     // C++ namespaces may be re-opened. If a Declaration of the same name
     // already exists in this scope and is a Namespace, re-use its body
     // scope. Otherwise create a fresh one.
+    //
+    // A namespace ALIAS is a Namespace Declaration too, but its
+    // `introduced_scope` is the TARGET's body: re-opening through it
+    // filed this namespace's members into the aliased namespace. Within
+    // one TU `namespace al = x; namespace al { }` is ill-formed
+    // ([namespace.def]/2), so the only alias this can meet is ANOTHER
+    // TU's under `--program` — a header's `namespace hz = hq;` in TUs
+    // that never see this TU's own `namespace hz { int z; }`, whose `z`
+    // landed in `hq` next to the header's `hq::z`.
     Scope* body_scope = nullptr;
     if (const auto* hit = parent->find_direct(nm)) {
         for (Declaration* d : *hit) {
+            if (d->ast_node && d->ast_node->kind == NodeKind::UsingDirective) {
+                continue;
+            }
             if (d->kind == DeclKind::Namespace && d->introduced_scope) {
                 body_scope = d->introduced_scope;
                 break;
@@ -1531,6 +1548,10 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
         visit(st, body, inner);
     }
 }
+
+// Non-zero while `register_template_decl` visits a TemplateDecl's
+// wrapped declaration — see the full note at its first reader below.
+int g_template_wrapped_depth = 0;
 
 // VarDecl children = (Type, Name) or (Type, Name, Init).
 //
@@ -1655,6 +1676,8 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                     || parent->kind == ScopeKind::Namespace);
     bool mod_extern = false;
     bool mod_static = false;
+    bool mod_inline = false;
+    bool mod_constexpr = false;
     for (const Node* m = mods;
          m && m->kind == NodeKind::DeclModifierList
             && !m->children.empty();
@@ -1663,12 +1686,28 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
             if (!kw || kw->kind != NodeKind::TokenKw) continue;
             if (kw->keyword_id == KeywordId::Extern) mod_extern = true;
             if (kw->keyword_id == KeywordId::Static) mod_static = true;
+            if (kw->keyword_id == KeywordId::Inline) mod_inline = true;
+            if (kw->keyword_id == KeywordId::Constexpr) mod_constexpr = true;
         }
     }
     // `extern T g = 0;` IS a definition ([dcl.stc]/6) — only the
     // initializer-less form is a pure declaration.
     const bool has_init = vd.children.size() >= 3 && vd.children[2];
     const bool is_pure_extern_decl = mod_extern && !has_init;
+    // [basic.link]/3.2 — under `--program` (`tu_index` is stamped only
+    // when linking several TUs), a namespace-scope `const` / `constexpr`
+    // variable that is neither `extern` nor `inline` nor a template is
+    // its own TU's entity, exactly like a namespace-scope `static`: the
+    // ProgramMerger keeps every TU's copy (merge_program.cpp
+    // `classify`), and each copy is visible to its TU alone. The one
+    // exception is the rule's own: a variable this TU ALREADY declared
+    // with external linkage (`extern const int K;` from a header, then
+    // `const int K = 3;`) keeps it, and is that entity's definition.
+    const bool internal_const =
+        at_namespace_scope && !mod_static && vd.tu_index != 0
+        && g_template_wrapped_depth == 0
+        && ast_helpers::const_gives_internal_linkage(vd, mod_constexpr,
+                                                     mod_extern, mod_inline);
     if (at_namespace_scope && !mod_static) {
         Declaration* prev = nullptr;
         if (const auto* bucket = parent->find_direct(nm)) {
@@ -1676,6 +1715,12 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                 if (!d || d->kind != DeclKind::Variable) continue;
                 if (d->tu_local_index != 0
                     && d->tu_local_index != vd.tu_index) continue;
+                // Another TU's declaration of the name is not a prior
+                // declaration IN this TU.
+                if (internal_const && d->tu_local_index == 0
+                    && !(d->ns_name_tus && d->ns_name_tus->has(vd.tu_index))) {
+                    continue;
+                }
                 prev = d;
                 break;
             }
@@ -1711,6 +1756,10 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                                             parent, &vd);
     decl->location = vd.start_loc;
     decl->is_extern_decl = at_namespace_scope && is_pure_extern_decl;
+    if (internal_const && decl->ns_name_tus) {
+        decl->tu_local_index = vd.tu_index;
+        st.unnote_tu_declares(decl);
+    }
     // The initializer may carry scope-introducing forms (LambdaExpr,
     // future generic lambdas, …). Walk it so those get their own
     // scope binding.
@@ -2213,8 +2262,8 @@ void visit(SymbolTable& st, const Node& node, Scope* current);
 // the one `register_template_decl` step 3 pins `template_decl_node` /
 // the TemplateParams scope onto, and coalescing two of them would
 // leave the second TemplateDecl's parameter scope spliced under the
-// first alias's Declaration.
-int g_template_wrapped_depth = 0;
+// first alias's Declaration. (Defined above `register_var_decl`, which
+// reads it too: a variable TEMPLATE is not [basic.link]/3.2's.)
 
 // D7 (C-5) — the local copy is gone; the ONE shape accessor lives in
 // `ast_helpers.h` so merge_program's cross-TU dedup can share the
@@ -4423,8 +4472,11 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         if (alias_decls_equivalent(*prev->ast_node, node)
                             || alias_targets_equal_modulo_defaults(
                                    *prev_target, *target, current, st.target_info())) {
-                            // #1779 — this TU declares the name too.
-                            st.note_tu_declares(current, nm, &node);
+                            // #1779 — this TU declares the name too
+                            // (a TU-local alias is already its own).
+                            if (prev->tu_local_index == 0) {
+                                st.note_tu_declares(current, nm, &node);
+                            }
                             return;
                         }
                         // Same name, different target: ill-formed, but
@@ -4437,6 +4489,33 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             Declaration* decl = st.make_declaration(nm, DeclKind::Type,
                                                     current, &node);
             decl->location = node.start_loc;
+            // A typedef-name has NO linkage ([basic.link]/2, /4 lists
+            // no alias): under `--program` TU 1's `using T = int;` and
+            // TU 2's `using T = long long;` are two names, each its own
+            // TU's — not one ill-formed name both TUs see as ambiguous.
+            // So an alias is visible to the TU that wrote it alone,
+            // exactly like #1837's enumerators, unless the merger
+            // folded other TUs' identical copies into this node (a
+            // header's alias: `ns_name_tus` then names exactly the TUs
+            // that held a copy). An alias TEMPLATE is a template and
+            // keeps its program-wide name, and so does a typedef that
+            // names an UNNAMED class or enumeration: it is that type's
+            // name for linkage purposes ([dcl.typedef]/9), so the
+            // type, an entity with linkage, is one in every TU that
+            // writes it (#1838: a header's `typedef struct {…} CT;`
+            // included under `extern "C" { }` in one TU only, which
+            // the merger cannot fold, still names TU 2's `CT`).
+            const Node* tgt = alias_target_of(node);
+            const bool names_unnamed_type =
+                tgt && tgt->kind == NodeKind::NameRef
+                && (tgt->text.substr(0, 13) == "__anon_class_"
+                    || is_minted_enum_name(tgt->text));
+            if (decl->ns_name_tus && node.tu_index != 0
+                && g_template_wrapped_depth == 0 && !names_unnamed_type
+                && !st.tu_node_is_shared(&node)) {
+                decl->tu_local_index = node.tu_index;
+                st.unnote_tu_declares(decl);
+            }
             return;
         }
         case NodeKind::UsingDirective:

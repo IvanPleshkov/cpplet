@@ -1,0 +1,7 @@
+# TU-local names — TU 1 never includes the header and names its own TlTd;
+# TU 2 includes it; this .in is TU 3.
+--program
+-I
+tests/unit/program
+tests/unit/program/aux_tulocal_typedef_own.cpp
+tests/unit/program/aux_tulocal_typedef_def.cpp

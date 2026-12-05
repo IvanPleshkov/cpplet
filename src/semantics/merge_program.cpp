@@ -159,6 +159,9 @@ Entity classify(const Node& top, const std::string& path,
     Entity e;
     const Node* cur = &top;
     bool is_extern = false;
+    bool is_inline = false;
+    bool is_constexpr = false;
+    bool templated = false;
     std::string head;  // spelled modifier keywords + template heads
     // Peel DeclModifierList and TemplateDecl wrappers (in any nesting
     // order); their non-decl children become part of the identity key so
@@ -174,6 +177,10 @@ Entity classify(const Node& top, const std::string& path,
                     return e;  // TU-local / non-defining: passthrough
                 }
                 if (m->keyword_id == KeywordId::Extern) is_extern = true;
+                if (m->keyword_id == KeywordId::Inline) is_inline = true;
+                if (m->keyword_id == KeywordId::Constexpr) {
+                    is_constexpr = true;
+                }
                 spell(*m, head);
             }
             const Node* inner = cur->children.back().get();
@@ -184,6 +191,7 @@ Entity classify(const Node& top, const std::string& path,
         if (cur->kind == NodeKind::TemplateDecl) {
             const Node* wrapped = template_wrapped_decl(*cur);
             if (!wrapped) return e;
+            templated = true;
             for (const NodePtr& c : cur->children) {
                 if (c && c.get() != wrapped) spell(*c, head);
             }
@@ -266,6 +274,18 @@ Entity classify(const Node& top, const std::string& path,
         case NodeKind::VarDecl: {
             // `extern int x;` (no initializer) only declares.
             if (is_extern && cur->children.size() < 3) return e;
+            // [basic.link]/3.2 — a non-inline, non-extern `const` /
+            // `constexpr` variable has INTERNAL linkage: every TU that
+            // writes it (a header's `const int K = 3;` included twice)
+            // has its OWN object, and another TU's `const int K = 9;` is
+            // not a redefinition. TU-local like `static` above: never
+            // merged, never diagnosed — scope building tags each copy
+            // with its TU (`register_var_decl`).
+            if (!templated
+                && ast_helpers::const_gives_internal_linkage(
+                       *cur, is_constexpr, is_extern, is_inline)) {
+                return e;
+            }
             const Node* declarator = child_at(*cur, 1);
             if (!declarator) return e;
             keyed("var:", spell(*declarator));
@@ -397,21 +417,27 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
             case Entity::Bucket::Opaque: {
                 if (e.alias_node) {
                     // D7 — one predicate for both dedups.
-                    if (merging) {
-                        auto it = opaque_alias_.find(e.key);
-                        drop = it != opaque_alias_.end()
-                               && it->second.tu < cur_tu_
-                               && it->second.decl
-                               && alias_decls_equivalent(*it->second.decl,
-                                                         *e.alias_node);
-                        if (drop) {
-                            note_drop(it->second.first_node, path, e.name);
+                    auto it = opaque_alias_.find(e.key);
+                    const AliasRec* same = nullptr;
+                    if (it != opaque_alias_.end()) {
+                        for (const AliasRec& r : it->second) {
+                            if (r.decl
+                                && alias_decls_equivalent(*r.decl,
+                                                          *e.alias_node)) {
+                                same = &r;
+                                break;
+                            }
                         }
+                    }
+                    if (merging) {
+                        drop = same && same->tu < cur_tu_;
+                        if (drop) note_drop(same->first_node, path, e.name);
                         break;
                     }
-                    opaque_alias_.emplace(
-                        std::move(e.key),
-                        AliasRec{cur_tu_, e.alias_node, child.get()});
+                    if (!same) {
+                        opaque_alias_[std::move(e.key)].push_back(
+                            AliasRec{cur_tu_, e.alias_node, child.get()});
+                    }
                     break;
                 }
                 if (merging) {

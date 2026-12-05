@@ -82,8 +82,12 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
         if (ast_node && scope_inside_unnamed_namespace(owning_scope)) {
             d->tu_local_index = ast_node->tu_index;
         }
-        if (track_tu_names_ && d->tu_local_index == 0
-            && kind != DeclKind::Namespace) {
+        // A NAMESPACE name is tracked like any other: every opening of
+        // `namespace N {` is its own Declaration of its own TU, so TU
+        // i's `N::x` never reaches a namespace only other TUs open — a
+        // header's `namespace hz = hq;` in TU i next to another TU's
+        // own `namespace hz { }` was an ambiguous `hz::`.
+        if (track_tu_names_ && d->tu_local_index == 0) {
             d->ns_name_tus = note_tu_declares(owning_scope, name, ast_node);
         }
     }

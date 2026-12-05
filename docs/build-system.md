@@ -195,7 +195,13 @@ Consequences and deliberate edges:
 - declarations (bodyless functions, forward classes, `extern` variables
   without initializers) never conflict and pass through untouched;
 - TU-local entities — `static` definitions, anonymous-namespace
-  contents — never participate: each TU keeps its own;
+  contents, and a namespace-scope `const` / `constexpr` variable that is
+  neither `extern` nor `inline` nor a template (internal linkage,
+  [basic.link]/3.2; `ast_helpers::const_gives_internal_linkage`) —
+  never participate: each TU keeps its own, and scope building tags
+  each copy visible to its TU alone (`register_var_decl`), unless that
+  TU already declared the name `extern` (then it is that external
+  entity's definition);
 - a merged tree is ONE scope tree, but name lookup stays per TU
   (#1779 / #1759): the initial scope build notes, for every name in a
   shared namespace scope, which TUs declare it
@@ -217,14 +223,23 @@ Consequences and deliberate edges:
   (#1837): it cannot be redeclared, so an enumerator of an enum
   definition the merge did not share (no other TU's copy dropped for
   it) is visible to its own TU alone (`tu_local_index`) — two TUs'
-  `static enum { RED = … }` each read their own `RED`.
+  `static enum { RED = … }` each read their own `RED`. A typedef /
+  alias name has no linkage and is tracked the same way: an alias the
+  merge did not share is its own TU's (TU 1's `using T = int;` and TU
+  2's `using T = long long;` are two names, not one ambiguous one); an
+  alias TEMPLATE keeps its program-wide name. Namespace names are
+  tracked per name like any other, so a header's `namespace hz = hq;`
+  never meets another TU's own `namespace hz { }` — which also never
+  re-opens through an alias (`register_namespace_decl`).
   Everything unstamped — single-TU runs, declarations synthesised after
   the scope build — stands down;
 - named namespaces merge recursively (their members are the entities,
   keyed under the namespace path); the namespace node itself never
   conflicts;
 - enums / alias-declarations / typedefs / concepts dedup only when
-  token-identical and never diagnose (the parse tree cannot reliably
+  token-identical (aliases: structurally equivalent to an earlier TU's
+  alias of the same name — any one of them, not only the first) and
+  never diagnose (the parse tree cannot reliably
   split their declaration from definition, e.g. `enum class E : int;`);
 - a TU is never deduped against itself — only an EARLIER TU's key
   drops a definition — so single-TU semantics

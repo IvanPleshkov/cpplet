@@ -1,0 +1,19 @@
+// A typedef-name has no linkage, so under `--program` each TU's is its
+// own. aux_tulocal_typedef_own.cpp (TU 1) names its own unnamed class
+// `TlTd`; aux_tulocal_typedef.h names a different class, included by
+// aux_tulocal_typedef_def.cpp (TU 2) and this file (TU 3). Scope building
+// resolved the qualifier of TU 2's out-of-line `int TlTd::g()` with no
+// TU, so it named TU 1's class ("out-of-line definition of 'TlTd::g' does
+// not bind to a member declaration of 'TlOwn'"). Also exercised: the
+// ProgramMerger keeps one alias record per DISTINCT alias of a name, so
+// the header's two copies still fold into one shared declaration after
+// TU 1's different `TlTd` came first. Base 1, clang 42.
+#include "aux_tulocal_typedef.h"
+int main() {
+    TlTd t{5};
+    if (t.g() != 6) return 50;
+    if (tl_td_def() != 4) return 51;
+    if (tl_td_own() != 9) return 52;
+    if (sizeof(TlTd) != sizeof(int)) return 53;
+    return 42;
+}
