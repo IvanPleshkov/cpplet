@@ -114,7 +114,9 @@ void PreprocessingTokenLexer::advance() {
 }
 
 SourceLocation PreprocessingTokenLexer::current_location() const {
-    return SourceLocation{position_, line_, column_};
+    return SourceLocation{static_cast<std::uint32_t>(position_),
+                          static_cast<std::uint32_t>(line_),
+                          static_cast<std::uint32_t>(column_)};
 }
 
 PreprocessingToken PreprocessingTokenLexer::make_token(

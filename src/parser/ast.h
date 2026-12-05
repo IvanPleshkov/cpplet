@@ -481,7 +481,7 @@ private:
 //     the unique_ptr-then-Node dereference in the inner scan loop.
 //   - `kind_present_`: `kNodeKindSlots`-bit mask of kinds present
 //     among children.
-//   - `kind_count_`: count of children per kind, kept ONLY for a
+//   - `kind_count`: count of children per kind, kept ONLY for a
 //     list that has grown past `kKindHistThreshold` children (lazily
 //     allocated at its first removal; mem1). A smaller list answers
 //     "is k still present after this removal?" by scanning `kinds_`
@@ -536,7 +536,7 @@ public:
         data_.clear();
         kinds_.clear();
         subs_.clear();
-        kind_count_.reset();
+        if (side_) side_->kind_count.reset();
         kind_present_.fill(0);
     }
 
@@ -547,7 +547,7 @@ public:
         kinds_.push_back(k);
         subs_.push_back(s);
         if (k < kNodeKindSlots) inc_kind(k);
-        if (positions_punct_ || positions_kw_) {
+        if (punct_p() || kw_p()) {
             const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
             update_sub_idx_insert(k, s, i32);
         }
@@ -573,17 +573,17 @@ public:
         kinds_.insert(kinds_.begin() + idx, k);
         subs_.insert(subs_.begin() + idx, s);
         if (k < kNodeKindSlots) inc_kind(k);
-        if (positions_) {
+        if (positions_p()) {
             const auto idx32 = static_cast<std::uint32_t>(idx);
-            for (auto& v : *positions_) {
+            for (auto& v : *positions_p()) {
                 for (auto& p32 : v) if (p32 >= idx32) ++p32;
             }
             if (k < kNodeKindSlots) {
-                auto& v = (*positions_)[k];
+                auto& v = (*positions_p())[k];
                 v.insert(std::upper_bound(v.begin(), v.end(), idx32), idx32);
             }
         }
-        if (positions_punct_ || positions_kw_) {
+        if (punct_p() || kw_p()) {
             const auto idx32 = static_cast<std::uint32_t>(idx);
             shift_sub_idx_up(idx32);
             update_sub_idx_insert(k, s, idx32);
@@ -608,8 +608,7 @@ public:
         // Drop punct/kw indexes — semantic passes that use range
         // insert don't rely on them, and rebuilding them per range
         // insert isn't worth the bookkeeping.
-        positions_punct_.reset();
-        positions_kw_.reset();
+        drop_sub_indexes();
         return out;
     }
 
@@ -620,10 +619,9 @@ public:
         data_ = std::move(other);
         kinds_.assign(data_.size(), 0xFF);
         subs_.assign(data_.size(), 0xFF);
-        kind_count_.reset();
+        if (side_) side_->kind_count.reset();
         kind_present_.fill(0);
-        positions_punct_.reset();
-        positions_kw_.reset();
+        drop_sub_indexes();
         for (std::size_t i = 0; i < data_.size(); ++i) {
             const std::uint8_t k = kind_byte(data_[i].get());
             kinds_[i] = k;
@@ -641,8 +639,7 @@ public:
         subs_.erase(subs_.begin() + idx);
         if (!counted) clear_kind_if_absent(k);
         // Sub-position indexes invalidated by shift; drop them.
-        positions_punct_.reset();
-        positions_kw_.reset();
+        drop_sub_indexes();
         return data_.erase(pos);
     }
     iterator erase(iterator first, iterator last) {
@@ -665,8 +662,7 @@ public:
                     clear_kind_if_absent(static_cast<std::uint8_t>(w * 64 + b));
             }
         }
-        positions_punct_.reset();
-        positions_kw_.reset();
+        drop_sub_indexes();
         return data_.erase(first, last);
     }
 
@@ -680,8 +676,8 @@ public:
         const std::uint8_t s = subs_[idx];
         const bool counted = dec_kind_counted(k);
         if (k < kNodeKindSlots) {
-            if (positions_) {
-                auto& v = (*positions_)[k];
+            if (positions_p()) {
+                auto& v = (*positions_p())[k];
                 const auto p32 = static_cast<std::uint32_t>(idx);
                 auto it = std::lower_bound(v.begin(), v.end(), p32);
                 if (it != v.end() && *it == p32) v.erase(it);
@@ -714,28 +710,28 @@ public:
         kinds_.resize(write);
         subs_.resize(write);
         tombstone_count_ = 0;
-        if (positions_) {
-            for (auto& v : *positions_) v.clear();
+        if (positions_p()) {
+            for (auto& v : *positions_p()) v.clear();
             for (std::size_t i = 0; i < kinds_.size(); ++i) {
                 const std::uint8_t k = kinds_[i];
-                if (k < kNodeKindSlots) (*positions_)[k].push_back(
+                if (k < kNodeKindSlots) (*positions_p())[k].push_back(
                     static_cast<std::uint32_t>(i));
             }
         }
-        if (positions_punct_) {
-            for (auto& v : *positions_punct_) v.clear();
+        if (punct_p()) {
+            for (auto& v : *punct_p()) v.clear();
             for (std::size_t i = 0; i < kinds_.size(); ++i) {
                 if (kinds_[i] == kKindPunct && subs_[i] < 128) {
-                    (*positions_punct_)[subs_[i]].push_back(
+                    (*punct_p())[subs_[i]].push_back(
                         static_cast<std::uint32_t>(i));
                 }
             }
         }
-        if (positions_kw_) {
-            for (auto& v : *positions_kw_) v.clear();
+        if (kw_p()) {
+            for (auto& v : *kw_p()) v.clear();
             for (std::size_t i = 0; i < kinds_.size(); ++i) {
                 if (kinds_[i] == kKindKw && subs_[i] < 128) {
-                    (*positions_kw_)[subs_[i]].push_back(
+                    (*kw_p())[subs_[i]].push_back(
                         static_cast<std::uint32_t>(i));
                 }
             }
@@ -776,8 +772,8 @@ public:
         const auto p32 = static_cast<std::uint32_t>(i);
         const bool old_counted = kind_changed && dec_kind_counted(old_k);
         if (kind_changed && old_k < kNodeKindSlots) {
-            if (positions_) {
-                auto& vo = (*positions_)[old_k];
+            if (positions_p()) {
+                auto& vo = (*positions_p())[old_k];
                 auto it = std::lower_bound(vo.begin(), vo.end(), p32);
                 if (it != vo.end() && *it == p32) vo.erase(it);
             }
@@ -792,8 +788,8 @@ public:
         if (kind_changed && !old_counted) clear_kind_if_absent(old_k);
         if (kind_changed && new_k < kNodeKindSlots) {
             inc_kind(new_k);
-            if (positions_) {
-                auto& vn = (*positions_)[new_k];
+            if (positions_p()) {
+                auto& vn = (*positions_p())[new_k];
                 vn.insert(std::upper_bound(vn.begin(), vn.end(), p32), p32);
             }
         }
@@ -821,35 +817,35 @@ private:
     void update_sub_idx_insert(std::uint8_t kind, std::uint8_t sub,
                                 std::uint32_t pos) {
         if (sub >= 128) return;
-        if (positions_punct_ && kind == kKindPunct) {
-            auto& v = (*positions_punct_)[sub];
+        if (punct_p() && kind == kKindPunct) {
+            auto& v = (*punct_p())[sub];
             v.insert(std::upper_bound(v.begin(), v.end(), pos), pos);
-        } else if (positions_kw_ && kind == kKindKw) {
-            auto& v = (*positions_kw_)[sub];
+        } else if (kw_p() && kind == kKindKw) {
+            auto& v = (*kw_p())[sub];
             v.insert(std::upper_bound(v.begin(), v.end(), pos), pos);
         }
     }
     void update_sub_idx_erase(std::uint8_t kind, std::uint8_t sub,
                                std::uint32_t pos) {
         if (sub >= 128) return;
-        if (positions_punct_ && kind == kKindPunct) {
-            auto& v = (*positions_punct_)[sub];
+        if (punct_p() && kind == kKindPunct) {
+            auto& v = (*punct_p())[sub];
             auto it = std::lower_bound(v.begin(), v.end(), pos);
             if (it != v.end() && *it == pos) v.erase(it);
-        } else if (positions_kw_ && kind == kKindKw) {
-            auto& v = (*positions_kw_)[sub];
+        } else if (kw_p() && kind == kKindKw) {
+            auto& v = (*kw_p())[sub];
             auto it = std::lower_bound(v.begin(), v.end(), pos);
             if (it != v.end() && *it == pos) v.erase(it);
         }
     }
     void shift_sub_idx_up(std::uint32_t from) {
-        if (positions_punct_) {
-            for (auto& v : *positions_punct_) {
+        if (punct_p()) {
+            for (auto& v : *punct_p()) {
                 for (auto& p32 : v) if (p32 >= from) ++p32;
             }
         }
-        if (positions_kw_) {
-            for (auto& v : *positions_kw_) {
+        if (kw_p()) {
+            for (auto& v : *kw_p()) {
                 for (auto& p32 : v) if (p32 >= from) ++p32;
             }
         }
@@ -863,7 +859,7 @@ private:
     using KindCountArray = std::array<std::uint32_t, kNodeKindSlots>;
     void inc_kind(std::uint8_t k) {
         kind_present_[k >> 6] |= (1ULL << (k & 63));
-        if (kind_count_) ++(*kind_count_)[k];
+        if (kind_count_p()) ++(*kind_count_p())[k];
     }
     // First half of a removal of one child of kind `k`, called while
     // that child's entry is still in `kinds_`. With a histogram (built
@@ -873,13 +869,13 @@ private:
     // AFTER the entry has left `kinds_`.
     bool dec_kind_counted(std::uint8_t k) {
         if (k >= kNodeKindSlots) return true;  // not in the mask at all
-        if (!kind_count_) {
+        if (!kind_count_p()) {
             if (kinds_.size() <= kKindHistThreshold) return false;
-            kind_count_.reset(new KindCountArray{});
+            side().kind_count.reset(new KindCountArray{});
             for (const std::uint8_t kk : kinds_)
-                if (kk < kNodeKindSlots) ++(*kind_count_)[kk];
+                if (kk < kNodeKindSlots) ++(*kind_count_p())[kk];
         }
-        auto& c = (*kind_count_)[k];
+        auto& c = (*kind_count_p())[k];
         if (c > 0 && --c == 0) kind_present_[k >> 6] &= ~(1ULL << (k & 63));
         return true;
     }
@@ -897,7 +893,6 @@ private:
     // sub-position indexes update on refresh_kind without re-reading
     // the OLD node (which has already been replaced).
     ChildByteArray subs_;
-    std::unique_ptr<KindCountArray> kind_count_;
     std::array<std::uint64_t, kNodeKindMaskWords> kind_present_{};
     std::size_t tombstone_count_ = 0;
 public:
@@ -908,17 +903,17 @@ public:
     // afterwards; ignored by the dense `erase`/`insert` paths used
     // outside the parser fixpoint.
     bool has_positions_index() const noexcept {
-        return static_cast<bool>(positions_);
+        return static_cast<bool>(positions_p());
     }
     const std::vector<std::uint32_t>& positions_of(std::uint8_t k) const noexcept {
-        return (*positions_)[k];
+        return (*positions_p())[k];
     }
     void build_positions_index() {
-        if (positions_) return;
-        positions_.reset(new KindPositionsArray);
+        if (positions_p()) return;
+        side().positions.reset(new KindPositionsArray);
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
             const std::uint8_t k = kinds_[i];
-            if (k < kNodeKindSlots) (*positions_)[k].push_back(static_cast<std::uint32_t>(i));
+            if (k < kNodeKindSlots) (*positions_p())[k].push_back(static_cast<std::uint32_t>(i));
         }
     }
     // Sub-position indexes — by PunctuatorId and KeywordId. Built
@@ -927,33 +922,33 @@ public:
     // if-stmt) jump directly to candidates instead of paging through
     // every TokenPunct / TokenKw position.
     bool has_positions_punct_index() const noexcept {
-        return static_cast<bool>(positions_punct_);
+        return static_cast<bool>(punct_p());
     }
     bool has_positions_kw_index() const noexcept {
-        return static_cast<bool>(positions_kw_);
+        return static_cast<bool>(kw_p());
     }
     const std::vector<std::uint32_t>& positions_of_punct(std::uint8_t pid) const noexcept {
-        return (*positions_punct_)[pid];
+        return (*punct_p())[pid];
     }
     const std::vector<std::uint32_t>& positions_of_kw(std::uint8_t kwid) const noexcept {
-        return (*positions_kw_)[kwid];
+        return (*kw_p())[kwid];
     }
     void build_positions_punct_index() {
-        if (positions_punct_) return;
-        positions_punct_.reset(new SubPositionsArray);
+        if (punct_p()) return;
+        side().positions_punct.reset(new SubPositionsArray);
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
             if (kinds_[i] == kKindPunct && subs_[i] < 128) {
-                (*positions_punct_)[subs_[i]].push_back(
+                (*punct_p())[subs_[i]].push_back(
                     static_cast<std::uint32_t>(i));
             }
         }
     }
     void build_positions_kw_index() {
-        if (positions_kw_) return;
-        positions_kw_.reset(new SubPositionsArray);
+        if (kw_p()) return;
+        side().positions_kw.reset(new SubPositionsArray);
         for (std::size_t i = 0; i < kinds_.size(); ++i) {
             if (kinds_[i] == kKindKw && subs_[i] < 128) {
-                (*positions_kw_)[subs_[i]].push_back(
+                (*kw_p())[subs_[i]].push_back(
                     static_cast<std::uint32_t>(i));
             }
         }
@@ -962,9 +957,40 @@ private:
     using KindPositionsArray =
         std::array<std::vector<std::uint32_t>, kNodeKindSlots>;
     using SubPositionsArray = std::array<std::vector<std::uint32_t>, 128>;
-    std::unique_ptr<KindPositionsArray> positions_;
-    std::unique_ptr<SubPositionsArray> positions_punct_;
-    std::unique_ptr<SubPositionsArray> positions_kw_;
+    // The lazily built indexes above — the per-kind histogram and the
+    // three position indexes — exist only on the few long lists the
+    // parser fixpoint indexes (Root, namespace and class bodies). They
+    // share ONE out-of-line block so that every other node pays one
+    // pointer for them instead of four.
+    struct SideIndexes {
+        std::unique_ptr<KindCountArray> kind_count;
+        std::unique_ptr<KindPositionsArray> positions;
+        std::unique_ptr<SubPositionsArray> positions_punct;
+        std::unique_ptr<SubPositionsArray> positions_kw;
+    };
+    std::unique_ptr<SideIndexes> side_;
+    SideIndexes& side() {
+        if (!side_) side_.reset(new SideIndexes);
+        return *side_;
+    }
+    KindCountArray* kind_count_p() const noexcept {
+        return side_ ? side_->kind_count.get() : nullptr;
+    }
+    KindPositionsArray* positions_p() const noexcept {
+        return side_ ? side_->positions.get() : nullptr;
+    }
+    SubPositionsArray* punct_p() const noexcept {
+        return side_ ? side_->positions_punct.get() : nullptr;
+    }
+    SubPositionsArray* kw_p() const noexcept {
+        return side_ ? side_->positions_kw.get() : nullptr;
+    }
+    void drop_sub_indexes() noexcept {
+        if (side_) {
+            side_->positions_punct.reset();
+            side_->positions_kw.reset();
+        }
+    }
 };
 
 // CB-215: monotonic serial assigned to each new Node at construction.
@@ -1024,6 +1050,69 @@ enum class LambdaPointerConversion : std::uint8_t {
     NotClosure, Available, Unavailable, DependentCapturePack
 };
 
+// The out-of-line part of a floating literal's payload (`TokenFloatLit`,
+// `FloatLit`; `NodePayload::float_wide`).
+struct FloatLitWide {
+    // #2300 T5 — a floating literal's numeric spelling (digits, `.`,
+    // exponent, digit separators; no suffix): the source of its value in
+    // a format wider than binary64 (x87 `long double`), which the
+    // executor rounds ONCE from this text. `float_value` stays the
+    // binary64 reading every other consumer uses.
+    std::string_view spelling;
+    // #2300 T5 — a FloatLit's value in its type's format when that format
+    // is wider than binary64 can hold (x87 `long double`): the soft
+    // encoding (sig, sign|exponent), stamped from `spelling` with
+    // the compilation's target by `stamp_float_literal_values`
+    // (run_pipeline, right after parsing). Every value identity of a
+    // floating literal — a template argument's registry key, `types_equal`,
+    // the overload fingerprint — compares it with `float_value`, so
+    // `X<1.0L>` and `X<1.0000000000000000001L>` are two specialisations.
+    // Zero / false when the format is binary32 / binary64 (then
+    // `float_value` is the exact value).
+    std::uint64_t ext_sig = 0;
+    // The stored significand's high word: binary128's 113 bits (#2300 T6
+    // S4) — two binary128 literals that differ below bit 64 are two
+    // values. Zero for a format of at most 64 digits.
+    std::uint64_t ext_sig_hi = 0;
+    std::uint16_t ext_se = 0;
+    bool ext = false;
+};
+
+// An owning pointer to a `FloatLitWide` that COPIES the record when the
+// payload is copied (each node owns its own, as with an inline field).
+class FloatLitWideBox {
+public:
+    FloatLitWideBox() noexcept = default;
+    FloatLitWideBox(const FloatLitWideBox& o)
+        : p_(o.p_ ? new FloatLitWide(*o.p_) : nullptr) {}
+    FloatLitWideBox(FloatLitWideBox&& o) noexcept : p_(o.p_) { o.p_ = nullptr; }
+    FloatLitWideBox& operator=(const FloatLitWideBox& o) {
+        if (this != &o) {
+            FloatLitWide* fresh = o.p_ ? new FloatLitWide(*o.p_) : nullptr;
+            delete p_;
+            p_ = fresh;
+        }
+        return *this;
+    }
+    FloatLitWideBox& operator=(FloatLitWideBox&& o) noexcept {
+        if (this != &o) {
+            delete p_;
+            p_ = o.p_;
+            o.p_ = nullptr;
+        }
+        return *this;
+    }
+    ~FloatLitWideBox() { delete p_; }
+    explicit operator bool() const noexcept { return p_ != nullptr; }
+    const FloatLitWide* operator->() const noexcept { return p_; }
+    FloatLitWide& get_or_create() {
+        if (!p_) p_ = new FloatLitWide();
+        return *p_;
+    }
+private:
+    FloatLitWide* p_ = nullptr;
+};
+
 struct NodePayload {
     // A VarDecl emitted by splitting a comma-separated declaration.
     // Its terminating comma is not an init-statement semicolon (#2403).
@@ -1071,29 +1160,36 @@ struct NodePayload {
                                                  // numeric UDL source body (#2214)
     std::int64_t int_value = 0;                   // TokenIntLit, IntegerLit
     double float_value = 0.0;                     // TokenFloatLit, FloatLit
-    // #2300 T5 — a floating literal's numeric spelling (digits, `.`,
-    // exponent, digit separators; no suffix): the source of its value in
-    // a format wider than binary64 (x87 `long double`), which the
-    // executor rounds ONCE from this text. `float_value` stays the
-    // binary64 reading every other consumer uses.
-    std::string_view float_spelling;              // TokenFloatLit, FloatLit
-    // #2300 T5 — a FloatLit's value in its type's format when that format
-    // is wider than binary64 can hold (x87 `long double`): the soft
-    // encoding (sig, sign|exponent), stamped from `float_spelling` with
-    // the compilation's target by `stamp_float_literal_values`
-    // (run_pipeline, right after parsing). Every value identity of a
-    // floating literal — a template argument's registry key, `types_equal`,
-    // the overload fingerprint — compares it with `float_value`, so
-    // `X<1.0L>` and `X<1.0000000000000000001L>` are two specialisations.
-    // Zero / false when the format is binary32 / binary64 (then
-    // `float_value` is the exact value).
-    std::uint64_t float_ext_sig = 0;
-    // The stored significand's high word: binary128's 113 bits (#2300 T6
-    // S4) — two binary128 literals that differ below bit 64 are two
-    // values. Zero for a format of at most 64 digits.
-    std::uint64_t float_ext_sig_hi = 0;
-    std::uint16_t float_ext_se = 0;
-    bool float_ext = false;
+    // #2300 T5 / T6 S4 — the rest of a floating literal's value
+    // (`FloatLitWide` above: its spelling and its wide-format encoding),
+    // out of line because only floating literals carry one. Read and
+    // write it through the accessors; a payload copy copies the record.
+    FloatLitWideBox float_wide;
+    std::string_view float_spelling() const noexcept {
+        return float_wide ? float_wide->spelling : std::string_view{};
+    }
+    bool float_ext() const noexcept { return float_wide && float_wide->ext; }
+    std::uint64_t float_ext_sig() const noexcept {
+        return float_wide ? float_wide->ext_sig : 0;
+    }
+    std::uint64_t float_ext_sig_hi() const noexcept {
+        return float_wide ? float_wide->ext_sig_hi : 0;
+    }
+    std::uint16_t float_ext_se() const noexcept {
+        return float_wide ? float_wide->ext_se : 0;
+    }
+    void set_float_spelling(std::string_view spelling) {
+        if (!float_wide && spelling.empty()) return;
+        float_wide.get_or_create().spelling = spelling;
+    }
+    void set_float_ext(std::uint64_t sig, std::uint64_t sig_hi,
+                       std::uint16_t se) {
+        FloatLitWide& w = float_wide.get_or_create();
+        w.ext_sig = sig;
+        w.ext_sig_hi = sig_hi;
+        w.ext_se = se;
+        w.ext = true;
+    }
     // C++ user-defined-literal suffix (e.g. `_kg` on `42_kg`). Set
     // on `TokenIntLit` / `TokenFloatLit` / `TokenStringLit` /
     // `TokenCharLit` (and propagated to the corresponding parser
@@ -1383,14 +1479,14 @@ struct NodePayload {
     bool call_proven_unviable = false;
     // Proven operator ambiguity; diagnosed when its body is used.
     bool operator_proven_ambiguous = false;
-    // #2240: on a RequiresExpr, the scope it is WRITTEN in (stamped by
-    // build_scopes) — the context its requirements' access checks belong
-    // to. A payload field, so every substituted copy keeps it.
-    const Scope* requires_definition_scope = nullptr;
     // A nameless NamespaceDecl produced by a braced language-linkage
     // specification, distinct from an actual unnamed namespace.
     bool is_linkage_spec = false;
     bool is_c_linkage_spec = false;
+    // #2240: on a RequiresExpr, the scope it is WRITTEN in (stamped by
+    // build_scopes) — the context its requirements' access checks belong
+    // to. A payload field, so every substituted copy keeps it.
+    const Scope* requires_definition_scope = nullptr;
     // #2356: a namespace-function overload set has no unique declaration
     // pin. Preserve its ordinary lookup context when the expression is
     // copied out of its definition; ADL still uses the call arguments.
@@ -1443,6 +1539,8 @@ struct Node : NodePayload {
     // is the conservative value, and copying `true` onto a fresh node
     // would make the driver skip a subtree that must be re-examined.
     bool parse_clean = false;
+    // [E5] below; declared here so the two flags share one padding slot.
+    bool skel_walked = false;
     // [E4] Owning TreeRewriter instance's epoch when parse_clean was set.
     // Stale across instances: a clean mark from rewriter A is
     // meaningless to rewriter B since B has a different rule set
@@ -1459,8 +1557,8 @@ struct Node : NodePayload {
     // (children already canon'd) but still run decl-folding, which
     // is the only work that's actually new for the re-walk. Cleared
     // implicitly by zero-init on construction. Never copied, same
-    // conservative-`false` argument as [E4].
-    bool skel_walked = false;
+    // conservative-`false` argument as [E4]. (The field is `skel_walked`,
+    // declared next to `parse_clean` above.)
 };
 
 // #472 — whether `copy_node_payload` carries `resolved_decl` across.

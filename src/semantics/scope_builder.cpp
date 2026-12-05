@@ -2535,7 +2535,7 @@ bool spec_trees_equivalent(const Node* a, const Node* b,
         || a->punct_id != b->punct_id || a->is_pack != b->is_pack
         || a->int_value != b->int_value
         || a->type_modifiers != b->type_modifiers
-        || a->float_spelling != b->float_spelling
+        || a->float_spelling() != b->float_spelling()
         || a->ud_suffix != b->ud_suffix
         || a->children.size() != b->children.size()) {
         return false;

@@ -1186,7 +1186,9 @@ enum class UnOp {
 inline constexpr int kCtorInitsAllSlots = -2;
 
 struct IrNodePayload {
+    // (Field order is packing: every IR node pays for the padding.)
     IrKind kind = IrKind::Placeholder;
+    UnOp          un_op = UnOp::Neg;      // UnaryOp
     // Every value-producing node carries its type. Statement nodes
     // leave it null.
     TypePtr type = nullptr;
@@ -1212,23 +1214,12 @@ struct IrNodePayload {
     // ----- Per-kind payloads -----
     std::int64_t  int_value = 0;          // IntConst
     double        float_value = 0.0;      // FloatConst
-    bool          bool_value = false;     // BoolConst; on a New: value-initialise;
-                                          // on an aggregate Construct: `T()`,
-                                          // zero-initialised (padding too);
-                                          // on a VarDecl: members zeroed
-                                          // (an array new with an initializer,
-                                          // #2300 T7a); on a VarDecl with no
-                                          // initializer child: value-initialise
-                                          // the storage before the element
-                                          // stores that follow (an array's
-                                          // brace list, #2300 T7b)
     Variable*     var_ref = nullptr;      // VarRef, VarDecl
     GlobalVar*    global_ref = nullptr;   // GlobalRef
     Function*     callee = nullptr;       // Call
     Class*        class_ref = nullptr;    // Construct, FieldAccess.owner
     std::uint32_t field_index = 0;        // FieldAccess
     BinOp         bin_op = BinOp::Add;    // BinaryOp
-    UnOp          un_op = UnOp::Neg;      // UnaryOp
     std::string_view placeholder_reason;  // Placeholder
     std::string_view label_name;          // Goto, Label
     std::string_view text;                // StringConst — decoded bytes
@@ -1353,6 +1344,16 @@ struct IrNodePayload {
     bool ctor_init_storage = false;
     // The whole local constinit declaration, including class construction.
     bool requires_constant_init = false;
+    bool bool_value = false;  // BoolConst; on a New: value-initialise;
+                              // on an aggregate Construct: `T()`,
+                              // zero-initialised (padding too);
+                              // on a VarDecl: members zeroed
+                              // (an array new with an initializer,
+                              // #2300 T7a); on a VarDecl with no
+                              // initializer child: value-initialise
+                              // the storage before the element
+                              // stores that follow (an array's
+                              // brace list, #2300 T7b)
 };
 
 struct IrNode : IrNodePayload {

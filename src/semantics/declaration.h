@@ -423,7 +423,7 @@ void remap_declaration_links(Declaration& d, const Declaration& src,
     // own src/ lays the struct out over its own std/, so the number
     // means nothing there and the check is compiled out.
 #if defined(__clang__) || defined(__GNUC__)
-    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 400,
+    static_assert(sizeof(void*) != 8 || sizeof(Declaration) == 392,
                   "Declaration changed: map its new link fields in "
                   "remap_declaration_links, then update this size");
 #endif

@@ -1098,7 +1098,7 @@ MemberExpansionGuard::MemberExpansionGuard(const Node& qname) {
         note_spell_event();
         if (keydbg::enabled()) {
             std::fprintf(stderr,
-                         "[instance-member] refused `%s` at %zu:%zu — the "
+                         "[instance-member] refused `%s` at %u:%u — the "
                          "head carries no declaration pin and no written "
                          "qualifier, so its re-entry key would be bare "
                          "text (#1213); no reduction, key keeps the alias "
@@ -1142,7 +1142,7 @@ MemberExpansionGuard::MemberExpansionGuard(const Node& qname) {
         note_spell_event();
         if (keydbg::enabled()) {
             std::fprintf(stderr,
-                         "[instance-member] cycle cut on `%s` at %zu:%zu — "
+                         "[instance-member] cycle cut on `%s` at %u:%u — "
                          "that shape is already expanding; key keeps the "
                          "alias spelling\n",
                          display.c_str(), qname.start_loc.line,
@@ -1918,13 +1918,13 @@ void spell_float_literal_value(const Node& n, std::string& out) {
     // binary64 reading is a by-product (a source literal's is the
     // spelling's, a folded one's the value's, and the two can differ by
     // a double rounding).
-    if (n.float_ext) {
+    if (n.float_ext()) {
         out += "x";
-        text_format::append_hex(out, n.float_ext_se, 4);
-        text_format::append_hex(out, n.float_ext_sig, 16);
+        text_format::append_hex(out, n.float_ext_se(), 4);
+        text_format::append_hex(out, n.float_ext_sig(), 16);
         // binary128's high word (#2300 T6 S4); a format of at most 64
         // digits keeps its key as it was
-        if (n.float_ext_sig_hi) text_format::append_hex(out, n.float_ext_sig_hi, 16);
+        if (n.float_ext_sig_hi()) text_format::append_hex(out, n.float_ext_sig_hi(), 16);
         return;
     }
     text_format::append_hex(

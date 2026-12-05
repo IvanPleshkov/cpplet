@@ -2811,8 +2811,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             payload = args.children[0]->text;
         }
         const bool signaling = sp->what == semantics::BuiltinFloatSpecial::What::SignalingNaN;
-        n->float_spelling = st.intern(std::string(signaling ? "__builtin_nans(" : "__builtin_nan(")
-                                      + std::string(payload) + ")");
+        n->set_float_spelling(st.intern(std::string(signaling ? "__builtin_nans(" : "__builtin_nan(")
+                                        + std::string(payload) + ")"));
         // the binary64 reading every non-executor consumer uses: the same
         // NaN in binary64, bit for bit (no host conversion quiets it)
         const ir::SoftFloat d = ir::soft_builtin_nan(target::FloatFormat::IEEEDouble,

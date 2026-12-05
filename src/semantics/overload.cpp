@@ -325,7 +325,7 @@ private:
                  + decimal_len(ival) + 1 + decimal_len(pin)
                  + (n.is_dependent ? 1u : 0u) + (n.is_pack ? 1u : 0u)
                  + (n.is_noexcept ? 1u : 0u) + (n.is_volatile_method ? 1u : 0u)
-                 + 16 + 1 + (n.float_ext ? 38u : 0u);
+                 + 16 + 1 + (n.float_ext() ? 38u : 0u);
         k.put(static_cast<std::uint64_t>(kind));
         k.put_text(n.text);
         k.put(static_cast<std::uint64_t>(kw));
@@ -341,10 +341,10 @@ private:
             std::uint64_t bits = 0;
             std::memcpy(&bits, &n.float_value, sizeof bits);
             k.put(bits);
-            if (n.float_ext) {
-                k.put(n.float_ext_se);
-                k.put(n.float_ext_sig);
-                k.put(n.float_ext_sig_hi);
+            if (n.float_ext()) {
+                k.put(n.float_ext_se());
+                k.put(n.float_ext_sig());
+                k.put(n.float_ext_sig_hi());
             }
         }
         k.put(0x28);   // '('
@@ -9158,7 +9158,7 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
             if ((ra == nullptr) != (rb == nullptr)) return false;
             if (ra && rb && !types_equal_modulo_tparams(*ra, *rb, ma, mb)) {
                 if (std::getenv("CPPLET_DBG_SFINAE")) {
-                    std::fprintf(stderr, "ret-split %s @%zu:%zu vs @%zu:%zu ra=%d rb=%d\n",
+                    std::fprintf(stderr, "ret-split %s @%u:%u vs @%u:%u ra=%d rb=%d\n",
                                  std::string(a->name).c_str(),
                                  a->location.line, a->location.column,
                                  b->location.line, b->location.column,

@@ -2039,7 +2039,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                 target ? std::string(target->name) : std::string("NONE");
             std::fprintf(stderr,
                 "[callee-rescue] %.*s spelled=%s candidates=%zu viable=%zu "
-                "picked=%s argc=%d at %zu:%zu%s\n",
+                "picked=%s argc=%d at %u:%u%s\n",
                 (int)name_node->text.size(), name_node->text.data(),
                 spelling.c_str(), res.candidates.size(), viable,
                 picked.c_str(), call_arg_count,
@@ -2054,7 +2054,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         // #1238 — a callee whose qualifier this pass cannot spell gets
         // NO by-name rescue; say so instead of silently guessing.
         std::fprintf(stderr,
-            "[callee-rescue] %.*s DECLINED unspellable-qualifier at %zu:%zu\n",
+            "[callee-rescue] %.*s DECLINED unspellable-qualifier at %u:%u\n",
             (int)name_node->text.size(), name_node->text.data(),
             callee.start_loc.line, callee.start_loc.column);
     }

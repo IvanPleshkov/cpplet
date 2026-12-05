@@ -4668,7 +4668,7 @@ IrNodePtr Lowerer::static_member_value_in_class(Class* cls,
             if (!t) continue;
             auto out = make_node(IrKind::FloatConst, src);
             out->float_value = init.float_value;
-            out->text = init.float_spelling;   // #2300 T5
+            out->text = init.float_spelling();   // #2300 T5
             out->type = t;
             return out;
         }

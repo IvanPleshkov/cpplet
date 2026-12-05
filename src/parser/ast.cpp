@@ -354,7 +354,7 @@ NodePtr wrap_token_as_node(const Token& token) {
             node->kind = NodeKind::TokenFloatLit;
             const auto& fv = std::get<FloatingValue>(token.payload);
             node->float_value = fv.value;
-            node->float_spelling = fv.spelling;
+            node->set_float_spelling(fv.spelling);
             node->ud_suffix = fv.ud_suffix;
             if (fv.ud_spelling_begin)
                 node->text = std::string_view(fv.ud_spelling_begin,

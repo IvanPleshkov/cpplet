@@ -3382,25 +3382,25 @@ std::optional<FloatConst> float_literal(const Node& e, const target::TargetInfo&
     r.kind = *k;
     const target::FloatFormat sem = ti.float_format(*k);
     const target::FloatFormat ef = eval_format(*k, ti);
-    if (!e.float_spelling.empty()) {
+    if (!e.float_spelling().empty()) {
         // A folded `__builtin_nan` / `__builtin_nans` (#2574) is spelled as
         // the builtin: its NaN is built in the type's own format and then
         // widened to the evaluation format, as the executor reads it.
         bool signaling = false;
         std::string_view payload;
-        if (ir::soft_builtin_nan_spelling(e.float_spelling, signaling, payload)) {
+        if (ir::soft_builtin_nan_spelling(e.float_spelling(), signaling, payload)) {
             r.v = soft_to(ir::soft_builtin_nan(sem, payload, signaling), ef, ti);
             return r;
         }
         // read from the spelling in the evaluation format, rounded once
         // (as the executor reads a literal)
-        if (!ir::soft_parse(e.float_spelling, ef, r.v)) return std::nullopt;
+        if (!ir::soft_parse(e.float_spelling(), ef, r.v)) return std::nullopt;
         return r;
     }
     ir::SoftFloat s;
-    if (e.float_ext) {
-        s.sig = ir::Wide::from_words(e.float_ext_sig, e.float_ext_sig_hi);
-        s.se = e.float_ext_se;
+    if (e.float_ext()) {
+        s.sig = ir::Wide::from_words(e.float_ext_sig(), e.float_ext_sig_hi());
+        s.se = e.float_ext_se();
         s.fmt = sem;
     } else {
         std::uint64_t bits = 0;
@@ -3641,17 +3641,14 @@ NodePtr float_const_literal(const FloatConst& c, const Node& src,
                            ti.x87_conversion_reading(target::FloatFormat::IEEEDouble))
         : ir::soft_to_ieee(x, target::FloatFormat::IEEEDouble);
     std::memcpy(&n->float_value, &d, sizeof d);
-    n->float_ext = true;
-    n->float_ext_sig = x.sig.lo;
-    n->float_ext_sig_hi = x.sig.hi;
-    n->float_ext_se = x.se;
+    n->set_float_ext(x.sig.lo, x.sig.hi, x.se);
     // The spelling outlives every tree (a literal's spelling is a view
     // into its source buffer; this one has none). Interned by value: a
     // key spelling refolds the argument each time it is asked, and one
     // value is one string however often it is folded (a node-based set
     // never moves its elements).
     static std::unordered_set<std::string> spellings;
-    n->float_spelling = *spellings.insert(ir::soft_format(x, 'a', -1, ir::kSoftFmtHexPrefix)).first;
+    n->set_float_spelling(*spellings.insert(ir::soft_format(x, 'a', -1, ir::kSoftFmtHexPrefix)).first);
     return n;
 }
 

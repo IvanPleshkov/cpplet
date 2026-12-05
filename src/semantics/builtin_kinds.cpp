@@ -426,7 +426,7 @@ std::optional<FloatKind> floating_literal_kind_of(const Node& lit, const TargetI
 }
 
 void stamp_float_literal_value(Node& n, const TargetInfo& ti) {
-    if (n.kind != NodeKind::FloatLit || n.float_spelling.empty()) return;
+    if (n.kind != NodeKind::FloatLit || n.float_spelling().empty()) return;
     // (a kind the target lacks is validate_target_float_kinds'
     // diagnostic; it has no format to stamp)
     const std::optional<FloatKind> k = floating_literal_kind_of(n, ti);
@@ -436,12 +436,8 @@ void stamp_float_literal_value(Node& n, const TargetInfo& ti) {
         || !ir::soft_supports(f))
         return;
     ir::SoftFloat v;
-    if (ir::soft_parse_constant(n.float_spelling, f, v)) {
-        n.float_ext_sig = v.sig.lo;
-        n.float_ext_sig_hi = v.sig.hi;
-        n.float_ext_se = v.se;
-        n.float_ext = true;
-    }
+    if (ir::soft_parse_constant(n.float_spelling(), f, v))
+        n.set_float_ext(v.sig.lo, v.sig.hi, v.se);
 }
 
 void stamp_float_literal_values(Node& root, const TargetInfo& ti) {
@@ -515,10 +511,10 @@ void validate_target_float_kinds(const Node& root, Diagnostics& diag, const Targ
 }
 
 bool same_float_literal_value(const Node& a, const Node& b) {
-    if (a.float_ext != b.float_ext) return false;
-    if (a.float_ext)
-        return a.float_ext_sig == b.float_ext_sig && a.float_ext_sig_hi == b.float_ext_sig_hi
-               && a.float_ext_se == b.float_ext_se;
+    if (a.float_ext() != b.float_ext()) return false;
+    if (a.float_ext())
+        return a.float_ext_sig() == b.float_ext_sig() && a.float_ext_sig_hi() == b.float_ext_sig_hi()
+               && a.float_ext_se() == b.float_ext_se();
     // binary64 identity: the bits (so -0.0 and 0.0 are two values, as
     // [temp.type] requires, and a NaN is not "unequal to itself").
     return std::memcmp(&a.float_value, &b.float_value, sizeof(double)) == 0;
