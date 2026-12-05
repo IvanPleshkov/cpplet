@@ -734,13 +734,16 @@ const Node* enum_decl_named_by_type(const Node* n) {
 // parser now mints one, so this is the fallback, not the only route). A scoped enum (`enum class`) does not promote — its
 // arithmetic is ill-formed — and keeps the ladder's null.
 //
-// `t` is the operand's inferred type (possibly null), `e` the operand.
-void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
-                                   const Node& loc_src, const target::TargetInfo& ti) {
+//
+// `unscoped_enum_of_operand` answers which enumeration that is (its
+// EnumDecl, or null) for an operand of type `t` (possibly null) and
+// expression `e`; `promote_unscoped_enum_operand` replaces `t` by the
+// promoted type.
+const Node* unscoped_enum_of_operand(const Node* t, const Node& e) {
     auto enum_of_type = [](const Node* n) -> const Node* {
         return enum_decl_named_by_type(n);
     };
-    const Node* ed = t ? enum_of_type(t.get()) : nullptr;
+    const Node* ed = t ? enum_of_type(t) : nullptr;
     if (!ed && (e.kind == NodeKind::NameRef
                 || e.kind == NodeKind::QualifiedName)) {
         const Declaration* d = e.resolved_decl;
@@ -753,16 +756,23 @@ void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
             // Only when the type is missing or IS that enum: a pin to
             // an enumerator whose inferred type is something else is
             // not this rule's to override.
-            if (!t || enum_of_type(t.get()) == d->enum_decl_node) {
+            if (!t || enum_of_type(t) == d->enum_decl_node) {
                 ed = d->enum_decl_node;
             }
         }
     }
-    if (!ed) return;
+    if (!ed) return nullptr;
     if (ed->keyword_id == KeywordId::Class
         || ed->keyword_id == KeywordId::Struct) {
-        return;
+        return nullptr;
     }
+    return ed;
+}
+
+void promote_unscoped_enum_operand(NodePtr& t, const Node& e,
+                                   const Node& loc_src, const target::TargetInfo& ti) {
+    const Node* ed = unscoped_enum_of_operand(t.get(), e);
+    if (!ed) return;
     // [conv.prom]/3-4 — the type the enumeration promotes FROM: by its
     // value range when it has no fixed type (NOT its storage type, which
     // is the ABI's — `enum { a = 1 }` is stored in `unsigned int` and
@@ -3093,6 +3103,21 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
             return nullptr;
         }
     }
+    // No operand of class type and an ENUMERATION one: the non-member
+    // ranking below sees every `operator@` as a call would, converting
+    // constructors included, where [over.match.oper]/3.2 admits only a
+    // function taking the enumeration. When no user candidate can apply
+    // the expression is the built-in operator, answered by the arms
+    // below.
+    if ((unary || binary)
+        && enum_operator_reading(
+               st, expr,
+               binary ? std::vector<const Node*>{expr.children[0].get(),
+                                                 expr.children[1].get()}
+                      : std::vector<const Node*>{expr.children[0].get()},
+               scope, name, registry) == EnumOperatorReading::Builtin) {
+        return nullptr;
+    }
     // The non-member half of the candidate set ([over.match.oper]/3.2):
     // unqualified lookup of `operator@` in the context of the
     // expression (class members dropped, exactly as resolve_operator
@@ -4382,6 +4407,59 @@ static NodePtr class_assignment_result_type(const Node& expr, const NodePtr& l) 
     ref->children.push_back(deep_copy(
         l->kind == NodeKind::ReferenceType ? *l->children[0] : *l));
     return ref;
+}
+
+// [over.match.oper]/1-3 — how may the operator expression `expr` (operands
+// `operands`, typed `types`, peeled to prvalue types) be read, when an
+// operand is of unscoped-enumeration type (`enum_operator_reading`)?
+//   Builtin      no user `operator@` can be selected: the operand promotes
+//                ([conv.prom]/3-4) as the prvalue it is read as — `E`,
+//                `E&`, `const E&` and an alias of `E` alike;
+//   User         a user `operator@` taking the enumeration is provably
+//                viable, and it beats the built-in's promotion (or the
+//                expression is ambiguous): the expression is left untyped
+//                here and the pin the resolver puts on it answers its type;
+//   otherwise    (undecided, a class operand, no enumeration operand) the
+//                arms answer exactly as before this rule existed.
+// `types` may be empty: the operands are then typed here, once a user
+// `operator@` is known to exist at all.
+static EnumOperatorReading enum_operands_reading(
+        const Node& expr, const std::vector<const Node*>& operands,
+        const std::vector<const Node*>& types, SymbolTable& st,
+        const Scope* scope, const InstanceRegistry* registry) {
+    std::string name = "operator";
+    name += punct_spelling(expr.punct_id);
+    // No non-member `operator@` of this arity anywhere in the TU (hidden
+    // friends included): no user candidate can exist.
+    if (!tu_may_declare_nonmember_operator(st, name, operands.size()))
+        return EnumOperatorReading::Builtin;
+    bool any_enum = false;
+    for (std::size_t i = 0; i < operands.size(); ++i) {
+        if (!operands[i]) continue;
+        NodePtr own;
+        const Node* t = i < types.size() ? types[i] : nullptr;
+        if (types.empty()) {
+            own = infer_type(*operands[i], st, scope, registry);
+            peel_arith_operand_type(own, expr, st.target_info());
+            t = own.get();
+        }
+        if (unscoped_enum_of_operand(t, *operands[i])) any_enum = true;
+    }
+    if (!any_enum) return EnumOperatorReading::NotEnumOnly;
+    const Scope* sc = scope ? scope
+        : (t_unevaluated_operand ? t_unevaluated_operand->scope() : nullptr);
+    const EnumOperatorReading rd =
+        enum_operator_reading(st, expr, operands, sc, name, registry);
+    // Once the resolver is done, an expression reaching here carries no
+    // pin (a pinned one is typed by its function above), so the resolver
+    // selected the built-in operator: a User reading left untyped would
+    // stay untyped for good. It is read as the operands' prvalue
+    // promotion then, the reading an Undecided answer gets.
+    if (rd == EnumOperatorReading::User) {
+        if (st.operator_pins_final()) return EnumOperatorReading::Undecided;
+        st.note_operator_typing_deferred();
+    }
+    return rd;
 }
 
 NodePtr infer_type(const Node& expr,
@@ -6366,9 +6444,24 @@ NodePtr infer_type(const Node& expr,
                         return make_builtin(KeywordId::Bool, expr);
                     return nullptr;
                 }
+                //
+                // The operand is read as a prvalue first (reference, cv
+                // and alias peeled), so `E&` / `const E&` / an alias of `E`
+                // promote as `E` does. And the promotion is the built-in
+                // operator's: a user `operator-(E)` the resolver has not
+                // pinned yet is the function `-e` calls, so the type is
+                // left to that pin when one provably applies
+                // (`enum_operands_reading`).
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Minus
                     || expr.punct_id == PunctuatorId::Tilde) {
+                    NodePtr pv = deep_copy(*o);
+                    peel_arith_operand_type(pv, expr, st.target_info());
+                    const EnumOperatorReading rd = enum_operands_reading(
+                        expr, {expr.children[0].get()}, {pv.get()}, st,
+                        scope, registry);
+                    if (rd == EnumOperatorReading::User) return nullptr;
+                    if (rd == EnumOperatorReading::Builtin) o = std::move(pv);
                     promote_unscoped_enum_operand(o, *expr.children[0], expr, st.target_info());
                 }
                 peel_arith_operand_type(o, expr, st.target_info());
@@ -6393,6 +6486,12 @@ NodePtr infer_type(const Node& expr,
                 // resolver pinned on this node was answered above, by
                 // its own return type; this leg covers the built-in
                 // candidates and the rewritten `==`/`<=>` forms.
+                //
+                // An unscoped-enumeration operand with a user `operator@`
+                // that provably applies is the user function's call, typed
+                // by its pin (`enum_operands_reading`) — `W
+                // operator<(E, E)` makes `a < b` a `W`. The rewritten
+                // forms all yield `bool` and need no such check.
                 switch (expr.punct_id) {
                     case PunctuatorId::Equal:
                     case PunctuatorId::NotEqual:
@@ -6400,6 +6499,13 @@ NodePtr infer_type(const Node& expr,
                     case PunctuatorId::Greater:
                     case PunctuatorId::LessEqual:
                     case PunctuatorId::GreaterEqual:
+                        if (enum_operands_reading(
+                                expr, {expr.children[0].get(),
+                                       expr.children[1].get()},
+                                {}, st, scope, registry)
+                            == EnumOperatorReading::User)
+                            return nullptr;
+                        return make_builtin(KeywordId::Bool, expr);
                     case PunctuatorId::LogicalAnd:
                     case PunctuatorId::LogicalOr:
                         return make_builtin(KeywordId::Bool, expr);
@@ -6419,9 +6525,13 @@ NodePtr infer_type(const Node& expr,
                            && !left->children.empty())
                         left = peel_type_alias_chain(left->children[0].get(),
                                                      st, scope, registry);
+                    // An enumeration left operand too: the built-in
+                    // `E& operator=(E&, E)` ([over.built]) — no user
+                    // `operator=` can take one, it is never a promotion.
                     if (expr.punct_id == PunctuatorId::Assign && left
                         && (left->kind == NodeKind::BuiltinType
-                            || left->kind == NodeKind::PointerType)) return l;
+                            || left->kind == NodeKind::PointerType
+                            || enum_decl_named_by_type(left))) return l;
                     // #2741 — an UNPINNED class assignment whose only
                     // candidates are the implicitly-declared copy / move
                     // `operator=` ([class.copy.assign]/2-4): the operator
@@ -6477,6 +6587,27 @@ NodePtr infer_type(const Node& expr,
                             }
                             return result;
                         }
+                    }
+                }
+                // An operand of unscoped-enumeration type promotes
+                // ([conv.prom]/3-4) as a PRVALUE — `E&`, `const E&` and an
+                // alias of `E` alike — and only under the built-in
+                // operator: a user `operator|(E, E)` the resolver has not
+                // pinned yet is the function `a | b` calls, so the type is
+                // left to that pin when one provably applies
+                // (`enum_operands_reading`).
+                {
+                    NodePtr pl = l ? deep_copy(*l) : nullptr;
+                    NodePtr pr = r ? deep_copy(*r) : nullptr;
+                    peel_arith_operand_type(pl, expr, st.target_info());
+                    peel_arith_operand_type(pr, expr, st.target_info());
+                    const EnumOperatorReading rd = enum_operands_reading(
+                        expr, {expr.children[0].get(), expr.children[1].get()},
+                        {pl.get(), pr.get()}, st, scope, registry);
+                    if (rd == EnumOperatorReading::User) return nullptr;
+                    if (rd == EnumOperatorReading::Builtin) {
+                        l = std::move(pl);
+                        r = std::move(pr);
                     }
                 }
                 promote_unscoped_enum_operand(l, *expr.children[0], expr, st.target_info());

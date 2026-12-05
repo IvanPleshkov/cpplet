@@ -1780,7 +1780,19 @@ int Compiler::run_pipeline(Stage stop) {
             const std::size_t entries_after = registry.entries().size();
             if (entries_after == entries_before && !ro_progress
                 && !auto_progress && !cap_progress
-                && !has_object_call_requests(st)) break;
+                && !has_object_call_requests(st)) {
+                // Converged. An operator expression left untyped for a
+                // user `operator@` the resolver never pinned is the
+                // built-in operator: one more round types it so (see
+                // `SymbolTable::operator_typing_deferred`) and resolves
+                // the calls and deductions that read its type.
+                if (!st.operator_pins_final() && st.operator_typing_deferred()
+                    && chain_round + 1 < max_resolve_rounds_ + request_rounds) {
+                    st.set_operator_pins_final(true);
+                    continue;
+                }
+                break;
+            }
             if (has_object_call_requests(st)
                 && request_rounds < max_instantiation_depth_) {
                 ++request_rounds;
@@ -1795,6 +1807,11 @@ int Compiler::run_pipeline(Stage stop) {
             diagnostics_.emit_to(std::cerr);
             return 1;
         }
+        // The fixpoint has converged, so an operator expression still
+        // unpinned is the built-in operator: from here on its type is the
+        // built-in reading, also where a user `operator@` looked viable
+        // before the resolver judged it (deduce.cpp `enum_operands_reading`).
+        st.set_operator_pins_final(true);
         // #1394 — the resolve fixpoint has CONVERGED: the loop broke on
         // a round that created no instance, pinned no callsite and
         // deduced no `auto`, so the last `resolve_overloads` walk saw

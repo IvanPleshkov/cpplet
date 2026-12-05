@@ -1,0 +1,91 @@
+// [over.match.oper]/1-3: an operand of enumeration type makes a user
+// `operator@` taking it a candidate, and that function (an exact match
+// against the built-in's promotion) is what the expression calls. The
+// enumeration's promoted type is the answer only when no user candidate
+// applies — whether the operand is `E`, `E&` or `const E&`.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> T&& declv() noexcept;
+template<class E> struct is_flag { static constexpr bool value = false; };
+
+enum Flags { f1 = 1, f2 = 2, f4 = 4 };
+struct W { int v; };
+constexpr Flags operator|(Flags a, Flags b) { return Flags(int(a) | int(b)); }
+constexpr Flags operator~(Flags a) { return Flags(~int(a) & 7); }
+W operator+(Flags a) { return W{int(a) * 10}; }
+W operator*(const Flags& a, int k) { return W{int(a) * k}; }
+inline Flags& operator|=(Flags& a, Flags b) { a = Flags(int(a) | int(b)); return a; }
+W operator<(Flags a, Flags b) { return W{int(a) * 10 + int(b)}; }
+
+// No candidate for `Flags | Flags` ([over.match.oper]/3.2): it takes no
+// `Flags`, only a class `Flags` converts to.
+enum Color { red = 1, green = 2 };
+struct X { int v; X(Color c) : v(int(c) * 10) {} };
+X operator|(X a, X b) { return X(Color(a.v | b.v)); }
+
+// A constrained operator template applies to the opted-in enumeration only.
+enum Mode { m1 = 1, m2 = 2 };
+enum Plain { p1 = 1, p2 = 2 };
+template<> struct is_flag<Mode> { static constexpr bool value = true; };
+template<class E> requires is_flag<E>::value
+constexpr E operator^(E a, E b) { return E(int(a) ^ int(b)); }
+
+namespace ns {
+    enum Bits { b1 = 1, b2 = 2 };
+    constexpr Bits operator&(Bits a, Bits b) { return Bits(int(a) & int(b)); }
+}
+
+int g(Flags) { return 1; }
+int g(int) { return 2; }
+int g(Mode) { return 3; }
+int g(ns::Bits) { return 4; }
+
+int main() {
+    Flags a = f1; Flags& ra = a; const Flags& ca = a;
+    auto x = a | f4;
+    if (g(x) != 1) return 50;
+    if (x != 5) return 51;
+    auto y = ra | f2;
+    if (g(y) != 1) return 52;
+    auto z = ~ca;
+    if (g(z) != 1) return 53;
+    if (z != 6) return 54;
+    if (!same<decltype(ra | ra), Flags>::value) return 55;
+    if (!same<decltype(~declv<Flags&>()), Flags>::value) return 56;
+    Flags b = f2; Flags& rb = b;
+    auto w = +rb;
+    if (w.v != 20) return 57;
+    auto w2 = +b;
+    if (w2.v != 20) return 58;
+    auto w3 = rb * 3;
+    if (w3.v != 6) return 59;
+    if (!same<decltype(+rb), W>::value) return 60;
+    // a user operator that does not take the operands: built-in
+    auto i = -ra;
+    if (g(i) != 2) return 61;
+    if (i != -1) return 62;
+    auto c = red | green;
+    if (!same<decltype(c), int>::value) return 63;
+    if (c != 3) return 64;
+    // compound assignment and comparison through the user function
+    a |= f4;
+    if (a != 5) return 65;
+    if (!same<decltype(a |= f2), Flags&>::value) return 66;
+    auto lt = a < f2;
+    if (lt.v != 52) return 67;
+    auto eq = a == f2;
+    if (!same<decltype(eq), bool>::value) return 68;
+    // operator templates, constrained
+    Mode m = m1;
+    auto mm = m ^ m2;
+    if (g(mm) != 3) return 69;
+    auto pp = p1 ^ p2;
+    if (g(pp) != 2) return 70;
+    if (pp != 3) return 71;
+    // found by argument-dependent lookup
+    ns::Bits nb = ns::b1;
+    const ns::Bits& rnb = nb;
+    auto bb = rnb & ns::b2;
+    if (g(bb) != 4) return 72;
+    return 42;
+}

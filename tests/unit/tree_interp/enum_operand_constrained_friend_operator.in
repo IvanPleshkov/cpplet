@@ -1,0 +1,42 @@
+// [over.match.viable]/3: a non-template hidden friend `operator@` of a class
+// template carries the class's requires-clause on its instance. Where the
+// clause fails the friend is not viable and the expression is the BUILT-IN
+// operator over the promoted enumeration (`|`, unary `-`) or the built-in
+// comparison (`<`, a `bool`); where it holds the friend is called and the
+// expression has the friend's return type.
+template<class T> struct Holder {
+    enum E { x = 1, y = 2 };
+    struct W { int v; };
+    friend E operator|(E a, E b) requires (sizeof(T) == 4) {
+        return E(int(a) | int(b) | 8);
+    }
+    friend E operator-(E a) requires (sizeof(T) == 4) { return E(3); }
+    friend W operator<(E a, E b) requires (sizeof(T) == 4) { return W{7}; }
+};
+int g(int) { return 2; }
+int g(bool) { return 4; }
+int g(Holder<char>::E) { return 5; }
+int g(Holder<int>::E) { return 6; }
+int g(Holder<int>::W) { return 7; }
+
+int main() {
+    auto b = Holder<char>::x | Holder<char>::y;
+    if (g(b) != 2) return 50;
+    if (b != 3) return 51;
+    auto n = -Holder<char>::y;
+    if (g(n) != 2) return 52;
+    if (n != -2) return 53;
+    auto c = Holder<char>::x < Holder<char>::y;
+    if (g(c) != 4) return 54;
+    if (!c) return 55;
+    auto bi = Holder<int>::x | Holder<int>::y;
+    if (g(bi) != 6) return 56;
+    if (int(bi) != 11) return 57;
+    auto ni = -Holder<int>::y;
+    if (g(ni) != 6) return 58;
+    if (int(ni) != 3) return 59;
+    auto ci = Holder<int>::x < Holder<int>::y;
+    if (g(ci) != 7) return 60;
+    if (ci.v != 7) return 61;
+    return 42;
+}

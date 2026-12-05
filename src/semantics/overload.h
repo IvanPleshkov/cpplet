@@ -670,3 +670,29 @@ std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,
         const InstanceRegistry* registry);
+
+// [over.match.oper]/1-3 — how may the operator expression `op` (`@x` /
+// `x @ y`, operands `args`) be read, when none of its operands has class
+// type and at least one is of ENUMERATION type? The set is the one
+// `operator_candidates` assembles, cut by the resolver's own rules — a
+// declaration after the operator is not visible, a non-member taking no
+// parameter of an operand's enumeration is no candidate (/3.2).
+//   `Builtin`    PROVABLY no user `operator@` is selected: nothing in the
+//                set is viable by the resolver's argument ranking (a
+//                template's through its deduction and constraints) or, for
+//                a comparison of two operands of one enumeration, as good
+//                as the built-in `operator@(T, T)`;
+//   `User`       a candidate is PROVABLY viable — fully read and ranked —
+//                and the built-in cannot beat it: the expression calls a
+//                user function (or is ambiguous), so the built-in reading's
+//                type (an enumeration's PROMOTED type) is not its type;
+//   `Undecided`  neither is known here (a parameter type the ranker does
+//                not read, an undecided deduction, a template whose
+//                signature computes its type through `decltype` / `auto`);
+//   `NotEnumOnly` an operand of class or unknown type, or no enumeration
+//                operand: not this rule's question.
+enum class EnumOperatorReading { NotEnumOnly, Builtin, User, Undecided };
+EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
+                                          const std::vector<const Node*>& args,
+                                          const Scope* scope, std::string_view name,
+                                          const InstanceRegistry* registry);

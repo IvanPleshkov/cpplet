@@ -1,0 +1,47 @@
+// [conv.prom]/3-4 + [expr.unary.op]/7-10 + [expr.arith.conv]: an operand of
+// unscoped-enumeration type is read as a prvalue and promotes, whether it
+// is named as `E`, `E&`, `const E&`, an alias of a reference to `E` or a
+// reference member, when no user operator takes it.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> T&& declv() noexcept;
+
+using U8 = unsigned char;
+enum E8 : U8 { a8 = 1 };
+enum EL : long long { al = 1 };
+enum EU : unsigned { au = 1 };
+using ER = E8&;
+template<class T> struct S { enum In { i0 = 1 }; };
+enum Color { red = 3 };
+struct R { Color& r; Color c; };
+int f(int) { return 1; }
+int f(Color) { return 2; }
+template<class T> auto plus(T&& t) -> decltype(+t) { return +t; }
+template<class T> auto neg(const T& t) { return -t; }
+
+int main() {
+    if (!same<decltype(+declv<ER>()), int>::value) return 50;
+    if (!same<decltype(-declv<EL const&>()), long long>::value) return 51;
+    if (!same<decltype(~declv<EU&>()), unsigned>::value) return 52;
+    if (!same<decltype(+declv<S<int>::In&>()), int>::value) return 53;
+    S<int>::In v = S<int>::i0; S<int>::In& rv = v;
+    if (!same<decltype(+rv), int>::value) return 54;
+    if (+rv != 1) return 55;
+    Color c = red; Color& rc = c;
+    if (f(rc) != 2) return 56;
+    if (f(+rc) != 1) return 57;
+    if (f(rc + 0) != 1) return 58;
+    if (!same<decltype(rc + rc), int>::value) return 59;
+    if (rc + rc != 6) return 60;
+    auto x = -rc;
+    if (f(x) != 1) return 61;
+    if (x != -3) return 62;
+    R s{c, red}; R* p = &s;
+    if (!same<decltype(+s.r), int>::value) return 63;
+    if (!same<decltype(s.r * 2u), unsigned>::value) return 64;
+    if (+s.r + -p->c != 0) return 65;
+    if (!same<decltype(plus(c)), int>::value) return 66;
+    if (!same<decltype(neg(c)), int>::value) return 67;
+    if (neg(c) != -3) return 68;
+    return 42;
+}

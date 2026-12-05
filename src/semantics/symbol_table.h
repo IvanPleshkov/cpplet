@@ -214,6 +214,19 @@ public:
     void set_var_template_objects_closed(bool v) {
         var_template_objects_closed_ = v;
     }
+    // True once the resolve fixpoint has converged: every operator
+    // expression the resolver will ever pin is pinned, so one that is
+    // still unpinned is the BUILT-IN operator (deduce.cpp
+    // `enum_operands_reading` then answers the built-in reading).
+    bool operator_pins_final() const { return operator_pins_final_; }
+    void set_operator_pins_final(bool v) { operator_pins_final_ = v; }
+    // True once some operator expression was left untyped for a user
+    // `operator@` the resolver had not pinned yet: the fixpoint then runs
+    // one more round under `operator_pins_final`, so an expression the
+    // resolver gave the built-in operator after all is typed by it while
+    // its uses can still be resolved.
+    bool operator_typing_deferred() const { return operator_typing_deferred_; }
+    void note_operator_typing_deferred() { operator_typing_deferred_ = true; }
 
     // #1397 — `lower_lambdas` records, for each closure class it hoists
     // out of a function body, the innermost Block node the lambda was
@@ -408,6 +421,8 @@ private:
     std::vector<NodePtr> synth_nodes_;
     std::vector<PendingVarTemplateObject> pending_var_template_objects_;
     bool var_template_objects_closed_ = false;
+    bool operator_pins_final_ = false;
+    bool operator_typing_deferred_ = false;
     // #1397 — (hoisted closure ClassDecl, enclosing Block) pairs; see
     // `note_closure_block`.
     std::vector<std::pair<const Node*, const Node*>> closure_blocks_;

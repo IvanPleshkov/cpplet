@@ -15155,6 +15155,206 @@ OperatorCandidates operator_candidates(SymbolTable& st,
     return out;
 }
 
+// [over.match.oper]/3.2 — are the operands of an operator expression all
+// of a NON-class type (an enumeration, an arithmetic type, a pointer)?
+// `operand_enums[i]` is the enumeration operand i names (seen through
+// references, cv and aliases), or null. An operand whose type is not
+// known answers false: the enumeration-only rule below then does not
+// apply.
+static bool operands_are_enum_only(const std::vector<const Node*>& args,
+                                   SymbolTable& st, const Scope* scope,
+                                   const InstanceRegistry* registry,
+                                   std::vector<const Declaration*>& operand_enums) {
+    bool enum_only = true;
+    for (const Node* arg : args) {
+        NodePtr type = arg ? infer_type(*arg, st, scope, registry) : nullptr;
+        const Node* core = type ? list_type_core(type.get(), st, scope, registry) : nullptr;
+        const Declaration* ed = core ? enum_decl_of_type_node(core, true, st, scope) : nullptr;
+        operand_enums.push_back(ed);
+        if (!core || (core->kind == NodeKind::BuiltinType && core->keyword_id == KeywordId::Auto)
+            || (!ed && core->kind != NodeKind::BuiltinType
+            && core->kind != NodeKind::PointerType && core->kind != NodeKind::MemberPointerType))
+            enum_only = false;
+    }
+    return enum_only;
+}
+
+// [over.match.oper]/3.2 — with no operand of class type, a non-member
+// function is a candidate only when a parameter at an ENUMERATION
+// operand's position is that enumeration or a reference to it. True when
+// the non-template `fn` provably fails that rule (a converting
+// constructor of an unrelated class does not make it a candidate); a
+// template, a parameter list of another arity or a parameter type this
+// cannot read keeps the function.
+static bool enum_only_operator_excludes(const Declaration* fn,
+                                        const std::vector<const Node*>& args,
+                                        const std::vector<const Declaration*>& operand_enums,
+                                        SymbolTable& st,
+                                        const InstanceRegistry* registry) {
+    if (!fn || fn->is_template || param_count(*fn) != static_cast<int>(args.size()))
+        return false;
+    bool unknown = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* pt = param_type_at(*fn, static_cast<int>(i));
+        pt = pt ? list_type_core(pt, st, fn->owning_scope, registry) : nullptr;
+        if (!pt) { unknown = true; continue; }
+        const Declaration* ed = enum_decl_of_type_node(pt, true, st, fn->owning_scope);
+        if (ed && ed == operand_enums[i]) return false;
+        if (!ed && pt->kind != NodeKind::BuiltinType
+            && pt->kind != NodeKind::PointerType && pt->kind != NodeKind::MemberPointerType
+            && !class_decl_for_type(*pt, st, fn->owning_scope, registry)) unknown = true;
+    }
+    return !unknown;
+}
+
+// Does the declared signature of the operator function template `d` (its
+// return type, trailing return type or parameters) spell a `decltype` or a
+// placeholder `auto`? The type of its call is then computed by evaluating
+// an expression, not read off a declared type.
+static bool operator_signature_spells_deduced_type(const Declaration& d) {
+    const Node* fn = d.template_decl_node ? template_wrapped_decl(*d.template_decl_node)
+                                          : d.ast_node;
+    if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
+    if (!fn) return true;
+    std::vector<const Node*> work;
+    for (const auto& c : fn->children)
+        if (c && c->kind != NodeKind::Block) work.push_back(c.get());
+    while (!work.empty()) {
+        const Node* n = work.back();
+        work.pop_back();
+        if (n->kind == NodeKind::DecltypeExpr) return true;
+        if (n->kind == NodeKind::BuiltinType && n->keyword_id == KeywordId::Auto)
+            return true;
+        for (const auto& c : n->children)
+            if (c) work.push_back(c.get());
+    }
+    return false;
+}
+
+// See overload.h.
+EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
+                                          const std::vector<const Node*>& args,
+                                          const Scope* scope, std::string_view name,
+                                          const InstanceRegistry* registry) {
+    std::vector<const Declaration*> operand_enums;
+    if (!operands_are_enum_only(args, st, scope, registry, operand_enums))
+        return EnumOperatorReading::NotEnumOnly;
+    if (std::none_of(operand_enums.begin(), operand_enums.end(),
+                     [](const Declaration* d) { return d != nullptr; }))
+        return EnumOperatorReading::NotEnumOnly;
+    // No non-member `operator@` of this arity anywhere in the TU (hidden
+    // friends included): the set is empty without a lookup.
+    if (!tu_may_declare_nonmember_operator(st, name, args.size()))
+        return EnumOperatorReading::Builtin;
+    const OperatorCandidates cands =
+        operator_candidates(st, args, scope, name, registry);
+    if (!cands.complete || !cands.members.empty()) return EnumOperatorReading::Undecided;
+    std::vector<const Declaration*> functions = cands.non_members;
+    // The resolver's position rule: with no operand of class type, a
+    // declaration after the operator is no candidate.
+    drop_declarations_after(functions, op, NoneVisible::DropLate, nullptr);
+    const bool args_read = operator_args_fully_read(st, args, scope);
+    // [over.built]: a comparison of two operands of ONE enumeration
+    // `T` has the built-in candidate `operator@(T, T)`, an exact match on
+    // both — beaten only by a user function exact on both too (the
+    // built-in with its parameter list is then not a candidate,
+    // [over.match.oper]/3.3.4). Every other built-in operator takes the
+    // PROMOTED enumeration, which a candidate taking the enumeration
+    // itself beats on that operand, so there any viable one is selected
+    // or ambiguous — never the built-in.
+    bool same_enum_comparison = false;
+    if (args.size() == 2 && operand_enums[0]
+        && operand_enums[0] == operand_enums[1]) {
+        switch (op.punct_id) {
+        case PunctuatorId::Equal: case PunctuatorId::NotEqual:
+        case PunctuatorId::Less: case PunctuatorId::Greater:
+        case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+        case PunctuatorId::Spaceship:
+            same_enum_comparison = true;
+            break;
+        default:
+            break;
+        }
+    }
+    auto all_exact = [](const std::vector<int>& ranks, std::size_t n) {
+        if (ranks.size() != n) return false;
+        for (int r : ranks)
+            if (r != kRankExact) return false;
+        return true;
+    };
+    // A candidate is selected FOR SURE only when everything about it is
+    // read: a non-template whose parameter types and operands the ranker
+    // reads fully and ranks viable without an undecided step, or a
+    // template the ranker deduces and whose constraints it decides, and
+    // whose declared signature names no `decltype` / `auto` (its return
+    // type is then read off the pin, never computed by evaluating an
+    // expression the template spells). Anything else that may still be
+    // viable leaves the reading Undecided.
+    bool maybe = false;
+    for (const Declaration* d : functions) {
+        if (!d) { maybe = true; continue; }
+        if (enum_only_operator_excludes(d, args, operand_enums, st, registry))
+            continue;
+        const Scope* rs = scope ? scope : d->owning_scope;
+        if (!rs || !d->ast_node) { maybe = true; continue; }
+        std::vector<int> ranks;
+        bool undecided = false;
+        int r = kRankIncompat;
+        bool read = args_read;
+        if (d->is_template) {
+            SubstitutionMap mapping;
+            SubstitutionPackMap pack_mapping;
+            std::vector<NodePtr> storage;
+            bool constraint_undecided = false;
+            r = rank_template_candidate(
+                *d, args, st, rs, nullptr, mapping, pack_mapping, storage,
+                &ranks, registry, &undecided, nullptr, &constraint_undecided);
+            undecided = undecided || constraint_undecided;
+            read = read && !operator_signature_spells_deduced_type(*d);
+        } else {
+            // [over.match.viable]/3: a non-template's associated
+            // constraints (its trailing requires-clause, substituted in a
+            // class template's instance) decide viability as the
+            // resolver's #1124 arm decides them — an unsatisfied clause
+            // drops the candidate. Only a DECIDED clause is read: one
+            // still dependent, or one the evaluator could not decide,
+            // leaves the reading Undecided, never User.
+            if (d->associated_constraints()) {
+                if (associated_constraints_dependent(d->associated_constraints())) {
+                    maybe = true;
+                    continue;
+                }
+                const ConstraintResult cr = evaluate_associated_constraints(
+                    d->associated_constraints(), {}, {}, st, rs);
+                if (cr.undecided) { maybe = true; continue; }
+                if (!cr.satisfied) continue;
+            }
+            for (std::size_t i = 0; read && i < args.size(); ++i)
+                if (!type_fully_read(param_type_at(*d, static_cast<int>(i))))
+                    read = false;
+            if (!read) {
+                // Not read: the shared viability proof decides only
+                // "provably not viable".
+                if (operator_candidate_may_be_viable(st, d, false, args,
+                                                     args_read, scope))
+                    maybe = true;
+                continue;
+            }
+            r = rank_args_vec(*d, args, st, rs, &ranks, nullptr, registry,
+                              &undecided);
+        }
+        if (undecided) { maybe = true; continue; }
+        if (r == kRankIncompat) continue;
+        // [over.built]: anything short of two exact matches loses a
+        // same-enumeration comparison to the built-in `operator@(T, T)`.
+        if (same_enum_comparison && !all_exact(ranks, args.size())) continue;
+        if (!read) { maybe = true; continue; }
+        return EnumOperatorReading::User;
+    }
+    if (maybe) return EnumOperatorReading::Undecided;
+    return EnumOperatorReading::Builtin;
+}
+
 namespace {
 
 static const Declaration* better_free_operator_ranked(
@@ -15607,35 +15807,14 @@ void resolve_operator(SymbolTable& st,
     // a reference to it). A converting constructor of an unrelated class
     // does not make that function an eligible operator candidate.
     std::vector<const Declaration*> operand_enums;
-    bool enum_only = true;
-    for (const Node* arg : args) {
-        NodePtr type = arg ? infer_type(*arg, st, scope, &registry) : nullptr;
-        const Node* core = type ? list_type_core(type.get(), st, scope, &registry) : nullptr;
-        const Declaration* ed = core ? enum_decl_of_type_node(core, true, st, scope) : nullptr;
-        operand_enums.push_back(ed);
-        if (!core || (core->kind == NodeKind::BuiltinType && core->keyword_id == KeywordId::Auto)
-            || (!ed && core->kind != NodeKind::BuiltinType
-            && core->kind != NodeKind::PointerType && core->kind != NodeKind::MemberPointerType))
-            enum_only = false;
-    }
+    const bool enum_only =
+        operands_are_enum_only(args, st, scope, &registry, operand_enums);
     if (enum_only) {
         const std::size_t before_filter = functions.size();
         functions.erase(std::remove_if(functions.begin(), functions.end(),
             [&](const Declaration* fn) {
-                if (!fn || fn->is_template || param_count(*fn) != static_cast<int>(args.size()))
-                    return false;
-                bool unknown = false;
-                for (std::size_t i = 0; i < args.size(); ++i) {
-                    const Node* pt = param_type_at(*fn, static_cast<int>(i));
-                    pt = pt ? list_type_core(pt, st, fn->owning_scope, &registry) : nullptr;
-                    if (!pt) { unknown = true; continue; }
-                    const Declaration* ed = enum_decl_of_type_node(pt, true, st, fn->owning_scope);
-                    if (ed && ed == operand_enums[i]) return false;
-                    if (!ed && pt->kind != NodeKind::BuiltinType
-                        && pt->kind != NodeKind::PointerType && pt->kind != NodeKind::MemberPointerType
-                        && !class_decl_for_type(*pt, st, fn->owning_scope, &registry)) unknown = true;
-                }
-                return !unknown;
+                return enum_only_operator_excludes(fn, args, operand_enums,
+                                                   st, &registry);
             }), functions.end());
         if (functions.empty() && before_filter && args.size() == 2
             && operand_enums[0] != operand_enums[1]) {

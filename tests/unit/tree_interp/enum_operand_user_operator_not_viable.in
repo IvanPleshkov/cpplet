@@ -1,0 +1,53 @@
+// [over.match.oper]/3: a user `operator@` that takes the enumeration but
+// cannot take the other operand is a candidate the resolver rejects, and
+// the expression is the BUILT-IN operator over the promoted enumeration —
+// typed as such everywhere it is asked (`auto`, `decltype`, a deduced
+// template argument, an overload pick), also when the user function's other
+// parameter is a class-template specialisation and when an operator
+// template is removed by its trailing-return SFINAE.
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class T> struct Box { int v; };
+template<class T> using BoxOf = Box<T>;
+
+enum Color { red = 1, green = 2 };
+Box<int> operator-(Color c, const Box<int>& v) { return v; }
+enum Flags { f1 = 1, f2 = 2 };
+struct W { int v; };
+W operator|(Flags, Box<int>) { return W{1}; }
+W operator&(Flags, const BoxOf<long>&) { return W{2}; }
+bool operator==(Flags, Box<int>) { return true; }
+
+enum Mode { m1 = 1, m2 = 2 };
+enum Plain { p1 = 1, p2 = 2 };
+void enable_bits(Mode);
+template<class E> auto operator^(E a, E b) -> decltype(enable_bits(a), E()) { return E(int(a) ^ int(b)); }
+
+template<class T> int kind(T) { return 1; }
+template<> int kind<int>(int) { return 2; }
+int g(int) { return 2; }
+int g(long) { return 3; }
+int g(bool) { return 4; }
+int g(Plain) { return 5; }
+
+int main() {
+    auto n = green - red;
+    if (g(n) != 2) return 50;
+    if (n != 1) return 51;
+    auto a = f1 | f2;
+    if (g(a) != 2) return 52;
+    if (a != 3) return 53;
+    if (!same<decltype(f1 | f2), int>::value) return 54;
+    if (kind(f1 | f2) != 2) return 55;
+    auto m = f1 & f2;
+    if (g(m) != 2) return 56;
+    auto c = f1 == 1;
+    if (g(c) != 4) return 57;
+    if (!c) return 58;
+    auto d = f2 != 1;
+    if (g(d) != 4) return 59;
+    auto x = p1 ^ p2;
+    if (g(x) != 2) return 60;
+    if (x != 3) return 61;
+    return 42;
+}
