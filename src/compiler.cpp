@@ -1415,7 +1415,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("lower_lambdas", lower_lambdas(st, *root));
     STEP("derive_comparison_ops", derive_comparison_ops(*root));
     STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));
-    STEP("fold_noexcept_operator", semantics::fold_noexcept_operator(*root));
+    STEP("fold_noexcept_operator", semantics::fold_noexcept_operator(*root, target_->info));
     STEP("desugar_range_for_loops", desugar_range_for_loops(st, *root));
     // #2300 T7d-1 — P2741: a non-literal static_assert message becomes
     // `__cpplet_static_assert_message(M.data(), M.size())`.
@@ -1517,6 +1517,11 @@ int Compiler::run_pipeline(Stage stop) {
         if (any_completed)
             STEP("mark_dependent_names#aggregates", mark_dependent_names(st, *root));
     }
+    // `noexcept(condition)` that names an entity (`N > 0`, `K::value`, a
+    // constexpr call): decided now that the names are pinned, then every
+    // `noexcept(e)` operator that waited on one is folded
+    // (fold_constants.h, pass 2 of the noexcept fold).
+    STEP("stamp_exception_specs", semantics::stamp_exception_specs(*root, st));
 
     // ---- INST: variable-template + intrinsic fold, CTAD, instantiation ------
     // --dump-resolved-ast intentionally runs a REDUCED instantiation phase:

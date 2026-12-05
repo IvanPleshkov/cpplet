@@ -6,11 +6,15 @@
   (FuncDecl
     (BuiltinType void)
     (NameRef f2)
-    (ParamList))
+    (ParamList)
+    (NoexceptSpec
+      (BoolLit true)))
   (FuncDecl
     (BuiltinType void)
     (NameRef f3)
-    (ParamList))
+    (ParamList)
+    (NoexceptSpec
+      (BoolLit false)))
   (FuncDecl
     (BuiltinType void)
     (NameRef f4)
@@ -53,7 +57,9 @@
         (BuiltinType bool)
         (OperatorName operator
           (BuiltinType bool))
-        (ParamList))))
+        (ParamList)
+        (NoexceptSpec
+          (BoolLit true)))))
   (OutOfLineDtorDef
     (NameRef S)
     (NameRef S)
@@ -72,6 +78,8 @@
     (LambdaExpr
       (CaptureList)
       (ParamList)
+      (NoexceptSpec
+        (BoolLit false))
       (Block
         (ReturnStmt
           (IntegerLit 0)))))

@@ -1152,6 +1152,25 @@ inline std::size_t match_defaulted_tail(const Node& parent,
     return semi;
 }
 
+// The exception specification after a function declarator's
+// parameter list ([except.spec]/1):
+//   * `noexcept` (no parentheses) is `noexcept(true)`: it sets
+//     `*out_is_noexcept`;
+//   * legacy `throw()` keeps its meaning — non-throwing, same flag;
+//   * `noexcept(constant-expression)` sets NO flag. The condition is
+//     handed back in `*out_condition` as `NoexceptSpec(<expression>)`,
+//     exactly as written — a literal `noexcept(false)` included, so it
+//     stays distinguishable from a declarator with no specification.
+//     Its value is the semantic phases' business (`fold_noexcept_operator`
+//     folds a constant condition, `stamp_exception_specs` a named one,
+//     instantiation a dependent one); no token here is pre-judged.
+// At skeleton time the parentheses may still hold raw, unfolded
+// siblings (`N > 0`); the condition then keeps the whole group,
+// `NoexceptSpec(ParenGroup(...))`, the main fixpoint folds its contents,
+// and `noexcept-spec-condition` (noexcept_typeid_expr.cpp) lifts the
+// finished expression out of the group.
+// A caller that passes no `out_condition` drops the condition; every
+// function-like declarator passes one.
 inline std::size_t absorb_exception_spec(const Node& parent,
                                           std::size_t idx,
                                           bool* out_is_noexcept = nullptr,
@@ -1163,48 +1182,36 @@ inline std::size_t absorb_exception_spec(const Node& parent,
         if (out_is_noexcept) *out_is_noexcept = true;
     };
     const auto keep_condition = [&](const Node& group) {
-        if (!out_condition || group.children.size() != 1 || !group.children[0]) return;
-        if (group.children[0]->kind == NodeKind::BoolLit
-            || group.children[0]->kind == NodeKind::IntegerLit) return;
+        if (!out_condition) return;
+        const Node* only = nullptr;
+        std::size_t live = 0;
+        for (const auto& c : group.children) {
+            if (!c) continue;
+            ++live;
+            only = c.get();
+        }
         auto spec = std::make_unique<Node>();
         spec->kind = NodeKind::NoexceptSpec;
         spec->start_loc = group.start_loc;
         spec->end_loc = group.end_loc;
-        spec->children.push_back(deep_copy(*group.children[0]));
+        if (live == 1 && is_expr_kind(only->kind)) {
+            // `NoexceptExpr(e)`, `ParenExpr(e)` or a group whose
+            // contents already folded to one expression.
+            spec->children.push_back(deep_copy(*only));
+        } else {
+            spec->children.push_back(deep_copy(group));
+        }
         *out_condition = std::move(spec);
-    };
-    const auto paren_holds_literal_true = [](const Node& paren) {
-        for (const auto& c : paren.children) {
-            if (!c) continue;
-            if (c->kind == NodeKind::BoolLit
-                && c->keyword_id == KeywordId::True) return true;
-            if (c->kind == NodeKind::TokenKw
-                && c->keyword_id == KeywordId::True) return true;
-        }
-        return false;
-    };
-    const auto paren_is_empty = [](const Node& paren) {
-        for (const auto& c : paren.children) {
-            if (c) return false;
-        }
-        return true;
     };
 
     if (idx >= parent.children.size()) return idx;
     const Node* tok = parent.children[idx].get();
     if (!tok) return idx;
     if (tok->kind == NodeKind::NoexceptExpr) {
+        // `noexcept ( e )` that the noexcept-operator rule folded
+        // before this declarator rule fired: its operand IS the
+        // condition.
         keep_condition(*tok);
-        // The operator-folding pass rewrites `noexcept(expr)` to
-        // `BoolLit true` everywhere; if we get here pre-fold the
-        // safe call is "might throw".
-        if (!tok->children.empty() && tok->children[0]
-            && ((tok->children[0]->kind == NodeKind::BoolLit
-                  && tok->children[0]->keyword_id == KeywordId::True)
-                || (tok->children[0]->kind == NodeKind::IntegerLit
-                  && tok->children[0]->int_value != 0))) {
-            mark_noexcept();
-        }
         return advance(idx);
     }
     if (is_kw(tok, KeywordId::Noexcept)) {
@@ -1215,7 +1222,6 @@ inline std::size_t absorb_exception_spec(const Node& parent,
             && (maybe_paren->kind == NodeKind::ParenGroup
                  || maybe_paren->kind == NodeKind::ParenExpr)) {
             keep_condition(*maybe_paren);
-            if (paren_holds_literal_true(*maybe_paren)) mark_noexcept();
             return advance(next);
         }
         // Bare `noexcept` keyword: implicit `noexcept(true)`.
@@ -1236,10 +1242,22 @@ inline std::size_t absorb_exception_spec(const Node& parent,
         }
         // Legacy `throw()` is non-throwing; `throw(T...)` lists
         // permitted types but doesn't imply nothrow.
-        if (paren_is_empty(*maybe_paren)) mark_noexcept();
+        bool empty = true;
+        for (const auto& c : maybe_paren->children) {
+            if (c) { empty = false; break; }
+        }
+        if (empty) mark_noexcept();
         return advance(next);
     }
     return idx;
+}
+
+// A function TYPE keeps its written `noexcept(condition)` as its LAST
+// child, after the return type and the ParamList, until semantics
+// folds it into `is_noexcept` (`fold_noexcept_operator`,
+// `stamp_exception_specs`). No-op for a null condition.
+inline void attach_exception_condition(Node& fn_type, NodePtr condition) {
+    if (condition) fn_type.children.push_back(std::move(condition));
 }
 
 // Scan past the virt-specifier-seq (`override` / `final`, in any order

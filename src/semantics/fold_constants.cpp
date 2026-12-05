@@ -14,6 +14,7 @@
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
+#include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
@@ -1891,29 +1892,110 @@ namespace {
 
 // --- noexcept(expr): the throw-freedom index -------------------------
 //
-// The fold runs before build_scopes, so there is no symbol table to
-// ask "is this callee noexcept?". What we do have is the whole TU, so
-// we index every function-ish declaration BY NAME and remember whether
-// EVERY declaration spelled that way carries a non-throwing exception
-// specification. A name whose declarations disagree — or that we never
-// saw at all (builtins, `std::` entities behind stubs, callees through
-// pointers) — stays "unknown", and unknown keeps the historical
-// answer `true`. So the pass only ever moves an answer from `true` to
-// `false` when it has a declaration in hand that says "this can throw".
+// The operator is folded by NAME: we index every function-ish
+// declaration by its unqualified name and remember whether EVERY
+// declaration spelled that way carries a non-throwing exception
+// specification. A name we never saw at all (builtins, `std::` entities
+// behind stubs, callees through pointers) stays "unknown", and unknown
+// keeps the historical answer `true`: only a declaration in hand that
+// says "this can throw" moves an answer to `false`. A declaration whose
+// `noexcept(condition)` is not decided yet makes the answer wait for
+// `stamp_exception_specs`.
+
+// What one declaration's exception specification says.
+enum class SpecState { Nothrow, Throwing, Undecided };
+
+bool is_function_like(NodeKind k) {
+    switch (k) {
+        case NodeKind::FuncDecl:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDecl:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDecl:
+        case NodeKind::DtorDef:
+        case NodeKind::OutOfLineDtorDef:
+        case NodeKind::LambdaExpr:
+        case NodeKind::FunctionType:
+            return true;
+        default:
+            return false;
+    }
+}
+
+Node* exception_spec_child(Node& fn) {
+    if (!is_function_like(fn.kind)) return nullptr;
+    for (auto& c : fn.children) {
+        if (c && c->kind == NodeKind::NoexceptSpec) return c.get();
+    }
+    return nullptr;
+}
+
+SpecState spec_state(const Node& fn) {
+    const Node* spec = exception_spec_of(fn);
+    if (!spec) return fn.is_noexcept ? SpecState::Nothrow : SpecState::Throwing;
+    if (spec->keyword_id == KeywordId::True) return SpecState::Nothrow;
+    if (spec->keyword_id == KeywordId::False) return SpecState::Throwing;
+    return SpecState::Undecided;
+}
+
+// Record a decided condition: on the NoexceptSpec, and in the flag every
+// other reader consults. A FunctionType keeps only the flag — its
+// identity ([dcl.fct]/13) is "noexcept or not", and the structural type
+// comparisons read its children.
+void stamp_spec(Node& fn, bool value) {
+    fn.is_noexcept = value;
+    if (fn.kind == NodeKind::FunctionType) {
+        auto& kids = fn.children;
+        for (std::size_t i = 0; i < kids.size(); ++i) {
+            if (kids[i] && kids[i]->kind == NodeKind::NoexceptSpec) {
+                kids.erase(kids.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
+        }
+        return;
+    }
+    if (Node* spec = exception_spec_child(fn)) {
+        spec->keyword_id = value ? KeywordId::True : KeywordId::False;
+    }
+}
+
+// One indexed declaration: its node, and (post-scope) the scope its
+// condition is looked up from and the template parameter list of an
+// enclosing template head.
+struct IndexedDecl {
+    const Node* fn = nullptr;
+    const Scope* scope = nullptr;
+    const Node* template_params = nullptr;
+    // A member of a class template: the class's parameter list and name.
+    const Node* class_params = nullptr;
+    std::string_view class_name;
+};
+
 class NoexceptIndex {
 public:
-    explicit NoexceptIndex(const Node& root) { scan(root); }
+    NoexceptIndex(const Node& root, SymbolTable* st) : st_(st) {
+        scan(root, st ? &st->root() : nullptr, nullptr, nullptr, {});
+    }
 
-    // true  — every declaration of `name` is noexcept
-    // false — at least one can throw
-    // (absent) — name unknown; caller keeps the conservative `true`
-    const bool* lookup(std::string_view name) const {
+    // Every declaration indexed under `name`, or null when unknown.
+    const std::vector<IndexedDecl>* lookup(std::string_view name) const {
         auto it = by_name_.find(std::string(name));
         return it == by_name_.end() ? nullptr : &it->second;
     }
 
+    // The lambda / function-pointer variable `var` (a VarDecl), or null.
+    const IndexedDecl* variable(const Node* var) const {
+        auto it = by_variable_.find(var);
+        return it == by_variable_.end() ? nullptr : &it->second;
+    }
+
+    // Does some indexed variable carry this name?
+    bool names_variable(std::string_view name) const {
+        return variable_names_.count(std::string(name)) != 0;
+    }
+
 private:
-    static bool is_function_decl(NodeKind k) {
+    static bool is_named_function_decl(NodeKind k) {
         switch (k) {
             case NodeKind::FuncDecl:
             case NodeKind::FuncDef:
@@ -1921,7 +2003,7 @@ private:
             case NodeKind::CtorDef:
                 // Dtor nodes are deliberately NOT indexed: a dtor is
                 // implicitly non-throwing ([except.spec]/8) but its
-                // AST node carries `is_noexcept` only when spelled,
+                // AST node carries a specification only when spelled,
                 // and it shares its NameRef with the class — indexing
                 // it would poison the class-name key every ctor of
                 // that class keys under.
@@ -1961,21 +2043,71 @@ private:
         return {};
     }
 
-    void scan(const Node& n) {
-        if (is_function_decl(n.kind)) {
+    void scan(const Node& n, const Scope* scope, const Node* template_params,
+              const Node* class_params, std::string_view class_name) {
+        if (st_) {
+            if (const Scope* s = st_->scope_for(&n)) scope = s;
+        }
+        if (is_named_function_decl(n.kind)) {
             std::string_view name = declared_name(n);
             if (!name.empty()) {
-                auto [it, fresh] =
-                    by_name_.emplace(std::string(name), n.is_noexcept);
-                if (!fresh) it->second = it->second && n.is_noexcept;
+                by_name_[std::string(name)].push_back(
+                    {&n, scope, template_params, class_params, class_name});
+            }
+        }
+        // `auto l = [...](...) noexcept(c) {...};` — a call `l()` runs
+        // the closure's call operator, whose exception specification is
+        // the lambda's ([expr.prim.lambda.closure]/1).
+        if (n.kind == NodeKind::VarDecl && n.children.size() >= 3
+            && n.children[1] && n.children[1]->kind == NodeKind::NameRef
+            && n.children[2] && n.children[2]->kind == NodeKind::LambdaExpr) {
+            add_variable(n, n.children[2].get(), scope);
+        }
+        // `void (*fp)() noexcept(c);` — a call `fp()` goes through the
+        // pointer's function type, whose specification is the type's
+        // ([dcl.fct]/13).
+        if (n.kind == NodeKind::VarDecl && n.children.size() >= 2
+            && n.children[0] && n.children[1]
+            && n.children[1]->kind == NodeKind::NameRef
+            && (n.children[0]->kind == NodeKind::PointerType
+                || n.children[0]->kind == NodeKind::ReferenceType)
+            && n.children[0]->children.size() == 1 && n.children[0]->children[0]
+            && n.children[0]->children[0]->kind == NodeKind::FunctionType) {
+            add_variable(n, n.children[0]->children[0].get(), scope);
+        }
+        const Node* params_for_children = nullptr;
+        if (n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::TemplateParamList) {
+            params_for_children = n.children[0].get();
+        }
+        // `template<class T> struct C { … }`: its members' conditions
+        // are decided per specialisation named at a call.
+        if (n.kind == NodeKind::ClassDecl) {
+            class_params = template_params;
+            class_name = {};
+            if (class_params && !n.children.empty() && n.children[0]
+                && n.children[0]->kind == NodeKind::NameRef) {
+                class_name = n.children[0]->text;
             }
         }
         for (const auto& c : n.children) {
-            if (c) scan(*c);
+            if (c) scan(*c, scope, params_for_children, class_params, class_name);
         }
     }
 
-    std::unordered_map<std::string, bool> by_name_;
+    // A variable is keyed by its declaration, never by its name: only a
+    // call whose name lookup reached THAT variable runs its closure or
+    // pointee, while `x.get()` or `N::get()` never does, whatever
+    // variable named `get` sits elsewhere in the TU.
+    void add_variable(const Node& var, const Node* fn, const Scope* scope) {
+        by_variable_[&var] = {fn, scope, nullptr, nullptr, {}};
+        variable_names_.insert(std::string(var.children[1]->text));
+    }
+
+    SymbolTable* st_ = nullptr;
+    std::unordered_map<std::string, std::vector<IndexedDecl>> by_name_;
+    std::unordered_map<const Node*, IndexedDecl> by_variable_;
+    std::unordered_set<std::string> variable_names_;
 };
 
 // The callee name of a CallExpr, for the shapes we can name without a
@@ -2004,72 +2136,421 @@ std::string_view callee_name(const Node& callee) {
     }
 }
 
+// The explicit template-argument list of a call's callee, `f<A, B>(…)`.
+const Node* callee_template_args(const Node& callee) {
+    if (callee.kind == NodeKind::ParenExpr && callee.children.size() == 1
+        && callee.children[0]) {
+        return callee_template_args(*callee.children[0]);
+    }
+    if (callee.kind == NodeKind::TemplateId && callee.children.size() >= 2
+        && callee.children[1]
+        && callee.children[1]->kind == NodeKind::TemplateArgList) {
+        return callee.children[1].get();
+    }
+    return nullptr;
+}
+
+// A function template's condition that names its template parameters,
+// decided for ONE call that spells every template argument
+// (`t<double>()`): the condition with those arguments substituted,
+// evaluated in the template's scope — never the primary's condition.
+// nullopt for anything else (deduced arguments, packs, defaults).
+std::optional<bool> decide_with_args(const IndexedDecl& d, const Node* template_params,
+                                     const Node& args, SymbolTable& st) {
+    const Node* spec = exception_spec_of(*d.fn);
+    if (!spec || spec->children.empty() || !spec->children[0]
+        || !template_params) return std::nullopt;
+    const Node& params = *template_params;
+    if (params.children.size() != args.children.size()) return std::nullopt;
+    SubstitutionMap mapping;
+    for (std::size_t k = 0; k < params.children.size(); ++k) {
+        const Node* p = params.children[k].get();
+        const Node* a = args.children[k].get();
+        if (!p || !a || p->is_pack || a->kind == NodeKind::PackExpansion) {
+            return std::nullopt;
+        }
+        const std::string_view nm = ast_helpers::template_param_name(*p);
+        if (nm.empty()) return std::nullopt;
+        mapping[nm] = a;
+    }
+    SubstitutionResult sub = substitute(*spec->children[0], mapping, st.target_info());
+    if (!sub.ok || !sub.tree) return std::nullopt;
+    return evaluate_exception_condition(*sub.tree, st, d.scope);
+}
+
+// `obj.m(…)` where `obj` is a variable declared as the class template
+// specialisation `C<A…>` (cv / reference peeled): the written argument
+// list, so a member's condition can be decided for that specialisation.
+const Node* object_template_args(const Node& callee, std::string_view class_name) {
+    if (class_name.empty() || callee.kind != NodeKind::MemberAccess
+        || callee.children.size() != 2 || !callee.children[0]) return nullptr;
+    const Node& obj = *callee.children[0];
+    if (obj.kind != NodeKind::NameRef || !obj.resolved_decl) return nullptr;
+    const Declaration* v = obj.resolved_decl;
+    if (v->kind != DeclKind::Variable || !v->ast_node
+        || v->ast_node->kind != NodeKind::VarDecl || v->ast_node->children.empty()) {
+        return nullptr;
+    }
+    const Node* type = v->ast_node->children[0].get();
+    for (int hop = 0; type && hop < 4; ++hop) {
+        if ((type->kind == NodeKind::QualifiedType || type->kind == NodeKind::ReferenceType)
+            && !type->children.empty()) {
+            type = type->children.back().get();
+            continue;
+        }
+        break;
+    }
+    if (!type || type->kind != NodeKind::TemplateId || type->children.size() < 2
+        || !type->children[0] || type->children[0]->kind != NodeKind::NameRef
+        || type->children[0]->text != class_name || !type->children[1]
+        || type->children[1]->kind != NodeKind::TemplateArgList) return nullptr;
+    return type->children[1].get();
+}
+
+// What evaluating an operand may do, as far as the index can tell.
+enum class Throws { No, Yes, Undecided };
+
+Throws merge(Throws a, Throws b) {
+    if (a == Throws::Yes || b == Throws::Yes) return Throws::Yes;
+    if (a == Throws::Undecided || b == Throws::Undecided) return Throws::Undecided;
+    return Throws::No;
+}
+
+// The number of arguments a call passes, or nullopt when a pack
+// expansion hides it.
+std::optional<std::size_t> call_arg_count(const Node& call) {
+    if (call.children.size() < 2 || !call.children[1]
+        || call.children[1]->kind != NodeKind::ArgList) return std::nullopt;
+    std::size_t n = 0;
+    for (const auto& a : call.children[1]->children) {
+        if (!a) continue;
+        if (a->kind == NodeKind::PackExpansion) return std::nullopt;
+        ++n;
+    }
+    return n;
+}
+
+// Can `fn` take `nargs` arguments at all? A same-named overload that
+// cannot is never the one called, so its specification is not the
+// call's. Anything not plainly countable (a pack, an explicit object
+// parameter, a declarator without a parameter list) admits.
+bool arity_admits(const Node& fn, std::size_t nargs) {
+    const Node* params = nullptr;
+    for (const auto& c : fn.children) {
+        if (c && c->kind == NodeKind::ParamList) { params = c.get(); break; }
+    }
+    if (!params) return fn.kind != NodeKind::LambdaExpr || nargs == 0;
+    std::size_t required = 0, total = 0;
+    for (const auto& p : params->children) {
+        if (!p) continue;
+        if (p->kind == NodeKind::VariadicEllipsis) return nargs >= required;
+        if (p->kind != NodeKind::ParamDecl) return true;
+        if (p->is_pack || p->keyword_id == KeywordId::This) return true;
+        // `(void)`: no parameters.
+        if (params->children.size() == 1 && p->children.size() == 1 && p->children[0]
+            && p->children[0]->kind == NodeKind::BuiltinType && p->children[0]->text == "void") {
+            return nargs == 0;
+        }
+        ++total;
+        // (type, name, default) — an unnamed parameter keeps an empty name.
+        if (p->children.size() < 3) ++required;
+    }
+    return nargs >= required && nargs <= total;
+}
+
+// The verdict of one call through the index. `st` is null before scopes
+// exist; with it, a function template's dependent condition is decided
+// for explicitly-specified template arguments.
+Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable* st,
+                      bool settle) {
+    if (call.children.empty() || !call.children[0]) return Throws::No;
+    // `l(…)` / `fp(…)`: a lambda or function-pointer variable answers
+    // only an unqualified call that name lookup tied to it. Before
+    // scopes exist nothing is tied yet, so such a call waits. A
+    // variable whose condition never gets decided — a generic lambda's
+    // `noexcept(sizeof(x) < 8)`, a condition the folder cannot
+    // evaluate, a pointer type naming a template parameter — is no
+    // evidence either way: at settle time the call is answered as if
+    // the variable were not indexed, never as "may throw".
+    const Node& callee = *call.children[0];
+    if (callee.kind == NodeKind::NameRef && index.names_variable(callee.text)) {
+        if (!st) return Throws::Undecided;
+        const Declaration* v = callee.resolved_decl;
+        if (const IndexedDecl* d = v ? index.variable(v->ast_node) : nullptr) {
+            switch (spec_state(*d->fn)) {
+                case SpecState::Nothrow: return Throws::No;
+                case SpecState::Throwing: return Throws::Yes;
+                case SpecState::Undecided:
+                    if (!settle) return Throws::Undecided;
+                    break;
+            }
+        }
+    }
+    const std::string_view name = callee_name(*call.children[0]);
+    if (name.empty()) return Throws::No;
+    const auto* decls = index.lookup(name);
+    if (!decls) return Throws::No;
+    const Node* explicit_args = callee_template_args(*call.children[0]);
+    const std::optional<std::size_t> nargs = call_arg_count(call);
+    Throws out = Throws::No;
+    for (const IndexedDecl& d : *decls) {
+        if (nargs && !arity_admits(*d.fn, *nargs)) continue;
+        switch (spec_state(*d.fn)) {
+            case SpecState::Nothrow:
+                break;
+            case SpecState::Throwing:
+                return Throws::Yes;
+            case SpecState::Undecided: {
+                std::optional<bool> v;
+                if (st && explicit_args) {
+                    v = decide_with_args(d, d.template_params, *explicit_args, *st);
+                }
+                if (!v && st && d.class_params) {
+                    if (const Node* args = object_template_args(*call.children[0], d.class_name)) {
+                        v = decide_with_args(d, d.class_params, *args, *st);
+                    }
+                }
+                if (!v) {
+                    out = Throws::Undecided;
+                } else if (!*v) {
+                    return Throws::Yes;
+                }
+                break;
+            }
+        }
+    }
+    return out;
+}
+
 // Does evaluating `n` have a potentially-throwing step we can prove?
-// One-sided by construction: only evidence flips it to true.
-bool operand_may_throw(const Node& n, const NoexceptIndex& index) {
+// One-sided by construction: only evidence answers Yes.
+Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable* st,
+                         bool settle) {
     switch (n.kind) {
         case NodeKind::ThrowExpr:
             // `noexcept(throw 1)` is false even though the throw is
             // never evaluated — the operand is unevaluated, but the
             // exception specification still counts it.
-            return true;
+            return Throws::Yes;
         case NodeKind::LambdaExpr:
             // Building a closure doesn't run its body.
         case NodeKind::NoexceptExpr:
         case NodeKind::SizeofExpr:
         case NodeKind::SizeofType:
             // Unevaluated operands contribute nothing.
-            return false;
-        case NodeKind::CallExpr:
-            if (!n.children.empty() && n.children[0]) {
-                std::string_view name = callee_name(*n.children[0]);
-                if (!name.empty()) {
-                    if (const bool* all_noexcept = index.lookup(name)) {
-                        if (!*all_noexcept) return true;
-                    }
-                }
-            }
-            break;
+            return Throws::No;
         default:
             break;
     }
+    Throws out = n.kind == NodeKind::CallExpr ? call_may_throw(n, index, st, settle) : Throws::No;
+    if (out == Throws::Yes) return out;
     for (const auto& c : n.children) {
-        if (c && operand_may_throw(*c, index)) return true;
+        if (!c) continue;
+        out = merge(out, operand_may_throw(*c, index, st, settle));
+        if (out == Throws::Yes) return out;
+    }
+    return out;
+}
+
+// The value of `noexcept(operand)`, or nullopt while it waits on an
+// undecided specification. `settle` turns that wait into `false`: the
+// answer a condition nobody could evaluate has always given (it reads
+// as "may throw", the conservative side for move_if_noexcept and
+// friends).
+std::optional<bool> noexcept_value(const Node& noexcept_expr,
+                                   const NoexceptIndex& index,
+                                   SymbolTable* st, bool settle) {
+    if (noexcept_expr.children.empty() || !noexcept_expr.children[0]) return true;
+    const Throws t = operand_may_throw(*noexcept_expr.children[0], index, st, settle);
+    if (t == Throws::Undecided) {
+        if (!settle) return std::nullopt;
+        return false;
+    }
+    return t == Throws::No;
+}
+
+NodePtr make_bool_for(const Node& at, bool value) {
+    auto b = std::make_unique<Node>();
+    b->kind = NodeKind::BoolLit;
+    b->keyword_id = value ? KeywordId::True : KeywordId::False;
+    b->int_value = value ? 1 : 0;
+    b->start_loc = at.start_loc;
+    b->end_loc = at.end_loc;
+    return b;
+}
+
+// Replace each decidable NoexceptExpr under `n` with its BoolLit.
+// Returns true when anything changed.
+bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index,
+                                SymbolTable* st, bool settle) {
+    bool changed = false;
+    for (auto& slot : n.children) {
+        if (!slot) continue;
+        if (slot->kind == NodeKind::NoexceptExpr) {
+            if (const auto v = noexcept_value(*slot, index, st, settle)) {
+                slot = make_bool_for(*slot, *v);
+                changed = true;
+                continue;
+            }
+        }
+        if (fold_noexcept_operator_rec(*slot, index, st, settle)) changed = true;
+    }
+    return changed;
+}
+
+bool holds_noexcept_expr(const Node& n) {
+    if (n.kind == NodeKind::NoexceptExpr) return true;
+    for (const auto& c : n.children) {
+        if (c && holds_noexcept_expr(*c)) return true;
     }
     return false;
 }
 
-void fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index) {
-    for (std::size_t i = 0; i < n.children.size(); ++i) {
-        auto& slot = n.children[i];
-        if (!slot) continue;
-        if (slot->kind == NodeKind::NoexceptExpr) {
-            const bool value =
-                slot->children.empty() || !slot->children[0]
-                || !operand_may_throw(*slot->children[0], index);
-            auto b = std::make_unique<Node>();
-            b->kind = NodeKind::BoolLit;
-            b->keyword_id = value ? KeywordId::True : KeywordId::False;
-            b->int_value = value ? 1 : 0;
-            b->start_loc = slot->start_loc;
-            b->end_loc = slot->end_loc;
-            slot = std::move(b);
-        }
+// Every function-like node with a still-undecided condition, with the
+// scope its condition is looked up from (post-scope only).
+void collect_undecided_specs(Node& n, SymbolTable* st, const Scope* scope,
+                             std::vector<std::pair<Node*, const Scope*>>& out) {
+    // An operand of `noexcept(e)` is replaced wholesale by its BoolLit;
+    // nothing under it may be held across the fold.
+    if (n.kind == NodeKind::NoexceptExpr) return;
+    if (st) {
+        if (const Scope* s = st->scope_for(&n)) scope = s;
+    }
+    if (Node* spec = exception_spec_child(n)) {
+        if (spec->keyword_id == KeywordId::Invalid) out.push_back({&n, scope});
     }
     for (auto& c : n.children) {
-        if (c) fold_noexcept_operator_rec(*c, index);
+        if (c) collect_undecided_specs(*c, st, scope, out);
+    }
+}
+
+std::optional<bool> literal_truth(const Node& folded) {
+    if (folded.kind == NodeKind::BoolLit) return folded.keyword_id == KeywordId::True;
+    if (folded.kind == NodeKind::IntegerLit) return folded.int_value != 0;
+    return std::nullopt;
+}
+
+// One decision round: a condition that holds no `noexcept(e)` any more
+// and evaluates is stamped. True when any was. Before scopes exist
+// (`st` null) only a constant expression on its own decides; nothing
+// that names an entity can fold there.
+bool decide_specs(const std::vector<std::pair<Node*, const Scope*>>& specs,
+                  const target::TargetInfo& ti, SymbolTable* st) {
+    bool changed = false;
+    for (const auto& [fn, scope] : specs) {
+        Node* spec = exception_spec_child(*fn);
+        if (!spec || spec->keyword_id != KeywordId::Invalid) continue;
+        if (spec->children.empty() || !spec->children[0]) continue;
+        const Node& cond = *spec->children[0];
+        if (holds_noexcept_expr(cond)) continue;
+        std::optional<bool> v;
+        if (st) {
+            v = evaluate_exception_condition(cond, *st, scope);
+        } else if (NodePtr folded = try_fold_constant(cond, ti)) {
+            v = literal_truth(*folded);
+        }
+        if (!v) continue;
+        stamp_spec(*fn, *v);
+        changed = true;
+    }
+    return changed;
+}
+
+// The shared driver of both passes: alternate "decide the conditions
+// that evaluate" and "fold the noexcept operators whose operands are
+// decided" until neither moves (`noexcept(noexcept(g()))` waits on g's
+// own condition). `settle` (pass 2) then folds what is left.
+void run_noexcept_folds(Node& root, const target::TargetInfo& ti,
+                        SymbolTable* st, bool settle) {
+    std::vector<std::pair<Node*, const Scope*>> specs;
+    collect_undecided_specs(root, st, st ? &st->root() : nullptr, specs);
+    // Bounded: a round that decides no condition and folds no operator
+    // ends the loop; the cap only guards a pathological chain.
+    for (int round = 0; round < 64; ++round) {
+        bool changed = decide_specs(specs, ti, st);
+        const NoexceptIndex index(root, st);
+        if (fold_noexcept_operator_rec(root, index, st, false)) changed = true;
+        if (!changed) break;
+    }
+    if (!settle) return;
+    const NoexceptIndex index(root, st);
+    fold_noexcept_operator_rec(root, index, st, true);
+    // A condition that waited on one of those operators.
+    decide_specs(specs, ti, st);
+    // A function TYPE whose condition is still open (it names a template
+    // parameter, or nothing here can evaluate it) reads as
+    // potentially-throwing, the reading it always had: its identity is
+    // the flag alone, and a leftover child would split structurally
+    // equal types (`types_equal`, the canonical speller).
+    for (const auto& [fn, scope] : specs) {
+        (void)scope;
+        if (fn->kind == NodeKind::FunctionType && exception_spec_child(*fn)) {
+            stamp_spec(*fn, false);
+        }
+    }
+}
+
+// Mirror every decided condition into the Declarations scope_builder
+// filed before it was decided — the flag type identity, the [conv.fctptr]
+// ranks and the implicit-member nothrow probes read.
+// A declaration whose node the tree walk did not reach (a lambda's
+// synthesized call operator lives outside the tree) is decided here, in
+// its own scope.
+void stamp_declarations(SymbolTable& st, const Scope& scope,
+                        std::unordered_set<const Scope*>& seen) {
+    if (!seen.insert(&scope).second) return;
+    for (const auto& [name, decls] : scope.by_name) {
+        (void)name;
+        for (Declaration* d : decls) {
+            if (!d || !d->ast_node) continue;
+            Node& fn = const_cast<Node&>(*d->ast_node);
+            Node* spec = exception_spec_child(fn);
+            if (!spec) continue;
+            if (spec->keyword_id == KeywordId::Invalid && !spec->children.empty()
+                && spec->children[0]) {
+                const Scope* where = st.scope_for(&fn);
+                if (!where) where = d->owning_scope;
+                if (const auto v = evaluate_exception_condition(*spec->children[0], st, where)) {
+                    stamp_spec(fn, *v);
+                }
+            }
+            if (spec->keyword_id == KeywordId::True) d->is_noexcept = true;
+            else if (spec->keyword_id == KeywordId::False) d->is_noexcept = false;
+        }
+    }
+    for (const Scope* c : scope.children) {
+        if (c) stamp_declarations(st, *c, seen);
     }
 }
 
 }  // namespace
 
-void fold_noexcept_operator(Node& n) {
-    // Replace each NoexceptExpr child in place with a BoolLit. The
-    // answer is `true` unless the operand demonstrably contains a
-    // throwing step — a `throw`, or a call to a function this TU
-    // declares WITHOUT a non-throwing exception specification.
-    const NoexceptIndex index(n);
-    fold_noexcept_operator_rec(n, index);
+const Node* exception_spec_of(const Node& fn) {
+    return exception_spec_child(const_cast<Node&>(fn));
+}
+
+std::optional<bool> evaluate_exception_condition(const Node& condition,
+                                                 SymbolTable& st,
+                                                 const Scope* scope) {
+    if (holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)) {
+        return std::nullopt;
+    }
+    if (NodePtr folded = try_fold_constant(condition, st.target_info())) {
+        if (const auto v = literal_truth(*folded)) return v;
+    }
+    const ConstraintResult r = evaluate_constraint(condition, {}, {}, st, scope);
+    if (r.undecided) return std::nullopt;
+    return r.satisfied;
+}
+
+void fold_noexcept_operator(Node& root, const target::TargetInfo& ti) {
+    run_noexcept_folds(root, ti, nullptr, false);
+}
+
+void stamp_exception_specs(Node& root, SymbolTable& st) {
+    run_noexcept_folds(root, st.target_info(), &st, true);
+    std::unordered_set<const Scope*> seen;
+    stamp_declarations(st, st.root(), seen);
 }
 
 namespace {

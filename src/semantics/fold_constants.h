@@ -9,6 +9,7 @@
 
 class Diagnostics;
 class SymbolTable;
+struct Scope;
 class InstanceRegistry;
 struct Declaration;
 
@@ -262,16 +263,55 @@ void fold_template_arg_constants(Node& root, SymbolTable& st);
 void validate_volatile_template_args(const Node& root, Diagnostics& diag,
                                      const target::TargetInfo& ti);
 
-// B5 (noexcept operator) — replace every `noexcept(expr)` expression
-// with `BoolLit true`. cpplet doesn't model runtime throwing, so the
-// conservative answer "nothing throws" is what every call site sees.
-// Run BEFORE scope_builder so subsequent passes (explicit(cond),
-// NTTP folding, …) treat the result as a literal.
+// The `noexcept(expr)` operator, and the exception specifications it
+// reads.
 //
-// Caveat: real C++ analyses the expression's evaluation chain for
-// `throw` / `noexcept(false)` / dynamic-throwing standard ops. We
-// always answer true.
-void fold_noexcept_operator(Node& root);
+// A function-like node — FuncDecl / FuncDef / CtorDecl / CtorDef /
+// DtorDecl / DtorDef / OutOfLineDtorDef / LambdaExpr / FunctionType —
+// records its exception specification the way the parser wrote it
+// (`absorb_exception_spec`, rule_helpers.h): bare `noexcept` and
+// `throw()` set `Node::is_noexcept`; `noexcept(condition)` leaves the
+// flag clear and carries a `NoexceptSpec(condition)` child. The
+// condition's VALUE is stamped on that child once it is known
+// (`keyword_id` = True / False; Invalid while undecided) and mirrored
+// into `Node::is_noexcept` / `Declaration::is_noexcept`, so every
+// reader of the flag sees the evaluated specification. A FunctionType
+// drops the child once it is decided (its identity is the flag alone).
+//
+// Pass 1, `fold_noexcept_operator`, runs BEFORE scope_builder: it
+// decides every condition that is a constant expression on its own
+// (`true && false`, `noexcept(0)`, `sizeof(int) == 4`, a condition
+// whose `noexcept(e)` operands are decided), then replaces each
+// `noexcept(expr)` with a BoolLit by the per-NAME throw-freedom index
+// below. An operand calling a name whose declarations still carry an
+// UNDECIDED condition (`noexcept(N > 0)`: the name `N` needs lookup)
+// is left as a `NoexceptExpr` for pass 2.
+void fold_noexcept_operator(Node& root, const target::TargetInfo& ti);
+
+// Pass 2, after the PRELUDE has pinned names (`mark_dependent_names`):
+// decide the remaining non-dependent conditions in their own scope
+// (`evaluate_exception_condition`), stamp them onto the nodes and
+// their Declarations, then fold every `NoexceptExpr` pass 1 left. A
+// condition that still cannot be decided reads as potentially-throwing
+// — the answer a dropped condition always gave. A condition that names
+// a template parameter is never evaluated on the primary: instantiation
+// substitutes it, and `function_is_nothrow` (overload.h) evaluates the
+// instance's copy.
+void stamp_exception_specs(Node& root, SymbolTable& st);
+
+// The NoexceptSpec child of a function-like node, or null.
+const Node* exception_spec_of(const Node& fn);
+
+// The value of a `noexcept(condition)` — a contextually converted
+// constant expression of type bool ([except.spec]/2) — looked up from
+// `scope`: a constant fold over pinned names (constexpr variables,
+// static constexpr members, one-return constexpr functions, sizeof of
+// builtins), then the constraint evaluator (traits, `Trait<T>::value`,
+// concept-ids). nullopt when it cannot be decided, when it still names
+// a template parameter, or when it holds an unfolded `noexcept(e)`.
+std::optional<bool> evaluate_exception_condition(const Node& condition,
+                                                 SymbolTable& st,
+                                                 const Scope* scope);
 
 // Walks the AST and drops the dead branch of every `if constexpr`
 // whose condition folds to a literal. The IfStmt (marked at parse

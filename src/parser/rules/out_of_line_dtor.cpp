@@ -53,7 +53,9 @@ public:
         std::size_t body_idx = index_alive_offset(p, i, 5);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         bool spec_noexcept = false;
-        body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
+        NodePtr exception_condition;
+        body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept,
+                                         &exception_condition);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         const Node* b = p.children[body_idx].get();
         if (!b) return {};
@@ -79,9 +81,12 @@ public:
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 3)]));
         if (is_defaulted) {
             rep->children.push_back(fresh(NodeKind::Block, end_node, end_node));
+            if (exception_condition) rep->children.push_back(std::move(exception_condition));
             return {defaulted_semi + 1 - i, std::move(rep)};
         }
         rep->children.push_back(std::move(p.children[body_idx]));
+        // After the body: consumers read the body at children[2].
+        if (exception_condition) rep->children.push_back(std::move(exception_condition));
         return {body_idx + 1 - i, std::move(rep)};
     }
 };

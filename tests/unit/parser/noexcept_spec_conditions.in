@@ -1,0 +1,24 @@
+// Every exception specification is kept as written: a bare `noexcept`
+// and `throw()` are the `is_noexcept` flag (not shown by the dump), and
+// `noexcept(condition)` is one folded NoexceptSpec child — whole, a
+// literal `false` included — on every function-like declarator.
+constexpr int N = 3;
+void a() noexcept(N > 0);
+void b() noexcept(true && false) {}
+void c() noexcept(sizeof(int) == 4) {}
+void d() noexcept(false) {}
+void e() noexcept(!true) {}
+void f() noexcept {}
+void g() throw() {}
+void h() noexcept(noexcept(a())) {}
+struct S {
+  S() noexcept(N > 5);
+  S(int) noexcept(N < 5) {}
+  ~S() noexcept(false) {}
+  operator int() const noexcept(N < 0) { return 1; }
+};
+struct T { ~T() noexcept(N > 0); };
+T::~T() noexcept(N > 0) {}
+void (*fp)() noexcept(N > 0) = nullptr;
+auto l = []() noexcept(N == 3) { return 1; };
+template <class U> int t() noexcept(sizeof(U) > 4) { return 1; }

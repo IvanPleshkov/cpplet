@@ -6,7 +6,9 @@
   (FuncDecl
     (BuiltinType int)
     (NameRef safe_get_explicit)
-    (ParamList))
+    (ParamList)
+    (NoexceptSpec
+      (BoolLit true)))
   (FuncDecl
     (BuiltinType void)
     (NameRef clear)

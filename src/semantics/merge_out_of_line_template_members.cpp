@@ -826,6 +826,15 @@ NodePtr build_spliced_dtor_def(Node& def,
     rep->is_noexcept = def.is_noexcept;
     rep->children.push_back(std::move(name));
     rep->children.push_back(std::move(block));
+    // `C<T>::~C() noexcept(cond)` — the written condition rides along,
+    // after the body, as the dtor rules place it.
+    for (std::size_t k = 3; k < def.children.size(); ++k) {
+        if (!def.children[k] || def.children[k]->kind != NodeKind::NoexceptSpec) continue;
+        NodePtr spec = std::move(def.children[k]);
+        if (names != class_names) rename_template_params(*spec, names, class_names);
+        rep->children.push_back(std::move(spec));
+        break;
+    }
     return rep;
 }
 

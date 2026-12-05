@@ -1,0 +1,163 @@
+(Root
+  (DeclModifierList
+    (TokenKw constexpr)
+    (VarDecl
+      (BuiltinType int)
+      (NameRef N)
+      (IntegerLit 3)))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef a)
+    (ParamList)
+    (NoexceptSpec
+      (BinaryOp >
+        (NameRef N)
+        (IntegerLit 0))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef b)
+    (ParamList)
+    (Block)
+    (NoexceptSpec
+      (BinaryOp &&
+        (BoolLit true)
+        (BoolLit false))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef c)
+    (ParamList)
+    (Block)
+    (NoexceptSpec
+      (BinaryOp ==
+        (SizeofType
+          (BuiltinType int))
+        (IntegerLit 4))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef d)
+    (ParamList)
+    (Block)
+    (NoexceptSpec
+      (BoolLit false)))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef e)
+    (ParamList)
+    (Block)
+    (NoexceptSpec
+      (UnaryOp !
+        (BoolLit true))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList)
+    (Block))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef g)
+    (ParamList)
+    (Block))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef h)
+    (ParamList)
+    (Block)
+    (NoexceptSpec
+      (NoexceptExpr
+        (CallExpr
+          (NameRef a)
+          (ArgList)))))
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (CtorDecl
+        (NameRef S)
+        (ParamList)
+        (NoexceptSpec
+          (BinaryOp >
+            (NameRef N)
+            (IntegerLit 5))))
+      (CtorDef
+        (NameRef S)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))
+        (NoexceptSpec
+          (BinaryOp <
+            (NameRef N)
+            (IntegerLit 5)))
+        (Block))
+      (DtorDef
+        (NameRef S)
+        (Block)
+        (NoexceptSpec
+          (BoolLit false)))
+      (FuncDef const
+        (BuiltinType int)
+        (OperatorName operator
+          (BuiltinType int))
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (IntegerLit 1)))
+        (NoexceptSpec
+          (BinaryOp <
+            (NameRef N)
+            (IntegerLit 0))))))
+  (ClassDecl struct
+    (NameRef T)
+    (ClassBody struct
+      (DtorDecl
+        (NameRef T)
+        (NoexceptSpec
+          (BinaryOp >
+            (NameRef N)
+            (IntegerLit 0))))))
+  (OutOfLineDtorDef
+    (NameRef T)
+    (NameRef T)
+    (Block)
+    (NoexceptSpec
+      (BinaryOp >
+        (NameRef N)
+        (IntegerLit 0))))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType void)
+        (ParamList)
+        (NoexceptSpec
+          (BinaryOp >
+            (NameRef N)
+            (IntegerLit 0)))))
+    (NameRef fp)
+    (NullPtrLit))
+  (VarDecl
+    (BuiltinType auto)
+    (NameRef l)
+    (LambdaExpr
+      (CaptureList)
+      (ParamList)
+      (NoexceptSpec
+        (BinaryOp ==
+          (NameRef N)
+          (IntegerLit 3)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef U)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef t)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))
+      (NoexceptSpec
+        (BinaryOp >
+          (SizeofExpr
+            (NameRef U))
+          (IntegerLit 4))))))

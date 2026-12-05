@@ -1,0 +1,65 @@
+// Every function-like declarator keeps its `noexcept(condition)`:
+// constructors declared in-class and defined out of line, destructors,
+// conversion operators, member functions, lambdas and function pointers;
+// a condition naming a template parameter is evaluated per
+// specialisation, never on the primary template.
+constexpr int N = 3;
+struct X { int v; };
+struct S {
+  S() noexcept(N > 5);
+  S(int) noexcept(N > 0) {}
+  ~S() noexcept(N > 0) {}
+  operator X() const noexcept(N > 0) { return X{1}; }
+  int get() const noexcept(N > 0) { return 1; }
+};
+S::S() noexcept(N > 5) {}
+struct U {
+  operator X() const noexcept(N < 0) { return X{2}; }
+};
+struct D {
+  ~D() noexcept(N < 0) { if (N > 0) throw 7; }
+};
+struct A {
+  A& operator=(const A&) noexcept(N > 0) { return *this; }
+};
+struct B {
+  B& operator=(const B&) noexcept(N < 0) { return *this; }
+};
+template <class T> struct C {
+  C() noexcept(sizeof(T) > 4) {}
+  int m() noexcept(sizeof(T) > 4) { return 1; }
+};
+template <class T> int t() noexcept(sizeof(T) > 4) { return 1; }
+void (*fp)() noexcept(N > 0) = nullptr;
+void (*fq)() noexcept(N < 0) = nullptr;
+
+int main() {
+  S s(1);
+  if (noexcept(S())) return 50;
+  if (!noexcept(S(1))) return 51;
+  if (!noexcept(s.get())) return 52;
+  if (!__is_nothrow_constructible(S, int)) return 53;
+  if (__is_nothrow_constructible(S)) return 54;
+  if (!__is_nothrow_constructible(C<double>)) return 55;
+  if (__is_nothrow_constructible(C<char>)) return 56;
+  if (!noexcept(t<double>())) return 57;
+  if (noexcept(t<char>())) return 58;
+  if (!__is_nothrow_constructible(X, S)) return 59;
+  if (__is_nothrow_constructible(X, U)) return 60;
+  if (!noexcept(fp())) return 61;
+  if (noexcept(fq())) return 62;
+  auto l = []() noexcept(N < 0) { return 1; };
+  auto l2 = []() noexcept(N > 0) { return 1; };
+  auto l3 = []() noexcept(false || true) { return 1; };
+  if (noexcept(l())) return 63;
+  if (!noexcept(l2())) return 64;
+  if (!noexcept(l3())) return 65;
+  // `noexcept(N < 0)` is false: the exception leaves the destructor.
+  int caught = 0;
+  try { D d; } catch (int v) { caught = v; }
+  if (caught != 7) return 66;
+  if (!__is_nothrow_assignable(A&, const A&)) return 67;
+  if (__is_nothrow_assignable(B&, const B&)) return 68;
+  if (l() + l2() + l3() + t<char>() != 4) return 69;
+  return 42;
+}

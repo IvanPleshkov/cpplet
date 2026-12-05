@@ -116,6 +116,7 @@ struct LambdaParts {
     Node* body = nullptr;
     Node* explicit_ret = nullptr;
     Node* requires_clause = nullptr;
+    Node* noexcept_spec = nullptr;
     Node* tparams = nullptr;
 };
 
@@ -135,6 +136,7 @@ LambdaParts inspect_lambda(Node& le) {
     for (; idx + 1 < le.children.size(); ++idx) {
         Node* child = le.children[idx].get();
         if (child->kind == NodeKind::RequiresClause) out.requires_clause = child;
+        else if (child->kind == NodeKind::NoexceptSpec) out.noexcept_spec = child;
         else out.explicit_ret = child;
     }
     return out;
@@ -736,6 +738,10 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
         }
     }
     fd->children.push_back(std::move(op_body));
+    // The call operator's exception specification is the lambda's
+    // ([expr.prim.lambda.closure]/1), condition included; after the
+    // body, as func-def places it.
+    if (parts.noexcept_spec) fd->children.push_back(deep_copy(*parts.noexcept_spec));
     if (parts.requires_clause) fd->children.push_back(deep_copy(*parts.requires_clause));
 
     // ClassBody — capture fields first so the body's lookup of a

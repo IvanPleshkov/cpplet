@@ -141,7 +141,9 @@ public:
         }
         // Optional `noexcept` / `throw(...)` exception spec.
         bool spec_noexcept = false;
-        after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
+        NodePtr exception_condition;
+        after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept,
+                                         &exception_condition);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         while (true) {
             const Node* t2 = p.children[after_pg].get();
@@ -249,6 +251,8 @@ public:
         if (is_def) {
             rep->children.push_back(std::move(p.children[after_pg]));
         }
+        // Last, as func-def / func-decl place it.
+        if (exception_condition) rep->children.push_back(std::move(exception_condition));
         return {after_pg + 1 - i, std::move(rep)};
     }
 };

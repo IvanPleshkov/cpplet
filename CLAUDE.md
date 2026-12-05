@@ -512,7 +512,9 @@ docs/pipeline-inventory.md.
   IR `New` encodes mode 0–6 and `bool_value` on it means "value-initialise"
   (#2300 T7a: an array new with any initializer, so `new int[3]` is
   indeterminate in the byte heap and `new int[3]()` zero); `punct_id`
-  doubles as capture-default marker.
+  doubles as capture-default marker; `keyword_id` on a `NoexceptSpec`
+  carries its condition's decided verdict (`True`/`False`, `Invalid` =
+  undecided — fold_constants.h) and is copied with the payload.
   Check the consumer before reusing a flag.
 - **`punct_id` on a `ReferenceType` node IS the `&` vs `&&`
   discriminator** (`Amp` / `LogicalAnd`) — there is no separate

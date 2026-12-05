@@ -259,7 +259,8 @@ public:
         std::size_t k = index_alive_offset(p, i, 3);
         if (k == static_cast<std::size_t>(-1)) return {};
         bool spec_noexcept = false;
-        k = absorb_exception_spec(p, k, &spec_noexcept);
+        NodePtr exception_condition;
+        k = absorb_exception_spec(p, k, &spec_noexcept, &exception_condition);
         if (k == static_cast<std::size_t>(-1)) return {};
         std::vector<std::size_t> attributes;
         while (p.children[k]->kind == NodeKind::AttributeList) {
@@ -315,6 +316,7 @@ public:
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
         fn_type->is_noexcept = spec_noexcept;
+        attach_exception_condition(*fn_type, std::move(exception_condition));
         NodePtr ptr = std::move(fn_type);
         for (PunctuatorId op : declr.ops) {
             if (op == PunctuatorId::Star) {
@@ -439,11 +441,14 @@ public:
         std::size_t after_params = index_alive_offset(p, i, 3);
         if (after_params != static_cast<std::size_t>(-1)) {
             bool spec_noexcept = false;
+            NodePtr exception_condition;
             std::size_t after_spec = absorb_exception_spec(p, after_params,
-                                                            &spec_noexcept);
+                                                            &spec_noexcept,
+                                                            &exception_condition);
             if (after_spec != static_cast<std::size_t>(-1)
                 && after_spec > after_params) {
                 fn_type->is_noexcept = spec_noexcept;
+                attach_exception_condition(*fn_type, std::move(exception_condition));
                 consumed = after_spec - i;
             }
         }
@@ -596,6 +601,8 @@ struct MemberFnSuffix {
     bool is_const = false;
     bool is_volatile = false;
     bool is_noexcept = false;
+    // `noexcept(condition)` as written (`absorb_exception_spec`).
+    NodePtr condition;
     PunctuatorId ref = PunctuatorId::Invalid;
 };
 
@@ -610,6 +617,7 @@ struct MemberFnSuffix {
 // `int (M::*b)() const = &M::im;` bound the non-const overload.
 void stamp_member_fn_suffix(Node& fn_type, const MemberFnSuffix& s) {
     fn_type.is_noexcept = s.is_noexcept;
+    attach_exception_condition(fn_type, s.condition ? deep_copy(*s.condition) : nullptr);
     if (s.is_const) fn_type.keyword_id = KeywordId::Const;
     if (s.is_volatile) fn_type.is_volatile_method = true;
     if (s.ref != PunctuatorId::Invalid) fn_type.punct_id = s.ref;
@@ -647,7 +655,8 @@ std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
         if (out_is_noexcept) *out_is_noexcept = true;
         return hit_end();
     }
-    const std::size_t after = absorb_exception_spec(p, idx, out_is_noexcept);
+    const std::size_t after = absorb_exception_spec(p, idx, out_is_noexcept,
+                                                    &out->condition);
     if (after == static_cast<std::size_t>(-1)) return hit_end();
     return after;
 }
@@ -1098,7 +1107,7 @@ public:
         MemberFnSuffix suffix;
         k = declr.cls
             ? absorb_member_fn_suffix(p, k, &suffix)
-            : absorb_exception_spec(p, k, &suffix.is_noexcept);
+            : absorb_exception_spec(p, k, &suffix.is_noexcept, &suffix.condition);
         if (k == static_cast<std::size_t>(-1)) return {};
         const Node* term = p.children[k].get();
         const bool is_def = term
@@ -1327,7 +1336,8 @@ public:
         std::size_t k = index_alive_offset(p, i, 3);
         if (k == static_cast<std::size_t>(-1)) return {};
         bool spec_noexcept = false;
-        k = absorb_exception_spec(p, k, &spec_noexcept);
+        NodePtr exception_condition;
+        k = absorb_exception_spec(p, k, &spec_noexcept, &exception_condition);
         if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
@@ -1356,6 +1366,7 @@ public:
         auto acc = build_function_type(std::move(p.children[i]),
                                        *p.children[params_at]);
         acc->is_noexcept = spec_noexcept;
+        attach_exception_condition(*acc, std::move(exception_condition));
         const std::size_t replay = d.steps.size() - (declares_fn ? 1 : 0);
         for (std::size_t s = 0; s < replay; ++s) {
             acc = d.steps[s].pointer
@@ -1997,11 +2008,13 @@ public:
                     consumed = after_params + 1 - i;
                 } else {
                     bool spec_noexcept = false;
+                    NodePtr exception_condition;
                     std::size_t after_spec = absorb_exception_spec(
-                        p, after_params, &spec_noexcept);
+                        p, after_params, &spec_noexcept, &exception_condition);
                     if (after_spec != static_cast<std::size_t>(-1)
                         && after_spec > after_params) {
                         fn_type->is_noexcept = spec_noexcept;
+                        attach_exception_condition(*fn_type, std::move(exception_condition));
                         consumed = after_spec - i;
                     }
                 }
@@ -2103,8 +2116,9 @@ public:
         const Node* t = peek(p, i);
         const Node* pg = peek(p, i, 1);
         bool is_noexcept = false;
+        NodePtr exception_condition;
         const std::size_t term_index = absorb_exception_spec(
-            p, index_alive_offset(p, i, 2), &is_noexcept);
+            p, index_alive_offset(p, i, 2), &is_noexcept, &exception_condition);
         const Node* term = term_index < p.children.size() ? p.children[term_index].get() : nullptr;
         if (!t || !is_type_kind(t->kind)) return {};
         if (!pg) return {};
@@ -2265,6 +2279,7 @@ public:
             fnt->is_noexcept = is_noexcept;
             fnt->children.push_back(std::move(p.children[i]));
             fnt->children.push_back(std::move(pl));
+            attach_exception_condition(*fnt, std::move(exception_condition));
             return {term_index - i, std::move(fnt), {}, {}};
         }
         if (pg->kind == NodeKind::ParenGroup) {
@@ -2272,6 +2287,7 @@ public:
             auto fn_type = build_function_type(std::move(p.children[i]),
                                                  *p.children[index_alive_offset(p, i, 1)]);
             fn_type->is_noexcept = is_noexcept;
+            attach_exception_condition(*fn_type, std::move(exception_condition));
             return {term_index - i, std::move(fn_type), {}, {}};
         }
         // Single-arg case: `(SingleType)` got lifted by paren-expr to
@@ -2293,6 +2309,7 @@ public:
             fnt->end_loc = pg->end_loc;
             fnt->children.push_back(std::move(p.children[i]));
             fnt->children.push_back(std::move(pl));
+            attach_exception_condition(*fnt, std::move(exception_condition));
             return {term_index - i, std::move(fnt), {}, {}};
         }
         return {};

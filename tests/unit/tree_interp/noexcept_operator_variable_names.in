@@ -1,0 +1,62 @@
+// A lambda or function-pointer variable answers `noexcept(NAME(…))` only
+// for an unqualified call that names THAT variable: a member or a
+// qualified function of the same name keeps its own specification. The
+// range adaptors of <ranges> (`views::join`, `views::split`, …) are
+// such variables, so a member called `join()` must not read as one.
+#include <ranges>
+
+struct S {
+  int get() const noexcept { return 1; }
+  void reset() noexcept {}
+  int join() const noexcept { return 3; }
+  int split(int v) const noexcept { return v; }
+  int enumerate() const { return 4; }
+};
+namespace q {
+  int get() noexcept { return 5; }
+}
+void f() {}
+void (*reset)() = f;
+void (*nothrow_ptr)() noexcept = nullptr;
+
+// Conditions that stay undecided here — a generic lambda's, one the
+// constant folder cannot evaluate, a pointer type naming a template
+// parameter — never read as "may throw".
+constexpr bool calc() { int s = 0; for (int i = 0; i < 3; ++i) s += i; return s == 3; }
+template <class T> int run() {
+  void (*tp)() noexcept(sizeof(T) < 8) = nullptr;
+  return noexcept(tp()) ? 1 : 0;
+}
+
+int use() {
+  auto get = [] { return 2; };
+  if (noexcept(get())) return 0;
+  return get();
+}
+
+int main() {
+  S s;
+  if (!noexcept(s.get())) return 50;
+  if (!noexcept(s.reset())) return 51;
+  if (!noexcept(s.join())) return 52;
+  if (!noexcept(s.split(1))) return 53;
+  if (noexcept(s.enumerate())) return 54;
+  if (!noexcept(q::get())) return 55;
+  // The variables themselves keep their own answers.
+  if (noexcept(reset())) return 56;
+  if (!noexcept(nothrow_ptr())) return 57;
+  auto local = []() noexcept { return 6; };
+  if (!noexcept(local())) return 58;
+  if (use() != 2) return 59;
+  reset();
+  if (s.get() + s.join() + s.split(1) + s.enumerate() + q::get() + local() != 20) return 60;
+  auto by_size = [](auto x) noexcept(sizeof(x) < 8) { return 1; };
+  auto by_expr = [](auto x) noexcept(noexcept(x + 1)) { return 2; };
+  auto by_loop = []() noexcept(calc()) { return 3; };
+  if (!noexcept(by_size(1))) return 61;
+  if (!noexcept(by_expr(1))) return 62;
+  if (!noexcept(by_loop())) return 63;
+  if (run<int>() != 1) return 64;
+  if (by_size(1) + by_expr(1) + by_loop() != 6) return 65;
+  return 42;
+}

@@ -2741,7 +2741,7 @@ void Lowerer::collect_one_destructor(const Node& dtor_ast, Class* owning,
     fn->is_consteval = mods.is_consteval;
     fn->is_inline    = mods.is_inline;
     fn->is_virtual   = mods.is_virtual;
-    fn->is_noexcept  = dtor_ast.is_noexcept;
+    fn->is_noexcept  = function_is_nothrow(dtor_ast, st_, current_scope_);
     fn->is_destructor = true;
     fn->start_loc = dtor_ast.start_loc;
     fn->ast_back = &dtor_ast;

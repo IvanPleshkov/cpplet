@@ -1,0 +1,64 @@
+// The noexcept operator reads every written exception specification:
+// a multi-token or named condition is kept and evaluated, a literal
+// `noexcept(false)` / `noexcept(0)` reads as potentially-throwing, and a
+// `true` inside a condition is not the whole condition.
+constexpr int N = 3;
+struct K { static constexpr bool value = true; };
+struct Kf { static constexpr bool value = false; };
+constexpr bool yes() { return true; }
+constexpr bool no() { return false; }
+template <class T> struct is_int { static constexpr bool value = false; };
+template <> struct is_int<int> { static constexpr bool value = true; };
+
+void a() noexcept(N > 0);
+void a2() noexcept(N < 0);
+void b() noexcept(1 + 1 == 2) {}
+void b2() noexcept(1 + 1 == 3) {}
+void c() noexcept(sizeof(int) == 4) {}
+void c2() noexcept(sizeof(int) == 3) {}
+void d() noexcept(K::value) {}
+void d2() noexcept(Kf::value) {}
+void e() noexcept(yes()) {}
+void e2() noexcept(no()) {}
+void f() noexcept(is_int<int>::value) {}
+void f2() noexcept(is_int<char>::value) {}
+void g() noexcept(false) {}
+void g2() noexcept(0) {}
+void g3() noexcept(1) {}
+void h() noexcept(true && false) {}
+void h2() noexcept(false || true) {}
+void h3() noexcept(!true) {}
+void i() noexcept {}
+void j() throw() {}
+void k() noexcept(true) {}
+void l() {}
+void m() noexcept(noexcept(a())) {}
+void m2() noexcept(noexcept(a2())) {}
+
+int main() {
+  if (!noexcept(a())) return 50;
+  if (noexcept(a2())) return 51;
+  if (!noexcept(b())) return 52;
+  if (noexcept(b2())) return 53;
+  if (!noexcept(c())) return 54;
+  if (noexcept(c2())) return 55;
+  if (!noexcept(d())) return 56;
+  if (noexcept(d2())) return 57;
+  if (!noexcept(e())) return 58;
+  if (noexcept(e2())) return 59;
+  if (!noexcept(f())) return 60;
+  if (noexcept(f2())) return 61;
+  if (noexcept(g())) return 62;
+  if (noexcept(g2())) return 63;
+  if (!noexcept(g3())) return 64;
+  if (noexcept(h())) return 65;
+  if (!noexcept(h2())) return 66;
+  if (noexcept(h3())) return 67;
+  if (!noexcept(i())) return 68;
+  if (!noexcept(j())) return 69;
+  if (!noexcept(k())) return 70;
+  if (noexcept(l())) return 71;
+  if (!noexcept(m())) return 72;
+  if (noexcept(m2())) return 73;
+  return 42;
+}

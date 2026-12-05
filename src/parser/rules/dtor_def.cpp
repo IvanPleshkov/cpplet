@@ -26,7 +26,9 @@ public:
         std::size_t body_idx = index_alive_offset(p, i, 3);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         bool spec_noexcept = false;
-        body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
+        NodePtr exception_condition;
+        body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept,
+                                         &exception_condition);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
         // `~B() override` / `~B() final` — a destructor overriding a
         // virtual base destructor may carry a virt-specifier-seq. Left
@@ -44,6 +46,8 @@ public:
         rep->is_final = dtor_is_final;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         rep->children.push_back(std::move(p.children[body_idx]));
+        // After the body: consumers read the body at children[1].
+        if (exception_condition) rep->children.push_back(std::move(exception_condition));
         return {body_idx + 1 - i, std::move(rep)};
     }
 };

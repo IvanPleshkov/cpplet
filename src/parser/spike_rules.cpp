@@ -331,6 +331,9 @@ RuleSet build_rules() {
     // `noexcept(expr)` / `typeid(expr-or-Type)` follow the same
     // keyword-+-paren-wrapper shape; cluster them with sizeof.
     rs.add(make_noexcept_expr_rule());
+    // Lifts a declarator's folded exception-specification condition
+    // out of its parentheses; only ever fires under a NoexceptSpec.
+    rs.add(make_noexcept_spec_condition_rule());
     rs.add(make_typeid_expr_rule());
     // `requires (params) { reqs }` — opaque Expr. Sits with `sizeof`
     // because it shares the "keyword + paren-shape (+ block)"

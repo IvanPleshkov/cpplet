@@ -186,6 +186,7 @@ public:
             ? after_tparams : after_tparams + 1;
         bool is_static = false;
         bool spec_noexcept = false;
+        NodePtr exception_condition;
         bool is_mutable = false;
         // Optional `mutable` / `static` / `constexpr` / `consteval`
         // specifiers between the param list and the (optional)
@@ -224,7 +225,8 @@ public:
         // also steps over a NoexceptExpr that the noexcept-operator
         // rule may have already folded ahead of us.
         {
-            std::size_t adv = absorb_exception_spec(p, body_idx, &spec_noexcept);
+            std::size_t adv = absorb_exception_spec(p, body_idx, &spec_noexcept,
+                                                    &exception_condition);
             if (adv == static_cast<std::size_t>(-1)) return {};
             body_idx = adv;
         }
@@ -526,6 +528,9 @@ public:
         if (req_kw != SIZE_MAX) {
             rep->children.push_back(take_requires_clause(p, req_kw, req_last));
         }
+        // A middle slot, like the return type and the requires-clause:
+        // the body stays last (`inspect_lambda`, lower_lambdas.cpp).
+        if (exception_condition) rep->children.push_back(std::move(exception_condition));
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};
     }

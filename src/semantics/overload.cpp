@@ -19211,7 +19211,8 @@ bool probe_construct(const Node& target_type,
                     !copy_init, &conversion)) {
                 if (require_trivial) return false;
                 return !require_nothrow || (conversion && conversion->ast_node
-                                           && conversion->ast_node->is_noexcept);
+                                           && function_is_nothrow(*conversion->ast_node, st,
+                                                  conversion->owning_scope, undecided));
             }
         }
         if (arg_types.empty()) return true;
@@ -19453,7 +19454,7 @@ bool probe_assign(const Node& target_type,
                     if (require_trivial && a.kind == NodeKind::FuncDef) {
                         assign_ok = false;
                     }
-                    if (require_nothrow && !a.is_noexcept) {
+                    if (require_nothrow && !function_is_nothrow(a, st, op->owning_scope)) {
                         assign_ok = false;
                     }
                 }
@@ -19481,7 +19482,7 @@ bool probe_assign(const Node& target_type,
             if (name.kind != NodeKind::OperatorName) continue;
             if (name.punct_id != PunctuatorId::Assign) continue;
             if (require_trivial && a.kind == NodeKind::FuncDef) continue;
-            if (require_nothrow && !a.is_noexcept) continue;
+            if (require_nothrow && !function_is_nothrow(a, st, op->owning_scope)) continue;
             // operator= takes one user-visible param (`this` is implicit).
             if (ctor_param_count(*op) != 1) continue;
             const Node* pt = ctor_param_type_at(*op, 0);
@@ -21473,15 +21474,19 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
 
 bool function_is_nothrow(const Node& function, SymbolTable& st,
     const Scope* enclosing_scope, bool* undecided) {
-    for (const auto& child : function.children) {
-        if (!child || child->kind != NodeKind::NoexceptSpec || child->children.empty()) continue;
-        const Scope* scope = st.scope_for(&function);
-        if (!scope) scope = enclosing_scope;
-        const auto result = evaluate_constraint(*child->children[0], {}, {}, st, scope);
-        if (result.undecided && undecided) *undecided = true;
-        return result.satisfied && !result.undecided;
-    }
-    return function.is_noexcept;
+    // `noexcept(condition)` ([except.spec]/2): a condition decided
+    // already is stamped on its NoexceptSpec (fold_constants.h); an
+    // instance's substituted copy is evaluated here, in its own scope.
+    // Undecided reads as potentially-throwing, and says so.
+    const Node* spec = semantics::exception_spec_of(function);
+    if (!spec || spec->children.empty() || !spec->children[0]) return function.is_noexcept;
+    if (spec->keyword_id == KeywordId::True) return true;
+    if (spec->keyword_id == KeywordId::False) return false;
+    const Scope* scope = st.scope_for(&function);
+    if (!scope) scope = enclosing_scope;
+    const auto value = semantics::evaluate_exception_condition(*spec->children[0], st, scope);
+    if (!value && undecided) *undecided = true;
+    return value.value_or(false);
 }
 
 bool can_construct_type(const Node& target_type,

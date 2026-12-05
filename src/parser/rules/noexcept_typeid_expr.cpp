@@ -38,6 +38,43 @@ public:
     }
 };
 
+// `NoexceptSpec(ParenGroup|ParenExpr(e))` → `NoexceptSpec(e)`. A
+// declarator rule that absorbed `noexcept ( … )` before the contents of
+// the parentheses had folded keeps the whole group as the condition
+// (`absorb_exception_spec`, rule_helpers.h); once the fixpoint has
+// folded the group down to one expression, this lifts it out, so every
+// exception specification reaches semantics as ONE expression child,
+// written exactly as in the source. A group that never folds to one
+// expression stays as it is, and the condition is then undecidable,
+// never a guessed value.
+class NoexceptSpecConditionRule : public Rule {
+public:
+    std::string_view name() const override { return "noexcept-spec-condition"; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr;
+    }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::NoexceptSpec; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::NoexceptSpec) return {};
+        Node* g = p.children[i].get();
+        if (!g || (g->kind != NodeKind::ParenGroup && g->kind != NodeKind::ParenExpr)) {
+            return {};
+        }
+        std::size_t only = static_cast<std::size_t>(-1);
+        std::size_t live = 0;
+        for (std::size_t k = 0; k < g->children.size(); ++k) {
+            if (!g->children[k]) continue;
+            ++live;
+            only = k;
+        }
+        if (live != 1 || !is_expr_kind(g->children[only]->kind)) return {};
+        // The group is the condition's own parentheses, not a
+        // parenthesised expression: `noexcept((x))` keeps one ParenExpr.
+        NodePtr inner = std::move(g->children[only]);
+        return {1, std::move(inner)};
+    }
+};
+
 // `typeid ( Type-or-Expr )` → `TypeidExpr(operand)`. Standard says
 // the operand can be either a type-id or an expression. For parse-
 // only we accept both via the same ParenExpr / ParenGroup machinery
@@ -73,4 +110,5 @@ public:
 }  // namespace
 
 RulePtr make_noexcept_expr_rule() { return std::make_unique<NoexceptExprRule>(); }
+RulePtr make_noexcept_spec_condition_rule() { return std::make_unique<NoexceptSpecConditionRule>(); }
 RulePtr make_typeid_expr_rule() { return std::make_unique<TypeidExprRule>(); }
