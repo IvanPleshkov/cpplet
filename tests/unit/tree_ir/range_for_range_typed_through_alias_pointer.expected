@@ -3,8 +3,6 @@
     (Field a (Array (Int int) 3))
     (Methods begin end ~Arr))
   (Class Type
-    (Methods ~Type))
-  (Class Type
     (Field xs (Struct Arr))
     (Methods ~Type))
   (Function Arr::begin
@@ -105,11 +103,6 @@
   (Function Arr::~Arr
     (Returns (Void))
     (Param this (Pointer (Struct Arr)))
-    (Body
-      (Block)))
-  (Function Type::~Type
-    (Returns (Void))
-    (Param this (Pointer (Struct Type)))
     (Body
       (Block)))
   (Function Type::~Type

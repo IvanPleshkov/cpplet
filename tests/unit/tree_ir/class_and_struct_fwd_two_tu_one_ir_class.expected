@@ -1,0 +1,41 @@
+(Module
+  (Class X
+    (Field v (Int int))
+    (Methods ~X))
+  (Function f
+    (Returns (Int int))
+    (Param p (Pointer (Struct X)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (FieldAccess X.v
+              (UnaryOp Deref
+                (LValueToRValue
+                  (VarRef p)))))))))
+  (Function f no-body
+    (Returns (Int int))
+    (Param p (Pointer (Struct X))))
+  (Function main
+    (Returns (Int int))
+    (Local x (Struct X))
+    (Body
+      (Block
+        (VarDecl x
+          (Construct X
+            (IntConst 42)))
+        (Return
+          (Call f
+            (UnaryOp AddrOf
+              (VarRef x))))
+        (Cleanup
+          (ExprStmt
+            (Call ~X
+              (UnaryOp AddrOf
+                (VarRef x))))))))
+  (Function X::~X
+    (Returns (Void))
+    (Param this (Pointer (Struct X)))
+    (Body
+      (Block)))
+  (Entry main))

@@ -1,0 +1,11 @@
+// #1499 item 1 — under `--program`, `class X;` here and `struct X;` in
+// TU 2 (aux_1499_struct_fwd.cpp) are two SPELLINGS of one entity
+// ([dcl.type.elab]/6 lets the class-key differ). The merger keeps both
+// forward declarations (its opaque bucket keys on the spelling), and
+// each used to mint its own ir::Class beside the definition's: three
+// `(Class X` for one class. A forward declaration now mints none, so
+// the module holds exactly one.
+class X;
+int f(X* p);
+struct X { int v; };
+int main() { X x{42}; return f(&x); }

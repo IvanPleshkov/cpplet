@@ -3,12 +3,6 @@
     (Field __max_align_storage (Array (Int unsigned char) 48))
     (Methods ~max_align_t))
   (Class std::partial_ordering
-    (Methods ~partial_ordering))
-  (Class std::weak_ordering
-    (Methods ~weak_ordering))
-  (Class std::strong_ordering
-    (Methods ~strong_ordering))
-  (Class std::partial_ordering
     (Field value (Int signed char))
     (Field is_ordered (Bool))
     (Methods partial_ordering ~partial_ordering))
@@ -1535,21 +1529,6 @@
   (Function std::max_align_t::~max_align_t
     (Returns (Void))
     (Param this (Pointer (Struct std::max_align_t)))
-    (Body
-      (Block)))
-  (Function std::partial_ordering::~partial_ordering
-    (Returns (Void))
-    (Param this (Pointer (Struct std::partial_ordering)))
-    (Body
-      (Block)))
-  (Function std::weak_ordering::~weak_ordering
-    (Returns (Void))
-    (Param this (Pointer (Struct std::weak_ordering)))
-    (Body
-      (Block)))
-  (Function std::strong_ordering::~strong_ordering
-    (Returns (Void))
-    (Param this (Pointer (Struct std::strong_ordering)))
     (Body
       (Block)))
   (Function std::partial_ordering::~partial_ordering

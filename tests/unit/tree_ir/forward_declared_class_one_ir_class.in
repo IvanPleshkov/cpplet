@@ -1,0 +1,30 @@
+// #1499 item 3 — a body-less ClassDecl is a redeclaration of the class
+// scope_builder coalesced it onto, so it gets NO ir::Class of its own:
+// each class below is ONE `(Class …)` in the module. Before the fix every
+// forward declaration minted an inert extra ir::Class (with its own
+// synthesised `~X`), so this module listed eleven classes for five
+// entities.
+struct Def;                      // forward, then defined
+struct Def;                      // a second forward declaration
+struct Def { int v; };
+struct Def;                      // a redeclaration after the definition
+
+struct Never;                    // never defined: one class, not two
+struct Never;
+
+struct Outer {
+    struct In;                   // nested, defined out of line
+    int k;
+};
+struct Outer::In { int w; };
+
+int use(Never* p) { return p ? 1 : 0; }
+
+int main() {
+    struct Loc;                  // block-scope forward, then defined
+    struct Loc { int z; };
+    Def d{1};
+    Outer::In i{2};
+    Loc l{3};
+    return d.v + i.w + l.z + use(nullptr);
+}

@@ -3,8 +3,6 @@
     (Field v (Int int))
     (Methods ~Val))
   (Class Owner
-    (Methods ~Owner))
-  (Class Owner
     (Field secret (Int int))
     (Methods run ~Owner))
   (Function probe no-body-extern
@@ -71,11 +69,6 @@
   (Function Val::~Val
     (Returns (Void))
     (Param this (Pointer (Struct Val)))
-    (Body
-      (Block)))
-  (Function Owner::~Owner
-    (Returns (Void))
-    (Param this (Pointer (Struct Owner)))
     (Body
       (Block)))
   (Function Owner::~Owner

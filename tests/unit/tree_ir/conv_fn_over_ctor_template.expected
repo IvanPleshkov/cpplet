@@ -1,6 +1,4 @@
 (Module
-  (Class Box
-    (Methods ~Box))
   (Class Src
     (Field v (Int int))
     (Methods operator Box ~Src))
@@ -50,11 +48,6 @@
           (Call operator Box
             (UnaryOp AddrOf
               (VarRef s)))))))
-  (Function Box::~Box
-    (Returns (Void))
-    (Param this (Pointer (Struct Box)))
-    (Body
-      (Block)))
   (Function Src::~Src
     (Returns (Void))
     (Param this (Pointer (Struct Src)))

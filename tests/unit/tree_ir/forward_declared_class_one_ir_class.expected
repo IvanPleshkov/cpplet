@@ -1,0 +1,98 @@
+(Module
+  (Class Def
+    (Field v (Int int))
+    (Methods ~Def))
+  (Class Never
+    (Methods ~Never))
+  (Class Outer
+    (Field k (Int int))
+    (Methods ~Outer))
+  (Class Outer::In
+    (Field w (Int int))
+    (Methods ~In))
+  (Class main()::Loc
+    (Field z (Int int))
+    (Methods ~Loc))
+  (Function use
+    (Returns (Int int))
+    (Param p (Pointer (Struct Never)))
+    (Body
+      (Block
+        (Return
+          (Ternary
+            (LValueToRValue
+              (VarRef p))
+            (IntConst 1)
+            (IntConst 0))))))
+  (Function main
+    (Returns (Int int))
+    (Local d (Struct Def))
+    (Local i (Struct Outer::In))
+    (Local l (Struct main()::Loc))
+    (Body
+      (Block
+        (Block)
+        (Block)
+        (VarDecl d
+          (Construct Def
+            (IntConst 1)))
+        (VarDecl i
+          (Construct Outer::In
+            (IntConst 2)))
+        (VarDecl l
+          (Construct main()::Loc
+            (IntConst 3)))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (BinaryOp Add
+                (LValueToRValue
+                  (FieldAccess Def.v
+                    (VarRef d)))
+                (LValueToRValue
+                  (FieldAccess Outer::In.w
+                    (VarRef i))))
+              (LValueToRValue
+                (FieldAccess main()::Loc.z
+                  (VarRef l))))
+            (Call use
+              (NullPtrConst null))))
+        (Cleanup
+          (ExprStmt
+            (Call ~Loc
+              (UnaryOp AddrOf
+                (VarRef l))))
+          (ExprStmt
+            (Call ~In
+              (UnaryOp AddrOf
+                (VarRef i))))
+          (ExprStmt
+            (Call ~Def
+              (UnaryOp AddrOf
+                (VarRef d))))))))
+  (Function Def::~Def
+    (Returns (Void))
+    (Param this (Pointer (Struct Def)))
+    (Body
+      (Block)))
+  (Function Never::~Never
+    (Returns (Void))
+    (Param this (Pointer (Struct Never)))
+    (Body
+      (Block)))
+  (Function Outer::~Outer
+    (Returns (Void))
+    (Param this (Pointer (Struct Outer)))
+    (Body
+      (Block)))
+  (Function Outer::In::~In
+    (Returns (Void))
+    (Param this (Pointer (Struct Outer::In)))
+    (Body
+      (Block)))
+  (Function main()::Loc::~Loc
+    (Returns (Void))
+    (Param this (Pointer (Struct main()::Loc)))
+    (Body
+      (Block)))
+  (Entry main))

@@ -95,6 +95,34 @@ void Lowerer::collect_classes(const Node& n) {
             // like a primary under its TemplateDecl it gets no
             // ir::Class, so no member of it is collected or lowered.
             if (is_superseded_pattern_closure(n)) return;
+            // #1499 — a body-less ClassDecl (`struct X;`) is a
+            // DECLARATION of the class whose Declaration scope_builder
+            // coalesced every redeclaration onto: one Declaration and
+            // one class scope per entity, and `Declaration::ast_node`
+            // re-pointed at the DEFINITION (or kept at the first
+            // forward declaration when there is none). The ir::Class
+            // is that entity's, so it is minted for the node the
+            // Declaration names and never for another redeclaration —
+            // a forward declaration used to get its own inert
+            // ir::Class even single-TU, and under `--program` a
+            // `class X;` in one TU beside a `struct X;` in another
+            // (which the merger keeps, spelled apart) made two more.
+            // Every consumer that reaches a class through its
+            // Declaration already lands on `ast_node`'s class. A node
+            // with no class scope (an instance subtree whose nested
+            // forward declaration got none) keeps the old shape.
+            bool has_body = false;
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::ClassBody) { has_body = true; break; }
+            }
+            if (!has_body) {
+                const Scope* own = st_.scope_for(&n);
+                const Declaration* d = own ? own->owning_decl : nullptr;
+                if (d && d->ast_node && d->ast_node != &n
+                    && d->ast_node->kind == NodeKind::ClassDecl) {
+                    return;
+                }
+            }
             const Node& name_n = *name_p;
             auto cls = std::make_unique<Class>();
             cls->name = name_n.text;
