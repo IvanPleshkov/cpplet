@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_1734_q_other.cpp
+-I
+tests/unit/program

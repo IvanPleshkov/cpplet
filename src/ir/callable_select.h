@@ -318,8 +318,18 @@ bool same_signature(const Function& a, const Function& b);
 // argument (#763). This looks past the bound Function to every
 // same-signature sibling in `module`, so the default is found no
 // matter which declaration the call ended up pinned to.
+//
+// #1734 — but only the declarations in ONE scope: [dcl.fct.default]/4
+// gives declarations in different scopes completely distinct sets of
+// default arguments, even when they declare the same function (the
+// `extern "C"` function of [dcl.link]/6 declared in two namespaces,
+// which `same_signature` reads as one entity). `scope` is the
+// namespace of the declaration the call NAMED — the call may have
+// been redirected to a definition living elsewhere — and null means
+// `fn`'s own home namespace.
 const Node* default_arg_for_param(const Module& module, const Function& fn,
-                                  std::size_t index);
+                                  std::size_t index,
+                                  const ::Scope* scope = nullptr);
 
 // Shared `T&&`-param probe. Reads the parameter's IR TYPE
 // (`Type::ref_is_rvalue`) — the single source of truth for the

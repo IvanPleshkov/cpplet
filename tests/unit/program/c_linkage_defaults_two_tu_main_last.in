@@ -1,0 +1,4 @@
+// #1734 r2 — TU order main-last: argv is aux_1734_q_other.cpp, then
+// this TU, which is aux_1734_q_main.cpp (see that file for the checks;
+// twin: c_linkage_defaults_two_tu_main_first).
+#include "aux_1734_q_main.cpp"

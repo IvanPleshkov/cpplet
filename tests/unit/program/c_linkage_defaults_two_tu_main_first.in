@@ -1,0 +1,5 @@
+// #1734 r2 — TU order main-first: argv is aux_1734_q_main.cpp, then
+// this TU, which is aux_1734_q_other.cpp. The result must not depend
+// on the order (the flipped twin is c_linkage_defaults_two_tu_main_last);
+// r1 of the fix returned 3 in one order and 42 in the other.
+#include "aux_1734_q_other.cpp"

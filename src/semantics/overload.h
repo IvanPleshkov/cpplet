@@ -229,6 +229,17 @@ void collapse_function_redeclarations(
 bool function_template_definition_of(const Declaration* decl,
                                      const Declaration* def);
 
+// #1734 — [dcl.link]/6: is `d` a non-template namespace-scope function
+// with external linkage whose language linkage is C — spelled on `d`
+// itself or inherited from a redeclaration in the same scope
+// ([dcl.link]/5)? Two such declarations of one name declare ONE
+// function whatever namespaces they sit in. The same predicate the
+// redeclaration collapse above uses; `function_namespace_owner` is the
+// namespace (or global) scope a free function lives in, null otherwise.
+const Scope* function_namespace_owner(const Declaration* d);
+bool external_c_function(const Declaration* d,
+                         const target::TargetInfo* ti = nullptr);
+
 // #1821 — [over.match.best] for member-template CONSTRUCTORS: the
 // function-template picker (`pick_best`: per-argument conversion
 // ranking, then [temp.func.order] partial ordering through

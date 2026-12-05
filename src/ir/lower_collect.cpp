@@ -2457,6 +2457,21 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     if (!owning) {
         fn->home_scope = out_of_line_namespace_fn ? qualified_ns_scope
                                                   : collect_ns_scope_;
+        // #1734 — [dcl.link]/6: an external C-linkage function is ONE
+        // entity across namespaces; `same_signature` reads this bit.
+        // The Declaration is the one scope_builder filed for this very
+        // node in the home scope (an unmatched node stays C++: the
+        // pre-#1734 identity).
+        if (const Scope* home = fn->home_scope) {
+            if (const auto* same = home->find_direct(fn_name)) {
+                for (const Declaration* d : *same) {
+                    if (d && d->ast_node == &fn_ast) {
+                        fn->c_language_linkage = external_c_function(d);
+                        break;
+                    }
+                }
+            }
+        }
     }
     fn->constraint_satisfied = requirement.satisfied;
     fn->constraint_dependent = requirement.dependent;
@@ -2557,6 +2572,25 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         }
     }
 
+    // #1734 — a QUALIFIED out-of-line definition (`int a::cg() {…}`)
+    // binds to no Declaration of its own, so the stamp above never
+    // matched it. [dcl.link]/5: it redeclares the earlier declaration
+    // of its namespace with the same signature and takes that
+    // declaration's language linkage.
+    if (!owning && out_of_line_namespace_fn && !fn->c_language_linkage
+        && fn->home_scope) {
+        if (const auto* same = fn->home_scope->find_direct(fn_name)) {
+            for (const Declaration* d : *same) {
+                if (!d || !d->ast_node || !external_c_function(d)) continue;
+                auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
+                if (it == fn_ast_to_ir_.end() || !it->second) continue;
+                if (callable_select::same_signature(*it->second, *fn)) {
+                    fn->c_language_linkage = true;
+                    break;
+                }
+            }
+        }
+    }
     fn_ast_to_ir_.emplace(NodeKey{&fn_ast}, fn.get());
     pending_bodies_.push_back({fn.get(), &fn_ast, owning});
     if (owning) owning->methods.push_back(fn.get());

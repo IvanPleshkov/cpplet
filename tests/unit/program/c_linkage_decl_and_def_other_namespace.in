@@ -1,0 +1,16 @@
+// #1734 — [dcl.link]/6 across TUs: this TU declares the C-linkage
+// function in namespace `api`, TU 2 (aux_1734_c_def.cpp) defines it in
+// namespace `impl`. Both declare ONE function, so the call and the
+// address here must reach TU 2's body; the IR's entity test compared
+// the home namespace and the run trapped "function 'c1734_get' has no
+// body".
+namespace api {
+extern "C" int c1734_get(int x);
+}
+
+int main() {
+    if (api::c1734_get(2) != 42) return 50;     // 50: direct call
+    int (*p)(int) = &api::c1734_get;
+    if (p(1) != 41) return 51;                  // 51: through the address
+    return 42;
+}

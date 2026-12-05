@@ -1,0 +1,41 @@
+// #1734 — [dcl.link]/6: two declarations of a function with C language
+// linkage and the same name declare ONE function, whatever namespaces
+// they sit in, and [namespace.udecl]/10 lets two using-declarations
+// naming it coexist. The IR's entity test (`same_signature`) compared
+// the home namespace, so `a::cg` and `b::cg` were two functions: taking
+// the address through both using-declarations was "ambiguous (2
+// candidates)", and a call / address through the DECLARATION-only
+// namespace `b` trapped "function 'cg' has no body".
+namespace b { extern "C" int cg(); }
+int call_via_decl() { return b::cg(); }
+int (*addr_via_decl())() { return &b::cg; }
+
+namespace a { extern "C" int cg() { return 5; } }
+namespace b { extern "C" { int cg2(int x); } }
+namespace a { extern "C" { int cg2(int x) { return x * 2; } } }
+
+// A C++-linkage function of the same name in another namespace stays
+// a distinct entity.
+namespace c { int cg() { return 9; } }
+
+namespace p { int u() { return 1; } }
+namespace q { int u(int x) { return x; } }
+
+int main() {
+    using a::cg; using b::cg;                   // same entity twice
+    int (*f)() = &cg;
+    if (f() != 5) return 50;                    // 50: &cg through two using-decls
+    int (*f2)() = cg;
+    if (f2() != 5) return 51;                   // 51: decay without '&'
+    if (cg() != 5) return 52;                   // 52: direct call
+    if (call_via_decl() != 5) return 53;        // 53: call through b's declaration
+    if (addr_via_decl()() != 5) return 54;      // 54: &b::cg
+    if (b::cg2(4) != 8) return 55;              // 55: braced extern "C" blocks
+    int (*h)(int) = &b::cg2;
+    if (h(5) != 10) return 56;                  // 56: address of b::cg2
+    if (c::cg() != 9) return 57;                // 57: C++ linkage stays distinct
+    using p::u; using q::u;
+    int (*g1)() = &u; int (*g2)(int) = &u;      // target selects
+    if (g1() + g2(2) != 3) return 58;           // 58: [over.over] still selects
+    return 42;
+}

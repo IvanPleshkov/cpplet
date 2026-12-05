@@ -2194,6 +2194,13 @@ struct Function {
     // outside the namespace walk) changes behaviour. Members leave it
     // null on purpose: `owning_class` already discriminates them.
     ::Scope* home_scope = nullptr;
+    // #1734 — [dcl.link]/6: a free function with external C language
+    // linkage is identified by its NAME alone — `namespace a { extern
+    // "C" int f(); }` and `namespace b { extern "C" int f() {…} }`
+    // declare ONE function — so two such Functions skip the
+    // `home_scope` comparison above. Stamped at collection from the
+    // semantics predicate `external_c_function` (overload.h).
+    bool c_language_linkage = false;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
 };

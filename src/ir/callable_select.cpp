@@ -172,7 +172,12 @@ bool same_signature(const Function& a, const Function& b) {
     // an unrelated `b::g()`'s body. Two free functions whose home
     // namespaces are both KNOWN and different are two entities. A null
     // on either side is "not known" and keeps the pre-#1411 answer.
-    if (!same_home_namespace(a.home_scope, b.home_scope)) return false;
+    // #1734 — except two functions with external C language linkage:
+    // [dcl.link]/6 makes them ONE function whatever their namespaces.
+    if (!(a.c_language_linkage && b.c_language_linkage)
+        && !same_home_namespace(a.home_scope, b.home_scope)) {
+        return false;
+    }
     if (a.is_constructor != b.is_constructor) return false;
     if (a.is_destructor != b.is_destructor) return false;
     if (a.params.size() != b.params.size()) return false;
@@ -221,12 +226,18 @@ const Node* default_of(const Node* pd) {
 }  // namespace
 
 const Node* default_arg_for_param(const Module& module, const Function& fn,
-                                  std::size_t index) {
-    if (const Node* own = own_default_arg(fn, index)) return own;
+                                  std::size_t index, const ::Scope* scope) {
+    // #1734 — the defaults of ONE scope's declarations only
+    // ([dcl.fct.default]/4); see the header note.
+    const ::Scope* home = scope ? scope : fn.home_scope;
+    if (same_home_namespace(fn.home_scope, home)) {
+        if (const Node* own = own_default_arg(fn, index)) return own;
+    }
     for (const auto& cand : module.functions) {
         const Function* f = cand.get();
         if (!f || f == &fn) continue;
         if (!same_signature(*f, fn)) continue;
+        if (!same_home_namespace(f->home_scope, home)) continue;
         if (const Node* d = own_default_arg(*f, index)) return d;
     }
     return nullptr;

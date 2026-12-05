@@ -6586,6 +6586,23 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     if (fn_ast.children.size() < 3) return;
     const Node& pl = *fn_ast.children[2];
     if (pl.kind != NodeKind::ParamList) return;
+    // #1734 — an `extern "C"` function is ONE entity across namespaces
+    // ([dcl.link]/6), so `callee` may be its definition in another
+    // namespace than the declaration the call NAMED; the defaults are
+    // still that declaration's scope's ([dcl.fct.default]/4).
+    const Scope* defaults_scope = nullptr;
+    if (callee->c_language_linkage && !call_ast.children.empty()
+        && call_ast.children[0]) {
+        const Node& named = *call_ast.children[0];
+        const Declaration* d = named.resolved_decl;
+        if (!d && named.kind == NodeKind::QualifiedName
+            && !named.children.empty() && named.children.back()) {
+            d = named.children.back()->resolved_decl;
+        }
+        if (d && d->kind == DeclKind::Function) {
+            defaults_scope = function_namespace_owner(d);
+        }
+    }
     std::vector<const Node*> param_decls;
     bool has_pack = false;
     bool has_ellipsis = false;
@@ -6616,7 +6633,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // may be the bare one. Left unhandled the argument was silently
         // dropped and the callee frame read an uninitialised slot.
         const Node* init = callable_select::default_arg_for_param(
-            *module_, *callee, k);
+            *module_, *callee, k, defaults_scope);
         if (!init) {
             if (!callee->is_intrinsic_stub && !has_pack
                 && param_base + k < callee->params.size()) {

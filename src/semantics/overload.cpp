@@ -9178,13 +9178,17 @@ bool equal_through_alias_template_hop(
                                       malias);
 }
 
+}  // namespace
+
+// #1734 — exported (overload.h): lowering's entity-identity test for
+// `ir::Function` asks the same question.
 const Scope* function_namespace_owner(const Declaration* d) {
     const Scope* s = d ? d->owning_scope : nullptr;
     while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
     return s && (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) ? s : nullptr;
 }
 
-bool external_c_function(const Declaration* d, const target::TargetInfo* ti = nullptr) {
+bool external_c_function(const Declaration* d, const target::TargetInfo* ti) {
     if (!d || d->is_template || !function_namespace_owner(d) || d->has_internal_linkage)
         return false;
     bool c_linkage = d->has_c_language_linkage;
@@ -9207,6 +9211,8 @@ bool external_c_function(const Declaration* d, const target::TargetInfo* ti = nu
     }
     return c_linkage;
 }
+
+namespace {
 
 bool distinct_function_namespaces(const Declaration* a, const Declaration* b,
                                   const target::TargetInfo* ti = nullptr) {

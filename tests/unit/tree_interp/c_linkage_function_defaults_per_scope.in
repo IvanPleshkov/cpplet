@@ -1,0 +1,38 @@
+// #1734 r2 — one `extern "C"` function declared in several namespaces is
+// ONE function ([dcl.link]/6), but [dcl.fct.default]/4 gives the
+// declarations in DIFFERENT scopes completely distinct sets of default
+// arguments: a call takes the defaults of the scope of the declaration
+// it NAMES, never those of the namespace its definition happens to live
+// in, nor another namespace's. (r1 of the fix collected defaults from
+// every namespace's declaration, and from the definition the call was
+// redirected to: `b::f()` below read a's 5 instead of b's 7.)
+namespace a { extern "C" int f(int x = 5) { return x; } }
+namespace b { extern "C" int f(int x = 7); }
+
+extern "C" int g(int x = 40);
+namespace c { extern "C" int g(int x = 2); }
+extern "C" int g(int x) { return x; }
+
+namespace z { extern "C" int h(int x = 99); }
+extern "C" int h(int x = 40);
+namespace d { extern "C" int h(int x) { return x; } }
+
+// A QUALIFIED out-of-line definition takes the C linkage of the
+// declaration it redeclares ([dcl.link]/5), so `e::k` and `w::k` are
+// one function and the call through `w` reaches this body.
+namespace e { extern "C" int k(int x); }
+namespace w { extern "C" int k(int x = 3); }
+int e::k(int x) { return x * 10; }
+
+int main() {
+    if (b::f() != 7) return 50;             // 50: b's default, a's body
+    if (a::f() != 5) return 51;             // 51: a's own default
+    { using b::f; if (f() != 7) return 52; } // 52: through a using-decl
+    if (g() != 40) return 53;               // 53: global declaration's default
+    if (c::g() != 2) return 54;             // 54: c's default, global body
+    if (h() != 40) return 55;               // 55: global default, d's body
+    if (z::h() != 99) return 56;            // 56: z's default
+    if (w::k() != 30) return 57;            // 57: out-of-line qualified body
+    if (e::k(4) != 40) return 58;           // 58: same, through e
+    return 42;
+}
