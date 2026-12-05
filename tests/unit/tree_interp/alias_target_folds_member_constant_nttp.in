@@ -1,0 +1,140 @@
+// The target of an alias declaration is an ordinary type position: a
+// template argument written as a class template's static constant
+// member (`i4<int>::value`) folds to its value there exactly as it does
+// in a variable's declared type, so `cond<i4<int>::value, …>` selects
+// the same instance — `cond<true, …>` — at namespace, block and class
+// scope, through a `typedef`, a qualified member, an alias template and
+// an `int` / `long` / `unsigned` non-type parameter.
+// A folded member keeps the MEMBER's declared type, not its
+// initializer's: `Bl<int, int>::value` is a `long long` even though
+// `c ? 5 : 1` is an `int`, so a `template<auto V>` argument deduces
+// `long long` (`sizeof(V) == 8`) in an alias and in a variable's type
+// alike, and so does `auto x = Bl<int, int>::value;`. As the argument
+// of a TYPED parameter the read is just its value: `box<Lm<int>::n>`
+// with a `long` member `n = 3` is the same type as `box<3>`, which a
+// `same<A, A>` partial specialisation sees — and so is a `box<Lm<T>::n>`
+// member of a class template, and `DE<>` whose `int` parameter defaults
+// to that `long` member is `DE<3>`. An array bound is converted the same
+// way: `int a1[Lm<int>::n]` is an `int[3]`.
+template<bool B, class A, class C> struct cond { using type = A; };
+template<class A, class C> struct cond<false, A, C> { using type = C; };
+template<class S> struct i4 { static constexpr bool value = sizeof(S) == 4; };
+namespace ns {
+template<class S> struct i8 { static constexpr bool value = sizeof(S) == 8; };
+}
+template<class T, T v> struct ic { static constexpr T value = v; };
+template<int N, class A, class C> struct pick { using type = C; };
+template<class A, class C> struct pick<3, A, C> { using type = A; };
+template<long N, class A, class C> struct lp { using type = C; };
+template<class A, class C> struct lp<8L, A, C> { using type = A; };
+template<unsigned N, class A, class C> struct up { using type = C; };
+template<class A, class C> struct up<4u, A, C> { using type = A; };
+template<class S> struct L { static constexpr long value = sizeof(S); };
+template<class S> struct U { static constexpr unsigned value = sizeof(S); };
+template<class S> struct D { static constexpr double value = sizeof(S) / 1.6; };
+constexpr bool f(int x) { return x == 3; }
+template<class A, class B> struct Bl { static constexpr long long value = sizeof(A) == sizeof(B) ? 5 : 1; };
+template<class A> struct Bu { static constexpr unsigned value = sizeof(A); };
+template<class A> struct Bc { static constexpr char value = (char)(sizeof(A) + 64); };
+template<class A> struct Bb { static constexpr bool value = sizeof(A) == 4; };
+template<auto V> struct AV { static constexpr int v = sizeof(V); static constexpr auto val = V; };
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<int N> struct box { static constexpr int n = N; int pad = N; };
+template<class T> struct Lm {
+    static constexpr long n = 3;
+    static constexpr unsigned u = 3;
+    static constexpr bool b = 1;
+    static constexpr short s = 2;
+};
+template<class T> struct Arr;
+template<class T, decltype(sizeof(0)) N> struct Arr<T[N]> {
+    static constexpr decltype(sizeof(0)) n = N;
+};
+template<int N = Lm<int>::n> struct DE { static constexpr int v = N; };
+template<class T> struct SB {
+    box<Lm<T>::n> m;
+    static constexpr bool ok = same<decltype(m), box<3>>::value;
+};
+
+using G = cond<i4<int>::value, int, long long>::type;         // namespace scope
+typedef cond<i4<long long>::value, int, long long>::type TD;  // typedef
+using Q = cond<ns::i8<long long>::value, char, long long>::type;  // qualified member
+using P = pick<ic<int, 3>::value, short, long long>::type;    // int NTTP
+using LA = lp<L<long long>::value, char, long long>::type;    // long member
+using UA = up<U<int>::value, char, long long>::type;          // unsigned member
+using DA = cond<(D<int>::value > 2.0), char, long long>::type;  // double member
+using F1 = cond<f(3), int, long long>::type;                  // constexpr call
+using F2 = cond<f(4), int, long long>::type;
+template<class T> using AT = cond<i4<T>::value, int, long long>::type;
+struct Holder { using M = cond<i4<char>::value, int, long long>::type; };
+template<class T> struct THolder { using M = cond<i4<T>::value, int, long long>::type; };
+using AVL = AV<Bl<int, int>::value>;                          // deduced long long
+using AVU = AV<Bu<int>::value>;                               // deduced unsigned
+using AVC = AV<Bc<int>::value>;                               // deduced char
+using AVB = AV<Bb<int>::value>;                               // deduced bool
+
+int take(G g) { return (int)sizeof(g); }
+
+int main() {
+    using H = cond<i4<int>::value, int, long long>::type;     // block scope
+    typedef cond<i4<char>::value, char, short>::type BT;      // block typedef
+    if (sizeof(G) != 4) return 50;
+    if (sizeof(H) != 4) return 51;
+    if (sizeof(TD) != 8) return 52;
+    if (sizeof(Q) != 1) return 53;
+    if (sizeof(P) != 2) return 54;
+    if (sizeof(AT<int>) != 4) return 55;
+    if (sizeof(AT<char>) != 8) return 56;
+    if (sizeof(Holder::M) != 8) return 57;
+    if (sizeof(THolder<int>::M) != 4) return 58;
+    if (sizeof(THolder<short>::M) != 8) return 59;
+    if (take(7) != 4) return 60;
+    if (sizeof(BT) != 2) return 61;
+    if (sizeof(LA) != 1) return 62;
+    if (sizeof(UA) != 1) return 63;
+    if (sizeof(DA) != 1) return 64;
+    if (sizeof(F1) != 4) return 65;
+    if (sizeof(F2) != 8) return 66;
+    using AVH = AV<Bl<int, int>::value>;
+    if (AVL::v != 8 || AVL::val != 5) return 68;
+    if (AVU::v != 4 || AVU::val != 4) return 69;
+    if (AVC::v != 1 || AVC::val != 'D') return 70;
+    if (AVB::v != 1 || !AVB::val) return 71;
+    if (AVH::v != 8) return 72;
+    AV<Bl<int, int>::value> avx;                              // variable's type
+    AV<Bc<int>::value> avy;
+    if (avx.v != 8 || avy.v != 1) return 73;
+    auto lx = Bl<int, int>::value;
+    auto cx = Bc<int>::value;
+    if (sizeof(lx) != 8 || lx != 5) return 74;
+    if (sizeof(cx) != 1 || cx != 'D') return 75;
+    box<Lm<int>::n> ba;                                       // long member
+    box<3> bb;
+    if (!same<decltype(ba), decltype(bb)>::value) return 76;
+    if (!same<decltype(ba), box<3>>::value) return 77;
+    box<Lm<int>::u> bu;                                       // unsigned member
+    if (!same<decltype(bu), decltype(bb)>::value) return 78;
+    box<Lm<int>::b> bt;                                       // bool member
+    box<1> b1;
+    if (!same<decltype(bt), decltype(b1)>::value) return 79;
+    if (!same<AVL, AV<5LL>>::value) return 80;
+    if (!same<decltype(avx), AV<5LL>>::value) return 81;
+    if (!same<decltype(avx), AVL>::value) return 82;
+    if (same<AVL, AV<5>>::value) return 83;
+    DE<> de0;                                                 // long default
+    DE<3> de3;
+    if (!same<decltype(de0), decltype(de3)>::value) return 84;
+    if (!SB<int>::ok) return 85;                              // member of a template
+    int a1[Lm<int>::n];                                       // array bound
+    int a3[3];
+    if (!same<decltype(a1), decltype(a3)>::value) return 86;
+    if (Arr<decltype(a1)>::n != 3) return 87;
+    AV<Lm<int>::s> as;                                        // short, no literal suffix
+    (void)as;
+    if (AV<Lm<int>::s>::val != 2) return 88;
+    G g = 3;
+    H h = 4;
+    if (g + h != 7) return 67;
+    return 42;
+}

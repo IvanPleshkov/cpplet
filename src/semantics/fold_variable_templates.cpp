@@ -567,6 +567,29 @@ struct TargetMaps {
     // the map's pointer valid for the rest of the pass instead of
     // leaving it dangling (#377).
     mutable std::vector<NodePtr> retired;
+    // Where the fold running now sits with respect to template
+    // arguments, kept by `rewrite` for `keep_member_value_type`:
+    //   - `template_arg_nesting` — the number of enclosing template
+    //     argument lists (an evaluated copy of a pick's arguments and a
+    //     non-type parameter's default included), reset by a nested
+    //     body (a lambda's, a local class's);
+    //   - `template_arg_slot` — the slot being folded IS one such
+    //     argument (not an operand inside it);
+    //   - `template_arg_param` — the declared type of the non-type
+    //     parameter that argument binds; null when it is not known;
+    //   - `template_arg_converted` — the slot is not a template argument
+    //     but a value converted into part of a TYPE (see
+    //     `value_slot_fixes_a_type`), which takes it the same way;
+    //   - `next_arg_list` / `next_arg_params` — the argument list
+    //     `rewrite` visits next and the parameter list it binds;
+    //   - `alias_target_depth` — inside an alias declaration's target.
+    mutable int template_arg_nesting = 0;
+    mutable bool template_arg_slot = false;
+    mutable const Node* template_arg_param = nullptr;
+    mutable bool template_arg_converted = false;
+    mutable const Node* next_arg_params = nullptr;
+    mutable const Node* next_arg_list = nullptr;
+    mutable int alias_target_depth = 0;
     // #2058 (round 2, F2) — the `inline_depth` of the `rewrite` slot
     // whose fold is running: a pick's argument evaluation continues the
     // SAME #480 depth count (`rewrite(copy, maps, depth + 1)`) instead
@@ -1179,7 +1202,7 @@ std::string pick_fingerprint(const Node& primary_tdecl,
 // `untrusted_reads`), at the caller's #480 depth. The caller reads the
 // counters (`untrusted_reads`, `bound_cuts`, `cut_picks`) around it.
 void evaluate_arg_copies(
-        const TargetMaps& maps, Node& holder, int depth,
+        const TargetMaps& maps, Node& holder, const Node* params, int depth,
         const std::function<bool(const std::vector<const Node*>&)>&
             not_yet_a_value) {
     // #2171 — the OUTERMOST evaluation continues from where a cut
@@ -1201,6 +1224,8 @@ void evaluate_arg_copies(
         const long round_cuts = maps.bound_cuts;
         ++maps.evaluating_pick_args;   // #2058 (round 4, G1)
         fold_intrinsics(holder, *maps.st);
+        maps.next_arg_list = &holder;     // the holder binds `params`
+        maps.next_arg_params = params;
         rewrite(holder, maps, depth + 1, std::string());
         maps.cur_inline_depth = depth;
         fold_intrinsics(holder, *maps.st);
@@ -1398,7 +1423,10 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     const long cuts_before = maps.bound_cuts;
     const long untrusted_before = maps.untrusted_reads;
     const long guessed_primaries_before = maps.guessed_primary_picks;
-    evaluate_arg_copies(maps, holder, depth, not_yet_a_value);
+    evaluate_arg_copies(maps, holder,
+                        primary_tdecl.children.empty()
+                            ? nullptr : primary_tdecl.children[0].get(),
+                        depth, not_yet_a_value);
     // A match that guessed is re-asked on the VALUES only when they are
     // values: an argument whose evaluation took a pick's primary on a
     // guess (`cond<fls(3), int, long>::type` read as `int`, the call
@@ -2133,6 +2161,186 @@ bool is_member_initializer_of(const Node& cd, const Node* expr) {
     return false;
 }
 
+// The parameter list of the template a TemplateId's head is pinned to
+// (the primary's for a specialisation); null when the head has no pin.
+const Node* template_param_list_of(const Node& tid) {
+    if (tid.children.empty() || !tid.children[0]) return nullptr;
+    const Node* h = tid.children[0].get();
+    const Declaration* d = h->resolved_decl;
+    if (!d && h->kind == NodeKind::QualifiedName && !h->children.empty()
+        && h->children.back()) {
+        d = h->children.back()->resolved_decl;
+    }
+    if (d && !d->template_decl_node && d->specialization_of) {
+        d = d->specialization_of;
+    }
+    if (!d) return nullptr;
+    const Node* td = d->template_decl_node;
+    if (!td && d->ast_node && d->ast_node->kind == NodeKind::TemplateDecl) {
+        td = d->ast_node;
+    }
+    if (!td || td->kind != NodeKind::TemplateDecl || td->children.empty()
+        || !td->children[0]
+        || td->children[0]->kind != NodeKind::TemplateParamList) {
+        return nullptr;
+    }
+    return td->children[0].get();
+}
+
+// What the `index`-th argument of a list bound against `params` binds:
+// a non-type parameter's declared type in `*type`. False when it is
+// not known (no list, an argument past a list without a pack); true
+// with `*type` null for a type or template parameter.
+bool template_arg_binds(const Node* params, std::size_t index,
+                        const Node** type) {
+    *type = nullptr;
+    if (!params || params->kind != NodeKind::TemplateParamList
+        || params->children.empty()) {
+        return false;
+    }
+    const std::size_t pi = std::min(index, params->children.size() - 1);
+    const Node* p = params->children[pi].get();
+    if (!p) return false;
+    if (index >= params->children.size() && !p->is_pack) return false;
+    if (p->kind != NodeKind::TemplateNonTypeParam) return true;
+    if (p->children.empty() || !p->children[0]) return false;
+    *type = p->children[0].get();
+    return true;
+}
+
+// `auto`, `C auto` or `decltype(auto)`: a parameter whose type is
+// deduced from its argument ([temp.arg.nontype]/1).
+bool nttp_type_is_deduced(const Node& type) {
+    const Node* t = ast_helpers::peel_cv(&type);
+    if (!t) return false;
+    if (t->kind == NodeKind::BuiltinType && t->keyword_id == KeywordId::Auto)
+        return true;
+    if (t->kind == NodeKind::ConstrainedAutoType) return true;
+    return t->kind == NodeKind::DecltypeExpr && !t->children.empty()
+        && t->children[0] && t->children[0]->kind == NodeKind::BuiltinType
+        && t->children[0]->keyword_id == KeywordId::Auto;
+}
+
+// The declared type of the static data member of `cd` whose
+// initializer is `expr`; null when `expr` is not one (a base's
+// `bool_constant<EXPR>` argument, a synthesized `<base>::value`).
+const Node* member_type_of_initializer(const Node& cd, const Node* expr) {
+    for (const auto& c : cd.children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : c->children) {
+            if (!member) continue;
+            const Node* probe = static_data_member_decl(*member);
+            if (probe && probe->children.size() >= 3
+                && probe->children[2].get() == expr && probe->children[0]) {
+                return probe->children[0].get();
+            }
+        }
+    }
+    return nullptr;
+}
+
+// [expr.prim.id.qual]/[class.static.data] — a read of `Cls<A>::member`
+// has the MEMBER's declared type, not its initializer's. Both folds
+// below replace the read with the substituted initializer, so
+// `static constexpr long long value = c ? 5 : 1;` came out as an `int`
+// expression (`auto x = Bl<int, int>::value` deduced `int`). When both
+// types are arithmetic builtins and provably differ, an expression
+// keeps the member's type by wrapping the value in a cast to it. A
+// type this cannot prove (a class type, a placeholder, an initializer
+// `infer_type` cannot type) leaves the value as it was.
+//
+// A template argument never receives that cast: the specialisation
+// matcher, the key speller and the instance key compare arguments by
+// shape, and `box<(long)3>` must stay the `box<3>` it names. Neither
+// does a value that becomes part of a type (`int a[L<int>::n]` is an
+// `int[3]`, never an `int[(long)3]`), which is converted exactly like
+// the argument of a typed parameter. There
+// (`maps.template_arg_nesting > 0`):
+//   - an argument of a TYPED non-type parameter is converted to the
+//     parameter's type ([temp.arg.nontype]/2), so the plain value is
+//     the argument;
+//   - an argument of a DEDUCED parameter (`template<auto V>`) takes
+//     the member's type as its identity: `AV<Bl<int, int>::value>`
+//     with a `long long` member IS `AV<5LL>`. The value becomes a
+//     literal of that type when the folder can write one; otherwise
+//     (a `short` member: no literal suffix) it is the plain value, as
+//     before, or — inside an alias target — the read is left unfolded;
+//   - an operand inside an argument, or an argument whose parameter is
+//     not known, keeps the plain value as before — except inside an
+//     alias declaration's target, which this pass did not fold before
+//     at all and where such a read is therefore left unfolded.
+NodePtr keep_member_value_type(NodePtr value,
+                               const Node* member_type,
+                               const SubstitutionMap& mapping,
+                               const SubstitutionPackMap& pack_map,
+                               const TargetMaps& maps) {
+    if (!value || !maps.st || !maps.ti) return value;
+    const bool in_arg = maps.template_arg_nesting > 0;
+    const bool deduced_arg = in_arg && maps.template_arg_slot
+        && maps.template_arg_param
+        && nttp_type_is_deduced(*maps.template_arg_param);
+    const bool typed_arg = in_arg && maps.template_arg_slot
+        && !deduced_arg
+        && (maps.template_arg_param || maps.template_arg_converted);
+    // The member's type could not be compared with the value's.
+    auto unproven = [&]() -> NodePtr {
+        if (in_arg && !typed_arg && maps.alias_target_depth > 0)
+            return nullptr;
+        return std::move(value);
+    };
+    if (!member_type) return unproven();
+    SubstitutionResult mt =
+        substitute(*member_type, mapping, pack_map, *maps.ti);
+    if (!mt.ok || !mt.tree) return unproven();
+    const Node* target = peel_type_alias_chain(
+        mt.tree.get(), *maps.st, nullptr, maps.st->instance_registry());
+    target = ast_helpers::peel_cv(target);
+    if (target && target->kind == NodeKind::BuiltinType
+        && target->keyword_id == KeywordId::Auto) {
+        // A placeholder member has its initializer's type.
+        return value;
+    }
+    if (!target || target->kind != NodeKind::BuiltinType
+        || target->keyword_id == KeywordId::Void) {
+        return unproven();
+    }
+    NodePtr source = infer_type(*value, *maps.st, nullptr,
+                                maps.st->instance_registry());
+    const Node* bare = ast_helpers::peel_cv(source.get());
+    if (!bare || bare->kind != NodeKind::BuiltinType) return unproven();
+    std::string want, have;
+    if (!canonical::spell(*target, want, *maps.ti)
+        || !canonical::spell(*bare, have, *maps.ti)) {
+        return unproven();
+    }
+    if (want == have || typed_arg) return value;
+    if (in_arg && !deduced_arg) return unproven();
+    auto cast = std::make_unique<Node>();
+    cast->kind = NodeKind::CastExpr;
+    cast->start_loc = value->start_loc;
+    cast->end_loc = value->end_loc;
+    NodePtr ty = deep_copy(*target);
+    ty->start_loc = value->start_loc;
+    ty->end_loc = value->end_loc;
+    cast->children.push_back(std::move(ty));
+    cast->children.push_back(std::move(value));
+    if (!in_arg) return cast;
+    NodePtr lit = try_fold_constant(*cast, *maps.ti);
+    NodePtr lt = lit ? infer_type(*lit, *maps.st, nullptr,
+                                  maps.st->instance_registry())
+                     : nullptr;
+    const Node* lbare = ast_helpers::peel_cv(lt.get());
+    std::string got;
+    if (!lbare || !canonical::spell(*lbare, got, *maps.ti) || got != want) {
+        // No literal of the member's type (`short` has no suffix).
+        value = std::move(cast->children[1]);
+        return unproven();
+    }
+    lit->start_loc = cast->start_loc;
+    lit->end_loc = cast->end_loc;
+    return lit;
+}
+
 NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps);
 
 NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
@@ -2330,7 +2538,9 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     }
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
-    return std::move(sub.tree);
+    return keep_member_value_type(std::move(sub.tree),
+                                  member_type_of_initializer(*cd, expr),
+                                  mapping, pack_map, maps);
 }
 
 // Try to recognise `<head>::value` where head ends up being a
@@ -2912,10 +3122,13 @@ NodePtr try_inline_class_member(
                 std::move(sub.tree->children[1]->children[0]);
             lit_owned->start_loc = qname.start_loc;
             lit_owned->end_loc = qname.end_loc;
-            return lit_owned;
+            return keep_member_value_type(std::move(lit_owned),
+                                          member_type,
+                                          mapping, pack_map, maps);
         }
     }
-    return std::move(sub.tree);
+    return keep_member_value_type(std::move(sub.tree), member_type,
+                                  mapping, pack_map, maps);
 }
 
 // Resolve a syntactic "head" into the TemplateId of a known type-alias
@@ -3973,6 +4186,28 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
 // same way; ungated it grew the tree until the stack blew.
 constexpr int kMaxSlotRetries = 64;
 
+// A slot whose VALUE becomes part of a type, converted to a type of its
+// own: an array bound (every dimension, in a declarator, an alias, a
+// typedef or a `new[]`), a bit-field width, an `alignas` operand and an
+// enumerator's value (the enumeration's underlying type).
+bool value_slot_fixes_a_type(const Node& n, std::size_t i) {
+    const Node* c = n.children[i].get();
+    if (!c) return false;
+    switch (n.kind) {
+    case NodeKind::ArrayType:
+        return i >= 1;
+    case NodeKind::BitFieldDecl:
+        return i >= 1 && i + 1 == n.children.size()
+            && c->kind != NodeKind::NameRef;
+    case NodeKind::Enumerator:
+        return i >= 1;
+    case NodeKind::TokenKw:
+        return n.keyword_id == KeywordId::Alignas;
+    default:
+        return false;
+    }
+}
+
 // A written reference (including an alias) or decltype(auto) initializer
 // retains the source expression's object identity. Other initializers copy
 // its value, so the existing constant-member fold remains applicable there.
@@ -4011,6 +4246,34 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         && !n.children[0]->text.empty()) {
         child_prefix += std::string(n.children[0]->text) + "::";
     }
+    // The template-argument context of the folds below (see
+    // `keep_member_value_type`), restored for the caller on return.
+    struct ArgContextScope {
+        const TargetMaps& m;
+        int depth = m.template_arg_nesting;
+        bool slot = m.template_arg_slot;
+        const Node* param = m.template_arg_param;
+        bool converted = m.template_arg_converted;
+        ~ArgContextScope() {
+            m.template_arg_nesting = depth;
+            m.template_arg_slot = slot;
+            m.template_arg_param = param;
+            m.template_arg_converted = converted;
+        }
+    } arg_context{maps};
+    int arg_nesting = arg_context.depth;
+    if (n.kind == NodeKind::Block || n.kind == NodeKind::LambdaExpr
+        || n.kind == NodeKind::ClassBody || n.kind == NodeKind::FuncDef) {
+        arg_nesting = 0;
+    }
+    const Node* arg_params = nullptr;
+    if (n.kind == NodeKind::TemplateArgList) {
+        if (maps.next_arg_list == &n) arg_params = maps.next_arg_params;
+        maps.next_arg_list = nullptr;
+        maps.next_arg_params = nullptr;
+    }
+    const Node* nttp_default = n.kind == NodeKind::TemplateNonTypeParam
+        ? ast_helpers::template_param_default(n) : nullptr;
     // #2201: taking an address or binding a reference needs the object,
     // not its folded initializer. Calls also retain argument categories
     // until overload resolution determines each parameter's binding.
@@ -4028,6 +4291,24 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         preserve_objects = preserves_object_type(n.children[0].get());
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         bool child_preserve_objects = preserve_objects;
+        // Each argument of a list is a template-argument slot, and so
+        // is a non-type parameter's default: it is an argument of every
+        // use that omits it.
+        maps.template_arg_nesting = arg_nesting;
+        maps.template_arg_slot = false;
+        maps.template_arg_param = nullptr;
+        maps.template_arg_converted = false;
+        if (n.kind == NodeKind::TemplateArgList
+            || (nttp_default && n.children[i].get() == nttp_default)) {
+            ++maps.template_arg_nesting;
+            maps.template_arg_slot = true;
+            if (nttp_default) maps.template_arg_param = n.children[0].get();
+            else template_arg_binds(arg_params, i, &maps.template_arg_param);
+        } else if (value_slot_fixes_a_type(n, i)) {
+            ++maps.template_arg_nesting;
+            maps.template_arg_slot = true;
+            maps.template_arg_converted = true;
+        }
         // The return type is visited first and can itself be an alias
         // template. Read its rewritten shape before visiting the body.
         if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl)
@@ -4101,6 +4382,28 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                         }
                     }
                 }
+            }
+            // The target node itself stays (see above), but what it
+            // CONTAINS is an ordinary type position: a template
+            // argument in it is folded exactly as it would be in a
+            // variable's declared type. Without this descent
+            // `using G = cond<i4<int>::value, int, long>::type;` kept
+            // the member-constant argument unfolded and filed
+            // `cond<i4<int>::value, …>` under that spelling, while the
+            // same type written as a variable's type folded to
+            // `cond<true, …>`. A DEPENDENT target (an alias inside a
+            // template, an alias template) is left to the use that
+            // supplies its arguments, as before: folding the pattern
+            // reads a dependent member through whatever its names
+            // resolve to before substitution (`K<O<U>::template
+            // tr<T>::value>` picked a namespace-scope `tr`, and a
+            // `long` `Bl<T, T>::value` became an `int` argument of a
+            // `template<auto V>`).
+            if (n.children[i] && !any_dependent_name_ref(*n.children[i])) {
+                ++maps.alias_target_depth;
+                rewrite(*n.children[i], maps, inline_depth, child_prefix,
+                        /*preserve_objects=*/false);
+                --maps.alias_target_depth;
             }
             continue;
         }
@@ -4223,6 +4526,11 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         // when the per-slot retry cap stopped it: a cut like the depth
         // bound's (`TargetMaps::Settled::Cut`).
         if (changed) ++maps.bound_cuts;
+        if (n.kind == NodeKind::TemplateId && i == 1 && n.children[i]
+            && n.children[i]->kind == NodeKind::TemplateArgList) {
+            maps.next_arg_list = n.children[i].get();
+            maps.next_arg_params = template_param_list_of(n);
+        }
         if (n.children[i]) {
             rewrite(*n.children[i], maps,
                     slot_inlined ? inline_depth + 1 : inline_depth,
@@ -4491,7 +4799,7 @@ bool evaluate_nttp_args_for_key(Node& tid, SymbolTable& st,
             const long untrusted_before = maps.untrusted_reads;
             const long cut_picks_before = maps.cut_picks;
             evaluate_arg_copies(
-                maps, holder, 0,
+                maps, holder, &params, 0,
                 [&](const std::vector<const Node*>& req) {
                     return nttp_arg_not_yet_a_value(
                         *tdecl, req,
