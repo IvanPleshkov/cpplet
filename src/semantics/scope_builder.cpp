@@ -4483,6 +4483,21 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     Declaration* decl = st.make_declaration(nm, DeclKind::Type,
                                                             decl_scope, &node);
                     decl->location = node.start_loc;
+                    // #1837 — an UNNAMED enum's type, like each of its
+                    // enumerators below, is declared only by its own
+                    // definition: there is no name to redeclare it with.
+                    // The parser-minted name (`__enum_<first
+                    // enumerator>`) is the same in two TUs whose
+                    // definitions differ (`static enum { RED = 1 } e1;`
+                    // / `static enum { RED = 5, BLUE } e2;`), so unless
+                    // the merger shared this definition the type is its
+                    // own TU's alone — otherwise `e1`'s type names both.
+                    if (decl->ns_name_tus && node.tu_index != 0
+                        && is_minted_enum_name(nm)
+                        && !st.tu_node_is_shared(&node)) {
+                        decl->tu_local_index = node.tu_index;
+                        st.unnote_tu_declares(decl);
+                    }
                     enum_scope = st.make_scope(ScopeKind::Class, decl_scope, &node);
                     decl->introduced_scope = enum_scope;
                     // #1192 — the enum TYPE's Declaration, handed to
@@ -4513,6 +4528,25 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 d->location = e.start_loc;
                 d->enum_decl_node = &node;
                 d->enum_type_decl = enum_type_decl;
+                // #1837 — under `--program` an enumerator is declared
+                // only where its enum DEFINITION is: an enumerator
+                // cannot be redeclared, so unless the merger folded
+                // other TUs' identical copies of this enum into this
+                // one (a header enum: its enumerators are shared
+                // nodes), no other TU declares THIS enumerator. The
+                // per-NAME TU set is too coarse for that — TU 1's
+                // `static enum { RED = 1 } e1;` and TU 2's
+                // `static enum { RED = 5, BLUE } e2;` both declare the
+                // name `RED`, so each TU saw both and `RED` was
+                // ambiguous. Tag it visible to its own TU alone, the
+                // way a namespace-scope `static` is (`ns_name_tus` is
+                // set only while the merged tree's scopes are tracked,
+                // so a single-TU run never gets here).
+                if (d->ns_name_tus && e.tu_index != 0
+                    && !st.tu_node_is_shared(&e)) {
+                    d->tu_local_index = e.tu_index;
+                    st.unnote_tu_declares(d);
+                }
                 // Unscoped enum: the enumerator is *also* reachable as
                 // `E::A`, so mirror it into the enum's own scope. Same
                 // Enumerator node, same value — only the owning scope

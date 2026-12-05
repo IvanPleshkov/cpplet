@@ -1,0 +1,20 @@
+// #1837 --program: the enumerators of an enum ONE TU defines are declared
+// by that TU alone (aux_1837_enumerators.cpp is the other TU). Both TUs
+// write an unnamed enum with an enumerator `RED` (and one inside a named
+// namespace with `GREEN`), with different values; before the fix the
+// merged root showed each TU both `RED`s, a Placeholder "ambiguous or
+// unresolved name: RED (2 candidates)", and the program trapped (exit 1).
+static enum { RED = 1 } e1;
+namespace n { enum { GREEN = 7 }; }
+int tu2();
+int tu2_red();
+int tu2_green();
+int main() {
+  e1 = RED;
+  if (e1 != 1) return 50;            // 50: this TU's RED
+  if (tu2() != 6) return 51;         // 51: TU 2's BLUE, after its RED = 5
+  if (RED + tu2_red() != 6) return 52;  // 52: each TU reads its own RED
+  if (n::GREEN != 7) return 53;      // 53: this TU's n::GREEN
+  if (tu2_green() != 9) return 54;   // 54: TU 2's n::GREEN
+  return 42;
+}

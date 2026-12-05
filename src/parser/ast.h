@@ -342,6 +342,19 @@ inline constexpr std::uint8_t kTypeModLongLong = 1 << 4;
 // VALUE in it, possibly negative — not a source magnitude, which is
 // negative only above INT64_MAX. Read only through
 // `semantics::integer_literal_kind_of`.
+// The names rules/enum_decl.cpp MINTS for an unnamed enum-specifier with
+// a body (#1648 / #1738, see `EnumDecl` below): `__enum_<first
+// enumerator>`, else `__anon_enum_<N>` / `__anon_enum_h<identity>`. The
+// prefixes are reserved identifiers, so no program can write one; this
+// is the one place both the minting site and a reader asking "was this
+// enum written without a name?" (#1837, scope_builder.cpp) spell them.
+inline constexpr std::string_view kUnnamedEnumPrefix = "__enum_";
+inline constexpr std::string_view kAnonEnumPrefix = "__anon_enum_";
+inline bool is_minted_enum_name(std::string_view name) {
+    return name.substr(0, kUnnamedEnumPrefix.size()) == kUnnamedEnumPrefix
+        || name.substr(0, kAnonEnumPrefix.size()) == kAnonEnumPrefix;
+}
+
 inline constexpr std::uint8_t kIntLitNonDecimal = 1 << 0;
 inline constexpr std::uint8_t kIntLitSizeSuffix = 1 << 1;
 inline constexpr std::uint8_t kIntLitExactKind  = 1 << 2;

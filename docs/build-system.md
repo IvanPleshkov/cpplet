@@ -209,6 +209,11 @@ Consequences and deliberate edges:
   every deduplicated key (declared by all TUs) and the dropped
   `<path>::<name>` pairs. A namespace-scope `using namespace` is
   stamped with its TU the same way (`Scope::using_directive_tus`).
+  An enumerator is tracked per DECLARATION rather than per name
+  (#1837): it cannot be redeclared, so an enumerator of an enum
+  definition the merge did not share (no other TU's copy dropped for
+  it) is visible to its own TU alone (`tu_local_index`) — two TUs'
+  `static enum { RED = … }` each read their own `RED`.
   Everything unstamped — single-TU runs, declarations synthesised after
   the scope build — stands down;
 - named namespaces merge recursively (their members are the entities,

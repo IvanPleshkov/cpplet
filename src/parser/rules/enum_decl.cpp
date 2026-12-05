@@ -37,7 +37,7 @@ std::deque<std::string>& anon_enum_name_storage() {
 }
 std::string_view next_anon_enum_name() {
     auto& storage = anon_enum_name_storage();
-    storage.push_back("__anon_enum_" + std::to_string(g_anon_enum_seq++));
+    storage.push_back(std::string(kAnonEnumPrefix) + std::to_string(g_anon_enum_seq++));
     return storage.back();
 }
 
@@ -76,7 +76,7 @@ std::string_view unnamed_enum_name(const Node& body, const Node& kw) {
         }
         if (!nm || nm->text.empty()) continue;
         auto& storage = anon_enum_name_storage();
-        storage.push_back("__enum_" + std::string(nm->text));
+        storage.push_back(std::string(kUnnamedEnumPrefix) + std::string(nm->text));
         return storage.back();
     }
     // #1738 — under `--program` the fallback is the definition's identity
@@ -86,7 +86,7 @@ std::string_view unnamed_enum_name(const Node& body, const Node& kw) {
     // declaration in every TU (inside `struct S { enum : char {} m; };`
     // it is part of S's ODR definition). A single-TU run has no identity
     // and keeps the `__anon_enum_N` every golden pins.
-    if (auto src = source_anon_tag_name("__anon_enum_", kw); !src.empty()) {
+    if (auto src = source_anon_tag_name(kAnonEnumPrefix, kw); !src.empty()) {
         return src;
     }
     return next_anon_enum_name();

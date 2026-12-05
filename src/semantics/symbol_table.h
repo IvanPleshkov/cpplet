@@ -136,6 +136,14 @@ public:
     // so its TU no longer declares the NAME through it. Lookup keeps
     // `d` itself visible to its own TU through `tu_local_index`.
     void unnote_tu_declares(Declaration* d);
+    // #1837 — true when `n` stands for SEVERAL TUs' definitions: the
+    // ProgramMerger kept it and dropped another TU's identical copy
+    // (`shared_nodes`, handed over by `begin_tu_name_tracking`). False
+    // outside tracking. A node that is not shared belongs to its own
+    // TU's definition alone.
+    bool tu_node_is_shared(const Node* n) const {
+        return tu_shared_nodes_.count(n) != 0;
+    }
     // Stamp directive `index` of `s->using_directives` with `node`'s TU.
     void note_tu_directive(Scope* s, std::size_t index, const Node* node);
 
