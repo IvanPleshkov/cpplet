@@ -1,0 +1,36 @@
+// A member class whose copy assignment is a constrained operator plus its
+// deleted complement ([variant.assign]/5's "defined as deleted unless")
+// has exactly one copy assignment per instance: the one whose constraint
+// holds ([over.match.viable]/3). The holder's implicit copy assignment
+// follows that one, so the pair is never read as ambiguous.
+template <class T> struct W {
+    T v{};
+    W() = default;
+    W(const W&) = default;
+    W(W&&) = default;
+    W& operator=(const W& o) requires (sizeof(T) > 1) { v = o.v; return *this; }
+    W& operator=(const W&) requires (sizeof(T) == 1) = delete;
+    W& operator=(W<T>&& o) { v = o.v; return *this; }
+};
+struct H { W<int> w; };
+template <class T> struct S { T m; };
+
+int main() {
+    if (!__is_assignable(W<int>&, const W<int>&)) return 50;
+    if (__is_assignable(W<char>&, const W<char>&)) return 51;
+    if (!__is_assignable(H&, const H&)) return 52;
+    if (!__is_assignable(H&, H&&)) return 53;
+    if (!__is_assignable(S<W<int>>&, const S<W<int>>&)) return 54;
+    if (!__is_assignable(S<W<int>>&, S<W<int>>&&)) return 55;
+    if (__is_assignable(S<W<char>>&, const S<W<char>>&)) return 56;
+    if (!__is_assignable(S<W<char>>&, S<W<char>>&&)) return 57;
+    H a, b;
+    b.w.v = 9;
+    a = b;
+    if (a.w.v != 9) return 58;
+    S<W<int>> c, d;
+    d.m.v = 4;
+    c = d;
+    if (c.m.v != 4) return 59;
+    return 42;
+}

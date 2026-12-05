@@ -1,0 +1,37 @@
+// std::variant with a std::nullptr_t alternative, built and assigned from
+// `nullptr` ([variant.ctor]/14, [variant.assign]/11): FUN(nullptr_t) is
+// the identity conversion and beats FUN(int*)'s null pointer conversion.
+// std::nullptr_t is `decltype(nullptr)` ([support.types.nullptr]); the
+// selected alternative, named through that alias, must still answer
+// is_constructible.
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <cstddef>
+#include <type_traits>
+#include <variant>
+
+int main() {
+    // 50-52: the converting constructor from a prvalue, an lvalue and an
+    // xvalue nullptr_t.
+    std::variant<std::nullptr_t, int*> a(nullptr);
+    if (a.index() != 0) return 50;
+    std::nullptr_t n = nullptr;
+    std::variant<std::nullptr_t, int*> b(n);
+    if (b.index() != 0) return 51;
+    std::variant<int*, std::nullptr_t> c(static_cast<std::nullptr_t&&>(n));
+    if (c.index() != 1) return 52;
+
+    // 53-55: the traits the constructor's constraints read.
+    if (!std::is_constructible_v<std::variant<std::nullptr_t, int*>, std::nullptr_t>) return 53;
+    if (!std::is_constructible_v<std::variant<std::nullptr_t>, std::nullptr_t>) return 54;
+    if (!std::is_constructible_v<std::variant<int*, std::nullptr_t>, std::nullptr_t>) return 55;
+
+    // 56-57: the converting assignment switches to, and stays on, the
+    // nullptr_t alternative.
+    int x = 1;
+    std::variant<std::nullptr_t, int*> d(&x);
+    if (d.index() != 1) return 56;
+    d = nullptr;
+    if (d.index() != 0) return 57;
+    return 42;
+}

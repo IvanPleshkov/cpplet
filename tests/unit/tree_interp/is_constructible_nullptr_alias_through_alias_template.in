@@ -1,0 +1,39 @@
+// A type named through `using np_t = decltype(nullptr);` (the shape of
+// std::nullptr_t) and reached through an alias-template member
+// (`typename nth<…>::type`) is std::nullptr_t itself
+// ([dcl.type.decltype]/1.5: decltype of a prvalue of type nullptr_t):
+// the construction trait asked about it answers as for nullptr_t.
+// Returns 42 when every check passes; a failing check returns its number.
+
+namespace ns {
+using np_t = decltype(nullptr);
+template<unsigned long I, class Head, class... Tail>
+struct nth { using type = typename nth<I - 1, Tail...>::type; };
+template<class Head, class... Tail>
+struct nth<0, Head, Tail...> { using type = Head; };
+template<class T, class... Ts>
+using pick_t = typename nth<__variant_fun_index(T, Ts...), Ts...>::type;
+template<class... Ts> using first_t = typename nth<0, Ts...>::type;
+}
+
+template<class... Ts> struct W {
+    template<class T> requires (__is_constructible(ns::pick_t<T, Ts...>, T))
+    static int f(T&&) { return 1; }
+    static int f(...) { return 0; }
+    template<class T> requires (__is_constructible(ns::first_t<Ts...>, T))
+    static int g(T&&) { return 1; }
+    static int g(...) { return 0; }
+};
+
+int main() {
+    // 50-53: through an alias-template member.
+    if (W<ns::np_t, int*>::f(nullptr) != 1) return 50;
+    if (W<int*, ns::np_t>::f(nullptr) != 1) return 51;
+    if (W<ns::np_t, int*>::g(nullptr) != 1) return 52;
+    if (!__is_constructible(ns::first_t<ns::np_t, int>, decltype(nullptr))) return 53;
+    // 54-56: the alias itself.
+    if (!__is_constructible(ns::np_t, ns::np_t)) return 54;
+    if (!__is_constructible(int*, ns::np_t)) return 55;
+    if (__is_constructible(ns::np_t, int*)) return 56;
+    return 42;
+}

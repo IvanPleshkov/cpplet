@@ -2145,6 +2145,33 @@ void replace_pinned_variable_sizeof(Node& n, SymbolTable& st) {
     n.children[0] = std::move(type);
 }
 
+// An intrinsic call that is an OPERAND of an integral constant
+// expression atom (`__variant_fun_index(T, Ts...) < sizeof...(Ts)`,
+// `__array_rank(T) == 2`) folds the way the whole-atom call does below
+// (`try_fold_intrinsic_call`), to its literal, before the constant
+// folder reads the atom — which knows no intrinsic and left such an
+// atom UNDECIDED (#1152's fail-open `satisfied`). A call the folder
+// leaves alone (a user function, an intrinsic with no answer yet) stays
+// as it is, and the atom stays undecided as before.
+void fold_intrinsic_operands_in_place(Node& n, SymbolTable& st,
+                                      const Scope* scope) {
+    for (auto& c : n.children) {
+        if (!c) continue;
+        fold_intrinsic_operands_in_place(*c, st, scope);
+        if (c->kind != NodeKind::CallExpr || c->children.empty()
+            || !c->children[0] || c->children[0]->kind != NodeKind::NameRef
+            || c->children[0]->text.substr(0, 2) != "__") {
+            continue;
+        }
+        NodePtr folded = semantics::try_fold_intrinsic_call(*c, st, {}, {},
+            nullptr, nullptr, nullptr, nullptr, const_cast<Scope*>(scope));
+        if (folded && (folded->kind == NodeKind::IntegerLit
+                       || folded->kind == NodeKind::BoolLit)) {
+            c = std::move(folded);
+        }
+    }
+}
+
 bool fold_sizeof_in_place(Node& n, SymbolTable& st, const Scope* scope,
                           const SubstitutionMap& mapping,
                           const SubstitutionPackMap& packs) {
@@ -2734,6 +2761,7 @@ ConstraintResult evaluate_constraint(const Node& expr,
         if (sub.ok && sub.tree) {
             if (!fold_sizeof_in_place(*sub.tree, st, scope, mapping, pack_mapping))
                 return {false, &expr, false};
+            fold_intrinsic_operands_in_place(*sub.tree, st, scope);
             NodePtr folded = semantics::try_fold_constant(*sub.tree, st.target_info());
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {

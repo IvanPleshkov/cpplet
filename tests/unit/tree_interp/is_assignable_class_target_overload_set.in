@@ -1,0 +1,71 @@
+// `__is_assignable(C&, U)` for a class C reads the assignment operator
+// overload resolution would select for `declval<C&>() = declval<U>()`
+// ([meta.unary.prop]): the user-declared `operator=`s and, when the
+// class declares no copy assignment, the implicit one
+// ([class.copy.assign]/2). That implicit (or defaulted) copy assignment
+// is deleted for a class with a const or reference non-static data
+// member (/7), and the implicitly declared one also when the class
+// declares a move constructor or move assignment (/2). A source of
+// another type reaches a copy / move assignment through a converting
+// constructor, whose prvalue binds `C`, `const C&` and `C&&` but not a
+// non-const `C&`. Neither implicit operator is const, so a const target
+// is assignable only through a user-declared const `operator=`.
+// Returns 42 when every check passes; a failing check returns its number.
+
+struct Cm { const int c; Cm(int x) : c(x) {} };
+struct Rf { int& r; Rf(int& x) : r(x) {} };
+struct NC { NC(int) {} NC& operator=(NC&) { return *this; } };
+struct A { A(int) {} };
+struct OnlyMove { OnlyMove() {} OnlyMove& operator=(OnlyMove&&) { return *this; } };
+struct MoveCtor { MoveCtor(int) {} MoveCtor(MoveCtor&&) {} };
+struct Defaulted { const int c = 0; Defaulted(int) {} Defaulted& operator=(const Defaulted&) = default; };
+struct ConstOp { ConstOp(int) {} const ConstOp& operator=(const ConstOp&) const { return *this; } };
+struct ByValue { ByValue(int) {} ByValue& operator=(ByValue) { return *this; } };
+struct RvalueOp { RvalueOp(int) {} RvalueOp& operator=(const RvalueOp&) = delete; RvalueOp& operator=(RvalueOp&&) { return *this; } };
+struct Base { int b = 0; };
+struct Derived : Base {};
+
+int main() {
+    // 50-53: the four converting sources no assignment takes.
+    if (__is_assignable(Cm&, int)) return 50;
+    if (__is_assignable(Rf&, int&)) return 51;
+    if (__is_assignable(NC&, int)) return 52;
+    if (__is_assignable(const A&, int)) return 53;
+
+    // 54-58: the same rules for a source of the class itself.
+    if (__is_assignable(Cm&, Cm)) return 54;
+    if (__is_assignable(Cm&, const Cm&)) return 55;
+    if (__is_assignable(Rf&, Rf)) return 56;
+    if (__is_assignable(const A&, A)) return 57;
+    if (__is_assignable(const A&, const A&)) return 58;
+
+    // 59-61: a user-declared move assignment deletes the implicit copy
+    // assignment; a user-declared move constructor too.
+    if (__is_assignable(OnlyMove&, const OnlyMove&)) return 59;
+    if (!__is_assignable(OnlyMove&, OnlyMove)) return 60;
+    if (__is_assignable(MoveCtor&, const MoveCtor&)) return 61;
+
+    // 62-63: a defaulted copy assignment with a const member is deleted.
+    if (__is_assignable(Defaulted&, const Defaulted&)) return 62;
+    if (__is_assignable(Defaulted&, int)) return 63;
+
+    // 64-65: a const target takes a const operator= only.
+    if (!__is_assignable(const ConstOp&, int)) return 64;
+    if (!__is_assignable(const ConstOp&, const ConstOp&)) return 65;
+
+    // 66-70: the converting route still works where it should.
+    if (!__is_assignable(A&, int)) return 66;
+    if (!__is_assignable(ByValue&, int)) return 67;
+    if (!__is_assignable(RvalueOp&, int)) return 68;
+    if (__is_assignable(RvalueOp&, const RvalueOp&)) return 69;
+    if (!__is_assignable(NC&, NC&)) return 70;
+
+    // 71-72: a derived-class source reaches the base's copy assignment.
+    if (!__is_assignable(Base&, Derived&)) return 71;
+    if (!__is_assignable(Base&, const Derived&)) return 72;
+
+    // 73: the program ran.
+    A a(1);
+    a = 2;
+    return 42;
+}

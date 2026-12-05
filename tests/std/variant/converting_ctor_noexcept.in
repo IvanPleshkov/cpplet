@@ -1,0 +1,27 @@
+// The exception specification of std::variant's converting constructor
+// and assignment. [variant.ctor]/16: `variant(T&&)` is
+// noexcept(is_nothrow_constructible_v<T_j, T>); [variant.assign]/15:
+// `operator=(T&&)` is noexcept(is_nothrow_assignable_v<T_j&, T> &&
+// is_nothrow_constructible_v<T_j, T>).
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <type_traits>
+#include <variant>
+
+struct Throws {
+    Throws() = default;
+    Throws(int) noexcept(false) {}
+    Throws& operator=(int) noexcept(false) { return *this; }
+};
+
+int main() {
+    // 50-51: int and double alternatives convert without throwing.
+    if (!std::is_nothrow_constructible_v<std::variant<int, double>, int>) return 50;
+    if (!std::is_nothrow_assignable_v<std::variant<int, double>&, double>) return 51;
+    // 52-53: Throws' converting constructor may throw.
+    if (std::is_nothrow_constructible_v<std::variant<Throws, double*>, int>) return 52;
+    if (std::is_nothrow_assignable_v<std::variant<Throws, double*>&, int>) return 53;
+    // 54: the program ran.
+    std::variant<int, double> v(1.5);
+    return v.index() == 1 ? 42 : 54;
+}

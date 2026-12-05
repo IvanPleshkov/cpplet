@@ -1,0 +1,1 @@
+#2898 — an enumeration declared in a class template specialisation has no standard conversions in the ranker the FUN(T_i) selection uses, so no alternative is selected (a loud trap at run time).

@@ -1,0 +1,74 @@
+// [variant.assign]/5,10 and [optional.assign]/7,13,18: the copy and move
+// assignment of variant (optional) take part only when every alternative
+// (the value type) is copy/move-constructible AND copy/move-assignable,
+// and so does the converting assignment the source would reach through
+// the converting constructor. A class with a const member, a reference
+// member or a member whose assignment is deleted is not assignable, so
+// neither is a variant or optional holding it. Every expectation is
+// what clang 17 with libstdc++ gives.
+#include <memory>
+#include <optional>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+struct CM { const int k = 1; };
+struct RM { int& r; };
+struct DA { DA& operator=(const DA&) = delete; };
+struct HD { DA d; };
+struct H4 { std::unique_ptr<int> p; int k = 0; };
+struct S { int m; int f() { return 1; } };
+using TT = int S::*;
+using TF = int (S::*)();
+
+int main() {
+    if (std::is_assignable_v<std::variant<int, CM>&, CM>) return 50;
+    if (std::is_assignable_v<std::variant<int, CM>&, const CM&>) return 51;
+    if (std::is_assignable_v<std::variant<int, RM>&, RM>) return 52;
+    if (std::is_assignable_v<std::variant<int, HD>&, HD>) return 53;
+    if (std::is_copy_assignable_v<std::variant<int, CM>>) return 54;
+    if (std::is_move_assignable_v<std::variant<int, CM>>) return 55;
+    if (std::is_assignable_v<std::optional<CM>&, CM>) return 56;
+    if (std::is_assignable_v<std::optional<CM>&, const CM&>) return 57;
+    if (std::is_assignable_v<std::optional<HD>&, HD>) return 58;
+    if (std::is_copy_assignable_v<std::optional<CM>>) return 59;
+    if (std::is_move_assignable_v<std::optional<CM>>) return 60;
+
+    // A move-only alternative / value type: move assignment only.
+    if (std::is_copy_assignable_v<std::variant<int, H4>>) return 61;
+    if (!std::is_move_assignable_v<std::variant<int, H4>>) return 62;
+    if (std::is_copy_assignable_v<std::optional<H4>>) return 63;
+    if (!std::is_move_assignable_v<std::optional<H4>>) return 64;
+    if (!std::is_copy_assignable_v<std::variant<int, double>>) return 65;
+    if (!std::is_copy_assignable_v<std::optional<int>>) return 66;
+
+    // The assignments still run.
+    std::variant<int, H4> v, w;
+    H4 h; h.p.reset(new int(7));
+    w = std::move(h);
+    v = std::move(w);
+    if (v.index() != 1 || *std::get<1>(v).p != 7) return 67;
+    std::optional<H4> o, p;
+    p.emplace(); p->p.reset(new int(9));
+    o = std::move(p);
+    if (!o || *o->p != 9) return 68;
+    std::optional<int> oi, oj(5);
+    oi = oj;
+    if (*oi != 5) return 69;
+    oi = 6;
+    if (*oi != 6) return 70;
+
+    // Pointers to members are assignable scalars ([expr.assign]/2), so a
+    // variant holding one keeps its copy and move assignment.
+    if (!std::is_copy_assignable_v<TT> || !std::is_move_assignable_v<TF>) return 71;
+    if (!std::is_assignable_v<TT&, decltype(nullptr)>) return 72;
+    if (std::is_assignable_v<TT&, TF> || std::is_assignable_v<const TT&, TT>) return 73;
+    std::variant<int, TT> u;
+    u = TT(&S::m);
+    if (u.index() != 1) return 74;
+    TF pf = &S::f;
+    std::variant<int, TF> uf, ug(pf);
+    uf = ug;
+    if (uf.index() != 1) return 75;
+    return 42;
+}

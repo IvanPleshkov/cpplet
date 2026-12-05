@@ -1,0 +1,1 @@
+#2897 — a class conversion with no viable constructor (`V(e)`, `V{e}`) is not a substitution failure in a requires-expression, so checks 52-54 read as satisfied.

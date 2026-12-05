@@ -1,0 +1,47 @@
+// An enumeration as the target of the construction and assignment
+// traits ([meta.unary.prop]). `E t(c);` with a class source is
+// initialised through a conversion function ([dcl.init.general]/16.7,
+// [over.match.conv]) — an explicit one only for direct initialisation,
+// and only one whose result converts to E by a standard conversion
+// (an enumeration, never an integer, [conv.integral]). `E& = U` is the
+// built-in assignment ([expr.assign]/2), which takes only the
+// enumeration itself.
+// Returns 42 when every check passes; a failing check returns its number.
+
+enum E { ea, eb };
+enum class S : short { s0 };
+
+struct ToE { operator E() const { return eb; } };
+struct ToEExplicit { explicit operator E() const { return eb; } };
+struct ToInt { operator int() const { return 1; } };
+struct ToENonConst { operator E() { return eb; } };
+
+int main() {
+    // 50-53: built-in assignment of an enumeration.
+    if (!__is_assignable(E&, E)) return 50;
+    if (!__is_assignable(E&, const E&)) return 51;
+    if (__is_assignable(E&, int)) return 52;
+    if (__is_assignable(E, E)) return 53;               // not an lvalue
+    // 54-55: a scoped enumeration alike; another enumeration does not convert.
+    if (!__is_assignable(S&, S)) return 54;
+    if (__is_assignable(S&, E)) return 55;
+    // 56: a const enumeration lvalue is not assignable.
+    if (__is_assignable(const E&, E)) return 56;
+
+    // 57-58: construction through a conversion function.
+    if (!__is_constructible(E, ToE)) return 57;
+    if (!__is_convertible(ToE, E)) return 58;
+    // 59-60: an explicit one takes part in direct initialisation only.
+    if (!__is_constructible(E, ToEExplicit)) return 59;
+    if (__is_convertible(ToEExplicit, E)) return 60;
+    // 61: an `int` result does not convert to E.
+    if (__is_constructible(E, ToInt)) return 61;
+    // 62-63: a non-const conversion function is not callable on a const
+    // lvalue source.
+    if (!__is_constructible(E, ToENonConst)) return 62;
+    if (__is_constructible(E, const ToENonConst&)) return 63;
+
+    E e = ea;
+    e = ToE();                                          // the program runs
+    return e == eb ? 42 : 64;
+}

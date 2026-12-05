@@ -1,0 +1,16 @@
+// std::variant<X, std::string> from an int, where X's only constructor
+// from int is explicit: `X x[] = {i};` is copy-list-initialisation, which
+// an explicit constructor cannot perform, so FUN(X) is not considered;
+// FUN(std::string) has no conversion from int. No FUN is viable and the
+// converting constructor does not take part ([variant.ctor]/14): the
+// program is ill-formed (clang and gcc reject it). cpplet refuses the
+// initialisation loudly when it is reached (#1977 is the compile-time
+// diagnostic).
+#include <string>
+#include <variant>
+struct X { X() = default; explicit X(int) {} };
+int main() {
+    int i = 1;
+    std::variant<X, std::string> v(i);
+    return v.index() == 0 ? 50 : 51;
+}

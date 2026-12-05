@@ -1,1 +1,0 @@
-#2141 + #2136 + #2149 — [variant.ctor]/14 for a non-alternative source is BLOCKED in std/variant (see the converting ctor): the FUN(T_i) selection cannot become a TYPE inside a template in cpplet. The ready implementation is w113's run/local/w113-ready.patch; un-skip together with it.

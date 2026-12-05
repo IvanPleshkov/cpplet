@@ -1,0 +1,70 @@
+// __is_assignable reaches the IMPLICIT copy / move assignment of a class
+// ([class.copy.assign]/2,4) from a source of the class itself and from a
+// source converted to it by a converting constructor. Whether that
+// operator is usable is decided by the class's subobjects (/7): a base
+// or a class-type member whose own assignment is deleted, a const member
+// (an array of const elements included), a reference member. A closure
+// type with a capture has a deleted copy assignment and no move
+// assignment ([expr.prim.lambda.closure]); a captureless one has both.
+// The implicit operator is not cv-qualified, so a const or volatile
+// target reaches only a user operator declared const / volatile.
+// Every expectation is what clang 17 gives.
+struct B { B() = default; B& operator=(const B&) = delete; };
+struct D : B { D(int) {} };                         // copy assign deleted: base
+struct BC { const int c = 0; };
+struct D2 : BC { D2(int) {} };                      // base's const member
+struct NA { NA() = default; NA& operator=(const NA&) = delete; };
+struct H { NA m; H(int) {} };                       // member's assign deleted
+struct A3 { const int a[2]; A3(int) : a{1, 2} {} }; // const array member
+struct V { V(int) {} };
+struct VV { VV& operator=(int) volatile { return const_cast<VV&>(*this); } };
+
+// A move-only member: the implicit copy assignment is deleted, the
+// implicit move assignment is not, and a converted prvalue reaches it.
+struct MoveOnly {
+    MoveOnly() = default;
+    MoveOnly(MoveOnly&&) = default;
+    MoveOnly& operator=(MoveOnly&&) = default;
+};
+struct HM { MoveOnly m; HM(int) {} };
+struct HMA { MoveOnly m[2]; };
+
+// An inaccessible base operator deletes the derived one too.
+struct PB { private: PB& operator=(const PB&) = default; };
+struct DP : PB {};
+
+// A `= default` copy assignment of a class whose member blocks it is
+// defined as deleted ([dcl.fct.def.default]/5).
+struct DefaultedBlocked { NA m; DefaultedBlocked& operator=(const DefaultedBlocked&) = default; };
+
+// The base's deleted operator is reached through two levels.
+struct D3 : D { D3(int x) : D(x) {} };
+
+int main() {
+    if (__is_assignable(D&, int)) return 50;
+    if (__is_assignable(D2&, int)) return 51;
+    if (__is_assignable(H&, int)) return 52;
+    if (__is_assignable(A3&, int)) return 53;
+    if (__is_assignable(volatile V&, int)) return 54;
+    int x = 1;
+    auto cap = [x] { return x; };
+    if (__is_assignable(decltype(cap)&, const decltype(cap)&)) return 55;
+    if (__is_assignable(decltype(cap)&, decltype(cap)&&)) return 56;
+    auto none = [] { return 3; };
+    if (!__is_assignable(decltype(none)&, const decltype(none)&)) return 57;
+    if (!__is_assignable(decltype(none)&, decltype(none)&&)) return 58;
+    if (!__is_assignable(volatile VV&, int)) return 59;
+    if (!__is_assignable(V&, int)) return 60;
+    if (__is_assignable(const V&, int)) return 61;
+    if (__is_assignable(HM&, const HM&)) return 62;
+    if (!__is_assignable(HM&, HM&&)) return 63;
+    if (!__is_assignable(HM&, int)) return 64;
+    if (__is_assignable(HMA&, HMA&)) return 65;
+    if (!__is_assignable(HMA&, HMA&&)) return 66;
+    if (__is_assignable(DP&, const DP&)) return 67;
+    if (__is_assignable(DefaultedBlocked&, const DefaultedBlocked&)) return 68;
+    if (__is_assignable(D3&, int)) return 69;
+    if (__is_assignable(D3&, const D3&)) return 70;
+    if (__is_assignable(D&, D&&)) return 71;
+    return 42;
+}

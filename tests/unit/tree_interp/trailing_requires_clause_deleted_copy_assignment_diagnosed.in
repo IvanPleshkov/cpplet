@@ -1,0 +1,17 @@
+// The constrained copy assignment is not satisfied for W<void*> and its
+// complement is deleted, so `c = d` selects a deleted function and the
+// program is ill-formed ([dcl.fct.def.delete]/2).
+template <class T> constexpr bool copyable = !__is_same(T, void*);
+
+template <class T> struct W {
+    W() = default;
+    W& operator=(const W&) requires copyable<T> { return *this; }
+    W& operator=(const W&) requires (!copyable<T>) = delete;
+    W& operator=(W<T>&&) { return *this; }
+};
+
+int main() {
+    W<void*> c, d;
+    c = d;
+    return 42;
+}

@@ -443,6 +443,29 @@ int argument_standard_rank(const Node& arg_type, const Node& param_type,
                            refbind::Category category, SymbolTable& st,
                            const Scope* scope, const Scope* param_scope);
 
+// [variant.ctor]/14, [variant.assign]/11 — the alternative a converting
+// `variant(T&&)` / `operator=(T&&)` holds: overload resolution over the
+// imaginary functions FUN(T_i), one per alternative `alternatives[i]`,
+// for the argument `std::forward<T>(t)` (`source` is T as deduced for
+// the forwarding reference: `U&` names an lvalue, `U` / `U&&` an
+// xvalue), where FUN(T_i) is considered only if
+// `T_i x[] = {std::forward<T>(t)};` is valid — no narrowing conversion
+// ([dcl.init.list]/7; the argument is never a constant expression, and a
+// conversion FUNCTION's result is what can narrow). Each FUN is ranked by
+// `argument_standard_rank`, the code path a call ranks a by-value
+// parameter through, and two user-defined sequences compare as
+// `pick_best` compares them ([over.ics.rank]/3.3). `Undecided` when a
+// fact does not fold yet (an enumeration's values, a conversion
+// function's result type); the caller must not guess.
+struct VariantFunSelection {
+    enum class Kind { Undecided, Selected, None, Ambiguous };
+    Kind kind = Kind::Undecided;
+    std::size_t index = 0;
+};
+VariantFunSelection variant_fun_select(const Node& source,
+                                       const std::vector<const Node*>& alternatives,
+                                       SymbolTable& st, const Scope* scope);
+
 // #1939 — the user-defined leg of `is_convertible` ([meta.rel]/5):
 // the ONE best non-explicit conversion function of `from_cls` callable
 // on the source expression (value category `src_lvalue`, constness
@@ -518,14 +541,19 @@ bool can_construct_type(const Node& target_type,
 // `__is_assignable(T, U)` family.
 //
 // Built-in `T`: convertible-from-`U` via `conversion_rank`.
-// Class `T`: walks for a member `operator=` whose param accepts `U`.
+// Class `T`: walks for a member `operator=` whose param accepts `U`
+// (a copy / move assignment through an implicit conversion to `T` too).
 // References / pointers: source-to-target conversion-rank.
+// `undecided` (optional): set, and false returned, while a class
+// template-id on either side is not materialised yet — the answer then
+// waits for a later pass, as `can_construct_type`'s does.
 bool can_assign_type(const Node& target_type,
                      const Node& source_type,
                      SymbolTable& st,
                      const Scope* scope,
                      bool require_trivial = false,
-                     bool require_nothrow = false);
+                     bool require_nothrow = false,
+                     bool* undecided = nullptr);
 
 // #731 — registry-key speller for MemberAccess receiver lookups in
 // deduce.cpp: spells `receiver_tid` completing missing trailing args

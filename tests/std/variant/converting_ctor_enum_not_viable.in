@@ -1,0 +1,54 @@
+// std::variant converting constructor and assignment from an ENUMERATION
+// source for which NO imaginary FUN(T_i) is viable, or the best one is
+// ambiguous (#1978). [variant.ctor]/14: "This constructor does not
+// participate in overload resolution unless ... FUN(std::forward<T>(t))
+// is well-formed", and [variant.assign]/11 alike. The values of an
+// unscoped enumeration are [dcl.enum]/8's (see
+// converting_ctor_enum_value_range). The same questions asked through a
+// requires-expression (`requires(E e) { V(e); }`) are
+// converting_ctor_not_viable_requires_expression.
+//
+// Every expectation below is derived from the standard; where clang
+// differs it is said so on the line.
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <type_traits>
+#include <variant>
+
+struct Box { int n = 0; };
+struct NoInt {};                            // no conversion from anything below
+
+enum Wide { w0 = 0, w256 = 256 };           // unfixed: values 0..511
+enum Byte { b0 = 0, b255 = 255 };           // unfixed: values 0..255
+enum Signed { neg = -1, pos = 1 };          // unfixed: values -2..1
+enum FixedInt : int { fi0 = 0, fi255 = 255 };  // fixed: the values of int
+enum Small : unsigned char { s9 = 9 };      // fixed: the values of unsigned char
+
+int main() {
+    // 50-51: Wide's values 0..511 do not fit unsigned char (/7.4), and
+    // NoInt does not convert: no FUN is viable.
+    if (std::is_constructible_v<std::variant<unsigned char, NoInt>, Wide>) return 50;
+    if (std::is_assignable_v<std::variant<unsigned char, NoInt>&, Wide>) return 51;
+
+    // 52: Signed's values -2..1 are not all values of unsigned char.
+    if (std::is_constructible_v<std::variant<unsigned char, NoInt>, Signed>) return 52;
+
+    // 53: a FIXED underlying type int has the values of int, which
+    // unsigned char cannot all represent.
+    if (std::is_constructible_v<std::variant<unsigned char, NoInt>, FixedInt>) return 53;
+
+    // 54: Small's values 0..255 are not all values of bool.
+    if (std::is_constructible_v<std::variant<bool, Box>, Small>) return 54;
+
+    // 55-56: Byte into <unsigned char, long>: both FUNs are integral
+    // CONVERSIONS (Byte promotes to int, not to long), so overload
+    // resolution is ambiguous and neither member takes part.
+    // clang: index 1 (unsigned char narrows under its reading); standard:
+    // not constructible (gcc agrees).
+    if (std::is_constructible_v<std::variant<unsigned char, long>, Byte>) return 55;
+    if (std::is_assignable_v<std::variant<unsigned char, long>&, Byte>) return 56;
+
+    // 57: the controls — a viable source still converts.
+    if (!std::is_constructible_v<std::variant<unsigned char, NoInt>, Byte>) return 57;
+    return 42;
+}

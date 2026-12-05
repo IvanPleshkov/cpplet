@@ -96,22 +96,46 @@ public:
         : has_value_(true), storage_(static_cast<U&&>(u)) {}
 
     constexpr optional& operator=(nullopt_t) noexcept { has_value_ = false; return *this; }
-    constexpr optional& operator=(const optional& other) {
+    // [optional.assign]/7 — the copy assignment is defined as deleted
+    // unless T is copy-constructible and copy-assignable: the defined one
+    // is constrained on that, and its complement is the deleted
+    // definition, so `o = p` with a non-copyable T selects a deleted
+    // function rather than no copy assignment at all.
+    constexpr optional& operator=(const optional& other)
+        requires (is_copy_constructible_v<T> && is_copy_assignable_v<T>)
+    {
         has_value_ = other.has_value_;
         storage_ = other.storage_;
         return *this;
     }
-    constexpr optional& operator=(optional&& other) noexcept {
+    constexpr optional& operator=(const optional&)
+        requires (!(is_copy_constructible_v<T> && is_copy_assignable_v<T>)) = delete;
+    // [optional.assign]/13 — the move assignment takes part in overload
+    // resolution only when T is move-constructible and move-assignable.
+    // Spelled `optional<T>&&`: a bare `optional&& other` before a
+    // parenthesised requires-clause drops the whole member (#2901).
+    constexpr optional& operator=(optional<T>&& other) noexcept
+        requires (is_move_constructible_v<T> && is_move_assignable_v<T>)
+    {
         has_value_ = other.has_value_;
         storage_ = static_cast<T&&>(other.storage_);
         return *this;
     }
-    constexpr optional& operator=(const T& v) {
+    // [optional.assign]/18 — `operator=(U&&)` for U = const T& and U = T
+    // (the concrete pair the constructors above keep, same workaround):
+    // constrained on T being constructible and assignable from U.
+    constexpr optional& operator=(const T& v)
+        requires (is_constructible_v<T, const T&> && is_assignable_v<T&, const T&>)
+    {
         has_value_ = true;
         storage_ = v;
         return *this;
     }
-    constexpr optional& operator=(T&& v) {
+    // The clause is unparenthesised: `T&& v` before a parenthesised one
+    // drops the whole member (#2901).
+    constexpr optional& operator=(T&& v)
+        requires is_constructible_v<T, T> && is_assignable_v<T&, T>
+    {
         has_value_ = true;
         storage_ = static_cast<T&&>(v);
         return *this;

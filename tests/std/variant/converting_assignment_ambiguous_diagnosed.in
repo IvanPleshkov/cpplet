@@ -1,0 +1,13 @@
+// `v = i` for std::variant<long, long long> and an int: FUN is ambiguous,
+// so the converting assignment does not take part ([variant.assign]/11),
+// and neither does the converting constructor the copy / move assignment
+// would need. No operator= is viable: the program is ill-formed (clang
+// and gcc reject it). cpplet refuses the conversion loudly when it is
+// reached (#1977 is the compile-time diagnostic).
+#include <variant>
+int main() {
+    std::variant<long, long long> v;
+    int i = 2;
+    v = i;
+    return v.index() == 0 ? 50 : 51;
+}

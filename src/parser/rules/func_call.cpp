@@ -11,7 +11,7 @@ namespace {
 
 // A compiler intrinsic (`__is_*` / `__has_*` / `__builtin_*` /
 // `__reference_*` / `__underlying_type` / `__make_integer_seq` /
-// `__enum_values_fit`) takes
+// `__enum_values_fit` / `__variant_fun_index`) takes
 // TYPE arguments in a call silhouette. That shape is unreachable for a
 // user-written call, so it is the one place where a pure type-id may
 // sit in an argument slot.
@@ -22,7 +22,8 @@ inline bool is_intrinsic_callee_name(std::string_view s) {
     return has_prefix("__is_") || has_prefix("__has_")
         || has_prefix("__builtin_") || has_prefix("__reference_")
         || s == "__underlying_type" || s == "__make_integer_seq"
-        || s == "__type_pack_element" || s == "__enum_values_fit";
+        || s == "__type_pack_element" || s == "__enum_values_fit"
+        || s == "__variant_fun_index";
 }
 
 // Kinds that can ONLY be a type — a lone one of these inside `( )` is

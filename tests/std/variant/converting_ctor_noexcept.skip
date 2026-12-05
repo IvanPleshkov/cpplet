@@ -1,0 +1,1 @@
+#2899 — a constructor template whose noexcept depends on its own parameter leaves __is_nothrow_constructible unfolded, so std/variant declares no /15-/16 exception specification and the nothrow traits read false (check 50).

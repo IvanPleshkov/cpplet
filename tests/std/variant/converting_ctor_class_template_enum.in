@@ -1,0 +1,21 @@
+// std::variant converting constructor from an enumeration declared in a
+// class template specialisation. [variant.ctor]/14: FUN(H<long long>::E)
+// is an exact match; FUN(int) is not considered, because the fixed
+// underlying type long long has values int cannot all represent
+// ([dcl.init.list]/7.4, [dcl.enum]/8). Into <long long, short>:
+// FUN(long long) is the promotion to the fixed type ([conv.prom]/4),
+// FUN(short) narrows.
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <variant>
+
+template<class T> struct H { enum E : T { ea, eb }; };
+
+int main() {
+    H<long long>::E e = H<long long>::eb;
+    std::variant<int, H<long long>::E> v(e);
+    if (v.index() != 1) return 50;
+    std::variant<long long, short> w(e);
+    if (w.index() != 0 || std::get<0>(w) != 1) return 51;
+    return 42;
+}

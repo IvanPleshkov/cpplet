@@ -1,0 +1,17 @@
+// Ill-formed: [variant.assign]/5 and [optional.assign]/7 define the copy
+// assignment as deleted when an alternative is not copyable, so `c = d`
+// and `o = p` each select a deleted function. Neither may fall back to
+// the move assignment, which would move out of the lvalue on the right.
+#include <memory>
+#include <optional>
+#include <variant>
+
+struct MO { std::unique_ptr<int> p; };
+
+int main() {
+    std::variant<int, MO> c, d(MO{std::make_unique<int>(7)});
+    c = d;
+    std::optional<MO> o, p(MO{std::make_unique<int>(8)});
+    o = p;
+    return 42;
+}

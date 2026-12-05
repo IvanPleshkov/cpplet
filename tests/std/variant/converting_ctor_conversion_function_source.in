@@ -1,0 +1,36 @@
+// std::variant converting constructor from a class that reaches its
+// alternative only through a conversion function. [variant.ctor]/14:
+// FUN(T_j) takes the argument through `operator T_j()`; /15 then asks
+// is_constructible_v<T_j, T>, which holds because `T_j t(declval<T>());`
+// is initialised through that function ([dcl.init.general]/16.7 for a
+// scalar T_j, [over.match.ctor] for a class one).
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <functional>
+#include <type_traits>
+#include <variant>
+
+struct C { operator int() const { return 7; } };
+struct B { int k = 1; };
+struct D : B { D() { k = 2; } };
+struct X { operator D() const { return D(); } };
+
+int main() {
+    // 50-51: the traits the constraint reads.
+    if (!std::is_constructible_v<int, C>) return 50;
+    if (!std::is_constructible_v<D, X>) return 51;
+    // 52: operator int() selects int over double (a conversion).
+    std::variant<int, double> a(C{});
+    if (a.index() != 0 || std::get<int>(a) != 7) return 52;
+    // 53: operator bool() of std::true_type.
+    std::variant<bool, int*> b(std::true_type{});
+    if (b.index() != 0 || !std::get<bool>(b)) return 53;
+    // 54: reference_wrapper<int> converts to int&.
+    int x = 3;
+    std::variant<int, double> c(std::ref(x));
+    if (c.index() != 0 || std::get<int>(c) != 3) return 54;
+    // 55: operator D() selects D (exact) over B (a derived-to-base step).
+    std::variant<B, D> d(X{});
+    if (d.index() != 1) return 55;
+    return 42;
+}

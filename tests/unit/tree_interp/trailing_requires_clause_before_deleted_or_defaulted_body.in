@@ -1,0 +1,48 @@
+// A trailing requires-clause comes before the `= delete` / `= default`
+// function-body ([dcl.decl.general]/1, [dcl.fct.def.general]/1). That
+// spelling used to stay unfolded, and the declaration was silently dropped.
+template <class T> constexpr bool copyable = !__is_same(T, void*);
+
+template <class T> struct W {
+    int copies = 0;
+    W() = default;
+    W& operator=(const W& o) requires copyable<T> { copies = o.copies + 1; return *this; }
+    W& operator=(const W&) requires (!copyable<T>) = delete;
+    W& operator=(W&&) = default;
+};
+
+template <class T> struct F {
+    int f(int) requires (sizeof(T) > 1) { return 1; }
+    int f(int) requires (sizeof(T) == 1) = delete;
+    int g() requires copyable<T> = delete;
+    int g() requires (!copyable<T>) { return 2; }
+};
+
+template <class T> struct P {
+    T v = 0;
+    P() requires copyable<T> = default;
+    P& operator=(const P&) requires copyable<T> = default;
+};
+
+int main() {
+    if (!__is_assignable(W<int>&, const W<int>&)) return 50;
+    if (__is_assignable(W<void*>&, const W<void*>&)) return 51;
+    if (__is_assignable(W<void*>&, W<void*>&)) return 52;
+    if (!__is_assignable(W<void*>&, W<void*>&&)) return 53;
+    W<int> a, b;
+    b.copies = 4;
+    a = b;
+    if (a.copies != 5) return 54;
+    W<void*> c, d;
+    c = static_cast<W<void*>&&>(d);
+    F<int> fi;
+    if (fi.f(0) != 1) return 55;
+    F<void*> fp;
+    if (fp.g() != 2) return 56;
+    P<int> p, q;
+    q.v = 7;
+    p = q;
+    if (p.v != 7) return 57;
+    if (!__is_trivially_assignable(P<int>&, const P<int>&)) return 58;
+    return 42;
+}

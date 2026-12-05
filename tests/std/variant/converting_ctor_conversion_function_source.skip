@@ -1,0 +1,1 @@
+#2889 — is_constructible is false for a target reached only through a conversion function (scalar and class targets), so the converting constructor's /15 constraint rejects these sources (a compile-time "no matching constructor").

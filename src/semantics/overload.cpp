@@ -2046,6 +2046,7 @@ struct ProbeRefShape {
     bool is_ref = false;
     bool is_rvalue_ref = false;
     bool is_const = false;
+    bool is_volatile = false;
 };
 
 ProbeRefShape probe_ref_shape(const Node& t) {
@@ -2060,6 +2061,7 @@ ProbeRefShape probe_ref_shape(const Node& t) {
             }
         } else if (cur->kind == NodeKind::QualifiedType) {
             if (cur->keyword_id == KeywordId::Const) s.is_const = true;
+            if (cur->keyword_id == KeywordId::Volatile) s.is_volatile = true;
         } else {
             break;
         }
@@ -13897,6 +13899,209 @@ int argument_standard_rank(const Node& arg_type, const Node& param_type,
                            /*allow_udc=*/true, category);
 }
 
+namespace {
+
+// [dcl.init.list]/7 on TYPES, for `variant_fun_select`: does converting
+// a NON-CONSTANT expression of type `from` to the arithmetic type `to`
+// narrow? The argument of FUN is `std::forward<T>(t)`, never a constant
+// expression, so every "except where the source is a constant
+// expression" escape is closed. `from` is the decayed source type (an
+// array or a function has become a pointer). Nullopt when a fact the
+// rule needs does not fold (an enumeration's values). Only an
+// arithmetic destination can narrow; every other pair answers false.
+std::optional<bool> fun_conversion_narrows(const Node& from, const Node& to,
+                                           SymbolTable& st,
+                                           const Scope* from_scope,
+                                           const Scope* to_scope) {
+    const target::TargetInfo& ti = st.target_info();
+    auto float_kind = [&](const Node& t, const Scope* sc)
+            -> std::optional<target::FloatKind> {
+        const Node* x = ast_helpers::peel_cv(peel_type_alias_chain(&t, st, sc, st.instance_registry()));
+        x = ast_helpers::peel_cv(x);
+        return x ? semantics::float_kind_of(*x, ti) : std::nullopt;
+    };
+    const std::optional<target::IntKind> d_int =
+        semantics::resolved_int_kind(to, st, to_scope);
+    const std::optional<target::FloatKind> d_fp =
+        d_int ? std::nullopt : float_kind(to, to_scope);
+    if (!d_int && !d_fp) return false;
+    const Node* f = ast_helpers::peel_cv(peel_type_alias_chain(&from, st, from_scope, st.instance_registry()));
+    f = ast_helpers::peel_cv(f);
+    if (!f) return std::nullopt;
+    // /7.5: a pointer or a pointer-to-member to bool.
+    if (f->kind == NodeKind::PointerType || f->kind == NodeKind::MemberPointerType) {
+        return d_int && *d_int == target::IntKind::Bool;
+    }
+    if (const std::optional<target::FloatKind> s_fp = float_kind(*f, from_scope)) {
+        if (d_int) return true;                                   // /7.1
+        // /7.2: to a floating type whose conversion rank is neither
+        // greater than nor equal to the source's.
+        if (semantics::equal_floating_conversion_rank(*s_fp, *d_fp, ti)) return false;
+        const std::optional<target::FloatKind> wider =
+            semantics::usual_arithmetic_float_kind(*s_fp, *d_fp, ti);
+        return !wider || *wider != *d_fp;
+    }
+    if (const std::optional<target::IntKind> s_int =
+            semantics::resolved_int_kind(*f, st, from_scope)) {
+        if (d_fp) return true;                                    // /7.3
+        return !semantics::int_kind_holds_all_of(*d_int, *s_int, ti);   // /7.4
+    }
+    if (const Declaration* ed = enum_decl_of_type_node(f, false, st, from_scope);
+        ed && ed->ast_node && ed->ast_node->kind == NodeKind::EnumDecl) {
+        // A scoped enumeration converts to no arithmetic type, so its
+        // FUN is not viable in the first place; an unscoped one is an
+        // integral source with the values of [dcl.enum]/8.
+        if (ed->ast_node->keyword_id == KeywordId::Class
+            || ed->ast_node->keyword_id == KeywordId::Struct) {
+            return false;
+        }
+        if (d_fp) return true;                                    // /7.3
+        const std::optional<bool> fits =
+            semantics::enum_values_fit_resolved(*ed, *d_int, st);
+        if (!fits) return std::nullopt;
+        return !*fits;                                            // /7.4
+    }
+    return false;
+}
+
+}  // namespace
+
+VariantFunSelection variant_fun_select(const Node& source,
+                                       const std::vector<const Node*>& alternatives,
+                                       SymbolTable& st, const Scope* scope) {
+    VariantFunSelection out;
+    // The argument `std::forward<T>(t)`: an lvalue of type U for
+    // T = U&, an xvalue of type U for T = U or U&&.
+    const Node* src = peel_type_alias_chain(&source, st, scope, st.instance_registry());
+    refbind::Category cat = refbind::Category::XValue;
+    if (src && src->kind == NodeKind::ReferenceType) {
+        if (src->children.empty() || !src->children[0]) return out;
+        if (src->punct_id == PunctuatorId::Amp) {
+            cat = refbind::Category::LValue;
+        } else if (src->punct_id != PunctuatorId::LogicalAnd) {
+            return out;   // an unstamped reference is undefined (#1227)
+        }
+        src = src->children[0].get();
+    }
+    if (!src) return out;
+    // The decayed source type, for the narrowing test: an array or a
+    // function argument converts through its pointer.
+    NodePtr decayed;
+    const Node* src_core = ast_helpers::peel_cv(peel_type_alias_chain(src, st, scope, st.instance_registry()));
+    if (src_core && src_core->kind == NodeKind::ArrayType && !src_core->children.empty()
+        && src_core->children[0]) {
+        decayed = std::make_unique<Node>();
+        decayed->kind = NodeKind::PointerType;
+        decayed->start_loc = src_core->start_loc;
+        decayed->children.push_back(deep_copy(*src_core->children[0]));
+    } else if (src_core && src_core->kind == NodeKind::FunctionType) {
+        decayed = std::make_unique<Node>();
+        decayed->kind = NodeKind::PointerType;
+        decayed->start_loc = src_core->start_loc;
+        decayed->children.push_back(deep_copy(*src_core));
+    }
+    const Node& narrowing_source = decayed ? *decayed : *src;
+    const bool src_const = (top_cv_quals(*src) & kCvConst) != 0;
+
+    // One viable FUN(T_i): its implicit conversion sequence, read the way
+    // `pick_best` reads a by-value parameter's.
+    struct Fun {
+        std::size_t index = 0;
+        int rank = kRankIncompat;
+        const Declaration* conversion = nullptr;
+        int second_rank = kRankIncompat;
+        NodePtr result_type;
+        std::string specialization;
+        const Declaration* target_class = nullptr;
+    };
+    std::vector<Fun> viable;
+    for (std::size_t i = 0; i < alternatives.size(); ++i) {
+        const Node* alt = alternatives[i];
+        if (!alt) return out;
+        Fun fun;
+        fun.index = i;
+        fun.rank = argument_standard_rank(*src, *alt, cat, st, scope, scope);
+        if (fun.rank == kRankIncompat || fun.rank >= kRankEllipsis) continue;
+        // The source of the narrowing question: the argument itself, or —
+        // after a conversion FUNCTION — the type it returns (the
+        // second standard conversion sequence is what can narrow).
+        const Node* narrow_from = &narrowing_source;
+        if (fun.rank >= kRankUserConversion) {
+            const Declaration* from = refbind::class_of(*src, st, scope);
+            const Declaration* to = refbind::class_of(*alt, st, scope);
+            fun.target_class = to;
+            (void)user_conversion_exists(*src, from, *alt, to, st, scope,
+                cat == refbind::Category::LValue, src_const,
+                /*to_lvalue_ref=*/false, /*allow_explicit=*/false,
+                &fun.conversion, /*ranking=*/false, &fun.second_rank,
+                &fun.result_type, &fun.specialization);
+            const bool via_function = fun.conversion && fun.conversion->ast_node
+                && fun.conversion->ast_node->kind != NodeKind::CtorDef
+                && fun.conversion->ast_node->kind != NodeKind::CtorDecl;
+            if (via_function) {
+                if (!fun.result_type) {
+                    // A conversion function whose result type nothing
+                    // spelled: its narrowing is not known.
+                    return out;
+                }
+                narrow_from = refbind::peel_ref_and_cv(fun.result_type.get());
+                if (!narrow_from) return out;
+            } else {
+                narrow_from = nullptr;   // a constructor: never narrowing
+            }
+        }
+        if (narrow_from) {
+            const std::optional<bool> narrows =
+                fun_conversion_narrows(*narrow_from, *alt, st, scope, scope);
+            if (!narrows) return out;
+            if (*narrows) continue;   // "not considered" ([variant.ctor]/14)
+        }
+        viable.push_back(std::move(fun));
+    }
+    // [over.match.best]: one argument, so FUN(T_a) is better than
+    // FUN(T_b) exactly when its conversion sequence is better
+    // ([over.ics.rank]). -1: a better, 1: b better, 0: indistinguishable.
+    const auto compare = [&](const Fun& a, const Fun& b) {
+        int x = a.rank, y = b.rank;
+        if (x >= kRankUserConversion && y >= kRankUserConversion) {
+            // /3.3: two user-defined conversion sequences compare only
+            // when they use the same conversion function or constructor;
+            // then by their second standard conversion sequences.
+            if (!a.conversion || !b.conversion || a.conversion != b.conversion
+                || a.specialization != b.specialization) {
+                return 0;
+            }
+            const Node* result = a.result_type ? refbind::peel_ref_and_cv(a.result_type.get())
+                                               : nullptr;
+            const bool numeric = result && (result->kind == NodeKind::BuiltinType
+                || enum_decl_of_type_node(result, true, st, scope));
+            x = numeric && a.second_rank >= kRankPromotion
+                ? (a.second_rank / 10) * 10 : a.second_rank;
+            y = numeric && b.second_rank >= kRankPromotion
+                ? (b.second_rank / 10) * 10 : b.second_rank;
+            if (a.target_class && b.target_class && a.target_class != b.target_class) {
+                if (semantics::derived_to_base_convertible(a.target_class, b.target_class)) return -1;
+                if (semantics::derived_to_base_convertible(b.target_class, a.target_class)) return 1;
+            }
+        }
+        return x == y ? 0 : (x < y ? -1 : 1);
+    };
+    out.kind = VariantFunSelection::Kind::None;
+    for (std::size_t a = 0; a < viable.size(); ++a) {
+        bool best = true;
+        for (std::size_t b = 0; b < viable.size() && best; ++b) {
+            if (a != b && compare(viable[a], viable[b]) >= 0) best = false;
+        }
+        if (best) {
+            out.kind = VariantFunSelection::Kind::Selected;
+            out.index = viable[a].index;
+            return out;
+        }
+    }
+    if (!viable.empty()) out.kind = VariantFunSelection::Kind::Ambiguous;
+    return out;
+}
+
 // Punctuator → operator-function name. Returns empty for puncts
 // that aren't overloadable operators (matches the slice-8 operator-
 // name rule). Declared in overload.h (w118 r4: deduce.cpp shares it).
@@ -18964,6 +19169,15 @@ const Node* unwrap_type_for_probe(const Node* t) {
             t = t->children[0].get();
             continue;
         }
+        // `std::nullptr_t` is `decltype(nullptr)` (std/cstddef): the
+        // alias hop ends at that DecltypeExpr, which no probe arm reads
+        // — terminate it at the `BuiltinType(Nullptr)` the type of a
+        // `nullptr` is, as `alias_target_type` does (#1303).
+        if (t->kind == NodeKind::DecltypeExpr && !t->children.empty()
+            && t->children[0]
+            && t->children[0]->kind == NodeKind::NullPtrLit) {
+            return nullptr_t_builtin_node();
+        }
         break;
     }
     return t;
@@ -19123,12 +19337,16 @@ bool probe_construct(const Node& target_type,
     const Node* t = unwrap_type_for_probe(&target_type);
     if (!t) return false;
 
-    // Non-class targets: built-in / pointer (after unwrap, references
-    // already peeled). Single-arg conversion-rank check; empty args
-    // accepted as default-init (built-ins are trivially default-
-    // constructible, as are pointers — zero-init).
+    // Non-class targets: built-in / pointer / pointer-to-member (after
+    // unwrap, references already peeled). Single-arg conversion-rank
+    // check; empty args accepted as default-init (built-ins are
+    // trivially default-constructible, as are pointers — zero-init). A
+    // pointer-to-member is a scalar type ([basic.types.general]/9) like
+    // a pointer: `is_constructible<int S::*, int S::*&>` used to fall to
+    // the class arm below and answer false.
     if (t->kind == NodeKind::BuiltinType
         || t->kind == NodeKind::PointerType
+        || t->kind == NodeKind::MemberPointerType
         || t->kind == NodeKind::ArrayType) {
         if (arg_types.empty()) {
             // Trivial-construction of non-class types always holds;
@@ -19165,14 +19383,41 @@ bool probe_construct(const Node& target_type,
         // value-initialised from nothing; from one argument only of
         // the same enumeration — no standard conversion yields an
         // enumeration ([conv], [dcl.init.general]/16.9; `E t(1);` is
-        // ill-formed). A class source could still convert through a
-        // conversion function, which this probe does not model — that
-        // stays the "false" it always answered. Copying an enumeration
-        // is trivial and nothrow.
+        // ill-formed), or of a class type through a conversion function
+        // ([over.match.conv]; an explicit one only for direct
+        // initialisation). Copying an enumeration is trivial and nothrow.
         if (arg_types.empty()) return true;
         if (arg_types.size() != 1 || !arg_types[0]) return false;
         const Node* src = unwrap_type_for_probe(arg_types[0]);
-        return src && probe_resolve_class_decl(*src, st, scope) == cls_decl;
+        if (!src) return false;
+        const Declaration* src_decl = probe_resolve_class_decl(*src, st, scope);
+        if (src_decl == cls_decl) return true;
+        if (!src_decl || !src_decl->ast_node
+            || src_decl->ast_node->kind != NodeKind::ClassDecl
+            || require_trivial || require_nothrow) {
+            return false;
+        }
+        const Node* written = arg_types[0];
+        bool src_lvalue = false;
+        if (written->kind == NodeKind::ReferenceType) {
+            // An unstamped reference has no value category (the
+            // ReferenceType landmine): no answer, never a guess.
+            if (written->punct_id != PunctuatorId::Amp
+                && written->punct_id != PunctuatorId::LogicalAnd) {
+                return false;
+            }
+            src_lvalue = written->punct_id == PunctuatorId::Amp;
+            written = written->children.empty() ? nullptr
+                                                : written->children[0].get();
+        }
+        const bool src_const = written
+            && written->kind == NodeKind::QualifiedType
+            && written->keyword_id == KeywordId::Const;
+        const Scope* at = scope ? scope : &st.root();
+        return user_conversion_exists(*src, src_decl, *t, nullptr, st, at,
+                                      src_lvalue, src_const,
+                                      /*to_lvalue_ref=*/false,
+                                      /*allow_explicit=*/!copy_init);
     }
     if (cls_decl->ast_node
         && cls_decl->ast_node->kind != NodeKind::ClassDecl) {
@@ -19549,9 +19794,10 @@ bool probe_assign(const Node& target_type,
     const Node* u = unwrap_type_for_probe(&source_type);
     if (!t || !u) return false;
 
-    if (t->kind == NodeKind::BuiltinType
-        || t->kind == NodeKind::PointerType
-        || t->kind == NodeKind::ArrayType) {
+    // Built-in assignment ([expr.assign]/2-3): the right operand converts
+    // to the left operand's type. Shared by the fundamental / pointer /
+    // array arm and the enumeration arm below.
+    auto builtin_assign = [&]() {
         // `T = U` for built-in / pointer / array T is only well-formed
         // when T is an lvalue. The only way to obtain a fundamental
         // lvalue type as the LHS of `=` is for `target_type` itself to
@@ -19575,6 +19821,12 @@ bool probe_assign(const Node& target_type,
         if (r == kRankIncompat) return false;
         // Built-in assignment is trivial + nothrow.
         return true;
+    };
+    if (t->kind == NodeKind::BuiltinType
+        || t->kind == NodeKind::PointerType
+        || t->kind == NodeKind::ArrayType
+        || t->kind == NodeKind::MemberPointerType) {
+        return builtin_assign();
     }
 
     if (t->kind != NodeKind::NameRef
@@ -19584,12 +19836,209 @@ bool probe_assign(const Node& target_type,
     }
 
     const Declaration* cls_decl = probe_resolve_class_decl(*t, st, scope);
+    // An enumeration has the built-in assignment of its own type
+    // ([expr.assign]/2): no integral source converts to it.
+    if (cls_decl && cls_decl->ast_node
+        && cls_decl->ast_node->kind == NodeKind::EnumDecl) {
+        return builtin_assign();
+    }
     if (!cls_decl || !cls_decl->introduced_scope) return false;
     if (cls_decl->ast_node
         && cls_decl->ast_node->kind != NodeKind::ClassDecl) {
         return false;
     }
     Scope* cls_scope = cls_decl->introduced_scope;
+    // Class-BODY scope: a class template's members sit one level below
+    // `introduced_scope` (the TemplateParams scope), so `Box<int>` would
+    // otherwise see no members.
+    Scope* body = probe_class_body_scope(*cls_decl);
+    if (!body) body = cls_scope;
+
+    // The written shape of the source expression: an lvalue for `U&`, an
+    // xvalue for `U&&` or `U` ([meta.unary.prop]: `declval<U>()`). A
+    // ReferenceType node carrying neither `&` nor `&&` is unstamped and
+    // has no category at all (the ReferenceType landmine): no answer.
+    const ProbeRefShape src_shape = probe_ref_shape(source_type);
+    bool src_unstamped = false;
+    for (const Node* cur = &source_type; cur;
+         cur = cur->children.empty() ? nullptr : cur->children[0].get()) {
+        if (cur->kind == NodeKind::ReferenceType) {
+            if (cur->punct_id != PunctuatorId::Amp
+                && cur->punct_id != PunctuatorId::LogicalAnd) {
+                src_unstamped = true;
+            }
+        } else if (cur->kind != NodeKind::QualifiedType) {
+            break;
+        }
+    }
+    if (src_unstamped) return false;
+    // A const (volatile) object of class type is assignable only through
+    // a const (volatile) `operator=`; neither implicit assignment
+    // operator is one ([class.copy.assign]/2: `X& X::operator=(const X&)`).
+    const ProbeRefShape target_shape = probe_ref_shape(target_type);
+    const bool target_const = target_shape.is_const;
+    const bool target_volatile = target_shape.is_volatile;
+    const bool implicit_viable = !target_const && !target_volatile;
+    auto object_viable = [&](const Declaration& op) {
+        if (target_const && !op.is_const_method) return false;
+        // A trailing requires-clause the class's instance makes false
+        // takes the operator out of overload resolution ([over.match.
+        // viable]/3) — std::variant's copy / move assignment over an
+        // alternative that is not assignable ([variant.assign]/5,10).
+        // An undecided constraint keeps it, as before.
+        if (op.associated_constraints()) {
+            const ConstraintResult cr = evaluate_associated_constraints(
+                op.associated_constraints(), {}, {}, st, scope);
+            if (!cr.satisfied && !cr.undecided) return false;
+        }
+        if (target_volatile
+            && !(op.ast_node && op.ast_node->is_volatile_method)) {
+            return false;
+        }
+        return true;
+    };
+
+    // Does the parameter type `dst` (written in scope `at`) name this
+    // class — by its own name, the injected-class-name of a class
+    // template (`const Box&` inside `Box<int>`), or a resolved pin?
+    const std::string_view target_leaf = probe_leaf_name(*t);
+    auto names_class = [&](const Node& dst, const Scope* at) {
+        const std::string_view leaf = probe_leaf_name(dst);
+        if (!leaf.empty()
+            && (leaf == cls_decl->name || leaf == target_leaf)) {
+            return true;
+        }
+        return probe_resolve_class_decl(dst, st, at) == cls_decl;
+    };
+    // The single parameter type of a member `operator=` declaration, or
+    // null when `op` is not one.
+    auto assign_param = [&](const Declaration* op) -> const Node* {
+        if (!op || !op->ast_node || op->kind != DeclKind::Function) {
+            return nullptr;
+        }
+        const Node& a = *op->ast_node;
+        if (a.kind != NodeKind::FuncDef && a.kind != NodeKind::FuncDecl) {
+            return nullptr;
+        }
+        if (a.children.size() < 2 || !a.children[1]) return nullptr;
+        const Node& name = *a.children[1];
+        if (name.kind != NodeKind::OperatorName
+            || name.punct_id != PunctuatorId::Assign) {
+            return nullptr;
+        }
+        if (ctor_param_count(*op) != 1) return nullptr;
+        return ctor_param_type_at(*op, 0);
+    };
+
+    // [class.copy.assign]/1-3: a non-template `operator=` whose
+    // parameter is the class (`C`, `C&`, `const C&`, …) is a copy
+    // assignment; one taking `C&&` is a move assignment.
+    bool user_copy_assign = false;
+    bool user_move_assign = false;
+    for (auto& [_, decls] : body->by_name) {
+        for (Declaration* op : decls) {
+            if (!op || op->owning_scope != body || op->is_template) continue;
+            const Node* pt = assign_param(op);
+            const Node* dst = pt ? unwrap_type_for_probe(pt) : nullptr;
+            if (!dst || !names_class(*dst, op->owning_scope)) continue;
+            const ProbeRefShape ps = probe_ref_shape(*pt);
+            if (ps.is_ref && ps.is_rvalue_ref) user_move_assign = true;
+            else user_copy_assign = true;
+        }
+    }
+    // [class.copy.assign]/2,4,7: which implicit assignment operators the
+    // class has, and which of them — and of its `= default` ones — are
+    // deleted. ONE analysis, `semantics::assignment_operator_facts`
+    // (intrinsics.cpp, beside `implicit_assignment_signatures`): bases,
+    // class-type members through arrays, const and reference members,
+    // the move members that delete the implicit copy, a capturing
+    // closure. The lowering applies the same rules to its IR `Class`
+    // (ir/lower_operators.cpp `refuse_deleted_assign`). Asked only when
+    // a candidate needs it.
+    bool facts_ready = false;
+    semantics::AssignmentOperatorFacts facts;
+    auto assign_facts = [&]() -> const semantics::AssignmentOperatorFacts& {
+        if (!facts_ready) {
+            facts = semantics::assignment_operator_facts(cls_decl, st);
+            facts_ready = true;
+        }
+        return facts;
+    };
+    // A class the analysis cannot see through (`known == false`: a base
+    // written as a template-id, which the scope builder records as the
+    // primary template, or a member type it does not classify, such as
+    // `decltype(...)` or `__int128`) keeps its implicit operators
+    // declared and usable, the answer from the class's own operators.
+    auto settle = [](const ProbeCandidates& cands) {
+        return !cands.deleted_wins() && cands.has_usable();
+    };
+    // A user-declared `operator=` of the class: 1 deleted, 0 usable,
+    // -1 ignored (a defaulted move assignment defined as deleted, /7).
+    // A `= default` one is deleted when the implicit one would be
+    // ([dcl.fct.def.default]/5).
+    auto user_op_state = [&](const Declaration& op, const ProbeRefShape& ps) {
+        const bool defaulted = op.ast_node && op.ast_node->is_defaulted;
+        if (defaulted && !op.is_deleted) {
+            const auto& f = assign_facts();
+            if (!f.known) return 0;
+            if (ps.is_ref && ps.is_rvalue_ref) {
+                return f.defaulted_move_deleted ? -1 : 0;
+            }
+            return f.defaulted_copy_deleted ? 1 : 0;
+        }
+        return op.is_deleted ? 1 : 0;
+    };
+    // Add the implicit copy / move assignment candidates, given the
+    // score of binding each one's parameter (-1: does not bind).
+    auto add_implicit = [&](ProbeCandidates& cands, int copy_score,
+                            int move_score) {
+        if (user_copy_assign || !implicit_viable) return;
+        if (copy_score < 0 && move_score < 0) return;
+        const auto& f = assign_facts();
+        if (!f.known) {
+            if (copy_score >= 0) cands.add(copy_score, false);
+            if (move_score >= 0 && !user_move_assign) cands.add(move_score, false);
+            return;
+        }
+        if (copy_score >= 0 && f.implicit_copy_declared) {
+            cands.add(copy_score, f.implicit_copy_deleted);
+        }
+        if (move_score >= 0 && !user_move_assign && f.implicit_move_usable) {
+            cands.add(move_score, false);
+        }
+    };
+    // Copy-initialising the class from a source of ANOTHER type — the
+    // conversion the parameter of a copy / move assignment takes
+    // (explicit constructors excluded). Its result is a prvalue.
+    auto implicitly_converts_to_class = [&]() {
+        if (require_trivial || require_nothrow) return false;
+        const Scope* at = scope ? scope : &st.root();
+        const Declaration* to_cls =
+            class_decl_for_type(*t, st, at, st.instance_registry());
+        if (!to_cls) return false;
+        const Declaration* from_cls =
+            class_decl_for_type(*u, st, at, st.instance_registry());
+        const bool src_lvalue = src_shape.is_ref && !src_shape.is_rvalue_ref;
+        return user_conversion_exists(*u, from_cls, *t, to_cls, st, at,
+                                      src_lvalue, src_shape.is_const,
+                                      /*to_lvalue_ref=*/false);
+    };
+    // A parameter of the class type a converted prvalue initialises: by
+    // value, `const C&`, or `C&&` — never a non-const `C&`.
+    auto takes_prvalue = [](const ProbeRefShape& ps) {
+        return !ps.is_ref || ps.is_rvalue_ref || ps.is_const;
+    };
+    // The implicit copy assignment `C& operator=(const C&)` (or `C&`,
+    // /2), declared when the class declares no copy assignment of its
+    // own, and the implicit move assignment `C& operator=(C&&)`.
+    auto implicit_copy_param = [&]() {
+        const auto& f = assign_facts();
+        return ProbeRefShape{/*is_ref=*/true, /*is_rvalue_ref=*/false,
+                             /*is_const=*/!f.known || f.implicit_copy_const};
+    };
+    const ProbeRefShape implicit_move_param{/*is_ref=*/true,
+                                            /*is_rvalue_ref=*/true,
+                                            /*is_const=*/false};
 
     // Implicit copy-assign / move-assign: same-class source is
     // assignable unless a user-declared same-class `operator=` that
@@ -19603,26 +20052,14 @@ bool probe_assign(const Node& target_type,
             bool found_user_assign = false;
             bool assign_ok = true;
             ProbeCandidates same_cls;
-            // Class-BODY scope: a class template's operator= sits one
-            // level below `introduced_scope` (the TemplateParams
-            // scope), so `Box<int>` would otherwise see no members.
-            Scope* body = probe_class_body_scope(*cls_decl);
-            for (auto& [_, decls] : (body ? body : cls_scope)->by_name) {
+            for (auto& [_, decls] : body->by_name) {
                 for (Declaration* op : decls) {
-                    if (!op || !op->ast_node) continue;
-                    if (op->kind != DeclKind::Function) continue;
-                    const Node& a = *op->ast_node;
-                    if (a.kind != NodeKind::FuncDef
-                        && a.kind != NodeKind::FuncDecl) continue;
-                    if (a.children.size() < 2) continue;
-                    const Node& name = *a.children[1];
-                    if (name.kind != NodeKind::OperatorName) continue;
-                    if (name.punct_id != PunctuatorId::Assign) continue;
-                    if (ctor_param_count(*op) != 1) continue;
-                    const Node* pt = ctor_param_type_at(*op, 0);
+                    const Node* pt = assign_param(op);
                     const Node* dst = pt ? unwrap_type_for_probe(pt)
                                          : nullptr;
                     if (!dst) continue;
+                    const Node& a = *op->ast_node;
+                    if (!object_viable(*op)) continue;
                     // Viability via conversion_rank (it answers
                     // without a scope cursor, which
                     // probe_resolve_class_decl cannot), then the
@@ -19642,8 +20079,13 @@ bool probe_assign(const Node& target_type,
                     int b = probe_bind_score(probe_ref_shape(*pt),
                                               probe_ref_shape(source_type));
                     if (b < 0) continue;
-                    same_cls.add(cr + b, op->is_deleted);
-                    if (op->is_deleted) continue;
+                    const int state = names_class(*dst, op->owning_scope)
+                        ? user_op_state(*op, probe_ref_shape(*pt))
+                        : (op->is_deleted ? 1 : 0);
+                    if (state < 0) continue;
+                    const bool deleted = state == 1;
+                    same_cls.add(cr + b, deleted);
+                    if (deleted) continue;
                     found_user_assign = true;
                     if (require_trivial && a.kind == NodeKind::FuncDef) {
                         assign_ok = false;
@@ -19653,7 +20095,13 @@ bool probe_assign(const Node& target_type,
                     }
                 }
             }
-            if (same_cls.deleted_wins()) return false;
+            if (!user_copy_assign && implicit_viable) {
+                const int bc = probe_bind_score(implicit_copy_param(), src_shape);
+                const int bm = probe_bind_score(implicit_move_param, src_shape);
+                add_implicit(same_cls, bc < 0 ? -1 : kRankExact + bc,
+                             bm < 0 ? -1 : kRankExact + bm);
+            }
+            if (!settle(same_cls)) return false;
             if (!require_trivial && !require_nothrow) return true;
             return found_user_assign ? assign_ok : true;
         }
@@ -19663,40 +20111,71 @@ bool probe_assign(const Node& target_type,
     // is an OperatorName, not a NameRef text. cpplet's scope_builder
     // registers them under a synthetic spelling — find by walking
     // the class scope's direct members and matching ast_node shape.
+    // A derived-class source reaches a base's copy assignment by a
+    // derived-to-base conversion, any other one by a converting
+    // constructor (a prvalue of the class).
+    const bool derived_source =
+        conversion_rank(*u, *t, st, scope, scope, /*allow_udc=*/false,
+                        refbind::Category::Unknown) != kRankIncompat;
+    int converts = -1;   // implicitly_converts_to_class(), asked once
+    auto converts_to_class = [&]() {
+        if (converts < 0) converts = implicitly_converts_to_class() ? 1 : 0;
+        return converts == 1;
+    };
     ProbeCandidates cands;
-    for (auto& [_, decls] : cls_scope->by_name) {
+    for (auto& [_, decls] : body->by_name) {
         for (Declaration* op : decls) {
-            if (!op || !op->ast_node) continue;
-            if (op->kind != DeclKind::Function) continue;
+            const Node* pt = assign_param(op);
+            if (!pt) continue;
             const Node& a = *op->ast_node;
-            if (a.kind != NodeKind::FuncDef
-                && a.kind != NodeKind::FuncDecl) continue;
-            if (a.children.size() < 2) continue;
-            const Node& name = *a.children[1];
-            if (name.kind != NodeKind::OperatorName) continue;
-            if (name.punct_id != PunctuatorId::Assign) continue;
             if (require_trivial && a.kind == NodeKind::FuncDef) continue;
             if (require_nothrow && !function_is_nothrow(a, st, op->owning_scope)) continue;
-            // operator= takes one user-visible param (`this` is implicit).
-            if (ctor_param_count(*op) != 1) continue;
-            const Node* pt = ctor_param_type_at(*op, 0);
-            if (!pt) continue;
+            if (!object_viable(*op)) continue;
             const Node* dst = unwrap_type_for_probe(pt);
             if (!dst) continue;
+            // A copy / move assignment's parameter is the class itself:
+            // its argument is copy-initialised from the source, through
+            // a converting constructor too ([over.best.ics]/4 forbids no
+            // user-defined conversion here) — `v = 1.5f` for a variant,
+            // `b = vec` for a class constructible from a vector. The
+            // converted prvalue binds `C`, `const C&` and `C&&` only.
+            if (!op->is_template && names_class(*dst, op->owning_scope)) {
+                const ProbeRefShape ps = probe_ref_shape(*pt);
+                const int state = user_op_state(*op, ps);
+                if (state == -1) continue;
+                int score = -1;
+                if (derived_source) {
+                    const int b = probe_bind_score(ps, src_shape);
+                    if (b >= 0) score = kRankConversion + b;
+                } else if (takes_prvalue(ps) && converts_to_class()) {
+                    score = kRankUserConversion + (ps.is_rvalue_ref ? 0 : 1);
+                }
+                if (score < 0) continue;
+                cands.add(score, state == 1);
+                continue;
+            }
             int r = conversion_rank(*u, *dst, st, scope, op->owning_scope,
                                       /*allow_udc=*/false,
                                       refbind::Category::Unknown);
             if (r != kRankIncompat) cands.add(r, op->is_deleted);
         }
     }
-    if (cands.deleted_wins()) return false;
-    if (cands.has_usable()) return true;
-    // No user-written operator=: implicit copy/move-assign exists for
-    // classes whose members are all assignable. Approximate via
-    // conversion_rank from source to target.
-    int r = conversion_rank(*u, *t, st, scope, scope, /*allow_udc=*/false,
-                            refbind::Category::Unknown);
-    return r != kRankIncompat;
+    // No user-declared copy assignment: the implicit ones
+    // ([class.copy.assign]/2,4), possibly deleted (/7). The converted
+    // prvalue binds `const C&` and `C&&`, never `C&`.
+    if (!user_copy_assign && implicit_viable) {
+        if (derived_source) {
+            const int bc = probe_bind_score(implicit_copy_param(), src_shape);
+            const int bm = probe_bind_score(implicit_move_param, src_shape);
+            add_implicit(cands, bc < 0 ? -1 : kRankConversion + bc,
+                         bm < 0 ? -1 : kRankConversion + bm);
+        } else if (converts_to_class()) {
+            add_implicit(cands,
+                         implicit_copy_param().is_const ? kRankUserConversion + 1 : -1,
+                         kRankUserConversion);
+        }
+    }
+    return settle(cands);
 }
 
 }  // namespace
@@ -21720,8 +22199,33 @@ bool can_assign_type(const Node& target_type,
                      SymbolTable& st,
                      const Scope* scope,
                      bool require_trivial,
-                     bool require_nothrow) {
-    return probe_assign(target_type, source_type, st, scope,
+                     bool require_nothrow,
+                     bool* undecided) {
+    if (undecided) *undecided = false;
+    // The operands are reduced as `can_construct_type` reduces its own:
+    // an alias-template id the substitution made concrete
+    // (`head_t<Ts...>&` in a member template's constraint, with the
+    // class's `Ts` bound) names the type its alias denotes, and the
+    // probe below resolves a class by its pin, which on such an id is
+    // the ALIAS — `is_assignable_v<head_t<Ts...>&, T>` read `false`.
+    NodePtr target = deep_copy(target_type);
+    reduce_inferred_alias_ids(target, st);
+    NodePtr source = deep_copy(source_type);
+    reduce_inferred_alias_ids(source, st);
+    if (!target || !source) return false;
+    if (undecided) {
+        auto unmaterialized = [&](const Node* type) {
+            type = unwrap_type_for_probe(type);
+            return type && type->kind == NodeKind::TemplateId
+                && !class_decl_for_type(*type, st, scope ? scope : &st.root(),
+                                        st.instance_registry());
+        };
+        if (unmaterialized(target.get()) || unmaterialized(source.get())) {
+            *undecided = true;
+            return false;
+        }
+    }
+    return probe_assign(*target, *source, st, scope,
                          require_trivial, require_nothrow);
 }
 

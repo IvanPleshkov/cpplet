@@ -104,6 +104,24 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
         }
     }
+    // The trailing requires-clause is part of the declarator, so it
+    // comes BEFORE the `= 0` / `= default` / `= delete` function-body
+    // ([dcl.decl.general]/1, [dcl.fct.def.general]/1):
+    // `S& operator=(const S&) requires (!C<T>) = delete;`. It used to be
+    // scanned after it, so that standard spelling never folded and the
+    // declaration was silently dropped.
+    std::size_t req_kw_idx = SIZE_MAX;
+    std::size_t req_last_idx = SIZE_MAX;
+    if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
+        // #569 — scan the whole (possibly unfolded) `expr ((&&||)
+        // expr)*` chain; see func_def.cpp's twin leg.
+        const std::size_t last = scan_requires_clause(p, after_pg);
+        if (last == static_cast<std::size_t>(-1)) return std::nullopt;
+        req_kw_idx = after_pg;
+        req_last_idx = last;
+        after_pg = index_alive_offset(p, last, 1);
+        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    }
     bool is_defaulted = false;
     bool is_pure_virtual = false;
     bool is_deleted = false;
@@ -142,18 +160,6 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 }
             }
         }
-    }
-    std::size_t req_kw_idx = SIZE_MAX;
-    std::size_t req_last_idx = SIZE_MAX;
-    if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
-        // #569 — scan the whole (possibly unfolded) `expr ((&&||)
-        // expr)*` chain; see func_def.cpp's twin leg.
-        const std::size_t last = scan_requires_clause(p, after_pg);
-        if (last == static_cast<std::size_t>(-1)) return std::nullopt;
-        req_kw_idx = after_pg;
-        req_last_idx = last;
-        after_pg = index_alive_offset(p, last, 1);
-        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
     const Node* term = p.children[after_pg].get();
     if (!is_punct(term, PunctuatorId::Semicolon)) return std::nullopt;

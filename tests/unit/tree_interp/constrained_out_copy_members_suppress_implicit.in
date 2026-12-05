@@ -1,0 +1,65 @@
+// A copy constructor / copy assignment whose requires-clause is false is
+// still USER-DECLARED: it suppresses the implicit copy and move members
+// ([class.copy.ctor]/6 and /8, [class.copy.assign]/2 and /4). It is never
+// viable ([over.match.viable]/3), so it is not eligible ([special]/6):
+// it neither makes the class trivially copyable ([class.prop]/1) nor
+// stops it from being so, and a holder's defaulted copy assignment that
+// would have to call it is deleted ([class.copy.assign]/7).
+template <class T> constexpr bool never = false;
+template <class T> constexpr bool trivial = __is_trivially_copyable(T);
+
+template <class T> struct W {   // only constrained-out copy members
+    int v = 0;
+    W() = default;
+    W(const W&) requires never<T> {}
+    W& operator=(const W&) requires never<T> { return *this; }
+};
+template <class T> struct D {   // defaulted, but constrained out
+    int v = 0;
+    D() = default;
+    D(const D&) requires never<T> = default;
+    D& operator=(const D&) requires never<T> = default;
+};
+template <class T> struct CT {  // conditionally trivial
+    T v{};
+    CT() = default;
+    CT(const CT&) requires trivial<T> = default;
+    CT(const CT& o) requires (!trivial<T>) : v(o.v) {}
+    CT& operator=(const CT&) requires trivial<T> = default;
+    CT& operator=(const CT& o) requires (!trivial<T>) { v = o.v; return *this; }
+};
+struct S {
+    int v = 0;
+    S() = default;
+    S(const S& o) : v(o.v + 1) {}
+    S& operator=(const S& o) { v = o.v + 10; return *this; }
+};
+template <class T> struct HT { W<T> w; };
+
+int main() {
+    if (__is_trivially_copyable(W<int>)) return 50;
+    if (__is_trivially_copyable(D<int>)) return 51;
+    if (!__is_trivially_copyable(CT<int>)) return 52;
+    if (__is_trivially_copyable(CT<S>)) return 53;
+    if (!__is_assignable(CT<S>&, const CT<S>&)) return 54;
+    if (__is_assignable(W<int>&, const W<int>&)) return 55;
+    if (__is_assignable(W<int>&, W<int>&&)) return 56;
+    if (__is_assignable(HT<int>&, const HT<int>&)) return 57;
+    if (__is_assignable(HT<int>&, HT<int>&&)) return 58;
+    // The selected members run: CT<S> copies through its user-provided
+    // ones, CT<int> through its defaulted ones.
+    CT<S> a;
+    a.v.v = 7;
+    CT<S> b(a);
+    if (b.v.v != 8) return 59;
+    CT<S> c;
+    c = a;
+    if (c.v.v != 17) return 60;
+    CT<int> d;
+    d.v = 5;
+    CT<int> e(d);
+    CT<int> f;
+    f = e;
+    if (f.v != 5) return 61;
+    return 42;
+}

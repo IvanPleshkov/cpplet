@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "aggregate route on a class with constructors: 'std::variant<X, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>' has a user-declared constructor, so the brace list of 1 element(s) is constructor overload resolution ([dcl.init.list]/3), not a member-wise write; no constructor claimed it here" (at 14:35)
+  #0 main called from <entry>

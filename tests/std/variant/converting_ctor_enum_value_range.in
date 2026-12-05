@@ -1,0 +1,102 @@
+// std::variant converting constructor / assignment from an ENUMERATION
+// source (#1978). [variant.ctor]/14 and [variant.assign]/11 select T_j
+// among the imaginary FUN(T_i) that `T_i x[] = {std::forward<T>(t)};`
+// admits, so [dcl.init.list]/7.4 decides which alternatives take part: a
+// conversion from an unscoped enumeration to an integer type narrows when
+// that type cannot represent all the VALUES of the enumeration. Those are
+// [dcl.enum]/8's: the fixed underlying type's when it has one (every
+// scoped enumeration does), otherwise the range of the smallest bit-field
+// that holds every enumerator — NOT the type the enumeration is stored in.
+//
+// Every expectation below is derived from the standard. Where clang
+// (libc++ or libstdc++) answers otherwise it is because clang measures an
+// unfixed enumeration by its underlying type; those lines say so (gcc
+// agrees with the standard on them). The sources for which NO FUN is
+// viable, or the best one is ambiguous, are
+// converting_ctor_enum_not_viable.
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <string>
+#include <type_traits>
+#include <variant>
+
+struct Box { int n = 0; };
+struct NoInt {};                            // no conversion from anything below
+
+enum Color { red = 3, green = 4 };          // unfixed: values 0..7
+enum Byte { b0 = 0, b255 = 255 };           // unfixed: values 0..255
+enum Wide { w0 = 0, w256 = 256 };           // unfixed: values 0..511
+enum Signed { neg = -1, pos = 1 };          // unfixed: values -2..1
+enum FixedLong : long { f7 = 7 };           // fixed: the values of long
+enum Small : unsigned char { s9 = 9 };      // fixed: the values of unsigned char
+enum class Scoped { a = 1 };                // scoped: no implicit conversion
+enum class ScopedFixed : unsigned char { a = 1 };
+
+int main() {
+    // 50-54: the #1978 acceptance case. Color's values 0..7 are not all
+    // values of bool (/7.4), so FUN(bool) is out; int is the promotion.
+    std::variant<bool, int, Box> n(green);
+    if (n.index() != 1) return 50;
+    if (std::get<int>(n) != 4) return 51;
+    std::variant<bool, int> m = red;
+    if (m.index() != 1) return 52;
+    if (std::get<int>(m) != 3) return 53;
+    std::variant<bool, int> m2;
+    m2 = green;                                  // converting assignment
+    if (m2.index() != 1 || std::get<int>(m2) != 4) return 54;
+
+    // 55: integral promotion (to int) beats integral conversion (to long).
+    std::variant<long, int> p(green);
+    if (p.index() != 1 || std::get<int>(p) != 4) return 55;
+
+    // 56-58: Byte's values 0..255 fit unsigned char, so FUN(unsigned char)
+    // takes part and is the only viable one.
+    // clang: not constructible (measures by the underlying type); standard: index 0.
+    std::variant<unsigned char, NoInt> q(b255);
+    if (q.index() != 0 || std::get<unsigned char>(q) != 255) return 56;
+    if (!std::is_constructible_v<std::variant<unsigned char, NoInt>, Byte>) return 57;
+    std::variant<unsigned char, NoInt> q2;
+    q2 = b255;                                   // converting assignment
+    if (q2.index() != 0 || std::get<unsigned char>(q2) != 255) return 58;
+
+    // 59-60: both fit int, which is their promotion: int over unsigned char.
+    std::variant<unsigned char, int> q3(b255);
+    if (q3.index() != 1 || std::get<int>(q3) != 255) return 59;
+    std::variant<unsigned char, int> q4(w256);
+    if (q4.index() != 1 || std::get<int>(q4) != 256) return 60;
+
+    // 61-62: Signed's values -2..1 fit signed char.
+    // clang: signed char narrows too (underlying int), not constructible;
+    // standard: index 0.
+    std::variant<signed char, NoInt> r(neg);
+    if (r.index() != 0 || std::get<signed char>(r) != -1) return 61;
+    if (!std::is_constructible_v<std::variant<signed char, NoInt>, Signed>) return 62;
+
+    // 63-64: an unsigned alternative narrows from a negative range, so the
+    // signed one is held although it is only a conversion.
+    std::variant<unsigned, long> s(neg);
+    if (s.index() != 1 || std::get<long>(s) != -1) return 63;
+    std::variant<unsigned long long, long long> s2(pos);
+    if (s2.index() != 1 || std::get<long long>(s2) != 1) return 64;
+
+    // 65-66: a fixed type promotes to itself ([conv.prom]/4): FixedLong
+    // holds long; Small holds unsigned char, never the narrowing bool.
+    std::variant<int, long> t(f7);
+    if (t.index() != 1 || std::get<long>(t) != 7) return 65;
+    std::variant<bool, unsigned char, Box> u(s9);
+    if (u.index() != 1 || std::get<unsigned char>(u) != 9) return 66;
+
+    // 67-70: a scoped enumeration converts implicitly to no integer type.
+    if (std::is_constructible_v<std::variant<int, long>, Scoped>) return 67;
+    if (std::is_constructible_v<std::variant<unsigned char, NoInt>, ScopedFixed>) return 68;
+    if (std::is_assignable_v<std::variant<int, long>&, Scoped>) return 69;
+    // ... but an alternative of exactly that type is held.
+    std::variant<int, Scoped> v(Scoped::a);
+    if (v.index() != 1) return 70;
+
+    // 71: the #1978 original — a string literal decays to `const char*`,
+    // which converts to std::string and not to int.
+    std::variant<int, std::string> w = "abc";
+    if (w.index() != 1 || std::get<std::string>(w) != "abc") return 71;
+    return 42;
+}

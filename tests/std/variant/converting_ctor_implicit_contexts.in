@@ -1,0 +1,71 @@
+// std::variant's converting constructor is not explicit, so every
+// copy-initialisation context reaches it ([variant.ctor]/14): a by-value,
+// const& and && parameter, a return statement (braced too), a container
+// element (push_back, an initializer list, emplace_back, a map's mapped
+// value through the converting assignment), an optional / pair of a
+// variant, a std::function's result and is_convertible. Each one holds
+// the alternative FUN(std::forward<T>(t)) selects.
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+using IS = std::variant<int, std::string>;
+using ID = std::variant<int, double>;
+
+int by_value(ID v) { return (int)v.index(); }
+int by_cref(const ID& v) { return (int)v.index(); }
+int by_rref(IS&& v) { return (int)v.index(); }
+int overloaded(IS) { return 1; }
+int overloaded(long) { return 2; }
+ID ret_int() { return 3; }
+ID ret_braced() { return {2.5}; }
+std::pair<ID, int> ret_pair() { return {1, 2}; }
+
+int main() {
+    // 50-54: parameters and returns.
+    if (by_value(1) != 0) return 50;
+    if (by_cref(2.0) != 1) return 51;
+    if (by_rref(std::string("a")) != 1) return 52;
+    if (ret_int().index() != 0 || ret_braced().index() != 1) return 53;
+    // int -> long (standard) beats int -> variant (user-defined).
+    if (overloaded(1) != 2) return 54;
+
+    // 55-58: containers.
+    std::vector<IS> v;
+    v.push_back(1);
+    v.push_back(std::string("b"));
+    if (v.size() != 2 || v[0].index() != 0 || v[1].index() != 1) return 55;
+    std::vector<IS> il{1, std::string("c"), 3};
+    if (il.size() != 3 || il[1].index() != 1 || std::get<int>(il[2]) != 3) return 56;
+    std::vector<ID> ev;
+    ev.emplace_back(1.5);
+    if (ev[0].index() != 1) return 57;
+    std::map<int, IS> m;
+    m[1] = 5;
+    m[2] = std::string("x");
+    if (m[1].index() != 0 || m[2].index() != 1 || std::get<std::string>(m[2]) != "x") return 58;
+
+    // 59-62: wrappers.
+    std::optional<ID> o = 1;
+    if (!o || o->index() != 0) return 59;
+    std::string s = "a";
+    std::optional<IS> os = s;
+    if (!os || os->index() != 1) return 60;
+    auto p = ret_pair();
+    if (p.first.index() != 0 || p.second != 2) return 61;
+    std::function<ID()> f = [] { return 1.5; };
+    if (f().index() != 1) return 62;
+
+    // 63-65: the trait view of the same conversions.
+    if (!std::is_convertible_v<std::string, IS>) return 63;
+    if (!std::is_convertible_v<double, ID>) return 64;
+    if (!std::is_convertible_v<const char*, std::variant<std::string, bool>>) return 65;
+    return 42;
+}

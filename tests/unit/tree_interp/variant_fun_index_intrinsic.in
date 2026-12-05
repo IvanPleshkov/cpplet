@@ -1,0 +1,67 @@
+// `__variant_fun_index(T, Types...)`: the index of the alternative T_j
+// that overload resolution selects for `FUN(std::forward<T>(t))` among
+// the imaginary functions FUN(T_i), one per alternative, where FUN(T_i)
+// takes part only if `T_i x[] = {std::forward<T>(t)};` is valid
+// ([variant.ctor]/14, [variant.assign]/11). The argument is never a
+// constant expression, so every [dcl.init.list]/7 "except where the
+// source is a constant expression" escape is closed. The answer is
+// sizeof...(Types) when no FUN is viable or the best one is ambiguous.
+// T = U& is an lvalue argument; T = U / U&& an xvalue.
+// Returns 42 when every check passes; a failing check returns its number.
+
+struct Box { Box() = default; Box(int) {} };
+struct Ex { Ex() = default; explicit Ex(int) {} };
+struct Base {};
+struct Derived : Base {};
+struct ToInt { operator int() const { return 1; } };
+struct ToDouble { operator double() const { return 1.5; } };
+struct S { int m; };
+enum Color { red = 3, green = 4 };          // values 0..7
+enum Byte { b0 = 0, b255 = 255 };           // values 0..255
+enum class Scoped { a };
+
+int main() {
+    // 50-53: an exact match, through an lvalue too; a promotion.
+    if (__variant_fun_index(int, int, double) != 0) return 50;
+    if (__variant_fun_index(int&, int, double) != 0) return 51;
+    if (__variant_fun_index(double, int, double) != 1) return 52;
+    if (__variant_fun_index(float, int, double) != 1) return 53;
+    // 54-55: a narrowing FUN is not considered (/7.3 int -> double,
+    // /7.4 long -> int), so the other one is held.
+    if (__variant_fun_index(int, double, long) != 1) return 54;
+    if (__variant_fun_index(long long, int, long long) != 1) return 55;
+    // 56-57: two integral conversions are ambiguous; an explicit
+    // constructor is no implicit conversion, and int -> double narrows.
+    if (__variant_fun_index(int, long, long long) != 2) return 56;
+    if (__variant_fun_index(int, Ex, double) != 2) return 57;
+    // 58-60: a converting constructor; a pointer to bool narrows (/7.5,
+    // P1957); derived-to-base is a conversion of class type.
+    if (__variant_fun_index(int, Box, double) != 0) return 58;
+    if (__variant_fun_index(const char*, bool, Box) != 2) return 59;
+    if (__variant_fun_index(Derived&, int, Base) != 1) return 60;
+    // 61-64: an unscoped enumeration has the values of [dcl.enum]/8.
+    // Color (0..7) does not fit bool; Byte (0..255) fits unsigned char but
+    // is a conversion there and to long alike, so that pair is ambiguous.
+    // clang (libc++ / libstdc++) answers 1 for 62 and 63: it measures an
+    // unfixed enumeration by its underlying type, so unsigned char
+    // narrows; gcc agrees with the standard.
+    if (__variant_fun_index(Color, bool, int, Box) != 1) return 61;
+    if (__variant_fun_index(Byte, unsigned char, Box) != 0) return 62;
+    if (__variant_fun_index(Byte, unsigned char, long) != 2) return 63;
+    if (__variant_fun_index(Scoped, int, long) != 2) return 64;
+    // 65-66: an array argument decays; bool to bool is exact.
+    if (__variant_fun_index(const char(&)[4], const char*, Box) != 0) return 65;
+    if (__variant_fun_index(bool, bool, int) != 0) return 66;
+    // 67-69: nullptr converts to a pointer, not to bool by copy-list
+    // initialisation; a pointer to member to bool narrows.
+    if (__variant_fun_index(decltype(nullptr), bool, int*) != 1) return 67;
+    if (__variant_fun_index(int S::*, bool, int S::*) != 1) return 68;
+    if (__variant_fun_index(int S::*, bool) != 1) return 69;
+    // 70-71: a conversion FUNCTION's result is what may narrow:
+    // ToDouble -> double -> int narrows, ToInt -> int -> long does not.
+    if (__variant_fun_index(ToDouble, int) != 1) return 70;
+    if (__variant_fun_index(ToInt, long) != 0) return 71;
+    // 72: the answer is a constant of type size_t.
+    static_assert(__variant_fun_index(int, double, int) == 1);
+    return 42;
+}

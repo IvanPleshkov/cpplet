@@ -1,0 +1,38 @@
+// std::variant converting constructor for a source with no viable
+// FUN(T_i), or an ambiguous best one, asked through a requires-expression
+// instead of a trait: [variant.ctor]/14 takes the constructor out of
+// overload resolution, so `V(e)` and `V{e}` have no viable constructor
+// and the requirement is not satisfied ([expr.prim.req.simple]/1). The
+// trait answers are converting_ctor_enum_not_viable.
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <variant>
+
+struct NoInt {};
+
+enum Wide { w0 = 0, w256 = 256 };           // unfixed: values 0..511
+enum Byte { b0 = 0, b255 = 255 };           // unfixed: values 0..255
+
+template<class V, class E>
+constexpr bool paren_init = requires(E e) { V(e); };
+template<class V, class E>
+constexpr bool brace_init = requires(E e) { V{e}; };
+
+int main() {
+    // 50-51: the controls — FUN(unsigned char) is viable for Byte, whose
+    // values 0..255 fit ([dcl.enum]/8). clang returns 50: it measures an
+    // unfixed enumeration by its underlying type, under which the
+    // conversion narrows.
+    if (!paren_init<std::variant<unsigned char, NoInt>, Byte>) return 50;
+    if (!brace_init<std::variant<unsigned char, NoInt>, Byte>) return 51;
+
+    // 52-53: no FUN is viable for Wide (0..511 does not fit unsigned char).
+    if (paren_init<std::variant<unsigned char, NoInt>, Wide>) return 52;
+    if (brace_init<std::variant<unsigned char, NoInt>, Wide>) return 53;
+
+    // 54: FUN(unsigned char) and FUN(long) are ambiguous for Byte.
+    // clang: index 1 (unsigned char narrows under its reading); standard:
+    // ill-formed (gcc agrees).
+    if (paren_init<std::variant<unsigned char, long>, Byte>) return 54;
+    return 42;
+}

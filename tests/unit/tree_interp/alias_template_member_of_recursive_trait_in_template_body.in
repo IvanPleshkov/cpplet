@@ -1,0 +1,50 @@
+// An alias template whose body names a MEMBER of a class template
+// specialisation (`second_t<Ts...>` = `typename nth<1, Ts...>::type`)
+// names that member of the instance, so the class is needed complete
+// wherever the alias is used ([temp.inst]/2) — here only in template
+// bodies: a function template, a member function template, and a
+// constructor template instantiated while lowering a conversion
+// (`p = v` through `P(T&&)`), whose body is drained late. Each recursion
+// step of `nth` is one more specialisation nothing else requests. (A
+// non-type argument whose value is not known, `cond<en<T>::value, …>`,
+// requests nothing: overload_param_alias_template_ranks_as_reduced_type.)
+// Returns 42 when every check passes; a failing check returns its number.
+
+template<unsigned long I, class Head, class... Tail>
+struct nth { using type = typename nth<I - 1, Tail...>::type; };
+template<class Head, class... Tail>
+struct nth<0, Head, Tail...> { using type = Head; };
+template<class... Ts> using second_t = typename nth<1, Ts...>::type;
+template<class... Ts> using third_t = typename nth<2, Ts...>::type;
+
+template<class... Ts> int f() { using J = second_t<Ts...>; return sizeof(J); }
+template<class... Ts> int g() { third_t<Ts...> x{}; return sizeof(x); }
+
+template<class... Ts> struct M {
+    template<class T> int h(T) { using J = third_t<Ts...>; return sizeof(J); }
+};
+
+struct Vec { int n = 3; };
+struct Box { int n = 0; Box() = default; Box(const Vec& v) : n(v.n + 10) {} };
+template<class... Ts> struct P {
+    int k = -1;
+    P() = default;
+    P(const P&) = default;
+    P& operator=(const P&) = default;
+    template<class T> P(T&& t) {
+        using J = third_t<Ts...>;
+        J x = static_cast<T&&>(t);
+        k = x.n;
+    }
+};
+
+int main() {
+    if (f<char, double>() != 8) return 50;
+    if (g<char, short, double>() != 8) return 51;
+    if (M<char, short, int>{}.h(1) != 4) return 52;
+    Vec v;
+    P<char, int, Box> p;
+    p = v;                       // P(Vec&) builds the temporary
+    if (p.k != 13) return 53;
+    return 42;
+}

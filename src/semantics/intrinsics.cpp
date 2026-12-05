@@ -8,6 +8,7 @@
 #include "ir/softfloat.h"
 #include "semantics/aggregate.h"
 #include "semantics/builtin_kinds.h"
+#include "semantics/constraint.h"
 #include "semantics/bind_capture_types.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -998,6 +999,11 @@ bool declares_virtual_base(const Declaration* d) {
 enum class CopyOperation { CopyCtor, MoveCtor, CopyAssign, MoveAssign, Dtor };
 struct CopyOperationState {
     bool declared = false;
+    // False for a user-declared member whose requires-clause is decided
+    // false: it still SUPPRESSES the implicit members ([class.copy.ctor]/6
+    // and /8, [class.copy.assign]/2 and /4), but it is never viable
+    // ([over.match.viable]/3) and so never eligible ([special]/6).
+    bool viable = true;
     bool eligible = true;
     bool trivial = true;
     bool defaulted = true;
@@ -1099,12 +1105,28 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             || fn->is_volatile_method || fn->punct_id == PunctuatorId::Amp
             || fn->punct_id == PunctuatorId::LogicalAnd)
             result.assignment_proof_known = false;
-        for (const auto& part : fn->children)
-            if (part && part->kind == NodeKind::RequiresClause)
-                result.assignment_proof_known = false;
+        // A trailing requires-clause the class makes false takes the
+        // member out of overload resolution ([over.match.viable]/3), so it
+        // is never the selected candidate: `operator=(const C&) requires P`
+        // beside its deleted complement `requires (!P) = delete` is one
+        // usable operator, never an ambiguous pair. It is still
+        // USER-DECLARED, so it keeps suppressing the implicit copy and move
+        // members, and it is not eligible for triviality ([special]/6,
+        // [class.prop]/1). Only a clause decided false does this; an
+        // undecided one (a template primary's own, still dependent) leaves
+        // the member viable, as before.
+        bool constraint_false = false;
+        for (const auto& part : fn->children) {
+            if (!part || part->kind != NodeKind::RequiresClause) continue;
+            result.assignment_proof_known = false;
+            if (part->children.empty() || !part->children[0]) continue;
+            const ConstraintResult cr = evaluate_constraint(*part->children[0], {}, {}, st, scope);
+            if (!cr.satisfied && !cr.undecided) constraint_false = true;
+        }
         CopyOperationState state;
         state.declared = true;
-        state.eligible = !fn->is_deleted;
+        state.viable = !constraint_false;
+        state.eligible = !fn->is_deleted && state.viable;
         state.trivial = state.defaulted = fn->is_defaulted;
         state.access = access;
         state.parameter_cv = parameter_cv;
@@ -1155,6 +1177,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 const CopyOperationState* selected = nullptr;
                 bool ambiguous = false;
                 auto consider = [&](const CopyOperationState& candidate, bool rvalue) {
+                    if (!candidate.viable) return;
                     if (!candidate.by_value && (source_cv & ~candidate.parameter_cv)) return;
                     if (assign && (member_cv & ~candidate.object_cv)) return;
                     if (rvalue && !candidate.by_value && (candidate.parameter_cv != 1u)) return;
@@ -1185,6 +1208,19 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         subobjects.push_back({copyability_state(base, st, depth + 1), true, 0});
     std::vector<DataMember> members;
     collect_data_members(*body, members);
+    // [expr.prim.lambda.closure]: a closure type with captures has a
+    // DELETED copy assignment operator and no move assignment operator;
+    // a captureless one has defaulted ones. The lowered class declares
+    // neither, so both implicit entries are refused here. A closure
+    // "has captures" when its class holds a capture field — the rule the
+    // lowering's implicit-member synthesis applies too
+    // (ir/lower_collect.cpp `capturing_closure`, which a USE reaches
+    // through ir/lower_operators.cpp `refuse_deleted_assign`).
+    if (cls->ast_node && is_closure_class_decl(*cls->ast_node) && !members.empty()) {
+        for (CopyOperation op : {CopyOperation::CopyAssign, CopyOperation::MoveAssign})
+            for (auto& state : result.operations[index(op)])
+                if (!state.declared) state.eligible = false;
+    }
     for (const DataMember& member : members) {
         if (!member.decl || member.decl->children.empty()) { result.known = false; continue; }
         const Node* type = peel_type_alias_chain(member.decl->children[0].get(), st, scope, st.instance_registry());
@@ -3920,6 +3956,40 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         return make_bool_lit(*fits, call);
     }
+    // `__variant_fun_index(T, T_0, ..., T_n-1)` — the index of the
+    // alternative std::variant's converting constructor / assignment
+    // holds for a forwarding-reference argument deduced as T
+    // ([variant.ctor]/14, [variant.assign]/11: overload resolution over
+    // the imaginary FUN(T_i), a narrowing T_i not considered), or n when
+    // FUN(std::forward<T>(t)) is ill-formed — no FUN is viable, or the
+    // best one is ambiguous. One fold per (T, variant) instead of an
+    // overload set instantiated as classes, and the "ill-formed" answer
+    // is a plain value a constraint can test. Stays a call while a fact
+    // it needs does not fold (overload.cpp `variant_fun_select`).
+    if (name == "__variant_fun_index") {
+        if (args.children.empty() || !args.children[0]) {
+            if (!diagnostics) return nullptr;
+            DiagnosticLocation loc;
+            loc.line = static_cast<std::uint32_t>(call.start_loc.line);
+            loc.column = static_cast<std::uint32_t>(call.start_loc.column);
+            diagnostics->error(loc, "'__variant_fun_index' takes a source "
+                                    "type and the alternative types");
+            return nullptr;
+        }
+        std::vector<const Node*> alternatives;
+        for (std::size_t k = 1; k < args.children.size(); ++k) {
+            if (!args.children[k]) return nullptr;
+            alternatives.push_back(args.children[k].get());
+        }
+        const VariantFunSelection sel = variant_fun_select(
+            *args.children[0], alternatives, st, scope);
+        if (sel.kind == VariantFunSelection::Kind::Undecided) return nullptr;
+        const std::size_t index = sel.kind == VariantFunSelection::Kind::Selected
+            ? sel.index : alternatives.size();
+        NodePtr lit = make_int_lit(static_cast<std::int64_t>(index), call);
+        semantics::stamp_int_literal_kind(*lit, st.target_info().size_type);
+        return lit;
+    }
     if (name == "__is_final") {
         return make_bool_lit(classify_arg0().is_final, call);
     }
@@ -4137,10 +4207,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         const bool trivial = (name == "__is_trivially_assignable");
         const bool nothrow = (name == "__is_nothrow_assignable");
-        return make_bool_lit(
-            can_assign_type(*args.children[0], *args.children[1], st,
-                             nullptr, trivial, nothrow),
-            call);
+        bool undecided = false;
+        const bool value = can_assign_type(*args.children[0],
+            *args.children[1], st, enclosing_scope, trivial, nothrow,
+            t_final_fold ? nullptr : &undecided);
+        return undecided ? nullptr : make_bool_lit(value, call);
     }
     if (name == "__has_unique_object_representations") {
         // [meta.unary.prop]/9: floating-point types and types
@@ -5335,6 +5406,29 @@ ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* c
         for (const auto& op : overloads) suppress_move |= op.declared;
     const auto& move = state.operations[index(CopyOperation::MoveAssign)].front();
     result.move_present = !suppress_move && move.eligible;
+    return result;
+}
+
+AssignmentOperatorFacts assignment_operator_facts(const Declaration* cls, SymbolTable& st) {
+    AssignmentOperatorFacts result;
+    if (!cls || cls->is_template || cls->is_dependent) return result;
+    const auto state = copyability_state(cls, st, 0);
+    if (!state.known) return result;
+    const auto index = [](CopyOperation op) { return static_cast<std::size_t>(op); };
+    const auto& copies = state.operations[index(CopyOperation::CopyAssign)];
+    const auto& moves = state.operations[index(CopyOperation::MoveAssign)];
+    if (copies.empty() || moves.empty()) return result;
+    result.known = true;
+    const auto& copy = copies.front();
+    result.implicit_copy_declared = !copy.declared;
+    result.implicit_copy_const = (copy.parameter_cv & 1u) != 0;
+    result.implicit_copy_deleted = !copy.declared && !copy.eligible;
+    const auto& move = moves.front();
+    result.implicit_move_usable = !move.declared && move.eligible;
+    for (const auto& op : copies)
+        if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_copy_deleted = true;
+    for (const auto& op : moves)
+        if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_move_deleted = true;
     return result;
 }
 

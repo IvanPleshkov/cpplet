@@ -2897,6 +2897,149 @@ bool names_type_alias(const Node& n) {
     return false;
 }
 
+// A NON-TYPE template argument the alias substitution made concrete
+// that is a compiler-intrinsic call (`nth<__variant_fun_index(T, Ts...),
+// Ts...>::type` with T and Ts bound) is folded to its literal here, the
+// value its slot holds, so the member reduction below can pick the
+// specialisation by it (`try_reduce_alias_template_id_impl`), and the
+// request scan below can key the class instance it names. Left a call,
+// the pick saw no value and the alias did not reduce wherever no
+// earlier pass had folded the call — in a constraint or a trait probe
+// (`is_assignable_v<alias<T>&, T>`) it read as "no such type". A call
+// with no answer yet stays a call.
+void fold_intrinsic_template_args(Node& n, SymbolTable& st) {
+    for (auto& c : n.children) {
+        if (!c) continue;
+        if (n.kind == NodeKind::TemplateArgList && c->kind == NodeKind::CallExpr
+            && !c->children.empty() && c->children[0]
+            && c->children[0]->kind == NodeKind::NameRef
+            && c->children[0]->text.substr(0, 2) == "__") {
+            NodePtr folded = semantics::try_fold_intrinsic_call(*c, st);
+            if (folded && (folded->kind == NodeKind::IntegerLit
+                           || folded->kind == NodeKind::BoolLit)) {
+                c = std::move(folded);
+                continue;
+            }
+        }
+        fold_intrinsic_template_args(*c, st);
+    }
+}
+
+// True when `type` names a member of a class template specialisation
+// (`typename nth<I - 1, Tail...>::type`) or an alias template
+// (`rc_t<Tail...>`) — a type the specialisation pick cannot read off
+// the member's declaration alone.
+bool type_names_specialisation_member(const Node& type) {
+    if (type.kind == NodeKind::QualifiedName && !type.children.empty()
+        && type.children[0]
+        && type.children[0]->kind == NodeKind::TemplateId) {
+        return true;
+    }
+    if (type.kind == NodeKind::TemplateId
+        && template_id_names_alias_template(type)) {
+        return true;
+    }
+    for (const auto& c : type.children) {
+        if (c && type_names_specialisation_member(*c)) return true;
+    }
+    return false;
+}
+
+// True when the class template the template-id `qualifier` names —
+// its primary or any of its specialisations — declares member `member`
+// as a type that is itself a member of another specialisation: the
+// chained trait `nth<I, Ts...>::type = typename nth<I - 1, …>::type`.
+// A member written as a plain type (`remove_cv<const T>::type = T`) is
+// not.
+bool member_type_is_chained(const Node& qualifier, const Node& member,
+                            const SymbolTable& st) {
+    if (member.kind != NodeKind::NameRef || qualifier.children.empty()
+        || !qualifier.children[0]) {
+        return false;
+    }
+    const Node* head = qualifier.children[0].get();
+    const Declaration* primary = head->resolved_decl;
+    if (!primary && head->kind == NodeKind::QualifiedName
+        && !head->children.empty() && head->children.back()) {
+        primary = head->children.back()->resolved_decl;
+    }
+    if (!primary) return false;
+    auto declares_chained = [&](const Node* decl) {
+        if (decl && decl->kind == NodeKind::TemplateDecl) {
+            decl = template_wrapped_decl(*decl);
+        }
+        if (!decl || decl->kind != NodeKind::ClassDecl) return false;
+        for (const auto& body : decl->children) {
+            if (!body || body->kind != NodeKind::ClassBody) continue;
+            for (const auto& m : body->children) {
+                if (!m) continue;
+                const Node* name = nullptr;
+                const Node* type = nullptr;
+                if (m->kind == NodeKind::UsingAliasDecl
+                    && m->children.size() >= 2) {
+                    name = m->children[0].get();
+                    type = m->children[1].get();
+                } else if (m->kind == NodeKind::TypedefDecl
+                           && m->children.size() >= 2) {
+                    name = m->children.back().get();
+                    type = m->children[0].get();
+                }
+                if (name && type && name->kind == NodeKind::NameRef
+                    && name->text == member.text
+                    && type_names_specialisation_member(*type)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    if (declares_chained(primary->ast_node)) return true;
+    for (const Declaration* spec : st.specializations_of(primary)) {
+        if (spec && declares_chained(spec->ast_node)) return true;
+    }
+    return false;
+}
+
+// True when every NON-TYPE argument of the class template-id `tid` is
+// a value — a literal — so the request names the specialisation the
+// pick chooses. An argument still spelled as an expression
+// (`cond<en<long>::value, …>`, a C++03 `enum { value }` trait whose value
+// the evaluation above does not trust) would key a decoy instance whose
+// pick reads the primary for every argument (#2172 round 2).
+bool nttp_args_are_values(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return false;
+    }
+    const Node* head = tid.children[0].get();
+    if (head->kind == NodeKind::QualifiedName && !head->children.empty())
+        head = head->children.back().get();
+    const Declaration* d = head ? head->resolved_decl : nullptr;
+    const Node* tdecl = d ? d->template_decl_node : nullptr;
+    if (!tdecl || tdecl->kind != NodeKind::TemplateDecl
+        || tdecl->children.empty() || !tdecl->children[0]
+        || tdecl->children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const auto& params = tdecl->children[0]->children;
+    const auto& args = tid.children[1]->children;
+    std::size_t pi = 0;
+    for (const auto& a : args) {
+        if (!a) return false;
+        if (pi >= params.size() || !params[pi]) return false;
+        const Node& prm = *params[pi];
+        if (prm.kind == NodeKind::TemplateNonTypeParam
+            && a->kind != NodeKind::IntegerLit
+            && a->kind != NodeKind::BoolLit
+            && a->kind != NodeKind::CharLit) {
+            return false;
+        }
+        if (!prm.is_pack) ++pi;
+    }
+    return true;
+}
+
 void collect_decltype_operands(const Node& n,
                                std::vector<const Node*>& out) {
     if (n.kind == NodeKind::DecltypeExpr) {
@@ -3241,8 +3384,40 @@ void scan_for_requests(const Node& n,
                         body_node && !whole_body
                         && subtree_has_decltype(*body_node)
                         && !names_type_alias(*n.children[1]);
-                    if (whole_body || decltype_operands) {
-                        const Node& body = *body_node;
+                    // A body naming a MEMBER of a class template
+                    // specialisation, `typename nth<I, Ts...>::type`,
+                    // names that member of the instance, so the class
+                    // itself is needed complete ([temp.inst]/2) wherever
+                    // the alias is used — a block-scope `using J =
+                    // second_t<Ts...>;` in a function template body is
+                    // reached by no other request, and the type did not
+                    // lower ("sizeof: type unresolved") unless the same
+                    // instance was requested elsewhere. Only the
+                    // qualifying class template-id is scanned, never the
+                    // member chain behind it (CB-29 above), and only when
+                    // that member is itself declared as another
+                    // specialisation's member (`member_type_is_chained`):
+                    // a member written as a plain type
+                    // (`remove_cv_t<const int>`) lowers from the pick
+                    // alone, and requesting every class a trait alias
+                    // names cost a whole extra resolve round on a
+                    // std/string compile.
+                    const Node* member_qualifier =
+                        (body_node && !whole_body && !decltype_operands
+                         && body_node->kind == NodeKind::QualifiedName
+                         && body_node->children.size() == 2
+                         && body_node->children[0]
+                         && body_node->children[0]->kind
+                                == NodeKind::TemplateId
+                         && !template_id_names_alias_template(
+                                *body_node->children[0])
+                         && member_type_is_chained(
+                                *body_node->children[0],
+                                *body_node->children[1], st))
+                            ? body_node->children[0].get() : nullptr;
+                    if (whole_body || decltype_operands || member_qualifier) {
+                        const Node& body =
+                            member_qualifier ? *member_qualifier : *body_node;
                         SubstitutionMap mapping;
                         SubstitutionPackMap pack_map;
                         if (build_mapping(tdecl, n, mapping, pack_map, st)) {
@@ -3251,14 +3426,18 @@ void scan_for_requests(const Node& n,
                             if (sub.ok && sub.tree && expanded_storage) {
                                 // #2171 (N1) — the request is keyed by
                                 // the VALUES the pick chooses by.
-                                if (whole_body) {
+                                if (whole_body || member_qualifier) {
+                                    fold_intrinsic_template_args(*sub.tree, st);
                                     semantics::evaluate_nttp_args_for_key_in(
                                         *sub.tree, st);
                                 }
                                 const Node* expanded = sub.tree.get();
                                 expanded_storage->push_back(std::move(sub.tree));
                                 std::vector<const Node*> roots;
-                                if (whole_body) {
+                                if (member_qualifier
+                                    && !nttp_args_are_values(*expanded)) {
+                                    // keyed by no value: no request
+                                } else if (whole_body || member_qualifier) {
                                     roots.push_back(expanded);
                                 } else {
                                     collect_decltype_operands(*expanded,
@@ -4829,6 +5008,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     if (d->owning_scope) {
         bind_zero_arg_calls_at_definition(*sub.tree, d->owning_scope, st);
     }
+    fold_intrinsic_template_args(*sub.tree, st);
     // Reduce qname-member shapes: the typical alias-template
     // body is `typename Cls<T>::type` and the substituted result
     // is `typename Cls<concrete>::type`, which
@@ -10119,6 +10299,17 @@ void drain_pending_instances(SymbolTable& st,
     }
     const std::unordered_map<std::string_view, const Node*>& templates =
         cache.templates;
+    // An alias-template id in a late instance's body requests what its
+    // alias denotes, as in `instantiate_all` — a constructor template
+    // instantiated while lowering a conversion (`p = v` through
+    // `variant(T&&)`) is drained only here, and its block-scope
+    // `using J = alt_t<T, Ts...>;` named an instance nothing requested.
+    // The index is empty: a head in an instance body is pinned to its
+    // alias template (#1496), which is all the expansion needs, and the
+    // root's index is not rebuilt per drain (see the cache above). The
+    // expansions live as long as the queue that points into them.
+    const std::unordered_map<std::string_view, const Node*> no_alias_index;
+    std::vector<NodePtr> alias_expanded_storage;
     std::deque<Request> queue;
     // Seed: every registered instance whose body still has
     // unscanned nested TemplateIds. Restricted to fn-shape trees
@@ -10140,7 +10331,8 @@ void drain_pending_instances(SymbolTable& st,
             || k == NodeKind::DtorDecl;
         if (!is_fn_shape) continue;
         entry->scan_done = true;
-        scan_for_requests(*entry->tree, templates, depth + 1, queue, st);
+        scan_for_requests(*entry->tree, templates, depth + 1, queue, st,
+                          &no_alias_index, &alias_expanded_storage);
     }
     // #2141 — requests a previous pass could not key yet.
     for (auto& d : registry.deferred_requests()) {
@@ -10209,7 +10401,8 @@ void drain_pending_instances(SymbolTable& st,
         if (!sub || sub->pruned) continue;
         if (sub->scan_done) continue;
         sub->scan_done = true;
-        scan_for_requests(*sub->tree, templates, req.depth + 1, queue, st);
+        scan_for_requests(*sub->tree, templates, req.depth + 1, queue, st,
+                          &no_alias_index, &alias_expanded_storage);
     }
 }
 

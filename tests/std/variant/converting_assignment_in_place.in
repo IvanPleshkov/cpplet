@@ -1,0 +1,58 @@
+// std::variant's converting assignment `operator=(T&&)`
+// ([variant.assign]/11-13). It selects T_j as the converting constructor
+// does, and:
+//   /13.1 if *this already holds T_j, assigns std::forward<T>(t) to the
+//         held value — T_j's own `operator=`, no construction;
+//   /13.2-3 otherwise T_j is constructed from std::forward<T>(t) and held.
+// It is a better match than the copy / move assignment through the
+// converting constructor, so `v = 5` reaches it. `is_assignable` of the
+// variant answers the same question.
+// Returns 42 when every check passes; a failing check returns its number.
+
+#include <string>
+#include <type_traits>
+#include <variant>
+
+struct Cnt {
+    static int ctor, assign;
+    int n = 0;
+    Cnt() = default;
+    Cnt(int k) : n(k) { ++ctor; }
+    Cnt& operator=(int k) { n = k + 100; ++assign; return *this; }
+    Cnt(const Cnt&) = default;
+    Cnt& operator=(const Cnt&) = default;
+};
+int Cnt::ctor = 0;
+int Cnt::assign = 0;
+
+int main() {
+    // 50-53: Cnt is held (the default alternative): /13.1 assigns in place.
+    std::variant<Cnt, std::string> v;
+    v = 5;
+    if (v.index() != 0) return 50;
+    if (std::get<0>(v).n != 105) return 51;
+    if (Cnt::assign != 1) return 52;
+    if (Cnt::ctor != 0) return 53;
+
+    // 54-56: a string is held: /13.2 constructs Cnt from the int.
+    std::variant<Cnt, std::string> w(std::string("s"));
+    w = 7;
+    if (w.index() != 0) return 54;
+    if (std::get<0>(w).n != 7) return 55;
+    if (Cnt::ctor != 1 || Cnt::assign != 1) return 56;
+
+    // 57-58: the selection is FUN's: int -> double narrows, so Cnt is the
+    // only candidate; a double source selects double.
+    std::variant<Cnt, double> d(1.5);
+    d = 9;
+    if (d.index() != 0 || std::get<0>(d).n != 9) return 57;
+    d = 2.5;
+    if (d.index() != 1 || std::get<1>(d) != 2.5) return 58;
+
+    // 59-62: the traits.
+    if (!std::is_assignable_v<std::variant<Cnt, std::string>&, int>) return 59;
+    if (!std::is_assignable_v<std::variant<int, double>&, float>) return 60;
+    if (!std::is_assignable_v<std::variant<std::string, bool>&, const char*>) return 61;
+    if (std::is_assignable_v<std::variant<long, long long>&, int>) return 62;   // ambiguous
+    return 42;
+}

@@ -1,0 +1,54 @@
+// A compiler intrinsic with an integral answer, written as an operand of a
+// constraint (`__variant_fun_index(T, Ts...) < sizeof...(Ts)`) or as a
+// non-type argument inside an alias template (`nth<__variant_fun_index(T,
+// Ts...), Ts...>::type`), is folded once its arguments are concrete, so
+// the constraint decides and the alias reduces — in a member template of
+// a class template whose pack the class binds, too. Here the converting
+// `operator=(T&&)` must win over the copy assignment reached through the
+// converting constructor ([over.match.best]: an exact reference binding
+// beats a user-defined conversion), and its body runs (k = 2).
+// Returns 42 when every check passes; a failing check returns its number.
+
+template<unsigned long I, class Head, class... Tail>
+struct nth { using type = typename nth<I - 1, Tail...>::type; };
+template<class Head, class... Tail>
+struct nth<0, Head, Tail...> { using type = Head; };
+template<class T, class... Ts>
+using alt_t = typename nth<__variant_fun_index(T, Ts...), Ts...>::type;
+
+struct Cnt { int n = 0; Cnt() = default; Cnt(int k) : n(k) {}
+             Cnt& operator=(int k) { n = k + 100; return *this; } };
+
+template<class... Ts> struct V {
+    int k = 0;
+    int held = -1;
+    V() = default;
+    V(const V&) = default;
+    V& operator=(const V& o) { k = 3; held = o.held; return *this; }
+    template<class T>
+        requires (__variant_fun_index(T, Ts...) < sizeof...(Ts))
+    V(T&&) { k = 1; held = (int)__variant_fun_index(T, Ts...); }
+    template<class T>
+        requires (__variant_fun_index(T, Ts...) < sizeof...(Ts))
+              && (__is_assignable(alt_t<T, Ts...>&, T))
+    V& operator=(T&&) { k = 2; held = (int)__variant_fun_index(T, Ts...); return *this; }
+};
+
+template<class T, class... Ts>
+concept has_fun = (__variant_fun_index(T, Ts...) < sizeof...(Ts));
+
+int main() {
+    V<Cnt, double> v;
+    v = 5;                                        // int -> double narrows
+    if (v.k != 2 || v.held != 0) return 50;
+    v = 2.5;
+    if (v.k != 2 || v.held != 1) return 51;
+    V<Cnt, double> w(7);
+    if (w.k != 1 || w.held != 0) return 52;
+    alt_t<int, Cnt, double> c;                    // Cnt
+    c = 4;
+    if (c.n != 104) return 53;
+    if (has_fun<int, long, long long>) return 54;   // ambiguous
+    if (!has_fun<int, long, int>) return 55;
+    return 42;
+}

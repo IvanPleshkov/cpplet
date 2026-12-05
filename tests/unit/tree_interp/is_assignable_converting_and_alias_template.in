@@ -1,0 +1,48 @@
+// `__is_assignable(T, U)` is "`declval<T>() = declval<U>()` is
+// well-formed" ([meta.unary.prop]). For a class T that includes its copy /
+// move assignment taking a U through an implicit conversion — a converting
+// constructor of T ([over.best.ics]/4 does not exclude it here) — and not
+// through an explicit one. An alias-template id the substitution made
+// concrete names the type its alias denotes, in a constraint too. And
+// `__is_constructible` of a pointer to member from one is a scalar copy.
+// Returns 42 when every check passes; a failing check returns its number.
+
+template<unsigned long I, class Head, class... Tail>
+struct nth { using type = typename nth<I - 1, Tail...>::type; };
+template<class Head, class... Tail>
+struct nth<0, Head, Tail...> { using type = Head; };
+template<class... Ts> using head_t = typename nth<0, Ts...>::type;
+
+struct B { int n = 0; B() = default; B(int k) : n(k) {} };
+struct C { int n = 0; C() = default; C(int k) : n(k) {}
+           C& operator=(const C& o) { n = o.n; return *this; } };
+struct D { int n = 0; D() = default; explicit D(int k) : n(k) {} };
+template<class T> struct TB { T n{}; TB() = default; TB(int k) : n(k) {} };
+struct Cnt { int n = 0; Cnt& operator=(int k) { n = k; return *this; } };
+struct S { int m; };
+
+template<class... Ts> struct V {
+    template<class T> requires (__is_assignable(head_t<Ts...>&, T))
+    static int d(T&&) { return 1; }
+    static int d(...) { return 2; }
+};
+template<class T> requires (__is_assignable(head_t<Cnt, T>&, T))
+int f(T&&) { return 1; }
+int f(...) { return 2; }
+
+int main() {
+    // 50-53: the implicit and a user-declared copy assignment, through a
+    // converting constructor; never through an explicit one.
+    if (!__is_assignable(B&, int)) return 50;
+    if (!__is_assignable(C&, int)) return 51;
+    if (__is_assignable(D&, int)) return 52;
+    if (!__is_assignable(TB<long>&, int)) return 53;
+    // 54-55: `head_t<Ts...>&` in a member template's constraint, with the
+    // class's pack bound, and `head_t<Cnt, T>&` in a function template's.
+    if (V<Cnt, double>::d(5) != 1) return 54;
+    if (f(5) != 1) return 55;
+    // 56-57: a pointer to member is a scalar type ([basic.types.general]/9).
+    if (!__is_constructible(int S::*, int S::*&)) return 56;
+    if (!__is_constructible(int S::*, int S::*)) return 57;
+    return 42;
+}

@@ -1,0 +1,39 @@
+// __is_assignable of a class whose subobjects the special-member analysis
+// cannot see through: a base written as a template-id (the scope builder
+// records the primary template, so its `T v` is not resolved) and a
+// member of `decltype(...)` or `__int128` type. The implicit copy / move
+// assignment of such a class is read from the class's own operators —
+// declared and usable — so each answer below stays true, as the
+// standard gives it for these classes. Every expectation is what
+// clang 17 gives.
+template<class T> struct Box { T v; };
+struct N9 : Box<int> { int z; };
+struct N2 : Box<int>, Box<double> { };
+template<class T> struct Crtp { T* self; };
+struct UsesCrtp : Crtp<UsesCrtp> { int k; };
+struct NP { decltype(nullptr) p; int k; };
+struct DI { decltype(0) a; decltype(1.0) b; decltype('a') c; };
+struct I128 { __int128 a; unsigned __int128 b; };
+// A converting constructor: the implicit move assignment is reached
+// from an `int` too.
+struct NC : Box<int> { NC(int) {} };
+
+int main() {
+    if (!__is_assignable(N9&, const N9&)) return 50;
+    if (!__is_assignable(N9&, N9&&)) return 51;
+    if (!__is_assignable(N2&, const N2&)) return 52;
+    if (!__is_assignable(UsesCrtp&, UsesCrtp&&)) return 53;
+    if (!__is_assignable(NP&, const NP&)) return 54;
+    if (!__is_assignable(NP&, NP&&)) return 55;
+    if (!__is_assignable(DI&, const DI&)) return 56;
+    if (!__is_assignable(I128&, const I128&)) return 57;
+    if (!__is_assignable(I128&, I128&&)) return 58;
+    if (!__is_assignable(NC&, int)) return 59;
+    if (!__is_trivially_assignable(N9&, const N9&)) return 60;
+    if (!__is_nothrow_assignable(N9&, N9&&)) return 61;
+    if (!__is_nothrow_assignable(NP&, NP&&)) return 62;
+    if (__is_assignable(const N9&, const N9&)) return 63;
+    N9 a, b; b.v = 3; b.z = 4; a = b;
+    if (a.v != 3 || a.z != 4) return 64;
+    return 42;
+}

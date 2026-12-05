@@ -43,16 +43,8 @@ template<class... Types> class variant;
 //
 // Supported subset restrictions (all deliberate, all loud when hit):
 // - Alternatives must be distinct, default-constructible, copyable
-//   types; the by-value converting ctor matches an alternative's type
-//   EXACTLY (no implicit-conversion ranking across alternatives —
-//   [variant.ctor]/14 for other sources is BLOCKED, see that ctor).
-// - No converting `operator=(T&&)` member: a forwarding/templated
-//   assign steals `variant = variant` from the copy-assign (CB-198
-//   picker rank bug, see a09d620). `v = alt_value` still works and
-//   switches the arm — the scalar/class operand converts to a
-//   `variant` temporary through the converting CTOR below and the
-//   copy-assign takes it from there ([over.match.copy]); #776 fixed
-//   the lowering that used to drop that conversion on the floor.
+//   types. The converting constructor and assignment select the
+//   alternative by [variant.ctor]/14's FUN(T_i) (see the constructor).
 // - rvalue-variant `get` overloads stay stubbed: returning through a
 //   static_cast-to-reference yields zero today (#347-family).
 namespace __variant_detail {
@@ -183,6 +175,33 @@ struct veq<Head, Tail...> {
     }
 };
 
+// The type of the I-th alternative, named before `variant` itself so
+// its members can use it (variant_alternative is declared after it).
+template<size_t I, class Head, class... Tail>
+struct nth { using type = typename nth<I - 1, Tail...>::type; };
+template<class Head, class... Tail>
+struct nth<0, Head, Tail...> { using type = Head; };
+
+// [variant.ctor]/14, [variant.assign]/11: the converting constructor /
+// assignment holds the alternative T_j that overload resolution picks
+// among imaginary functions FUN(T_i), one per alternative, where FUN(T_i)
+// is considered only if `T_i x[] = {std::forward<T>(t)};` is valid (no
+// narrowing, [dcl.init.list]/7 — P0608, P1957: a pointer to bool
+// narrows; the values of an unscoped enumeration are [dcl.enum]/8's).
+// The compiler runs that overload resolution with its own ranker:
+// `__variant_fun_index(T, Types...)` is the index of T_j, or
+// sizeof...(Types) when FUN(std::forward<T>(t)) is ill-formed — no FUN
+// is viable or the best one is ambiguous — which takes the converting
+// members out of overload resolution as the standard's constraints do.
+// `fun_alt_t` is T_j itself; a constraint names it only after the index
+// is known to be < sizeof...(Types).
+template<class T, class... Types>
+using fun_alt_t = typename nth<__variant_fun_index(T, Types...), Types...>::type;
+
+template<class T> struct is_in_place_tag : false_type {};
+template<class T> struct is_in_place_tag<in_place_type_t<T>> : true_type {};
+template<size_t I> struct is_in_place_tag<in_place_index_t<I>> : true_type {};
+
 }  // namespace __variant_detail
 
 // https://en.cppreference.com/w/cpp/utility/variant
@@ -210,64 +229,43 @@ public:
           __active_(nullptr) {
         __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
     }
-    // By-value converting ctor: T must BE one of Types (exact match) —
-    // see the subset note above. For such a source that IS the answer of
-    // [variant.ctor]/14 (FUN(T) is the identity conversion, which no other
-    // FUN beats); any other source walks off the storage chain (a loud
-    // "FieldAccess index out of range … storage<>" trap).
-    //
-    // BLOCKED (#2048 mechanism 20; w113): [variant.ctor]/14 for a source
-    // that is NOT an alternative (cps_interp's `v.payload = fields;`, a
-    // ValueList into ValueListBox). The standard implementation is
-    // written and kept out of the tree until the compiler can carry it:
-    // FUN(T_i) as the libc++ chain `__fun_set<S, I, T_i, …>` (`using
-    // Base::__fun;` per partial-specialisation level, #2122), [dcl.init.
-    // list]/7 as a type table, T_j = `decltype(declval<__fun_set<…>&>()
-    // .__fun(declval<T>()))`, constrained `variant(T&&)`. Every spelling
-    // of that selection fails in cpplet once the result must be a TYPE
-    // inside a template (libc++ member call, libstdc++ static call +
-    // SFINAE'd index class, prvalue receiver, alias template, block-scope
-    // alias, default template argument, requires-clause):
-    //   #2141 — the FUN-set class named only inside a decltype in a
-    //           template is never instantiated (no-std: unforced the type
-    //           is lost — untyped, or a run-time hang; the same code with
-    //           the instance forced elsewhere: 42);
-    //   #2136 — std::declval's `add_rvalue_reference_t<T>` return leaves
-    //           the decltype of the call untyped (a `T&&` declval: 42);
-    //   #2149 — the set named namespace-qualified
-    //           (`__variant_detail::__fun_set<…>`) inside the decltype;
-    //   #2151 — the SFINAE narrowing spelling accepts
-    //           narrowing (hence the type table).
-    // Un-skip tests/std/variant/converting_{ctor,assignment}_selects_
-    // alternative when those close.
+    // [variant.ctor]/14-16 — the converting constructor holds T_j, the
+    // alternative FUN(std::forward<T>(t)) selects (`__variant_fun_index`),
+    // not only a source of exactly an alternative's type (cps_interp's
+    // `v.payload = fields;` puts a std::vector<Value> into a payload
+    // variant through ValueListBox's converting constructor, #2048
+    // mechanism 20). It takes part in overload resolution only when
+    // FUN(std::forward<T>(t)) is well-formed and T_j is constructible
+    // from T, never for a `variant` or an in-place tag. An rvalue source
+    // is MOVED into its slot (#2115).
+    // BLOCKED (#2899): /16's `noexcept(is_nothrow_constructible_v<T_j,
+    // T>)` is not declared — a constructor template's exception
+    // specification over its own parameter leaves the nothrow trait
+    // unfolded, so is_nothrow_constructible reads false here
+    // (tests/std/variant/converting_ctor_noexcept).
     //
     // The KNOWN LIMIT that used to sit here — "in a TU that declares
     // any operator() (a functor, even unused, or any lambda) the
     // walker call below self-recurses; construct with the default ctor
     // and switch arms via emplace<T>()" — was MISATTRIBUTED to #716 and
-    // is gone as of #855 (2026-08-22). Measured, both directions:
-    // an `operator()` in the TU never mattered. What did was whether
-    // this ctor instance was created at LOWERING time, which happens
-    // exactly when `v = alt_value` reaches it through the converting
-    // route and the TU reads the variant through no `get` /
-    // `holds_alternative` (either of those creates the walker during
-    // the semantic phase, and the ctor then binds to that instance).
-    // A lowering-time instance skipped the resolve pass that pins its
-    // body's call sites, so the `tget` call below re-resolved by
-    // UNQUALIFIED lookup and self-recursed. Fixed in the compiler
-    // (lower_class_init.cpp drains AND resolves to a fixpoint), not
-    // worked around here — no ctor/emplace restriction remains.
-    // Forwarding (#2115): an rvalue alternative is MOVED into its slot,
-    // as [variant.ctor]/14 forwards `std::forward<T>(t)`. Constrained off
-    // `variant` itself, so a variant argument stays on the copy / move
-    // constructors ([variant.ctor]/14's `is_same_v<remove_cvref_t<T>,
-    // variant>` exclusion).
+    // is gone as of #855 (2026-08-22): a ctor instance created at
+    // LOWERING time skipped the resolve pass that pins its body's call
+    // sites. Fixed in the compiler (lower_class_init.cpp drains AND
+    // resolves to a fixpoint), not worked around here.
     template<class T>
-        requires (!is_same_v<remove_cvref_t<T>, variant>)
-    constexpr variant(T&& v) : __active_(nullptr) {
-        remove_cvref_t<T>& slot =
-            __variant_detail::tget<remove_cvref_t<T>, Types...>::at(__store_);
-        slot = static_cast<T&&>(v);
+        requires (sizeof...(Types) > 0)
+              && (!is_same_v<remove_cvref_t<T>, variant>)
+              && (!__variant_detail::is_in_place_tag<remove_cvref_t<T>>::value)
+              && (__variant_fun_index(T, Types...) < sizeof...(Types))
+              && is_constructible_v<__variant_detail::fun_alt_t<T, Types...>, T>
+    constexpr variant(T&& t) : __active_(nullptr) {
+        using _Tj = __variant_detail::fun_alt_t<T, Types...>;
+        _Tj& slot = __variant_detail::tget<_Tj, Types...>::at(__store_);
+        if constexpr (is_same_v<remove_cvref_t<T>, _Tj>) {
+            slot = static_cast<T&&>(t);
+        } else {
+            slot = _Tj(static_cast<T&&>(t));
+        }
         __active_ = &slot;
     }
     template<class T, class... Args> constexpr explicit variant(in_place_type_t<T>, Args&&...) { throw 0; }
@@ -277,31 +275,64 @@ public:
     ~variant() {}
 
     // https://en.cppreference.com/w/cpp/utility/variant/operator%3D
-    constexpr variant& operator=(const variant& o) {
+    // [variant.assign]/5 — the copy assignment is defined as deleted
+    // unless every alternative is copy-constructible and copy-assignable:
+    // the defined one is constrained on that, and its complement is the
+    // deleted definition, so `v = w` with a non-copyable alternative
+    // selects a deleted function rather than no copy assignment at all.
+    constexpr variant& operator=(const variant& o)
+        requires ((is_copy_constructible_v<Types> && is_copy_assignable_v<Types>) && ...)
+    {
         __store_ = o.__store_;
         __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
         return *this;
     }
+    constexpr variant& operator=(const variant&)
+        requires (!((is_copy_constructible_v<Types> && is_copy_assignable_v<Types>) && ...)) = delete;
     // [variant.assign]/8 — the move assignment moves the alternative
     // (#2115: without it `a = std::move(b)` bound the copy assignment and
     // copied). Every slot is move-assigned, as the copy assignment copies
-    // every slot; the index is read before the move.
-    constexpr variant& operator=(variant<Types...>&& o) {
+    // every slot; the index is read before the move. /10: it takes part
+    // in overload resolution only when every alternative is
+    // move-constructible and move-assignable.
+    constexpr variant& operator=(variant<Types...>&& o)
+        requires ((is_move_constructible_v<Types> && is_move_assignable_v<Types>) && ...)
+    {
         const size_t k = o.index();
         __store_ = static_cast<__variant_detail::storage<Types...>&&>(o.__store_);
         __active_ = __variant_detail::aslot<Types...>::run(__store_, k);
         return *this;
     }
-    // Converting `operator=(T&&)` deliberately absent (CB-198, see the
-    // subset note above) — `v = alt_value` routes through the
-    // converting ctor + this copy-assign instead (#776). emplace<T>()
-    // remains the in-place spelling.
-    // BLOCKED (w113): [variant.assign]/11-13 selects T_j exactly as the
-    // converting ctor does — blocked on the same gaps (see the ctor).
-    // CB-198 itself is no longer the blocker: a converting
-    // `operator=(T&&)` constrained `!is_same<remove_cvref_t<T>, variant>`
-    // leaves `v = w` (const and non-const lvalue, prvalue) on this
-    // copy-assign in cpplet today (no-std probe, 42 = clang).
+    // [variant.assign]/11-13 — the converting assignment selects T_j as
+    // the converting constructor does. Assigning to the alternative
+    // already held assigns in place (/13.1: T_j's own assignment from
+    // std::forward<T>(t)); otherwise T_j is constructed from it and
+    // becomes the held alternative (/13.2-3). Constrained off `variant`,
+    // so `v = w` stays on the copy / move assignment (CB-198's
+    // picker-rank problem no longer reproduces).
+    // BLOCKED (#2899): /15's `noexcept(is_nothrow_assignable_v<T_j&, T>
+    // && is_nothrow_constructible_v<T_j, T>)` is not declared, as for
+    // the converting constructor.
+    template<class T>
+        requires (!is_same_v<remove_cvref_t<T>, variant>)
+              && (__variant_fun_index(T, Types...) < sizeof...(Types))
+              && is_assignable_v<__variant_detail::fun_alt_t<T, Types...>&, T>
+              && is_constructible_v<__variant_detail::fun_alt_t<T, Types...>, T>
+    constexpr variant& operator=(T&& t) {
+        using _Tj = __variant_detail::fun_alt_t<T, Types...>;
+        _Tj& slot = __variant_detail::tget<_Tj, Types...>::at(__store_);
+        if (__active_ == &slot) {
+            slot = static_cast<T&&>(t);
+        } else {
+            if constexpr (is_same_v<remove_cvref_t<T>, _Tj>) {
+                slot = static_cast<T&&>(t);
+            } else {
+                slot = _Tj(static_cast<T&&>(t));
+            }
+            __active_ = &slot;
+        }
+        return *this;
+    }
 
     // https://en.cppreference.com/w/cpp/utility/variant/emplace
     template<class T, class... Args> T& emplace(Args&&... args) {

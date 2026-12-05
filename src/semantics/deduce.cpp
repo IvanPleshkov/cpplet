@@ -5079,6 +5079,9 @@ NodePtr infer_type(const Node& expr,
                     || callee == "__enum_values_fit") {
                     return make_builtin(KeywordId::Bool, expr);
                 }
+                if (callee == "__variant_fun_index") {
+                    return semantics::size_t_type_node(expr, st.target_info());
+                }
             }
             // w118 (#2136) — an UNPINNED call by name inside a
             // `decltype` operand (see `UnevaluatedOperand`): the
