@@ -63,6 +63,9 @@ struct CommandLine {
 
     std::string dump_after;
     std::vector<std::filesystem::path> include_paths;
+    // #2858 — `-nostdinc++`: do not append cpplet's own std/ (the `std`
+    // directory next to the running binary) after `include_paths`.
+    bool no_std_include = false;
     // #843 — the guest program's argument tail: everything after a
     // literal `--`. Becomes argv[1..] of the executed entry point.
     std::vector<std::string> guest_args;

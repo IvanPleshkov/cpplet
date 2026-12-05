@@ -8,12 +8,81 @@
 #include "target/target.h"
 
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <cstdint>
+#include <mach-o/dyld.h>
+#endif
+
 namespace driver {
+
+namespace {
+
+// #2858 — the real location of the running binary, or an empty path when
+// the host cannot say. Never throws: every query is the error_code form,
+// so a host without the facility (cpplet run under cpplet on a host with
+// no /proc, a platform not named here) answers "unknown" and the caller
+// adds no implicit include directory.
+std::filesystem::path running_executable() {
+    std::error_code ec;
+#if defined(__APPLE__)
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buffer(size + 1, '\0');
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) return {};
+    buffer.resize(std::strlen(buffer.c_str()));
+    std::filesystem::path exe = std::filesystem::canonical(buffer, ec);
+#elif defined(__linux__)
+    std::filesystem::path exe = std::filesystem::canonical("/proc/self/exe", ec);
+#else
+    std::filesystem::path exe;
+#endif
+    if (ec) return {};
+    return exe;
+}
+
+// #2858 — cpplet's own standard library: the `std/` directory next to the
+// running binary (the repo layout keeps ./cpplet, ./cpplet-test and ./std/
+// in one directory), in canonical form. Used only when that directory
+// holds the std headers (`<version>` and `<string>` are the probe); empty
+// when there is none.
+std::filesystem::path implicit_std_dir() {
+    const std::filesystem::path exe = running_executable();
+    if (exe.empty()) return {};
+    const std::filesystem::path dir = exe.parent_path() / "std";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(dir / "version", ec) || ec) return {};
+    if (!std::filesystem::is_regular_file(dir / "string", ec) || ec) return {};
+    std::filesystem::path canonical_dir = std::filesystem::canonical(dir, ec);
+    if (ec) return {};
+    return canonical_dir;
+}
+
+// #2858 — append the implicit std directory AFTER every `-I` and every
+// manifest include, so a user header of the same name still shadows a
+// library one. Skipped when a search path already names the same
+// directory (compared canonically): that path keeps its own spelling and
+// its position, so `-I std` — every test's — resolves, and spells
+// `__FILE__` and diagnostics, exactly as before.
+void append_implicit_std_dir(std::vector<std::filesystem::path>& include_paths) {
+    const std::filesystem::path dir = implicit_std_dir();
+    if (dir.empty()) return;
+    for (const std::filesystem::path& p : include_paths) {
+        std::error_code ec;
+        const std::filesystem::path q = std::filesystem::canonical(p, ec);
+        if (!ec && q == dir) return;
+    }
+    include_paths.push_back(dir);
+}
+
+}  // namespace
 
 // #2300 — every mode runs for every target the registry knows
 // (src/target/target.cpp): since T7e stage 4 the executor, too, holds
@@ -106,6 +175,11 @@ int run(CommandLine cmd, RunReport* report) {
         if (!mode_selected) cmd.execute = true;
     }
 
+    // #2858 — the one place every compiling mode passes (single TU, N
+    // sequential inputs, `--program`, `cpplet build`): cpplet's own std/
+    // goes last on the search path unless `-nostdinc++` turned it off.
+    if (!cmd.no_std_include) append_implicit_std_dir(cmd.include_paths);
+
     if (cmd.inputs.empty()) {
         std::fputs(
             "usage: cpplet [MODE] [options] <input.cpp>... [-- <guest args>]\n"
@@ -139,6 +213,8 @@ int run(CommandLine cmd, RunReport* report) {
             "  --diag-paths                  print real input paths in diagnostics instead\n"
             "                                of <unknown>\n"
             "  -I <dir>                      add an include search directory\n"
+            "  -nostdinc++                   do not search cpplet's own std/ (the std/ next\n"
+            "                                to the binary, searched after every -I)\n"
             "  -o <file>                     output path (inert; no codegen yet)\n"
             "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n",
             stderr);

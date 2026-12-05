@@ -29,6 +29,8 @@ options:
   --diag-paths                  print real input paths in diagnostics instead
                                 of <unknown>
   -I <dir>                      add an include search directory
+  -nostdinc++                   do not search cpplet's own std/ (the std/ next
+                                to the binary, searched after every -I)
   -o <file>                     output path (inert; no codegen yet)
   -std=c++23 | -std=c++26       select the language standard (default c++26)
   --target=<triple>             x86_64-unknown-linux-gnu (default; the others: every dump mode, no --execute yet)

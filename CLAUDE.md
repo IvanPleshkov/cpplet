@@ -254,7 +254,11 @@ can come back.
 
 ## CLI flags (main.cpp)
 
-`--execute` · `-I <dir>` · `-o` (inert — no codegen) ·
+`--execute` · `-I <dir>` · `-nostdinc++` (#2858: without it the `std/`
+next to the running binary is searched LAST, after every `-I` and
+manifest `include`, unless a search path already names it — so `-I std`
+behaves as before; src/driver/run.cpp `append_implicit_std_dir`) ·
+`-o` (inert — no codegen) ·
 `--dump-pp-tokens` `--dump-preprocessed-tokens` `--dump-escape-resolved-tokens`
 `--dump-concatenated-tokens` `--dump-tokens` `--dump-ast` `--dump-symbols`
 `--dump-resolved-ast` `--dump-instantiations` `--dump-instance-symbols`

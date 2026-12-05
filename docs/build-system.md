@@ -95,6 +95,23 @@ so the command line can shadow project headers). Arrays may span lines;
 a hard error → `cpplet:` tool error + exit 2, like every manifest
 error.
 
+**cpplet's own std/ is found without a flag (#2858).** The standard
+library is not the project's: a manifest never names it. `driver::run`
+(src/driver/run.cpp, `append_implicit_std_dir`) appends the `std/`
+directory next to the running binary — located through the host
+(`_NSGetExecutablePath` on macOS, `/proc/self/exe` on Linux), then
+`canonical` — to the search path LAST, after every CLI `-I` and every
+manifest `include`, so either can shadow a library header. It is added
+only when that directory holds `version` and `string`, and not at all
+when a search path already names it (compared canonically — `-I std`,
+which every test passes, keeps its spelling and position, so no golden
+moves). A host that cannot name the binary (cpplet run under cpplet on
+a host without `/proc`, an unlisted platform) silently adds nothing.
+The step is shared by every mode — single TU, N inputs, `--program`,
+`build` — and `-nostdinc++` turns it off. Pinned by
+tests/unit/build/implicit_std and tests/unit/driver/implicit_std_* /
+nostdinc_drops_implicit_std.
+
 Directory expansion implements the `src` model above minus the
 `[src."dir/"]` policy tables: recursive walk, `*.cpp` only, sorted by
 byte-wise relative path (`std::string` comparison is unsigned-char-wise

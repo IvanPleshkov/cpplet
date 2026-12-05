@@ -1,0 +1,8 @@
+# #2858 fixture: a project that uses the standard library and names no
+# include directory for it — cpplet finds its own std/ by itself.
+cpplet = 1
+
+[project]
+name = "two"
+std = "c++23"
+src = ["main.cpp", "greet.cpp"]

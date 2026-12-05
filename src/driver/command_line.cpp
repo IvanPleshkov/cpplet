@@ -104,6 +104,9 @@ bool parse_command_line(int argc, char** argv_in,
             out.include_paths.emplace_back(argv(++i));
         } else if (arg.size() > 2 && arg.substr(0, 2) == "-I") {
             out.include_paths.emplace_back(std::string(arg.substr(2)));
+        } else if (arg == "-nostdinc++") {
+            // #2858 — opt out of the implicit std/ search directory.
+            out.no_std_include = true;
         } else if (arg == "--dump-pp-tokens") {
             out.dump_pp_tokens = true;
         } else if (arg == "--dump-preprocessed-tokens") {

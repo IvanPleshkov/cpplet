@@ -1,0 +1,3 @@
+// #2858 fixture — a project header named like a std one. A user `-I`
+// precedes the implicit std/, so `#include <numbers>` must find THIS file.
+#define CPPLET_2858_SHADOWED 1

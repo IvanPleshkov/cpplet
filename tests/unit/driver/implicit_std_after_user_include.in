@@ -1,0 +1,14 @@
+// #2858 — the implicit std/ is searched AFTER every `-I`: a user directory
+// holding a header named `numbers` shadows cpplet's own <numbers>, while a
+// header only std/ has (<string>) is still found there.
+#include <numbers>
+#include <string>
+
+int main() {
+#ifndef CPPLET_2858_SHADOWED
+    return 50;                              // 50: std/numbers won over -I
+#endif
+    std::string s = "ab";
+    if (s.size() != 2) return 51;           // 51: <string> from std/ works
+    return 42;
+}

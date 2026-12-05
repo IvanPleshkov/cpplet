@@ -1,0 +1,2 @@
+--execute
+tests/unit/driver/implicit_std_execute.in

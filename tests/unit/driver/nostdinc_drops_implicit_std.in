@@ -1,0 +1,6 @@
+// #2858 — `-nostdinc++` turns the implicit std/ search directory off: with
+// no `-I` naming a std/, `#include <string>` is not found and the
+// compilation is rejected (exit 1) before the program runs.
+#include <string>
+
+int main() { return 42; }

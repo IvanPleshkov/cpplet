@@ -1,0 +1,5 @@
+// Placeholder — the command for this test lives entirely in
+// implicit_std.args (`cpplet build tests/unit/build/proj_implicit_std`);
+// this file is never read. #2858: both TUs `#include <string>` and the
+// manifest names no include directory, so the build relies on cpplet
+// finding its own std/ next to the binary. Exit 42 = built and ran.

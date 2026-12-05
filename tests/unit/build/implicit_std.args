@@ -1,0 +1,3 @@
+# #2858: a build whose sources include std headers needs no -I.
+build
+tests/unit/build/proj_implicit_std

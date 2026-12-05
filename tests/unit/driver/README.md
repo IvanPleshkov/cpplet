@@ -45,6 +45,7 @@ directory level deeper than the `<kind>/*.in` glob reaches.
 | `predefined_macros_default_dump` / `predefined_macros_i386_dump` | #2300 (T1) — `--dump-predefined-macros` prints the predefined macros of an empty TU, sorted (`-dM -E` style), for any target. The goldens are what `tools/target-macro-oracle.py` (run by `tools/target-oracle.sh`) checks macro by macro against clang++ and g++ — re-run it before re-blessing either |
 | `dump_predefined_macros_takes_no_input` / `dump_predefined_macros_rejects_dump_target` / `dump_predefined_macros_rejects_dump_after` | `--dump-predefined-macros` with an input, another mode (`--dump-target` included) or a `--dump-after=` → exit 2, never one silently dropped |
 | `terminate_convention_single_line` | C2 / P2900 — a contract violation prints exactly ONE `cpplet:` line; the empty-`what()` rethrow must not make a second |
+| `implicit_std_execute` / `implicit_std_after_user_include` / `nostdinc_drops_implicit_std` | #2858 — with no `-I`, `<string>` is found in the std/ next to the binary; a user `-I` (fixtures/std_shadow) still shadows a std header because the implicit directory is searched last; `-nostdinc++` turns it off (exit 1, file not found). Run from the repo root, where the binary and std/ live |
 
 ## What is deliberately NOT pinned, and why
 
