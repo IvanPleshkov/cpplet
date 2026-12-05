@@ -1,6 +1,7 @@
 #pragma once
 
 #include "semantics/declaration.h"
+#include "small_vector.h"
 
 #include <string_view>
 #include <vector>
@@ -23,7 +24,7 @@ enum class LookupKind {
 };
 
 struct LookupRequest {
-    std::vector<std::string_view> path;   // 1 entry = unqualified
+    SmallVec<std::string_view, 4> path;   // 1 entry = unqualified
     Scope* from_scope = nullptr;
     LookupKind kind = LookupKind::Ordinary;
     // Unqualified lookup in a definition does not examine bases that

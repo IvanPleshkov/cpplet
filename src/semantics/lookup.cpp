@@ -608,9 +608,11 @@ static Scope* written_template_id_instance_scope(const Node& written,
     return nullptr;
 }
 
-// Every BaseSpec of `derived`'s ClassDecl, in declaration order.
+// Every BaseSpec of `derived`'s ClassDecl, in declaration order. The
+// callers' lists are short and built per base lookup, so they stay on
+// the stack.
 static void base_specs_of(const Declaration* derived,
-                          std::vector<const Node*>& out) {
+                          SmallVec<const Node*, 4>& out) {
     if (!derived || !derived->ast_node
         || derived->ast_node->kind != NodeKind::ClassDecl) {
         return;
@@ -663,7 +665,7 @@ static Scope* base_spec_instance_scope(const Node& bs,
 Scope* instantiated_base_scope(const Declaration* derived,
                                const Declaration* base) {
     if (!derived || !base || !base->owning_scope) return nullptr;
-    std::vector<const Node*> specs;
+    SmallVec<const Node*, 4> specs;
     base_specs_of(derived, specs);
     for (const Node* bs : specs) {
         if (Scope* s = base_spec_instance_scope(*bs, base)) return s;
@@ -1271,7 +1273,7 @@ struct LookupSet {
 // virtual flags and per-spec instances are then unknown).
 bool direct_bases(const Declaration* cls, std::vector<BaseEdge>& out) {
     if (!cls) return true;
-    std::vector<const Node*> specs;
+    SmallVec<const Node*, 4> specs;
     base_specs_of(cls, specs);
     const bool aligned = specs.size() == cls->bases.size();
     for (std::size_t i = 0; i < cls->bases.size(); ++i) {
@@ -1469,7 +1471,7 @@ LookupSet lookup_in_bases(const Declaration* cls, std::string_view name,
     if (!cls || depth > 64) return s;
     std::vector<BaseEdge> edges;
     if (!direct_bases(cls, edges)) s.undecided = true;
-    std::vector<const Node*> specs;
+    SmallVec<const Node*, 4> specs;
     if (definition_st) base_specs_of(cls, specs);
     for (std::uint32_t i = 0; i < edges.size(); ++i) {
         const BaseEdge& e = edges[i];
@@ -2369,7 +2371,7 @@ void class_template_base_instance_scopes(const Declaration* derived,
                                          const Declaration* base,
                                          std::vector<Scope*>& out) {
     if (!derived || !base || !base->owning_scope) return;
-    std::vector<const Node*> specs;
+    SmallVec<const Node*, 4> specs;
     base_specs_of(derived, specs);
     for (const Node* bs : specs) {
         Scope* s = base_spec_instance_scope(*bs, base);
@@ -2582,7 +2584,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     if (first_ambiguous) result.is_ambiguous = true;
 
     if (req.path.size() == 1) {
-        for (const Declaration* d : *first) result.candidates.push_back(d);
+        result.candidates.assign(first->begin(), first->end());
         prefer_body_bearing_types(result.candidates);
         return result;
     }
@@ -2699,7 +2701,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
         }
         if (!hit) return {};
         if (i + 1 == req.path.size()) {
-            for (const Declaration* d : *hit) result.candidates.push_back(d);
+            result.candidates.assign(hit->begin(), hit->end());
             prefer_body_bearing_types(result.candidates);
             if (scope_pred::is_namespace_like(current))
                 result.is_ambiguous = qualified_mixed_ambiguity(result.candidates);

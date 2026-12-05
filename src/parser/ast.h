@@ -370,6 +370,110 @@ static_assert(target::kIntKindCount < (1u << (8 - kIntLitKindShift)),
 struct Node;
 using NodePtr = std::unique_ptr<Node>;
 
+// The byte arrays `ChildList` keeps parallel to its children (`kinds_`,
+// `subs_`). Observable behaviour is that of the `std::vector<uint8_t>`
+// operations ChildList uses — size, contents, and every mutation's effect
+// are the same; a moved-from array is empty — but up to `kInline` bytes
+// live inside the object. Most nodes have a handful of children, so a
+// copied or built node no longer pays two heap allocations (and two
+// frees at teardown) for its shadow arrays: they were ~30 % of every
+// allocation a template-heavy compile made. Same size as the
+// vector it replaces (24 bytes), so `Node` does not grow.
+class ChildByteArray {
+public:
+    using iterator = std::uint8_t*;
+    using const_iterator = const std::uint8_t*;
+
+    ChildByteArray() noexcept {}
+    ~ChildByteArray() { if (on_heap()) delete[] heap_; }
+    ChildByteArray(const ChildByteArray&) = delete;
+    ChildByteArray& operator=(const ChildByteArray&) = delete;
+    ChildByteArray(ChildByteArray&& o) noexcept { steal(o); }
+    ChildByteArray& operator=(ChildByteArray&& o) noexcept {
+        if (this != &o) {
+            if (on_heap()) delete[] heap_;
+            steal(o);
+        }
+        return *this;
+    }
+
+    std::size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    std::uint8_t* data() noexcept { return on_heap() ? heap_ : inl_; }
+    const std::uint8_t* data() const noexcept { return on_heap() ? heap_ : inl_; }
+    iterator begin() noexcept { return data(); }
+    iterator end() noexcept { return data() + size_; }
+    const_iterator begin() const noexcept { return data(); }
+    const_iterator end() const noexcept { return data() + size_; }
+    std::uint8_t& operator[](std::size_t i) noexcept { return data()[i]; }
+    std::uint8_t operator[](std::size_t i) const noexcept { return data()[i]; }
+    std::uint8_t back() const noexcept { return data()[size_ - 1]; }
+
+    void reserve(std::size_t n) { if (n > cap_) grow_to(n); }
+    void clear() noexcept { size_ = 0; }
+    void push_back(std::uint8_t v) {
+        if (size_ == cap_) grow_to(std::size_t(cap_) * 2);
+        data()[size_++] = v;
+    }
+    void pop_back() noexcept { --size_; }
+    void insert(iterator pos, std::uint8_t v) { insert(pos, 1, v); }
+    void insert(iterator pos, std::size_t n, std::uint8_t v) {
+        const std::size_t idx = static_cast<std::size_t>(pos - data());
+        if (size_ + n > cap_) grow_to(std::max(std::size_t(cap_) * 2, size_ + n));
+        std::uint8_t* d = data();
+        std::memmove(d + idx + n, d + idx, size_ - idx);
+        std::memset(d + idx, v, n);
+        size_ += static_cast<std::uint32_t>(n);
+    }
+    void erase(iterator pos) { erase(pos, pos + 1); }
+    void erase(iterator first, iterator last) {
+        std::uint8_t* d = data();
+        const std::size_t s = static_cast<std::size_t>(first - d);
+        const std::size_t e = static_cast<std::size_t>(last - d);
+        std::memmove(d + s, d + e, size_ - e);
+        size_ -= static_cast<std::uint32_t>(e - s);
+    }
+    // Grow value-initialises (zero), as std::vector::resize does.
+    void resize(std::size_t n) {
+        if (n > size_) {
+            reserve(n);
+            std::memset(data() + size_, 0, n - size_);
+        }
+        size_ = static_cast<std::uint32_t>(n);
+    }
+    void assign(std::size_t n, std::uint8_t v) {
+        size_ = 0;
+        reserve(n);
+        std::memset(data(), v, n);
+        size_ = static_cast<std::uint32_t>(n);
+    }
+
+private:
+    static constexpr std::uint32_t kInline = 16;
+    bool on_heap() const noexcept { return cap_ > kInline; }
+    void grow_to(std::size_t n) {
+        auto* fresh = new std::uint8_t[n];
+        std::memcpy(fresh, data(), size_);
+        if (on_heap()) delete[] heap_;
+        heap_ = fresh;
+        cap_ = static_cast<std::uint32_t>(n);
+    }
+    void steal(ChildByteArray& o) noexcept {
+        size_ = o.size_;
+        cap_ = o.cap_;
+        if (o.on_heap()) heap_ = o.heap_;
+        else std::memcpy(inl_, o.inl_, size_);
+        o.size_ = 0;
+        o.cap_ = kInline;
+    }
+    union {
+        std::uint8_t inl_[kInline];
+        std::uint8_t* heap_;
+    };
+    std::uint32_t size_ = 0;
+    std::uint32_t cap_ = kInline;
+};
+
 // Container for a Node's children. Wraps a dense `std::vector<NodePtr>`
 // and maintains parallel invariants the parser driver relies on for
 // fast dispatch:
@@ -787,12 +891,12 @@ private:
         }
     }
     std::vector<NodePtr> data_;
-    std::vector<std::uint8_t> kinds_;
+    ChildByteArray kinds_;
     // Parallel to kinds_: for TokenPunct slots holds punct_id; for
     // TokenKw slots holds keyword_id; 0xFF otherwise. Lets the
     // sub-position indexes update on refresh_kind without re-reading
     // the OLD node (which has already been replaced).
-    std::vector<std::uint8_t> subs_;
+    ChildByteArray subs_;
     std::unique_ptr<KindCountArray> kind_count_;
     std::array<std::uint64_t, kNodeKindMaskWords> kind_present_{};
     std::size_t tombstone_count_ = 0;

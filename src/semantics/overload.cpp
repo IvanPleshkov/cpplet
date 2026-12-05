@@ -1367,7 +1367,7 @@ int param_count_min(const Declaration& decl) {
         if (d.children.size() < 2) return -1;
         const Node& pl_ctor = *d.children[1];
         if (pl_ctor.kind != NodeKind::ParamList) return -1;
-        std::vector<const Node*> ctor_params;
+        SmallVec<const Node*, 8> ctor_params;
         for (const auto& c : pl_ctor.children) {
             if (c->kind == NodeKind::ParamDecl) ctor_params.push_back(c.get());
         }
@@ -1382,7 +1382,7 @@ int param_count_min(const Declaration& decl) {
     if (d.children.size() < 3) return -1;
     const Node& pl = *d.children[2];
     if (pl.kind != NodeKind::ParamList) return -1;
-    std::vector<const Node*> params;
+    SmallVec<const Node*, 8> params;
     for (const auto& c : pl.children) {
         if (c->kind == NodeKind::ParamDecl) params.push_back(c.get());
     }
@@ -9603,10 +9603,29 @@ void drop_forward_redeclarations(
 // no forward-redeclaration collapse).
 std::vector<const Declaration*> function_decls_of(const LookupResult& res) {
     std::vector<const Declaration*> out;
+    // The AST nodes already kept are exactly `out`'s non-null
+    // `ast_node`s, so a short list is deduplicated by scanning `out`;
+    // only a long one pays for the hash set (it cost one node
+    // allocation per candidate on every overloaded call).
+    constexpr std::size_t kScanLimit = 32;
     std::unordered_set<const Node*> seen;
     for (const Declaration* d : res.candidates) {
         if (d->kind != DeclKind::Function) continue;
-        if (d->ast_node && !seen.insert(d->ast_node).second) continue;
+        if (d->ast_node) {
+            if (out.size() < kScanLimit) {
+                bool dup = false;
+                for (const Declaration* o : out) {
+                    if (o->ast_node == d->ast_node) { dup = true; break; }
+                }
+                if (dup) continue;
+            } else {
+                if (seen.empty()) {
+                    for (const Declaration* o : out)
+                        if (o->ast_node) seen.insert(o->ast_node);
+                }
+                if (!seen.insert(d->ast_node).second) continue;
+            }
+        }
         out.push_back(d);
     }
     return out;

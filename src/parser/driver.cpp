@@ -385,6 +385,12 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             whi = std::min(whi, ctx.scan_pos[ri]);
             if (wlo < whi) ctx.intervals_to_scan.push_back({wlo, whi});
         }
+        // Hand the emptied buffer back: nothing above pushed to
+        // `dirty_windows[ri]` since the move, so it is empty either
+        // way, and the next window marked for `ri` reuses this
+        // capacity instead of allocating afresh.
+        local_windows.clear();
+        ctx.dirty_windows[ri].swap(local_windows);
         std::sort(ctx.intervals_to_scan.begin(), ctx.intervals_to_scan.end());
         std::size_t w_idx = 0;
         for (std::size_t k = 0; k < ctx.intervals_to_scan.size(); ++k) {

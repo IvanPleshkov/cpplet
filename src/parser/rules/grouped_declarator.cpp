@@ -3,6 +3,8 @@
 #include "parser/rule_helpers.h"
 #include "parser/skeleton_internal.h"
 
+#include "small_vector.h"
+
 #include <vector>
 
 using namespace rules;
@@ -30,7 +32,10 @@ struct Declarator {
     bool grouped = false;
 };
 
-using Nodes = std::vector<const Node*>;
+// Scratch windows over a parent's children. The rule builds and drops
+// them at every candidate position, so up to 16 entries stay on the
+// stack.
+using Nodes = SmallVec<const Node*, 16>;
 
 Nodes live_children(const Node& n) {
     Nodes r;
@@ -46,7 +51,7 @@ bool ptr_op(const Node* n) {
 
 bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth) {
     if (depth > 32) return false;
-    std::vector<Step> prefix;
+    SmallVec<Step, 4> prefix;
     while (at < ns.size()) {
         const Node* op = ns[at];
         const Node* owner = nullptr;
@@ -92,7 +97,7 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth) {
             ++at;
         }
     }
-    std::vector<Step> suffix;
+    SmallVec<Step, 4> suffix;
     while (at < ns.size()) {
         const Node* n = ns[at];
         if (n->kind == NodeKind::BracketGroup) {
@@ -215,7 +220,7 @@ public:
         const Node* group = peek(p, i, group_offset);
         if (!group || group->kind != NodeKind::ParenGroup) return {};
         Nodes ns;
-        std::vector<std::size_t> indices;
+        SmallVec<std::size_t, 16> indices;
         for (std::size_t k = i + 1; k < p.children.size(); ++k) {
             const Node* n = p.children[k].get();
             if (!n) continue;

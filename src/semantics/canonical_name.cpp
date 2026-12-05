@@ -12,6 +12,7 @@
 #include "text_format.h"
 
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <cstdint>
 #include <cstdio>
@@ -22,6 +23,40 @@
 #include <vector>
 
 namespace canonical {
+
+namespace {
+// The enclosing names `spell_owner_class_prefix` collects innermost-first
+// and spells outermost-first. Every class argument of a key passes
+// through there, so its scratch lists were a heap allocation per spelled
+// class ; up to eight names now live on the stack, and a deeper
+// chain spills to a vector — same entries, same order.
+class OwnerNames {
+public:
+    void push_back(std::string_view s) {
+        if (n_ < kInline) inl_[n_] = s;
+        else more_.push_back(s);
+        ++n_;
+    }
+    void clear() {
+        n_ = 0;
+        more_.clear();
+    }
+    bool empty() const { return n_ == 0; }
+    // Outermost first, each followed by `::`.
+    void append_reversed(std::string& out) const {
+        for (std::size_t i = n_; i-- > 0;) {
+            const std::string_view s = i < kInline ? inl_[i] : more_[i - kInline];
+            out.append(s.data(), s.size());
+            out += "::";
+        }
+    }
+private:
+    static constexpr std::size_t kInline = 8;
+    std::array<std::string_view, kInline> inl_;
+    std::vector<std::string_view> more_;
+    std::size_t n_ = 0;
+};
+}  // namespace
 
 // #1026 round 2 — the TU ordinal a key must carry for `d`, or 0 for
 // "not TU-local". `Declaration::tu_local_index` is #798's stamp and
@@ -64,7 +99,7 @@ void spell_member_template_owner_prefix(const ::Declaration* primary,
         out += prefix;
         return;
     }
-    std::vector<std::string_view> owners;
+    OwnerNames owners;
     for (const Scope* s = primary ? primary->owning_scope : nullptr;
          s && s->kind == ScopeKind::Class; ) {
         const ::Declaration* owner = s->owning_decl;
@@ -72,10 +107,7 @@ void spell_member_template_owner_prefix(const ::Declaration* primary,
         owners.push_back(owner->name);
         s = owner->owning_scope;
     }
-    for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
-        out.append(it->data(), it->size());
-        out += "::";
-    }
+    owners.append_reversed(out);
 }
 
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
@@ -86,7 +118,7 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     // alias such as span<T,N>::element_type can recursively grow keys.
     const bool nested_type_identity = d.ast_node
         && (d.ast_node->kind == NodeKind::ClassDecl || d.ast_node->kind == NodeKind::EnumDecl);
-    std::vector<std::string_view> owners;
+    OwnerNames owners;
     const std::uint32_t tu_local = tu_local_ordinal(d);
     const Scope* s = d.owning_scope;
     while (s && s->kind == ScopeKind::Class) {
@@ -144,7 +176,7 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
         && d.ast_node
         && (d.ast_node->kind == NodeKind::ClassDecl
             || d.ast_node->kind == NodeKind::EnumDecl);
-    std::vector<std::string_view> ns;
+    OwnerNames ns;
     if (is_class_or_enum) {
         for (const Scope* p = s; p && p->kind == ScopeKind::Namespace;
              p = p->parent) {
@@ -250,17 +282,14 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                     : std::string(simple_operator_name_text(nn));
             }
             if (!fname.empty()) {
-                std::vector<std::string_view> fowners;
+                OwnerNames fowners;
                 for (const Scope* p = self_qualified ? nullptr : fs->parent;
                      p && p->kind == ScopeKind::Class; p = p->parent) {
                     const ::Declaration* oc = p->owning_decl;
                     if (!oc || oc->name.empty()) { fowners.clear(); break; }
                     fowners.push_back(oc->name);
                 }
-                for (auto ot = fowners.rbegin(); ot != fowners.rend(); ++ot) {
-                    fn_prefix.append(ot->data(), ot->size());
-                    fn_prefix += "::";
-                }
+                fowners.append_reversed(fn_prefix);
                 fn_prefix += fname;
                 fn_prefix += "()::";
             }
@@ -271,15 +300,9 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     // scope are the LOCAL classes this one is nested in,
     // `f()::S::Inner`).
     out += tu_marker;
-    for (auto it = ns.rbegin(); it != ns.rend(); ++it) {
-        out.append(it->data(), it->size());
-        out += "::";
-    }
+    ns.append_reversed(out);
     out += fn_prefix;
-    for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
-        out.append(it->data(), it->size());
-        out += "::";
-    }
+    owners.append_reversed(out);
     return !owners.empty() || !ns.empty() || !tu_marker.empty()
            || !fn_prefix.empty();
 }
