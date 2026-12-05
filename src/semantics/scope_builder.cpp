@@ -2457,6 +2457,108 @@ bool wrapped_template_id_head(const Node& wrapped,
     return true;
 }
 
+// #2842 — the redeclaration test for a class specialisation. A
+// specialisation may be declared without a body and defined later
+// ([temp.expl.spec]/1, [temp.spec.partial]/1); both declare ONE entity,
+// and two declarations of a template entity are the same one when their
+// template-heads and argument lists are EQUIVALENT ([temp.over.link]/5-7:
+// token for token, a template parameter matching the parameter at the
+// same position of the other head). The written trees are compared under
+// that positional renaming — never by deduction, which would merge two
+// distinct partial specialisations whose patterns merely absorb each
+// other under different constraints.
+bool spec_trees_equivalent(const Node* a, const Node* b,
+                           const std::vector<std::string_view>& a_names,
+                           const std::vector<std::string_view>& b_names) {
+    if (!a || !b) return a == b;
+    if (a->kind != b->kind || a->keyword_id != b->keyword_id
+        || a->punct_id != b->punct_id || a->is_pack != b->is_pack
+        || a->int_value != b->int_value
+        || a->type_modifiers != b->type_modifiers
+        || a->float_spelling != b->float_spelling
+        || a->ud_suffix != b->ud_suffix
+        || a->children.size() != b->children.size()) {
+        return false;
+    }
+    if (a->text != b->text) {
+        bool renamed = false;
+        for (std::size_t i = 0; i < a_names.size() && !a->text.empty();
+             ++i) {
+            if (a_names[i] == a->text) {
+                renamed = b_names[i] == b->text;
+                break;
+            }
+        }
+        if (!renamed) return false;
+    } else if (!a->text.empty()) {
+        // The same spelling must not name a parameter on only one side
+        // (`template<class T, class U> S<T, U>` vs `<class U, class T>
+        // S<T, U>` are two different patterns).
+        for (std::size_t i = 0; i < a_names.size(); ++i) {
+            const bool in_a = a_names[i] == a->text;
+            const bool in_b = b_names[i] == b->text;
+            if (in_a != in_b) return false;
+        }
+    }
+    for (std::size_t i = 0; i < a->children.size(); ++i) {
+        if (!spec_trees_equivalent(a->children[i].get(), b->children[i].get(),
+                                   a_names, b_names)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The parts of a specialisation's TemplateDecl that make up its
+// identity: the parameter list, the head's requires-clause (type-
+// constraints are already folded into it), and the written arguments.
+bool class_specializations_declare_same_entity(const Node& a_td,
+                                               const Node* a_args,
+                                               const Node& b_td,
+                                               const Node* b_args) {
+    if (a_td.children.empty() || b_td.children.empty()) return false;
+    const Node* a_params = a_td.children[0].get();
+    const Node* b_params = b_td.children[0].get();
+    if (!a_params || !b_params
+        || a_params->kind != NodeKind::TemplateParamList
+        || b_params->kind != NodeKind::TemplateParamList
+        || a_params->children.size() != b_params->children.size()) {
+        return false;
+    }
+    std::vector<std::string_view> a_names;
+    std::vector<std::string_view> b_names;
+    for (std::size_t i = 0; i < a_params->children.size(); ++i) {
+        const Node* an = a_params->children[i]
+            ? ast_helpers::template_param_name_node(*a_params->children[i])
+            : nullptr;
+        const Node* bn = b_params->children[i]
+            ? ast_helpers::template_param_name_node(*b_params->children[i])
+            : nullptr;
+        a_names.push_back(an ? an->text : std::string_view{});
+        b_names.push_back(bn ? bn->text : std::string_view{});
+    }
+    // The parameter NODES compare with their name slots renamed, so a
+    // kind / pack / non-type-type difference keeps two heads apart.
+    if (!spec_trees_equivalent(a_params, b_params, a_names, b_names)) {
+        return false;
+    }
+    auto requires_of = [](const Node& td) -> const Node* {
+        return td.children.size() >= 3 && td.children[1]
+                   && td.children[1]->kind == NodeKind::RequiresClause
+            ? td.children[1].get() : nullptr;
+    };
+    return spec_trees_equivalent(requires_of(a_td), requires_of(b_td),
+                                 a_names, b_names)
+        && spec_trees_equivalent(a_args, b_args, a_names, b_names);
+}
+
+bool class_decl_has_body(const Node& cls) {
+    for (const auto& c : cls.children) {
+        if (c && c->kind == NodeKind::ClassBody) return true;
+    }
+    return false;
+}
+
 // Register the wrapped decl of a specialisation. Skips the
 // scope-by-name registration that `register_func_def` /
 // `register_struct_decl` would normally do (specialisations are
@@ -3101,8 +3203,40 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 || wrapped.kind == NodeKind::FuncDecl) dk = DeclKind::Function;
             else if (wrapped.kind == NodeKind::ClassDecl) dk = DeclKind::Type;
 
-            Declaration* spec = st.make_specialization(nm, dk, parent,
-                                                       &wrapped, primary);
+            // #2842 — a class specialisation declared before (or again
+            // after) its definition is ONE entity: never file a second
+            // spec Declaration for it, or `select_specialization` sees
+            // two equally specialised candidates, calls the pick
+            // ambiguous and every `S<int>` names the PRIMARY. A body-less
+            // redeclaration names the entity already filed; a definition
+            // of an entity so far only declared takes over its
+            // Declaration. Two DEFINITIONS stay two (a redefinition).
+            Declaration* spec = nullptr;
+            if (dk == DeclKind::Type && primary) {
+                const bool defines = class_decl_has_body(wrapped);
+                for (Declaration* prior : st.specializations_of(primary)) {
+                    if (!prior || prior->kind != DeclKind::Type
+                        || !prior->ast_node || !prior->template_decl_node
+                        || prior->ast_node->kind != NodeKind::ClassDecl
+                        || !class_specializations_declare_same_entity(
+                               *prior->template_decl_node,
+                               prior->specialization_args, td, spec_args)) {
+                        continue;
+                    }
+                    const bool prior_defines =
+                        class_decl_has_body(*prior->ast_node);
+                    if (!defines) return;
+                    if (prior_defines) continue;
+                    spec = prior;
+                    spec->ast_node = &wrapped;
+                    spec->introduced_scope = nullptr;
+                    break;
+                }
+            }
+            if (!spec) {
+                spec = st.make_specialization(nm, dk, parent, &wrapped,
+                                              primary);
+            }
             spec->location = wrapped.start_loc;
             // Retain deduction's omitted tail in the source-owned list,
             // so later specialization matching sees f<int>, not f<>.

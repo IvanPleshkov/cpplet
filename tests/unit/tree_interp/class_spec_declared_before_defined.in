@@ -1,0 +1,64 @@
+// #2842 — a class-template specialisation declared without a body and
+// defined later is ONE entity ([temp.expl.spec]/1, [temp.spec.partial]/1):
+// every use of S<int> names the later definition, never the primary.
+template<class T> struct S { static int f() { return 1; } };
+template<> struct S<int>;
+template<> struct S<int> { static int f() { return 2; } };
+
+template<class T> struct P { static int f() { return 1; } };
+template<class T> struct P<T*>;
+template<class U> struct P<U*> { static int f() { return 3; } };
+
+template<class T> struct D { int v = 1; };
+template<> struct D<int>;
+template<> struct D<int> { int v = 2; };
+
+template<class T> struct O { static int f() { return 1; } };
+template<> struct O<int>;
+template<> struct O<int> { static int f(); };
+int O<int>::f() { return 4; }
+
+// Used inside templates written between the declaration and the definition.
+template<class T> struct L { static int f() { return 1; } };
+template<> struct L<int>;
+template<class T> int via_l() { return L<T>::f(); }
+template<class T> int via_p() { return P<T>::f(); }
+template<> struct L<int> { static int f() { return 5; } };
+
+// Primary only declared.
+template<class T> struct U;
+template<> struct U<int>;
+template<> struct U<int> { static int f() { return 6; } };
+template<class T> struct V;
+template<class T> struct V<T*>;
+template<class T> struct V<T*> { static int f() { return 7; } };
+template<class T> struct K { static int g() { return V<T*>::f(); } };
+
+// A redeclaration AFTER the definition names it too.
+template<class T> struct R { static int f() { return 1; } };
+template<> struct R<int> { static int f() { return 8; } };
+template<> struct R<int>;
+
+// Equivalent partial heads with the parameters renamed and reordered.
+template<class T, class W> struct Q { static int f() { return 1; } };
+template<class T, class W> struct Q<T*, W>;
+template<class W, class T> struct Q<W*, T> { static int f() { return 9; } };
+template<class T> struct Q<T, T>;
+template<class T> struct Q<T, T> { static int f() { return 10; } };
+
+int main() {
+    if (S<int>::f() != 2) return 50;          // 50: explicit spec
+    if (P<int*>::f() != 3) return 51;         // 51: partial spec
+    D<int> d;
+    if (d.v != 2) return 52;                  // 52: data member
+    if (O<int>::f() != 4) return 53;          // 53: out-of-line member
+    if (via_l<int>() != 5) return 54;         // 54: use in a template
+    if (via_p<int*>() != 3) return 55;        // 55: partial, in a template
+    if (U<int>::f() != 6) return 56;          // 56: primary only declared
+    if (K<int>::g() != 7) return 57;          // 57: partial, primary declared
+    if (R<int>::f() != 8) return 58;          // 58: redeclared after
+    if (Q<int*, char>::f() != 9) return 59;   // 59: renamed head
+    if (Q<char, char>::f() != 10) return 60;  // 60: Q<T, T>
+    if (S<char>::f() != 1) return 61;         // 61: primary still primary
+    return 42;
+}
