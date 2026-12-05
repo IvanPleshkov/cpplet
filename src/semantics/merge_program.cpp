@@ -435,32 +435,45 @@ namespace {
 // modifier / template wrappers, its declarator and name, an enum's
 // enumerators. Bodies are skipped — what they declare is not at
 // namespace scope.
-void mark_declaring_nodes(const Node* n, int depth,
-                          std::unordered_set<const Node*>& out) {
+void mark_declaring_nodes(const Node* n, int depth, std::uint32_t group,
+                          SharedNodeTus& out) {
     if (!n) return;
-    out.insert(n);
+    out.group.emplace(n, group);
     if (depth == 0) return;
     for (const NodePtr& c : n->children) {
         if (!c || c->kind == NodeKind::ClassBody || c->kind == NodeKind::Block
             || c->kind == NodeKind::NamespaceBody) {
             continue;
         }
-        mark_declaring_nodes(c.get(), depth - 1, out);
+        mark_declaring_nodes(c.get(), depth - 1, group, out);
     }
 }
 }  // namespace
 
 // #1779 / #1759 — TU `cur_tu_` defined this entity too; its copy is being
 // dropped in favour of `kept`, so the declarations `kept` registers are
-// this TU's as well.
+// this TU's as well — and ONLY this TU's and the TUs that held `kept` or
+// another dropped copy: a TU whose source never contained the entity
+// does not declare its names.
 void ProgramMerger::note_drop(const Node* kept, const std::string& path,
                               std::string_view name) {
-    if (kept && shared_nodes.find(kept) == shared_nodes.end()) {
-        mark_declaring_nodes(kept, 3, shared_nodes);
+    const std::uint32_t tu = cur_tu_ + 1;  // `stamp_tu_index` is 1-based
+    if (kept) {
+        auto it = shared_nodes.group.find(kept);
+        std::uint32_t group = 0;
+        if (it == shared_nodes.group.end()) {
+            group = static_cast<std::uint32_t>(shared_nodes.dropped.size());
+            shared_nodes.dropped.emplace_back();
+            mark_declaring_nodes(kept, 3, group, shared_nodes);
+        } else {
+            group = it->second;
+        }
+        std::vector<std::uint32_t>& g = shared_nodes.dropped[group];
+        // TUs merge in ascending order, so a repeat is always the last.
+        if (g.empty() || g.back() != tu) g.push_back(tu);
     }
     if (name.empty() || name == "?") return;
     std::vector<std::uint32_t>& tus = dropped_names[path + std::string(name)];
-    const std::uint32_t tu = cur_tu_ + 1;  // `stamp_tu_index` is 1-based
     if (std::find(tus.begin(), tus.end(), tu) == tus.end()) tus.push_back(tu);
 }
 

@@ -130,8 +130,17 @@ const TuSet* SymbolTable::note_tu_declares(Scope* s, std::string_view name,
         }
     }
     TuSet& set = found->second;
-    const bool shared = !node || tu_shared_nodes_.count(node) != 0;
-    set.add(shared ? 0 : node->tu_index);
+    if (!node) {
+        set.add(0);  // no stamp: "every TU"
+        return &set;
+    }
+    set.add(node->tu_index);
+    // A node the merge kept for several TUs declares the name in each of
+    // them, and in no other.
+    if (const std::vector<std::uint32_t>* dropped =
+            tu_shared_nodes_.find(node)) {
+        for (std::uint32_t tu : *dropped) set.add(tu);
+    }
     return &set;
 }
 

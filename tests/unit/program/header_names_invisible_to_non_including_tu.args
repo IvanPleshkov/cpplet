@@ -1,0 +1,7 @@
+# hdrvis — TU 1 includes the header (its copy is kept), TU 2 never does;
+# this .in is TU 3.
+--program
+-I
+tests/unit/program
+tests/unit/program/aux_hdrvis_inc.cpp
+tests/unit/program/aux_hdrvis_own.cpp

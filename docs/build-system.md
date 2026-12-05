@@ -206,8 +206,12 @@ Consequences and deliberate edges:
   `::k` is a link-time definition of a `k` the asker declares, never a
   declaration in the asker's scope. A definition this merge dropped
   still counts for its TU: the merger hands over the kept nodes of
-  every deduplicated key (declared by all TUs) and the dropped
-  `<path>::<name>` pairs. A namespace-scope `using namespace` is
+  every deduplicated key, each with the TUs whose copy it dropped
+  (`SharedNodeTus` — a name registered from a kept node is declared by
+  the node's own TU and those TUs, never by a TU that did not contain
+  the entity: a header's `enum { RED }` must not hijack the `RED` of a
+  TU that never included it), and the dropped `<path>::<name>` pairs.
+  A namespace-scope `using namespace` is
   stamped with its TU the same way (`Scope::using_directive_tus`).
   An enumerator is tracked per DECLARATION rather than per name
   (#1837): it cannot be redeclared, so an enumerator of an enum

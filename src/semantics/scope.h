@@ -17,10 +17,12 @@ struct Node;
 // what TU i itself declares ([basic.lookup]/1, [basic.scope.declarative]):
 // another TU's definition of `::k` is the linkage-time definition of a
 // `k` TU i declares, never a declaration IN TU i. `all` is the
-// stand-down ("every TU", or "not known") — a header entity the merger
-// deduplicated across TUs, a node with no TU stamp, anything registered
-// outside the initial scope build — so the set can only ever HIDE a
-// declaration that provably came from other TUs alone.
+// stand-down ("every TU", or "not known") — a node with no TU stamp,
+// anything registered outside the initial scope build — so the set can
+// only ever HIDE a declaration that provably came from other TUs alone.
+// A header entity the merger deduplicated across TUs is NOT a
+// stand-down: it is declared by exactly the TUs that held a copy
+// (`SharedNodeTus`).
 struct TuSet {
     // A bitset indexed by TU ordinal (`NodePayload::tu_index`, 1-based):
     // `has` is O(1). A name a header declares in N TUs has a bucket of
@@ -48,6 +50,30 @@ struct TuSet {
         const std::size_t w = tu >> 6;
         const std::uint64_t one = 1;
         if (w < bits.size()) bits[w] &= ~(one << (tu & 63u));
+    }
+};
+
+// #1779 / #1759 — the merged tree's nodes that stand for SEVERAL TUs'
+// copies of one entity: the ProgramMerger kept one TU's node and
+// dropped the identical copies the LATER TUs brought (a header included
+// by several TUs). A name registered from such a node is declared by
+// the kept node's own TU (`tu_index`) and by exactly the TUs whose copy
+// was dropped — never by a TU that did not contain the entity at all
+// (the header's `enum { RED }` is not a declaration in a TU that never
+// included the header, whose own `RED` must win).
+struct SharedNodeTus {
+    // Node -> index into `dropped`: the kept node and its declaring
+    // descendants (wrappers, declarator, enumerators) share one group.
+    std::unordered_map<const Node*, std::uint32_t> group;
+    // Per group, the dropped TUs' `tu_index` values (1-based), ascending.
+    std::vector<std::vector<std::uint32_t>> dropped;
+    const std::vector<std::uint32_t>* find(const Node* n) const {
+        auto it = group.find(n);
+        return it == group.end() ? nullptr : &dropped[it->second];
+    }
+    void clear() {
+        group.clear();
+        dropped.clear();
     }
 };
 

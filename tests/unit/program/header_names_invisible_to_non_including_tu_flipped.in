@@ -1,0 +1,27 @@
+// A header entity the program merger keeps ONCE for several TUs is
+// declared only by the TUs whose source contained it. aux_hdrvis_own.cpp
+// never includes aux_hdrvis_hdr.h and declares its own HV_RED / hv_f /
+// hv_v / HvS / HvT / hv_h(long) / ::hv_q / hv_tf(long); before the fix the
+// merged header copy was "declared by every TU" (TuSet::add(0)), so that
+// TU read the header's 3s instead of its own 9s — an unnamed enumerator,
+// a function, a static variable, a class, a typedef, a worse overload, an
+// outer-scope fallback and a template all hijacked. The header's
+// `int hv_ext();`, defined only in the non-including TU, is still ONE
+// function ([basic.link]): identity is program-wide, the NAME is per TU.
+// TU order: aux_hdrvis_inc.cpp (1, the kept header copy),
+// aux_hdrvis_own.cpp (2), this file (3, its copy dropped); the _flipped
+// twin puts the non-including TU first. Prefix 1 (the static hv_v and
+// the header's hv_v read as ambiguous in TU 2), clang 42.
+#include "aux_hdrvis_hdr.h"
+int hv_inc();
+int hv_own();
+int main() {
+    HvS s;
+    if (HV_RED != 3) return 50;
+    if (hv_f() + hv_v + s.x + hv_h(1) + hvn::hv_q() + hv_tf(1) != 18) return 51;
+    if (sizeof(HvT) != 1) return 52;
+    if (hv_ext() != 7) return 53;
+    if (hv_inc() != 30) return 54;
+    if (hv_own() != 0) return 55;
+    return 42;
+}

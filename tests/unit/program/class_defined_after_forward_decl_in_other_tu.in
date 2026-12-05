@@ -1,0 +1,22 @@
+// A class first DECLARED (`class HvFwdTab;`) by TU 1, which never includes
+// the definition's header, and DEFINED by a later TU whose header also
+// pulls in HvFwdInner. The class scope was made from TU 1's forward
+// declaration and kept TU 1's stamp, so every lookup from inside the body
+// asked as TU 1 — which declares no HvFwdInner — and the member's
+// parameter type was "undeclared". The self-hosting driver rung failed
+// this way (`class SymbolTable;` in a TU with no semantics/ header, then
+// `SharedNodeTus` in the definition). TUs: aux_hdrvis_fwd_only.cpp (1),
+// aux_hdrvis_fwd_def.cpp (2, the kept definition), this file (3, its copy
+// dropped). The _unshared twin leaves TU 2 out, so the definition is this
+// TU's alone; 3091053f already rejected that one. Prefix 42 here (the
+// header's names were "every TU"), 1 on the first hdrvis patch; clang 42.
+#include "aux_hdrvis_fwd_tab.h"
+#include "aux_hdrvis_fwd.h"
+int hv_fwd_other();
+int main() {
+    HvFwdTab t;
+    if (t.get(HvFwdInner{}) != 41) return 50;
+    if (hv_fwd_take(&t) != 1) return 51;
+    if (hv_fwd_other() != 41) return 52;
+    return 42;
+}

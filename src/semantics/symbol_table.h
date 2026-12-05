@@ -108,11 +108,12 @@ public:
     // hides a declaration from a TU that does not declare its name.
     // `shared` are the merged tree's nodes that stand for SEVERAL TUs'
     // definitions (the ProgramMerger dropped the other TUs' identical
-    // copies): a name registered from one of them is declared by all.
+    // copies): a name registered from one of them is declared by the
+    // node's own TU and by every TU whose copy was dropped.
     // `dropped` is the merger's other record: `<namespace path>::<name>`
     // -> the TUs whose copy of such a definition the merge dropped.
     void begin_tu_name_tracking(
-        std::unordered_set<const Node*> shared,
+        SharedNodeTus shared,
         std::unordered_map<std::string, std::vector<std::uint32_t>> dropped) {
         track_tu_names_ = true;
         tu_shared_nodes_ = std::move(shared);
@@ -140,9 +141,10 @@ public:
     // ProgramMerger kept it and dropped another TU's identical copy
     // (`shared_nodes`, handed over by `begin_tu_name_tracking`). False
     // outside tracking. A node that is not shared belongs to its own
-    // TU's definition alone.
+    // TU's definition alone; a shared one is declared by exactly the TUs
+    // that held a copy of it (`note_tu_declares`), never by every TU.
     bool tu_node_is_shared(const Node* n) const {
-        return tu_shared_nodes_.count(n) != 0;
+        return tu_shared_nodes_.find(n) != nullptr;
     }
     // Stamp directive `index` of `s->using_directives` with `node`'s TU.
     void note_tu_directive(Scope* s, std::size_t index, const Node* node);
@@ -417,7 +419,7 @@ private:
     // #1779 / #1759 — see `begin_tu_name_tracking`. The TuSets are
     // node-stable (unordered_map), so a Declaration can point at one.
     bool track_tu_names_ = false;
-    std::unordered_set<const Node*> tu_shared_nodes_;
+    SharedNodeTus tu_shared_nodes_;
     std::unordered_map<std::string, std::vector<std::uint32_t>>
         tu_dropped_names_;
     std::unordered_map<const Scope*, std::unordered_map<std::string, TuSet>>

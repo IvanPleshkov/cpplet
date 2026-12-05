@@ -4,10 +4,10 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "parser/ast.h"
+#include "semantics/scope.h"
 
 class Diagnostics;
 
@@ -81,13 +81,14 @@ public:
     // pre-scope pass wrapped around it:
     //   - `shared_nodes`: the kept node and its declaring descendants
     //     (wrappers, declarator, enumerators — not bodies) of every key
-    //     some later TU dropped; a name registered from one of them is
-    //     declared by every TU;
+    //     some later TU dropped, each mapped to the TUs whose copy was
+    //     dropped; a name registered from one of them is declared by the
+    //     kept node's TU and by those TUs — and by no other TU;
     //   - `dropped_names`: `<namespace path>::<name>` -> the dropped
     //     TUs' `tu_index` values (1-based, as `stamp_tu_index` writes).
     // Both are complete after the last `merge_into`; the caller moves
     // them out.
-    std::unordered_set<const Node*> shared_nodes;
+    SharedNodeTus shared_nodes;
     std::unordered_map<std::string, std::vector<std::uint32_t>> dropped_names;
 
 private:

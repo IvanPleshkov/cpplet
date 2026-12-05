@@ -1,0 +1,7 @@
+# hdrvis r2 — TU 1 forward-declares the class only, TU 2 holds the kept
+# definition; this .in is TU 3.
+--program
+-I
+tests/unit/program
+tests/unit/program/aux_hdrvis_fwd_only.cpp
+tests/unit/program/aux_hdrvis_fwd_def.cpp

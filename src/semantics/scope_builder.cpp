@@ -1153,6 +1153,17 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             decl->introduced_scope = class_scope;
         } else if (has_body) {
             class_scope->ast_node = &sd;
+            // The class scope was made from the FORWARD declaration and
+            // carries that node's TU, which is the TU every lookup from
+            // inside the body asks as (`LookupRequest::tu` falls back
+            // to the scope's). Under `--program` the forward declaration
+            // may come from a TU that never sees the definition's own
+            // dependencies (`class SymbolTable;` in a TU that includes
+            // no semantics/ header, then a later TU's definition naming
+            // `SharedNodeTus`): asking as that TU hid every name the
+            // body's header pulls in. The body is the definition's
+            // source; ask as its TU.
+            if (sd.tu_index != 0) class_scope->tu_index = sd.tu_index;
         }
         st.bind_node_scope(&sd, class_scope);
     } else {

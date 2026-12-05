@@ -1,0 +1,6 @@
+# hdrvis — the argv-flipped twin: the non-including TU comes FIRST.
+--program
+-I
+tests/unit/program
+tests/unit/program/aux_hdrvis_own.cpp
+tests/unit/program/aux_hdrvis_inc.cpp

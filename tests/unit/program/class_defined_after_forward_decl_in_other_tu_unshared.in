@@ -1,0 +1,14 @@
+// The unshared twin of class_defined_after_forward_decl_in_other_tu: TU 1
+// (aux_hdrvis_fwd_only.cpp) only forward-declares HvFwdTab, and this TU is
+// the one definition, so nothing is merged. Lookups from inside the class
+// body asked as TU 1, the forward declaration's TU, and found no
+// HvFwdInner: 3091053f exited 1 ("use of undeclared identifier
+// 'HvFwdInner'"); clang 42.
+#include "aux_hdrvis_fwd_tab.h"
+#include "aux_hdrvis_fwd.h"
+int main() {
+    HvFwdTab t;
+    if (t.get(HvFwdInner{}) != 41) return 50;
+    if (hv_fwd_take(&t) != 1) return 51;
+    return 42;
+}
