@@ -1,0 +1,9 @@
+// `__enum_values_fit(E, T)` of an enumeration with no fixed underlying
+// type whose enumerators no integral type can all represent (-1 next to
+// ULLONG_MAX): the enumeration is ill-formed ([dcl.enum]/7). The fold
+// names that reason; the enumeration is complete, so it is not reported
+// as an incomplete one.
+
+enum Mixed { a = -1, b = 0xFFFFFFFFFFFFFFFFull };
+
+int main() { return __enum_values_fit(Mixed, long long) ? 50 : 42; }

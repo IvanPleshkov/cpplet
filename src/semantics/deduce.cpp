@@ -5075,7 +5075,8 @@ NodePtr infer_type(const Node& expr,
                     return callee.size() >= pfx.size()
                         && callee.compare(0, pfx.size(), pfx) == 0;
                 };
-                if (starts_with("__is_") || starts_with("__has_")) {
+                if (starts_with("__is_") || starts_with("__has_")
+                    || callee == "__enum_values_fit") {
                     return make_builtin(KeywordId::Bool, expr);
                 }
             }

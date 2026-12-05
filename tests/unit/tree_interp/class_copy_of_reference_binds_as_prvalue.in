@@ -1,0 +1,44 @@
+// A copy of a class glvalue named through a REFERENCE — `P(t)` / `P{t}`
+// with `P& t` — is a prvalue of P ([expr.type.conv]/2, [dcl.init.list]/3.2):
+// binding it to `P&&` or `const P&` materialises a temporary. For a class
+// with a trivial copy (not passed by address) the copy was lowered as a
+// load whose type still read as the reference, and the binding handed
+// the callee the object's bytes where it expects an address (trapped
+// "a reference bound to a value that is no address"). std::variant's
+// converting assignment `slot = _Tj(std::forward<T>(t))` hit it.
+struct P {
+    int a;
+    P() : a() {}
+    P(const P&) = default;
+    P(P&&) = default;
+    P& operator=(P&& o) { a = o.a; o.a = -1; return *this; }
+    P& operator=(const P& o) { a = o.a + 100; return *this; }
+};
+int take_rv(P&& o) { return o.a; }
+int take_cr(const P& o) { return o.a; }
+int paren_assign(P& t) { P s; s = P(t); return s.a; }
+int brace_assign(P& t) { P s; s = P{t}; return s.a; }
+int paren_arg(P& t) { return take_rv(P(t)); }
+int brace_arg_const(const P& t) { return take_cr(P{t}); }
+int from_xvalue(P&& t) { P s; s = P(static_cast<P&&>(t)); return s.a; }
+template<class T> int fwd(T&& t) {
+    P s;
+    s = P(static_cast<T&&>(t));
+    return s.a;
+}
+int main() {
+    P x;
+    x.a = 7;
+    if (paren_assign(x) != 7) return 50;
+    if (x.a != 7) return 51;            // the temporary was moved from, not x
+    if (brace_assign(x) != 7) return 52;
+    if (x.a != 7) return 53;
+    if (paren_arg(x) != 7) return 54;
+    if (brace_arg_const(x) != 7) return 55;
+    if (from_xvalue(static_cast<P&&>(x)) != 7) return 56;
+    if (x.a != 7) return 57;
+    if (fwd(x) != 7) return 58;
+    if (fwd(static_cast<P&&>(x)) != 7) return 59;
+    if (x.a != 7) return 60;
+    return 42;
+}

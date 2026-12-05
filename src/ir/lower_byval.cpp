@@ -1993,7 +1993,25 @@ IrNodePtr Lowerer::own_class_prvalue(IrNodePtr val, TypePtr target,
                                 SlotPolicy::FullExpr, cat);
     const bool declined = owned.decision() == OwnDecision::Declined;
     IrNodePtr out = owned.release();
-    if (declined) return to_rvalue(std::move(out));
+    if (declined) {
+        out = to_rvalue(std::move(out));
+        // A copy of a REFERENCE-typed glvalue (`P(t)` / `P{t}` with
+        // `P& t`, a class that is not `passed_by_address`): `to_rvalue`
+        // keeps the operand's Reference type on its `LValueToRValue`,
+        // yet the node's value is the referent's IMAGE, never an
+        // address. `bind_ref` reads a Reference-typed node as an address
+        // already and bound it as is, so `take(P(t))` with `take(P&&)`
+        // handed the callee an object where it expects a `Value*` ("a
+        // reference bound to a value that is no address"). The
+        // expression's type is never a reference ([expr.type]/1): this
+        // builder's result is a prvalue of the class, so it is typed as
+        // the object and a reference binding materialises it.
+        if (out && out->kind == IrKind::LValueToRValue && out->type
+            && out->type->kind == TypeKind::Reference && out->type->pointee
+            && out->type->pointee->kind == TypeKind::Struct) {
+            out->type = out->type->pointee;
+        }
+    }
     return out;
 }
 

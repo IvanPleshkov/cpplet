@@ -1,0 +1,11 @@
+// `__enum_values_fit(E, T)` asked inside E's own enumerator-list: E is
+// incomplete there ([dcl.enum]/6 — it is complete only after the closing
+// brace), so its range ([dcl.enum]/8) does not exist yet. Diagnosed, never
+// folded to a guess.
+
+enum Inc { i1 = 1, i2 = __enum_values_fit(Inc, unsigned char) ? 2 : 3 };
+
+int main() {
+    int x = i2;
+    return x == 2 ? 42 : 50;
+}

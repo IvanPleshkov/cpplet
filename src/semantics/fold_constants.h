@@ -206,6 +206,36 @@ const Node* enum_underlying_type(const Node& ed, NodePtr& storage,
 const Node* enum_promotion_type(const Node& ed, NodePtr& storage,
                                 const target::TargetInfo& ti);
 
+// [dcl.enum]/8 — can the integral type `to` represent EVERY value of the
+// enumeration `ed`? The values of an enumeration with a fixed underlying
+// type (every scoped one: `int` when no enum-base is written) are that
+// type's; otherwise they are those of the hypothetical integer type of
+// minimal width M that represents every enumerator (an empty list as if
+// one enumerator 0): 0 .. 2^M-1 when no enumerator is negative, and
+// -2^M .. 2^M-1, M the bits of max(-(e_min+1), e_max), when one is —
+// NOT the target's storage type (`enum { a = 0, b = 255 }` is stored in
+// `unsigned int` and its values fit `unsigned char`). `bool` holds 0..1.
+// The question [dcl.init.list]/7.4 asks of an enumeration source, read
+// by `__enum_values_fit(E, T)` and by the narrowing test of
+// `__variant_fun_index` (std/variant's FUN(T_i), #1978).
+//
+// A WRITTEN enum-base is resolved by the caller, which has the scope
+// this folder lacks (`enum E : decltype(0L)`, `enum E : uint8_t`), and
+// passed as `fixed_base`; nullopt there for an enum that has one is
+// `BaseUnresolved`. Nullopt result = no answer, with the reason in
+// `*why` — the caller must not guess:
+//   NotAnEnum       `ed` is not an EnumDecl;
+//   BaseUnresolved  the written enum-base did not resolve to an integer;
+//   ValuesUnknown   an enumerator value does not fold — among them an
+//                   enumeration still being defined ([dcl.enum]/6);
+//   NoIntegralType  no integral type holds every enumerator (a negative
+//                   one next to one above INT64_MAX): ill-formed, /7.
+enum class EnumValuesRefusal { None, NotAnEnum, BaseUnresolved, ValuesUnknown, NoIntegralType };
+std::optional<bool> enum_values_fit(const Node& ed, target::IntKind to,
+                                    const target::TargetInfo& ti,
+                                    std::optional<target::IntKind> fixed_base,
+                                    EnumValuesRefusal* why = nullptr);
+
 // `__underlying_type(E)` — std/type_traits' `underlying_type<T>::type`
 // ([meta.trans.other]). The parser keeps it as the type-shaped
 // TemplateId `__underlying_type<E>` (rules/underlying_type.cpp; it used

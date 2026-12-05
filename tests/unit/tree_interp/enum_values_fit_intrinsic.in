@@ -1,0 +1,161 @@
+// `__enum_values_fit(E, T)` — can the integral type T represent every
+// value of the enumeration E? [dcl.enum]/8: an enumeration with a fixed
+// underlying type (every scoped one: `int` when no enum-base is written)
+// has exactly that type's values; one without has the values of the
+// hypothetical integer type of minimal width M that represents every
+// enumerator — 0..2^M-1 when none is negative, -2^M..2^M-1 (b_min =
+// -(b_max+1)) when one is — and an empty enumerator-list is as if it had
+// the single enumerator 0. That is NOT the storage type: `enum { 0, 255 }`
+// is stored in `unsigned int` and its values fit `unsigned char`.
+// [dcl.init.list]/7.4 asks this of an enumeration source (std/variant's
+// FUN(T_i), #1978).
+//
+// Every expectation below is derived from that text by hand; where it
+// depends on the target (the signedness of `char`, the width of `long`)
+// it is computed from the target's own answer to that question.
+// Returns 42 when every check passes; a failing check returns its number.
+
+enum Empty {};                              // as if {0}: 0..0
+enum Bit { b0, b1 };                        // M = 1: 0..1
+enum Two { t0, t2 = 2 };                    // M = 2: 0..3
+enum Byte { y0 = 0, y255 = 255 };           // M = 8: 0..255
+enum Nine { n0 = 0, n256 = 256 };           // M = 9: 0..511
+enum NegOne { m1 = -1, p1 = 1 };            // M = 1: -2..1
+enum SByte { s_lo = -128, s_hi = 127 };     // M = 7: -128..127
+enum Neg129 { q = -129 };                   // M = 8: -256..255
+enum OnlyNeg { o = -1 };                    // negative: needs a signed type
+enum U32 { u32 = 0xFFFFFFFFu };             // M = 32: 0..2^32-1
+enum U64 { u64 = ~0ull };                   // M = 64: 0..2^64-1
+enum I64Min { i64min = -9223372036854775807LL - 1 };  // M = 63
+
+enum FixedU8 : unsigned char { fu = 9 };    // the values of unsigned char
+enum FixedInt : int { fi0 = 0, fi255 = 255 };  // the values of int, not 0..255
+enum FixedLong : long { fl = 7 };           // the values of long
+enum FixedBool : bool { fb = true };        // the values of bool: 0..1
+enum class Scoped { a = 1 };                // fixed: int
+enum class ScopedU16 : unsigned short { a = 1 };
+using u8 = unsigned char;
+enum FixedAlias : u8 { fa = 1 };            // the enum-base through an alias
+using ByteAlias = Byte;
+
+struct Holder { enum In { x = 0, y = 300 }; };   // M = 9
+template<class T> struct W { enum E { lo = 0, hi = sizeof(T) * 64 - 1 }; };
+// The question asked INSIDE the template, of its own member enumeration.
+template<class T> struct X {
+    enum L { a = sizeof(T) * 100 };          // X<char>: 0..127; X<int>: 0..511
+    static constexpr bool fits_u8 = __enum_values_fit(L, unsigned char);
+};
+// ... and of a local enumeration of a function template.
+template<class T> constexpr bool local_fits() {
+    enum Loc { z = 0, w = sizeof(T) == 1 ? 1 : -1 };   // 0..1, or -2..1
+    return __enum_values_fit(Loc, unsigned char);
+}
+
+template<class E, class T> constexpr bool fits() { return __enum_values_fit(E, T); }
+template<bool B> struct BoolBox { static constexpr int value = B ? 1 : 0; };
+
+constexpr bool char_is_signed = static_cast<char>(-1) < 0;
+constexpr bool long_is_64 = sizeof(long) * 8 == 64;
+
+// Unfixed ranges.
+static_assert(__enum_values_fit(Empty, bool));
+static_assert(__enum_values_fit(Empty, unsigned char));
+static_assert(__enum_values_fit(Empty, signed char));
+static_assert(__enum_values_fit(Bit, bool));
+static_assert(__enum_values_fit(Bit, signed char));
+static_assert(!__enum_values_fit(Two, bool));
+static_assert(__enum_values_fit(Two, unsigned char));
+static_assert(__enum_values_fit(Byte, unsigned char));
+static_assert(!__enum_values_fit(Byte, signed char));
+static_assert(!__enum_values_fit(Byte, bool));
+static_assert(__enum_values_fit(Byte, short));
+static_assert(__enum_values_fit(Byte, char8_t));
+static_assert(__enum_values_fit(Byte, char) == !char_is_signed);
+static_assert(!__enum_values_fit(Nine, unsigned char));
+static_assert(!__enum_values_fit(Nine, signed char));
+static_assert(__enum_values_fit(Nine, short));
+static_assert(__enum_values_fit(Nine, unsigned short));
+static_assert(__enum_values_fit(NegOne, signed char));
+static_assert(!__enum_values_fit(NegOne, unsigned char));
+static_assert(!__enum_values_fit(NegOne, bool));
+static_assert(!__enum_values_fit(NegOne, unsigned long long));
+static_assert(__enum_values_fit(SByte, signed char));
+static_assert(!__enum_values_fit(SByte, unsigned char));
+static_assert(!__enum_values_fit(Neg129, signed char));
+static_assert(__enum_values_fit(Neg129, short));
+static_assert(__enum_values_fit(OnlyNeg, signed char));
+static_assert(!__enum_values_fit(OnlyNeg, unsigned char));
+static_assert(!__enum_values_fit(OnlyNeg, bool));
+static_assert(__enum_values_fit(U32, unsigned int));
+static_assert(!__enum_values_fit(U32, int));
+static_assert(__enum_values_fit(U32, long) == long_is_64);
+static_assert(__enum_values_fit(U32, long long));
+static_assert(__enum_values_fit(U64, unsigned long long));
+static_assert(!__enum_values_fit(U64, long long));
+static_assert(__enum_values_fit(U64, unsigned long) == long_is_64);
+static_assert(__enum_values_fit(I64Min, long long));
+static_assert(!__enum_values_fit(I64Min, unsigned long long));
+static_assert(__enum_values_fit(I64Min, long) == long_is_64);
+
+// Fixed underlying types: exactly the underlying type's values.
+static_assert(__enum_values_fit(FixedU8, unsigned char));
+static_assert(!__enum_values_fit(FixedU8, signed char));
+static_assert(!__enum_values_fit(FixedU8, bool));
+static_assert(__enum_values_fit(FixedU8, short));
+static_assert(__enum_values_fit(FixedU8, char) == !char_is_signed);
+static_assert(!__enum_values_fit(FixedInt, unsigned char));
+static_assert(!__enum_values_fit(FixedInt, unsigned int));
+static_assert(__enum_values_fit(FixedInt, int));
+static_assert(__enum_values_fit(FixedInt, long));
+static_assert(__enum_values_fit(FixedLong, int) == !long_is_64);
+static_assert(__enum_values_fit(FixedLong, long long));
+static_assert(__enum_values_fit(FixedBool, bool));
+static_assert(__enum_values_fit(FixedBool, unsigned char));
+static_assert(!__enum_values_fit(Scoped, unsigned char));
+static_assert(__enum_values_fit(Scoped, int));
+static_assert(!__enum_values_fit(Scoped, unsigned int));
+static_assert(__enum_values_fit(ScopedU16, unsigned short));
+static_assert(!__enum_values_fit(ScopedU16, short));
+static_assert(__enum_values_fit(ScopedU16, int));
+static_assert(__enum_values_fit(FixedAlias, unsigned char));
+static_assert(!__enum_values_fit(FixedAlias, signed char));
+
+// cv and aliases on either operand.
+static_assert(__enum_values_fit(const Byte, const volatile unsigned char));
+static_assert(__enum_values_fit(ByteAlias, u8));
+static_assert(!__enum_values_fit(volatile ByteAlias, signed char));
+
+// Enumerations inside classes and class templates.
+static_assert(!__enum_values_fit(Holder::In, unsigned char));
+static_assert(__enum_values_fit(Holder::In, short));
+static_assert(__enum_values_fit(W<char>::E, signed char));     // 0..63
+static_assert(!__enum_values_fit(W<int>::E, signed char));     // 0..255
+static_assert(__enum_values_fit(W<int>::E, unsigned char));
+static_assert(X<char>::fits_u8);
+static_assert(!X<int>::fits_u8);
+static_assert(local_fits<char>());
+static_assert(!local_fits<int>());
+
+// A dependent operand folds per instance; usable as a template argument.
+static_assert(fits<Byte, unsigned char>());
+static_assert(!fits<Nine, unsigned char>());
+static_assert(BoolBox<__enum_values_fit(Byte, unsigned char)>::value == 1);
+static_assert(BoolBox<__enum_values_fit(Nine, unsigned char)>::value == 0);
+
+int main() {
+    // The same answers at run time.
+    bool r1 = __enum_values_fit(Byte, unsigned char);
+    if (!r1) return 50;
+    bool r2 = __enum_values_fit(Nine, unsigned char);
+    if (r2) return 51;
+    if (__enum_values_fit(NegOne, unsigned char)) return 52;
+    if (!__enum_values_fit(NegOne, signed char)) return 53;
+    if (__enum_values_fit(FixedInt, unsigned char)) return 54;
+    if (!fits<W<int>::E, unsigned char>()) return 55;
+    if (fits<W<int>::E, signed char>()) return 56;
+    if (BoolBox<__enum_values_fit(Scoped, short)>::value != 0) return 57;
+    if (__enum_values_fit(U64, unsigned long) != long_is_64) return 58;
+    if (!X<char>::fits_u8 || X<int>::fits_u8) return 59;
+    if (local_fits<int>()) return 60;
+    return 42;
+}

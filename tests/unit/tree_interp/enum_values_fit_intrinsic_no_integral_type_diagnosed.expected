@@ -1,0 +1,1 @@
+<unknown>:9:21: error: '__enum_values_fit': no integral type can represent all the enumerator values of the enumeration ([dcl.enum]/7)

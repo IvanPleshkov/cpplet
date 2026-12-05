@@ -19160,6 +19160,21 @@ bool probe_construct(const Node& target_type,
         return arg_types.empty();
     }
     if (cls_decl->ast_node
+        && cls_decl->ast_node->kind == NodeKind::EnumDecl) {
+        // An ENUMERATION target ([meta.unary.prop]: `E t(args...);`):
+        // value-initialised from nothing; from one argument only of
+        // the same enumeration — no standard conversion yields an
+        // enumeration ([conv], [dcl.init.general]/16.9; `E t(1);` is
+        // ill-formed). A class source could still convert through a
+        // conversion function, which this probe does not model — that
+        // stays the "false" it always answered. Copying an enumeration
+        // is trivial and nothrow.
+        if (arg_types.empty()) return true;
+        if (arg_types.size() != 1 || !arg_types[0]) return false;
+        const Node* src = unwrap_type_for_probe(arg_types[0]);
+        return src && probe_resolve_class_decl(*src, st, scope) == cls_decl;
+    }
+    if (cls_decl->ast_node
         && cls_decl->ast_node->kind != NodeKind::ClassDecl) {
         // Type alias (UsingAliasDecl / TypedefDecl) — we can't see
         // through to the aliased type from here. Accept empty args.

@@ -3,6 +3,7 @@
 #include "target/cxx_abi.h"
 
 #include "parser/ast.h"
+#include "semantics/fold_constants.h"
 
 #include <string_view>
 #include <vector>
@@ -47,7 +48,8 @@ NodePtr call_expr_return_type(const Node& call,
 // Walk the AST and fold every recognised compiler intrinsic call to a
 // literal (BoolLit / IntegerLit / StringLit / FloatLit) or simpler
 // AST shape. Intrinsics are name-mangled with `__is_*`, `__has_*`,
-// `__builtin_*`, `__underlying_type`, `__make_integer_seq` — the
+// `__builtin_*`, `__underlying_type`, `__make_integer_seq`,
+// `__enum_values_fit` — the
 // full surface required by `<type_traits>`, `<utility>`, `<memory>`,
 // `<source_location>`, `<coroutine>`, etc. (tracked in
 // plan/intrinsics.md).
@@ -124,6 +126,22 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
                                   // off-tree instance walk and the
                                   // constraint evaluator both get.
                                   Scope* enclosing_scope = nullptr);
+
+// The integer kind a TYPE spelling denotes — through cv, pinned
+// aliases, alias templates and `decltype` (deduce.cpp
+// `infer_decltype_type`, the one authority) — or nullopt when it is not
+// (yet) an integral type. `scope` is where the spelling is looked up.
+std::optional<target::IntKind> resolved_int_kind(const Node& type,
+                                                 SymbolTable& st,
+                                                 const Scope* scope);
+
+// fold_constants.h `enum_values_fit` for the enumeration `ed`, its
+// written enum-base resolved by `resolved_int_kind` in the scope the
+// enumeration is declared in (`enum E : decltype(0L)` is `long`).
+std::optional<bool> enum_values_fit_resolved(const Declaration& ed,
+                                             target::IntKind to,
+                                             SymbolTable& st,
+                                             EnumValuesRefusal* why = nullptr);
 
 // Shared public, unambiguous derived-to-base conversion proof.
 bool derived_to_base_convertible(const Declaration* derived,

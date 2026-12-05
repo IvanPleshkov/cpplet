@@ -348,7 +348,8 @@ std::string_view class_decl_name(const Node& class_decl) {
 void pad_requested_with_primary_defaults(
         std::vector<const Node*>& requested,
         const Node* primary_tdecl,
-        std::vector<NodePtr>& storage, const target::TargetInfo& ti);
+        std::vector<NodePtr>& storage, const target::TargetInfo& ti,
+        SymbolTable* st = nullptr);
 
 // #2033 — true when an argument in a NON-TYPE parameter's position of
 // `primary_tdecl` is not a VALUE yet: not a literal, and not something
@@ -397,10 +398,42 @@ bool nttp_arg_not_yet_a_value(
     return false;
 }
 
+// A TYPE argument as a default that names its parameter must see it:
+// through every pinned alias (`using L = long;`) and, given the symbol
+// table, every alias-template id (`remove_cv_t<unsigned char>`) — the
+// type the argument DENOTES ([dcl.typedef]/2, [temp.alias]/2). Bound as
+// written, `bool = (sizeof(D) > 1)` / `bool = big<D>::value` /
+// `int = kind_v<D>` read the alias spelling, which the scope-less
+// constant folder cannot size or key, and the fold settled on the
+// PRIMARY for `sel<L>` while the instantiator picked the partial
+// specialisation (two answers to one question). Only the binding is
+// reduced; the written argument stays what the pick matches.
+const Node* alias_reduced_type_arg(const Node& arg,
+                                   std::vector<NodePtr>& storage,
+                                   SymbolTable* st) {
+    const Node* t = &arg;
+    for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+        if (const Node* next = value_category::alias_hop_through_pin(t)) {
+            t = next;
+            continue;
+        }
+        if (st && t->kind == NodeKind::TemplateId) {
+            if (NodePtr reduced = try_reduce_alias_template_id(*t, *st)) {
+                storage.push_back(std::move(reduced));
+                t = storage.back().get();
+                continue;
+            }
+        }
+        break;
+    }
+    return t ? t : &arg;
+}
+
 void pad_requested_with_primary_defaults(
         std::vector<const Node*>& requested,
         const Node* primary_tdecl,
-        std::vector<NodePtr>& storage, const target::TargetInfo& ti) {
+        std::vector<NodePtr>& storage, const target::TargetInfo& ti,
+        SymbolTable* st) {
     if (!primary_tdecl
         || primary_tdecl->kind != NodeKind::TemplateDecl
         || primary_tdecl->children.empty()
@@ -431,7 +464,12 @@ void pad_requested_with_primary_defaults(
         const Node* name = ast_helpers::template_param_name_node(*pp);
         const Node* def = ast_helpers::template_param_default(*pp);
         if (tpos < requested.size()) {
-            if (name && requested[tpos]) bound[name->text] = requested[tpos];
+            if (name && requested[tpos]) {
+                bound[name->text] =
+                    pp->kind == NodeKind::TemplateTypeParam
+                        ? alias_reduced_type_arg(*requested[tpos], storage, st)
+                        : requested[tpos];
+            }
         } else {
             if (!def) break;
             const Node* value = def;
@@ -1288,7 +1326,8 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     if (!primary) return FoldSpecPick::Primary;
     std::vector<const Node*> requested;
     for (const auto& c : args.children) requested.push_back(c.get());
-    pad_requested_with_primary_defaults(requested, &primary_tdecl, pad_storage, *maps.ti);
+    pad_requested_with_primary_defaults(requested, &primary_tdecl, pad_storage, *maps.ti,
+                                        maps.st);
     // A match can rest on a GUESS: `same<cond<i4<int>::value, int,
     // long>::type, int>` binds `A` twice, and whether the member alias
     // names `int` hangs on a non-type argument one level down that is

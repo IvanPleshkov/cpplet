@@ -1,0 +1,19 @@
+// `__enum_values_fit(E, T)` with an operand of the wrong kind is
+// diagnosed, never folded to a guess: E must be an enumeration type and T
+// an integral type. Each misuse below reports once, and the program is
+// rejected before it runs. (An incomplete E:
+// enum_values_fit_intrinsic_incomplete_diagnosed.)
+
+enum Byte { y0 = 0, y255 = 255 };
+struct S { int n; };
+union U { int i; };
+
+static_assert(__enum_values_fit(int, unsigned char));      // not an enumeration
+static_assert(__enum_values_fit(S, unsigned char));        // a class
+static_assert(__enum_values_fit(U*, unsigned char));       // a pointer
+static_assert(__enum_values_fit(Byte, float));             // not integral
+static_assert(__enum_values_fit(Byte, S));                 // a class
+static_assert(__enum_values_fit(Byte, Byte));              // an enumeration is not integral
+static_assert(__enum_values_fit(Byte, int&));              // a reference
+
+int main() { return 42; }

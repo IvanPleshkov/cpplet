@@ -1,0 +1,35 @@
+// `__is_constructible(E, Args...)` for an ENUMERATION E ([meta.unary.prop]:
+// `E t(declval<Args>()...);` well-formed). An enumeration is value-
+// initialised from nothing and copied from itself (trivially, without
+// throwing); no standard conversion yields an enumeration ([conv],
+// [dcl.init.general]/16.9), so `E t(1);` and `E t(other_enum);` are
+// ill-formed. It used to answer false for `(E, E)` — every enumeration
+// "not copy-constructible" — which kept std::variant's converting
+// constructor from holding an enumeration alternative (#1978).
+// Returns 42 when every check passes; a failing check returns its number.
+
+enum Un { u0, u1 };
+enum class Scoped { a = 1 };
+enum class Small : unsigned char { a };
+enum Other { o0 };
+using UnAlias = Un;
+
+int main() {
+    if (!__is_constructible(Un)) return 50;
+    if (!__is_constructible(Un, Un)) return 51;
+    if (!__is_constructible(Un, const Un&)) return 52;
+    if (!__is_constructible(Un, Un&&)) return 53;
+    if (!__is_constructible(Scoped, Scoped)) return 54;
+    if (!__is_constructible(Scoped, const Scoped&)) return 55;
+    if (!__is_constructible(Small, Small&)) return 56;
+    if (!__is_constructible(const Un, Un)) return 57;
+    if (!__is_constructible(UnAlias, Un)) return 58;
+    if (!__is_trivially_constructible(Scoped, const Scoped&)) return 59;
+    if (!__is_nothrow_constructible(Un, Un&&)) return 60;
+    if (__is_constructible(Un, int)) return 61;
+    if (__is_constructible(Scoped, int)) return 62;
+    if (__is_constructible(Un, Other)) return 63;
+    if (__is_constructible(Un, Un, Un)) return 64;
+    if (__is_constructible(Small, unsigned char)) return 65;
+    return 42;
+}

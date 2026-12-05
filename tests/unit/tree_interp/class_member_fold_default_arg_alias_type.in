@@ -1,0 +1,52 @@
+// A class template whose non-type parameter DEFAULTS to a value computed
+// from a type parameter (`bool = (sizeof(D) > 1)`, `bool = big<D>::value`,
+// `bool = big_v<D>`) selects its partial specialisation by the type the
+// argument DENOTES — an alias (L below, [dcl.typedef]/2) or an
+// alias-template id (`id_t<long>`, [temp.alias]/2) is that type. The early
+// `Cls<args>::member` fold bound the alias SPELLING into the default,
+// could not evaluate it, and settled on the PRIMARY while the instantiator
+// picked the specialisation: `sel<L>::value` read false (silent). Found
+// by std/variant's FUN(T_i) narrowing table, whose `__int_narrows<D, S>`
+// defaults its kind from `remove_cv_t<T_i>` (#1978).
+// Returns 42 when every check passes; a failing check returns its number.
+
+template<class T> struct id { using type = T; };
+template<class T> using id_t = typename id<T>::type;
+template<class T> struct rcv { using type = T; };
+template<class T> struct rcv<const T> { using type = T; };
+template<class T> using rcv_t = typename rcv<T>::type;
+
+template<class D> struct big { static constexpr bool value = sizeof(D) > 1; };
+template<class D> inline constexpr bool big_v = sizeof(D) > 1;
+
+template<class D, bool = big<D>::value> struct sel { static constexpr bool value = false; };
+template<class D> struct sel<D, true> { static constexpr bool value = true; };
+template<class D, bool = big_v<D>> struct sel2 { static constexpr bool value = false; };
+template<class D> struct sel2<D, true> { static constexpr bool value = true; };
+template<class D, bool = (sizeof(D) > 1)> struct sel3 { static constexpr bool value = false; };
+template<class D> struct sel3<D, true> { static constexpr bool value = true; };
+
+// The std/variant shape: the alias-template id is substituted from the
+// enclosing template's parameter.
+template<class D> struct Probe {
+    static constexpr bool s = sel<rcv_t<D>>::value;
+    static constexpr bool s2 = sel2<id_t<D>>::value;
+    static constexpr bool s3 = sel3<rcv_t<const D>>::value;
+};
+
+using L = long;
+using C = char;
+
+int main() {
+    if (!sel<long>::value) return 50;
+    if (!sel<L>::value) return 51;
+    if (!sel2<L>::value) return 52;
+    if (!sel3<L>::value) return 53;
+    if (!sel<id_t<long>>::value) return 54;
+    if (!sel<rcv_t<const long>>::value) return 55;
+    if (sel<C>::value || sel2<C>::value || sel3<C>::value) return 56;
+    if (sel<id_t<char>>::value) return 57;
+    if (!Probe<long>::s || !Probe<long>::s2 || !Probe<long>::s3) return 58;
+    if (Probe<char>::s || Probe<char>::s2 || Probe<char>::s3) return 59;
+    return 42;
+}

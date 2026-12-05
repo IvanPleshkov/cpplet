@@ -1808,6 +1808,56 @@ const Node* enum_promotion_type(const Node& ed, NodePtr& storage,
     return storage.get();
 }
 
+std::optional<bool> enum_values_fit(const Node& ed, target::IntKind to,
+                                    const target::TargetInfo& ti,
+                                    std::optional<target::IntKind> fixed_base,
+                                    EnumValuesRefusal* why) {
+    const auto refuse = [why](EnumValuesRefusal r) -> std::optional<bool> {
+        if (why) *why = r;
+        return std::nullopt;
+    };
+    if (ed.kind != NodeKind::EnumDecl) return refuse(EnumValuesRefusal::NotAnEnum);
+    const unsigned to_width = int_width(to, ti);
+    if (to_width == 0) return false;   // a kind the target lacks holds nothing
+    const bool to_signed = int_is_signed(to, ti);
+    const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
+    if (parts.base || is_scoped_enum(ed)) {
+        // A fixed underlying type ([dcl.enum]/5: `int` for a scoped enum
+        // with no enum-base): the values are exactly that type's. A
+        // written enum-base is the CALLER's to resolve (an alias, an
+        // alias template, a `decltype`), since this folder has no scope.
+        if (parts.base && !fixed_base) {
+            return refuse(EnumValuesRefusal::BaseUnresolved);
+        }
+        return int_kind_holds_all_of(to, parts.base ? *fixed_base : IntKind::Int, ti);
+    }
+    std::int64_t lo = 0, hi = 0;
+    bool hi_is_u64 = false;
+    if (!unfixed_enum_bounds(ed, ti, lo, hi, hi_is_u64)) {
+        return refuse(EnumValuesRefusal::ValuesUnknown);
+    }
+    // No fixed type: the hypothetical integer type of minimal width.
+    // `mag` is the greatest magnitude its value bits must reach — e_max,
+    // or -(e_min+1) when an enumerator is negative ([dcl.enum]/8's b_min
+    // = -(b_max+1)); M = the bits of `mag`.
+    const bool negative = lo < 0;
+    // A negative enumerator next to one above INT64_MAX: no integral
+    // type represents both, and the enumeration is ill-formed (/7).
+    if (negative && hi_is_u64) return refuse(EnumValuesRefusal::NoIntegralType);
+    std::uint64_t mag = static_cast<std::uint64_t>(hi);
+    if (negative) {
+        const std::uint64_t neg_mag = static_cast<std::uint64_t>(-(lo + 1));
+        if (hi < 0) mag = 0;
+        if (neg_mag > mag) mag = neg_mag;
+    }
+    unsigned m = 0;
+    while (m < 64 && (mag >> m) != 0) ++m;
+    // Value bits of `to` other than a sign bit.
+    const unsigned to_value_bits = to_signed ? to_width - 1 : to_width;
+    if (negative) return to_signed && to_value_bits >= m;   // -2^M .. 2^M-1
+    return to_value_bits >= m;                               // 0 .. 2^M-1
+}
+
 const Node* underlying_type_intrinsic_arg(const Node& n) {
     if (n.kind != NodeKind::TemplateId || n.children.size() < 2) return nullptr;
     const Node* head = n.children[0].get();

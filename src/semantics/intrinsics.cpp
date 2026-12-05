@@ -1778,6 +1778,64 @@ bool derived_to_base_convertible(const Declaration* derived,
     return derived_to_base_convertible_impl(derived, base);
 }
 
+std::optional<target::IntKind> resolved_int_kind(const Node& type,
+                                                 SymbolTable& st,
+                                                 const Scope* scope) {
+    std::vector<NodePtr> storage;
+    const Node* t = &type;
+    for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t) break;
+        if (const std::optional<target::IntKind> k = int_kind_of(*t)) return k;
+        if (t->kind == NodeKind::DecltypeExpr) {
+            // The one authority on what a `decltype` denotes (#1203).
+            NodePtr ty = infer_decltype_type(*t, st, scope);
+            if (!ty) return std::nullopt;
+            reduce_inferred_alias_ids(ty, st);
+            storage.push_back(std::move(ty));
+            t = storage.back().get();
+            continue;
+        }
+        if (const Node* next = value_category::alias_hop_through_pin(t)) {
+            t = next;
+            continue;
+        }
+        if (const Declaration* d = type_node_decl(t); d && d->ast_node) {
+            if (const Node* target = ast_helpers::alias_target_of(*d->ast_node)) {
+                if (d->owning_scope) scope = d->owning_scope;
+                t = target;
+                continue;
+            }
+        }
+        if (t->kind == NodeKind::TemplateId) {
+            if (NodePtr reduced = try_reduce_alias_template_id(*t, st)) {
+                storage.push_back(std::move(reduced));
+                t = storage.back().get();
+                continue;
+            }
+        }
+        break;
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> enum_values_fit_resolved(const Declaration& ed,
+                                             target::IntKind to,
+                                             SymbolTable& st,
+                                             EnumValuesRefusal* why) {
+    if (!ed.ast_node || ed.ast_node->kind != NodeKind::EnumDecl) {
+        if (why) *why = EnumValuesRefusal::NotAnEnum;
+        return std::nullopt;
+    }
+    const Node& decl = *ed.ast_node;
+    std::optional<target::IntKind> base;
+    if (const Node* written = ast_helpers::enum_decl_parts(decl).base) {
+        // The enum-base is looked up where the enumeration is declared.
+        base = resolved_int_kind(*written, st, ed.owning_scope);
+    }
+    return enum_values_fit(decl, to, st.target_info(), base, why);
+}
+
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,
                                   std::string_view file_name,
@@ -3757,6 +3815,110 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         ClassFlavour cf = classify_arg0();
         return make_bool_lit(
             cf.kind == ClassFlavour::Enum && cf.scoped_enum, call);
+    }
+    // `__enum_values_fit(E, T)` — can the integral type T represent every
+    // value of the enumeration E ([dcl.enum]/8: the underlying type's
+    // values when it is fixed, else the range of the smallest bit-field
+    // holding every enumerator)? [dcl.init.list]/7.4's question for an
+    // enumeration source, which std/variant's FUN(T_i) asks (#1978); one
+    // predicate, so std/ never re-derives the range. cv and aliases are
+    // peeled on both operands. An operand that is provably not an
+    // enumeration / not an integral type is diagnosed; one that does not
+    // answer YET (an enumeration still being defined, an unpinned name)
+    // stays a call, loud at lowering, never a guessed constant.
+    if (name == "__enum_values_fit") {
+        const auto reject = [&](const std::string& msg) -> NodePtr {
+            if (!diagnostics) return nullptr;
+            DiagnosticLocation loc;
+            loc.line = static_cast<std::uint32_t>(call.start_loc.line);
+            loc.column = static_cast<std::uint32_t>(call.start_loc.column);
+            diagnostics->error(loc, msg);
+            return make_bool_lit(false, call);
+        };
+        if (args.children.size() != 2 || !args.children[0]
+            || !args.children[1]) {
+            return reject("'__enum_values_fit' takes two type operands: "
+                          "an enumeration and an integral type");
+        }
+        // A shape that names no class / enum at all, or a name already
+        // pinned to something other than an enumeration: provably wrong.
+        const auto provably_not_named_type = [](const Node* t) {
+            if (!t) return false;
+            switch (t->kind) {
+                case NodeKind::BuiltinType:
+                case NodeKind::PointerType:
+                case NodeKind::MemberPointerType:
+                case NodeKind::ReferenceType:
+                case NodeKind::ArrayType:
+                case NodeKind::FunctionType:
+                    return true;
+                default:
+                    return false;
+            }
+        };
+        const Node* e = strip_cv(args.children[0].get());
+        const Node* t = strip_cv(args.children[1].get());
+        const ClassFlavour ecf = e ? classify(*e, st, scope) : ClassFlavour{};
+        if (ecf.kind != ClassFlavour::Enum) {
+            if (provably_not_named_type(e)
+                || ecf.kind == ClassFlavour::ClassOrStruct
+                || ecf.kind == ClassFlavour::Union) {
+                return reject("the first operand of '__enum_values_fit' is "
+                              "not an enumeration type");
+            }
+            return nullptr;
+        }
+        const std::optional<target::IntKind> to =
+            t ? resolved_int_kind(*t, st, scope) : std::nullopt;
+        if (!to) {
+            const ClassFlavour tcf = t ? classify(*t, st, scope) : ClassFlavour{};
+            if (provably_not_named_type(t) || tcf.kind != ClassFlavour::None) {
+                return reject("the second operand of '__enum_values_fit' is "
+                              "not an integral type");
+            }
+            return nullptr;
+        }
+        if (!ecf.decl || !ecf.decl->ast_node) return nullptr;
+        EnumValuesRefusal why = EnumValuesRefusal::None;
+        const std::optional<bool> fits =
+            enum_values_fit_resolved(*ecf.decl, *to, st, &why);
+        if (!fits) {
+            // No answer. On the pipeline's last fold that is final, and
+            // the diagnostic names the reason the values did not fold —
+            // never "incomplete" for a complete enumeration.
+            if (!t_final_fold) return nullptr;
+            const Node& ed = *ecf.decl->ast_node;
+            const bool inside_own_list =
+                ed.start_loc.line != 0
+                && (call.start_loc.line > ed.start_loc.line
+                    || (call.start_loc.line == ed.start_loc.line
+                        && call.start_loc.column >= ed.start_loc.column))
+                && (call.start_loc.line < ed.end_loc.line
+                    || (call.start_loc.line == ed.end_loc.line
+                        && call.start_loc.column <= ed.end_loc.column));
+            switch (why) {
+                case EnumValuesRefusal::NoIntegralType:
+                    return reject("'__enum_values_fit': no integral type can "
+                                  "represent all the enumerator values of the "
+                                  "enumeration ([dcl.enum]/7)");
+                case EnumValuesRefusal::ValuesUnknown:
+                    if (inside_own_list) {
+                        // An enumeration is incomplete inside its own
+                        // enumerator list ([dcl.enum]/6).
+                        return reject("'__enum_values_fit' of an incomplete "
+                                      "enumeration type");
+                    }
+                    return reject("'__enum_values_fit': the enumerator values "
+                                  "of the enumeration do not fold");
+                case EnumValuesRefusal::BaseUnresolved:
+                    return reject("'__enum_values_fit': the underlying type of "
+                                  "the enumeration does not resolve to an "
+                                  "integral type");
+                default:
+                    return nullptr;
+            }
+        }
+        return make_bool_lit(*fits, call);
     }
     if (name == "__is_final") {
         return make_bool_lit(classify_arg0().is_final, call);

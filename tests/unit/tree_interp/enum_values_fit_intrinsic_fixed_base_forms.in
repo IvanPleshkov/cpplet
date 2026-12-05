@@ -1,0 +1,66 @@
+// `__enum_values_fit(E, T)` for an enumeration whose FIXED underlying
+// type ([dcl.enum]/5) is written through something other than a builtin
+// keyword: a `decltype`, an alias template, a member alias, an alias of
+// an alias, a template parameter. The values of such an enumeration are
+// exactly the underlying type's ([dcl.enum]/8), so the enum-base has to be
+// resolved the way every other reader of the underlying type resolves it.
+// It used to be read as written only, and `enum E : decltype(0L)` — a
+// complete enumeration — was diagnosed as "incomplete".
+//
+// Every expectation below is derived from the standard by hand; where it
+// depends on the target (the width of `long`) it is computed from the
+// target's own `sizeof`.
+// Returns 42 when every check passes; a failing check returns its number.
+
+template<class T> struct id { using type = T; };
+template<class T> using id_t = typename id<T>::type;
+template<class T> struct make_unsigned_of;
+template<> struct make_unsigned_of<int> { using type = unsigned int; };
+template<class T> using make_unsigned_of_t = typename make_unsigned_of<T>::type;
+using u8 = unsigned char;
+using u8_again = u8;
+struct Holder { using small = short; };
+
+enum Other : short { oa };
+enum ByDecltype : decltype(0L) { e1a };                 // long
+enum ByDecltypeExpr : decltype(oa + 1) { e2a };         // int (promotion of short)
+enum ByUnderlying : __underlying_type(Other) { e3a };   // short
+enum ByAliasTemplate : make_unsigned_of_t<int> { e4a }; // unsigned int
+enum ByIdentity : id_t<u8> { e5a };                     // unsigned char
+enum ByAliasChain : u8_again { e6a };                   // unsigned char
+enum ByMember : Holder::small { e7a };                  // short
+template<class T> struct H { enum E : T { ea }; };
+template<class T> constexpr bool local_fits_uchar() {
+    enum L : T { la };
+    return __enum_values_fit(L, unsigned char);
+}
+
+int main() {
+    // 50-51: `long` holds int only where long is 32 bits wide.
+    if (__enum_values_fit(ByDecltype, int) != (sizeof(long) == sizeof(int))) return 50;
+    if (!__enum_values_fit(ByDecltype, long)) return 51;
+    // 52-53: decltype(short + 1) is int.
+    if (!__enum_values_fit(ByDecltypeExpr, int)) return 52;
+    if (__enum_values_fit(ByDecltypeExpr, short)) return 53;
+    // 54-55: short, through __underlying_type.
+    if (!__enum_values_fit(ByUnderlying, short)) return 54;
+    if (__enum_values_fit(ByUnderlying, unsigned short)) return 55;
+    // 56-57: unsigned int, through an alias template.
+    if (!__enum_values_fit(ByAliasTemplate, unsigned int)) return 56;
+    if (__enum_values_fit(ByAliasTemplate, int)) return 57;
+    // 58-60: unsigned char, through an alias template over an alias and
+    // through a chain of aliases.
+    if (!__enum_values_fit(ByIdentity, unsigned char)) return 58;
+    if (__enum_values_fit(ByIdentity, signed char)) return 59;
+    if (!__enum_values_fit(ByAliasChain, unsigned char)) return 60;
+    // 61: a member alias.
+    if (__enum_values_fit(ByMember, unsigned short)) return 61;
+    // 62-65: a template parameter, in a class template and in a function.
+    if (!__enum_values_fit(H<unsigned char>::E, unsigned char)) return 62;
+    if (__enum_values_fit(H<int>::E, unsigned char)) return 63;
+    if (!local_fits_uchar<unsigned char>()) return 64;
+    if (local_fits_uchar<short>()) return 65;
+    // 66: T through an alias as well.
+    if (!__enum_values_fit(ByIdentity, u8_again)) return 66;
+    return 42;
+}
