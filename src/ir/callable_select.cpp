@@ -2209,9 +2209,31 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
     // [over.ics.rank]/3.3 tie-break below.
     struct Scored { Function* fn; int sum; std::vector<int> per_arg; };
     std::vector<Scored> viable;
+    // #2930 — [over.ics.rank]/4.4.4 (and /4 ranks): for ONE argument of
+    // `cls` or of a class derived from it, the implicitly declared copy /
+    // move constructor binds `const cls&` / `cls&&` to it — an identity
+    // or the nearest base — so it beats every constructor whose parameter
+    // is (a reference to) a PROPER base of `cls`, a farther derived-to-
+    // base conversion. That candidate has no `Function` when the
+    // synthesis kept none (a trivial one), so the scorer below would
+    // crown `D(const B&)` for `D e(d)`. Drop such candidates here; when
+    // nothing is left the caller's copy route — the implicit constructor
+    // itself — decides.
+    const bool implicit_copy_missing =
+        special_ctor_may_be_missing(cls, arg_types);
     for (Function* m : cls->methods) {
         if (!m->is_constructor) continue;
         if (m->owning_class != cls) continue;
+        if (implicit_copy_missing && m->params.size() >= 2 && m->params[1]
+            && m->params[1]->type) {
+            TypePtr pt = m->params[1]->type;
+            if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+            if (pt && pt->kind == TypeKind::Struct && pt->class_def
+                && pt->class_def != cls
+                && class_has_base(cls, pt->class_def)) {
+                continue;
+            }
+        }
         // #1062 — [over.match.copy]/1: in a copy-initialisation
         // context an `explicit` constructor is not a candidate at all.
         if (!allow_explicit && m->is_explicit) continue;

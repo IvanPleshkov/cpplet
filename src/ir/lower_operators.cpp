@@ -1914,12 +1914,14 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // Build that temporary here, BEFORE the Call / Trivial decision,
         // with the funnel the constructor legs use (`convert_arg_via_
         // ctor`: [over.match.copy]'s candidate set incl. #1500's
-        // conversion-function offer; it declines a same / base /
-        // derived class, which is no conversion). Before, the source
-        // object itself was stored (or passed) where an X belongs and
-        // the first member read trapped "runtime class is Src". The
-        // temporary is a PRVALUE, so the selection is re-asked for that
-        // category — the ONE predicate again, not a local rule.
+        // conversion-function offer; it declines the same class and a
+        // derived one, which bind without a conversion, and takes a
+        // BASE class source through X's converting constructor, #2930).
+        // Before, the source object itself was stored (or passed) where
+        // an X belongs and the first member read trapped "runtime class
+        // is Src". The temporary is a PRVALUE, so the selection is
+        // re-asked for that category — the ONE predicate again, not a
+        // local rule.
         if (assign_cls && !assign_deferred_refusal && rhs && rhs->type) {
             TypePtr rt = rhs->type;
             while (rt && rt->kind == TypeKind::Reference && rt->pointee) {

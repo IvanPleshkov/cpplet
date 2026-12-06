@@ -1,0 +1,66 @@
+// A base-class object converts to the derived class D only through D's
+// converting constructor: a B is no D, and a `const D&` / `D&&` binds
+// it only after a user-defined conversion ([over.best.ics]/4,
+// [over.ics.user]). Every copy-initialisation of a D from a B runs it:
+//   * `e = c` / `f = c` / `f = C{}`: D's implicit move assignment from
+//     the converted temporary (the base `operator=` is hidden);
+//   * a by-value D parameter, `D d = b`, `return b;`, a `D&&` parameter;
+//   * `std::vector<D>::push_back(b)` / `emplace_back` / `insert` / `v[i]
+//     = b`: the constructor runs ONCE per element — the container moves
+//     the converted D with D's implicit move constructor, never by
+//     running `D(const B&)` again on the D.
+#include <new>
+#include <vector>
+
+struct C { int m = 0; };
+struct E : C { E() = default; E(const C&) { m = 7; } };
+struct F : C { int k = 0; F() = default; F(const C& c) : C(c) { k = 7; } };
+
+int by_value(F f) { return f.k; }
+F ret(const C& c) { return c; }
+int by_rref(F&& f) { return f.k; }
+
+int cb = 0;
+struct B { int m = 0; };
+struct D : B { int k = 0; D() = default; D(const B& b) : B(b) { ++cb; k = 7; } };
+
+D slot;
+void push(D&& x) { ::new ((void*)&slot) D(static_cast<D&&>(x)); }
+
+int main() {
+    E e;
+    C c;
+    c.m = 3;
+    e = c;
+    if (e.m != 7) return 50;                      // E(const C&) ran
+    F f;
+    f = c;
+    if (f.k != 7 || f.m != 3) return 51;
+    f.k = 0;
+    f = C{};
+    if (f.k != 7 || f.m != 0) return 52;
+    if (by_value(c) != 7) return 53;
+    F g = c;
+    if (g.k != 7 || g.m != 3) return 54;
+    if (ret(c).k != 7) return 55;
+    if (by_rref(c) != 7) return 56;
+
+    B b;
+    b.m = 3;
+    push(b);
+    if (cb != 1) return 57;                       // once, not twice
+    if (slot.k != 7 || slot.m != 3) return 58;
+
+    std::vector<D> v;
+    v.reserve(10);
+    v.push_back(b);
+    if (cb != 2) return 59;
+    v.emplace_back(b);
+    if (cb != 3) return 60;
+    v.insert(v.begin(), b);
+    if (cb != 4) return 61;
+    v[1] = b;
+    if (cb != 5) return 62;
+    if (v.size() != 3 || v[0].k != 7 || v[2].m != 3) return 63;
+    return 42;
+}

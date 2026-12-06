@@ -1014,12 +1014,30 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // call. A class with a delegating constructor has a
             // declared constructor, so `direct_init_reaches_conversion_fn`
             // holds for braces too.
+            //
+            // #2930 — and the same store when the one argument is
+            // already a `cls` (or of a class derived from it): the
+            // delegation then targets `cls`'s copy / move constructor,
+            // which has no `Function` when it is the implicit trivial
+            // one, so `pick_constructor` returns null instead of a
+            // converting `cls(const B&)` to a farther base.
+            TypePtr deleg_at = arg_types.size() == 1 ? arg_types[0] : nullptr;
+            if (deleg_at && deleg_at->kind == TypeKind::Reference) {
+                deleg_at = deleg_at->pointee;
+            }
+            const bool deleg_copy = deleg_at
+                && deleg_at->kind == TypeKind::Struct && deleg_at->class_def
+                && (deleg_at->class_def == cls
+                    || callable_select::class_is_base_of(
+                           cls, deleg_at->class_def));
             if (!target && arg_irs.size() == 1 && arg_irs[0]
                 && arg_asts.size() == 1 && arg_asts[0]
-                && direct_init_reaches_conversion_fn(cls, *delegating_mi)
-                && convert_via_source_conversion_fn(
-                       arg_irs[0], module_->types.struct_of(cls),
-                       *delegating_mi, ConvInit::Direct, arg_asts[0])) {
+                && (deleg_copy
+                    || (direct_init_reaches_conversion_fn(cls, *delegating_mi)
+                        && convert_via_source_conversion_fn(
+                               arg_irs[0], module_->types.struct_of(cls),
+                               *delegating_mi, ConvInit::Direct,
+                               arg_asts[0])))) {
                 TypePtr self_t = module_->types.struct_of(cls);
                 IrNodePtr rhs =
                     own_into(std::move(arg_irs[0]), self_t, *arg_asts[0],
@@ -1972,8 +1990,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             if (arg_irs.size() == 1) {
                 TypePtr at = arg_types[0];
                 if (at && at->kind == TypeKind::Reference) at = at->pointee;
+                // #2930 — or of a class DERIVED from it: `: d(e)` with `e`
+                // an `E : D` is D's copy / move constructor binding its
+                // `const D&` / `D&&` to e's D subobject ([dcl.init.ref]
+                // /5.1), and when that constructor is the implicit one
+                // there is no `Function` to pick (`pick_constructor_by_
+                // types` returns null rather than a converting `D(const
+                // B&)` to a farther base). The funnel below slices.
                 const bool same_class = at && at->kind == TypeKind::Struct
-                    && at->class_def == field_cls;
+                    && at->class_def
+                    && (at->class_def == field_cls
+                        || callable_select::class_is_base_of(
+                               field_cls, at->class_def));
                 // #1978 — the mem-initializer twin of #1488's declaration
                 // leg (`build_class_ctor_call_block`): `: m(e)` with `e`
                 // of an UNRELATED class and no constructor of `M`

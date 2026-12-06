@@ -1,0 +1,66 @@
+// Initialising a D from a D (or from a class derived from D) with D's
+// copy / move constructor left implicit: that constructor binds `const
+// D&` / `D&&` to the argument, an identity (or the nearest base), and so
+// beats a converting `D(const B&)`, which needs a derived-to-base
+// conversion to the farther base B ([over.ics.rank]/4.4.4,
+// [over.match.ctor]). D's implicit copy / move runs; `D(const B&)` never —
+// also for a member / base / delegating mem-initializer, a `new`, a
+// placement `new`, and the implicit copy of a class holding a D.
+#include <new>
+
+int cb = 0;
+struct B { int m = 0; };
+struct D : B { int k = 0; D() = default; D(const B& b) : B(b) { ++cb; k = 7; } };
+struct G : D { int j = 0; };
+
+D slot;
+void push(D&& x) { ::new ((void*)&slot) D(static_cast<D&&>(x)); }
+
+struct Mem { D d; Mem(const G& x) : d(x) {} };
+struct Der : D { Der(const G& x) : D(x) {} };
+struct Del : B { int k = 0; Del() = default; Del(const B& b) : B(b) { ++cb; k = 7; }
+                 Del(const Del& o, int) : Del(o) {} };
+struct H { D d; int j = 0; };
+
+int main() {
+    D d;
+    d.k = 5;
+    d.m = 3;
+    D e(d);
+    if (cb != 0 || e.k != 5 || e.m != 3) return 50;
+    D f(static_cast<D&&>(d));
+    if (cb != 0 || f.k != 5) return 51;
+    D g = d;
+    if (cb != 0 || g.k != 5) return 52;
+    D* p = new D(static_cast<D&&>(d));
+    if (cb != 0 || p->k != 5) return 53;
+    delete p;
+    push(static_cast<D&&>(d));
+    if (cb != 0 || slot.k != 5) return 54;
+    G gg;
+    gg.k = 9;
+    D h(gg);                                       // G -> D, nearer than B
+    if (cb != 0 || h.k != 9) return 55;
+    B b;
+    b.m = 4;
+    D i(b);                                        // a real B: the converting ctor
+    if (cb != 1 || i.k != 7 || i.m != 4) return 56;
+    Mem me(gg);
+    if (cb != 1 || me.d.k != 9) return 57;
+    Der de(gg);
+    if (cb != 1 || de.k != 9) return 58;
+    Del dl;
+    dl.k = 4;
+    Del d2(dl, 1);
+    if (cb != 1 || d2.k != 4) return 59;
+    D* q = new D(gg);
+    if (cb != 1 || q->k != 9) return 60;
+    delete q;
+    ::new ((void*)&slot) D(gg);
+    if (cb != 1 || slot.k != 9) return 61;
+    H hh;
+    hh.d.k = 8;
+    H h2 = hh;
+    if (cb != 1 || h2.d.k != 8) return 62;
+    return 42;
+}

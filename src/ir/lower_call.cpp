@@ -674,8 +674,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 if (arg_t && arg_t->kind == TypeKind::Reference) {
                     arg_t = arg_t->pointee;
                 }
+                // #2930 — or a class DERIVED from it (`new D(e)`, `E : D`):
+                // D's implicit copy / move binds e's D subobject, and
+                // with no `Function` for it the pick is null; the funnel
+                // slices.
                 if (arg_t && arg_t->kind == TypeKind::Struct
-                    && arg_t->class_def == cls) {
+                    && arg_t->class_def
+                    && (arg_t->class_def == cls
+                        || (!ctor && callable_select::class_is_base_of(
+                                         cls, arg_t->class_def)))) {
                     // #602: peel a Reference-typed RVALUE arg
                     // through Deref before the copy — see the
                     // heap-new implicit-copy twin below.
@@ -1406,8 +1413,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 if (arg_t && arg_t->kind == TypeKind::Reference) {
                     arg_t = arg_t->pointee;
                 }
+                // #2930 — or a class DERIVED from it (`new D(e)`, `E : D`):
+                // D's implicit copy / move binds e's D subobject, and
+                // with no `Function` for it the pick is null; the funnel
+                // slices.
                 if (arg_t && arg_t->kind == TypeKind::Struct
-                    && arg_t->class_def == cls) {
+                    && arg_t->class_def
+                    && (arg_t->class_def == cls
+                        || (!ctor && callable_select::class_is_base_of(
+                                         cls, arg_t->class_def)))) {
                     // #602: a Reference-typed RVALUE arg (`new T(
                     // static_cast<T&&>(x))` — the cast lowers to
                     // AddrOf) is an ADDRESS that to_rvalue passes
@@ -5357,11 +5371,16 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                 }
                 break;
             }
-            // #516 — class → class converting ctor. Only for a class
-            // UNRELATED to the parameter's: same class is a copy, and
-            // a base/derived pair (either direction) belongs to
-            // `slice_to_base_subobject` / the up-cast paths, which
-            // must keep seeing the un-rewritten argument.
+            // #516 — class → class converting ctor. Not for the same
+            // class (a copy) nor for a class DERIVED from the
+            // parameter's: that is a derived-to-base conversion
+            // ([conv.ptr], [dcl.init.ref]/5), which belongs to
+            // `slice_to_base_subobject` / the up-cast paths and must
+            // keep seeing the un-rewritten argument. A BASE of the
+            // parameter's class has no standard conversion to it, so a
+            // converting constructor (`D(const B&)` for a B argument)
+            // is the only route ([over.best.ics]/4, [over.ics.user]);
+            // declining it left the B object where a D belongs.
             //
             // A REFERENCE-typed argument is a glvalue of some class — a
             // `T&&`-returning call (`std::move(x)`), the
@@ -5384,9 +5403,6 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                 bool ambig = false;
                 if (path_to_subobject(cls_t->class_def,
                                       class_t->class_def, path, ambig)
-                    || ambig) return false;
-                if (path_to_subobject(class_t->class_def,
-                                      cls_t->class_def, path, ambig)
                     || ambig) return false;
             }
             break;
@@ -5484,6 +5500,21 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                && probe_t->kind == TypeKind::Reference && probe_t->pointee
                && probe_t->pointee->kind == TypeKind::Struct) {
         pick_probe_t = probe_t->pointee;
+    } else if (cat == InitCategory::AsWritten && probe_t
+               && probe_t->kind == TypeKind::Struct
+               && deduce_src.kind != NodeKind::InitList) {
+        // #2930 — a class PRVALUE (`d = X{}`, `f(mk())`) lowers to the
+        // same bare `Struct` type an lvalue does, so the probe above
+        // read it as an lvalue and crowned `D(const X&)` over `D(X&&)`,
+        // which [over.ics.rank]/3.2.3 orders the other way. Ask the one
+        // syntactic classifier the var-decl ctor pick uses (#592): it
+        // promotes a non-lvalue, non-const argument to the `&&` probe
+        // and leaves every other one as it is. `member_proof_of` is
+        // [expr.ref]/6's datum (#1129): a member of a prvalue
+        // (`mkh().x`) is an xvalue only when the lowered access proves
+        // a plain data member.
+        pick_probe_t = ctor_pick_arg_type(deduce_src, probe_t,
+                                          member_proof_of(arg.get()));
     }
     // refbind S5 (#2275) — the [dcl.init.ref]/5 veto on the one
     // argument. Not under the probe: the probe's answer stays the
@@ -5990,6 +6021,40 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             report_lowering_error(diag_loc(src), std::move(msg));
         }
         return false;
+    }
+    // #2930 — [class.access]/4 + [over.match]/3: the converting
+    // constructor this conversion selected must be accessible where the
+    // conversion happens (`d = b` through a private `D(const B&)` is
+    // ill-formed). An argument of a call (`callee`) is vetted at the
+    // call site by `implicit_conversion_access_error`; every other route
+    // through here — an assignment's right operand, a copy-initialised
+    // variable — had no check and ran the private constructor. Reported
+    // once per site; the conversion is still built, so the tree stays
+    // well-formed for the lowering gate that rejects the program.
+    if (!callee && constexpr_if_depth_ == 0 && ctor->ast_back
+        && class_t->class_def->ast_back
+        && !deleted_call_reported_.count(NodeKey{&src})) {
+        const Declaration* ctor_decl = instance_decl_of(*ctor->ast_back);
+        if (!ctor_decl) {
+            if (const Scope* cs = st_.scope_for(class_t->class_def->ast_back)) {
+                for (const auto& entry : cs->by_name) {
+                    for (const Declaration* d : entry.second) {
+                        if (d && d->ast_node == ctor->ast_back) {
+                            ctor_decl = d;
+                            break;
+                        }
+                    }
+                    if (ctor_decl) break;
+                }
+            }
+        }
+        if (ctor_decl
+            && selected_conversion_provably_inaccessible(*ctor_decl,
+                                                         current_scope_)) {
+            deleted_call_reported_.insert(NodeKey{&src});
+            report_lowering_error(diag_loc(src),
+                                  "selected implicit conversion is inaccessible");
+        }
     }
 
     // #630 — dies with the full-expression, but this builder does not

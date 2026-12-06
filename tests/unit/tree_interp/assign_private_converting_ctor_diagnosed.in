@@ -1,0 +1,13 @@
+// `d = b` converts b through D's converting constructor (D's own
+// assignment operators hide the base's, and a B reaches `const D&` /
+// `D&&` only by a user-defined conversion). That constructor is
+// private, and main is neither a member nor a friend of D, so the
+// conversion is ill-formed ([class.access]/4, [over.match]/3).
+struct B { int m = 0; };
+class D : public B { D(const B&) {} public: int k = 0; D() = default; };
+int main() {
+    D d;
+    B b;
+    d = b;
+    return 42;
+}
