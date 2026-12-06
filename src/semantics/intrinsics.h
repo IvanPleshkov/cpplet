@@ -209,4 +209,32 @@ struct AssignmentOperatorFacts {
 };
 AssignmentOperatorFacts assignment_operator_facts(const Declaration* cls, SymbolTable& st);
 
+// [class.copy.ctor]/6,8,10 for `__is_constructible` (overload.cpp
+// `probe_construct`), the constructor twin of the facts above and from
+// the same subobject analysis: which implicit copy / move constructors
+// the class declares, and which of them — and of its user-declared
+// `= default` ones — are defined as deleted (a subobject whose copy /
+// move constructor is deleted, inaccessible, ambiguous or not viable, a
+// subobject whose destructor is, an rvalue-reference member, a variant
+// member with a non-trivial one). `known` is false exactly when it is
+// for `AssignmentOperatorFacts`; `probe_construct` then reads the
+// implicit constructors as declared and usable.
+struct ConstructorFacts {
+    bool known = false;
+    // No copy constructor is user-declared, so the implicit one exists:
+    // `C(const C&)`, or `C(C&)` when a subobject's copy constructor
+    // takes a non-const reference (/7).
+    bool implicit_copy_declared = false;
+    bool implicit_copy_const = true;
+    bool implicit_copy_deleted = false;   // /6 (a move member) or /10
+    // The implicit move constructor exists (/8) and is not deleted; a
+    // deleted defaulted one is ignored by overload resolution (/10).
+    bool implicit_move_usable = false;
+    // A user-declared `= default` copy / move constructor the
+    // subobjects define as deleted ([dcl.fct.def.default]/5).
+    bool defaulted_copy_deleted = false;
+    bool defaulted_move_deleted = false;
+};
+ConstructorFacts constructor_facts(const Declaration* cls, SymbolTable& st);
+
 }  // namespace semantics

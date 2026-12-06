@@ -1,0 +1,50 @@
+// #2909 / #2908: `__is_constructible(X, src)` with a source of X's own
+// class reads X's REAL constructor candidate set. A user-declared copy
+// constructor means no implicit one is declared ([class.copy.ctor]/6),
+// a constructor whose requires-clause is false is not viable
+// ([over.match.viable]/3), and an implicit or `= default` copy / move
+// constructor is deleted when a subobject's is ([class.copy.ctor]/10,
+// [dcl.fct.def.default]/5); a deleted defaulted move constructor is
+// ignored by overload resolution (/10). clang gives 42.
+template <class T> constexpr bool never = false;
+
+struct N { N() = default; N(N&) {} };
+template <class T> struct W { W() = default; W(const W&) requires never<T> {} };
+template <class T> struct D { D() = default; D(const D&) requires never<T> = default; };
+
+struct Del { Del() = default; Del(const Del&) = delete; Del(Del&&) {} };
+struct MOn { Del d; };                       // implicit copy deleted, move usable
+struct DefC { Del d; DefC() = default; DefC(const DefC&) = default; };
+
+struct K { K() = default; K(const K&) {} K(K&&) = delete; };
+struct DefM { K k; DefM() = default; DefM(const DefM&) = default; DefM(DefM&&) = default; };
+
+struct H { N n; };                           // implicit copy is H(H&) ([class.copy.ctor]/7)
+
+struct T2 { T2() = default; T2(T2&) {} template <class U> T2(const U&) {} };
+
+struct Dtor { ~Dtor() {} };                  // no implicit move; copy takes rvalues
+
+int main() {
+    if (__is_constructible(N, const N&)) return 50;      // N(N&) cannot bind const
+    if (!__is_constructible(N, N&)) return 51;
+    if (__is_constructible(N, N&&)) return 52;
+    if (__is_constructible(W<int>, const W<int>&)) return 53;   // constrained out
+    if (__is_constructible(D<int>, const D<int>&)) return 54;
+    if (__is_constructible(D<int>, D<int>&&)) return 55;        // move suppressed (/8)
+    if (__is_constructible(MOn, const MOn&)) return 56;         // /10: Del's copy deleted
+    if (!__is_constructible(MOn, MOn&&)) return 57;
+    if (__is_constructible(DefC, const DefC&)) return 58;       // = default defined deleted
+    if (!__is_constructible(DefM, DefM&&)) return 59;           // deleted move ignored, copy
+    if (__is_constructible(H, const H&)) return 60;
+    if (!__is_constructible(H, H&)) return 61;
+    if (__is_constructible(H, H&&)) return 62;
+    if (!__is_constructible(T2, const T2&)) return 63;          // the template takes it
+    if (!__is_constructible(Dtor, Dtor&&)) return 64;
+    if (!__is_constructible(Dtor, const Dtor&)) return 65;
+    // Copy-initialisation ([meta.rel]/5) reads the same set.
+    if (!__is_convertible(N&, N)) return 66;
+    if (__is_convertible(const W<int>&, W<int>)) return 67;
+    if (__is_convertible(const MOn&, MOn)) return 68;
+    return 42;
+}

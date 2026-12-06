@@ -5432,4 +5432,27 @@ AssignmentOperatorFacts assignment_operator_facts(const Declaration* cls, Symbol
     return result;
 }
 
+ConstructorFacts constructor_facts(const Declaration* cls, SymbolTable& st) {
+    ConstructorFacts result;
+    if (!cls || cls->is_template || cls->is_dependent) return result;
+    const auto state = copyability_state(cls, st, 0);
+    if (!state.known) return result;
+    const auto index = [](CopyOperation op) { return static_cast<std::size_t>(op); };
+    const auto& copies = state.operations[index(CopyOperation::CopyCtor)];
+    const auto& moves = state.operations[index(CopyOperation::MoveCtor)];
+    if (copies.empty() || moves.empty()) return result;
+    result.known = true;
+    const auto& copy = copies.front();
+    result.implicit_copy_declared = !copy.declared;
+    result.implicit_copy_const = (copy.parameter_cv & 1u) != 0;
+    result.implicit_copy_deleted = !copy.declared && !copy.eligible;
+    const auto& move = moves.front();
+    result.implicit_move_usable = !move.declared && move.eligible;
+    for (const auto& op : copies)
+        if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_copy_deleted = true;
+    for (const auto& op : moves)
+        if (op.declared && op.viable && op.defaulted && !op.eligible) result.defaulted_move_deleted = true;
+    return result;
+}
+
 }  // namespace semantics

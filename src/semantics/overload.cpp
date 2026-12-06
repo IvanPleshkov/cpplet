@@ -19471,11 +19471,19 @@ bool probe_construct(const Node& target_type,
             bool user_copy_ctor = false, user_move = false;
             const Declaration* best_copy = nullptr;
             bool copy_tied = false;
-            // A copy / move CONSTRUCTOR is declared, so no implicit
-            // one stands in when none of the declared ones takes the
-            // source ([class.copy.ctor]/6, /8). `user_move` may also be
-            // set by a move assignment below; this one may not.
-            bool declared_copy_or_move_ctor = false;
+            // [class.copy.ctor]/6,8,10: the implicit copy / move
+            // constructors and the deletion of a `= default` one, from
+            // the subobject analysis (intrinsics.cpp
+            // `constructor_facts`). Asked only when a candidate needs it.
+            bool facts_ready = false;
+            semantics::ConstructorFacts facts;
+            auto ctor_facts = [&]() -> const semantics::ConstructorFacts& {
+                if (!facts_ready) {
+                    facts = semantics::constructor_facts(cls_decl, st);
+                    facts_ready = true;
+                }
+                return facts;
+            };
             if (same_cls_ctors) {
                 for (const Declaration* ctor : *same_cls_ctors) {
                     if (!ctor || !ctor->ast_node) continue;
@@ -19494,6 +19502,7 @@ bool probe_construct(const Node& target_type,
                     if (!callable_with_one_arg(*ctor)) continue;
                     // Which special members the class DECLARES
                     // ([class.copy.ctor]/1-3).
+                    bool special = false, special_move = false;
                     if (const Node* p0 = ctor_param_type_at(*ctor, 0)) {
                         const Node* d0 = unwrap_type_for_probe(p0);
                         const ProbeRefShape s0 = probe_ref_shape(*p0);
@@ -19503,8 +19512,30 @@ bool probe_construct(const Node& target_type,
                                        == cls_decl)) {
                             if (s0.is_rvalue_ref) user_move = true;
                             else user_copy_ctor = true;
-                            declared_copy_or_move_ctor = true;
+                            special = true;
+                            special_move = s0.is_rvalue_ref;
                         }
+                    }
+                    // A requires-clause the class makes false takes the
+                    // constructor out of overload resolution
+                    // ([over.match.viable]/3); declared above, it still
+                    // suppresses the implicit ones. An undecided
+                    // constraint keeps it, as before.
+                    if (ctor->associated_constraints()) {
+                        const ConstraintResult cr = evaluate_associated_constraints(
+                            ctor->associated_constraints(), {}, {}, st, scope);
+                        if (!cr.satisfied && !cr.undecided) continue;
+                    }
+                    // A `= default` copy / move constructor is deleted
+                    // when the implicit one would be
+                    // ([dcl.fct.def.default]/5); a deleted defaulted
+                    // MOVE constructor is ignored by overload resolution
+                    // ([class.copy.ctor]/10).
+                    bool deleted = ctor->is_deleted;
+                    if (special && !deleted && ctor->ast_node->is_defaulted) {
+                        const auto& f = ctor_facts();
+                        if (f.known && special_move && f.defaulted_move_deleted) continue;
+                        if (f.known && !special_move && f.defaulted_copy_deleted) deleted = true;
                     }
                     const Node* pt = ctor_param_type_at(*ctor, 0);
                     const Node* dst = pt ? unwrap_type_for_probe(pt)
@@ -19534,13 +19565,13 @@ bool probe_construct(const Node& target_type,
                     // considers only CONVERTING constructors; an
                     // explicit one is not a candidate at all.
                     if (copy_init && ctor->is_explicit) continue;
-                    if (!ctor->is_deleted) {
+                    if (!deleted) {
                         if (cr + b < same_cls.best_usable) {
                             best_copy = ctor;
                             copy_tied = false;
                         } else if (cr + b == same_cls.best_usable) copy_tied = true;
                     }
-                    same_cls.add(cr + b, ctor->is_deleted);
+                    same_cls.add(cr + b, deleted);
                 }
             }
             // [class.copy.ctor]/6: a class that declares a move
@@ -19568,69 +19599,104 @@ bool probe_construct(const Node& target_type,
                     }
                 }
             }
-            if (user_move && !user_copy_ctor) {
+            //
+            // The implicit copy constructor is declared when the class
+            // declares none (/6) — a constrained-out or a non-const
+            // `T(T&)` one included — and the implicit move constructor
+            // when it declares no copy / move member and no destructor
+            // (/8). Either is deleted by /6 or /10; a deleted implicit
+            // move is ignored (/10). When the analysis cannot see a
+            // subobject (`known == false`), both stay declared and
+            // usable: the answer from the class's own members.
+            if (!user_copy_ctor) {
+                const auto& f = ctor_facts();
+                const int base_rank = same_class ? kRankExact : kRankConversion;
+                auto add_implicit = [&](const ProbeRefShape& param, bool deleted) {
+                    const int b = probe_bind_score(param, arg_shape);
+                    if (b < 0) return;
+                    if (!deleted) {
+                        if (base_rank + b < same_cls.best_usable) {
+                            best_copy = nullptr;
+                            copy_tied = false;
+                        } else if (base_rank + b == same_cls.best_usable) copy_tied = true;
+                    }
+                    same_cls.add(base_rank + b, deleted);
+                };
                 ProbeRefShape implicit_copy;
                 implicit_copy.is_ref = true;
-                implicit_copy.is_const = true;
-                const int b = probe_bind_score(implicit_copy, arg_shape);
-                if (b >= 0) same_cls.add(kRankExact + b, /*deleted=*/true);
+                implicit_copy.is_const = !f.known || f.implicit_copy_const;
+                add_implicit(implicit_copy,
+                             user_move || (f.known && f.implicit_copy_deleted));
+                const bool move_usable = f.known ? f.implicit_move_usable : !user_move;
+                if (move_usable) {
+                    ProbeRefShape implicit_move;
+                    implicit_move.is_ref = true;
+                    implicit_move.is_rvalue_ref = true;
+                    add_implicit(implicit_move, false);
+                }
             }
             if (same_cls.deleted_wins()) return false;
-            // Copy-initialisation that no converting copy / move
-            // constructor takes (an explicit or a non-const `T(T&)` one
-            // only): ill-formed.
-            if (copy_init && declared_copy_or_move_ctor
-                && !same_cls.has_usable()) {
-                return false;
-            }
-            if (usable_copy && body && !copy_tied) {
-                // A successful permissive trait probe is not a proof that
-                // an unevaluated call may initialize its by-value parameter.
-                // Access and implicitly deleted subobject operations must be
-                // known too. Unmodelled class-valued subobjects defer the type
-                // answer; they must never turn an invalid default into valid.
-                bool known = !best_copy || best_copy->access == Declaration::Access::Public
-                    || best_copy->access == Declaration::Access::Unspecified;
-                const bool user_body = best_copy && best_copy->ast_node
-                    && !best_copy->ast_node->is_defaulted;
-                if (!user_body && !cls_decl->bases.empty()) known = false;
-                for (const auto& bucket : body->by_name) {
-                    for (const Declaration* member : bucket.second) {
-                        if (!member || !member->ast_node || member->owning_scope != body) continue;
-                        const Node& n = *member->ast_node;
-                        if ((n.kind == NodeKind::DtorDecl || n.kind == NodeKind::DtorDef)
-                            && (member->is_deleted || member->access == Declaration::Access::Private
-                                || member->access == Declaration::Access::Protected)) known = false;
-                        if (user_body || member->kind != DeclKind::Variable
-                            || member->is_static_member || n.children.empty()) continue;
-                        const Node* type = peel_type_alias_chain(n.children[0].get(), st,
-                            body, st.instance_registry());
-                        for (int depth = 0; type && depth < 16; ++depth) {
-                            type = ast_helpers::peel_cv(type);
-                            if (!type || type->kind != NodeKind::ArrayType) break;
-                            type = type->children.empty() ? nullptr : type->children[0].get();
+            // No constructor of the set takes the source: a copy
+            // constructor that is constrained out or binds no such
+            // source (`T(T&)` from a const one), an explicit one under
+            // copy-initialisation. A constructor TEMPLATE may still take
+            // it — the general pick below ranks those; without one the
+            // type is not constructible from the source.
+            const bool has_template_ctor = ctors && std::any_of(ctors->begin(), ctors->end(),
+                [](const Declaration* d) {
+                    return d && d->is_template && d->template_decl_node;
+                });
+            if (!same_cls.has_usable() && !has_template_ctor) return false;
+            if (same_cls.has_usable()) {
+                if (usable_copy && body && !copy_tied) {
+                    // A successful permissive trait probe is not a proof that
+                    // an unevaluated call may initialize its by-value parameter.
+                    // Access and implicitly deleted subobject operations must be
+                    // known too. Unmodelled class-valued subobjects defer the type
+                    // answer; they must never turn an invalid default into valid.
+                    bool known = !best_copy || best_copy->access == Declaration::Access::Public
+                        || best_copy->access == Declaration::Access::Unspecified;
+                    const bool user_body = best_copy && best_copy->ast_node
+                        && !best_copy->ast_node->is_defaulted;
+                    if (!user_body && !cls_decl->bases.empty()) known = false;
+                    for (const auto& bucket : body->by_name) {
+                        for (const Declaration* member : bucket.second) {
+                            if (!member || !member->ast_node || member->owning_scope != body) continue;
+                            const Node& n = *member->ast_node;
+                            if ((n.kind == NodeKind::DtorDecl || n.kind == NodeKind::DtorDef)
+                                && (member->is_deleted || member->access == Declaration::Access::Private
+                                    || member->access == Declaration::Access::Protected)) known = false;
+                            if (user_body || member->kind != DeclKind::Variable
+                                || member->is_static_member || n.children.empty()) continue;
+                            const Node* type = peel_type_alias_chain(n.children[0].get(), st,
+                                body, st.instance_registry());
+                            for (int depth = 0; type && depth < 16; ++depth) {
+                                type = ast_helpers::peel_cv(type);
+                                if (!type || type->kind != NodeKind::ArrayType) break;
+                                type = type->children.empty() ? nullptr : type->children[0].get();
+                            }
+                            if (!type) { known = false; continue; }
+                            if (type->kind == NodeKind::ReferenceType) {
+                                if (type->punct_id == PunctuatorId::LogicalAnd) known = false;
+                            } else if (type->kind != NodeKind::BuiltinType
+                                && type->kind != NodeKind::PointerType
+                                && type->kind != NodeKind::MemberPointerType) known = false;
                         }
-                        if (!type) { known = false; continue; }
-                        if (type->kind == NodeKind::ReferenceType) {
-                            if (type->punct_id == PunctuatorId::LogicalAnd) known = false;
-                        } else if (type->kind != NodeKind::BuiltinType
-                            && type->kind != NodeKind::PointerType
-                            && type->kind != NodeKind::MemberPointerType) known = false;
                     }
+                    *usable_copy = known;
                 }
-                *usable_copy = known;
+                if (!require_trivial && !require_nothrow) return true;
+                // [meta.unary.prop]: exception and triviality properties belong
+                // to the selected construction, not every copy/move overload.
+                // In particular a throwing copy does not make a noexcept move
+                // potentially throwing (#2413).
+                if (copy_tied) return false;
+                if (best_copy) {
+                    if (require_trivial && !ctor_looks_trivial(*best_copy)) return false;
+                    if (require_nothrow && !function_is_nothrow(*best_copy->ast_node, st, best_copy->owning_scope, undecided)) return false;
+                }
+                return true;
             }
-            if (!require_trivial && !require_nothrow) return true;
-            // [meta.unary.prop]: exception and triviality properties belong
-            // to the selected construction, not every copy/move overload.
-            // In particular a throwing copy does not make a noexcept move
-            // potentially throwing (#2413).
-            if (copy_tied) return false;
-            if (best_copy) {
-                if (require_trivial && !ctor_looks_trivial(*best_copy)) return false;
-                if (require_nothrow && !function_is_nothrow(*best_copy->ast_node, st, best_copy->owning_scope, undecided)) return false;
-            }
-            return true;
         }
     }
 
