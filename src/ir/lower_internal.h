@@ -2731,6 +2731,61 @@ private:
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints,
         InitCategory first_arg_cat = InitCategory::AsWritten);
+    // #1116 / #2047 / #2179 — ONE argument of class `cls` itself: does a
+    // constructor template beat `cls`'s copy / move constructors
+    // ([over.match.best]/2.1 by [over.ics.rank]/3.2.3 and /3.2.6, the
+    // non-template winning a tie by /2.4 — and an inherited template by
+    // /2.7 as well)? What is known of the argument: its category
+    // (`rvalue` 1 / 0, -1 unknown; a prvalue counts as an rvalue and
+    // sets `prvalue`) and its cv (`cv` 1 const / 0 not, -1 unknown).
+    // `volatile_arg`: a volatile argument, which no verdict rests on.
+    struct SelfCtorArg {
+        int rvalue = -1;
+        int cv = -1;
+        bool prvalue = false;
+        bool volatile_arg = false;
+    };
+    // What the argument `arg` (may be null) of a construction of `cls`
+    // is, as far as it is PROVEN: the semantic type the overload ranker
+    // reads (`argument_binding_type`) must be `cls` itself, its category
+    // is the ranker's (`argument_value_category`) unless the caller
+    // states it (`cat`), and it is non-const only when the written type
+    // names the class directly (an alias may hide a `const`).
+    SelfCtorArg self_ctor_arg(Class* cls, const Node* arg, InitCategory cat);
+    // The one argument `args_holder` holds when its type is `cls`
+    // itself (reference peeled), else null.
+    const Node* single_self_class_arg(Class* cls, const Node& args_holder);
+    enum class SelfTmplVerdict { NotCandidate, NotBetter, Better, Unknown };
+    // THE predicate: constructor template `member` (a TemplateDecl of
+    // `owner`'s body; `owner` is `cls` or, through `using B::B;`, a base
+    // of it) against the copy / move constructors of `cls` for the
+    // argument `a`. `NotCandidate`: not a constructor template, or not
+    // viable for one argument of this category. `Unknown`: a first
+    // parameter the classifier cannot read, or facts that decide it
+    // both ways. Read off the template's AST before any instantiation.
+    SelfTmplVerdict self_ctor_template_verdict(const Node& member,
+                                               const Class* cls,
+                                               const SelfCtorArg& a);
+    // The aggregate of the above over the constructor templates of
+    // `owner`: true when NONE of them can beat `cls`'s copy / move
+    // constructor (each `NotBetter` or `NotCandidate`) — the selector
+    // then declines rather than instantiate one.
+    bool ctor_templates_lose_to_self_copy(const Class* owner,
+                                          const Class* cls,
+                                          const SelfCtorArg& a);
+    // The constructor template that beats `crowned` — a copy / move
+    // constructor of `cls`, or null for the implicit one — for the ONE
+    // argument `arg` of `cls` itself, instantiated; else `crowned`.
+    // Taken only when every constructor template of `cls` is `Better`
+    // or `NotCandidate` for the argument (at least one `Better`), the
+    // argument is a proven lvalue or xvalue, and the templates carry no
+    // guard `try_instantiate_ctor_template` cannot evaluate (S5 R1's
+    // rule). `allow_explicit` is false in copy-initialisation.
+    Function* prefer_self_ctor_template(Class* cls, Function* crowned,
+                                        const Node& arg, InitCategory cat,
+                                        const Node& args_holder,
+                                        const Node& loc_src,
+                                        bool allow_explicit);
     // #2067 round 2 — THE candidate set of the own-ctor-template
     // selector for a call of `call_arity` arguments: the TemplateDecl
     // nodes of `cls`'s OWN constructor templates whose arity window
@@ -2876,6 +2931,9 @@ private:
     // of `args_holder`, which is how every positional caller builds
     // `arg_types`; the placement-new route passes its own list because
     // its `args_holder` can be a single non-ArgList node.
+    // #1116 — ONE argument of `cls` itself against a crowned copy / move
+    // constructor is `prefer_self_ctor_template`'s question first (an
+    // lvalue too: `B(U&&)` [U = B&] beats `B(const B&)` by /3.2.6).
     Function* prefer_forwarding_ctor_template(
         Class* cls, Function* crowned,
         const std::vector<TypePtr>& arg_types,

@@ -583,6 +583,12 @@ bool inherited_ctor_excluded_for_one_argument(const Class* base,
                                               const Class* derived,
                                               TypePtr first_param);
 
+// #2283 / #1116 — the cv-qualifiers the declared referent of `fn`'s
+// reference parameter at `param_idx` (0 = the first user parameter)
+// carries, as a two-bit set (1 = const, 2 = volatile), or -1 when the
+// parameter is no reference or its declaration is unreadable.
+int declared_referent_cv(const Function& fn, std::size_t param_idx);
+
 // How many member using-declarations in `cls`'s body name `name`
 // (`using Base::f;`, `using Base::operator();`, `using Base::operator=;`;
 // never the inheriting-constructor form `using A::A;`). `out_quals`

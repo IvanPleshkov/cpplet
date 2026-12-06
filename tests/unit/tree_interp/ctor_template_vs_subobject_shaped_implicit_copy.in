@@ -1,0 +1,46 @@
+// #1116 — the implicit copy / move constructors a SUBOBJECT shapes, against a
+// constructor template, for one argument of the class itself.
+// [class.copy.ctor]/10: a member or base whose move constructor is deleted
+// defines X's implicit move as deleted, and a deleted defaulted move is
+// ignored by overload resolution — so an xvalue X binds `X(U&&)` [U = X]
+// better than the copy constructor's `const X&` (/3.2.3) and the template
+// runs. [class.copy.ctor]/7: a member or base whose copy constructor takes
+// `M&` makes X's implicit copy `X(X&)`, which no const lvalue binds — the
+// template is then the only viable constructor.
+#include <utility>
+int tm = 0, cpm = 0, mc = 0;
+struct M { M() {} M(const M&) { ++cpm; } M(M&&) = delete; };
+struct X { M m; X() {} template<class U> X(U&&) { ++tm; } };
+struct Y : M { Y() {} template<class U> Y(U&&) { ++tm; } };
+struct N { N() {} N(N&) { ++mc; } };
+struct Z { N n; Z() {} template<class U> Z(const U&) { ++tm; } };
+struct B { B() {} B(B&) { ++mc; } };
+struct W : B { W() {} template<class U> W(U&&) { ++tm; } };
+int main() {
+    X n;
+    X b(static_cast<X&&>(n));
+    if (tm != 1 || cpm != 0) return 50;
+    const X c;
+    X d(c);                                  // const lvalue: the copy
+    if (tm != 1 || cpm != 1) return 51;
+    X e(std::move(n));
+    if (tm != 2 || cpm != 1) return 52;
+    X* p = new X(std::move(n));
+    delete p;
+    if (tm != 3 || cpm != 1) return 53;
+    Y y;
+    Y y2(static_cast<Y&&>(y));               // through a base
+    if (tm != 4 || cpm != 1) return 54;
+    const Z cz;
+    Z z(cz);                                 // `Z(Z&)` binds no const lvalue
+    if (tm != 5 || mc != 0) return 55;
+    Z nz;
+    Z z2(nz);                                // non-const: `Z(Z&)` beats `const U&`
+    if (tm != 5 || mc != 1) return 56;
+    const W cw;
+    W w(cw);
+    if (tm != 6 || mc != 1) return 57;
+    W w2 = cw;
+    if (tm != 7 || mc != 1) return 58;
+    return 42;
+}

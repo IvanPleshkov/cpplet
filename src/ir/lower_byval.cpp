@@ -1946,7 +1946,26 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                         : param_t;
         }
     }
-    return pick_constructor(cls, std::vector<TypePtr>{probe});
+    Function* ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
+    // #1116 — copy-initialisation from ONE object of the class is still
+    // overload resolution over ALL its constructors ([dcl.init.general]
+    // /16.6.2, [over.match.ctor]), templates included: `Fwd g = f;` with
+    // `template<class X> Fwd(X&&)` runs the template for a non-const
+    // lvalue (X = Fwd&, /3.2.6), and `M b = static_cast<M&&>(a);` beside
+    // a deleted `M(const M&)` runs `M(U&&)` (/3.2.3). An image, and a
+    // synthesized source with no expression (`Lvalue`), keep the pick;
+    // explicit constructors are no candidates here.
+    if (!force_copy && cat != InitCategory::Lvalue
+        && callable_select::class_declares_ctor_template(cls)) {
+        Node holder;
+        holder.kind = NodeKind::ArgList;
+        holder.start_loc = src.start_loc;
+        holder.end_loc = src.end_loc;
+        holder.children.push_back(deep_copy(src));
+        ctor = prefer_self_ctor_template(cls, ctor, src, cat, holder, src,
+                                         /*allow_explicit=*/false);
+    }
+    return ctor;
 }
 
 // The D2 copy/move stage of `own_into`, and since #1050 B2 its only

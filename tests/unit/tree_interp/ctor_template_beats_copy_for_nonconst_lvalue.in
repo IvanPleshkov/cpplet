@@ -1,0 +1,53 @@
+// #1116 / #2047 — ONE argument of the class itself: a constructor template
+// that binds it STRICTLY better than the copy constructor wins
+// ([over.match.best]/2.1 before the non-template tie-break of /2.4). For a
+// non-const lvalue `T&` and `T&&` (T = X&) bind `X&`, which beats
+// `const X&` by [over.ics.rank]/3.2.6 — in direct-initialisation,
+// copy-initialisation, a by-value parameter, a member initialiser and a
+// base mem-initializer alike, and past a DELETED copy constructor. A const
+// lvalue deduces `const X&`, a tie the copy constructor wins.
+struct M { static int c; M() {} M(const M&) { ++c; } };
+int M::c = 0;
+struct S { M mm; int v; S(int x) : v(x) {} template<class T> S(T&) : v(7) {} };
+struct F { M mm; int v; F(int x) : v(x) {} template<class T> F(T&&) : v(8) {} };
+struct Fwd {
+    int k;
+    Fwd(int) : k(0) {}
+    template<class X> Fwd(X&&) : k(1) {}
+    Fwd(const Fwd&) : k(2) {}
+    Fwd(Fwd&&) : k(3) {}
+};
+int take(Fwd f) { return f.k; }
+struct H { Fwd f; H(Fwd& o) : f(o) {} };
+struct B { int b; B(const B&) = delete; template<class U> B(U&& u) : b(u.b + 1) {} B(int x) : b(x) {} };
+struct E : B { E(B& o) : B(o) {} };
+int main() {
+    S a(1); S b(a);
+    if (b.v != 7 || M::c != 0) return 50;
+    const S ca(2); S b2(ca);
+    if (b2.v != 2 || M::c != 1) return 51;
+    F f(1); F f2(f);
+    if (f2.v != 8 || M::c != 1) return 52;
+    const F cf(3); F f3(cf);
+    if (f3.v != 3 || M::c != 2) return 53;
+    Fwd g(0);
+    Fwd g2 = g;
+    if (g2.k != 1) return 54;
+    const Fwd& cg = g;
+    Fwd g3 = cg;
+    if (g3.k != 2) return 55;
+    if (take(g) != 1) return 56;
+    if (take(cg) != 2) return 57;
+    H h(g);
+    if (h.f.k != 1) return 58;
+    Fwd* p = new Fwd(g);
+    const int pk = p->k;
+    delete p;
+    if (pk != 1) return 59;
+    B src(1);
+    B c(src);
+    if (c.b != 2) return 60;
+    E e(src);
+    if (e.b != 2) return 61;
+    return 42;
+}

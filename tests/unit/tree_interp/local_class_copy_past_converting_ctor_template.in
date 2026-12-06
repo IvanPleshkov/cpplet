@@ -1,0 +1,26 @@
+// #1116 — copying `A<Cand>`, where A declares the converting constructor
+// template `A(const A<U>&)` (std::allocator's shape) and Cand is a LOCAL
+// class of a function-template specialisation: the specialisation
+// `A(const A<Cand>&)` ties the implicit copy constructor and loses to it
+// ([over.match.best]/2.4), so it is never instantiated. Instantiating it
+// anyway duplicated the local class, and `std::vector<Cand>::push_back`
+// then stored one `Cand` into the other ("no viable conversion").
+// No other constructor template may be instantiated in this program.
+#include <vector>
+int tm = 0;
+template<class T> struct A {
+    A() {}
+    template<class U> A(const A<U>&) { ++tm; }
+};
+template<class T> int f() {
+    struct Cand { T score; };
+    A<Cand> a;
+    A<Cand> b(a);
+    if (tm != 0) return 50;
+    std::vector<Cand> v;
+    Cand c; c.score = 3; v.push_back(c);
+    Cand d; d.score = 1; v.push_back(d);
+    if (v.size() != 2 || v[0].score != 3 || v[1].score != 1) return 51;
+    return 42;
+}
+int main() { return f<int>(); }

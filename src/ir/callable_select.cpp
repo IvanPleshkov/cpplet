@@ -1968,8 +1968,8 @@ static bool udc_binds_nonconst_lvalue_ref(const UdcRefBinding& u,
 // #2283 — the cv-qualifiers the declared referent of `fn`'s reference
 // parameter at `param_idx` carries, as a two-bit set (1 = const,
 // 2 = volatile), or -1 when the parameter is no reference or its
-// declaration is unreadable.
-static int declared_referent_cv(const Function& fn, std::size_t param_idx) {
+// declaration is unreadable. Declared in callable_select.h (#1116).
+int declared_referent_cv(const Function& fn, std::size_t param_idx) {
     const std::size_t k = param_idx + 1;
     if (k >= fn.params.size() || !fn.params[k] || !fn.params[k]->type
         || fn.params[k]->type->kind != TypeKind::Reference) {
@@ -2122,6 +2122,11 @@ static bool special_ctor_may_be_missing(const Class* cls,
     const Function* move = nullptr;
     for (const Function* m : cls->methods) {
         if (!m || !m->is_constructor || m->owning_class != cls) continue;
+        // #1116 — [class.copy.ctor]/1, /3: a specialization of a
+        // constructor TEMPLATE is never a copy or move constructor, so an
+        // instance `V(V&)` [U = V] filed by an earlier pick does not stand
+        // in for the implicit `V(const V&)`, which is still declared.
+        if (m->is_template_instance) continue;
         if (!ctor_accepts_arity(*m, 1) || m->params.size() < 2 || !m->params[1]
             || !m->params[1]->type) {
             continue;

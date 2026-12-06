@@ -1281,6 +1281,17 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             continue;
         }
         Function* base_ctor = pick_base_ctor(base, arg_types);
+        // #1116 — `: B(o)` with `o` a B: B's constructor templates are
+        // candidates beside its copy / move constructor, and one that
+        // binds `o` strictly better wins (`template<class U> B(U&&)`
+        // [U = B&] over `B(const B&)` for a non-const lvalue).
+        if (mem_init && arg_asts.size() == 1 && arg_asts[0]
+            && mem_init->children.size() >= 2 && mem_init->children[1]) {
+            base_ctor = prefer_self_ctor_template(
+                base, base_ctor, *arg_asts[0], InitCategory::AsWritten,
+                *mem_init->children[1], *src_for_call,
+                /*allow_explicit=*/true);
+        }
         // #2283 — `: B(y)` with no viable constructor of a non-aggregate
         // base is ill-formed; the call below would silently drop it.
         if (!base_ctor && mem_init && mem_init->children.size() >= 2
