@@ -6020,7 +6020,14 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // address; the pre-D3 `bind_ref`/`to_rvalue` split handed the ctor a
     // bitwise image of the caller's live object, which its mem-init
     // then moved out of (#965 review 1, probe u03).
-    call->children.push_back(pass_arg(std::move(arg), ctor_param_t, src));
+    // #2800 — a `ConstRvalue` source (`return m;` of a `const` local into
+    // `ByVal(M)`) copy-constructs the by-value parameter: the xvalue of
+    // `const M` cannot bind `M(M&&)` ([dcl.init.ref]/5). Without the
+    // category the funnel read the RETURN statement's site as the
+    // implicit move and moved out of the const object.
+    call->children.push_back(pass_arg(
+        std::move(arg), ctor_param_t, src,
+        cat == InitCategory::ConstRvalue ? cat : InitCategory::AsWritten));
     // `basic_string(const CharT*, const Allocator& = Allocator())` is
     // the shape that motivated this: the picker accepts it for a
     // one-argument conversion, so the allocator slot must be filled.

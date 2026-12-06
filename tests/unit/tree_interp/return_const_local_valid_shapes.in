@@ -1,0 +1,48 @@
+// #2800 — the VALID twins of `return m;` with `m` a `const` local. The
+// returned name is an xvalue of `const M` ([class.copy.elision]/3), which
+// binds `const M&` / `const M&&` but never `M&&` ([dcl.init.ref]/5); every
+// return below has a usable constructor for it, so each one must run.
+struct Base { int v; };
+struct M : Base {
+    M(int x) { v = x; }
+    M(const M& o) { v = o.v + 100; }       // the copy marks itself
+    M(M&& o) { v = o.v + 1000; o.v = 0; }   // the move marks itself
+    operator double() const { return v; }
+};
+struct MO {                                 // move-only
+    int v;
+    MO(int x) : v(x) {}
+    MO(const MO&) = delete;
+    MO(MO&& o) : v(o.v) { o.v = 0; }
+};
+// Both converting constructors: the const xvalue picks `const M&`.
+struct Two { int v; int how; Two(M&&) : v(0), how(1) {} Two(const M& m) : v(m.v), how(2) {} };
+// A base-class parameter: derived-to-base binding of the const object.
+struct ByBase { int v; ByBase(const Base& b) : v(b.v) {} };
+// A by-value parameter of the source class: copy-constructs it.
+struct ByVal { int v; ByVal(M m) : v(m.v) {} };
+// A conversion function of the source ([over.match.copy]/1.2).
+struct ByConv { int v; ByConv(int x) : v(x) {} };
+struct Src { int v; operator ByConv() const { return ByConv(v + 1); } };
+
+M same_class() { const M m(1); return m; }              // NRVO or copy, never a move
+Two two() { const M m(2); return m; }                   // Two(const M&)
+ByBase by_base() { const M m(3); return m; }
+ByVal by_val() { const M m(4); return m; }              // copy into the param
+ByConv by_conv() { const Src s{5}; return s; }          // conversion function
+MO move_only() { MO m(6); return m; }                   // non-const: moves / NRVO
+M two_paths(bool c) { const M a(7); const M b(8); if (c) return a; return b; }
+
+int main() {
+    const int sc = same_class().v;
+    if (sc != 1 && sc != 101) return 50;                // 50: elided or copied, not moved
+    Two t = two();
+    if (t.how != 2 || t.v != 2) return 51;              // 51: Two(const M&)
+    if (by_base().v != 3) return 52;                    // 52: derived-to-base bind
+    if (by_val().v != 104) return 53;                   // 53: M copied into ByVal(M)
+    if (by_conv().v != 6) return 54;                    // 54: Src::operator ByConv
+    if (move_only().v != 6) return 55;                  // 55: move-only local moves
+    if (two_paths(true).v != 107) return 56;            // 56: copy on each path
+    if (two_paths(false).v != 108) return 57;           // 57: copy on each path
+    return 42;
+}

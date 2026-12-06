@@ -1,0 +1,4 @@
+<unknown>:16:41: error: no viable conversion from 'const M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:17:34: error: no viable conversion from 'M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:18:22: error: no viable conversion from 'M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:19:42: error: no viable conversion from 'M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)

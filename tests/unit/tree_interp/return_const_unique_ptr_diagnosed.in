@@ -1,0 +1,10 @@
+// #2800 — `return p;` of a `const std::unique_ptr` local. The name is an
+// xvalue of `const unique_ptr<int>` ([class.copy.elision]/3), which the
+// move constructor's `unique_ptr&&` cannot bind ([dcl.init.ref]/5); the
+// copy constructor is deleted ([unique.ptr.single.general]), so the
+// return is ill-formed even though NRVO would elide the copy
+// ([class.copy.elision]/1). clang: "call to implicitly-deleted copy
+// constructor of 'std::unique_ptr<int>'"; cpplet used to return 42.
+#include <memory>
+std::unique_ptr<int> f() { const std::unique_ptr<int> p(new int(42)); return p; }
+int main() { return *f(); }

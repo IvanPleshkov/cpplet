@@ -1,0 +1,1 @@
+<unknown>:9:78: error: call to deleted constructor 'std::unique_ptr<int, std::default_delete<int>>'

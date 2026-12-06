@@ -3,6 +3,7 @@
 #include "ir/arith_conv.h"
 
 #include "parser/ast.h"
+#include "semantics/abbreviated_templates.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/scope.h"
@@ -270,6 +271,46 @@ Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count) {
 // attempt: the overwhelming majority of classes declare none.
 // A `TemplateDecl` may wrap the ctor directly or through the
 // `DeclModifierList` layer a `constexpr` / `explicit` ctor gets.
+bool member_is_ctor_template(const Node& member, const Node** ctor_out,
+                             const Node** tparams_out) {
+    auto is_ctor = [](const Node& n) {
+        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+    };
+    // The constructor under `n`, through a `DeclModifierList`.
+    auto ctor_in = [&](const Node& n) -> const Node* {
+        if (is_ctor(n)) return &n;
+        if (n.kind != NodeKind::DeclModifierList) return nullptr;
+        for (const auto& mc : n.children)
+            if (mc && is_ctor(*mc)) return mc.get();
+        return nullptr;
+    };
+    const Node* ctor = nullptr;
+    const Node* tparams = nullptr;
+    if (member.kind == NodeKind::TemplateDecl) {
+        for (const auto& tc : member.children) {
+            if (!tc) continue;
+            if (tc->kind == NodeKind::TemplateParamList) tparams = tc.get();
+            else if (const Node* c = ctor_in(*tc)) ctor = c;
+        }
+        if (!ctor) return false;
+    } else {
+        ctor = ctor_in(member);
+        if (!ctor) return false;
+        bool abbreviated = false;
+        for (const auto& part : ctor->children) {
+            if (part && part->kind == NodeKind::ParamList
+                && has_placeholder_parameters(*part)) {
+                abbreviated = true;
+                break;
+            }
+        }
+        if (!abbreviated) return false;
+    }
+    if (ctor_out) *ctor_out = ctor;
+    if (tparams_out) *tparams_out = tparams;
+    return true;
+}
+
 bool class_declares_ctor_template(const Class* cls) {
     if (!cls || !cls->ast_back) return false;
     const Node* class_body = nullptr;
@@ -277,19 +318,8 @@ bool class_declares_ctor_template(const Class* cls) {
         if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
     }
     if (!class_body) return false;
-    auto is_ctor = [](const Node& n) {
-        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
-    };
     for (const auto& member : class_body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
-        for (const auto& tc : member->children) {
-            if (!tc) continue;
-            if (is_ctor(*tc)) return true;
-            if (tc->kind != NodeKind::DeclModifierList) continue;
-            for (const auto& mc : tc->children) {
-                if (mc && is_ctor(*mc)) return true;
-            }
-        }
+        if (member && member_is_ctor_template(*member)) return true;
     }
     return false;
 }

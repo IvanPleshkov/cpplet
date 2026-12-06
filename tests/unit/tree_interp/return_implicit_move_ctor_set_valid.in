@@ -1,0 +1,58 @@
+// #2800 — VALID returns whose copy constructor is deleted but whose
+// implicitly moved operand ([class.copy.elision]/3) selects ANOTHER
+// constructor: a `const M&&` constructor, a constructor template
+// `template<class U> M(U&&)`, or (for a handler's exception-declaration,
+// itself implicitly movable) `Box(M&&)`. The selected constructor must be
+// usable even when NRVO elides it (/1), and here it is, so each program
+// runs (clang 42). The constructor template may be abbreviated (`M(auto&&)`),
+// and a handler's copy constructor may take a defaulted second parameter. Also the wrong code of a handler parameter read as an
+// lvalue: `Box(const M&)` was chosen over `Box(M&&)` (prefix 142).
+
+namespace cr {   // M(const M&&) beside the deleted copy
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; M(const M&& o) : v(o.v) {} };
+M nrvo() { const M m(42); return m; }
+int in_lambda() { auto l = [] { const M m(42); return m; }; return l().v; }
+struct N { int v; N(int x) : v(x) {} N(const N&) = delete; N(const N&& o) : v(o.v) {} N(N&& o) : v(o.v) {} };
+N two_paths(bool c) { const N a(42); const N b(1); if (c) return N(42); if (c) return a; return b; }
+}
+namespace tp {   // template<class U> M(U&&) beside the deleted copy (no implicit move)
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; template<class U> M(U&& u) : v(u.v) {} };
+M const_local() { const M m(42); return m; }
+M local() { M m(42); return m; }
+M never_called(bool c) { M a(42); M b(1); if (c) return a; return b; }
+}
+namespace hp {   // a handler's exception-declaration is implicitly movable
+struct M { int v; M(int x) : v(x) {} };
+struct Box { int v; Box(M&& m) : v(m.v) {} };
+Box handler() { try { throw M(42); } catch (M m) { return m; } return Box(M(0)); }
+Box fn_try() try { throw M(42); } catch (M m) { return m; }
+struct Both { int v; Both(M&& m) : v(m.v) {} Both(const M& m) : v(m.v + 100) {} };
+Both both() { try { throw M(42); } catch (M m) { return m; } return Both(M(0)); }
+}
+namespace ab {   // an abbreviated constructor template ([dcl.fct]/22) is a template too
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; M(auto&& u) : v(u.v) {} };
+M const_local() { const M m(42); return m; }      // M(auto&&) with auto = const M
+M local() { M m(42); return m; }                  // M(auto&&) with auto = M
+struct H { int v; H(int x) : v(x) {} H(const H&) = delete; H(H&&) = default; H(auto& u) : v(u.v) {} };
+int handler() { try { throw H(42); } catch (H h) { return h.v; } return 1; }  // H(auto&) copies
+}
+namespace dc {   // a copy constructor with a defaulted second parameter ([class.copy.ctor]/1)
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; M(M&& o) : v(o.v) {} M(M& o, int k = 0) : v(o.v + k) {} };
+int handler() { try { throw M(42); } catch (M m) { return m.v; } return 1; }  // M(M&, int) copies
+}
+
+int main() {
+    if (cr::nrvo().v != 42) return 50;                  // 50: M(const M&&), NRVO
+    if (cr::in_lambda() != 42) return 51;               // 51: same, deduced lambda return
+    if (cr::two_paths(true).v != 42) return 52;         // 52: N(const N&&) paths compile
+    if (tp::const_local().v != 42) return 53;           // 53: template M(U&&), U = const M
+    if (tp::local().v != 42) return 54;                 // 54: template M(U&&), U = M
+    if (hp::handler().v != 42) return 55;               // 55: Box(M&&) from a handler param
+    if (hp::fn_try().v != 42) return 56;                // 56: function-try-block handler
+    if (hp::both().v != 42) return 57;                  // 57: Box(M&&) preferred, not Box(const M&)
+    if (ab::const_local().v != 42) return 58;           // 58: abbreviated M(auto&&), const local
+    if (ab::local().v != 42) return 59;                 // 59: abbreviated M(auto&&), NRVO local
+    if (ab::handler() != 42) return 60;                 // 60: abbreviated H(auto&) inits the handler
+    if (dc::handler() != 42) return 61;                 // 61: M(M&, int = 0) inits the handler
+    return 42;
+}

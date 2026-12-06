@@ -2930,6 +2930,13 @@ private:
     // (`deleted_call_reported_`). One body for the ctor-call route and
     // the funnel (#1050 B5).
     void report_deleted_ctor_pick(const Node& site, const Function& ctor);
+    // #2800 — [except.handle]/15: a handler `catch (T t)` of class type
+    // copy-initialises `t` from an LVALUE (the exception object or its
+    // `T` base subobject), so the copy constructor that lvalue selects
+    // must be usable. Reports a deleted one at `site` (the handler's
+    // declaration); one-sided — a class with a constructor template is
+    // not judged (lower_byval.cpp).
+    void report_deleted_handler_copy(Class* cls, const Node& site);
     // #2283 / #2081 — every constructor route that found NO constructor
     // for a non-aggregate used to fall back to something silent (a
     // member-wise write, a forced wrong call, a bare `New`, a dropped
@@ -6802,6 +6809,13 @@ private:
     // any AST mutation that may happen during lowering (e.g. lazy
     // instantiation triggered by `resolve_overloads` chains).
     NodeKeyMap<Variable*>  param_decl_map_;
+    // #2800 — the variables a handler's exception-declaration introduces
+    // (`catch (M m)`). [class.copy.elision]/3 makes such an object an
+    // implicitly movable entity of the enclosing function's body, so
+    // `return m;` treats it as an xvalue; it is neither a parameter nor a
+    // registered block local (its storage is the exception's), so the
+    // predicate asks this set. NRVO never applies to it (/1.1).
+    std::unordered_set<const Variable*> handler_params_;
     NodeKeyMap<Function*>  fn_ast_to_ir_;
     NodeKeyMap<Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;

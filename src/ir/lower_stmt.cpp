@@ -1823,6 +1823,10 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
         }
         out->type = unwrap_for_match(full_t);
         out->class_ref = class_of_catch_type(out->type);
+        // #2800 — a by-value class handler copy-initialises its
+        // variable from an lvalue ([except.handle]/15).
+        if (full_t && full_t->kind == TypeKind::Struct && full_t->class_def)
+            report_deleted_handler_copy(full_t->class_def, pd);
         // #2300 T7c review r2/r3 — `catch (B*& e)`: a reference to a
         // non-const pointer. The IR carries no const, so the declared
         // type is read from the AST — RESOLVED through type aliases
@@ -1847,6 +1851,7 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
             Variable* v_ptr = v.get();
             out->var_ref = v_ptr;
             param_decl_map_.emplace(NodeKey{&pd}, v_ptr);
+            handler_params_.insert(v_ptr);   // #2800
             current_fn_->locals.push_back(std::move(v));
             // Register in var_map_ so NameRefs inside the handler
             // body resolve to this Variable. The scope-builder
@@ -2090,8 +2095,13 @@ InitCategory Lowerer::implicit_move_category(const IrNode& expr,
         // #621 — a by-value parameter or a registered block-local of
         // the class itself. #1381's const veto lived here; it is the
         // `ConstRvalue` answer below now.
+        // #2800 — and a handler's exception-declaration (`catch (M m)
+        // { return m; }`): an object of automatic storage declared in
+        // the function body, so implicitly movable for a RETURN (the
+        // throw clause's try-block rule is not extended here).
         movable = variable_is_param_of(*current_fn_, v)
-               || is_registered_block_local(v);
+               || is_registered_block_local(v)
+               || (!throw_scope && handler_params_.count(v) != 0);
     } else if (v->type->kind == TypeKind::Int
                || v->type->kind == TypeKind::Bool
                || v->type->kind == TypeKind::Float
@@ -2478,8 +2488,18 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                        conv_cat);
             // #2283 — still the raw operand where a class object belongs:
             // ill-formed when no converting constructor can take it.
+            // #2800 — an object of ANOTHER class too (the reader proves
+            // the classes unrelated): `return m;` of a `const M` local
+            // against `Box(M&&)` alone, whose xvalue of `const M` the
+            // pick above refused.
+            TypePtr left_t = expr && expr->type ? expr->type : nullptr;
+            if (left_t && left_t->kind == TypeKind::Reference)
+                left_t = left_t->pointee;
             if (expr && ret_t->kind == TypeKind::Struct && ret_t->class_def
-                && expr->type && expr->type->kind != TypeKind::Struct) {
+                && left_t
+                && (left_t->kind != TypeKind::Struct
+                    || (left_t->class_def
+                        && left_t->class_def != ret_t->class_def))) {
                 report_no_viable_copy_init(ret_t->class_def, *expr, operand,
                                            conv_cat, n);
             }

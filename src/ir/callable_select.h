@@ -350,6 +350,17 @@ Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count);
 // it. Cheap gate in front of `try_instantiate_ctor_template`.
 bool class_declares_ctor_template(const Class* cls);
 
+// #2800 — the ONE answer to "is this class-body member a constructor
+// TEMPLATE?": a `TemplateDecl` wrapping a constructor, or a constructor
+// with a placeholder parameter (`M(auto&& u)`), which [dcl.fct]/22 makes
+// an abbreviated function template although no `TemplateDecl` wraps it.
+// Either may sit under a `DeclModifierList` (`explicit`, `constexpr`).
+// On true, `*ctor` (if non-null) is the constructor node and `*tparams`
+// (if non-null) the written `TemplateParamList`, or null for a purely
+// abbreviated one.
+bool member_is_ctor_template(const Node& member, const Node** ctor = nullptr,
+                             const Node** tparams = nullptr);
+
 // refbind S5 review R1 — true when EVERY constructor template `cls`
 // declares is free of a SFINAE-able guard, so a deduction that succeeds
 // is a viable candidate: every template parameter is an undefaulted

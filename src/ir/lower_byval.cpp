@@ -38,6 +38,7 @@
 #include "ir/lower_internal.h"
 #include "ir/result_lend.h"
 #include "ir/callable_select.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/value_category.h"
 #include <cstdio>
 #include <cstdlib>
@@ -1058,6 +1059,10 @@ struct OwnTraits {
     // it on for a parameter / return / element would WIDEN a
     // compile-time rejection into positions that answer with a
     // Placeholder today — a separate step with its own std gate.
+    // #2800 took that step for the RETURN object: `return p;` of a
+    // `const` local whose copy constructor is deleted is ill-formed
+    // whether or not the copy is elided, and answered a run-time
+    // Placeholder (or, under NRVO, nothing at all).
     bool        report_deleted_pick = false;
 };
 
@@ -1097,7 +1102,7 @@ OwnTraits traits_for(ConsumerKind kind) {
         case ConsumerKind::ReturnValue:
             return OwnTraits{TypePos::ReturnValue,
                              "return object of ", true, false, true,
-                             true, true};
+                             true, true, true};
         // #1050 B5 — the declared object (`T t = …;`). Slices a derived
         // source (#475), peels late like the return (a DECLINED value
         // goes back to `lower_var_decl`'s own `to_rvalue` tail), and
@@ -1193,6 +1198,108 @@ static bool class_has_deleted_copy_or_move_ctor(const Class* c) {
     return false;
 }
 
+// #2800 — can the copy/move pick (`pick_copy_or_move_ctor`, which ranks
+// the class's constructors on cv-less IR types) be TRUSTED to name the
+// constructor a source selects? Not when the class declares a
+// constructor template (`template<class U> M(U&&)` — the pick does not
+// deduce one, so a deleted copy constructor looks like the only match)
+// or a constructor taking a cv-qualified rvalue reference to its own
+// class (`M(const M&&)` reads as the move constructor, and the const
+// xvalue's lvalue probe then crowns the deleted copy). Asked only by the
+// RETURN object's compile-time report, which an untrusted pick must not
+// turn into a refusal of a valid program; the declared object's report
+// (`VarDeclInit`) keeps its own behaviour.
+// A constructor TEMPLATE the pick cannot see may outrank the candidate
+// it picks for a source of the class's own type only through its first
+// parameter: a bare template type parameter (`U&&`, `const U&`, `U`, a
+// pack) deduces to the class itself, and an rvalue reference to anything
+// else dependent (`unique_ptr(unique_ptr<U, E>&&)`) binds a NON-const
+// xvalue better than `const X&`. For a CONST source (`const_source`) the
+// latter is not viable unless its referent is const too
+// ([temp.deduct.call]/4 deduces `U`, and [dcl.init.ref]/5 then refuses
+// `X<U>&&` for `const X`). An lvalue-reference or by-value template-id
+// parameter never beats the non-template copy constructor (a tie goes to
+// the non-template, [over.match.best]/2.4). An unread shape is "may".
+static bool ctor_template_may_outrank(const Class* c, bool const_source) {
+    if (!c || !c->ast_back) return true;
+    const Node* body = nullptr;
+    for (const auto& ch : c->ast_back->children)
+        if (ch && ch->kind == NodeKind::ClassBody) { body = ch.get(); break; }
+    if (!body) return true;
+    for (const auto& member : body->children) {
+        const Node* ctor = nullptr;
+        const Node* tparams = nullptr;
+        if (!member
+            || !callable_select::member_is_ctor_template(*member, &ctor, &tparams))
+            continue;
+        std::vector<std::string_view> names;
+        if (tparams) {
+            for (const auto& tp : tparams->children) {
+                if (tp && tp->kind == NodeKind::TemplateTypeParam
+                    && !tp->children.empty() && tp->children[0]
+                    && tp->children[0]->kind == NodeKind::NameRef)
+                    names.push_back(tp->children[0]->text);
+            }
+        }
+        const Node* params = nullptr;
+        for (const auto& part : ctor->children)
+            if (part && part->kind == NodeKind::ParamList) { params = part.get(); break; }
+        if (!params) return true;
+        const Node* pd = nullptr;
+        for (const auto& x : params->children)
+            if (x && x->kind == NodeKind::ParamDecl) { pd = x.get(); break; }
+        if (!pd) continue;   // `template<...> X()` takes no source
+        if (pd->is_pack || pd->children.empty() || !pd->children[0]) return true;
+        const Node* t = pd->children[0].get();
+        bool rref = false;
+        if (t->kind == NodeKind::ReferenceType) {
+            if (t->punct_id != PunctuatorId::Amp
+                && t->punct_id != PunctuatorId::LogicalAnd) return true;
+            rref = t->punct_id == PunctuatorId::LogicalAnd;
+            if (t->children.empty() || !t->children[0]) return true;
+            t = t->children[0].get();
+        }
+        bool cq = false;
+        while (t->kind == NodeKind::QualifiedType && !t->children.empty()
+               && t->children[0]) {
+            if (t->keyword_id == KeywordId::Const) cq = true;
+            t = t->children[0].get();
+        }
+        // A placeholder (`auto&&`, `const C auto&`) is an invented
+        // template type parameter ([dcl.fct]/22): it deduces too.
+        if (t->kind == NodeKind::ConstrainedAutoType || ast_helpers::is_auto_builtin(*t))
+            return true;
+        if (t->kind == NodeKind::NameRef) {
+            for (std::string_view nm : names)
+                if (t->text == nm) return true;
+            if (!rref) continue;
+        }
+        if (rref && (!const_source || cq)) return true;
+    }
+    return false;
+}
+
+static bool copy_move_pick_trusted(const Class* c, bool const_source) {
+    if (!c || ctor_template_may_outrank(c, const_source)) return false;
+    for (const Function* m : c->methods) {
+        if (!m || m->owning_class != c || !m->is_constructor) continue;
+        if (!callable_select::ctor_accepts_arity(*m, 1) || m->params.size() < 2
+            || !m->params[1]) continue;
+        const Variable& p = *m->params[1];
+        if (!callable_select::param_is_rvalue_ref(p)) continue;
+        const Type* pt = p.type ? p.type->pointee : nullptr;
+        if (pt && (pt->kind != TypeKind::Struct || pt->class_def != c)) continue;
+        const Node* tn = p.ast_back && !p.ast_back->children.empty()
+                             ? p.ast_back->children[0].get()
+                             : nullptr;
+        if (!tn) return false;   // unknown spelling: not provable
+        if (value_category::is_cv_qualified_type(tn, KeywordId::Const, {})
+            || value_category::is_cv_qualified_type(tn, KeywordId::Volatile, {}))
+            return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------
@@ -1225,6 +1332,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // with the lvalue probe — and the COPY constructor is selected for
     // whatever node reaches it: the bare name, a derived-to-base slice
     // `FieldAccess`, the read through a `const D&&` parameter.
+    const bool const_source = cat == InitCategory::ConstRvalue;   // #2800
     if (cat == InitCategory::ConstRvalue) cat = InitCategory::Lvalue;
     const OwnTraits tr = traits_for(kind);
     // Not a class-typed slot: nothing to own. The raw node goes back
@@ -1240,6 +1348,12 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                           OwnDecision::Refused, policy, kind);
     }
     Class* cls = target->class_def;
+    // #2800 — the RETURN object reports a deleted pick only where the
+    // pick is trustworthy (see `copy_move_pick_trusted`).
+    const bool report_deleted =
+        tr.report_deleted_pick
+        && (kind != ConsumerKind::ReturnValue
+            || copy_move_pick_trusted(cls, const_source));
     // #1050 B3 r2 — the peel is the ONE rewrite in this funnel that
     // destroys a signal the copy/move stage reads: it replaces
     // `AddrOf(VarRef a)` typed `T&&` with `VarRef a`, whose `T&` is
@@ -1457,6 +1571,20 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         && !derived_unsliced
         && raw->kind == IrKind::VarRef && raw->var_ref
         && is_registered_block_local(raw->var_ref)) {
+        // #2800 — the elision omits the copy/move, not its selection:
+        // the constructor the operand selects must still be usable
+        // ([class.copy.elision]/1, [dcl.fct.def.delete]/2). A `const`
+        // local's xvalue (`ConstRvalue`, read here as the lvalue probe)
+        // selects the COPY constructor, so `return p;` of a `const
+        // unique_ptr` is ill-formed even though no copy would run.
+        if (report_deleted) {
+            Function* pick = pick_copy_or_move_ctor(
+                *raw, target, src, static_cast<int>(classify_arg(*raw)),
+                peeled_ref_t, cat);
+            if (callable_select::is_deleted_function(pick)) {
+                report_deleted_ctor_pick(src, *pick);
+            }
+        }
         Variable* local = raw->var_ref;
         local->owned_by_funnel = true;
         return OwnedValue(std::move(raw), target, local, OwnDecision::Elided,
@@ -1489,12 +1617,16 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                                                     static_cast<int>(shape),
                                                     peeled_ref_t, cat);
             if (callable_select::is_deleted_function(pick)) {
-                if (tr.report_deleted_pick) {
+                if (report_deleted) {
                     report_deleted_ctor_pick(
                         into && into->ast_back ? *into->ast_back : src, *pick);
                 }
+                // #2800 — `Lvalue` here is also a `ConstRvalue` the entry
+                // demoted (a const object selects the copy), as in
+                // `copy_or_move_into_slot`'s #1403 reason.
                 const bool copy_shape =
                     shape == ArgShape::AliasImage
+                    || cat == InitCategory::Lvalue
                     || (cat != InitCategory::Rvalue
                         && value_category::is_lvalue_expr_shape(
                                src, member_proof_of(raw.get())));
@@ -1554,7 +1686,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                 raw, target, src,
                 static_cast<int>(ArgShape::AliasImage),
                 /*reg=*/policy == SlotPolicy::FullExpr, tr.what, nullptr, cat,
-                into, tr.report_deleted_pick);
+                into, report_deleted);
             if (!built || built->kind == IrKind::Placeholder) {
                 return OwnedValue(std::move(built), target, nullptr,
                                   OwnDecision::Refused, policy, kind);
@@ -1609,7 +1741,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     IrNodePtr built = copy_or_move_into_slot(
         raw, target, src, static_cast<int>(shape),
         /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t, cat,
-        into, tr.report_deleted_pick);
+        into, report_deleted);
     if (!built || built->kind == IrKind::Placeholder) {
         return OwnedValue(std::move(built), target, nullptr,
                           OwnDecision::Refused, policy, kind);
@@ -2135,6 +2267,42 @@ OwnedValue Lowerer::own_declared_object(IrNodePtr val, Variable* v,
     return own_into(std::move(val), v ? v->type : nullptr, operand,
                     ConsumerKind::VarDeclInit, SlotPolicy::ElidedInto,
                     InitCategory::AsWritten, v);
+}
+
+void Lowerer::report_deleted_handler_copy(Class* cls, const Node& site) {
+    if (!cls || callable_select::class_declares_ctor_template(cls)) return;
+    const Function* nonconst_copy = nullptr;
+    const Function* const_copy = nullptr;
+    for (const Function* m : cls->methods) {
+        if (!m || m->owning_class != cls || !m->is_constructor) continue;
+        // [class.copy.ctor]/1: a copy constructor's later parameters, if
+        // any, all have default arguments (`M(M&, int = 0)`).
+        if (!callable_select::ctor_accepts_arity(*m, 1) || m->params.size() < 2
+            || !m->params[1] || !m->params[1]->type)
+            continue;
+        const Type* pt = m->params[1]->type;
+        if (pt->kind != TypeKind::Reference || pt->ref_is_rvalue
+            || !pt->pointee || pt->pointee->kind != TypeKind::Struct
+            || pt->pointee->class_def != cls)
+            continue;
+        const Node* pd = m->params[1]->ast_back;
+        const Node* tn = pd && pd->kind == NodeKind::ParamDecl
+                                 && !pd->children.empty()
+                             ? pd->children[0].get()
+                             : nullptr;
+        // No declaration to read: the implicit copy constructor, which
+        // takes `const T&` ([class.copy.ctor]/7).
+        if (tn && !value_category::is_cv_qualified_type(tn, KeywordId::Const, {}))
+            nonconst_copy = m;
+        else
+            const_copy = m;
+    }
+    // A non-const lvalue binds `T&` better than `const T&`
+    // ([over.ics.rank]/3.2.6).
+    const Function* pick = nonconst_copy ? nonconst_copy : const_copy;
+    if (pick && callable_select::is_deleted_function(pick)) {
+        report_deleted_ctor_pick(site, *pick);
+    }
 }
 
 bool Lowerer::is_registered_block_local(const Variable* v) const {

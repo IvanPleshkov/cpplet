@@ -1,0 +1,27 @@
+// #2800 — `return p;` of a `const` local of a class whose copy
+// constructor is deleted. The returned name is an xvalue of `const P`
+// ([class.copy.elision]/3), which cannot bind `P&&` ([dcl.init.ref]/5),
+// so the COPY constructor is selected — deleted, so the program is
+// ill-formed ([dcl.fct.def.delete]/2). That holds when NRVO elides the
+// copy too: the elision omits the call, not the selection
+// ([class.copy.elision]/1). clang: "call to deleted constructor of 'P'".
+//
+// `nrvo` (user-provided move, one return: cpplet used to elide silently
+// and return 42), `trivial` (a defaulted move: a run-time Placeholder
+// "return object of T: no callable copy constructor") and `two_paths`
+// (no NRVO: the same run-time Placeholder) are each a compile-time
+// error now.
+struct P {
+    int* p;
+    P(int* x) : p(x) {}
+    P(const P&) = delete;
+    P(P&& o) : p(o.p) { o.p = nullptr; }
+};
+struct T { int v; T(int x) : v(x) {} T(const T&) = delete; T(T&&) = default; };
+
+static int x = 42;
+P nrvo() { const P p(&x); return p; }
+T trivial() { const T t(42); return t; }
+P two_paths(bool c) { const P a(&x); const P b(&x); if (c) return a; return b; }
+
+int main() { return *nrvo().p + trivial().v + *two_paths(true).p; }

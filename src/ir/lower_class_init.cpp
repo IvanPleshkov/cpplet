@@ -5269,7 +5269,8 @@ bool Lowerer::report_no_viable_ctor(Class* cls,
 // Provable when each such constructor is refused by the [dcl.init.ref]/5
 // veto (asked with the operand's category `cat`) or takes an arithmetic
 // parameter from a pointer. Reported once per `site`, deferred like
-// `report_no_viable_ctor`.
+// `report_no_viable_ctor`. #2800: a source of an unrelated class that
+// cannot convert is judged the same way (see below).
 bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
                                          const Node& arg_ast, InitCategory cat,
                                          const Node& site) {
@@ -5284,8 +5285,48 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
     if (lowering_template_instance_body()) return false;
     TypePtr at = arg.type;
     if (at->kind == TypeKind::Reference) at = at->pointee;
-    if (!at || (at->kind != TypeKind::Int && at->kind != TypeKind::Float
-                && at->kind != TypeKind::Bool && at->kind != TypeKind::Pointer)) {
+    // #2800 — a source of an UNRELATED class too: `Box f() { const M m;
+    // return m; }` with `Box(M&&)` alone. The operand is an xvalue of
+    // `const M` ([class.copy.elision]/3), which `M&&` cannot bind
+    // ([dcl.init.ref]/5), so the converting-constructor pick refused it
+    // and the raw `M` object reached the return as a `Box` image. The
+    // same candidate set as the scalar case ([over.match.copy]/1: the
+    // converting constructors of `cls`, plus the conversion functions
+    // of the source — so a source class that may convert is never
+    // judged), each refused by the veto or provably unable to take the
+    // class (`ctor_param_provably_unviable`: only `cls`'s parameter of
+    // the source's own class or a base of it can, by [over.best.ics]/4).
+    // A source related to `cls` by derivation is the copy / slice route.
+    const bool class_source = at && at->kind == TypeKind::Struct;
+    // A cast to a reference (`static_cast<const M&&>(m)`) lowers to the
+    // `AddrOf` of the place, typed with the cast's reference type: its
+    // class is the place's own, which `ir_value_type_is_certain` reads.
+    const IrNode* certain_of = &arg;
+    while (certain_of && certain_of->kind == IrKind::LValueToRValue
+           && certain_of->children.size() == 1)
+        certain_of = certain_of->children[0].get();
+    if (certain_of && certain_of->kind == IrKind::UnaryOp
+        && certain_of->un_op == UnOp::AddrOf && certain_of->children.size() == 1
+        && certain_of->type && certain_of->type->kind == TypeKind::Reference
+        && certain_of->children[0] && certain_of->children[0]->type
+        && certain_of->children[0]->type == at) {
+        certain_of = certain_of->children[0].get();
+    } else {
+        certain_of = &arg;
+    }
+    if (class_source
+        && (!at->class_def || at->class_def == cls
+            || at->class_def->name == cls->name
+            || callable_select::class_is_base_of(cls, at->class_def)
+            || callable_select::class_is_base_of(at->class_def, cls)
+            || class_may_convert(at->class_def)
+            || class_is_lambda_closure(cls)
+            || !ir_value_type_is_certain(certain_of))) {
+        return false;
+    }
+    if (!at || (!class_source && at->kind != TypeKind::Int
+                && at->kind != TypeKind::Float && at->kind != TypeKind::Bool
+                && at->kind != TypeKind::Pointer)) {
         return false;
     }
     const SemanticBindingVeto veto = binding_veto({&arg_ast}, {&arg}, cat);
@@ -5303,6 +5344,10 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
             continue;   // copy / move: /4, no user-defined conversion
         }
         if (veto.refuses(*m, 0)) continue;
+        if (class_source) {
+            if (ctor_param_provably_unviable(*m, 0, arg, veto)) continue;
+            return false;
+        }
         if (at->kind == TypeKind::Pointer && pt
             && (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float)) {
             continue;
@@ -5311,7 +5356,14 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
     }
     deleted_call_reported_.insert(NodeKey{&site});
     std::string msg = "no viable conversion from '";
-    msg += spell_ir_type_for_reason(at);
+    if (class_source) {
+        // IR types carry no cv; the category does for an implicitly
+        // moved const entity.
+        if (cat == InitCategory::ConstRvalue) msg += "const ";
+        msg.append(at->class_def->name.data(), at->class_def->name.size());
+    } else {
+        msg += spell_ir_type_for_reason(at);
+    }
     msg += "' to '";
     msg.append(cls->name.data(), cls->name.size());
     msg += "' in copy-initialization: no converting constructor of '";
