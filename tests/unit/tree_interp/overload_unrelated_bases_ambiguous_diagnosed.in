@@ -1,0 +1,16 @@
+// #1465 — [over.ics.rank]/4.4: two derived-to-base conversions of one
+// argument to two DIFFERENT classes, neither derived from the other, are
+// indistinguishable, so with no other argument deciding, the call is
+// ambiguous ([over.match.best]/2) — by reference and by pointer. Each used
+// to pick the first declaration.
+struct B1 { int a; };
+struct B2 { int b; };
+struct D : B1, B2 { int c; };
+int g(const B1&) { return 1; }
+int g(B2&) { return 2; }
+int q(B1*) { return 1; }
+int q(B2*) { return 2; }
+int main() {
+    D d;
+    return g(d) + q(&d);
+}

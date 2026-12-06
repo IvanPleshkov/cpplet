@@ -8047,6 +8047,101 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         }
     }
 
+    // #2654 — [over.ics.rank]/4.4.3-4.4.6: two derived-to-base
+    // conversions of ONE argument, by pointer (`B*` / `Mid*` from `D*`),
+    // by reference (`const B&` / `const Mid&` from a `D`) or by value,
+    // and two pointer-to-member conversions (`int A::*` to `int B::*` /
+    // `int C::*`, the other way round, [conv.mem]): the conversion to the
+    // class NEARER the argument's is the better one. The integer rank
+    // cannot carry it (both are Conversion). Recorded here as the pair
+    // of classes each candidate's conversion at a position links;
+    // `compare_ics` orders two such pairs from the same class.
+    struct BaseConversion {
+        const Declaration* from = nullptr;
+        const Declaration* to = nullptr;
+        bool member = false;   // a pointer-to-member conversion (reversed)
+        // A reference binding: +1 an rvalue reference, -1 an lvalue one,
+        // and whether the argument is an rvalue — what /3.2.3 compares
+        // when the two classes are unrelated.
+        // `category_known` is false when `arg_category` cannot prove the
+        // argument's category (a conditional, a builtin comma): /3.2.3
+        // is then undecided here, and `compare_ics` keeps the pre-#2654
+        // comparison for that argument instead of calling it a tie.
+        int ref = 0;
+        bool rvalue_arg = false;
+        bool category_known = false;
+    };
+    std::vector<std::vector<BaseConversion>> base_conversions(survivors.size());
+    for (std::size_t k = 0; k < survivors.size(); ++k) {
+        const Candidate& c = survivors[k];
+        if (c.ranks.size() != args.size() + object_offset
+            || pack_position(*c.decl) != SIZE_MAX || !c.decl->ast_node) continue;
+        auto class_of = [&](const Node* type, const Scope* where) -> const Declaration* {
+            type = ast_helpers::peel_cv(peel_type_alias_chain(type, st, where, registry));
+            if (!type) return nullptr;
+            const Declaration* d = class_decl_for_type(*type, st, where, registry);
+            return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl ? d : nullptr;
+        };
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const int r = c.ranks[i + object_offset];
+            if (r < kRankConversion || r >= kRankUserConversion || !args[i]
+                || i >= cached_arg_types.size() || !cached_arg_types[i]) continue;
+            const Node* pt = param_type_at_node(*c.decl->ast_node, static_cast<int>(i));
+            if (!pt) continue;
+            NodePtr substituted;
+            if (c.is_template) {
+                SubstitutionResult sub = substitute(*pt, c.mapping, c.pack_mapping,
+                                                    st.target_info());
+                if (!sub.ok || !sub.tree) continue;
+                substituted = std::move(sub.tree);
+                pt = substituted.get();
+            }
+            const Scope* owner = c.decl->owning_scope;
+            pt = ast_helpers::peel_cv(peel_type_alias_chain(pt, st, owner, registry));
+            const Node* at = cached_arg_types[i].get();
+            for (int hop = 0; at && hop < 4; ++hop) {
+                at = ast_helpers::peel_cv(peel_type_alias_chain(at, st, scope, registry));
+                if (at && at->kind == NodeKind::ReferenceType && !at->children.empty()) {
+                    at = at->children[0].get();
+                    continue;
+                }
+                break;
+            }
+            if (!pt || !at) continue;
+            BaseConversion bc;
+            if (pt->kind == NodeKind::ReferenceType) {
+                if (pt->children.empty()) continue;
+                bc.to = class_of(pt->children[0].get(), owner);
+                bc.from = class_of(at, scope);
+                if (pt->punct_id == PunctuatorId::LogicalAnd) bc.ref = 1;
+                else if (pt->punct_id == PunctuatorId::Amp) bc.ref = -1;
+                const auto cat = arg_category(*args[i], cached_arg_types[i].get(), st, scope);
+                bc.rvalue_arg = cat == refbind::Category::PRValue
+                    || cat == refbind::Category::XValue;
+                bc.category_known = cat != refbind::Category::Unknown;
+            } else if (pt->kind == NodeKind::PointerType) {
+                if (at->kind != NodeKind::PointerType || pt->children.empty()
+                    || at->children.empty()) continue;
+                bc.to = class_of(pt->children[0].get(), owner);
+                bc.from = class_of(at->children[0].get(), scope);
+            } else if (pt->kind == NodeKind::MemberPointerType) {
+                if (at->kind != NodeKind::MemberPointerType || pt->children.size() != 2
+                    || at->children.size() != 2) continue;
+                bc.to = class_of(pt->children[1].get(), owner);
+                bc.from = class_of(at->children[1].get(), scope);
+                bc.member = true;
+            } else {
+                bc.to = class_of(pt, owner);
+                bc.from = class_of(at, scope);
+            }
+            if (!bc.from || !bc.to || bc.from == bc.to) continue;
+            if (bc.member ? !is_derived_from(bc.to, bc.from) : !is_derived_from(bc.from, bc.to))
+                continue;
+            if (base_conversions[k].empty()) base_conversions[k].assign(c.ranks.size(), {});
+            base_conversions[k][i + object_offset] = bc;
+        }
+    }
+
     // #994 #1958 — [over.ics.rank]/3.2.3: of two reference
     // bindings of an RVALUE argument, the one binding an rvalue
     // reference is the better conversion sequence. The integer ranks
@@ -8175,6 +8270,60 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         int x = survivors[a].ranks[pos], y = survivors[b].ranks[pos];
         const int old_order = x == y ? 0 : (x < y ? -1 : 1);
         if (x == kNoObjectIcs || y == kNoObjectIcs) return 0;
+        // #2654 — two conversions of the argument's class to two
+        // different classes: the nearer one is better
+        // ([over.ics.rank]/4.4.3-4.4.6), and two classes neither of which
+        // derives from the other are indistinguishable (#1465: `g(const
+        // B1&)` / `g(B2&)` for a `D : B1, B2` is ambiguous). The cv tick
+        // of [over.ics.rank]/3.2.6 compares two bindings to ONE type only.
+        if (!base_conversions[a].empty() && !base_conversions[b].empty()) {
+            const BaseConversion& ca = base_conversions[a][pos];
+            const BaseConversion& cb = base_conversions[b][pos];
+            if (ca.to && cb.to && ca.from == cb.from && ca.member == cb.member
+                && ca.to != cb.to) {
+                int order = 0;
+                if (ca.member ? is_derived_from(cb.to, ca.to) : is_derived_from(ca.to, cb.to))
+                    order = -1;
+                else if (ca.member ? is_derived_from(ca.to, cb.to)
+                                   : is_derived_from(cb.to, ca.to))
+                    order = 1;
+                if (order != 0) {
+                    if (order != old_order) reference_comparison_refined = true;
+                    return order;
+                }
+                // Unrelated classes: /4.4 distinguishes nothing, so the
+                // comparison goes on to /3.2.3 — an rvalue reference
+                // bound to an rvalue beats an lvalue reference (`f(const
+                // B1&)` / `f(B2&&)` for a `D()`) — but not to the cv and
+                // identity tie-breaks, which compare bindings to one type.
+                if (pos >= object_offset && !binds[a].empty() && !binds[b].empty()) {
+                    const int ar = binds[a][pos - object_offset];
+                    const int br = binds[b][pos - object_offset];
+                    if (ar && br && ar != br) {
+                        reference_comparison_refined = true;
+                        return ar > br ? -1 : 1;
+                    }
+                }
+                // /3.2.3 applies only between an rvalue and an lvalue
+                // reference binding. Any other pair is decided here: the
+                // two sequences are indistinguishable.
+                const bool rref_vs_lref = ca.ref && cb.ref && ca.ref != cb.ref;
+                if (!rref_vs_lref) {
+                    reference_comparison_refined = true;
+                    return 0;
+                }
+                // The rvalue the `binds` reader does not prove (`D()`):
+                // the argument's own category, as reference binding reads
+                // it. Only a PROVEN category decides; an unknown one (a
+                // conditional, a comma) keeps the comparison below, as it
+                // ran before #2654, rather than reading a false tie.
+                if (ca.category_known && cb.category_known) {
+                    reference_comparison_refined = true;
+                    if (ca.rvalue_arg) return ca.ref > cb.ref ? -1 : 1;
+                    return 0;
+                }
+            }
+        }
         const bool both_user = x == kRankUserConversion && y == kRankUserConversion;
         if (both_user) {
             const UserSequence& as = user_sequences[a][pos];
@@ -19649,24 +19798,6 @@ struct ProbeTiePick {
     const Declaration* winner = nullptr;
     bool ambiguous = false;
 };
-// An ambiguity `pick_best` reports is taken as proved only when no
-// argument reaches a parameter through a derived-to-base conversion:
-// the ranker does not yet order those by the distance of the base
-// ([over.ics.rank]/4.4 — `f(M*)` over `f(B*)` for a `D*`, D : M : B),
-// so a class (or pointer-to-class) argument's tie is not a proof.
-static bool probe_tie_proof_type(const Node* type) {
-    const Node* t = type;
-    for (int hop = 0; t && hop < 8; ++hop) {
-        if ((t->kind == NodeKind::ReferenceType || t->kind == NodeKind::PointerType
-             || t->kind == NodeKind::QualifiedType) && !t->children.empty()) {
-            t = t->children.back().get();
-            continue;
-        }
-        break;
-    }
-    return t && t->kind == NodeKind::BuiltinType;
-}
-
 template <class Rank>
 bool probe_selected_ok(const ProbeCandidates& cands, Rank&& rank, bool* undecided) {
     const auto& tied = cands.tied;
@@ -20381,9 +20512,7 @@ bool probe_construct(const Node& target_type,
                                         st.instance_registry(), &probe, nullptr,
                                         /*report_equal_sequences=*/true);
             if (probe.undecided) return ProbeTiePick{};
-            bool proof = true;
-            for (const Node* type : arg_types) proof = proof && probe_tie_proof_type(type);
-            return ProbeTiePick{pick.concrete, probe.ambiguous && proof};
+            return ProbeTiePick{pick.concrete, probe.ambiguous};
         };
         return probe_selected_ok(cands, rank, undecided);
     }
@@ -20693,7 +20822,7 @@ bool probe_assign(const Node& target_type,
                                     st.instance_registry(), &probe, &target_object,
                                     /*report_equal_sequences=*/true);
         if (probe.undecided) return ProbeTiePick{};
-        bool proof = probe.ambiguous && probe_tie_proof_type(&source_type);
+        bool proof = probe.ambiguous;
         for (const Declaration* d : tied)
             if (std::find(maybe_hidden.begin(), maybe_hidden.end(), d) != maybe_hidden.end())
                 proof = false;
