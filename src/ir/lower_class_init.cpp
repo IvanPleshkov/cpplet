@@ -9,6 +9,7 @@
 #include "semantics/resolver.h"
 #include "semantics/intrinsics.h"
 #include "semantics/fold_constants.h"
+#include "semantics/validate_member_access.h"
 #include <algorithm>
 #include <functional>
 #include <cstdio>
@@ -4971,6 +4972,11 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         && holder_args.size() == arg_irs.size()) {
         report_no_viable_ctor(cls, arg_irs, holder_args, loc_src);
     }
+    // #2940 — access is checked on the constructor overload resolution
+    // selected ([over.match]/3), here for every route that shares this
+    // selector: a declared object, `T(args)`, a namespace-scope object or
+    // NSDMI, and a member's mem-initializer.
+    if (out.ctor) report_inaccessible_ctor_pick(loc_src, *out.ctor, cls);
     out.ambiguous = !out.ctor && tied;
     return out;
 }
@@ -5421,6 +5427,89 @@ void Lowerer::report_deleted_ctor_pick(const Node& site, const Function& ctor) {
         msg += ")";
     }
     report_lowering_error(loc, std::move(msg));
+}
+
+// #2940 — [class.access]/4 + [over.match]/3: the constructor overload
+// resolution selected must be accessible where the object is created —
+// `D a(3);`, `D b = x;`, `D(3)` or a member's `m(3)` through a private
+// `D(int)` (or a protected one, from anywhere but `D` itself) is
+// ill-formed. Asks the ONE predicate, `selected_conversion_provably_
+// inaccessible`, whose constructor case knows that a protected
+// constructor reached from a derived class's member is still out of
+// reach; a base-subobject mem-initializer never comes here.
+//
+// One-sided, like the predicate: no verdict without a context scope or
+// under a discarded `if constexpr` arm; an implicitly declared
+// constructor has no access of its own; a copy or move constructor is
+// left alone, because where C++17 elides the copy (`D d = make();`) no
+// constructor is called at all and a lowering that still selects one
+// must not reject the program; and an inherited constructor ([namespace.
+// udecl]/19 — the base's access, judged from the base) is not judged,
+// since its declaration lives in another class's scope.
+const Declaration* Lowerer::ctor_pick_provably_inaccessible(
+        const Function& ctor, const Class* cls) {
+    if (!cls || !cls->ast_back || !ctor.ast_back || !current_scope_
+        || constexpr_if_depth_ != 0 || ctor.owning_class != cls) {
+        return nullptr;
+    }
+    const NodeKind kind = ctor.ast_back->kind;
+    if (kind != NodeKind::CtorDef && kind != NodeKind::CtorDecl) return nullptr;
+    if (ctor.params.size() >= 2 && ctor.params[1] && ctor.params[1]->type) {
+        TypePtr p = ctor.params[1]->type;
+        if (p->kind == TypeKind::Reference) p = p->pointee;
+        if (p && p->kind == TypeKind::Struct && p->class_def == cls) return nullptr;
+    }
+    const Scope* cls_scope = st_.scope_for(cls->ast_back);
+    if (!cls_scope) return nullptr;
+    const Declaration* decl = instance_decl_of(*ctor.ast_back);
+    if (!decl) {
+        for (const auto& entry : cls_scope->by_name) {
+            for (const Declaration* d : entry.second) {
+                if (d && d->ast_node == ctor.ast_back) {
+                    decl = d;
+                    break;
+                }
+            }
+            if (decl) break;
+        }
+    }
+    if (!decl) return nullptr;
+    const Scope* owner = decl->owning_scope;
+    while (owner && owner->kind == ScopeKind::TemplateParams) owner = owner->parent;
+    // A default argument is judged from the function declaring it, a
+    // static data member's initializer from its class.
+    const Scope* from = current_scope_;
+    if (access_context_.active && access_context_.fn == current_fn_
+        && access_context_.scope == current_scope_) {
+        from = access_context_.access;
+        if (!from) return nullptr;
+    }
+    if (owner != cls_scope
+        || !selected_conversion_provably_inaccessible(*decl, from)) {
+        return nullptr;
+    }
+    return decl;
+}
+
+void Lowerer::report_inaccessible_ctor_pick(const Node& site,
+                                            const Function& ctor,
+                                            const Class* cls,
+                                            const char* what) {
+    if (deleted_call_reported_.count(NodeKey{&site})) return;
+    const Declaration* decl = ctor_pick_provably_inaccessible(ctor, cls);
+    if (!decl) return;
+    deleted_call_reported_.insert(NodeKey{&site});
+    std::string msg;
+    if (what) {
+        msg = what;
+    } else {
+        msg = decl->access == Declaration::Access::Private
+                  ? "calling a private constructor of class '"
+                  : "calling a protected constructor of class '";
+        msg.append(cls->name.data(), cls->name.size());
+        msg += "'";
+    }
+    report_lowering_error(diag_loc(site), std::move(msg));
 }
 
 // C8 / P2573, the non-constructor half: picking a deleted member
@@ -6136,7 +6225,8 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
 // of the whole-variable `VarRef`.
 bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
                                     const IrNode& member_lvalue,
-                                    const Node& init_list) {
+                                    const Node& init_list,
+                                    bool check_access) {
     if (!member_cls) return false;
     // Designators name the MEMBER's fields, i.e. aggregate semantics;
     // a class with a user-declared ctor is not an aggregate, so this
@@ -6171,6 +6261,9 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         Class* il_cls = nullptr;
         Function* il_ctor = select_il_ctor(member_cls, init_list,
                                            /*arg_types=*/nullptr, il_cls);
+        if (il_ctor && check_access) {
+            report_inaccessible_ctor_pick(init_list, *il_ctor, member_cls);
+        }
         if (il_ctor) {
             TypePtr il_type = module_->types.struct_of(il_cls);
             if (IrNodePtr il_arg = build_il_call_arg_block(init_list,
@@ -6238,6 +6331,7 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
                                               init_list);
     }
     if (!ctor) return false;
+    if (check_access) report_inaccessible_ctor_pick(init_list, *ctor, member_cls);
     // Declared-only (`C();`) and body-less defaulted ctors have no
     // executable body — bail so the caller falls back. A `CtorDef`
     // with real source IS callable even though `ctor->body` is still

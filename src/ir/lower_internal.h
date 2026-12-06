@@ -2937,6 +2937,18 @@ private:
     // declaration); one-sided — a class with a constructor template is
     // not judged (lower_byval.cpp).
     void report_deleted_handler_copy(Class* cls, const Node& site);
+    // #2940 — the selected constructor `ctor` of `cls` is provably
+    // inaccessible from `current_scope_` (`selected_conversion_provably_
+    // inaccessible`, one-sided): its Declaration, else null.
+    // `report_inaccessible_ctor_pick` says so
+    // at `site`, once (`deleted_call_reported_`), with `what` as the
+    // message when given. Every route that selects a constructor for a
+    // complete object calls it; a base-subobject mem-initializer does not.
+    const Declaration* ctor_pick_provably_inaccessible(const Function& ctor,
+                                                       const Class* cls);
+    void report_inaccessible_ctor_pick(const Node& site, const Function& ctor,
+                                       const Class* cls,
+                                       const char* what = nullptr);
     // #2283 / #2081 — every constructor route that found NO constructor
     // for a non-aggregate used to fall back to something silent (a
     // member-wise write, a forced wrong call, a bare `New`, a dropped
@@ -3042,7 +3054,11 @@ private:
     // CLONED (the caller keeps ownership). Returns false when no
     // callable ctor matches, in which case the caller drops the block
     // and falls back to its other init paths.
-    bool emit_member_ctor_call(IrNode& block, Class* member_cls, const IrNode& member_lvalue, const Node& init_list);
+    // #2940 — `check_access`: the member is a complete object of the
+    // class (a member's `m{…}` mem-initializer), so the selected
+    // constructor's access is checked; false for a base subobject.
+    bool emit_member_ctor_call(IrNode& block, Class* member_cls, const IrNode& member_lvalue, const Node& init_list,
+                               bool check_access = false);
 
     // Structural deep-clone of an already-lowered lvalue chain
     // (VarRef / FieldAccess / Subscript / Deref). Tree-IR nodes own
@@ -6979,6 +6995,37 @@ private:
     std::unordered_map<const Declaration*, GlobalVar*> global_var_map_;
     // Declaring scope for lazily discovered constexpr member initializers.
     std::unordered_map<const GlobalVar*, Scope*> constexpr_member_scopes_;
+    // #2940 — a static data member's initializer is in the scope of its
+    // class ([class.static.data]/3), so the class's private constructors
+    // are accessible there (`S S::inst(3);` beside a private `S(int)`).
+    // The ACCESS context of each such global's initializer; name lookup
+    // still runs in `current_scope_`.
+    std::unordered_map<const GlobalVar*, const Scope*> static_member_access_scopes_;
+    // #2940 — the ACCESS context of code lowered away from where it is
+    // written: a default argument at a call site is judged from the
+    // function that declares it ([dcl.fct.default]/5), a static data
+    // member's initializer from its class. It applies only while
+    // `current_fn_` and `current_scope_` are still the ones it was set
+    // under — a body lowered meanwhile is its own context. A null
+    // `access` means the context is unknown: nothing is judged.
+    struct AccessContext {
+        bool active = false;
+        const Function* fn = nullptr;
+        const Scope* scope = nullptr;
+        const Scope* access = nullptr;
+    };
+    AccessContext access_context_;
+    struct AccessContextScope {
+        Lowerer& l;
+        AccessContext saved;
+        AccessContextScope(Lowerer& lw, const Scope* access)
+            : l(lw), saved(lw.access_context_) {
+            l.access_context_ = {true, l.current_fn_, l.current_scope_, access};
+        }
+        ~AccessContextScope() { l.access_context_ = saved; }
+        AccessContextScope(const AccessContextScope&) = delete;
+        AccessContextScope& operator=(const AccessContextScope&) = delete;
+    };
 
     struct BodyJob {
         Function* fn;

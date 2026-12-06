@@ -815,6 +815,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 needs_conversion = ctor != nullptr;
             }
             if (ok && ctor) {
+                // #2940 — the selected constructor's access.
+                report_inaccessible_ctor_pick(n, *ctor, cls);
                 if (callable_select::is_deleted_function(ctor)) {   // #1337 landing (see the heap twin)
                     report_deleted_ctor_pick(n, *ctor);
                     if (!lowering_error_defers()) {
@@ -1492,6 +1494,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 report_no_viable_ctor(cls, arg_irs, arg_asts, n);
             }
             if (ctor) {
+                // #2940 — the selected constructor's access.
+                report_inaccessible_ctor_pick(n, *ctor, cls);
                 // #1337 landing — a DELETED constructor is never called:
                 // with the implicit copy/move constructors now RECORDED
                 // as deleted (a body-less Function), this arm would hand
@@ -1634,6 +1638,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 && !callable_select::is_explicitly_defaulted(dctor)
                 && !(dctor->ast_back && dctor->ast_back == pointee->class_def->ast_back);
             if (empty_init && !user_provided) out->bool_value = true;
+            report_inaccessible_ctor_pick(n, *dctor, pointee->class_def);   // #2940
             if (callable_select::is_deleted_function(dctor)) {   // #1337 landing (see above)
                 report_deleted_ctor_pick(n, *dctor);
                 if (!lowering_error_defers()) {
@@ -6028,33 +6033,12 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // ill-formed). An argument of a call (`callee`) is vetted at the
     // call site by `implicit_conversion_access_error`; every other route
     // through here — an assignment's right operand, a copy-initialised
-    // variable — had no check and ran the private constructor. Reported
-    // once per site; the conversion is still built, so the tree stays
-    // well-formed for the lowering gate that rejects the program.
-    if (!callee && constexpr_if_depth_ == 0 && ctor->ast_back
-        && class_t->class_def->ast_back
-        && !deleted_call_reported_.count(NodeKey{&src})) {
-        const Declaration* ctor_decl = instance_decl_of(*ctor->ast_back);
-        if (!ctor_decl) {
-            if (const Scope* cs = st_.scope_for(class_t->class_def->ast_back)) {
-                for (const auto& entry : cs->by_name) {
-                    for (const Declaration* d : entry.second) {
-                        if (d && d->ast_node == ctor->ast_back) {
-                            ctor_decl = d;
-                            break;
-                        }
-                    }
-                    if (ctor_decl) break;
-                }
-            }
-        }
-        if (ctor_decl
-            && selected_conversion_provably_inaccessible(*ctor_decl,
-                                                         current_scope_)) {
-            deleted_call_reported_.insert(NodeKey{&src});
-            report_lowering_error(diag_loc(src),
-                                  "selected implicit conversion is inaccessible");
-        }
+    // variable, a returned operand — asks the shared #2940 check. The
+    // conversion is still built, so the tree stays well-formed for the
+    // lowering gate that rejects the program.
+    if (!callee) {
+        report_inaccessible_ctor_pick(src, *ctor, class_t->class_def,
+                                      "selected implicit conversion is inaccessible");
     }
 
     // #630 — dies with the full-expression, but this builder does not
@@ -6734,6 +6718,10 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // argument; its code is the default argument's unit.
         UnitScope defarg_unit(*this, UnitKey::default_arg(callee, static_cast<int>(k)),
                               /*edge=*/true);
+        // #2940 — access in the default argument is the declaring
+        // function's ([dcl.fct.default]/5), not this caller's.
+        AccessContextScope defarg_access(
+            *this, callee->ast_back ? st_.scope_for(callee->ast_back) : nullptr);
         IrNodePtr lowered = init_ast.kind == NodeKind::InitList
             ? build_brace_list_for_param(init_ast, p_type) : nullptr;
         if (!lowered) lowered = lower_expr(init_ast);

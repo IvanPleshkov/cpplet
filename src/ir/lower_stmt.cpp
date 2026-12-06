@@ -4227,7 +4227,8 @@ void Lowerer::emit_array_assigns(IrNode& block,
         if (class_needs_ctor_call(elem_type->class_def,
                                    elem_ast.children.size())) {
             if (emit_member_ctor_call(block, elem_type->class_def,
-                                       *lhs_prefix, elem_ast)) {
+                                       *lhs_prefix, elem_ast,
+                                       /*check_access=*/true)) {
                 stamp_slot_progress(*lhs_prefix);
             }
         } else {
@@ -4258,7 +4259,8 @@ void Lowerer::emit_array_assigns(IrNode& block,
             && ct->class_def == elem_type->class_def
             && emit_member_ctor_call(block, elem_type->class_def,
                                      *lhs_prefix,
-                                     *elem_ast.children[1])) {
+                                     *elem_ast.children[1],
+                                     /*check_access=*/true)) {
             stamp_slot_progress(*lhs_prefix);
             return;
         }

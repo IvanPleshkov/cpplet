@@ -1770,7 +1770,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             fa->field_index = field_idx;
             fa->type = field_type;
             fa->children.push_back(std::move(deref));
-            if (emit_member_ctor_call(*block, field_cls, *fa, args_n)) {
+            if (emit_member_ctor_call(*block, field_cls, *fa, args_n,
+                                      /*check_access=*/true)) {
                 continue;
             }
             // An AGGREGATE member (`Agg ag{1, 2}` with no ctor): the

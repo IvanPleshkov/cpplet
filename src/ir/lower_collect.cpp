@@ -3488,6 +3488,9 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             // partially ordered and a templated one (never reached here)
             // unordered: both keep the first-read route.
             gv->init_ordered = !is_inline && !d->is_constexpr;
+            if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class) {
+                static_member_access_scopes_[gv.get()] = d->owning_scope;
+            }
             global_var_map_[d] = gv.get();
             module_->globals.push_back(std::move(gv));
             return;
@@ -3685,6 +3688,7 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 gv->ast_back = def;
                 gv->definition_on_use = definition_on_use;
                 global_var_map_[d] = gv.get();
+                static_member_access_scopes_[gv.get()] = cls_scope;
                 module_->globals.push_back(std::move(gv));
             }
         }
@@ -3983,6 +3987,13 @@ void Lowerer::lower_global_initializers() {
         if (auto it = constexpr_member_scopes_.find(gv);
             it != constexpr_member_scopes_.end() && it->second) {
             current_scope_ = it->second;
+        }
+        // #2940 — a static data member's initializer is in the scope of
+        // its class ([class.static.data]/3): access is judged from there.
+        const auto member_it = static_member_access_scopes_.find(gv);
+        std::optional<AccessContextScope> member_access;
+        if (member_it != static_member_access_scopes_.end()) {
+            member_access.emplace(*this, member_it->second);
         }
         const Node& vd = *gv->ast_back;
         // initializer_list global (`constexpr auto a = {1, 2};`,

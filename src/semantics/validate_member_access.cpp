@@ -957,6 +957,14 @@ bool ctor_context_unprivileged(const Declaration* cls, const Scope* from,
         if (s->kind == ScopeKind::Class
             && (!s->owning_decl || s->owning_decl == cls
                 || s->owning_decl->name == cls->name)) return false;
+        // A closure written outside any block (a static data member's
+        // initializer, a default member initializer, a default argument)
+        // has no `lambda_enclosing` edge back to the class it was written
+        // in: its context is unknown, so it is not judged.
+        if (s->kind == ScopeKind::Class && !s->lambda_enclosing
+            && s->owning_decl->ast_node
+            && s->owning_decl->ast_node->lambda_pointer_conversion
+                   != LambdaPointerConversion::NotClosure) return false;
         if (s->lambda_enclosing
             && !ctor_context_unprivileged(cls, s->lambda_enclosing, depth + 1))
             return false;
