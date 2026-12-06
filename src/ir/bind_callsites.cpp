@@ -931,6 +931,27 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     target = find_method(recv_cls, op_name, ambig,
                                           operand_receiver_is_const(n),
                                           /*call_arg_count=*/1);
+                // [class.copy.assign]/2,/8 + [class.member.lookup]:
+                // every class declares its own copy assignment
+                // (implicitly when the user wrote none), so lookup of
+                // `operator=` stops at the receiver's class and hides
+                // every base `operator=`; a base's reaches it only
+                // through a member using-declaration. The name search
+                // above walks the inherited tier when the class wrote
+                // no `operator=`, so `d = 3` with a base
+                // `operator=(int)` ran the base operator on D's base
+                // subobject. Drop such a pick: the site falls to the
+                // class's own assignment, which converts the right
+                // operand to a D temporary (a converting constructor)
+                // or reports that nothing converts it.
+                if (target && op_name == "operator="
+                    && target->owning_class
+                    && target->owning_class != recv_cls
+                    && callable_select::count_member_using_decls(
+                           recv_cls, "operator=") == 0) {
+                    target = nullptr;
+                    ambig = false;
+                }
                 // `infer_type` has no case for a class-typed subscript
                 // whose `operator[]` the resolver didn't pin (`s[i]` on
                 // a `basic_string`), so `rhs_t` above stayed null, the

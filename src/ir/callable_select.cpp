@@ -3558,14 +3558,8 @@ std::optional<std::size_t> unhidden_subobject_count(
     return n;
 }
 
-// True when EVERY subobject of `target` inside `from` is a base
-// subobject of some hider's subobject — i.e. `target`'s declarations
-// are hidden along every path ([class.member.lookup]/2), so dropping
-// the candidate is correct. False when at least one `target`
-// subobject is reachable without passing through a hider: that
-// declaration merges into the lookup set and the call is genuinely
-// ambiguous (#515). Route-budget overflow answers true, keeping the
-// pre-#515 dominance behaviour rather than inventing an ambiguity.
+}  // namespace
+
 // How many member using-declarations in `cls`'s body name `name`
 // (`using Base::f;`). Each such declaration merges one base's
 // overload set into the derived class's ([namespace.udecl]/14), so
@@ -3588,7 +3582,7 @@ std::optional<std::size_t> unhidden_subobject_count(
 // empty entry as "unknown base" and not narrow on it.
 std::size_t count_member_using_decls(
     const Class* cls, std::string_view name,
-    std::vector<std::string_view>* out_quals = nullptr) {
+    std::vector<std::string_view>* out_quals) {
     if (!cls || !cls->ast_back) return 0;
     const ::Node* body = nullptr;
     for (const auto& ch : cls->ast_back->children) {
@@ -3608,13 +3602,17 @@ std::size_t count_member_using_decls(
         if (!qual || !nm) continue;
         // `using A::operator();` — the leaf is an OperatorName, not a
         // NameRef, and carries its identity in `punct_id` (empty
-        // `text`). Only the call operator is spelled here; the other
-        // operators reach this lookup under their own IR names and
-        // none of them can be the target of the callable-object
-        // dispatch this probe serves. #609.
+        // `text`). Two operators are spelled here: the call operator,
+        // for the callable-object dispatch this probe serves (#609),
+        // and `operator=`, which a base reaches the derived class's
+        // assignment lookup only through ([class.copy.assign]/8,
+        // [namespace.udecl]/4).
         if (nm->kind == NodeKind::OperatorName) {
-            if (nm->punct_id != PunctuatorId::LeftParen) continue;
-            if (name != "operator()") continue;
+            const bool call_op = nm->punct_id == PunctuatorId::LeftParen
+                && name == "operator()";
+            const bool assign_op = nm->punct_id == PunctuatorId::Assign
+                && name == "operator=";
+            if (!call_op && !assign_op) continue;
             ++hits;
             if (out_quals) {
                 out_quals->push_back(
@@ -3638,6 +3636,16 @@ std::size_t count_member_using_decls(
     return hits;
 }
 
+namespace {
+
+// True when EVERY subobject of `target` inside `from` is a base
+// subobject of some hider's subobject — i.e. `target`'s declarations
+// are hidden along every path ([class.member.lookup]/2), so dropping
+// the candidate is correct. False when at least one `target`
+// subobject is reachable without passing through a hider: that
+// declaration merges into the lookup set and the call is genuinely
+// ambiguous (#515). Route-budget overflow answers true, keeping the
+// pre-#515 dominance behaviour rather than inventing an ambiguity.
 bool owner_hidden_on_all_paths(const Class* from, const Class* target,
                                const std::vector<const Class*>& hiders) {
     const std::optional<std::size_t> n =

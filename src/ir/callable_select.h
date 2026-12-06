@@ -583,6 +583,15 @@ bool inherited_ctor_excluded_for_one_argument(const Class* base,
                                               const Class* derived,
                                               TypePtr first_param);
 
+// How many member using-declarations in `cls`'s body name `name`
+// (`using Base::f;`, `using Base::operator();`, `using Base::operator=;`;
+// never the inheriting-constructor form `using A::A;`). `out_quals`
+// collects each declaration's qualifier spelling, empty when it is not
+// a plain name. Contract in callable_select.cpp.
+std::size_t count_member_using_decls(
+    const Class* cls, std::string_view name,
+    std::vector<std::string_view>* out_quals = nullptr);
+
 // #2631 — [over.ics.list]/7 (and /9 for a reference parameter): a
 // ONE-element braced-init-list `{x}` at a parameter of AGGREGATE class
 // type `P` is a user-defined conversion sequence, AGGREGATE
