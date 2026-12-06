@@ -524,8 +524,15 @@ bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st,
 // `is_constructible` (direct-init) never does.
 // Query a preserved exception specification in the function's own scope.
 // The same answer feeds nothrow traits and runtime exception enforcement.
+// `mapping` / `packs` — the deduced template arguments when `function`
+// is a function TEMPLATE an overload resolution picked: its condition is
+// that of the specialisation ([except.spec]/13 — instantiated when
+// needed, with the deduced arguments), never the primary's, which still
+// names the template's own parameters and is undecidable.
 bool function_is_nothrow(const Node& function, SymbolTable& st,
-    const Scope* enclosing_scope, bool* undecided = nullptr);
+    const Scope* enclosing_scope, bool* undecided = nullptr,
+    const SubstitutionMap* mapping = nullptr,
+    const SubstitutionPackMap* packs = nullptr);
 
 // The direct bases of class `cd` with every base written as a
 // template-id mapped to its INSTANCE (`Declaration::bases` records the

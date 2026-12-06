@@ -20136,7 +20136,12 @@ bool probe_construct(const Node& target_type,
             || winner->access == Declaration::Access::Private
             || winner->access == Declaration::Access::Protected) return false;
         if (require_trivial && !ctor_looks_trivial(*winner)) return false;
-        if (require_nothrow && !function_is_nothrow(*winner->ast_node, st, winner->owning_scope, undecided)) return false;
+        if (require_nothrow && !function_is_nothrow(*winner->ast_node, st,
+                winner->owning_scope, undecided,
+                pick.template_decl ? &pick.template_mapping : nullptr,
+                pick.template_decl ? &pick.template_pack_mapping : nullptr)) {
+            return false;
+        }
         return true;
     }
 
@@ -22608,7 +22613,8 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
 }
 
 bool function_is_nothrow(const Node& function, SymbolTable& st,
-    const Scope* enclosing_scope, bool* undecided) {
+    const Scope* enclosing_scope, bool* undecided,
+    const SubstitutionMap* mapping, const SubstitutionPackMap* packs) {
     // `noexcept(condition)` ([except.spec]/2): a condition decided
     // already is stamped on its NoexceptSpec (fold_constants.h); an
     // instance's substituted copy is evaluated here, in its own scope.
@@ -22619,7 +22625,22 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     if (spec->keyword_id == KeywordId::False) return false;
     const Scope* scope = st.scope_for(&function);
     if (!scope) scope = enclosing_scope;
-    const auto value = semantics::evaluate_exception_condition(*spec->children[0], st, scope);
+    // #2899 — a picked function TEMPLATE: the specialisation's condition,
+    // the primary's with the deduced arguments substituted
+    // ([except.spec]/13, [temp.inst]/14). `template<class T> V(T&&)
+    // noexcept(is_nothrow_constructible_v<long, T>)` asked of `V` from
+    // `int` evaluates `is_nothrow_constructible_v<long, int>`. A
+    // substitution that fails keeps the undecided answer.
+    NodePtr substituted;
+    if ((mapping && !mapping->empty()) || (packs && !packs->empty())) {
+        static const SubstitutionPackMap no_packs;
+        SubstitutionResult sub = substitute(*spec->children[0],
+            mapping ? *mapping : SubstitutionMap{}, packs ? *packs : no_packs,
+            st.target_info());
+        if (sub.ok && sub.tree) substituted = std::move(sub.tree);
+    }
+    const Node& condition = substituted ? *substituted : *spec->children[0];
+    const auto value = semantics::evaluate_exception_condition(condition, st, scope);
     if (!value && undecided) *undecided = true;
     return value.value_or(false);
 }
