@@ -1,0 +1,44 @@
+// #2906 r3 — an assignment with no usable operator inside the TAKEN arm
+// of an `if constexpr` is ill-formed whether or not that line runs
+// ([stmt.if]/2 discards only the arm the condition does not select).
+// cpplet lowers both arms; it may mute such a refusal only in an arm
+// PROVEN discarded (the condition folds to the other arm), never by
+// "inside an if constexpr" alone, and only in a templated entity: in an
+// ordinary function a discarded statement is still checked. clang
+// rejects all five lines.
+template <class T> constexpr bool never = false;
+
+struct C { const int v = 0; };                          // copy deleted: const member
+struct M { int v = 0; M() = default; M& operator=(M&&) { return *this; } };  // copy deleted: user move
+template <class T> struct W {                           // copy constrained out
+    int v = 5;
+    W() = default;
+    W& operator=(const W& o) requires never<T> { return *this; }
+    W& operator=(W&& o) { return *this; }
+};
+
+template <class U> int f(U& a, U& b, int k) {
+    if constexpr (sizeof(U) > 0) { if (k > 100) a = b; return 42; }
+    else return 52;
+}
+
+// `sizeof(U) > N` with `int N = -1` compares as `size_t` ([expr.arith.conv]):
+// false, so the ELSE arm is the taken one.
+template <int N, class U> int g(U& a, U& b, int k) {
+    if constexpr (sizeof(U) > N) return 53;
+    else { if (k > 100) a = b; return 42; }
+}
+
+// Not a templated entity: the arm is discarded, yet still checked.
+int h(W<int>& a, W<int>& b) {
+    if constexpr (sizeof(W<int>) > 100) { a = b; }
+    return 42;
+}
+
+int main(int argc, char**) {
+    C c1, c2;
+    M m1, m2;
+    W<int> w1, w2;
+    return f(c1, c2, argc) + f(m1, m2, argc) + f(w1, w2, argc)
+         + g<-1>(w1, w2, argc) + h(w1, w2) + 50;   // never runs
+}

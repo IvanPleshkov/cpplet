@@ -1723,6 +1723,16 @@ struct Class {
     // cannot. False for a class the pass never reaches (no `ast_back`,
     // a union) — one-sided like every other rule here.
     bool implicit_copy_assign_deleted = false;
+    // #2906 — a USER-DECLARED copy / move assignment operator of this
+    // class-template instance whose requires-clause is not satisfied.
+    // The collector keeps no Function for it (a candidate that is never
+    // viable, [over.match.viable]/3), but it is still declared: it
+    // suppresses the implicit copy and move assignment operators
+    // ([class.copy.assign]/2, /4) and the special members those rules
+    // tie to it, and an assignment that would have selected it has NO
+    // viable operator — never the member-wise copy of an implicit one.
+    bool copy_assign_constrained_out = false;
+    bool move_assign_constrained_out = false;
     // #1012 — the LOWERER owns the elements of this class's own
     // class-typed ARRAY members: every ctor prologue emits one element
     // constructor call per slot and the destructor emits the matching

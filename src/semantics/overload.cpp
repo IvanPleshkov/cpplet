@@ -10466,6 +10466,22 @@ bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
     }
 }
 
+// #2906 — [over.match.viable]/3: are the associated constraints of the
+// non-template function `d` (a member of a class-template INSTANCE,
+// whose trailing requires-clause is already substituted) PROVEN not
+// satisfied? A dependent clause, or one the evaluator could not decide,
+// answers false — silence, never "satisfied".
+bool constraints_proven_unsatisfied(const Declaration& d, SymbolTable& st,
+                                    const Scope* scope) {
+    if (d.kind != DeclKind::Function || d.is_template) return false;
+    const AssociatedConstraints ac = d.associated_constraints();
+    if (!ac) return false;
+    if (associated_constraints_dependent(ac)) return false;
+    const ConstraintResult cr =
+        evaluate_associated_constraints(ac, {}, {}, st, scope);
+    return !cr.undecided && !cr.satisfied;
+}
+
 // refbind S4 — is non-template candidate `d` PROVABLY not viable for
 // `args` (explicit arguments only; `arg_types` the ranker's inferred
 // types, parallel)? Proven reasons: too many arguments for a parameter
@@ -14370,6 +14386,60 @@ bool operand_is_enum_typed(const Node& expr, SymbolTable& st,
     return false;
 }
 
+// #2906 — is the member `d` of a class-template INSTANCE proven not
+// viable for the explicit `args` (`arg_types` the ranker's types,
+// parallel)? An unsatisfied associated constraint
+// (`constraints_proven_unsatisfied`), the shared S4 proof
+// (`candidate_provably_nonviable`: too many arguments, a written type
+// that cannot bind), plus one arm that proof does not read because it
+// takes only non-template written types: an argument that is a PROVEN lvalue
+// of the very class an rvalue-reference parameter refers to
+// ([dcl.init.ref]/5.4.4 — a reference-related initializer of an rvalue
+// reference shall not be an lvalue; no conversion function is
+// considered, /5.3 requires the types to be unrelated). Silence is
+// never "viable".
+static bool instance_member_proven_unviable(
+        const Declaration& d, const std::vector<const Node*>& args,
+        const std::vector<NodePtr>& arg_types, SymbolTable& st,
+        const Scope* scope) {
+    if (constraints_proven_unsatisfied(d, st, scope)) return true;
+    std::string why;
+    if (candidate_provably_nonviable(d, args, arg_types, st, scope, why)) {
+        return true;
+    }
+    if (d.kind != DeclKind::Function || d.is_template
+        || arg_types.size() != args.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* pt = param_type_at(d, static_cast<int>(i));
+        const Node* at = arg_types[i].get();
+        if (!pt || !at || !args[i]) continue;
+        if (pt->kind != NodeKind::ReferenceType
+            || pt->punct_id != PunctuatorId::LogicalAnd
+            || pt->children.empty() || !pt->children[0]) {
+            continue;
+        }
+        if (tree_has_dependent_name_ref(*pt) || tree_has_dependent_name_ref(*at)
+            || tree_has_dependent_name_ref(*args[i])) {
+            continue;
+        }
+        const Node& referent = strip_cv_ref(*pt->children[0]);
+        const Node& arg_t = strip_cv_ref(*at);
+        if (!type_names_class_directly(referent)
+            || !type_names_class_directly(arg_t)) {
+            continue;
+        }
+        if (!same_canonical_type(referent, arg_t, st.target_info())) continue;
+        if (arg_category(*args[i], at, st, scope) != refbind::Category::LValue
+            || !lvalue_proven_for_verdict(*args[i], st, scope)) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
 // Try a member-operator lookup: if `args[0]` has a class type, look
 // up `name` inside that class's introduced scope and run pick_best
 // against args[1..] (since `this` is the implicit first argument).
@@ -14960,6 +15030,47 @@ const Declaration* try_member_operator(SymbolTable& st,
                 } else if (inst_pick.template_decl) {
                     pick = std::move(inst_pick);
                     tid_inst = retry_root;
+                } else if (pick.concrete && pick.concrete->ast_node
+                           && !member_probe.undecided
+                           && member_probe.viable == 0) {
+                    // #2906 — the instance ranked NOTHING viable, yet the
+                    // primary ranked a winner: it scored a parameter or a
+                    // requires-clause that was still dependent there
+                    // (`operator=(W<T>&&)` read as accepting the lvalue
+                    // `b`, `operator=(const W&) requires never<T>` read
+                    // as satisfied). The instance clone of that winner
+                    // carries the substituted declaration; when IT is
+                    // PROVEN not viable — its constraint unsatisfied
+                    // ([over.match.viable]/3), an argument that cannot
+                    // bind its parameter ([over.match.viable]/4,
+                    // [dcl.init.ref]/5), an implicit object parameter
+                    // the receiver cannot bind — the primary's pick is
+                    // no pick at all. Kept, it pinned a declaration the
+                    // IR has no viable clone of, and the IR re-picked by
+                    // name: the move assignment for an lvalue, or an
+                    // implicit member-wise copy that the user-declared
+                    // copy assignment suppresses ([class.copy.assign]/2).
+                    // The null pick lets the caller's unviable verdict
+                    // speak. An unproven refusal keeps the old pick.
+                    const SourceLocation& pl =
+                        pick.concrete->ast_node->start_loc;
+                    for (const Declaration* d : from_inst) {
+                        if (!d || d->is_template || !d->ast_node) continue;
+                        const SourceLocation& dl = d->ast_node->start_loc;
+                        if (dl.offset != pl.offset || dl.line != pl.line
+                            || dl.column != pl.column) continue;
+                        const bool refused =
+                            (object_known
+                             && object_param_rank(*d, object) == kRankIncompat)
+                            || instance_member_proven_unviable(
+                                   *d, explicit_args, member_probe.arg_types,
+                                   st, scope);
+                        if (refused) {
+                            pick = PickResult{};
+                            tid_inst = retry_root;
+                        }
+                        break;
+                    }
                 }
             } else if (inst_pick.concrete || inst_pick.template_decl) {
                 pick = std::move(inst_pick);

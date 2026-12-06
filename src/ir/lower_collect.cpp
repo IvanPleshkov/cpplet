@@ -1932,6 +1932,34 @@ MemberConstraint check_member_constraint(const Node& member, SymbolTable& st,
 }
 } // namespace
 
+namespace {
+bool assign_param_is_self(const Variable& pv, const Class* cls);
+}  // namespace
+
+void Lowerer::note_constrained_out_assign(const Node& fn_ast, Class& owning) {
+    if (fn_ast.children.size() < 3 || !fn_ast.children[2]
+        || fn_ast.children[2]->kind != NodeKind::ParamList) {
+        return;
+    }
+    const Node* only = nullptr;
+    for (const auto& pd : fn_ast.children[2]->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+        if (only || pd->children.empty() || !pd->children[0]) return;
+        only = pd.get();
+    }
+    if (!only) return;
+    // The same reading the synthesis gives a collected `operator=`
+    // (`assign_param_is_self` over the lowered parameter type).
+    Variable probe;
+    probe.type = lower_param_type(*only->children[0]);
+    if (!probe.type || !assign_param_is_self(probe, &owning)) return;
+    if (callable_select::param_is_rvalue_ref(probe)) {
+        owning.move_assign_constrained_out = true;
+    } else {
+        owning.copy_assign_constrained_out = true;
+    }
+}
+
 void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::DeclMods mods) {
     if (fn_ast.children.size() < 3) return;
     const Node* name_p = fn_ast.children[1].get();
@@ -2442,7 +2470,16 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
 
     const MemberConstraint requirement =
         check_member_constraint(fn_ast, st_, current_scope_);
-    if (requirement.rejected) return;
+    if (requirement.rejected) {
+        // #2906 — a constrained-out copy / move assignment operator is
+        // never a candidate, yet it is still USER-DECLARED: record which
+        // one on the class, for the special-member synthesis and the
+        // assignment's selection (`Class::copy_assign_constrained_out`).
+        if (owning && fn_name == "operator=")
+            note_constrained_out_assign(fn_ast, *owning);
+        current_scope_ = saved_scope;
+        return;
+    }
 
     auto fn = std::make_unique<Function>();
     fn->name = fn_name;
@@ -4629,6 +4666,16 @@ Lowerer::AssignVerdict Lowerer::class_assign_op(Class* cls,
     Function* op = (rhs == AssignRhsCategory::Rvalue && move_op) ? move_op
                                                                  : copy_op;
     if (!op) {
+        // #2906 — the operator this category selects is a user-declared
+        // one whose constraints are not satisfied: no viable operator
+        // ([over.match.viable]/3), and no implicit one either
+        // ([class.copy.assign]/2). An rvalue falls to the copy operator
+        // only when no move operator is declared at all.
+        const bool selects_move = rhs == AssignRhsCategory::Rvalue
+            && cls->move_assign_constrained_out;
+        if (selects_move || cls->copy_assign_constrained_out) {
+            return AssignVerdict::Deleted;
+        }
         // No Function at all: either the implicit operator is trivial
         // (the synthesis discarded its call-free body), or it is the
         // copy assignment a user-declared move member deletes, which
@@ -5022,6 +5069,17 @@ void Lowerer::synthesize_implicit_constructors() {
             }
         }
 
+        // #2906 — a constrained-out copy / move assignment operator has
+        // no Function, but it is user-declared all the same.
+        if (c->copy_assign_constrained_out) {
+            has_copy_assign = true;
+            user_copy_assign = true;
+        }
+        if (c->move_assign_constrained_out) {
+            has_move_assign = true;
+            user_move_assign = true;
+        }
+
         // ---- [class.copy.assign]/2 (#1392) -------------------------
         // A user-declared MOVE constructor or move assignment operator
         // deletes the implicitly-declared copy assignment operator.
@@ -5158,7 +5216,15 @@ void Lowerer::synthesize_implicit_constructors() {
                         // assignment kinds read it: with no move
                         // assignment declared, an rvalue member also
                         // selects that deleted copy operator.
-                        sub_deleted = sub->implicit_copy_assign_deleted;
+                        // #2906 — or the operator the subobject's
+                        // assignment selects is a user-declared one whose
+                        // constraints are not satisfied: overload
+                        // resolution finds nothing viable, which deletes
+                        // the defaulted operator ([class.copy.assign]/7).
+                        sub_deleted = sub->implicit_copy_assign_deleted
+                            || sub->copy_assign_constrained_out
+                            || (kind == kMoveAssign
+                                && sub->move_assign_constrained_out);
                     }
                 }
                 if (!sub_deleted) {

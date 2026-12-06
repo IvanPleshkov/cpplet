@@ -1242,6 +1242,10 @@ private:
     static const Node* wrapped_decl(const Node& dml);
 
     void collect_one_function(const Node& fn_ast, Class* owning, DeclMods mods);
+    // #2906 — `fn_ast`, an `operator=` of `owning` dropped for its
+    // unsatisfied requires-clause: stamp `owning` when it is the copy or
+    // the move assignment operator ([class.copy.assign]/1, /3).
+    void note_constrained_out_assign(const Node& fn_ast, Class& owning);
 
     // Destructors don't go through ParamList — `DtorDef` is
     // `(NameRef, Block)`, `DtorDecl` is `(NameRef)`. We synthesise a
@@ -2953,7 +2957,11 @@ private:
                                     bool always_placeholder = true);
     // #1050 — the class-level deletion (no Function, #1392) and the
     // shared report/deferral core both spellings end in.
+    // #2906 — `rhs_selects_move`: the right operand is a non-const
+    // rvalue (`AssignRhsCategory::Rvalue`), so the report says why THIS
+    // assignment has no operator.
     IrNodePtr refuse_deleted_assign(const Node& site, const Class& cls,
+                                    bool rhs_selects_move,
                                     bool always_placeholder);
     IrNodePtr refuse_deleted_assign(const Node& site, const std::string& msg,
                                     bool always_placeholder);
@@ -6072,6 +6080,12 @@ private:
     bool cmp_candidates_built_ = false;
     bool cmp_candidates_unknown_ = false;
     int constexpr_if_depth_ = 0;   // > 0 while lowering an `if constexpr`
+    // #2906 — > 0 while lowering an `if constexpr` arm of instance code
+    // that is PROVEN discarded: the lowered condition folds, with the
+    // usual arithmetic conversions, to a constant (`CxIfFolder`,
+    // lower_stmt.cpp) that selects the other arm. An unfoldable
+    // condition, or one outside a templated entity, leaves it untouched.
+    int discarded_arm_depth_ = 0;
     // The global whose initialiser `lower_global_initializers` is
     // lowering (an initializer-list backing array inherits its
     // `definition_on_use`).

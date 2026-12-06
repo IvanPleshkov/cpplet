@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <functional>
 
+#include "ir/arith_conv.h"
 #include "ir/callable_select.h"
 #include "ir/result_lend.h"
 #include "semantics/aggregate.h"
@@ -805,6 +806,112 @@ IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
     return blk;
 }
 
+namespace {
+// #2906 — the value of an `if constexpr` condition as LOWERED, when it is
+// built only from constants (`sizeof(U) > 100` lowers to `IntConst 4 >
+// IntConst 100`, a shape the AST fold cannot reach because it needs the
+// class layout). Every operand is read through its IR TYPE: a comparison
+// converts both sides to their common type by the usual arithmetic
+// conversions ([expr.arith.conv], `common_int_kind_of` — the rule the
+// executor uses), so `sizeof(U) > N` with `int N = -1` compares as
+// `size_t` and is false. Anything else — an untyped or non-integer
+// operand, a type wider than 64 bits, a call, a variable, a cast, an
+// operator not listed — answers "unknown".
+struct CxIfFolder {
+    const ::target::TargetInfo& ti;
+    TypePtr bool_t;
+    bool shape(TypePtr t, unsigned& bits, bool& sgn) const {
+        if (!t) return false;
+        if (t->kind == TypeKind::Bool) { bits = 1; sgn = false; return true; }
+        if (t->kind != TypeKind::Int || t->member_of || t->int_.field_bits) {
+            return false;
+        }
+        bits = ti.int_rep(t->int_.kind).width_bits;
+        sgn = ti.is_signed(t->int_.kind);
+        return bits > 1 && bits <= 64;
+    }
+    // `v` converted to a type of `bits` / `sgn`, held sign- or
+    // zero-extended to 64 bits by that signedness; `bits == 1` is bool.
+    static std::uint64_t convert(std::uint64_t v, unsigned bits, bool sgn) {
+        if (bits == 1) return v != 0 ? 1 : 0;
+        if (bits >= 64) return v;
+        const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
+        v &= mask;
+        if (sgn && (v >> (bits - 1)) != 0) v |= ~mask;
+        return v;
+    }
+    // `out` is the value of `e` in its type `t`.
+    bool fold(const IrNode& e, std::uint64_t& out, TypePtr& t) const {
+        unsigned bits = 0;
+        bool sgn = false;
+        switch (e.kind) {
+        case IrKind::IntConst:
+            t = e.type;
+            if (!shape(t, bits, sgn)) return false;
+            out = convert(static_cast<std::uint64_t>(e.int_value), bits, sgn);
+            return true;
+        case IrKind::BoolConst:
+            t = bool_t;
+            out = e.bool_value ? 1 : 0;
+            return true;
+        case IrKind::UnaryOp: {
+            if (e.un_op != UnOp::LogicalNot || e.children.size() != 1
+                || !e.children[0]) {
+                return false;
+            }
+            std::uint64_t v = 0;
+            TypePtr vt = nullptr;
+            if (!fold(*e.children[0], v, vt)) return false;
+            t = bool_t;
+            out = v == 0 ? 1 : 0;
+            return true;
+        }
+        case IrKind::BinaryOp: {
+            if (e.children.size() != 2 || !e.children[0] || !e.children[1]) {
+                return false;
+            }
+            std::uint64_t a = 0, b = 0;
+            TypePtr at = nullptr, bt = nullptr;
+            if (!fold(*e.children[0], a, at) || !fold(*e.children[1], b, bt)) {
+                return false;
+            }
+            t = bool_t;
+            if (e.bin_op == BinOp::LogicalAnd) {
+                out = (a != 0 && b != 0) ? 1 : 0;
+                return true;
+            }
+            if (e.bin_op == BinOp::LogicalOr) {
+                out = (a != 0 || b != 0) ? 1 : 0;
+                return true;
+            }
+            // [expr.rel]/[expr.eq]: both operands in their common type.
+            const std::optional<::target::IntKind> k =
+                common_int_kind_of(ti, at, bt);
+            if (!k) return false;
+            bits = ti.int_rep(*k).width_bits;
+            sgn = ti.is_signed(*k);
+            if (bits <= 1 || bits > 64) return false;
+            a = convert(a, bits, sgn);
+            b = convert(b, bits, sgn);
+            const auto sa = static_cast<std::int64_t>(a);
+            const auto sb = static_cast<std::int64_t>(b);
+            switch (e.bin_op) {
+            case BinOp::Lt: out = sgn ? sa < sb : a < b; return true;
+            case BinOp::Le: out = sgn ? sa <= sb : a <= b; return true;
+            case BinOp::Gt: out = sgn ? sa > sb : a > b; return true;
+            case BinOp::Ge: out = sgn ? sa >= sb : a >= b; return true;
+            case BinOp::Eq: out = a == b; return true;
+            case BinOp::Ne: out = a != b; return true;
+            default: return false;
+            }
+        }
+        default:
+            return false;
+        }
+    }
+};
+}  // namespace
+
 IrNodePtr Lowerer::lower_if(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "if missing parts");
     // L6 r2 — while lowering an `if constexpr`, the class-comparison
@@ -869,10 +976,29 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
         return placeholder(n, "if missing parts");
     }
     auto lower_branches = [&](IrNodePtr cond) {
+        // #2906 — an `if constexpr` whose lowered condition folds: the
+        // arm it does not select is a discarded statement ([stmt.if]/2).
+        // Only inside a templated entity, i.e. instance code (what
+        // `lowering_error_defers` names): outside one a discarded
+        // statement is still fully checked (the same paragraph).
+        std::uint64_t folded = 0;
+        TypePtr folded_t = nullptr;
+        const CxIfFolder folder{module_->target.info,
+                                module_->types.bool_t()};
+        const bool known = cx_if && cond && lowering_error_defers()
+            && folder.fold(*cond, folded, folded_t);
+        auto lower_arm = [&](const Node& arm, bool discarded) {
+            if (discarded) ++discarded_arm_depth_;
+            IrNodePtr r = lower_stmt(arm);
+            if (discarded) --discarded_arm_depth_;
+            return r;
+        };
         out->children.push_back(std::move(cond));
-        out->children.push_back(lower_stmt(*n.children[then_i]));
+        out->children.push_back(
+            lower_arm(*n.children[then_i], known && folded == 0));
         if (n.children.size() > then_i + 1 && n.children[then_i + 1]) {
-            out->children.push_back(lower_stmt(*n.children[then_i + 1]));
+            out->children.push_back(
+                lower_arm(*n.children[then_i + 1], known && folded != 0));
         }
     };
 

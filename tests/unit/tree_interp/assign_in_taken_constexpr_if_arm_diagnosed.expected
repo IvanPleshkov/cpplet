@@ -1,0 +1,5 @@
+<unknown>:34:43: error: no viable assignment operator of 'W<int>' (the associated constraints of its user-declared copy assignment operator are not satisfied, and no implicit one is declared)
+<unknown>:21:49: error: use of deleted assignment operator of 'C' (implicitly deleted: member 'v' is const, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))
+<unknown>:21:49: error: use of deleted assignment operator of 'M' (implicitly deleted: a user-declared move constructor or move assignment operator deletes the implicit copy assignment operator)
+<unknown>:21:49: error: no viable assignment operator of 'W<int>' (the associated constraints of its user-declared copy assignment operator are not satisfied, and no implicit one is declared)
+<unknown>:29:25: error: no viable assignment operator of 'W<int>' (the associated constraints of its user-declared copy assignment operator are not satisfied, and no implicit one is declared)

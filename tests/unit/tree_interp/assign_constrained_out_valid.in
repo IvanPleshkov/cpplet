@@ -1,0 +1,83 @@
+// #2906 — the valid twins of assign_constrained_out_copy_diagnosed: a
+// constrained-out assignment operator leaves the OTHER candidates
+// viable ([over.match.viable]/3), and a satisfied one is an ordinary
+// candidate.
+template <class T> constexpr bool never = false;
+template <class T> constexpr bool always = true;
+
+// The move assignment is constrained out: an rvalue binds `const W&`.
+template <class T> struct CopyOk {
+    int copies = 0, moves = 0;
+    CopyOk() = default;
+    CopyOk& operator=(const CopyOk&) { ++copies; return *this; }
+    CopyOk& operator=(CopyOk&&) requires never<T> { ++moves; return *this; }
+};
+
+// Both are satisfied.
+template <class T> struct Both {
+    int copies = 0, moves = 0;
+    Both() = default;
+    Both& operator=(const Both&) requires always<T> { ++copies; return *this; }
+    Both& operator=(Both&&) requires always<T> { ++moves; return *this; }
+};
+
+// The copy is constrained out; the move and a converting assignment stay.
+template <class T> struct MoveOk {
+    int moves = 0, v = 0;
+    MoveOk() = default;
+    MoveOk& operator=(const MoveOk&) requires never<T> { return *this; }
+    MoveOk& operator=(MoveOk&&) { ++moves; return *this; }
+    MoveOk& operator=(int x) { v = x; return *this; }
+};
+
+// A constrained-out member named only inside an `if constexpr` arm that
+// is discarded ([stmt.if]/2) — directly, or through a function template
+// that only that arm calls — never makes the program ill-formed (the
+// wave-8 corpus rows h2rv2-c*: the call `u.only()` and the assignment
+// `w = u` are both in discarded statements).
+template <class T> concept no_ = false;
+template <class T> struct S {
+    int only() const requires no_<T> { return 3; }
+    int v = 5;
+};
+template <class U> int helper(U& u) { return u.only(); }
+template <class U> int via_helper(U& u) {
+    if constexpr (sizeof(U) > 100) return helper(u);
+    else return u.v + 1;
+}
+template <class U> int assign_in_arm(U& u) {
+    if constexpr (sizeof(U) > 100) { U w; w = u; return 0; }
+    else return 9;
+}
+// `sizeof(U) > N` with `int N = -1` compares as `size_t`
+// ([expr.arith.conv]): -1 converts to SIZE_MAX, the condition is false,
+// and the then-arm holding the assignment is the discarded one.
+template <int N, class U> int assign_in_neg_arm(U& u) {
+    if constexpr (sizeof(U) > N) { U w; w = u; return 0; }
+    else return 8;
+}
+
+int main() {
+    S<int> s;
+    if (via_helper(s) != 6) return 56;
+    MoveOk<int> m;
+    if (assign_in_arm(m) != 9) return 57;
+    if (assign_in_neg_arm<-1>(m) != 8) return 58;
+    CopyOk<int> a, b;
+    a = static_cast<CopyOk<int>&&>(b);
+    if (a.copies != 1 || a.moves != 0) return 50;   // the rvalue copied
+    a = b;
+    if (a.copies != 2) return 51;
+    Both<int> c, d;
+    c = d;
+    if (c.copies != 1) return 52;
+    c = static_cast<Both<int>&&>(d);
+    if (c.moves != 1) return 53;
+    MoveOk<int> e, f;
+    e = static_cast<MoveOk<int>&&>(f);
+    e = MoveOk<int>();
+    if (e.moves != 2) return 54;
+    e = 7;
+    if (e.v != 7) return 55;
+    return 42;
+}

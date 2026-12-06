@@ -1,0 +1,54 @@
+// #2906 — a user-declared copy / move assignment operator whose
+// requires-clause is not satisfied is not viable ([over.match.viable]/3),
+// but it is still DECLARED: it suppresses the implicit copy and move
+// assignment operators ([class.copy.assign]/2, /4). Every assignment
+// below therefore has no viable `operator=` and is ill-formed (clang:
+// "no viable overloaded '='"). cpplet used to run the move assignment on
+// an lvalue (moving out of it — an lvalue cannot bind `W&&`,
+// [dcl.init.ref]/5) or a member-wise copy nobody declared.
+template <class T> constexpr bool never = false;
+
+// The copy assignment is constrained out; the move assignment is viable
+// only for an rvalue.
+template <class T> struct WithMove {
+    int moved_from = 0;
+    WithMove() = default;
+    WithMove& operator=(const WithMove& o) requires never<T> { return *this; }
+    WithMove& operator=(WithMove<T>&& o) { o.moved_from = 1; return *this; }
+};
+
+// The ONLY assignment operator is the constrained-out copy: no implicit
+// copy, and no implicit move either.
+template <class T> struct CopyOnly {
+    T t{};
+    CopyOnly() = default;
+    CopyOnly(const CopyOnly&) = default;
+    CopyOnly& operator=(const CopyOnly& o) requires never<T> { t = o.t; return *this; }
+};
+
+// The ONLY assignment operator is the constrained-out move: it deletes
+// the implicit copy assignment.
+template <class T> struct MoveOnly {
+    int t = 0;
+    MoveOnly() = default;
+    MoveOnly& operator=(MoveOnly&& o) requires never<T> { t = o.t; return *this; }
+};
+
+// A member whose copy assignment has no viable candidate deletes the
+// enclosing class's implicit one ([class.copy.assign]/7).
+struct Holder { CopyOnly<int> c; };
+
+template <class T> int in_template() { CopyOnly<T> a, b; a = b; return a.t; }
+
+int main() {
+    WithMove<int> a, b;
+    a = b;                                   // the lvalue would bind `W&&`
+    CopyOnly<int> c, d;
+    c = d;                                   // no implicit copy
+    c = static_cast<CopyOnly<int>&&>(d);     // no implicit move
+    MoveOnly<int> e, f;
+    e = f;                                   // implicit copy deleted
+    Holder g, h;
+    g = h;                                   // Holder's copy is deleted
+    return 50 + in_template<int>() + b.moved_from;   // never runs
+}

@@ -781,7 +781,37 @@ IrNodePtr Lowerer::refuse_deleted_assign(const Node& site,
 // rejects the program. Same report / deferral policy as the Function
 // spelling above.
 IrNodePtr Lowerer::refuse_deleted_assign(const Node& site, const Class& cls,
+                                         bool rhs_selects_move,
                                          bool always_placeholder) {
+    // #2906 — the operator THIS assignment selects (the same choice as
+    // `class_assign_op`'s Function-less arm) is a user-declared one whose
+    // requires-clause is not satisfied ([over.match.viable]/3): not a
+    // deletion, but no viable operator, and no implicit one. A
+    // constrained-out MOVE operator met by an lvalue is not this case:
+    // the lvalue selects the copy operator, which that user-declared move
+    // operator deletes — the message below.
+    const bool move_out =
+        rhs_selects_move && cls.move_assign_constrained_out;
+    if (move_out || cls.copy_assign_constrained_out) {
+        std::string msg = "no viable assignment operator of '";
+        msg.append(cls.name.data(), cls.name.size());
+        msg += move_out
+            ? "' (the associated constraints of its user-declared move "
+              "assignment operator are not satisfied)"
+            : "' (the associated constraints of its user-declared copy "
+              "assignment operator are not satisfied, and no implicit "
+              "one is declared)";
+        // A PROVEN-discarded `if constexpr` arm of a templated entity
+        // ([stmt.if]/2: its condition folded, and not to this arm) is
+        // never instantiated,
+        // so its assignment does not make the program ill-formed. cpplet
+        // still lowers that arm (`discarded_arm_depth_`); the site stays
+        // unreported and becomes a Placeholder, never an image store.
+        // Only this refusal, which #2906 introduced, is muted: the
+        // pre-existing deletion reports below keep their behaviour.
+        if (discarded_arm_depth_ > 0) return hard_placeholder(site, msg);
+        return refuse_deleted_assign(site, msg, always_placeholder);
+    }
     std::string msg = "use of deleted assignment operator of '";
     msg.append(cls.name.data(), cls.name.size());
     msg += "' (implicitly deleted: a user-declared move constructor or "
@@ -1783,6 +1813,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                     // #1050 — the class-level deletion (no Function).
                     if (IrNodePtr ref = refuse_deleted_assign(
                             n, *lt->class_def,
+                            rhs_cat == AssignRhsCategory::Rvalue,
                             /*always_placeholder=*/false)) {
                         return ref;
                     }
@@ -1932,6 +1963,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                                  n, *op, /*always_placeholder=*/false)
                            : refuse_deleted_assign(
                                  n, *assign_cls,
+                                 assign_rhs == AssignRhsCategory::Rvalue,
                                  /*always_placeholder=*/false);
                     if (ref) return ref;
                     assign_deferred_refusal = true;

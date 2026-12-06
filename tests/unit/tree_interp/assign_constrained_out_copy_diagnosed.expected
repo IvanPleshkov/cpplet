@@ -1,0 +1,6 @@
+<unknown>:45:5: error: no viable assignment operator of 'WithMove<int>' (the associated constraints of its user-declared copy assignment operator are not satisfied, and no implicit one is declared)
+<unknown>:47:5: error: no viable assignment operator of 'CopyOnly<int>' (the associated constraints of its user-declared copy assignment operator are not satisfied, and no implicit one is declared)
+<unknown>:48:5: error: no viable assignment operator of 'CopyOnly<int>' (the associated constraints of its user-declared copy assignment operator are not satisfied, and no implicit one is declared)
+<unknown>:50:5: error: use of deleted assignment operator of 'MoveOnly<int>' (implicitly deleted: a user-declared move constructor or move assignment operator deletes the implicit copy assignment operator)
+<unknown>:52:5: error: use of deleted assignment operator of 'Holder' (implicitly deleted: member 'c' of type 'CopyOnly<int>' has a deleted copy assignment operator)
+<unknown>:41:58: error: no viable assignment operator of 'CopyOnly<int>' (the associated constraints of its user-declared copy assignment operator are not satisfied, and no implicit one is declared)
