@@ -1,0 +1,25 @@
+// Wave 8 C2 — std's constructibility traits over REFERENCE types:
+// binding a reference to a reference-related operand calls no function
+// ([dcl.init.ref]/5), so it is trivial and nothrow ([meta.unary.prop]);
+// an ill-formed binding (dropping const, an rvalue reference from an
+// lvalue) is not constructible at all.
+#include <type_traits>
+
+struct S {
+    S() {}
+    S(S&&) noexcept {}
+    S(const S&) {}
+};
+
+int main() {
+    if (!std::is_nothrow_constructible_v<const S&, S&>) return 50;
+    if (!std::is_nothrow_copy_constructible_v<const S&>) return 51;
+    if (std::is_copy_constructible_v<S&&>) return 52;        // S&& from const S&
+    if (!std::is_nothrow_move_constructible_v<S&>) return 53;
+    if (!std::is_nothrow_move_constructible_v<S&&>) return 54;
+    if (!std::is_trivially_copy_constructible_v<S&>) return 55;
+    if (std::is_nothrow_copy_constructible_v<S>) return 56;  // throwing copy
+    if (std::is_constructible_v<S&, const S&>) return 57;
+    if (!std::is_nothrow_convertible_v<S&, const S&>) return 58;
+    return 42;
+}

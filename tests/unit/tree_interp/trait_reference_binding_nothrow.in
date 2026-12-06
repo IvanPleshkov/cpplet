@@ -1,0 +1,91 @@
+// Wave 8 C2 — `T t(declval<U>());` for a REFERENCE `T` bound to a
+// reference-related operand is a direct binding ([dcl.init.ref]/5): it
+// calls no function, so it is trivial and never throws
+// ([meta.unary.prop] is_trivially_constructible / is_nothrow_constructible),
+// whatever the class's copy constructor does. Validity is [dcl.init.ref]/5
+// alone: the reference must be at least as cv-qualified (/5.4.4), an
+// rvalue reference never binds an lvalue (/5.4.4), and an lvalue
+// reference binds an rvalue only when it is to const non-volatile (/5.2).
+struct S {
+    S() {}
+    S(S&&) noexcept {}
+    S(const S&) {}  // potentially throwing copy
+};
+struct B { B() {} B(const B&) {} };
+struct Dd : B {};
+template <class T> using id_t = T;
+
+// Reference-related is TYPE identity ([dcl.init.ref]/4), not spelling:
+// two local classes named `L`, a local `L` and the namespace-scope `L`,
+// and `Box<>` of each are different types.
+struct L { L() {} };
+template <class T, class U> bool cons() { return __is_constructible(const T&, U&); }
+template <class T, class U> bool rcons() { return __is_constructible(T&&, U); }
+template <class T, class U> bool ncons() { return __is_nothrow_constructible(const T&, U); }
+auto mk1() { struct L { int a; }; return L{}; }
+auto mk2() { struct L { int b; }; return L{}; }
+template <class T> struct Box {};
+// Bases reached through an inaccessible or ambiguous path make the
+// binding ill-formed ([dcl.init.ref]/5, [conv.ptr]/3, [class.access.base]/4).
+struct Priv : private B {};
+struct Prot : protected B {};
+struct BL : B {};
+struct BR : B {};
+struct Amb : BL, BR {};
+struct VB : virtual B {};
+
+template <class T> int f(T) {
+    using D = T;
+    if (!__is_nothrow_constructible(const D&, D&)) return 70;
+    if (!__is_nothrow_constructible(const id_t<D>&, id_t<D>&)) return 71;
+    if (!__is_nothrow_constructible(const id_t<T>&, id_t<T>&)) return 72;
+    return 1;
+}
+
+int main() {
+    if (!__is_nothrow_constructible(const S&, S&)) return 50;
+    if (!__is_nothrow_constructible(S&, S&)) return 51;
+    if (!__is_nothrow_constructible(const S&, const S&)) return 52;
+    if (!__is_nothrow_constructible(S&&, S)) return 53;          // xvalue
+    if (!__is_nothrow_constructible(const S&, S&&)) return 54;
+    if (!__is_nothrow_constructible(const B&, Dd&)) return 55;   // base
+    if (!__is_nothrow_constructible(int&, int&)) return 56;
+    if (!__is_trivially_constructible(const S&, S&)) return 57;
+    if (!__is_constructible(const id_t<S>&, id_t<S>&)) return 58;
+    // ill-formed bindings ([dcl.init.ref]/5.2, /5.4.4)
+    if (__is_constructible(S&, const S&)) return 59;             // drops const
+    if (__is_nothrow_constructible(S&, const S&)) return 60;
+    if (__is_constructible(S&&, S&)) return 61;                  // rvalue ref, lvalue
+    if (__is_constructible(S&, S)) return 62;                    // lvalue ref, xvalue
+    if (__is_constructible(const volatile S&, S)) return 63;     // volatile, xvalue
+    if (__is_constructible(const S&, volatile S&)) return 64;    // drops volatile
+    // not a reference: the copy constructor decides
+    if (__is_nothrow_constructible(S, S&)) return 65;
+    if (!__is_nothrow_constructible(S, S&&)) return 66;
+    if (int r = f(S{}); r != 1) return r;
+    using L1 = decltype(mk1());
+    using L2 = decltype(mk2());
+    using LL = decltype(mk1());
+    if (cons<L1, L2>()) return 73;
+    if (rcons<L1, L2>()) return 74;
+    if (cons<Box<L1>, Box<L2>>()) return 75;
+    if (__is_constructible(const L1&, L2&)) return 76;
+    if (!cons<L1, LL>()) return 77;
+    if (ncons<decltype(mk1()), L>()) return 78;
+    if (ncons<L, decltype(mk1())>()) return 79;
+    // a function operand is an lvalue; every reference to a function
+    // binds it directly ([basic.lval]/1, [dcl.init.ref]/5.3.1)
+    if (!__is_constructible(void(&&)(), void(&)())) return 80;
+    if (!__is_nothrow_constructible(void(&&)(), void(&)())) return 81;
+    if (!__is_constructible(void(&)(), void(&&)())) return 82;
+    if (!__is_constructible(int(&&)(int), int(&)(int))) return 83;
+    // inaccessible / ambiguous bases
+    if (__is_constructible(const B&, Priv&)) return 84;
+    if (__is_constructible(B&, Priv&)) return 85;
+    if (__is_constructible(const B&, Prot&)) return 86;
+    if (__is_constructible(const B&, Amb&)) return 87;
+    if (__is_constructible(B&&, Amb)) return 88;
+    if (!__is_nothrow_constructible(const B&, VB&)) return 89;
+    if (!__is_nothrow_constructible(B&&, VB)) return 90;
+    return 42;
+}
