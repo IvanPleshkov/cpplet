@@ -1,0 +1,21 @@
+// #2889 — binding a reference through a conversion function: the implied
+// object argument must bind the function's implicit object parameter
+// ([over.match.funcs]/4-5), or the function is not viable.
+//   - `const C& cc; const int& r = cc;` — `operator int&()` takes `C&`,
+//     which cannot bind a const lvalue, and it is the only candidate;
+//   - `R r; const int& x = r;` — `operator int&() &&` takes `R&&`, which
+//     cannot bind an lvalue.
+// Both programs are ill-formed; clang: "no viable conversion from 'const C'
+// / 'R' to 'const int'". Before #2889 cpplet bound the class object's own
+// bytes (the prefix exits 42 + 7 = 49 here); r4 of the patch called the
+// non-viable `operator int&()` on the const object instead.
+struct C { int b = 42; int a = 1; operator int&() { return a; } };
+struct R { int a = 7; operator int&() && { return a; } };
+int main() {
+    C c;
+    const C& cc = c;
+    const int& r = cc;
+    R rr;
+    const int& x = rr;
+    return r + x;
+}

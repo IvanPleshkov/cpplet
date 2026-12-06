@@ -4766,8 +4766,29 @@ private:
     // refusal below. REQUIRED at every call, so a new caller decides it:
     // a site with no spelled type passes `nullptr` with a comment saying
     // why, and the refusal then never fires there.
+    //
+    // `init_ctx` — which initialisation binds the reference, read only by
+    // the #2889 conversion-function leg below: [over.match.ref]/1.1 makes
+    // an `explicit` conversion function a candidate in DIRECT-
+    // initialisation (`T& r(e);`, a parenthesised mem-initializer
+    // `r(e)`, `static_cast<T&>(e)` — [expr.static.cast]/4's `T t(e);`)
+    // and not in copy-initialisation (`T& r = e;`, a return, an argument,
+    // an aggregate element). A brace form is NOT direct here: an
+    // initializer list whose element is not reference-related to the
+    // referent makes a prvalue by COPY-list-initialisation
+    // ([dcl.init.list]/3.11), so `int& r{e}` keeps `Copy`.
+    //
+    // `operand` — the initializer's own AST when `src` is the enclosing
+    // construct (a declaration, a return statement, a cast), or null when
+    // `src` already IS the initializer. Read only by the same leg: the
+    // implied object argument's constness and value category decide which
+    // conversion function is viable ([over.match.funcs]/4-5) —
+    // `static_cast<const int&>(cc)` on a `const C&` cannot call a
+    // non-const `operator int&()`.
     IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src,
-                       RefBind how, const Node* dest_type_ast) {
+                       RefBind how, const Node* dest_type_ast,
+                       ConvInit init_ctx = ConvInit::Copy,
+                       const Node* operand = nullptr) {
         if (!expr) return expr;
         // #2100 — a pointer reference binds a temporary pointer after
         // array-to-pointer conversion, never the array object's storage.
@@ -4776,6 +4797,51 @@ private:
         TypePtr source_type = expr->type;
         if (source_type && source_type->kind == TypeKind::Reference) {
             source_type = source_type->pointee;
+        }
+        // #2889 — [dcl.init.ref]/5.1.2, 5.3.2, 5.4.1: a CLASS initializer
+        // whose class is not reference-related to the referenced type
+        // reaches it only through a conversion function ([over.match.ref],
+        // [over.match.copy]/[over.match.conv]): `int& r = w;` with
+        // `operator int&()` binds what that function returns, and a
+        // `const int&` the temporary it yields. Every arm below binds the
+        // CLASS object's own storage instead — `int& r = w` aliased `w`'s
+        // bytes, and `std::make_tuple(std::ref(n))`'s `int&` element kept
+        // a copy of nothing. The call arguments convert through
+        // `convert_argument_via_user_function` (#2286) before reaching
+        // here; a declaration, a member initializer and a return did not.
+        // The one copy-initialisation emitter decides which function
+        // runs; a class with no conversion function keeps the old path.
+        if (how == RefBind::Initialise && ref_type
+            && ref_type->kind == TypeKind::Reference && ref_type->pointee
+            && source_type && source_type->kind == TypeKind::Struct
+            && source_type->class_def
+            && !callable_select::conversion_functions_in_hierarchy(
+                    source_type->class_def).empty()) {
+            const TypePtr referent = ref_type->pointee;
+            Class* const from = source_type->class_def;
+            const bool scalar = is_scalar_kind(referent);
+            const bool unrelated_class = referent->kind == TypeKind::Struct
+                && referent->class_def && referent->class_def != from
+                && !callable_select::class_is_base_of(referent->class_def, from)
+                && !callable_select::class_is_base_of(from, referent->class_def);
+            if (scalar || unrelated_class) {
+                IrNodePtr converted = apply_user_conversion(
+                    std::move(expr), scalar ? referent : ref_type, src,
+                    init_ctx, operand ? operand : &src);
+                if (!converted || !converted->type
+                    || converted->kind == IrKind::Placeholder) {
+                    return converted;
+                }
+                TypePtr after = converted->type;
+                if (after->kind == TypeKind::Reference && after->pointee) {
+                    after = after->pointee;
+                }
+                if (after->kind != TypeKind::Struct || after->class_def != from) {
+                    return bind_ref(std::move(converted), ref_type, src, how,
+                                    dest_type_ast, init_ctx, operand);
+                }
+                expr = std::move(converted);
+            }
         }
         // A nullptr_t glvalue binds a converted member-pointer temporary,
         // not its own pointer-shaped storage. Convert before either direct

@@ -19533,6 +19533,41 @@ bool probe_construct(const Node& target_type,
     const Node* t = unwrap_type_for_probe(&target_type);
     if (!t) return false;
 
+    // #2889 — a single argument of CLASS type also reaches the target
+    // through a conversion function of the source ([class.conv.fct],
+    // [over.match.conv], [over.match.copy], [over.match.ref]) — a
+    // template one included ([temp.deduct.conv]); the target's own
+    // constructors are the ctor walks' below. Direct initialization
+    // admits the explicit ones ([class.conv.fct]/2). `user_conversion_
+    // exists` (#1939) is the one predicate that knows this route; it is
+    // asked (no converting-constructor leg: `to_cls` is null), never
+    // re-derived. An answer it cannot decide is NOT a `false`: the
+    // caller keeps the answer it had before the route was tried.
+    auto user_conversion_route = [&](const Node& to,
+                                     const Declaration** selected,
+                                     bool to_lvalue_ref,
+                                     NodePtr* result) -> bool {
+        if (arg_types.size() != 1 || !arg_types[0]) return false;
+        const Node* src = unwrap_type_for_probe(arg_types[0]);
+        if (!src) return false;
+        const Scope* at = scope ? scope : &st.root();
+        const Declaration* src_cls = class_instance_for_type(*src, st, at,
+                                                             st.instance_registry());
+        if (!src_cls) src_cls = probe_resolve_class_decl(*src, st, scope);
+        if (!src_cls || src_cls->template_decl_node || !src_cls->ast_node
+            || src_cls->ast_node->kind != NodeKind::ClassDecl) {
+            return false;
+        }
+        const ProbeRefShape shape = probe_ref_shape(*arg_types[0]);
+        if (shape.is_volatile) return false;
+        bool open = false;
+        const bool found = user_conversion_exists(*src, src_cls, to, nullptr,
+            st, at, shape.is_ref && !shape.is_rvalue_ref, shape.is_const,
+            to_lvalue_ref, /*allow_explicit=*/!copy_init, selected,
+            false, nullptr, result, nullptr, &open);
+        return found && !open;
+    };
+
     // Non-class targets: built-in / pointer / pointer-to-member (after
     // unwrap, references already peeled). Single-arg conversion-rank
     // check; empty args accepted as default-init (built-ins are
@@ -19555,7 +19590,44 @@ bool probe_construct(const Node& target_type,
         int r = conversion_rank(*src, *t, st, scope, scope,
                                   /*allow_udc=*/false,
                                   refbind::Category::Unknown);   // probe types
-        if (r == kRankIncompat) return false;
+        if (r == kRankIncompat) {
+            // #2889 — [dcl.init.general]/16.7: a class source initializes
+            // a non-class object through a conversion function chosen by
+            // [over.match.conv]. A reference target binds what such a
+            // function returns ([dcl.init.ref]): a non-const lvalue
+            // reference only an lvalue of a compatible type, read by the
+            // same predicate's lvalue-reference arm ([over.match.ref],
+            // 5.1.2); a reference to const the converted value, directly
+            // or through a temporary (5.3, 5.4.1); an rvalue reference
+            // never an lvalue result (5.4.4). A volatile-qualified
+            // reference does not bind a temporary (5.2) — not read here.
+            const ProbeRefShape to_shape = probe_ref_shape(target_type);
+            if (require_trivial || (to_shape.is_ref && to_shape.is_volatile)) {
+                return false;
+            }
+            const Declaration* conversion = nullptr;
+            if (to_shape.is_ref && !to_shape.is_rvalue_ref && !to_shape.is_const) {
+                const Node* referent = target_type.kind == NodeKind::ReferenceType
+                        && !target_type.children.empty()
+                    ? target_type.children[0].get() : nullptr;
+                if (!referent
+                    || !user_conversion_route(*referent, &conversion, true, nullptr)) {
+                    return false;
+                }
+            } else {
+                NodePtr result;
+                if (!user_conversion_route(*t, &conversion, false, &result)) return false;
+                if (to_shape.is_rvalue_ref) {
+                    if (!result) return false;
+                    const ProbeRefShape returned = probe_ref_shape(*result);
+                    if (returned.is_ref && !returned.is_rvalue_ref) return false;
+                }
+            }
+            // The built-in copy of the converted value never throws.
+            return !require_nothrow || (conversion && conversion->ast_node
+                && function_is_nothrow(*conversion->ast_node, st,
+                                       conversion->owning_scope, undecided));
+        }
         // Built-in conversions are trivial and nothrow.
         return true;
     }
@@ -19884,6 +19956,16 @@ bool probe_construct(const Node& target_type,
                     }
                     *usable_copy = known;
                 }
+                // [meta.unary.prop]/9: access is checked as if from a
+                // context unrelated to the class, so a selected
+                // constructor that is not public does not construct
+                // (#2889). An implicit one (`best_copy == nullptr`) is
+                // public ([class.copy.ctor]/7, /9).
+                if (!copy_tied && best_copy
+                    && (best_copy->access == Declaration::Access::Private
+                        || best_copy->access == Declaration::Access::Protected)) {
+                    return false;
+                }
                 if (!require_trivial && !require_nothrow) return true;
                 // [meta.unary.prop]: exception and triviality properties belong
                 // to the selected construction, not every copy/move overload.
@@ -19952,6 +20034,56 @@ bool probe_construct(const Node& target_type,
         }
         return true;
     }
+
+    // #2889 — a class target no constructor of which takes the source by
+    // standard conversions: the source's conversion function may still
+    // yield the class. What it RETURNS decides the rest — its value
+    // category and cv, read off the selected function's result type:
+    // - Direct-initialization ([dcl.init.general]/16.6.2,
+    //   [over.match.ctor]) calls the class's copy or move constructor
+    //   with that result ([over.best.ics]/4 admits the user-defined
+    //   conversion there): an lvalue `D&` needs the copy, a `const D`
+    //   prvalue cannot bind `D&&` ([dcl.init.ref]/5.4.4) — the same-class
+    //   pick above is asked with the result's own type.
+    // - Copy-initialization ([dcl.init.general]/16.6.3, [over.match.copy])
+    //   direct-initializes the object from the call: a prvalue of the
+    //   class itself initializes it with no constructor (/16.6.1); any
+    //   other result is asked of the same pick.
+    // A result naming neither the class nor a class derived from it, as
+    // this scope reads it, is not read. A constructor that could take the
+    // source through ANOTHER user-defined conversion would compete with
+    // this one ([over.match.best]); this probe ranks no such pair, so it
+    // keeps the answer it had.
+    auto class_conversion_route = [&]() -> bool {
+        if (require_trivial) return false;
+        for (const Declaration* ctor : *ctors) {
+            if (!ctor || ctor->is_compiler_builtin) continue;
+            if (ctor->is_template) return false;
+            if (!ctor->ast_node || ctor_param_count(*ctor) == 0) continue;
+            const Node* p0 = ctor_param_type_at(*ctor, 0);
+            const Node* d0 = p0 ? unwrap_type_for_probe(p0) : nullptr;
+            if (!d0 || !probe_ref_shape(*p0).is_ref) return false;
+            if (probe_leaf_name(*d0) != cls_decl->name
+                && probe_resolve_class_decl(*d0, st, scope) != cls_decl) return false;
+        }
+        const Declaration* conversion = nullptr;
+        NodePtr result;
+        if (!user_conversion_route(*t, &conversion, false, &result)) return false;
+        if (!conversion || !conversion->ast_node || !result) return false;
+        const Node* result_class = unwrap_type_for_probe(result.get());
+        const Declaration* rc = result_class
+            ? probe_resolve_class_decl(*result_class, st, scope) : nullptr;
+        if (!rc || (rc != cls_decl
+                    && !semantics::derived_to_base_convertible(rc, cls_decl))) {
+            return false;
+        }
+        if (require_nothrow && !function_is_nothrow(*conversion->ast_node, st,
+                                                   conversion->owning_scope, undecided))
+            return false;
+        if (copy_init && rc == cls_decl && !probe_ref_shape(*result).is_ref) return true;
+        return probe_construct(*t, {result.get()}, st, scope, false, require_nothrow,
+                               false, nullptr, undecided);
+    };
 
     if (std::any_of(ctors->begin(), ctors->end(), [](const Declaration* d) {
             return d && d->is_template && d->template_decl_node;
@@ -20046,7 +20178,8 @@ bool probe_construct(const Node& target_type,
         }
     }
     if (cands.deleted_wins()) return false;
-    return cands.has_usable();
+    if (cands.has_usable()) return true;
+    return class_conversion_route();
 }
 
 bool probe_assign(const Node& target_type,
@@ -22095,7 +22228,12 @@ bool user_conversion_exists(const Node& from_type,
                     const Node* tt = unwrap_type_for_probe(&to_type);
                     const Declaration* rc = rt ? probe_resolve_class_decl(*rt, st, &cs) : nullptr;
                     const Declaration* tc = tt ? probe_resolve_class_decl(*tt, st, scope) : nullptr;
-                    if (!rc || rc != tc) continue;
+                    // [over.match.conv]/1.2 (#2889): direct-initialization
+                    // of a NON-class object also takes an explicit
+                    // conversion function yielding that very type.
+                    const bool same_non_class = !rc && !tc && rt && tt
+                        && types_equal(*rt, *tt);
+                    if (!same_non_class && (!rc || rc != tc)) continue;
                 }
                 int r;
                 if (to_lvalue_ref) {

@@ -1,0 +1,3 @@
+<unknown>:19:34: error: no viable conversion in copy-initialisation: the only conversion function of 'E' that matches is explicit: 'operator int&'
+<unknown>:21:15: error: no viable conversion in copy-initialisation: the only conversion function of 'E' that matches is explicit: 'operator int&'
+<unknown>:24:5: error: no viable conversion in copy-initialisation: the only conversion function of 'E' that matches is explicit: 'operator int&'

@@ -802,10 +802,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     n.keyword_id == KeywordId::ReinterpretCast
                     || n.keyword_id == KeywordId::ConstCast
                     || (n.kind == NodeKind::CastExpr && !c_style_is_static());
+                // #2889 — `static_cast<T&>(e)` is `T t(e);`
+                // ([expr.static.cast]/4): DIRECT-initialisation, so an
+                // `explicit` conversion function is a candidate.
                 IrNodePtr ref = bind_ref(std::move(operand_lv), target_type, n,
                                          same_object ? RefBind::SameObject
                                                      : RefBind::Initialise,
-                                         spelled_type_here(n.children[0].get()));
+                                         spelled_type_here(n.children[0].get()),
+                                         ConvInit::Direct, n.children[1].get());
                 if (ref && ref->kind == IrKind::UnaryOp
                     && ref->un_op == UnOp::AddrOf) {
                     ref->int_value = 1;

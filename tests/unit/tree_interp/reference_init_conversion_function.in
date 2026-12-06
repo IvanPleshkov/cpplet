@@ -1,0 +1,132 @@
+// #2889: a reference initialized from an object of a class that is not
+// reference-related to the referenced type binds what the class's
+// conversion function returns ([dcl.init.ref]/5.1.2 for an lvalue
+// result, [over.match.ref]), or the temporary holding the converted
+// value for a reference to const (5.4.1, [over.match.copy]) — in a
+// declaration, a member initializer and a return alike. cpplet bound
+// the class object's own storage: `int& r = w;` aliased `w`, and
+// `std::make_tuple(std::ref(n))`'s `int&` element missed `n` once the
+// tuple's converting constructor ([tuple.cnstr]) was chosen. clang
+// gives 42.
+struct RW { int* p; operator int&() const { return *p; } };
+struct Foo { int v = 1; };
+struct FW { Foo* p; operator Foo&() const { return *p; } };
+struct IV { operator int() const { return 9; } };
+struct S { int& h; S(RW&& r) : h(static_cast<RW&&>(r)) {} };
+template <class U> struct T { int& h; T(U&& r) : h(static_cast<U&&>(r)) {} };
+int& back(const RW& w) { return w; }
+struct XE { int pad = 1; int v = 5; explicit operator int&() { return v; } };
+struct XM { int& r; XM(XE& e) : r(e) {} };
+template <class U> struct XT { int& r; XT(U& e) : r(e) {} };
+struct IP { int pad = 1; int v = 5; operator int() const { return v; } };
+int peek(const int& r, IP& p) { p.v = 9; return r; }
+// The implied object argument decides which conversion function is viable
+// and which is better ([over.match.funcs]/4-5, [over.match.best]/2.1 with
+// [over.ics.rank]/3.2.6): on a CONST object only the const member is
+// viable; on a non-const lvalue both are, and `CC&` beats `const CC&`.
+struct CC { int b; int a; operator int&() { return a; } operator const int&() const { return b; } };
+struct CR { int a = 7; int b = 42; operator int&() && { return a; } operator const int&() const& { return b; } };
+struct CW { int* p; int* q; operator int&() { return *p; } operator const int&() const { return *q; } };
+struct CWr { int* p; int* q; operator const int&() const { return *q; } operator int&() { return *p; } };
+int fcc(const int& x) { return x; }
+const int& retc(const CC& c) { return c; }
+struct MC { const int& r; MC(const CC& c) : r(c) {} };
+template <class U> struct MCT { const int& r; MCT(const U& c) : r(c) {} };
+
+int main() {
+    int n = 7;
+    RW w{&n};
+    int& r = w;                                  // /5.1.2
+    r = 41;
+    if (n != 41) return 50;
+    int& r2 = static_cast<RW&&>(w);
+    r2 = 42;
+    if (n != 42) return 51;
+    S s(RW{&n});                                 // member initializer
+    s.h = 43;
+    if (n != 43) return 52;
+    T<RW> t(RW{&n});
+    t.h = 44;
+    if (n != 44) return 53;
+    back(w) = 45;                                // return
+    if (n != 45) return 54;
+    const int& c = w;                            // binds n itself
+    if (&c != &n) return 55;
+    const int& c2 = IV{};                        // temporary, /5.4.1
+    if (c2 != 9) return 56;
+    const long& c3 = w;                          // converted temporary
+    if (c3 != 45 || static_cast<const void*>(&c3) == &n) return 57;
+    Foo f;
+    FW fw{&f};
+    Foo& fr = fw;                                // class referent
+    fr.v = 6;
+    if (f.v != 6) return 58;
+    // DIRECT-initialisation admits an `explicit` conversion function
+    // ([over.match.ref]/1.1): `int& r(e);`, a parenthesised
+    // mem-initializer ([class.base.init]/7) and `static_cast<int&>(e)`
+    // ([expr.static.cast]/4: `T t(e);`). `pad` precedes `v`, so binding
+    // `e`'s own bytes would write `pad`. The copy forms are refused:
+    // reference_init_explicit_conversion_diagnosed.
+    XE a;
+    int& ra(a);
+    ra = 46;
+    if (a.v != 46 || a.pad != 1) return 59;
+    XE b;
+    XM m(b);
+    m.r = 47;
+    if (b.v != 47 || b.pad != 1) return 60;
+    XE c4;
+    XT<XE> mt(c4);
+    mt.r = 48;
+    if (c4.v != 48 || c4.pad != 1) return 61;
+    XE d;
+    int& rd = static_cast<int&>(d);
+    rd = 49;
+    if (d.v != 49 || d.pad != 1) return 62;
+    // Copy-LIST-initialisation of a `const int&` from a class whose
+    // `int` is not reference-related to it: [dcl.init.list]/3.11, a
+    // temporary holding the converted value — later writes to the
+    // source do not show through.
+    IP ip;
+    const int& ri = {ip};
+    ip.v = 9;
+    if (ri != 5) return 63;
+    IP ip2;
+    if (peek({ip2}, ip2) != 5) return 64;
+    // A const object calls the CONST conversion function (the corpus's
+    // 1409rv-y and 1091rv-d2/d3) in every form; a non-const one calls
+    // the non-const function (the #1093 pair, one IR return type).
+    CC cc0;
+    cc0.b = 42;
+    cc0.a = 1;
+    const CC& cc = cc0;
+    const int& k1 = static_cast<const int&>(cc);
+    if (k1 != 42) return 65;
+    const int& k2 = cc;
+    if (k2 != 42) return 66;
+    const int& k3(cc);
+    if (k3 != 42) return 67;
+    if (fcc(cc) != 42) return 68;
+    if (retc(cc) != 42) return 69;
+    MC mc(cc);
+    if (mc.r != 42) return 70;
+    MCT<CC> mct(cc);
+    if (mct.r != 42) return 71;
+    int& k4 = cc0;
+    if (&k4 != &cc0.a) return 72;
+    const int& k5 = cc0;
+    if (&k5 != &cc0.a) return 73;
+    const int& k6 = static_cast<const int&>(cc0);
+    if (&k6 != &cc0.a) return 74;
+    CR cr;
+    const int& k7 = cr;                          // `&&` not viable on an lvalue
+    if (k7 != 42) return 75;
+    const int& k8 = static_cast<CR&&>(cr);       // on an xvalue, `&&` wins
+    if (k8 != 7) return 76;
+    int pa = 1, pb = 2;
+    const CW cw{&pa, &pb};
+    if (static_cast<const int&>(cw) != 2) return 77;
+    const CWr cwr{&pa, &pb};
+    if (static_cast<const int&>(cwr) != 2) return 78;
+    return 42;
+}

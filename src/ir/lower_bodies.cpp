@@ -2129,8 +2129,15 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (value_init_scalar) {
             rhs = zero_init_const(field_type, args_n);
         } else if (field_type && field_type->kind == TypeKind::Reference) {
+            // #2889 — a parenthesised mem-initializer `r(e)` is DIRECT-
+            // initialisation ([class.base.init]/7), where an `explicit`
+            // conversion function is a candidate ([over.match.ref]/1.1);
+            // a braced `r{e}` is list-initialisation, whose /3.11 prvalue
+            // is COPY-list-initialised (bind_ref's `init_ctx`).
             rhs = bind_ref(lower_expr(init_expr), field_type, init_expr,
-                           RefBind::Initialise, spelled_field_type(cls, field_idx));
+                           RefBind::Initialise, spelled_field_type(cls, field_idx),
+                           args_n.kind == NodeKind::ArgList ? ConvInit::Direct
+                                                            : ConvInit::Copy);
         } else {
             // #2160 — a CLASS initialiser of a scalar member (`W(const
             // S& s) : v(s)` with `S::operator long()`) is converted

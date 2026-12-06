@@ -2591,7 +2591,8 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                              RefBind::Initialise,
                                              current_fn_ ? spelled_type_here(
                                                                current_fn_->ret_type_ast)
-                                                         : nullptr));
+                                                         : nullptr,
+                                             ConvInit::Copy, &operand));
         } else {
             // C5 of #1051 — EVERY class-aware leg of this by-value
             // return path is gated on `ret_t && ret_t->kind ==
@@ -5688,7 +5689,14 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             if (is_ref) {
                 out->children.push_back(
                     bind_ref(std::move(init), v_ptr->type, n,
-                             RefBind::Initialise, spelled_decl_type(&n)));
+                             RefBind::Initialise, spelled_decl_type(&n),
+                             // #2889 — `T& r(e);` is direct-initialisation;
+                             // `T& r{e}` is not, for a referent the element
+                             // is not reference-related to (bind_ref's
+                             // `init_ctx`, [dcl.init.list]/3.11).
+                             init_kind == NodeKind::ParenExpr
+                                 ? ConvInit::Direct : ConvInit::Copy,
+                             n.children[2].get()));
             } else {
                 IrNodePtr rv = to_rvalue(std::move(init));
                 rv = promote_integral_if_needed(v_ptr->type, std::move(rv), n);
