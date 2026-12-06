@@ -557,6 +557,21 @@ bool class_declares_conversion_template(const Class* cls, int depth = 0);
 // Is `base` a (direct or indirect) base class of `derived`?
 bool class_is_base_of(const Class* base, const Class* derived);
 
+// [over.match.funcs.general]/9: "A constructor inherited from class type
+// C that has a first parameter of type 'reference to cv1 P' (including
+// such a constructor instantiated from a template) is excluded from the
+// set of candidate functions when constructing an object of type cv2 D
+// if the argument list has exactly one argument and C is
+// reference-related to P and P is reference-related to D." Answers the
+// type half for `base` = C, `derived` = D and the inherited
+// constructor's `first_param` type: true when it is a reference to a
+// class P with C reference-related to P and P to D ([dcl.init.ref]/4:
+// the same class or a base of it; cv ignored). The caller owns the
+// one-argument half.
+bool inherited_ctor_excluded_for_one_argument(const Class* base,
+                                              const Class* derived,
+                                              TypePtr first_param);
+
 // #2631 — [over.ics.list]/7 (and /9 for a reference parameter): a
 // ONE-element braced-init-list `{x}` at a parameter of AGGREGATE class
 // type `P` is a user-defined conversion sequence, AGGREGATE

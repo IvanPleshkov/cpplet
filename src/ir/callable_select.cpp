@@ -1174,6 +1174,21 @@ bool class_is_base_of(const Class* base, const Class* derived) {
     return class_has_base(derived, base);
 }
 
+// [over.match.funcs.general]/9 — contract in callable_select.h.
+bool inherited_ctor_excluded_for_one_argument(const Class* base,
+                                              const Class* derived,
+                                              TypePtr first_param) {
+    if (!first_param || first_param->kind != TypeKind::Reference) {
+        return false;
+    }
+    const TypePtr pt = first_param->pointee;
+    const Class* p = pt && pt->kind == TypeKind::Struct
+        ? pt->class_def : nullptr;
+    if (!p) return false;
+    return (p == base || class_is_base_of(base, p))
+        && (p == derived || class_is_base_of(p, derived));
+}
+
 // #2631 review r1 — does the single clause `x` (of type `et`) provably
 // initialise aggregate `p`? [dcl.init.aggr]/3-4: the first element (the
 // first base, else the first member) is copy-initialised from `x`. The

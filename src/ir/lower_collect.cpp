@@ -6534,6 +6534,19 @@ void Lowerer::synthesize_implicit_constructors() {
                     && ctor_param_is_selfref(*bc->params[1], base)) {
                     continue;                       // copy / move ctor
                 }
+                // [over.match.funcs.general]/9: with a single parameter
+                // the forwarder is only ever called with one argument,
+                // and a first parameter `cv P&` / `cv P&&` with P
+                // between the base and `c` (inclusive, [dcl.init.ref]/4)
+                // excludes it from exactly that call — including an
+                // instance of an inherited template, `template<class T>
+                // B(const T&)` with T = c, which reaches this loop once
+                // instantiated. `c`'s own copy / move constructor runs.
+                if (np == 1 && bc->params[1]
+                    && callable_select::inherited_ctor_excluded_for_one_argument(
+                           base, c, bc->params[1]->type)) {
+                    continue;
+                }
                 // A derived ctor with the same signature hides the
                 // inherited one ([class.inhctor.init]/2); so does an
                 // already-synthesized inherited ctor from another

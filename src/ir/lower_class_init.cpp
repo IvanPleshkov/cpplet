@@ -3434,6 +3434,23 @@ Function* Lowerer::try_instantiate_inherited_ctor_template(
         }
     }
     if (!class_body) return nullptr;
+    std::size_t call_arity = 0;
+    for (const auto& c : args_holder.children) {
+        if (c) ++call_arity;
+    }
+    // [over.match.funcs.general]/9: a constructor inherited from C whose
+    // first parameter is a reference to cv P — including one
+    // instantiated from a template — is not a candidate for a
+    // single-argument construction of D when C is reference-related to
+    // P and P to D. D's own copy / move constructor is the one that
+    // runs: an inherited `template<class T> C(const T&)` or `C(T&&)`
+    // with T deduced as D (or a base of D below C) is out.
+    auto excluded_for_one_argument = [&](const Class* base,
+                                         const Function& f) {
+        return call_arity == 1 && f.params.size() >= 2 && f.params[1]
+            && callable_select::inherited_ctor_excluded_for_one_argument(
+                   base, cls, f.params[1]->type);
+    };
     for (const auto& ch : class_body->children) {
         if (!ch || ch->kind != NodeKind::UsingDecl) continue;
         Class* base = inherited_ctor_base(cls, *ch);
@@ -3441,6 +3458,7 @@ Function* Lowerer::try_instantiate_inherited_ctor_template(
         Function* bc = try_instantiate_ctor_template(
             base, args_holder, loc_src, constraints, first_arg_cat);
         if (!bc) continue;
+        if (excluded_for_one_argument(base, *bc)) continue;
         synthesize_implicit_constructors();
         for (Function* m : cls->methods) {
             if (!m || m->owning_class != cls || !m->is_constructor) continue;
