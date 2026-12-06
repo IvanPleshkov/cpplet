@@ -3349,6 +3349,59 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         return t;
     };
+    // #2521 — the type an argument DENOTES, as a fresh tree: every
+    // alias name in it, at any depth under its declarator and
+    // template-argument structure (`D`, `D&&`, `const D&`, `Box<D>`),
+    // is replaced by what `peel_type_alias` reads through it. The
+    // constructibility / assignability probes are handed a type, and
+    // they hop an alias by its PIN, which on a block-scope alias of an
+    // instance body is the GENERIC declaration (#578): `using D =
+    // decay_t<T>; is_nothrow_move_constructible<D>` in a function
+    // template reached `__is_nothrow_constructible(D, D&&)` with `D`
+    // read as `decay_t<T>`, an unmaterialised dependent id, and the
+    // fold never decided. The peel prefers the walk's own record of
+    // the instance's alias and reduces an alias-template target
+    // (`using G = dec_t<double&>`) to the type it names, the shape the
+    // pin hop leaves as an id no class lookup finds. A name the peel
+    // does not move is kept as written, children included, and a
+    // `decltype` operand is an expression, never a type to rewrite.
+    // An alias whose peel is still DEPENDENT is kept as written too:
+    // in a generic body (the uninstantiated `using D = dec_t<T>;`, or
+    // an alias-template id the reducer could only answer with its
+    // primary) the dependence the bail above never saw through the
+    // alias must not become a written `T` a probe answers for every
+    // instance — the probes see exactly what they saw before.
+    std::function<void(NodePtr&, int)> expand_alias_names =
+        [&](NodePtr& slot, int depth) {
+        if (!slot || depth > 16) return;
+        if (slot->kind == NodeKind::DecltypeExpr) return;
+        if (slot->kind == NodeKind::NameRef
+            || slot->kind == NodeKind::QualifiedName) {
+            const Node* peeled = peel_type_alias(slot.get());
+            if (peeled && peeled != slot.get()
+                && !contains_dependent(peeled)) {
+                slot = deep_copy(*peeled);
+                expand_alias_names(slot, depth + 1);
+            }
+            return;
+        }
+        // A TemplateId's HEAD names a template, not a type: peeling an
+        // alias template's head through its declaration read the
+        // pattern's target and grafted the arguments onto it
+        // (`always_s<T>&&` with `template<class T> using always_s = S;`
+        // became `S<T>&&`). Only the arguments are walked; the id
+        // itself is reduced by the probes' own alias-template reducer
+        // (`reduce_inferred_alias_ids`) once its arguments are types.
+        std::size_t first = slot->kind == NodeKind::TemplateId ? 1 : 0;
+        for (std::size_t i = first; i < slot->children.size(); ++i) {
+            expand_alias_names(slot->children[i], depth + 1);
+        }
+    };
+    const auto denoted_type = [&expand_alias_names](const Node& a) {
+        NodePtr t = deep_copy(a);
+        expand_alias_names(t, 0);
+        return t;
+    };
 
     // An alias NameRef is not itself `is_dependent`, so the bail
     // above lets `__is_const(type)` through inside an
@@ -4188,13 +4241,20 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         || name == "__is_nothrow_constructible") {
         const bool trivial = (name == "__is_trivially_constructible");
         const bool nothrow = (name == "__is_nothrow_constructible");
-        if (args.children.empty()) return make_bool_lit(false, call);
+        if (args.children.empty() || !args.children[0]) {
+            return make_bool_lit(false, call);
+        }
+        // #2521 — the probe reads the types the arguments denote.
+        const NodePtr target = denoted_type(*args.children[0]);
+        std::vector<NodePtr> owned_args;
         std::vector<const Node*> ctor_args;
         for (std::size_t k = 1; k < args.children.size(); ++k) {
-            if (args.children[k]) ctor_args.push_back(args.children[k].get());
+            if (!args.children[k]) continue;
+            owned_args.push_back(denoted_type(*args.children[k]));
+            ctor_args.push_back(owned_args.back().get());
         }
         bool undecided = false;
-        const bool value = can_construct_type(*args.children[0], ctor_args, st,
+        const bool value = can_construct_type(*target, ctor_args, st,
             enclosing_scope, trivial, nothrow, false, &undecided);
         return undecided ? nullptr : make_bool_lit(value, call);
     }
@@ -4208,8 +4268,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         const bool trivial = (name == "__is_trivially_assignable");
         const bool nothrow = (name == "__is_nothrow_assignable");
         bool undecided = false;
-        const bool value = can_assign_type(*args.children[0],
-            *args.children[1], st, enclosing_scope, trivial, nothrow,
+        // #2521 — the probe reads the types the arguments denote.
+        const NodePtr target = denoted_type(*args.children[0]);
+        const NodePtr source = denoted_type(*args.children[1]);
+        const bool value = can_assign_type(*target, *source, st,
+            enclosing_scope, trivial, nothrow,
             t_final_fold ? nullptr : &undecided);
         return undecided ? nullptr : make_bool_lit(value, call);
     }
@@ -4329,8 +4392,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // class-Declaration path. Type-alias / typename-member peel
         // first so post-substitute `typename T::allocator_type`
         // shapes reduce to the underlying type.
-        NodePtr normalized_from = deep_copy(*args.children[0]);
-        NodePtr normalized_to = deep_copy(*args.children[1]);
+        // #2521 — the types the arguments denote (a block-scope alias of
+        // an instance body read from the instance, at any depth).
+        NodePtr normalized_from = denoted_type(*args.children[0]);
+        NodePtr normalized_to = denoted_type(*args.children[1]);
         reduce_inferred_alias_ids(normalized_from, st);
         reduce_inferred_alias_ids(normalized_to, st);
         const Node* from = peel_type_alias_global(normalized_from.get());

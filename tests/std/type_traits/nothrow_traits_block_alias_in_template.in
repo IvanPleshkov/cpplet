@@ -1,0 +1,47 @@
+// #2521 — std's constructibility / assignability traits over a
+// BLOCK-SCOPE alias of a function template's body
+// (`using D = std::decay_t<T>;`), in a member template and a free one.
+#include <type_traits>
+#include <utility>
+
+struct S {
+    S() {}
+    S(S&&) noexcept {}
+    S(const S&) {}
+    S& operator=(S&&) noexcept { return *this; }
+    S& operator=(const S&) { return *this; }
+};
+
+struct P {
+    template <class T> int put(T&& x) {
+        using D = std::decay_t<T>;
+        static_assert(std::is_nothrow_move_constructible<D>::value, "nothrow");
+        (void)x;
+        return 1;
+    }
+};
+
+template <class T> int g(T&&) {
+    using D = std::decay_t<T>;
+    static_assert(std::is_nothrow_move_constructible<D>::value, "nothrow");
+    return 2;
+}
+
+template <class T> int h(T&&) {
+    using D = std::decay_t<T>;
+    if (!std::is_nothrow_move_constructible_v<D>) return 52;
+    if (std::is_nothrow_copy_constructible_v<D>) return 53;
+    if (std::is_nothrow_copy_assignable_v<D>) return 54;
+    if (!std::is_copy_constructible_v<D>) return 55;
+    return 3;
+}
+
+int main() {
+    P p;
+    double d = 1.0;
+    S s;
+    if (p.put(d) != 1) return 50;
+    if (g(d) != 2) return 51;
+    if (h(s) != 3) return 56;
+    return 42;
+}

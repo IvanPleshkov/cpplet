@@ -1,0 +1,87 @@
+// #2521 — the constructibility / assignability traits over a BLOCK-SCOPE
+// alias of a function template's body read the INSTANCE's alias, and an
+// alias whose target is an alias-template id reads the type that id
+// names. The alias's pin is the generic declaration (`dec_t<T>`, a
+// dependent id), so the probe never decided and the static_assert was
+// "could not be evaluated".
+template <class T> struct dec { using type = T; };
+template <class T> struct dec<T&> { using type = T; };
+template <class T> using dec_t = typename dec<T>::type;
+
+struct S {
+    S() {}
+    S(S&&) noexcept {}
+    S(const S&) {}
+};
+struct NoMove {
+    NoMove() {}
+    NoMove(NoMove&&) = delete;
+};
+template <class T> struct Box { T v; };
+
+template <class T> struct nmc {
+    static constexpr bool value = __is_nothrow_constructible(T, T&&);
+};
+
+struct P {
+    template <class T> int put(T&& x) {
+        using D = dec_t<T>;
+        static_assert(nmc<D>::value, "nothrow move");
+        (void)x;
+        return 1;
+    }
+};
+
+template <class T> int g(T&&) {
+    using D = dec_t<T>;
+    static_assert(nmc<D>::value, "nothrow move");
+    return 2;
+}
+
+template <class T> int h(T&&) {
+    using D = dec_t<T>;
+    using CR = const D&;
+    if (!__is_constructible(D, D&&)) return 52;              // move ctor
+    if (!__is_nothrow_constructible(D, D&&)) return 53;      // noexcept move
+    if (__is_nothrow_constructible(D, const D&)) return 54;  // throwing copy
+    if (__is_nothrow_constructible(D, CR)) return 55;        // alias of alias
+    if (__is_assignable(D&, D)) return 56;  // move ctor deletes copy assign
+    if (!__is_constructible(Box<D>, Box<D>&&)) return 57;
+    return 3;
+}
+
+template <class T> int k(T&&) {
+    using D = dec_t<T>;
+    if (__is_constructible(D, D&&)) return 58;  // deleted move ctor
+    return 4;
+}
+
+using G = dec_t<double&>;
+
+// An alias-template id NESTED in an argument keeps its head: only its
+// arguments are read through aliases (an alias template ignoring its
+// parameter must not become `S<T>&&`).
+template <class T> using always_s = S;
+template <class T> int m(T) {
+    using D = T;
+    if (!__is_nothrow_constructible(S, always_s<T>&&)) return 64;
+    if (!__is_nothrow_constructible(always_s<T>, always_s<T>&&)) return 65;
+    if (!__is_nothrow_constructible(always_s<D>, always_s<D>&&)) return 66;
+    if (!__is_convertible(always_s<D>*, const S*)) return 67;
+    return 5;
+}
+
+int main() {
+    P p;
+    double d = 1.0;
+    S s;
+    NoMove n;
+    if (p.put(d) != 1) return 50;
+    if (g(d) != 2) return 51;
+    if (h(s) != 3) return 59;
+    if (k(n) != 4) return 60;
+    if (!__is_nothrow_constructible(G, G)) return 61;  // namespace alias
+    if (!__is_assignable(G&, int)) return 62;
+    if (m(1) != 5) return 63;
+    return 42;
+}
