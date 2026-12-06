@@ -1,0 +1,91 @@
+// #2425: a nothrow / trivial trait asks its question of the function
+// overload resolution SELECTS ([meta.unary.prop]: is_nothrow_assignable
+// is "is_assignable and the assignment is known not to throw",
+// [except.spec]/13), never of every viable one, and never by dropping a
+// candidate before the ranking:
+// - `S&` from `S&&` selects the move assignment, even when the copy
+//   assignment (which an rvalue also binds) may throw — the shape of
+//   std::map / std::set, whose move assignment is noexcept and whose copy
+//   assignment is not;
+// - a throwing best match is not replaced by a worse nothrow one
+//   (`Q& operator=(int) noexcept(false)` beside `operator=(long) noexcept`,
+//   and the constructor twin `Cr(char)` beside `Cr(int)`);
+// - an `operator=` TEMPLATE takes part, ranked with its deduced arguments
+//   ([temp.deduct.call]), its exception specification decided with them
+//   ([temp.inst]/14), a non-template winning an equal rank
+//   ([over.match.best]/2.4), a deleted or constrained-out template
+//   handled as overload resolution handles it.
+// clang gives 42.
+#include <map>
+#include <set>
+#include <type_traits>
+
+struct S {
+    S& operator=(S&&) noexcept { return *this; }
+    S& operator=(const S&) { return *this; }
+};
+struct T { T& operator=(T&&) noexcept(false) { return *this; } };
+struct Q {
+    Q& operator=(int) noexcept(false) { return *this; }
+    Q& operator=(long) noexcept { return *this; }
+};
+struct Cr { Cr(char) noexcept(false) {} Cr(int) noexcept {} };
+struct V {
+    long x = 0;
+    template<class U> V& operator=(U&& u) noexcept(__is_nothrow_constructible(long, U)) {
+        x = u;
+        return *this;
+    }
+};
+struct Thr { operator long() const { throw 1; } };
+struct R { template<class U> R& operator=(U) noexcept(sizeof(U) == 4) { return *this; } };
+struct Tb {
+    Tb& operator=(long) noexcept { return *this; }
+    template<class U> Tb& operator=(U) noexcept(false) { return *this; }
+};
+struct Tn {
+    Tn& operator=(int) noexcept { return *this; }
+    template<class U> Tn& operator=(U) noexcept(false) { return *this; }
+};
+struct Td {
+    Td& operator=(long) noexcept { return *this; }
+    template<class U> Td& operator=(U) = delete;
+};
+struct Tc {
+    template<class U> requires (sizeof(U) == 4) Tc& operator=(U) noexcept { return *this; }
+    Tc& operator=(double) noexcept(false) { return *this; }
+};
+
+int main() {
+    if (!__is_nothrow_assignable(S&, S&&)) return 50;        // the move assignment
+    if (__is_nothrow_assignable(S&, const S&)) return 51;    // the copy assignment
+    if (__is_nothrow_assignable(T&, T&&)) return 52;
+    if (__is_nothrow_assignable(Q&, int)) return 53;         // operator=(int) selected
+    if (!__is_nothrow_assignable(Q&, long)) return 54;
+    if (__is_nothrow_constructible(Cr, char)) return 55;     // Cr(char) selected
+    if (!__is_nothrow_constructible(Cr, int)) return 56;
+    if (!__is_assignable(V&, int)) return 57;                // operator= template, U = int
+    if (!__is_nothrow_assignable(V&, int)) return 58;
+    if (__is_nothrow_assignable(V&, Thr)) return 59;         // long from Thr may throw
+    if (!std::is_nothrow_assignable_v<R&, int>) return 60;   // sizeof(int) == 4
+    if (std::is_nothrow_assignable_v<R&, char>) return 61;   // sizeof(char) != 4
+    if (__is_nothrow_assignable(Tb&, int)) return 62;        // the template is the better match
+    if (!__is_nothrow_assignable(Tb&, long)) return 63;      // equal rank: the non-template
+    if (!__is_nothrow_assignable(Tn&, int)) return 64;
+    if (__is_assignable(Td&, int)) return 65;                // a deleted template selected
+    if (!__is_assignable(Td&, long)) return 66;
+    if (!__is_nothrow_assignable(Tc&, int)) return 67;       // the constrained template
+    if (__is_nothrow_assignable(Tc&, char)) return 68;       // constrained out: operator=(double)
+    if (!std::is_nothrow_move_assignable_v<std::map<int, int>>) return 69;
+    if (!std::is_nothrow_move_assignable_v<std::set<int>>) return 70;
+    if (!std::is_nothrow_move_assignable_v<std::multimap<int, int>>) return 71;
+    if (!std::is_nothrow_move_assignable_v<std::multiset<int>>) return 72;
+    if (std::is_nothrow_copy_assignable_v<std::map<int, int>>) return 73;
+    V v;
+    v = 3;
+    std::map<int, int> a, b;
+    a[1] = 2;
+    b = static_cast<std::map<int, int>&&>(a);
+    if (v.x != 3 || b.size() != 1) return 74;
+    return 42;
+}
