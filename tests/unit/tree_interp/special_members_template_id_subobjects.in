@@ -1,0 +1,69 @@
+// #2902 / #2903 / #2908: the special-member analysis behind the class
+// traits sees a subobject whose class is a class template specialisation
+// (a member `UP<int> p;`, a base `: CB<int>`) and a member spelled
+// through `decltype(...)` (`std::nullptr_t` is one). The implicit copy
+// constructor / assignment of a class is deleted when a subobject's is
+// ([class.copy.ctor]/10, [class.copy.assign]/7: a const member too), the
+// implicit move constructor then still moves; a class whose subobjects
+// are all trivially copyable is ([class.prop]/1). clang gives 42.
+template <class T> struct UP {
+    T* p = nullptr;
+    UP() = default;
+    UP(const UP&) = delete;
+    UP(UP&& o) : p(o.p) { o.p = nullptr; }
+};
+template <class T> struct Box { T v; };
+template <class T> struct CB { const T k{}; };
+template <class D> struct Crtp { int tag = 0; };
+
+struct MO  { UP<int> p; };                   // copy deleted, move usable
+struct DB : UP<int> { };
+struct N9 : Box<int> { int z; };             // trivially copyable
+struct BH  { Box<int> b; };                  // copyable, trivially
+struct CD : CB<int> { };                     // assignment deleted by the const base member
+struct CH  { CB<int> m; };                   // the same through a member
+struct C : Crtp<C> { int x; };
+struct NP  { decltype(nullptr) p; };
+struct DI  { decltype(0) a; };
+struct X   { decltype(nullptr) p; const int k = 0; };
+
+// The same through an alias template / an instance's member alias,
+// written inside a class template (the instance spells `ANC<int>`).
+template <class D> struct NC { NC() = default; NC(const NC&) = delete; NC(NC&&) = default;
+                               NC& operator=(const NC&) = delete; };
+template <class T> using ANC = NC<T>;
+template <class T> using AT = Box<T>;
+template <class T> struct Tr { using B = NC<T>; };
+template <class T> struct G5 : AT<T> { };     // trivially copyable
+template <class T> struct G7 : ANC<T> { };    // copy deleted, move usable
+template <class T> struct M7 { ANC<T> n; };
+template <class T> struct M8 { typename Tr<T>::B n; };
+
+int main() {
+    if (__is_constructible(MO, const MO&)) return 50;
+    if (__is_constructible(MO, MO&)) return 51;
+    if (!__is_constructible(MO, MO&&)) return 52;
+    if (__is_constructible(DB, const DB&)) return 53;
+    if (!__is_constructible(DB, DB&&)) return 54;
+    if (__is_convertible(const MO&, MO)) return 55;
+    if (!__is_trivially_copyable(N9)) return 56;
+    if (!__is_trivially_copyable(BH)) return 57;
+    if (!__is_constructible(BH, const BH&)) return 58;
+    if (!__is_assignable(BH&, const BH&)) return 59;
+    if (__is_assignable(CD&, const CD&)) return 60;
+    if (__is_assignable(CH&, const CH&)) return 61;
+    if (__is_assignable(CH&, CH&&)) return 62;
+    if (!__is_constructible(CH, const CH&)) return 63;
+    if (!__is_trivially_copyable(C)) return 64;
+    if (!__is_trivially_copyable(NP)) return 65;
+    if (!__is_trivially_copyable(DI)) return 66;
+    if (__is_assignable(X&, const X&)) return 67;
+    if (!__is_trivially_copyable(G5<int>)) return 68;
+    if (__is_constructible(G7<int>, const G7<int>&)) return 69;
+    if (!__is_constructible(G7<int>, G7<int>&&)) return 70;
+    if (__is_assignable(G7<int>&, const G7<int>&)) return 71;
+    if (__is_constructible(M7<int>, const M7<int>&)) return 72;
+    if (!__is_constructible(M7<int>, M7<int>&&)) return 73;
+    if (__is_constructible(M8<int>, const M8<int>&)) return 74;
+    return 42;
+}

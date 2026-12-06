@@ -183,16 +183,24 @@ ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* c
 // members, access to a subobject's operator, the user-declared special
 // members that suppress or delete an implicit one, and a capturing
 // closure's deleted copy assignment. `known` is false when a base or a
-// member type cannot be analysed (a template-id base, which the scope
-// builder records as the primary template; a `decltype(...)` or
-// `__int128` member); `probe_assign` then reads the implicit operators
-// as declared and usable, the answer from the class's own operators.
+// member type cannot be analysed (a class template specialisation not
+// resolved at all — `pending`, below, then marks it — or a member type
+// with no classification, such as `__int128`, #2304);
+// `probe_assign` then reads the implicit operators as declared and
+// usable, the answer from the class's own operators.
 // The lowering states the same rules over its IR
 // `Class` (ir/lower_collect.cpp `implicit_copy_assign_deleted` and the
 // #1337 deleted-subobject scan); a use of a deleted operator is refused
 // by ir/lower_operators.cpp `refuse_deleted_assign`.
 struct AssignmentOperatorFacts {
     bool known = false;
+    // A subobject is a class template specialisation whose instance is
+    // not materialised (or not found) yet, and this is not the
+    // pipeline's last fold: a trait asked now waits for a later fold
+    // (#2902). The facts are still those of the read the analysis made
+    // (the primary template), for a reader that does not wait. Never
+    // set on the last fold.
+    bool pending = false;
     // No copy assignment is user-declared, so the implicit one exists:
     // `C& operator=(const C&)`, or `C& operator=(C&)` when a subobject's
     // copy assignment takes a non-const reference (/2).
@@ -221,6 +229,7 @@ AssignmentOperatorFacts assignment_operator_facts(const Declaration* cls, Symbol
 // implicit constructors as declared and usable.
 struct ConstructorFacts {
     bool known = false;
+    bool pending = false;   // as `AssignmentOperatorFacts::pending`
     // No copy constructor is user-declared, so the implicit one exists:
     // `C(const C&)`, or `C(C&)` when a subobject's copy constructor
     // takes a non-const reference (/7).

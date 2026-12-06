@@ -1020,7 +1020,24 @@ struct CopyabilityState {
     bool has_member_templates = false;
     std::vector<std::vector<CopyOperationState>> operations = std::vector<std::vector<CopyOperationState>>(5);
     bool known = true;
+    // A subobject's class is a template specialisation whose instance is
+    // not materialised (or not found) yet (#2902). The state reads the
+    // primary template there, or is not `known` when there is none to
+    // read; a trait folded before the pipeline's last fold waits for a
+    // later one instead of answering from it.
+    bool pending = false;
 };
+
+// Does `type` name a class template specialisation (`Box<int>`,
+// `std::unique_ptr<int>`)?
+bool names_template_specialization(const Node& type) {
+    if (type.kind == NodeKind::TemplateId) return true;
+    if (type.kind == NodeKind::QualifiedName && !type.children.empty()) {
+        const Node* last = type.children.back().get();
+        return last && last->kind == NodeKind::TemplateId;
+    }
+    return false;
+}
 
 CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int depth) {
     CopyabilityState result;
@@ -1153,6 +1170,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     const bool union_type = cls->ast_node->keyword_id == KeywordId::Union;
     auto incorporate = [&](const CopyabilityState& sub, bool base, unsigned member_cv) {
         result.known &= sub.known;
+        result.pending |= sub.pending;
         result.assignment_proof_known &= sub.assignment_proof_known && !sub.has_member_templates;
         // Subobject templates may supply an assignment absent from this
         // special-member-only model (e.g. a volatile object's operator=).
@@ -1204,8 +1222,15 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     };
     struct Subobject { CopyabilityState state; bool base; unsigned cv; };
     std::vector<Subobject> subobjects;
-    for (const Declaration* base : cls->bases)
+    // A base written as a template-id is recorded in `bases` as the
+    // primary template (CB-211); its members still name the parameters.
+    // Read the INSTANCE the specifier names, as member lookup does
+    // (overload.cpp `concrete_member_bases`). One not found yet is read
+    // as the primary, as before, and marks the state `pending` (#2902).
+    for (const Declaration* base : concrete_member_bases(cls, st, st.instance_registry())) {
+        if (base && base->template_decl_node) result.pending = true;
         subobjects.push_back({copyability_state(base, st, depth + 1), true, 0});
+    }
     std::vector<DataMember> members;
     collect_data_members(*body, members);
     // [expr.prim.lambda.closure]: a closure type with captures has a
@@ -1221,15 +1246,31 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             for (auto& state : result.operations[index(op)])
                 if (!state.declared) state.eligible = false;
     }
+    // A member type spelled `decltype(e)` — `std::nullptr_t` is one,
+    // through its alias — is the type the one authority answers for it
+    // (`infer_decltype_type`), read on like any other spelling (#2903).
+    // No answer, or one still a `decltype`, leaves the class unknown.
+    std::vector<NodePtr> decltype_answers;
+    const auto member_type = [&](const Node* type) {
+        for (int hops = 0; hops < 8; ++hops) {
+            type = peel_type_alias_chain(type, st, scope, st.instance_registry());
+            if (!type || type->kind != NodeKind::DecltypeExpr) return type;
+            NodePtr answer = infer_decltype_type(*type, st, scope, st.instance_registry());
+            if (!answer || answer->kind == NodeKind::DecltypeExpr) return static_cast<const Node*>(nullptr);
+            decltype_answers.push_back(std::move(answer));
+            type = decltype_answers.back().get();
+        }
+        return static_cast<const Node*>(nullptr);
+    };
     for (const DataMember& member : members) {
         if (!member.decl || member.decl->children.empty()) { result.known = false; continue; }
-        const Node* type = peel_type_alias_chain(member.decl->children[0].get(), st, scope, st.instance_registry());
+        const Node* type = member_type(member.decl->children[0].get());
         bool constant = false, volatile_member = false;
         while (type && (type->kind == NodeKind::QualifiedType || type->kind == NodeKind::ArrayType)
                && !type->children.empty()) {
             constant |= type->kind == NodeKind::QualifiedType && type->keyword_id == KeywordId::Const;
             volatile_member |= type->kind == NodeKind::QualifiedType && type->keyword_id == KeywordId::Volatile;
-            type = peel_type_alias_chain(type->children[0].get(), st, scope, st.instance_registry());
+            type = member_type(type->children[0].get());
         }
         if (!type) { result.known = false; continue; }
         if (type->kind == NodeKind::ReferenceType || (constant && !class_decl_for_type(*type, st, scope, st.instance_registry()))) {
@@ -1250,9 +1291,18 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         // `CopyabilityState` with no operations (no class body), and
         // `incorporate` read the front of its empty lists — a host
         // segfault on `struct S { E e; }` under `__is_trivially_copyable`.
-        const Declaration* sub = class_decl_for_type(*type, st, scope, st.instance_registry());
+        // The instance a template-id names, through an alias template
+        // too (`ANC<T> n;` in an instance, overload.cpp
+        // `class_instance_for_type`).
+        const Declaration* sub = class_instance_for_type(*type, st, scope, st.instance_registry());
         if (sub && sub->ast_node && sub->ast_node->kind == NodeKind::EnumDecl)
             continue;
+        // A primary template standing for a specialisation whose
+        // instance is not found yet is read as before, and marks the
+        // state `pending`; so does a specialisation not resolved at all
+        // (#2902).
+        if (names_template_specialization(*type) && (!sub || sub->template_decl_node))
+            result.pending = true;
         if (sub)
             subobjects.push_back({copyability_state(sub, st, depth + 1), false,
                 (constant ? 1u : 0u) | (volatile_member ? 2u : 0u)});
@@ -1298,7 +1348,7 @@ std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, c
     const Declaration* cls = class_decl_for_type(*t, st, scope, st.instance_registry());
     if (!cls || cls->is_dependent || cls->is_template) return std::nullopt;
     const auto state = copyability_state(cls, st, 0);
-    if (!state.known) return std::nullopt;
+    if (!state.known || (state.pending && !t_final_fold)) return std::nullopt;
     const auto& dtor = state.operations[static_cast<std::size_t>(CopyOperation::Dtor)].front();
     if (!dtor.eligible || !dtor.trivial) return false;
     bool eligible = false;
@@ -4624,16 +4674,22 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // reference shape of the node it is handed.
             std::vector<const Node*> one{
                 from_written ? from_written : args.children[0].get()};
-            return can_construct_type(*to_written, one, st, nullptr,
+            // A subobject not materialised yet waits for a later fold
+            // (#2902), bounded by the last one.
+            bool undecided = false;
+            const bool value = can_construct_type(*to_written, one, st, nullptr,
                                       /*require_trivial=*/false,
                                       /*require_nothrow=*/false,
-                                      /*copy_init=*/true);
+                                      /*copy_init=*/true,
+                                      t_final_fold ? nullptr : &undecided);
+            return undecided ? std::optional<bool>() : std::optional<bool>(value);
         };
         if (types_equal(*from, *to) || same_canonical_type(*from, *to, st.target_info())) {
             if (by_value_class_init && class_shaped(to)) {
                 const ClassFlavour tcf = classify(*to, st, scope);
                 if (tcf.kind != ClassFlavour::Enum) {
-                    return make_bool_lit(same_class_by_value(), call);
+                    const std::optional<bool> value = same_class_by_value();
+                    return value ? make_bool_lit(*value, call) : nullptr;
                 }
             }
             return make_bool_lit(!ref_peeled || ref_direct_ok, call);
@@ -4754,7 +4810,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (by_value_class_init && fd->kind == DeclKind::Type
                 && fd->ast_node
                 && fd->ast_node->kind == NodeKind::ClassDecl) {
-                return make_bool_lit(same_class_by_value(), call);
+                const std::optional<bool> value = same_class_by_value();
+                return value ? make_bool_lit(*value, call) : nullptr;
             }
             return make_bool_lit(!ref_peeled || ref_direct_ok, call);
         }
@@ -4774,7 +4831,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (by_value_class_init && td->kind == DeclKind::Type
                 && td->ast_node
                 && td->ast_node->kind == NodeKind::ClassDecl) {
-                return make_bool_lit(same_class_by_value(), call);
+                const std::optional<bool> value = same_class_by_value();
+                return value ? make_bool_lit(*value, call) : nullptr;
             }
             return make_bool_lit(!ref_peeled || ref_direct_ok, call);
         }
@@ -5478,6 +5536,7 @@ AssignmentOperatorFacts assignment_operator_facts(const Declaration* cls, Symbol
     AssignmentOperatorFacts result;
     if (!cls || cls->is_template || cls->is_dependent) return result;
     const auto state = copyability_state(cls, st, 0);
+    result.pending = state.pending && !t_final_fold;
     if (!state.known) return result;
     const auto index = [](CopyOperation op) { return static_cast<std::size_t>(op); };
     const auto& copies = state.operations[index(CopyOperation::CopyAssign)];
@@ -5501,6 +5560,7 @@ ConstructorFacts constructor_facts(const Declaration* cls, SymbolTable& st) {
     ConstructorFacts result;
     if (!cls || cls->is_template || cls->is_dependent) return result;
     const auto state = copyability_state(cls, st, 0);
+    result.pending = state.pending && !t_final_fold;
     if (!state.known) return result;
     const auto index = [](CopyOperation op) { return static_cast<std::size_t>(op); };
     const auto& copies = state.operations[index(CopyOperation::CopyCtor)];

@@ -10085,6 +10085,27 @@ const Node* verdict_class_body(const Declaration& cls) {
     return nullptr;
 }
 
+}  // namespace
+
+// Declared in overload.h (#2902).
+const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
+        const Scope* scope, const InstanceRegistry* registry) {
+    const Declaration* found = class_decl_for_type(type, st, scope, registry);
+    if (found && !found->template_decl_node) return found;
+    // An alias-template id (`ANC<int>` for `template<class T> using ANC =
+    // NC<T>`) or a member alias of an instance (`Tr<int>::B`) written in
+    // an INSTANCE names the class its alias denotes; read it as if that
+    // had been written (the one reducer, instantiate.h).
+    NodePtr reduced = deep_copy(type);
+    reduce_inferred_alias_ids(reduced, st);
+    if (!reduced || types_equal(*reduced, type)) return found;
+    const Declaration* again = class_decl_for_type(*reduced, st, scope, registry);
+    if (again && !again->template_decl_node) return again;
+    return found;
+}
+
+// Declared in overload.h: also read by the special-member analysis
+// (intrinsics.cpp `copyability_state`, #2902).
 std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
         SymbolTable& st, const InstanceRegistry* registry) {
         std::vector<const Declaration*> out(cd->bases.begin(),
@@ -10112,7 +10133,7 @@ std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
             if (!out[i] || !out[i]->template_decl_node) continue;
             const Node* spec = specs[i];
             if (spec->children.empty() || !spec->children[0]) continue;
-            const Declaration* inst = class_decl_for_type(
+            const Declaration* inst = class_instance_for_type(
                 *spec->children[0], st, inner ? inner : cd->introduced_scope,
                 registry);
             if (inst && inst != cd && !inst->template_decl_node
@@ -10122,6 +10143,8 @@ std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
         }
         return out;
     }
+
+namespace {
 
 // Every base specifier of `cls` resolved to a complete non-template
 // class (`Declaration::bases` silently leaves out the ones it could not
@@ -19592,6 +19615,9 @@ bool probe_construct(const Node& target_type,
                 if (!facts_ready) {
                     facts = semantics::constructor_facts(cls_decl, st);
                     facts_ready = true;
+                    // A subobject's instance is not materialised yet:
+                    // the answer waits for a later fold (#2902).
+                    if (facts.pending && undecided) *undecided = true;
                 }
                 return facts;
             };
@@ -19966,7 +19992,8 @@ bool probe_assign(const Node& target_type,
                    SymbolTable& st,
                    const Scope* scope,
                    bool require_trivial,
-                   bool require_nothrow) {
+                   bool require_nothrow,
+                   bool* undecided = nullptr) {
     const Node* t = unwrap_type_for_probe(&target_type);
     const Node* u = unwrap_type_for_probe(&source_type);
     if (!t || !u) return false;
@@ -20138,14 +20165,18 @@ bool probe_assign(const Node& target_type,
         if (!facts_ready) {
             facts = semantics::assignment_operator_facts(cls_decl, st);
             facts_ready = true;
+            // A subobject's instance is not materialised yet: the answer
+            // waits for a later fold (#2902).
+            if (facts.pending && undecided) *undecided = true;
         }
         return facts;
     };
-    // A class the analysis cannot see through (`known == false`: a base
-    // written as a template-id, which the scope builder records as the
-    // primary template, or a member type it does not classify, such as
-    // `decltype(...)` or `__int128`) keeps its implicit operators
-    // declared and usable, the answer from the class's own operators.
+    // A class the analysis cannot see through (`known == false`: a
+    // subobject whose class template specialisation is not materialised
+    // yet — the trait then waits, `pending` — or a member type it does
+    // not classify, such as `__int128`, #2304) keeps its implicit
+    // operators declared and usable, the answer from the class's own
+    // operators.
     auto settle = [](const ProbeCandidates& cands) {
         return !cands.deleted_wins() && cands.has_usable();
     };
@@ -22403,7 +22434,7 @@ bool can_assign_type(const Node& target_type,
         }
     }
     return probe_assign(*target, *source, st, scope,
-                         require_trivial, require_nothrow);
+                         require_trivial, require_nothrow, undecided);
 }
 
 // Forward decl to refer to the change counter defined inside the

@@ -527,6 +527,22 @@ bool expression_provably_selects_deleted(const Node& expr, SymbolTable& st,
 bool function_is_nothrow(const Node& function, SymbolTable& st,
     const Scope* enclosing_scope, bool* undecided = nullptr);
 
+// The direct bases of class `cd` with every base written as a
+// template-id mapped to its INSTANCE (`Declaration::bases` records the
+// primary template for one, the CB-211 approximation). A base whose
+// instance is not materialised yet stays the primary. Shared by member
+// lookup and the special-member analysis (intrinsics.cpp, #2902).
+std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
+        SymbolTable& st, const InstanceRegistry* registry);
+
+// `class_decl_for_type`, and when that answers nothing or a class
+// template's primary, the same question over the type with its
+// alias-template ids and instance member aliases reduced
+// (`reduce_inferred_alias_ids`): `ANC<int>` names `NC<int>`. The
+// instance when one is materialised; otherwise the first answer.
+const Declaration* class_instance_for_type(const Node& type, SymbolTable& st,
+        const Scope* scope, const InstanceRegistry* registry);
+
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,
