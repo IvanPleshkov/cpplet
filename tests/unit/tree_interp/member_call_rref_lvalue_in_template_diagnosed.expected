@@ -1,0 +1,2 @@
+<unknown>:17:55: error: no matching member function for call to 'f': no candidate can accept the arguments
+<unknown>:19:43: error: no matching member function for call to 'f': no candidate can accept the arguments

@@ -10889,6 +10889,12 @@ std::string verdict_object_spelling(const ObjectArg& object) {
     return s;
 }
 
+static bool instance_member_proven_unviable(
+        const Declaration& d, const std::vector<const Node*>& args,
+        const std::vector<NodePtr>& arg_types, SymbolTable& st,
+        const Scope* scope, std::string* why_out,
+        bool* by_constraint_only);
+
 // refbind S4 (#2273) — the member-call twin of `note_unviable_call`:
 // the receiver's cv and category are KNOWN (`object`), nothing was
 // picked, the ranker refused every candidate, and each refusal is
@@ -10912,19 +10918,39 @@ void note_unviable_member_call(Node& method, std::string_view name,
         return;
     }
     if (probe.arg_types.size() != args.size()) return;
+    // #2906 B2 — an argument's refusal is the proof the operator path
+    // reads too (`instance_member_proven_unviable`): S4's, a proven
+    // lvalue of the class an rvalue-reference parameter refers to
+    // ([over.ics.ref]/3, [dcl.init.ref]/5.4.4), or an unsatisfied
+    // associated constraint ([over.match.viable]/3). Before it, `a.f(b)`
+    // over `f(const W&) requires never<T>` and `f(W&&)` stayed unpinned
+    // and the IR, whose class no longer holds the constrained-out
+    // member, re-picked `f(W&&)` by name and bound it to the lvalue.
     std::vector<std::pair<std::string, std::string>> proven;
+    bool binding_proof = false;
     for (const Declaration* d : fns) {
         if (!d || d->kind != DeclKind::Function || d->is_template) return;
         std::string why;
+        bool by_constraint_only = false;
         if (object_param_rank(*d, object) == kRankIncompat) {
             why = "its implicit object parameter cannot bind "
                   + verdict_object_spelling(object);
-        } else if (!candidate_provably_nonviable(*d, args, probe.arg_types,
-                                                 st, scope, why)) {
+        } else if (!instance_member_proven_unviable(*d, args, probe.arg_types,
+                                                    st, scope, &why,
+                                                    &by_constraint_only)) {
             return;
         }
+        if (!by_constraint_only) binding_proof = true;
         proven.emplace_back(candidate_spelling(*d, st.target_info()), std::move(why));
     }
+    // An instance body whose candidates are refused by their constraints
+    // ALONE stays unstamped: the IR's class holds none of them
+    // (lower_collect drops a constrained-out member), so its by-name
+    // re-pick finds nothing to bind and the call is already a
+    // Placeholder, while a stamp would report a body that is lowered
+    // only because an unfolded discarded `if constexpr` arm calls it
+    // (the h2rv2-c corpus rows).
+    if (!g_record_unviable && !binding_proof) return;
     std::string arg_list;
     if (!verdict_arg_list(args, probe.arg_types, arg_list, st.target_info())) return;
     record_or_stamp_unviable(method, method,
@@ -14420,19 +14446,33 @@ bool operand_is_enum_typed(const Node& expr, SymbolTable& st,
 // ([dcl.init.ref]/5.4.4 — a reference-related initializer of an rvalue
 // reference shall not be an lvalue; no conversion function is
 // considered, /5.3 requires the types to be unrelated). Silence is
-// never "viable".
+// never "viable". #2906 B2 — shared by the operator path
+// (`try_member_operator`) and the explicit member call
+// (`note_unviable_member_call`). `why` receives the reason in words;
+// `by_constraint_only` is set when the associated constraints are the
+// ONLY proof (every argument could bind its parameter).
 static bool instance_member_proven_unviable(
         const Declaration& d, const std::vector<const Node*>& args,
         const std::vector<NodePtr>& arg_types, SymbolTable& st,
-        const Scope* scope) {
-    if (constraints_proven_unsatisfied(d, st, scope)) return true;
+        const Scope* scope, std::string* why_out,
+        bool* by_constraint_only) {
+    if (by_constraint_only) *by_constraint_only = false;
     std::string why;
     if (candidate_provably_nonviable(d, args, arg_types, st, scope, why)) {
+        if (why_out) *why_out = std::move(why);
         return true;
     }
+    auto constraint_proof = [&] {
+        if (!constraints_proven_unsatisfied(d, st, scope)) return false;
+        if (why_out) {
+            *why_out = "its associated constraints are not satisfied";
+        }
+        if (by_constraint_only) *by_constraint_only = true;
+        return true;
+    };
     if (d.kind != DeclKind::Function || d.is_template
         || arg_types.size() != args.size()) {
-        return false;
+        return constraint_proof();
     }
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* pt = param_type_at(d, static_cast<int>(i));
@@ -14453,14 +14493,27 @@ static bool instance_member_proven_unviable(
             || !type_names_class_directly(arg_t)) {
             continue;
         }
-        if (!same_canonical_type(referent, arg_t, st.target_info())) continue;
+        // Reference-related ([dcl.init.ref]/4): the same class, or a
+        // class the argument's class provably derives from.
+        if (!same_canonical_type(referent, arg_t, st.target_info())) {
+            const Declaration* da = class_decl_of_type(arg_t, st, scope);
+            std::unordered_set<const Declaration*> seen;
+            if (!da || !derives_from_spelled_base(da, referent, st, 0, seen)) {
+                continue;
+            }
+        }
         if (arg_category(*args[i], at, st, scope) != refbind::Category::LValue
             || !lvalue_proven_for_verdict(*args[i], st, scope)) {
             continue;
         }
+        if (why_out) {
+            *why_out = "argument " + std::to_string(i + 1)
+                + " is an lvalue, which cannot bind its rvalue reference "
+                  "parameter";
+        }
         return true;
     }
-    return false;
+    return constraint_proof();
 }
 
 // Try a member-operator lookup: if `args[0]` has a class type, look
@@ -15087,7 +15140,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                              && object_param_rank(*d, object) == kRankIncompat)
                             || instance_member_proven_unviable(
                                    *d, explicit_args, member_probe.arg_types,
-                                   st, scope);
+                                   st, scope, nullptr, nullptr);
                         if (refused) {
                             pick = PickResult{};
                             tid_inst = retry_root;

@@ -2604,9 +2604,14 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // no conversion reaches, too many arguments, an object the
         // implicit object parameter cannot bind). Reported only for a
         // body that is actually lowered, and never re-picked by name
-        // (`repick_method_by_score`, the ordinary-lookup pin).
+        // (`repick_method_by_score`, the ordinary-lookup pin). #2906
+        // B2 — inside an `if constexpr` arm only when that arm is
+        // proven taken (`cx_arm_proven_live`): an arm the condition
+        // selects is instantiated, so its call is checked
+        // ([stmt.if]/2), and "inside some `if constexpr`" is no proof
+        // of being discarded.
         if (stamped && stamped->call_proven_unviable
-            && constexpr_if_depth_ == 0) {
+            && cx_arm_proven_live()) {
             std::string name;
             if (stamped->kind == NodeKind::NameRef) {
                 name = std::string(stamped->text);

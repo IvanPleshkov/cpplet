@@ -985,11 +985,17 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
         TypePtr folded_t = nullptr;
         const CxIfFolder folder{module_->target.info,
                                 module_->types.bool_t()};
-        const bool known = cx_if && cond && lowering_error_defers()
+        const bool templated = cx_if && lowering_error_defers();
+        const bool known = templated && cond
             && folder.fold(*cond, folded, folded_t);
+        // #2906 B2 — an unfoldable condition of a templated entity:
+        // either arm may be the discarded one.
+        const bool undecided = templated && !known;
         auto lower_arm = [&](const Node& arm, bool discarded) {
             if (discarded) ++discarded_arm_depth_;
+            if (undecided) ++undecided_cx_arm_depth_;
             IrNodePtr r = lower_stmt(arm);
+            if (undecided) --undecided_cx_arm_depth_;
             if (discarded) --discarded_arm_depth_;
             return r;
         };

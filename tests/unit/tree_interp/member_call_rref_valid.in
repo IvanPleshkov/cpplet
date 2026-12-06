@@ -1,0 +1,38 @@
+// #2906 B2 — the valid twins of member_call_rref_lvalue_diagnosed: an
+// rvalue (prvalue or xvalue) binds the rvalue-reference parameter
+// ([over.ics.ref]/3), a satisfied constraint keeps its candidate viable
+// ([over.match.viable]/3) and wins for an lvalue ([over.match.funcs]),
+// and a call in a discarded `if constexpr` arm of a template is never
+// instantiated ([stmt.if]/2).
+template <class T> constexpr bool never = false;
+template <class T> constexpr bool always = true;
+template <class T> struct W {
+    int moved_from = 0;
+    W() = default;
+    int f(const W& o) requires never<T> { return 1; }
+    int f(W&& o) { o.moved_from = 1; return 2; }
+};
+template <class T> struct V {
+    int g(const V&) requires always<T> { return 3; }
+    int g(V&&) { return 4; }
+};
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+template <class U> int in_discarded_arm(U& a, U& b) {
+    if constexpr (sizeof(U) > 100) return a.f(b);
+    else return 9;
+}
+
+int main() {
+    W<int> a, b;
+    if (a.f(mv(b)) != 2 || b.moved_from != 1) return 50;
+    W<int> c;
+    if (a.f(static_cast<W<int>&&>(c)) != 2 || c.moved_from != 1) return 51;
+    if (a.f(W<int>()) != 2) return 52;
+    V<int> v, w;
+    if (v.g(w) != 3) return 53;
+    if (v.g(V<int>()) != 4) return 54;
+    W<int> e;
+    if (in_discarded_arm(a, e) != 9 || e.moved_from != 0) return 55;
+    return 42;
+}

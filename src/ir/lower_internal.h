@@ -6086,6 +6086,17 @@ private:
     // lower_stmt.cpp) that selects the other arm. An unfoldable
     // condition, or one outside a templated entity, leaves it untouched.
     int discarded_arm_depth_ = 0;
+    // #2906 B2 — > 0 while lowering either arm of an `if constexpr` of
+    // instance code whose lowered condition does NOT fold: the arm may
+    // be discarded or taken.
+    int undecided_cx_arm_depth_ = 0;
+    // Is the code being lowered now proven to be instantiated, as far
+    // as `if constexpr` goes? False inside a proven-discarded arm and
+    // inside an arm of an unfoldable condition; true in a taken arm and
+    // outside every `if constexpr` arm of instance code ([stmt.if]/2).
+    bool cx_arm_proven_live() const {
+        return discarded_arm_depth_ == 0 && undecided_cx_arm_depth_ == 0;
+    }
     // The global whose initialiser `lower_global_initializers` is
     // lowering (an initializer-list backing array inherits its
     // `definition_on_use`).

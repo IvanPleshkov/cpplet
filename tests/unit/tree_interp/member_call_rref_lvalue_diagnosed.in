@@ -1,0 +1,36 @@
+// #2906 B2 — an explicit member call whose every candidate is proven not
+// viable is ill-formed ([over.match.funcs], [over.match.viable]/3):
+//   * a candidate whose associated constraints are not satisfied is not
+//     viable ([over.match.viable]/3);
+//   * an rvalue-reference parameter cannot bind an lvalue of its class or
+//     of a class derived from it ([over.ics.ref]/3, [dcl.init.ref]/5.4.4).
+// cpplet left these calls unpinned and the IR, whose class no longer
+// holds the constrained-out member, re-picked `f(W&&)` by name and bound
+// it to the lvalue (moving out of `b`). clang rejects every call below.
+// The template-body twins: member_call_rref_lvalue_in_template_diagnosed.
+template <class T> constexpr bool never = false;
+template <class T> struct W {
+    int moved_from = 0;
+    W() = default;
+    int f(const W& o) requires never<T> { return 1; }
+    int f(W&& o) { o.moved_from = 1; return 2; }
+    W& operator=(const W& o) requires never<T> { return *this; }
+    W& operator=(W&& o) { o.moved_from = 1; return *this; }
+};
+template <class T> struct Only {
+    int h(Only&&) { return 5; }
+};
+struct D : W<int> {};
+struct S { W<int> w; };
+
+int main() {
+    W<int> a, b;
+    W<int>* p = &a;
+    W<int>& r = b;
+    Only<int> o1, o2;
+    D d;
+    S s, t;
+    a.operator=(b);
+    return a.f(b) + p->f(b) + a.f(r) + o1.h(o2) + a.f(d) + s.w.f(t.w)
+         + 50;   // never runs
+}

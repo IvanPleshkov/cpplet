@@ -1,0 +1,26 @@
+// #2906 B2 — the instance-body half of member_call_rref_lvalue_diagnosed
+// (the resolver STAMPS the verdict there and the lowerer reports it for
+// a body it lowers): every candidate of `a.f(b)` is proven not viable
+// ([over.match.funcs], [over.match.viable]/3: a constraint not satisfied;
+// [over.ics.ref]/3: an lvalue cannot bind `W&&`). A call in the arm an
+// `if constexpr` condition SELECTS is instantiated and checked
+// ([stmt.if]/2) — being inside some `if constexpr` proves nothing.
+// clang rejects both calls.
+template <class T> constexpr bool never = false;
+template <class T> struct W {
+    int moved_from = 0;
+    W() = default;
+    int f(const W& o) requires never<T> { return 1; }
+    int f(W&& o) { o.moved_from = 1; return 2; }
+};
+
+template <class U> int in_body(U& a, U& b) { return a.f(b); }
+template <class U> int in_taken_arm(U& a, U& b) {
+    if constexpr (sizeof(U) > 0) return a.f(b);
+    else return 7;
+}
+
+int main() {
+    W<int> a, b;
+    return in_body(a, b) + in_taken_arm(a, b) + 50;   // never runs
+}
