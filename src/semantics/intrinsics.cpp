@@ -5677,16 +5677,19 @@ ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* c
     ImplicitAssignmentSignatures result;
     if (!cls || cls->is_template || cls->is_dependent) return result;
     const auto state = copyability_state(cls, st, 0);
-    if (!state.known || !state.assignment_proof_known) return result;
+    if (!state.known) return result;
     const auto index = [](CopyOperation op) { return static_cast<std::size_t>(op); };
     const auto& copy = state.operations[index(CopyOperation::CopyAssign)].front();
-    result.known = true;
-    result.copy_present = !copy.declared;
-    result.copy_const = (copy.parameter_cv & 1u) != 0;
-    result.copy_deleted = !copy.eligible;
     bool suppress_move = false;
     for (const auto& overloads : state.operations)
         for (const auto& op : overloads) suppress_move |= op.declared;
+    result.shape_known = true;
+    result.copy_present = !copy.declared;
+    result.copy_const = (copy.parameter_cv & 1u) != 0;
+    result.move_suppressed = suppress_move;
+    if (!state.assignment_proof_known) return result;   // the shape alone (#2839)
+    result.known = true;
+    result.copy_deleted = !copy.eligible;
     const auto& move = state.operations[index(CopyOperation::MoveAssign)].front();
     result.move_present = !suppress_move && move.eligible;
     return result;

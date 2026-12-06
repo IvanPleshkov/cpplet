@@ -14828,6 +14828,15 @@ const Declaration* try_member_operator(SymbolTable& st,
                         out.push_back(d);
                     }
                 }
+                // #2839 — every class declares a copy assignment
+                // operator, implicitly when the user declares none
+                // ([class.copy.assign]/2), so lookup of `operator=` in a
+                // class always stops there and hides every base
+                // `operator=`, a template included ([class.member.lookup],
+                // [class.copy.assign]/8). A base's assignment reaches the
+                // derived class only through a using-declaration, which
+                // the class's own set above already holds.
+                if (name == "operator=") continue;
                 for (const Declaration* b : concrete_member_bases(cd, st, active_registry)) {
                     if (b && visited.insert(b).second) next.push_back(b);
                 }
@@ -22279,8 +22288,35 @@ static ImplicitAssignmentPick pick_implicit_assignment_among(const Node& expr,
         const Declaration* rhs_cls = class_decl_for_type(*rhs, st, scope, registry);
         if (!rhs_cls || (rhs_cls != cls && !is_derived_from(rhs_cls, cls))) return {};
     }
-    const auto signatures = semantics::implicit_assignment_signatures(cls, st);
-    if (!signatures.known) return {};
+    auto signatures = semantics::implicit_assignment_signatures(cls, st);
+    // #2839 — the one shape whose implicit pair is DECLARED whatever the
+    // copyability model can prove: the receiver's class declares no
+    // `operator=` of its own, and the competing candidate is a base's,
+    // brought in by a using-declaration. The implicit copy assignment is
+    // then declared ([class.copy.assign]/2), and a base member of the
+    // signature of a copy / move assignment of the derived class is
+    // hidden by it ([namespace.udecl]/4), so it still competes
+    // ([over.match.funcs]: the implicit object parameter is the derived
+    // class's, /4). With no declared candidate at all the pair is the
+    // whole set, by the same paragraph. The model's unknown (a subobject
+    // with an `operator=` template, #2839's `B`) leaves only whether the
+    // implicit members are DELETED unproven (`shape_known`): so whether a
+    // move assignment takes part is tried both ways below, the pick
+    // speaks only when both agree, and it never claims `is_deleted`.
+    bool shapes_unknown = false;
+    if (!signatures.known && signatures.shape_known
+        && (!competing || competing->owning_scope)) {
+        const Scope* cs = class_scope_of(*cls);
+        std::vector<Declaration*> own;
+        if (cs) class_own_member_set(cs, "operator=", own);
+        bool foreign_only = cs && (!competing || competing->owning_scope != cs);
+        for (const Declaration* d : own) {
+            if (!d || d->owning_scope == cs) foreign_only = false;
+        }
+        if (!foreign_only || !signatures.copy_present) return {};
+        shapes_unknown = true;
+    }
+    if (!signatures.known && !shapes_unknown) return {};
     if (!signatures.copy_present && !signatures.move_present)
         return {ImplicitAssignmentPick::None, false, true};
     ObjectArg object;
@@ -22325,25 +22361,52 @@ static ImplicitAssignmentPick pick_implicit_assignment_among(const Node& expr,
         fn->children.push_back(std::move(params));
         return fn;
     };
-    NodePtr copy_ast = signature(false), move_ast = signature(true);
-    Declaration copy, move;
-    copy.kind = move.kind = DeclKind::Function;
-    copy.name = move.name = "operator=";
-    copy.owning_scope = move.owning_scope = const_cast<Scope*>(class_scope_of(*cls));
-    copy.ast_node = copy_ast.get();
-    move.ast_node = move_ast.get();
-    copy.is_deleted = signatures.copy_deleted;
-    std::vector<const Declaration*> candidates;
-    if (competing) candidates.push_back(competing);
-    if (signatures.copy_present) candidates.push_back(&copy);
-    if (signatures.move_present) candidates.push_back(&move);
-    PickProbe probe;
-    const PickResult pick = pick_best(candidates, {expr.children[1].get()}, st, scope,
-                                     nullptr, registry, &probe, &object);
-    if (probe.undecided || probe.ambiguous) return {};
-    if (pick.concrete == &copy) return {ImplicitAssignmentPick::Copy, copy.is_deleted, true};
-    if (pick.concrete == &move) return {ImplicitAssignmentPick::Move, false, true};
-    return {ImplicitAssignmentPick::None, false, true};
+    // One comparison of the declared winner against the implicit pair of
+    // the given shape.
+    auto compare = [&](bool copy_const, bool move_present)
+            -> ImplicitAssignmentPick {
+        signatures.copy_const = copy_const;
+        NodePtr copy_ast = signature(false), move_ast = signature(true);
+        Declaration copy, move;
+        copy.kind = move.kind = DeclKind::Function;
+        copy.name = move.name = "operator=";
+        copy.owning_scope = move.owning_scope = const_cast<Scope*>(class_scope_of(*cls));
+        copy.ast_node = copy_ast.get();
+        move.ast_node = move_ast.get();
+        copy.is_deleted = !shapes_unknown && signatures.copy_deleted;
+        std::vector<const Declaration*> candidates;
+        if (competing) candidates.push_back(competing);
+        if (signatures.copy_present) candidates.push_back(&copy);
+        if (move_present) candidates.push_back(&move);
+        PickProbe probe;
+        const PickResult pick = pick_best(candidates, {expr.children[1].get()}, st, scope,
+                                         nullptr, registry, &probe, &object);
+        if (probe.undecided || probe.ambiguous) return {};
+        if (pick.concrete == &copy) return {ImplicitAssignmentPick::Copy, copy.is_deleted, true};
+        if (pick.concrete == &move) return {ImplicitAssignmentPick::Move, false, true};
+        return {ImplicitAssignmentPick::None, false, true};
+    };
+    if (!shapes_unknown) {
+        return compare(signatures.copy_const, signatures.move_present);
+    }
+    // #2839 — with and without the implicit move assignment the answer
+    // must agree; a split, an undecided or an ambiguous comparison is no
+    // answer. The pick is never "proven" (`known` false).
+    const bool copy_const = signatures.copy_const;
+    ImplicitAssignmentPick first =
+        compare(copy_const, !signatures.move_suppressed);
+    if (!first.known) return {};
+    const bool implicit_wins = first.kind != ImplicitAssignmentPick::None;
+    if (!signatures.move_suppressed) {
+        const ImplicitAssignmentPick r = compare(copy_const, false);
+        if (!r.known
+            || (r.kind != ImplicitAssignmentPick::None) != implicit_wins) {
+            return {};
+        }
+    }
+    first.is_deleted = false;
+    first.known = false;
+    return first;
 }
 
 ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,

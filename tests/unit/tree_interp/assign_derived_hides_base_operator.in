@@ -1,0 +1,81 @@
+// #2839 — every class declares its own copy assignment operator (and,
+// unless suppressed, a move assignment), implicitly when the user declares
+// none ([class.copy.assign]/2, /4). Member lookup of `operator=` in a
+// derived class therefore stops at that class and hides every base
+// `operator=`, a template included ([class.member.lookup],
+// [class.copy.assign]/8): `d = d2` runs D's implicit copy assignment,
+// which copies the base subobject with B's own copy assignment (the
+// template ties with it and loses as a template, [over.match.best]/2.4).
+// A using-declaration brings the base's operators back
+// ([namespace.udecl]/4), but the derived class's implicit copy / move
+// assignment stays a candidate ([over.match.funcs]) and still wins for a
+// D operand; other operands reach the base template.
+int tmpl = 0, nont = 0;
+struct B {
+    int m = 0;
+    template <class T> long operator=(const T&) { ++tmpl; return 8; }
+};
+struct F {
+    int m = 0;
+    template <class T> long operator=(T&&) { ++tmpl; return 8; }
+};
+struct N {
+    int m = 0;
+    N& operator=(const N& o) { ++nont; m = o.m; return *this; }
+};
+struct D : B { int k = 0; };
+struct DU : B { using B::operator=; };
+struct DF : F { using F::operator=; };
+struct DN : N { using N::operator=; int k = 0; };
+struct M : B {};
+struct DD : M {};
+template <class X> struct DT : B { using B::operator=; };
+
+int main() {
+    D d, d2;
+    d2.m = 5; d2.k = 6;
+    d = d2;                                   // D's implicit copy
+    if (tmpl != 0) return 50;
+    if (d.m != 5 || d.k != 6) return 51;
+    D d3;
+    d3.m = 7;
+    d = static_cast<D&&>(d3);                 // D's implicit move
+    if (tmpl != 0 || d.m != 7) return 52;
+    if (!__is_same(decltype(d = d2), D&)) return 53;
+
+    DU u, u2;
+    u2.m = 5;
+    u = u2;                                   // still DU's implicit copy
+    if (tmpl != 0 || u.m != 5) return 54;
+    u = 3;                                    // the using-declared template
+    if (tmpl != 1) return 55;
+    if (!__is_same(decltype(u = u2), DU&)) return 56;
+    u2.m = 9;
+    u = static_cast<DU&&>(u2);
+    if (tmpl != 1 || u.m != 9) return 57;
+
+    DF f, f2;                                 // a forwarding template binds
+    f = f2;                                   // `DF&`, better than `const DF&`
+    if (tmpl != 2) return 58;
+
+    DN n, n2;
+    n2.m = 5; n2.k = 6;
+    n = n2;                                   // DN's implicit copy, not N's
+    if (nont != 1 || n.m != 5 || n.k != 6) return 59;
+    N base; base.m = 7;
+    n = base;                                 // the using-declared N::operator=
+    if (nont != 2 || n.m != 7 || n.k != 6) return 60;
+
+    DD e, e2;                                 // two levels down
+    e2.m = 5;
+    e = e2;
+    if (tmpl != 2 || e.m != 5) return 61;
+
+    DT<int> t, t2;
+    t2.m = 5;
+    t = t2;
+    if (tmpl != 2 || t.m != 5) return 62;
+    t = 1.5;
+    if (tmpl != 3) return 63;
+    return 42;
+}

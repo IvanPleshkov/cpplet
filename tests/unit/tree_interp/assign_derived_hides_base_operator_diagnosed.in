@@ -1,0 +1,28 @@
+// #2839 — the ill-formed twins of assign_derived_hides_base_operator:
+// without a using-declaration every base `operator=` is hidden by the
+// derived class's own copy assignment ([class.member.lookup],
+// [class.copy.assign]/8), so the candidates are D's implicit copy and
+// move assignments alone ([over.match.funcs]), and neither accepts an
+// `int` or a base-class object ([over.match.viable]/3-4). cpplet ran the
+// hidden base operator instead. clang rejects all three lines.
+struct B {
+    int m = 0;
+    template <class T> long operator=(const T&) { return 8; }
+};
+struct N {
+    int m = 0;
+    N& operator=(const N& o) { m = o.m; return *this; }
+};
+struct D : B {};
+struct DN : N {};
+
+int main() {
+    D d;
+    B b;
+    DN dn;
+    N n;
+    d = 3;
+    d = b;
+    dn = n;
+    return 50;   // never runs
+}
