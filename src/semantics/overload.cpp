@@ -9214,6 +9214,60 @@ bool tparam_kinds_match(const Declaration* a, const Declaration* b) {
 // candidate. Distinct overloads that merely share a param-shape
 // (`get` by-index vs by-type) are kept apart by the param-kind and
 // return-type checks.
+// #2954 r2 — a parameter's type as the parameter-type-list holds it
+// ([dcl.fct]/5: top-level cv dropped), with every plain alias that names
+// the WHOLE type hopped through its own pin (`value_category::
+// alias_hop_through_pin`, never a by-name lookup) and the top-level cv
+// the alias carried dropped too: `using CI = const int;` makes `f(CI)`'s
+// list `(int)`. Inner aliases (`const CI*`) are left to the speller.
+static const Node* param_list_type_through_aliases(const Node* n) {
+    for (int hop = 0; n && hop < 16; ++hop) {
+        n = ast_helpers::peel_cv(n);
+        const Node* target = n ? value_category::alias_hop_through_pin(n) : nullptr;
+        if (!target) return n;
+        n = target;
+    }
+    return nullptr;
+}
+
+// #2954 r2 — built from builtin types alone (cv, pointers, references),
+// optionally through plain aliases (`through_aliases`; `using U =
+// unsigned;`, `std::size_t`) hopped through their own pin.
+static bool param_type_builtin_only(const Node* n, bool through_aliases) {
+    for (int hop = 0; n && hop < 16; ++hop) {
+        if (n->kind == NodeKind::BuiltinType) return true;
+        if ((n->kind == NodeKind::QualifiedType || n->kind == NodeKind::PointerType
+             || n->kind == NodeKind::ReferenceType) && n->children.size() == 1) {
+            n = n->children[0].get();
+            continue;
+        }
+        if (through_aliases) {
+            if (const Node* target = value_category::alias_hop_through_pin(n)) {
+                n = target;
+                continue;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+// #2954 r2 — the registry spellings of two builtin-only parameter types
+// reached through aliases, top-level cv dropped: equal spellings are the
+// same type, different ones different types. Null when either is not
+// builtin-only or cannot be spelled.
+static std::optional<bool> builtin_param_types_same(const Node* a, const Node* b,
+                                                    const target::TargetInfo& ti) {
+    const Node* ta = param_list_type_through_aliases(a);
+    const Node* tb = param_list_type_through_aliases(b);
+    if (!ta || !tb || !param_type_builtin_only(ta, true) || !param_type_builtin_only(tb, true))
+        return std::nullopt;
+    std::string sa, sb;
+    if (!canonical::spell(*ta, sa, ti) || !canonical::spell(*tb, sb, ti)
+        || sa.empty() || sb.empty()) return std::nullopt;
+    return sa == sb;
+}
+
 bool function_param_lists_equal(const Declaration* a, const Declaration* b,
                                 const target::TargetInfo* ti = nullptr) {
     if (!a || !b || !a->ast_node || !b->ast_node) return false;
@@ -9333,7 +9387,8 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
         if (!ta || !tb) return false;
         if (!types_equal_modulo_tparams(*ta, *tb, ma, mb)
             && !(ti && !a->is_template && !b->is_template
-                 && same_canonical_type(*ta, *tb, *ti)))
+                 && (same_canonical_type(*ta, *tb, *ti)
+                     || builtin_param_types_same(ta, tb, *ti).value_or(false))))
             return false;
     }
     return true;
@@ -9364,18 +9419,6 @@ bool function_param_lists_provably_differ(const Declaration* a, const Declaratio
                 if (!p || p->kind != NodeKind::ParamDecl) return false;   // `...`, a pack
         return true;
     }
-    auto builtin_only = [](const Node* n) {
-        for (int hop = 0; n && hop < 16; ++hop) {
-            if (n->kind == NodeKind::BuiltinType) return true;
-            if ((n->kind == NodeKind::QualifiedType || n->kind == NodeKind::PointerType
-                 || n->kind == NodeKind::ReferenceType) && n->children.size() == 1) {
-                n = n->children[0].get();
-                continue;
-            }
-            return false;
-        }
-        return false;
-    };
     for (std::size_t i = 0; i < pa->children.size(); ++i) {
         const Node* xa = pa->children[i].get();
         const Node* xb = pb->children[i].get();
@@ -9383,8 +9426,16 @@ bool function_param_lists_provably_differ(const Declaration* a, const Declaratio
             || xa->children.empty() || xb->children.empty()) return false;
         const Node* ta = ast_helpers::peel_cv(xa->children[0].get());
         const Node* tb = ast_helpers::peel_cv(xb->children[0].get());
-        if (builtin_only(ta) && builtin_only(tb) && !same_canonical_type(*ta, *tb, ti))
+        if (!ta || !tb) return false;
+        if (param_type_builtin_only(ta, false) && param_type_builtin_only(tb, false)
+            && !same_canonical_type(*ta, *tb, ti))
             return true;
+        // #2954 — a builtin reached through an alias: the two canonical
+        // spellings differ only for different types. r2: top-level cv is
+        // dropped after every alias hop too ([dcl.fct]/5), so `using CI =
+        // const int;` makes `f(CI)` the list `(int)`, never a proof of
+        // difference against `f(int)`.
+        if (builtin_param_types_same(ta, tb, ti) == false) return true;
     }
     return false;
 }
@@ -19752,6 +19803,12 @@ struct ProbeCandidates {
         bool undecided;
     };
     std::vector<Tied> tied;
+    // #2954 — the deleted candidates at `best_deleted` ([dcl.fct.def.
+    // delete]/2: they take part in overload resolution). When that score
+    // ties `best_usable`, `probe_selected_ok` ranks them WITH `tied`: a
+    // deleted winner or an ambiguity selects nothing usable. Null entries
+    // (an implicit special member) make the tie one `rank` cannot judge.
+    std::vector<const Declaration*> tied_deleted;
 
     void add(int score, bool deleted, bool ok = true, bool undecided = false,
              bool is_template = false, const Declaration* decl = nullptr) {
@@ -19759,8 +19816,10 @@ struct ProbeCandidates {
             if (score < best_deleted) {
                 best_deleted = score;
                 best_deleted_non_template = !is_template;
-            } else if (score == best_deleted && !is_template) {
-                best_deleted_non_template = true;
+                tied_deleted.assign(1, decl);
+            } else if (score == best_deleted) {
+                if (!is_template) best_deleted_non_template = true;
+                tied_deleted.push_back(decl);
             }
             return;
         }
@@ -19798,6 +19857,12 @@ struct ProbeTiePick {
     const Declaration* winner = nullptr;
     bool ambiguous = false;
 };
+//
+// #2954 — the tie is ranked even when its candidates answer alike, and
+// for the plain `__is_constructible` / `__is_assignable` too (every
+// candidate `ok`): an AMBIGUOUS set ([over.match.best]/3) makes the
+// variable definition / assignment the trait tests ill-formed, so the
+// answer is false whatever the tied candidates would have said.
 template <class Rank>
 bool probe_selected_ok(const ProbeCandidates& cands, Rank&& rank, bool* undecided) {
     const auto& tied = cands.tied;
@@ -19807,13 +19872,22 @@ bool probe_selected_ok(const ProbeCandidates& cands, Rank&& rank, bool* undecide
         if (e.ok != tied.front().ok || e.undecided != tied.front().undecided) alike = false;
         if (!e.decl) all_declared = false;
     }
-    if (tied.empty() || alike) {
-        if (cands.best_undecided && undecided) *undecided = true;
-        return cands.best_ok;
+    // A deleted candidate scored alike joins the ranking (`Del(long) =
+    // delete` beside `Del(unsigned)` for an `int`: ambiguous, so the
+    // definition is ill-formed — [over.match.best]/3, [dcl.fct.def.
+    // delete]/2).
+    const bool deleted_tie = cands.best_deleted == cands.best_usable
+        && !cands.tied_deleted.empty();
+    for (const Declaration* d : cands.tied_deleted) {
+        if (deleted_tie && !d) all_declared = false;
     }
-    if (all_declared) {
+    const std::size_t ranked = tied.size() + (deleted_tie ? cands.tied_deleted.size() : 0);
+    if (ranked > 1 && all_declared) {
         std::vector<const Declaration*> decls;
         for (const auto& e : tied) decls.push_back(e.decl);
+        if (deleted_tie) {
+            for (const Declaration* d : cands.tied_deleted) decls.push_back(d);
+        }
         const ProbeTiePick pick = rank(decls);
         for (const auto& e : tied) {
             if (pick.winner && e.decl == pick.winner) {
@@ -19821,7 +19895,12 @@ bool probe_selected_ok(const ProbeCandidates& cands, Rank&& rank, bool* undecide
                 return e.ok;
             }
         }
+        if (pick.winner && pick.winner->is_deleted) return false;
         if (pick.ambiguous) return false;
+    }
+    if (tied.empty() || alike) {
+        if (cands.best_undecided && undecided) *undecided = true;
+        return cands.best_ok;
     }
     bool any_ok = false, any_undecided = false;
     for (const auto& e : tied) {
@@ -19830,6 +19909,162 @@ bool probe_selected_ok(const ProbeCandidates& cands, Rank&& rank, bool* undecide
     }
     if (!any_ok && any_undecided && undecided) *undecided = true;
     return any_ok;
+}
+
+// #2954 r3 — the class a class-shaped parameter type names, compared
+// by IDENTITY: cv at every level and the pointer / reference structure
+// must agree, and the leaves must resolve — each from its own
+// declaration's scope — to ONE class. `B` written in `D(const B&)` and
+// the injected-class-name `B` in `B(const B&)` are spelled from
+// different scopes, so no spelling comparison can equate them.
+//
+// A class template's injected-class-name, read from inside the primary
+// (`TB(const TB&)` in `template<class T> struct TB`), resolves to the
+// primary; in a constructor `cls` inherits from a specialization of
+// that template it denotes the specialization — the base of `cls`
+// whose base-specifier names the primary ([temp.local]/1).
+static const Declaration* injected_name_class(const Declaration* d, const Node& leaf,
+                                              const Scope* scope, const Declaration& cls,
+                                              SymbolTable& st) {
+    if (!d || !d->template_decl_node) return d;
+    if (leaf.kind != NodeKind::NameRef || !scope || scope->owning_decl != d) return d;
+    const std::vector<const Declaration*> concrete =
+        concrete_member_bases(&cls, st, st.instance_registry());
+    if (concrete.size() != cls.bases.size()) return d;
+    const Declaration* found = nullptr;
+    for (std::size_t i = 0; i < concrete.size(); ++i)
+        if (cls.bases[i] == d && concrete[i] && !concrete[i]->template_decl_node) {
+            if (found && found != concrete[i]) return d;
+            found = concrete[i];
+        }
+    return found ? found : d;
+}
+
+static bool param_types_same_class(const Node* a, const Scope* sa,
+                                   const Node* b, const Scope* sb,
+                                   const Declaration& cls, SymbolTable& st) {
+    auto take_cv = [](const Node*& n, unsigned& cv) {
+        while (n && n->kind == NodeKind::QualifiedType && n->children.size() == 1) {
+            if (n->keyword_id == KeywordId::Const) cv |= 1u;
+            else if (n->keyword_id == KeywordId::Volatile) cv |= 2u;
+            else return false;
+            n = n->children[0].get();
+        }
+        return n != nullptr;
+    };
+    for (int hop = 0; hop < 16; ++hop) {
+        unsigned ca = 0, cb = 0;
+        if (!take_cv(a, ca) || !take_cv(b, cb) || ca != cb) return false;
+        const bool ia = a->kind == NodeKind::PointerType || a->kind == NodeKind::ReferenceType;
+        const bool ib = b->kind == NodeKind::PointerType || b->kind == NodeKind::ReferenceType;
+        if (ia || ib) {
+            if (a->kind != b->kind || a->children.size() != 1 || b->children.size() != 1)
+                return false;
+            if (a->kind == NodeKind::ReferenceType && a->punct_id != b->punct_id) return false;
+            a = a->children[0].get();
+            b = b->children[0].get();
+            continue;
+        }
+        const Declaration* da = injected_name_class(
+            class_instance_for_type(*a, st, sa, st.instance_registry()), *a, sa, cls, st);
+        const Declaration* db = injected_name_class(
+            class_instance_for_type(*b, st, sb, st.instance_registry()), *b, sb, cls, st);
+        return da && da == db && !da->template_decl_node;
+    }
+    return false;
+}
+
+// Is `p` the class `c` or one of its bases (transitively)?
+static bool class_is_or_base_of(const Declaration* p, const Declaration* c, SymbolTable& st,
+                                int depth = 0) {
+    if (!p || !c || depth > 16) return false;
+    if (p == c) return true;
+    for (const Declaration* base : concrete_member_bases(c, st, st.instance_registry()))
+        if (class_is_or_base_of(p, base, st, depth + 1)) return true;
+    return false;
+}
+
+// #2954 r2 — [namespace.udecl]/14: a constructor a using-declarator
+// inherits is hidden by a constructor of the class itself with the same
+// parameter-type-list (top-level cv dropped, [dcl.fct]/5; an alias
+// hopped through its own pin). Without this, `struct D : B { using
+// B::B; D(int); }` ties `B(int)` and `D(int)` for an `int`, and the
+// probe's ranker — which has no [over.match.best]/2.7 — reads the tie
+// as an ambiguity. Only non-template pairs whose every parameter is
+// PROVED the same type are dropped; anything else stays a candidate.
+// r3: a class-typed parameter is proved the same by the class it
+// resolves to (`param_types_same_class`), and [over.match.funcs]/9 is
+// applied too.
+void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
+                                        const Declaration& cls, SymbolTable& st,
+                                        std::size_t arg_count) {
+    const target::TargetInfo& ti = st.target_info();
+    const Scope* body = cls.introduced_scope;
+    if (body && body->kind == ScopeKind::TemplateParams)
+        for (const Scope* child : body->children)
+            if (child && child->kind == ScopeKind::Class) { body = child; break; }
+    if (!body) return;
+    auto plain_params = [](const Declaration& d) {
+        const Node* n = d.ast_node;
+        if (!n || (n->kind != NodeKind::CtorDef && n->kind != NodeKind::CtorDecl)
+            || n->children.size() < 2 || !n->children[1]
+            || n->children[1]->kind != NodeKind::ParamList) return false;
+        for (const auto& p : n->children[1]->children)
+            if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty())
+                return false;
+        return true;
+    };
+    auto same_list = [&](const Declaration& a, const Declaration& b) {
+        const std::size_t n = ctor_param_count(a);
+        if (n != ctor_param_count(b)) return false;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Node* ta = ast_helpers::peel_cv(ctor_param_type_at(a, i));
+            const Node* tb = ast_helpers::peel_cv(ctor_param_type_at(b, i));
+            if (!ta || !tb) return false;
+            if (!same_canonical_type(*ta, *tb, ti)
+                && !builtin_param_types_same(ta, tb, ti).value_or(false)
+                && !param_types_same_class(ta, a.owning_scope, tb, b.owning_scope, cls, st))
+                return false;
+        }
+        return true;
+    };
+    // #2954 r3 — [over.match.funcs.general]/9: an inherited constructor
+    // whose first parameter is "reference to cv P" is no candidate for a
+    // ONE-argument initialization of the derived class when its own class
+    // C is reference-related to P and P to the derived class
+    // ([dcl.init.ref]/4: T1 is reference-related to T2 when it is T2 or a
+    // base of it) — P is C, or derived from C and the derived class or one
+    // of its bases: the inherited copy / move constructor above all. A
+    // constructor from a BASE of C stays.
+    auto excluded_one_argument = [&](const Declaration& d) {
+        if (arg_count != 1 || !d.owning_scope || d.owning_scope->kind != ScopeKind::Class)
+            return false;
+        const Declaration* c = d.owning_scope->owning_decl;
+        const Node* first = ctor_param_type_at(d, 0);
+        first = ast_helpers::peel_cv(first);
+        if (!c || !first || first->kind != NodeKind::ReferenceType || first->children.size() != 1)
+            return false;
+        const Node* referent = ast_helpers::peel_cv(first->children[0].get());
+        if (!referent) return false;
+        const Declaration* p = class_instance_for_type(*referent, st, d.owning_scope,
+                                                       st.instance_registry());
+        if (!p) return false;
+        // The injected-class-name of a class template names C itself.
+        if (p == c && p->template_decl_node)
+            return referent->kind == NodeKind::NameRef;
+        return !p->template_decl_node && !c->template_decl_node
+            && class_is_or_base_of(c, p, st) && class_is_or_base_of(p, &cls, st);
+    };
+    std::vector<const Declaration*> own;
+    for (const Declaration* d : ctors)
+        if (d && d->owning_scope == body && !d->is_template && plain_params(*d)) own.push_back(d);
+    ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+        if (!d || d->owning_scope == body || d->is_template || !plain_params(*d)) return false;
+        if (excluded_one_argument(*d)) return true;
+        for (const Declaration* o : own)
+            if (same_list(*o, *d)) return true;
+        return false;
+    }), ctors.end());
 }
 
 // Try `T(args...)` constructibility. Built-in / pointer / reference
@@ -20011,6 +20246,7 @@ bool probe_construct(const Node& target_type,
     // their constructors retain the injected class name (tuple). Read
     // the constructor set by declaration kind, as ordinary overloads do.
     auto ctor_set = class_constructor_candidates(*cls_decl);
+    drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size());
     const auto* ctors = &ctor_set;
 
     // Implicit copy / move ctor: a single argument of the same class
@@ -20495,7 +20731,6 @@ bool probe_construct(const Node& target_type,
     }
     if (cands.deleted_wins()) return false;
     if (cands.has_usable()) {
-        if (!require_trivial && !require_nothrow) return true;
         // #2425 r2 — the constructor `T(declval<Args>()...)` selects
         // among the tied best, by the ranker a call runs (`C(int&&)`
         // over `C(const int&)` for an xvalue, [over.ics.rank]/3.2.3).
@@ -20894,7 +21129,6 @@ bool probe_assign(const Node& target_type,
                              bm < 0 ? -1 : kRankExact + bm);
             }
             if (!settle(same_cls)) return false;
-            if (!require_trivial && !require_nothrow) return true;
             return probe_selected_ok(same_cls, rank_assign, undecided);
         }
     }
@@ -21005,7 +21239,6 @@ bool probe_assign(const Node& target_type,
         }
     }
     if (!settle(cands)) return false;
-    if (!require_trivial && !require_nothrow) return true;
     return probe_selected_ok(cands, rank_assign, undecided);
 }
 
