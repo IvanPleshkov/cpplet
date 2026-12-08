@@ -1,0 +1,29 @@
+// #1888 (residue) — a call through a `std::function` STATIC DATA MEMBER of
+// a class-template specialization (`ns::R<int>::cb(5)`), the shape of the
+// `g_frame_dump` hook moved into a class template. The qualifier is a
+// template-id, so the receiver walk has to name the INSTANCE (each one
+// owns its own `cb`) instead of looking the head up by name.
+#include <functional>
+
+namespace ns {
+template<class T> struct R {
+    static std::function<int(int)> cb;
+    static int run(int x) { return cb ? cb(x) : -1; }
+};
+}
+template<class T> std::function<int(int)> ns::R<T>::cb;
+using RL = ns::R<long>;
+
+int main() {
+    ns::R<int>::cb = [](int x) { return x * 3; };
+    if (ns::R<int>::cb(5) != 15) return 50;
+    if (!ns::R<int>::cb) return 51;
+    if (ns::R<long>::cb) return 52;             // another instance's object
+    if (ns::R<long>::run(4) != -1) return 53;
+    int k = 2;
+    RL::cb = [k](int x) { return x + k; };
+    if (RL::cb(40) != 42) return 54;
+    if (ns::R<long>::run(1) != 3) return 55;
+    if (ns::R<int>::run(1) != 3) return 56;
+    return 42;
+}

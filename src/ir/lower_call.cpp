@@ -2548,6 +2548,7 @@ void Lowerer::find_qualified_receiver(const Node& callee,
     // first scope along the parent chain that contains
     // a direct match for the first NameRef.
     Scope* cur = nullptr;
+    std::size_t first_component = 0;
     if (!callee.children.empty()
         && callee.children.front()
         && callee.children.front()->kind == NodeKind::NameRef) {
@@ -2563,8 +2564,23 @@ void Lowerer::find_qualified_receiver(const Node& callee,
         if (!cur) {
             cur = const_cast<Scope*>(&st_.root());
         }
+    } else if (callee.children.size() >= 2 && callee.children.front()
+               && callee.children.front()->kind == NodeKind::TemplateId) {
+        // #1888 — a class-template SPECIALIZATION head: `TS<int>::fn()`,
+        // `ns::TS<int>::fn()` (the namespace path sits inside the
+        // TemplateId). A TemplateId has no name to `find_direct`, and
+        // the declaration a by-name walk would reach is the PRIMARY's
+        // member, which owns no storage — each instance files its own
+        // static data members (`collect_static_data_members`). Name the
+        // instance the way every other TemplateId qualifier does
+        // (`class_for_qualifier`, #581 / #926) and walk on from ITS
+        // scope, whose `fn` is the instance's GlobalVar.
+        if (Class* cls = class_for_qualifier(*callee.children.front())) {
+            if (cls->ast_back) cur = st_.scope_for(cls->ast_back);
+        }
+        first_component = 1;
     }
-    for (std::size_t i = 0; i + 1 < callee.children.size(); ++i) {
+    for (std::size_t i = first_component; cur && i + 1 < callee.children.size(); ++i) {
         const Node* c = callee.children[i].get();
         if (!c || c->kind != NodeKind::NameRef) {
             cur = nullptr;
@@ -2577,6 +2593,21 @@ void Lowerer::find_qualified_receiver(const Node& callee,
             if (cand && cand->introduced_scope) {
                 next = cand->introduced_scope;
                 break;
+            }
+        }
+        if (!next) {
+            // #1888 — a component that names a class through an ALIAS
+            // (`using A = TS<int>; A::fn()`): the alias introduces no
+            // scope, the class it denotes does. Lower the component as
+            // a type in the scope the walk stands in — the bootstrap
+            // `lower_qualified_name` uses for the same qualifier.
+            Scope* saved_scope = current_scope_;
+            current_scope_ = cur;
+            TypePtr t = lower_type(*c);
+            current_scope_ = saved_scope;
+            if (t && t->kind == TypeKind::Struct && t->class_def
+                && t->class_def->ast_back) {
+                next = st_.scope_for(t->class_def->ast_back);
             }
         }
         if (!next) { cur = nullptr; break; }
