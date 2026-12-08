@@ -9987,8 +9987,24 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
             auto it = cand.find(n.children[0]->text);
             if (it != cand.end() && it->second->ast_node == &n) return;
         }
-        if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
-            seen.insert(n.text);
+        if (n.kind == NodeKind::LambdaExpr) {
+            if (!n.text.empty()) seen.insert(n.text);
+            // A lambda-expression lowers to the CONSTRUCTION of its
+            // closure (lower_expr.cpp: one value per capture, the
+            // init-capture initializers evaluated here); its body
+            // runs only as the closure's `operator()`, a copy in the
+            // closure class that this scan reaches on its own (the
+            // class at namespace scope, or the instance of a generic
+            // `operator()`). So the body left in the expression is
+            // not lowered, and a nested lambda in it — the dead
+            // user-code copy `lower_lambdas` leaves behind, still
+            // carrying a tag the per-instance synthesis replaced in
+            // the live copy — must not revive that closure (#1525: a
+            // lambda nested in a generic lambda kept its superseded
+            // closure, whose field is typed by the `auto` parameter,
+            // alive and lowered).
+            if (!n.children.empty() && n.children[0]) scan(*n.children[0]);
+            return;
         }
         for (const auto& c : n.children) {
             if (c) scan(*c);

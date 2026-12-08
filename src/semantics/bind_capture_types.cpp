@@ -1195,6 +1195,46 @@ bool body_uses_this(const Node& n) {
 // skipped and the walk goes on outward. Zero on either side (a node
 // synthesized after the stamp, e.g. an enclosing closure's capture
 // field) means "no position" and the declaration is kept.
+// The Function scope `fn` of an ENCLOSING function, met on the walk
+// outward from a lambda: may the walk go on past it? Two enclosing
+// functions are not a frame boundary for a nested lambda's capture,
+// because what lies beyond them is what that function itself captures
+// ([expr.prim.lambda.capture]/7-8 — a name a nested lambda odr-uses
+// is odr-used by the enclosing lambda's compound statement too, so a
+// `[=]` / `[&]` there captures it in turn):
+//   - a closure's `operator()`, whose class scope holds the enclosing
+//     lambda's own capture fields (the copy of a nested LambdaExpr
+//     `lower_lambdas` left inside that `operator()`) — including the
+//     member-TEMPLATE `operator()` of a generic lambda, whose Function
+//     scope hangs off the template-parameter scope, not the class
+//     (#1525: `[&](auto x) { auto e = [&](int f) { return a + f; }; }`
+//     left `a` uncaptured in `e`);
+//   - a LambdaExpr in user code with a capture-default (#1707). The
+//     user-code copy of a nested lambda is the copy a TEMPLATE
+//     instance builds its per-instance closures from
+//     (instantiate.cpp `synthesize_for_lambda`), and the enclosing
+//     lambda declares only its parameters and its EXPLICIT captures in
+//     its own scope (scope_builder `register_lambda_expr` — found
+//     above, before this check); a name its `[=]` / `[&]` captures
+//     implicitly lives further out, at the enclosing function's local.
+//     Stopping here left the instance's nested closure without the
+//     field: `ambiguous or unresolved name: base`.
+// A lambda with no capture-default captures nothing implicitly, so the
+// name is not reachable from inside it: the walk stops.
+bool enclosing_frame_reaches_outward(const Scope& fn) {
+    const Scope* p = fn.parent;
+    if (scope_pred::is_template_params(p)) p = p->parent;
+    if (is_closure_class_scope(p)) return true;
+    const Node* le = fn.ast_node;
+    if (!le || le->kind != NodeKind::LambdaExpr || le->children.empty()
+        || !le->children[0]
+        || le->children[0]->kind != NodeKind::CaptureList) {
+        return false;
+    }
+    const PunctuatorId dflt = le->children[0]->punct_id;
+    return dflt == PunctuatorId::Assign || dflt == PunctuatorId::Amp;
+}
+
 const Declaration* find_outer_local(std::string_view name,
                                       Scope* start,
                                       std::uint32_t at) {
@@ -1232,12 +1272,12 @@ const Declaration* find_outer_local(std::string_view name,
             }
         }
         // Stop at the next-enclosing function boundary so we don't
-        // leak through nested lambdas — except when that function is
-        // an enclosing closure's `operator()`, whose class scope holds
-        // that lambda's own capture fields (see above).
+        // leak through nested lambdas — except where the enclosing
+        // function's frame still reaches the name
+        // (`enclosing_frame_reaches_outward`).
         if (s->parent && s->kind == ScopeKind::Function
             && s != start
-            && !is_closure_class_scope(s->parent)) return nullptr;
+            && !enclosing_frame_reaches_outward(*s)) return nullptr;
     }
     return nullptr;
 }
