@@ -1,0 +1,61 @@
+// #733 — a captureless lambda initialising a FUNCTION-POINTER member
+// skipped the closure's conversion to its function pointer
+// ([expr.prim.lambda.closure]/8): aggregate-init `Map m{[](int x) {…}};`
+// lowered `Construct __lambda_0` straight into the pointer field, and the
+// default-member-initialiser twin `struct S { int (*fp)() = [] {…}; };`
+// stored the closure object the same way — the field read null and the
+// call trapped "indirect call through null fn-ptr". The aggregate, member
+// assignment and mem-initializer stores are fixed by 0ba67822 (#2300
+// T7d-2a r3, `apply_user_conversion` → `closure_to_fn_ptr_arg`) and
+// pinned by t7d2a_closure_to_fn_ptr_stores; this file pins the issue's
+// own program, the NSDMI twin (plain and in a class template) and the
+// aggregate spellings around them. A GENERIC lambda's conversion is
+// #1419 and is not exercised here.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+
+struct Map { int (*fn)(int); };
+struct S { int (*fp)() = [] { return 42; }; };
+template<class T> struct TS { int (*fp)() = [] { return 43; }; };
+template<class T> struct TMap { T (*fn)(T); };
+struct Two { int k; int (*fn)(int); };
+struct Outer { Two t; int z; };
+struct N { int (*fp)() = [] { return 3; }; int x; };
+
+Map gm{[](int x) { return x * 3; }};
+Map garr[2] = {{[](int x) { return x + 1; }}, {[](int x) { return x + 2; }}};
+
+Map make() { return {[](int x) { return x - 3; }}; }
+
+int main() {
+    Map m{[](int x) { return x * x; }};                    // the issue's shape
+    if (m.fn(5) != 25) return 50;
+
+    S s;                                                   // the NSDMI twin
+    if (s.fp() != 42) return 51;
+    TS<int> ts;                                            // ... in a template
+    if (ts.fp() != 43) return 52;
+    N n1{};                                                // NSDMI under aggregate-init
+    N n2{.x = 1};
+    if (n1.fp() != 3 || n2.fp() != 3 || n2.x != 1) return 53;
+
+    TMap<int> tm{[](int x) { return x + 1; }};             // class-template aggregate
+    if (tm.fn(4) != 5) return 54;
+    Two t{3, [](int x) { return x * 2; }};                 // second member
+    if (t.fn(t.k) != 6) return 55;
+    Outer o{{2, [](int x) { return x - 1; }}, 9};          // nested aggregate
+    if (o.t.fn(10) != 9 || o.z != 9) return 56;
+    Map arr[2] = {{[](int x) { return x; }}, {[](int x) { return -x; }}};
+    if (arr[0].fn(3) + arr[1].fn(3) != 0) return 57;      // array of aggregates
+    Two d{.k = 1, .fn = [](int x) { return x + 100; }};    // designated
+    if (d.fn(1) != 101) return 58;
+    Map cl = {[](int x) { return x * 7; }};                // copy-list-init
+    if (cl.fn(2) != 14) return 59;
+    if (gm.fn(2) != 6) return 60;                          // namespace scope
+    if (garr[0].fn(1) != 2 || garr[1].fn(1) != 3) return 61;
+    if (make().fn(10) != 7) return 62;                     // returned braced list
+    Map* p = new Map{[](int x) { return x + 11; }};        // new-expression
+    int r = p->fn(1);
+    delete p;
+    if (r != 12) return 63;
+    return 42;
+}
