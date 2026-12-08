@@ -7072,6 +7072,118 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         }
         return false;
     };
+    // #1707 — a capture of an ENCLOSING LAMBDA's own entity: one of its
+    // parameters (`[=](T p) { [=] { return p; }; }`) or one of its
+    // init-captures (`[v = base + 1] { [v] { return v; }; }`). Neither
+    // is a parameter of a FuncDef nor a block VarDecl, so the two
+    // searches above miss it, and the primary closure's field — the
+    // fallback — was typed in the TEMPLATE: `T p` gave the instance's
+    // closure a `T` field and every read of it went untyped. The
+    // instance's own LambdaExpr is the source of truth, as the
+    // enclosing function's ParamList is for its parameters: its
+    // ParamList is substituted (`int p`), and an init-capture is
+    // `auto v = e;` ([expr.prim.lambda.capture]/6), deduced from the
+    // initializer where that lambda was written in this instance.
+    // Walked innermost-first along the path to `le`: a block local
+    // declared before the path (the searches above own it) or the
+    // enclosing FuncDef ends the walk with `None`; a simple capture of
+    // the enclosing lambda (`[p]`, `[&p]`) names an entity further out,
+    // so the walk goes on past it.
+    enum class LambdaEntity { None, Typed, Untyped };
+    auto find_enclosing_lambda_entity =
+        [&](std::string_view nm, NodePtr& out_type,
+            Declaration*& out_decl) -> LambdaEntity {
+        auto decl_over = [&](const Node& lambda,
+                             const Node* ast) -> Declaration* {
+            Scope* ls = st.scope_for(&lambda);
+            if (!ls || ls->ast_node != &lambda) return nullptr;
+            if (const auto* found = ls->find_direct(nm)) {
+                for (Declaration* d : *found) {
+                    if (d && d->ast_node == ast) return d;
+                }
+            }
+            return nullptr;
+        };
+        for (std::size_t i = le_path.size(); i-- > 0;) {
+            const Node& node = *le_path[i];
+            if (&node == &le) continue;
+            if (node.kind == NodeKind::FuncDef
+                || node.kind == NodeKind::CtorDef) {
+                return LambdaEntity::None;
+            }
+            if (node.kind == NodeKind::Block) {
+                for (const auto& vd : node.children) {
+                    if (i + 1 < le_path.size()
+                        && vd.get() == le_path[i + 1]) {
+                        break;
+                    }
+                    if (vd && vd->kind == NodeKind::VarDecl
+                        && vd->children.size() >= 2 && vd->children[1]
+                        && vd->children[1]->kind == NodeKind::NameRef
+                        && vd->children[1]->text == nm) {
+                        return LambdaEntity::None;
+                    }
+                }
+                continue;
+            }
+            if (node.kind != NodeKind::LambdaExpr) continue;
+            for (const auto& c : node.children) {
+                if (!c || c->kind != NodeKind::ParamList) continue;
+                for (const auto& pd : c->children) {
+                    if (!pd || pd->kind != NodeKind::ParamDecl
+                        || pd->children.size() < 2 || !pd->children[0]
+                        || !pd->children[1]
+                        || pd->children[1]->kind != NodeKind::NameRef
+                        || pd->children[1]->text != nm) {
+                        continue;
+                    }
+                    out_decl = decl_over(node, pd.get());
+                    const Node& t = *pd->children[0];
+                    if (is_auto_type_node(t) || type_contains_auto_anchor(t)
+                        || tree_has_dependent_name_ref(t)) {
+                        return LambdaEntity::Untyped;
+                    }
+                    out_type = deep_copy(t);
+                    return LambdaEntity::Typed;
+                }
+                break;
+            }
+            if (node.children.empty() || !node.children[0]
+                || node.children[0]->kind != NodeKind::CaptureList) {
+                continue;
+            }
+            for (const auto& cap : node.children[0]->children) {
+                if (!cap || cap->children.size() < 2 || !cap->children[0]
+                    || !cap->children[1]
+                    || cap->punct_id == PunctuatorId::Ellipsis
+                    || cap->children[0]->kind != NodeKind::NameRef
+                    || cap->children[0]->text != nm) {
+                    continue;
+                }
+                out_decl = decl_over(node, cap.get());
+                NodePtr t = infer_type(*cap->children[1], st,
+                                       instance_enclosing_scope(st, root,
+                                                                node));
+                if (t && t->kind == NodeKind::ReferenceType
+                    && !t->children.empty()) {
+                    NodePtr referent = std::move(t->children[0]);
+                    t = std::move(referent);
+                }
+                if (!t || type_contains_auto_anchor(*t)
+                    || tree_has_dependent_name_ref(*t)) {
+                    return LambdaEntity::Untyped;
+                }
+                // `[&v = e]` is `auto& v`: the entity is e's object
+                // (the field shape is the capturing lambda's to pick);
+                // `[v = e]` is `auto v`, a decayed copy.
+                if (!cap->is_pack) t = decay_auto_inference(std::move(t));
+                if (!t) return LambdaEntity::Untyped;
+                out_type = std::move(t);
+                return LambdaEntity::Typed;
+            }
+        }
+        return LambdaEntity::None;
+    };
     // Type slot of the primary closure class's field for `nm`, or
     // nullptr. `lower_lambdas` emits one field per named capture and
     // `bind_capture_types` splices the captured entity's real type in,
@@ -7257,7 +7369,19 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // and still needs the /10 transform; the primary-closure
         // fallback below is already a finished FIELD type.
         bool src_is_entity_type = true;
-        if ((!find_param_in_root(e.name, src_type, src_decl_real)
+        NodePtr lambda_entity_type;
+        const LambdaEntity le_hit = find_enclosing_lambda_entity(
+            e.name, lambda_entity_type, src_decl_real);
+        if (le_hit == LambdaEntity::Typed) {
+            src_type = lambda_entity_type.get();
+        } else if (le_hit == LambdaEntity::Untyped) {
+            // An enclosing lambda's entity the instance cannot type
+            // (a generic lambda's `auto` parameter): no other source
+            // names THIS entity, so only the primary's field is left.
+            src_type = primary_field_type(e.name);
+            if (!src_type) return false;
+            src_is_entity_type = false;
+        } else if ((!find_param_in_root(e.name, src_type, src_decl_real)
              || !src_type)
             && (src_type = nullptr,
                 !find_local_in_root(e.name, src_type, src_decl_real)
