@@ -5855,6 +5855,22 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             arg = placeholder(src, reason);
             return true;
         }
+        // #2949 — a class source in COPY-initialisation whose every
+        // converting constructor is refused by [dcl.init.ref]/5 (the
+        // veto, asked with this argument's category): `Box(M&&)` for a
+        // `const M` xvalue or an `M` lvalue. Ill-formed, and every route
+        // here — the declaration, the `return`, the argument — otherwise
+        // leaves the raw `M` in the `Box` slot. The proof is
+        // `report_no_viable_copy_init`'s (a complete, template-free
+        // constructor set; a source with no conversion function).
+        if (!probe && init_ctx == ConvInit::Copy && !type_unusable(*arg)
+            && source && source->kind == TypeKind::Struct
+            && report_no_viable_copy_init(class_t->class_def, *arg,
+                                          deduce_src, cat, src)) {
+            arg = placeholder(src, "no viable conversion in "
+                                   "copy-initialisation");
+            return true;
+        }
         return false;
     }
     const bool cand_deleted = cand->ast_back && cand->ast_back->is_deleted;
@@ -6094,7 +6110,22 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // address; the pre-D3 `bind_ref`/`to_rvalue` split handed the ctor a
     // bitwise image of the caller's live object, which its mem-init
     // then moved out of (#965 review 1, probe u03).
-    call->children.push_back(pass_arg(std::move(arg), ctor_param_t, src));
+    //
+    // #2949 — which copy/move constructor builds that parameter object
+    // is the ARGUMENT's category, read off the argument expression or
+    // stated by the caller (`cat`), never off the declaration or the
+    // `return` statement a copy-initialisation route hands in as `src`:
+    // there `Box b = static_cast<const M&&>(m);` and `return
+    // static_cast<const M&&>(m);` read as a plain xvalue, so `Box(M)`'s
+    // parameter was MOVE-constructed out of the const `m` ([dcl.init.ref]
+    // /5: `M&&` does not bind a const rvalue, `M(const M&)` does). A
+    // reference parameter keeps `src`: its binding is not this question.
+    const bool byval_class_param = ctor_param_t
+        && ctor_param_t->kind == TypeKind::Struct && ctor_param_t->class_def;
+    call->children.push_back(pass_arg(std::move(arg), ctor_param_t,
+                                      byval_class_param ? deduce_src : src,
+                                      byval_class_param
+                                          ? cat : InitCategory::AsWritten));
     // `basic_string(const CharT*, const Allocator& = Allocator())` is
     // the shape that motivated this: the picker accepts it for a
     // one-argument conversion, so the allocator slot must be filled.

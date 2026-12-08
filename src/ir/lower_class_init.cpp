@@ -5300,7 +5300,9 @@ bool Lowerer::report_no_viable_ctor(Class* cls,
 // Provable when each such constructor is refused by the [dcl.init.ref]/5
 // veto (asked with the operand's category `cat`) or takes an arithmetic
 // parameter from a pointer. Reported once per `site`, deferred like
-// `report_no_viable_ctor`.
+// `report_no_viable_ctor`. #2949 — also for a source of an unrelated or
+// base class with no conversion function (see `class_source` below),
+// asked by `convert_arg_via_ctor` once its pick found nothing.
 bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
                                          const Node& arg_ast, InitCategory cat,
                                          const Node& site) {
@@ -5315,11 +5317,24 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
     if (lowering_template_instance_body()) return false;
     TypePtr at = arg.type;
     if (at->kind == TypeKind::Reference) at = at->pointee;
+    // #2949 — a CLASS source too, when nothing but `cls`'s converting
+    // constructors can convert it: a class other than `cls` and not
+    // derived from it (those reach the copy / move constructor), with no
+    // conversion function of its own, own or inherited, and `cls` with no
+    // constructor template (deduction is not a refusal this loop can
+    // read). `Box b = static_cast<const M&&>(m);` with only `Box(M&&)`.
+    const bool class_source = at && at->kind == TypeKind::Struct
+        && at->class_def && at->class_def != cls
+        && !callable_select::class_is_base_of(cls, at->class_def)
+        && !class_converts_somehow(at->class_def)
+        && !callable_select::class_declares_ctor_template(cls);
     if (!at || (at->kind != TypeKind::Int && at->kind != TypeKind::Float
-                && at->kind != TypeKind::Bool && at->kind != TypeKind::Pointer)) {
+                && at->kind != TypeKind::Bool && at->kind != TypeKind::Pointer
+                && !class_source)) {
         return false;
     }
     const SemanticBindingVeto veto = binding_veto({&arg_ast}, {&arg}, cat);
+    bool refused_by_binding = false;
     for (const Function* m : cls->methods) {
         if (!m || !m->is_constructor || m->owning_class != cls
             || m->is_explicit || !callable_select::ctor_accepts_arity(*m, 1)) {
@@ -5333,16 +5348,25 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
         if (pt && pt->kind == TypeKind::Struct && pt->class_def == cls) {
             continue;   // copy / move: /4, no user-defined conversion
         }
-        if (veto.refuses(*m, 0)) continue;
+        if (veto.refuses(*m, 0)) { refused_by_binding = true; continue; }
         if (at->kind == TypeKind::Pointer && pt
             && (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float)) {
             continue;
         }
         return false;
     }
+    // A class source with NO converting constructor taking its type at all
+    // is the always-on unrelated-class store check's (lower_byval.cpp,
+    // `unrelated_class_store`); this proof speaks only where a constructor
+    // takes the type and [dcl.init.ref]/5 refuses the category.
+    if (class_source && !refused_by_binding) return false;
     deleted_call_reported_.insert(NodeKey{&site});
     std::string msg = "no viable conversion from '";
-    msg += spell_ir_type_for_reason(at);
+    if (class_source) {
+        msg.append(at->class_def->name.data(), at->class_def->name.size());
+    } else {
+        msg += spell_ir_type_for_reason(at);
+    }
     msg += "' to '";
     msg.append(cls->name.data(), cls->name.size());
     msg += "' in copy-initialization: no converting constructor of '";
