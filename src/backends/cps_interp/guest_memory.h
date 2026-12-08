@@ -172,9 +172,11 @@ public:
     void null_member_ptrs(GuestAddr at, TypePtr t, bool only_uninit,
                           const FailFn& fail, bool as_base = false);
     // memcpy / memmove semantics: `n` bytes, init bits and provenance
-    // copied with them; overlap handled as memmove.
+    // copied with them; overlap handled as memmove. #2513 — with
+    // `overlap_ok` false (memcpy) overlapping ranges fail instead: C
+    // 7.24.2.1/2 (through [cstring.syn]) leaves the copy undefined.
     void copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
-              const FailFn& fail);
+              const FailFn& fail, bool overlap_ok = true);
     // memset: `n` bytes of value `byte`, initialised, provenance cleared.
     void fill(GuestAddr dst, std::uint8_t byte, std::uint64_t n,
               const FailFn& fail);

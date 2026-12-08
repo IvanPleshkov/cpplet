@@ -3594,35 +3594,42 @@ private:
             out = sout;
             return true;
         }
-        // #2300 T7a — memmove / memset over guest memory: bytes, init bits
-        // and provenance (std/cstring).
-        if (nm == "__cpplet_memmove" || nm == "__cpplet_memset") {
+        // #2300 T7a — memcpy / memmove / memset over guest memory: bytes,
+        // init bits and provenance (std/cstring). #2513 — memcpy is an
+        // intrinsic of its own, because only memmove may be handed
+        // overlapping ranges (C 7.24.2.1/2 through [cstring.syn]).
+        if (nm == "__cpplet_memmove" || nm == "__cpplet_memcpy"
+            || nm == "__cpplet_memset") {
             out = Value{};
             out.type = fn.return_type;
-            const bool mv = nm == "__cpplet_memmove";
+            const bool cp = nm == "__cpplet_memcpy";
+            const bool mv = cp || nm == "__cpplet_memmove";
+            const char* what = cp ? "memcpy" : mv ? "memmove" : "memset";
             if (args.size() < 3)
                 boom("internal: " + std::string(nm) + " takes (dest, src / byte, count)");
-            const std::int64_t n = to_int(args[2]);
+            // #2513 — the count is a `size_t`: all of its 64 bits are a
+            // magnitude. Read as signed, `(size_t)-1` was a negative
+            // count and the call did nothing; it is a range far past the
+            // object, which the copy / fill below traps.
+            const std::uint64_t n = static_cast<std::uint64_t>(to_int(args[2]));
             const bool dst_b = is_gptr(args[0]);
             const bool src_b = mv ? is_gptr(args[1]) : true;
-            if (n <= 0) return true;
+            if (n == 0) return true;
             if (!to_bool(args[0]) || (mv && !to_bool(args[1])))
-                boom(std::string(mv ? "memcpy / memmove" : "memset")
-                     + " through a null pointer");
+                boom(std::string(what) + " through a null pointer");
             if (!dst_b || !src_b) {
                 // #2300 T7d-4 — every object is bytes (#2298's host-cell
                 // image of a memcpy operand is gone with the cells).
-                boom(std::string(mv ? "memcpy / memmove" : "memset")
-                     + " through a pointer that names no object");
+                boom(std::string(what) + " through a pointer that names no object");
             }
             if (mv)
                 gmem().copy(ir::get<GuestAddr>(args[0].payload),
                            ir::get<GuestAddr>(args[1].payload),
-                           static_cast<std::uint64_t>(n), boom_fail());
+                           n, boom_fail(), /*overlap_ok=*/!cp);
             else
                 gmem().fill(ir::get<GuestAddr>(args[0].payload),
                            static_cast<std::uint8_t>(to_int(args[1]) & 0xff),
-                           static_cast<std::uint64_t>(n), boom_fail());
+                           n, boom_fail());
             return true;
         }
         if (nm == "__cpplet_static_assert_message") {

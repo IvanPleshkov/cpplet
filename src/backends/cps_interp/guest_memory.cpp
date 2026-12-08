@@ -736,10 +736,19 @@ bool GuestMemory::initialised(GuestAddr at, std::uint64_t n, const FailFn& fail)
 }
 
 void GuestMemory::copy(GuestAddr dst, GuestAddr src, std::uint64_t n,
-                       const FailFn& fail) {
+                       const FailFn& fail, bool overlap_ok) {
     if (n == 0) return;
     const mem::Resolved s = resolve(src, n, 1, mem::Access::Read, fail);
     const mem::Resolved d = resolve(dst, n, 1, mem::Access::Write, fail);
+    // Both ranges are inside their blocks here, so overlap is a question
+    // about one block's offsets, asked without an overflowing sum.
+    if (!overlap_ok && s.block == d.block
+        && (d.off <= s.off ? s.off - d.off < n : d.off - s.off < n))
+        fail("memcpy of overlapping ranges: " + std::to_string(n) + " byte"
+             + (n == 1 ? "" : "s") + " from offset " + std::to_string(s.off)
+             + " to offset " + std::to_string(d.off) + " of " + mem::sized(d.block->size)
+             + " " + mem::block_kind_name(d.block->kind)
+             + " allocation (only memmove may overlap: C 7.24.2.1/2)");
     copy_blocks(*d.block, d.off, *s.block, s.off, n);
 }
 

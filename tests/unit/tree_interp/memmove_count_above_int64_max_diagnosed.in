@@ -1,0 +1,17 @@
+// #2513 — memmove's count is a `size_t`: a count of 2^63 is a range far
+// past the 8-byte heap object, undefined. It used to be read as a
+// NEGATIVE signed count and the call did nothing; it traps as a read
+// leaving the source's allocation. (i386: `size_t` is 32 bits, so the
+// count is `(size_t)-1` there — the override golden.)
+#include <cstring>
+#include <cstddef>
+
+int main() {
+    char* src = new char[8]();
+    char dst[8] = {};
+    std::size_t n = sizeof(std::size_t) == 8 ? (std::size_t)1 << (sizeof(std::size_t) * 8 - 1)
+                                             : (std::size_t)-1;
+    std::memmove(dst, src, n);
+    delete[] src;
+    return 42;
+}

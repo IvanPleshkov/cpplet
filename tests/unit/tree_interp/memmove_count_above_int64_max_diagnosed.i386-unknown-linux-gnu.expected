@@ -1,0 +1,3 @@
+cpplet: cps-interp: out-of-bounds read of 4294967295 bytes at offset 0 of an 8-byte new[] allocation (near 29:5)
+  #0 memmove called from 14:5
+  #1 main called from <entry>

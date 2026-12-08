@@ -293,8 +293,9 @@ ParserOptions parser_options(std::FILE* step_trace,
 // (gcc "Other Builtins"; clang "Library Builtins"). ONE table, one row
 // per builtin: its name and its definition, written in C++ over what
 // cpplet already implements — the copying / filling ones over the
-// interpreter's `__cpplet_memmove` / `__cpplet_memset` (the intrinsics
-// std/cstring's `memcpy` / `memmove` / `memset` are), the rest the same
+// interpreter's `__cpplet_memcpy` / `__cpplet_memmove` / `__cpplet_memset`
+// (the intrinsics std/cstring's `memcpy` / `memmove` / `memset` are), the
+// rest the same
 // byte loops as std/cstring's, with the C signatures (`strchr` takes
 // `const char*` and returns `char*`). `run_pipeline` parses the rows a
 // TU NAMES (`library_builtin_prelude`) and puts them in front of the TU's
@@ -304,6 +305,7 @@ struct LibraryBuiltin {
     const char* definition;
 };
 constexpr const char* kLibraryBuiltinSupport =
+    "extern \"C\" void __cpplet_memcpy(void*, const void*, decltype(sizeof 0));\n"
     "extern \"C\" void __cpplet_memmove(void*, const void*, decltype(sizeof 0));\n"
     "extern \"C\" void __cpplet_memset(void*, int, decltype(sizeof 0));\n";
 
@@ -317,7 +319,7 @@ std::string library_builtin_prelude(const std::vector<Token>& tokens) {
     static constexpr LibraryBuiltin kLibraryBuiltins[] = {
         {"__builtin_memcpy",
          "inline void* __builtin_memcpy(void* __d, const void* __s, decltype(sizeof 0) __n)"
-         " { __cpplet_memmove(__d, __s, __n); return __d; }\n"},
+         " { __cpplet_memcpy(__d, __s, __n); return __d; }\n"},
         {"__builtin_memmove",
          "inline void* __builtin_memmove(void* __d, const void* __s, decltype(sizeof 0) __n)"
          " { __cpplet_memmove(__d, __s, __n); return __d; }\n"},

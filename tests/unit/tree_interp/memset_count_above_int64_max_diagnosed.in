@@ -1,0 +1,13 @@
+// #2513 — memset's count is a `size_t`: `(size_t)-1` is a range far past
+// the 8-byte object, undefined (g++ / clang: SIGSEGV). It used to be read
+// as a NEGATIVE signed count and the call did nothing; it traps as a
+// write leaving the allocation. (i386: the same trap, at its 32-bit
+// `size_t` maximum — the override golden.)
+#include <cstring>
+#include <cstddef>
+
+int main() {
+    char buf[8] = {};
+    std::memset(buf, 0, (std::size_t)-1);
+    return 42;
+}

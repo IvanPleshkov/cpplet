@@ -8,8 +8,11 @@
 // §1.2): it copies the bytes together with their init bits and pointer
 // provenance (memmove semantics, so an overlap is fine), and traps a
 // null or dangling operand or a range leaving its allocation. Likewise
-// `__cpplet_memset`. Every object is bytes (#2300 T7e), so there is no
-// other path: the character-loop fallbacks are gone.
+// `__cpplet_memset`, and `__cpplet_memcpy`, which also traps overlapping
+// ranges (C 7.24.2.1/2: only memmove may be given them, #2513). Every
+// object is bytes (#2300 T7e), so there is no other path: the
+// character-loop fallbacks are gone.
+extern "C" void __cpplet_memcpy(void* dest, const void* src, decltype(sizeof 0) count);
 extern "C" void __cpplet_memmove(void* dest, const void* src, decltype(sizeof 0) count);
 extern "C" void __cpplet_memset(void* dest, int ch, decltype(sizeof 0) count);
 
@@ -17,7 +20,7 @@ namespace std {
 
 // https://en.cppreference.com/w/cpp/string/byte/memcpy
 inline void* memcpy(void* dest, const void* src, size_t count) {
-    __cpplet_memmove(dest, src, count);
+    __cpplet_memcpy(dest, src, count);
     return dest;
 }
 // https://en.cppreference.com/w/cpp/string/byte/memmove
