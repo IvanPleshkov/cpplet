@@ -212,7 +212,7 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
                 // (#2124 r3), which it finds again through the same
                 // pick. A reference-returning `operator const int&()`
                 // is no scalar destination to it: the direct call
-                // below, whose lvalue the caller's `decay` reads.
+                // below, which reads its referent (#2529).
                 expr = peel_lvalue_to_rvalue(std::move(expr));
                 return apply_user_conversion(std::move(expr), rt, src,
                                              ConvInit::Direct, nullptr,
@@ -228,8 +228,16 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
             this_addr->type =
                 module_->types.pointer_to(module_->types.struct_of(cls));
             this_addr->children.push_back(std::move(expr));
-            return make_conversion_call(p.fn, cls, std::move(this_addr),
-                                        src);
+            // #2529 — a reference-returning `operator const bool&()`
+            // yields an LVALUE of its referent ([over.match.conv]/1),
+            // and what is converted to `bool` is that object's value
+            // ([conv.lval]). Returned as the call, the `!` / `&&` /
+            // `||` / condition callers applied the built-in operation
+            // to the bound ADDRESS: `!s` read `false` whatever the
+            // referent held, so the pick of the identity conversion
+            // over `operator int()` ran and was then ignored.
+            return referent_value(to_rvalue(make_conversion_call(
+                p.fn, cls, std::move(this_addr), src)));
         }
         // No ordinary conversion function: the pre-r3 by-name step (a
         // filed specialisation the pick skips), then — #2159 — a
