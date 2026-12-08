@@ -1157,6 +1157,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                          && init_n->kind != NodeKind::Block)) {
             return out;
         }
+        // #2383 — a brace-elided list reads as the braced one it means
+        // (`new S[2]{1, 2, 3, 4}`); a count not known here bounds nothing.
+        normalize_brace_elision(
+            *init_n, module_->types.array_of(
+                         elem, count_ir && count_ir->kind == IrKind::IntConst
+                                       && count_ir->int_value > 0
+                                   ? static_cast<std::uint32_t>(count_ir->int_value)
+                                   : 0u));
         std::vector<const Node*> elems;
         for (const auto& c : init_n->children) {
             // The brace list may still be a raw `Block` carrying the

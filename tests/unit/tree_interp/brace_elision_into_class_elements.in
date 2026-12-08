@@ -1,0 +1,73 @@
+// #2383 — [dcl.init.aggr]/16 brace elision into an array of CLASS
+// aggregates: a clause that cannot initialise the element (a scalar, a
+// pointer, a string literal for a pointer member, an object of another
+// class) starts that element's own member list. cpplet handed the bare
+// clause to the element's class initialisation and trapped ("a char*
+// value (not an object) stored into an object of type LB"), at block
+// and at namespace scope; `S a[] = {1, 2, 3, 4}` also took four
+// elements instead of two.
+#include <string>
+
+struct LB { const char* a; const char* b; };
+struct S { int x, y; };
+struct T2 { S s; int z; };
+struct W { S s; int z; };
+struct NS { char n[4]; int k; };
+struct D { int a; int b = 9; };
+struct Q { std::string s; int n; };
+struct In { int a; };
+struct Out { In i; int z; };
+
+LB gflat[2] = {"p", "q", "r", "s"};
+S gs[2] = {1, 2, 3, 4};
+S gu[] = {1, 2, 3, 4, 5};
+T2 gt[2] = {1, 2, 3, 4, 5, 6};
+
+int main() {
+    LB flat[2] = {"p", "q", "r", "s"};
+    if (flat[1].a[0] != 'r' || flat[1].b[0] != 's' || flat[0].b[0] != 'q') return 50;
+    if (gflat[1].a[0] != 'r' || gflat[0].b[0] != 'q') return 51;
+    S a[2] = {1, 2, 3, 4};
+    if (a[1].x != 3 || a[0].y != 2 || a[1].y != 4) return 52;
+    if (gs[1].x != 3 || gs[1].y != 4) return 53;
+    S b[3] = {1, 2, 3};                    // b[1].y and b[2] value-initialised
+    if (b[1].x != 3 || b[1].y != 0 || b[2].x != 0) return 54;
+    S c[2] = {{1, 2}, 3, 4};               // braced, then elided
+    if (c[1].x != 3 || c[1].y != 4) return 55;
+    S su[] = {1, 2, 3};                    // two elements
+    if (sizeof(su) / sizeof(su[0]) != 2 || su[1].x != 3) return 56;
+    if (sizeof(gu) / sizeof(gu[0]) != 3 || gu[2].x != 5 || gu[2].y != 0) return 57;
+    T2 t[2] = {1, 2, 3, 4, 5, 6};          // two levels of elision
+    if (t[1].s.x != 4 || t[1].z != 6 || t[0].z != 3) return 58;
+    if (gt[1].s.y != 5 || gt[0].z != 3) return 59;
+    NS ns[2] = {"ab", 1, "cd", 2};         // a literal for the char array
+    if (ns[1].n[1] != 'd' || ns[1].k != 2) return 60;
+    D d[2] = {1, 2, 3};                    // d[1].b keeps its initializer
+    if (d[0].b != 2 || d[1].a != 3 || d[1].b != 9) return 61;
+    Q q[2] = {"a", 1, "b", 2};             // a class member takes its clause
+    if (q[1].s != "b" || q[1].n != 2 || q[0].s != "a") return 62;
+    int x = 3;
+    S xs[2] = {x, x, x, 7};
+    if (xs[1].y != 7 || xs[0].y != 3) return 63;
+    S s0{1, 2};
+    W ws[2] = {s0, 1, {{3, 4}, 2}};        // an S initialises W::s: no elision
+    if (ws[0].s.y != 2 || ws[0].z != 1 || ws[1].s.x != 3 || ws[1].z != 2) return 64;
+    Out o1{{4}, 5};
+    Out o2{o1};                            // [dcl.init.list]/3.2: a copy
+    if (o2.i.a != 4 || o2.z != 5) return 65;
+    S dz[2] = {{.x = 1, .y = 5}, 3, 4};    // a designated element, then elided
+    if (dz[0].y != 5 || dz[1].x != 3 || dz[1].y != 4) return 66;
+    T2 dt[2] = {{.s = {1, 2}, .z = 3}, 4, 5, 6};
+    if (dt[0].z != 3 || dt[1].s.y != 5 || dt[1].z != 6) return 67;
+    S* ps = new S[2]{1, 2, 3, 4};          // an array new-expression
+    if (ps[1].x != 3 || ps[1].y != 4) return 68;
+    delete[] ps;
+    int n = 3;
+    S* pn = new S[n]{1, 2, 3, 4};          // a count not known statically
+    if (pn[1].y != 4 || pn[2].x != 0) return 69;
+    delete[] pn;
+    T2* pt = new T2{1, 2, 3};
+    if (pt->s.y != 2 || pt->z != 3) return 70;
+    delete pt;
+    return 42;
+}

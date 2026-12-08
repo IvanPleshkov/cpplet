@@ -2118,6 +2118,43 @@ private:
     // does brace elision spread it over `elem`'s elements?
     static bool clause_elides_into(const Node& clause, TypePtr elem);
 
+    // #2383 — [dcl.init.aggr]/16 brace elision into a CLASS
+    // subaggregate (`S a[2] = {1, 2, 3, 4};`, `struct H { int a[2]; int
+    // n; } h{1, 2};`). The array walks above elide into array elements
+    // only; every route that decomposes a class (the value builder
+    // `lower_class_construct`, the block builder
+    // `emit_class_aggregate_assigns`, the namespace-scope / NSDMI array
+    // value) consumes ONE clause per member. So the braces are restored
+    // in the tree instead, once, before any route reads it:
+    // `normalize_brace_elision` regroups `list`'s clauses (the very
+    // nodes, moved — never copies) into the fully braced form it means
+    // against `target` (an array or an aggregate class), recursing into
+    // braced sub-lists. It rewrites only when an elision crosses a
+    // class boundary — into a class element, or into an array member of
+    // a class other than the sole-array-member shape the routes already
+    // elide — and changes nothing when any part is undecidable (a
+    // designator, an untyped clause, a subaggregate with bases or a
+    // union, excess clauses), leaving today's lowering in charge.
+    void normalize_brace_elision(const Node& list, TypePtr target);
+    // The extent of `T a[] = {…}` with brace elision: the number of
+    // elements the list's clauses fill (#2383). 0 when undecidable.
+    std::size_t elided_array_extent(const Node& list, TypePtr elem);
+    struct ElisionGroup {
+        std::size_t index = 0;               // a clause of the list
+        bool synth = false;                  // a group elision opened
+        std::vector<ElisionGroup> kids;      // synth: its clauses;
+                                             // braced leaf: its plan
+    };
+    enum class ElideAnswer { Yes, No, Unsupported };
+    ElideAnswer clause_elides_into_class(const Node& clause, TypePtr elem);
+    bool elision_class_elements(Class* c, std::vector<TypePtr>& out);
+    bool plan_brace_elision(const Node& list, std::size_t& pos,
+                            TypePtr target, bool whole_list,
+                            std::vector<ElisionGroup>& out, bool& needed,
+                            int depth);
+    void apply_brace_elision(Node& list,
+                             const std::vector<ElisionGroup>& plan);
+
     // #1205 — the two emitters of the ONE [dcl.init.string] leg.
     // `is_string_lit_array_init` is their shared gate and
     // `string_lit_array_cells` their shared decoder, so the statement
@@ -6957,6 +6994,11 @@ private:
     // across the (potentially multiple) lowering passes for the
     // same call-site CallExpr node.
     NodeKeySet deleted_call_reported_;
+    // #2383 — the type `clause_elides_into_class`'s speculative probe
+    // found for a clause, so each clause is lowered for it once: the
+    // planner runs at every route entry, and a class prvalue's probe
+    // leaves a dead slot in the frame each time it runs.
+    NodeKeyMap<TypePtr> elision_clause_type_;
     // c3 — the IR type of `std::meta::info`, the type of every `^^X`
     // prvalue ([expr.reflect]); resolved once by
     // `reflection_info_type` (lower_expr.cpp). `info_type_ref_` is

@@ -1,0 +1,54 @@
+// #2383 — [dcl.init.aggr]/16 brace elision into an ARRAY MEMBER of a
+// class aggregate that has other members, or whose elements are classes
+// or arrays: the clauses fill the array member's elements first and the
+// rest go on to the next member. cpplet stored the first clause over the
+// whole array member (trap) or answered a Placeholder; only the
+// class-with-ONE-scalar-array-member shape (`std::array`) elided.
+#include <array>
+
+struct P { int a, b; };
+struct B { P data[2] = {1, 2, 3, 4}; };   // default member initializer
+P g[2] = {1, 2, 3, 4};
+struct S2 { P d[2]; };
+struct Arr { int a[3]; int n = 7; };
+struct Arr2 { int a[3]; int n; };
+struct H { int a[2][2]; };
+struct C { int v; C() : v(11) {} C(int x) : v(x) {} };
+struct HC { C cs[3]; int k; };
+struct G { int a; C cs[2]; };
+struct S { int x, y; };
+int get(S2 s) { return s.d[1].a; }
+Arr2 gar{1, 2, 3, 4};
+H gh = {1, 2, 3, 4};
+
+int main() {
+    B b;
+    if (b.data[1].a != 3 || b.data[0].b != 2) return 50;
+    if (g[1].a != 3 || g[1].b != 4) return 51;
+    S2 s = S2{{1, 2, 3, 4}};
+    if (s.d[1].a != 3) return 52;
+    if (get(S2{{1, 2, 3, 4}}) != 3) return 53;
+    Arr ar{1, 2};                          // a = {1, 2, 0}, n keeps 7
+    if (ar.a[1] != 2 || ar.a[2] != 0 || ar.n != 7) return 54;
+    Arr2 ar2{1, 2, 3, 4};
+    if (ar2.n != 4 || ar2.a[2] != 3) return 55;
+    Arr2 ar3 = {1, 2, 3, 4};
+    if (ar3.n != 4 || ar3.a[0] != 1) return 56;
+    if (gar.n != 4 || gar.a[1] != 2) return 57;
+    H h = {1, 2, 3, 4};
+    if (h.a[1][0] != 3 || h.a[0][1] != 2) return 58;
+    if (gh.a[1][1] != 4) return 59;
+    HC hc = HC{C(4)};                      // C(4) starts cs's element list
+    if (hc.cs[0].v != 4 || hc.cs[1].v != 11 || hc.k != 0) return 60;
+    HC hc2{C(4)};
+    if (hc2.cs[0].v != 4 || hc2.cs[2].v != 11) return 61;
+    G gg = G{1, C(5)};
+    if (gg.cs[0].v != 5 || gg.cs[1].v != 11) return 62;
+    HC hc3{C(4), C(5), C(6), 7};
+    if (hc3.cs[2].v != 6 || hc3.k != 7) return 63;
+    std::array<int, 3> a3{1, 2, 3};        // the shape that always elided
+    if (a3[2] != 3) return 64;
+    std::array<S, 2> as = {1, 2, 3, 4};
+    if (as[1].x != 3 || as[0].y != 2) return 65;
+    return 42;
+}

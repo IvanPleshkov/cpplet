@@ -667,6 +667,10 @@ TypePtr Lowerer::deduced_array_type(const Node& t, const Node* init) {
             elem, static_cast<std::uint32_t>(string_lit_units(module_->target.info, *lit) + 1));
     }
     if (init && init->kind == NodeKind::InitList) {
+        // #2383 — with brace elision into a class element the clauses
+        // are not the elements: `S a[] = {1, 2, 3, 4}` has two.
+        if (std::size_t n = elided_array_extent(*init, elem))
+            return module_->types.array_of(elem, static_cast<std::uint32_t>(n));
         return module_->types.array_of(
             elem, static_cast<std::uint32_t>(init->children.size()));
     }

@@ -4090,6 +4090,9 @@ std::size_t Lowerer::emit_array_elements(IrNode& block, const Node& list,
 
 IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                                      TypePtr arr_type, const Node& src) {
+    // #2383 — a whole list (not the tail of an elided one): restore the
+    // braces an elision into a class element removed.
+    if (pos == 0 && &list == &src) normalize_brace_elision(list, arr_type);
     auto out = make_node(IrKind::Construct, src);
     out->class_ref = nullptr;
     out->type = arr_type;
@@ -5087,6 +5090,9 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // [dcl.init.aggr]/16 — with brace elision into an element that
         // is itself an array (`int n[3][2] = {1, 2, 3};`).
         (void)elem_type;
+        // #2383 — brace elision into a CLASS element first restores the
+        // braces it elided (`S a[2] = {1, 2, 3, 4}`).
+        normalize_brace_elision(init_list, v_ptr->type);
         std::size_t clause_pos = 0;
         const std::size_t reached = emit_array_elements(
             *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
