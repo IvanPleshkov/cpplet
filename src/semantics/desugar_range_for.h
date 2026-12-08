@@ -70,6 +70,34 @@ void desugar_range_for_loops(SymbolTable& st, Node& root);
 // `end(__range_K)` ([stmt.ranged]/1.3, `NodePayload::is_adl_only`).
 void rewrite_array_range_fors(SymbolTable& st, Node& root);
 
+// #2599 — [dcl.array]/3: an array declared with no bound and an
+// initializer (`int t[] = {1, 2};`, `char s[] = "abc";`, `static
+// constexpr E t[] = {{1}, {2}};`) has the COMPLETE type `T[n]`, n the
+// initializer's element count — and every reader of the declaration's
+// type (deduction against `T (&)[N]`, `decltype`, `sizeof`, the traits)
+// must see it. The parser leaves the bound out and the IR lowerer
+// recovered it on its own (`deduced_array_type`), so the front end saw
+// `int[]`: `std::size(t)` deduced no `N`. This pass writes the bound
+// into the declaration's own ArrayType, once, for every variable. A
+// bound is written only when it is provable: a list brace elision may
+// regroup ([dcl.init.aggr]/16 — an aggregate element initialised by an
+// unbraced clause of another type, or a dependent element type) keeps
+// its unknown bound, as does a non-static data member (never
+// complete-able, [class.mem]) and a template pattern's list with a pack
+// expansion. Those two template shapes (`T a[] = {x, y}`, `int a[] =
+// {xs...}`) are completed per instance: `materialize_one` runs the same
+// walk over each substituted body (`complete_array_bounds_in_instance`),
+// where the element type and the list are concrete — except an aggregate
+// class element initialised by unbraced clauses, whose clauses' pins in
+// the copy are still the pattern's (`T a[] = {x, x}` with `T = P`). A
+// declaration left unbounded keeps the IR's own recovery
+// (`Lowerer::deduced_array_type`).
+//
+// Runs after `mark_dependent_names`: an element type's class and a
+// TemplateId head are pinned there.
+void complete_array_bounds(SymbolTable& st, Node& root);
+void complete_array_bounds_in_instance(SymbolTable& st, Node& instance_tree);
+
 // The resolver half of the array case (#2570): a range whose type is
 // only known once instances exist — a member array of a class-template
 // instance, or one reached through a dependent receiver inside a

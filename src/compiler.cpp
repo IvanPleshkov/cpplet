@@ -385,9 +385,7 @@ constexpr LibraryBuiltin kLibraryBuiltins[] = {
 // The definitions of every library builtin `tokens` names, or "" when
 // it names none.
 std::string library_builtin_prelude(const std::vector<Token>& tokens) {
-    // `sizeof` rather than `std::size`: cpplet does not yet deduce the bound
-    // of an array completed by its initializer (#2599).
-    constexpr std::size_t kCount = sizeof kLibraryBuiltins / sizeof kLibraryBuiltins[0];
+    constexpr std::size_t kCount = std::size(kLibraryBuiltins);
     std::vector<bool> named(kCount, false);
     bool any = false;
     for (const Token& t : tokens) {
@@ -1497,6 +1495,9 @@ int Compiler::run_pipeline(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
+    // #2599 — `int t[] = {1, 2};` is an `int[2]` to every reader from
+    // here on.
+    STEP("complete_array_bounds", complete_array_bounds(st, *root));
     // `fold_reflection_operator` runs before `fold_intrinsics` so that `^^X`
     // operand NameRefs (already resolved by `mark_dependent_names`) propagate
     // to the wrapping `ReflectionExpr.resolved_decl` BEFORE the metafunction

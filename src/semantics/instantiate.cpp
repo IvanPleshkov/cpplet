@@ -14,6 +14,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/default_args.h"
+#include "semantics/desugar_range_for.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/intrinsics.h"
@@ -9319,6 +9320,10 @@ Instance* materialize_one(const Node& template_decl,
             semantics::materialize_var_template_objects_in(
                 *sub_result.tree, st, registry.root_ast());
         }
+        // …and each `T a[] = {x, y}` / `int a[] = {xs...}` the pattern
+        // could not bound is an array of the instance's own element
+        // count ([dcl.array]/3, #2599).
+        complete_array_bounds_in_instance(st, *sub_result.tree);
     }
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
