@@ -357,9 +357,16 @@ bool decltype_dependent_through_variable(const Node& decltype_expr);
 // [over.match.oper]/3.4) — and the caller keeps its own arms. Used by
 // `infer_type` inside a `decltype` operand, where nothing pins an
 // operator, and by the substituted-default rule below.
+//
+// #2869 — `comparison` lifts the equality / relational cut for a caller
+// that has ruled the rewritten candidates out as the question (they all
+// yield `bool`, `class_comparison_reading`): the written-name candidate
+// the ranker selects is answered, a non-class left operand asking the
+// non-member half alone.
 NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
                                          const Scope* scope,
-                                         const InstanceRegistry* registry);
+                                         const InstanceRegistry* registry,
+                                         bool comparison = false);
 
 // w118 r6 (#2136) — the return type of the `operator@` that overload
 // resolution SELECTS for an unpinned operator expression over a class

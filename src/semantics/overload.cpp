@@ -15538,13 +15538,50 @@ OperatorCandidates operator_candidates(SymbolTable& st,
             out.any_viable = true;
             break;
         }
-    if (!out.any_viable)
-        for (const Declaration* d : out.non_members)
-            if (operator_candidate_may_be_viable(st, d, false, args, args_read, scope)) {
-                out.any_viable = true;
-                break;
-            }
+    for (const Declaration* d : out.non_members)
+        if (operator_candidate_may_be_viable(st, d, false, args, args_read, scope)) {
+            out.any_viable = true;
+            out.any_non_member_viable = true;
+            break;
+        }
     return out;
+}
+
+// #2869 — see overload.h.
+bool operator_returns_bool(const Declaration& d) {
+    const Node* fn = d.template_decl_node
+        ? template_wrapped_decl(*d.template_decl_node) : d.ast_node;
+    if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
+    if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+        || fn->children.empty() || !fn->children[0])
+        return false;
+    const Node* r = fn->children[0].get();
+    while (r->kind == NodeKind::QualifiedType && !r->children.empty()
+           && r->children[0])
+        r = r->children[0].get();
+    return r->kind == NodeKind::BuiltinType && r->keyword_id == KeywordId::Bool;
+}
+
+// #2869 — see overload.h.
+bool operator_may_select_non_bool(SymbolTable& st,
+                                  const std::vector<const Node*>& args,
+                                  const Scope* scope, std::string_view name,
+                                  const InstanceRegistry* registry) {
+    const OperatorCandidates cands =
+        operator_candidates(st, args, scope, name, registry);
+    if (!cands.complete) return true;
+    const bool args_read = operator_args_fully_read(st, args, scope);
+    for (const Declaration* d : cands.members)
+        if (!d || (!operator_returns_bool(*d)
+                   && operator_candidate_may_be_viable(st, d, true, args,
+                                                       args_read, scope)))
+            return true;
+    for (const Declaration* d : cands.non_members)
+        if (!d || (!operator_returns_bool(*d)
+                   && operator_candidate_may_be_viable(st, d, false, args,
+                                                       args_read, scope)))
+            return true;
+    return false;
 }
 
 // [over.match.oper]/3.2 — are the operands of an operator expression all

@@ -1,0 +1,125 @@
+// #2869 — [over.match.oper]/2, [expr.call]/14: a comparison that selects
+// a user `operator@` IS that call, and its type is the function's return
+// type, not `bool`. `auto`, `decltype`, return-type deduction and overload
+// ranking all read it. The rewritten forms ([over.match.oper]/8-9) and the
+// built-in operators stay `bool`.
+#include <compare>
+
+struct W { int k; };
+
+struct A { int v; };
+int operator<(A, A) { return 7; }
+
+struct B { int v; };
+W operator<(B, B) { return W{42}; }
+
+struct C { int v; W operator==(const C&) const { return W{43}; } };
+
+struct D { int v; };
+template<class T> W operator>(T, D) { return W{44}; }
+
+namespace N {
+struct NW { int k; };
+enum E { x, y };
+}
+template<class T> int via_adl(T a, T b) { auto v = a < b; return v.k; }
+namespace N { NW operator<(E, E) { return NW{45}; } }
+
+template<class T> int via_template(T a, T b) { auto v = a < b; return v.k; }
+
+// A member `operator<` beside an `operator<=>`: `a < b` calls the member
+// (a non-rewritten candidate wins the tie), `a > b` is `(a <=> b) > 0`.
+struct M {
+    int v;
+    W operator<(const M&) const { return W{46}; }
+    int operator<=>(const M& o) const { return v - o.v; }
+};
+
+// A non-class left operand.
+struct R { int v; };
+W operator<=(int, R) { return W{47}; }
+
+// Only `operator<=>` and a defaulted `==`: every comparison is `bool`.
+struct P {
+    int v;
+    std::strong_ordering operator<=>(const P&) const = default;
+    bool operator==(const P&) const = default;
+};
+
+// No user `operator<`: the built-in comparison through `operator int`.
+struct I { int v; operator int() const { return v; } };
+
+int pick(W) { return 1; }
+int pick(bool) { return 2; }
+int pick_b(bool) { return 3; }
+int pick_b(int) { return 4; }
+
+template<class T> auto deduced(T a, T b) { return a < b; }
+
+int main() {
+    A a{1}, a2{2};
+    auto va = a < a2;
+    if (va + 35 != 42) return 50;
+    if (!__is_same(decltype(a < a2), int)) return 51;
+
+    B b{1}, b2{2};
+    auto vb = b < b2;
+    if (vb.k != 42) return 52;
+    if (!__is_same(decltype(b < b2), W)) return 53;
+    if (pick(b < b2) != 1) return 54;
+    if (deduced(b, b2).k != 42) return 55;
+    W wb = b < b2;
+    if (wb.k != 42) return 56;
+
+    C c{1}, c2{2};
+    auto vc = c == c2;
+    if (vc.k != 43) return 57;
+    if (!__is_same(decltype(c == c2), W)) return 58;
+
+    D d{1}, d2{2};
+    auto vd = d > d2;
+    if (vd.k != 44) return 59;
+    if (!__is_same(decltype(d > d2), W)) return 60;
+
+    if (via_adl(N::x, N::y) != 45) return 61;
+    if (via_template(b, b2) != 42) return 62;
+
+    M m{1}, m2{2};
+    auto vm = m < m2;
+    if (vm.k != 46) return 63;
+    if (!__is_same(decltype(m < m2), W)) return 64;
+    auto gm = m > m2;
+    if (!__is_same(decltype(gm), bool)) return 65;
+    if (!__is_same(decltype(m >= m2), bool)) return 66;
+    if (gm) return 67;
+    if (pick_b(m > m2) != 3) return 68;
+
+    R r{1};
+    auto vr = 5 <= r;
+    if (vr.k != 47) return 69;
+    if (!__is_same(decltype(5 <= r), W)) return 70;
+
+    P p{1}, p2{2};
+    auto lp = p < p2;
+    auto np = p != p2;
+    if (!__is_same(decltype(lp), bool) || !__is_same(decltype(np), bool)) return 71;
+    if (!lp || !np) return 72;
+    if (pick(p < p2) != 2) return 73;
+    if (!__is_same(decltype(p <=> p2), std::strong_ordering)) return 74;
+
+    I i{3};
+    auto vi = i < 5;
+    if (!__is_same(decltype(vi), bool)) return 75;
+    if (!vi) return 76;
+    if (pick_b(i < 5) != 3) return 77;
+
+    int x = 1, y = 2;
+    int* px = &x;
+    auto bx = x < y;
+    auto bp = px == &y;
+    auto bd = 1.0 >= 2;
+    if (!__is_same(decltype(bx), bool) || !__is_same(decltype(bp), bool)
+        || !__is_same(decltype(bd), bool)) return 78;
+    if (pick_b(x < y) != 3) return 79;
+    return 42;
+}

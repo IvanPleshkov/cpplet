@@ -703,6 +703,8 @@ struct OperatorCandidates {
     // counts). A caller deciding "no user operator applies" needs
     // `complete && !any_viable`.
     bool any_viable = false;
+    // #2869 — the same proof over the non-member half alone.
+    bool any_non_member_viable = false;
     bool any() const { return !members.empty() || !non_members.empty(); }
 };
 OperatorCandidates operator_candidates(SymbolTable& st,
@@ -714,6 +716,24 @@ std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,
         const InstanceRegistry* registry);
+
+// #2869 — may the operator expression over `args` select a user
+// `operator@` (`name`) whose result is not `bool`? True when the
+// candidate set `operator_candidates` assembles is not known here, or
+// holds a candidate that is not provably non-viable and whose declared
+// return type is not provably (cv) `bool` (`operator_returns_bool`).
+// False proves that whatever overload resolution selects among the
+// written-name candidates, the expression's type is `bool`.
+bool operator_may_select_non_bool(SymbolTable& st,
+                                  const std::vector<const Node*>& args,
+                                  const Scope* scope, std::string_view name,
+                                  const InstanceRegistry* registry);
+
+// #2869 — is the DECLARED return type of the function `d` (a template's
+// wrapped declaration) provably `bool`, cv-qualified or not ([expr.type]/2
+// drops a non-class prvalue's cv)? An `auto` / `decltype` / dependent /
+// alias spelling is not a proof.
+bool operator_returns_bool(const Declaration& d);
 
 // [over.match.oper]/1-3 — how may the operator expression `op` (`@x` /
 // `x @ y`, operands `args`) be read, when none of its operands has class
