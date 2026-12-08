@@ -2044,6 +2044,26 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             }
         }
         IrNodePtr rhs_rv = to_rvalue(std::move(rhs));
+        // The trivial copy this arm emits for a class left operand the
+        // leg above did not route a call for reads its right operand as
+        // an OBJECT ([class.copy.assign]/12; `s.t = o` stores
+        // `LValueToRValue(o)`). A class REFERENCE CAST (`static_cast<T&>
+        // (o)`, `static_cast<T&&>(o)`, `(T&)o` — `bind_ref`'s `AddrOf`,
+        // whose payload is the bound ADDRESS) is the one glvalue
+        // `to_rvalue` hands back as that address (it reads only a scalar
+        // referent, #2523), and the executor takes an address stored into
+        // a reference MEMBER as the member's BINDING — the mem-initializer's
+        // store has exactly that shape — so `s.t = static_cast<T&>(o)`
+        // re-seated `s.t` onto `o` instead of copying `o` into the object
+        // `s.t` refers to ([expr.ass]/2). Read the referent here, as the
+        // scalar ones are read, so only an initialization ever hands the
+        // store an address.
+        if (rhs_rv && rhs_rv->kind == IrKind::UnaryOp
+            && rhs_rv->un_op == UnOp::AddrOf && rhs_rv->type
+            && rhs_rv->type->kind == TypeKind::Reference
+            && rhs_rv->type->pointee
+            && rhs_rv->type->pointee->kind == TypeKind::Struct)
+            rhs_rv = referent_value(std::move(rhs_rv));
         // Empty brace-init RHS (`n = {};`) lowered to nullptr by the
         // InitList handler. Replace with a value-init equivalent of
         // the LHS type so the Assign carries a real operand —
