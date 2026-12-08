@@ -2698,6 +2698,20 @@ std::string coro_synth_key(std::string_view owner_class,
     return std::string(owner_class) + "_" + fn;
 }
 
+// The name a coroutine FuncDef's frame class and resume function are
+// keyed on: its NameRef's text, or `operator()` for a call operator — a
+// coroutine lambda's closure (#738). Empty for any other name (an
+// out-of-line `A::f`, another operator): such a coroutine is not lowered.
+std::string_view coroutine_name_of(const Node& fd) {
+    if (fd.children.size() < 2 || !fd.children[1]) return {};
+    const Node& name = *fd.children[1];
+    if (name.kind == NodeKind::NameRef) return name.text;
+    if (name.kind == NodeKind::OperatorName
+        && simple_operator_name_text(name) == "operator()")
+        return "operator()";
+    return {};
+}
+
 // The enclosing class name for a member function's scope, empty for a
 // free function. `func_scope->parent` is the class scope for a member.
 std::string_view owner_class_of(const Scope* func_scope) {
@@ -3282,9 +3296,9 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     Scope* func_scope = st.scope_for(&fd);
     if (!func_scope || !func_scope->parent) return;
     Declaration* fn_decl = nullptr;
-    if (fd.children[1]->kind == NodeKind::NameRef) {
-        if (auto* hits = func_scope->parent->find_direct(
-                fd.children[1]->text)) {
+    const std::string_view fn_name = coroutine_name_of(fd);
+    if (!fn_name.empty()) {
+        if (auto* hits = func_scope->parent->find_direct(fn_name)) {
             for (Declaration* d : *hits) {
                 if (d->ast_node == &fd) { fn_decl = d; break; }
             }
@@ -3299,12 +3313,11 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                           "(needed to lower the body)");
         return;
     }
-    if (fd.children[1]->kind != NodeKind::NameRef) return;
 
     // Names from the synth-frames pre-scope pass.
     std::string_view owner_class = owner_class_of(func_scope);
     std::string synth_key = given_key.empty()
-        ? coro_synth_key(owner_class, fd.children[1]->text)
+        ? coro_synth_key(owner_class, fn_name)
         : std::string(given_key);
     std::string_view frame_class_name =
         st.intern("__CoroFrame_" + synth_key);
@@ -3967,15 +3980,18 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
         const Node& body = *c->children[3];
         if (!body_has_co(body)) continue;
         // Skip if the function name isn't a plain NameRef — member
-        // function out-of-line definitions etc. are Tier 2b.
-        if (c->children[1]->kind != NodeKind::NameRef) continue;
+        // function out-of-line definitions etc. are Tier 2b — or a
+        // member `operator()` (a coroutine lambda's closure, #738).
+        const std::string_view fn_name = coroutine_name_of(*c);
+        if (fn_name.empty()
+            || (c->children[1]->kind != NodeKind::NameRef && owner_class.empty()))
+            continue;
         // Key the synth names on <Owner>_<fn> for a member: the IR
         // module holds methods under their UNQUALIFIED name, so two
         // classes each with a `gen()` coroutine would otherwise both
         // synthesise `__gen_resume` and the interpreter's dispatcher
         // would pick whichever it saw first.
-        std::string key = coro_synth_key(owner_class,
-                                           c->children[1]->text);
+        std::string key = coro_synth_key(owner_class, fn_name);
         std::string_view class_name = st.intern("__CoroFrame_" + key);
         std::string_view resume_fn_name = st.intern("__" + key + "_resume");
         NodePtr frame = build_frame_class(st, *c, class_name,

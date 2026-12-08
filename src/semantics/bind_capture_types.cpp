@@ -254,7 +254,12 @@ Node* find_operator_def(Node& classbody) {
             && !candidate->children.empty()) {
             candidate = candidate->children.back().get();
         }
-        if (candidate && candidate->kind == NodeKind::FuncDef) {
+        // #2630 — a coroutine lambda's closure also holds the resume
+        // function `synth_coroutine_frames` spliced ahead of the
+        // operator (lower_coroutines.cpp), named by a plain NameRef.
+        if (candidate && candidate->kind == NodeKind::FuncDef
+            && !(candidate->children.size() > 1 && candidate->children[1]
+                 && candidate->children[1]->kind == NodeKind::NameRef)) {
             return candidate;
         }
     }

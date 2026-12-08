@@ -42,6 +42,15 @@
           (Scope Block)))))
   (Decl Type __lambda_0
     (Scope Class
+      (Decl Type __CoroFrame___lambda_0_operator_28_29
+        (Scope Class
+          (Decl Variable __this)
+          (Decl Variable promise)
+          (Decl Variable state)))
+      (Decl Function ____lambda_0_operator_28_29_resume
+        (Scope Function
+          (Decl Variable __frame)
+          (Scope Block)))
       (Decl Function operator() coroutine promise=Task::promise_type
         (Scope Function
           (Scope Block)))))
