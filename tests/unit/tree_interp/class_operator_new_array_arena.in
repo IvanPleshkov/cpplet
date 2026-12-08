@@ -1,0 +1,159 @@
+// #2512 (array form) — `new T[n]` of a class declaring `operator new[]`
+// calls it ([expr.new]/12: looked up in the class scope first) with the
+// size of the elements plus the array cookie ([expr.new]/16), builds the
+// elements in the storage it returns, and `delete[]` destroys them in
+// reverse order and hands the same pointer — and, to a sized
+// `operator delete[]`, the same size — back to the class's deallocation
+// function ([expr.delete]/6, /10, /11). The cookie follows the Itanium
+// C++ ABI §2.7, as g++ and clang do on x86_64, i386 and aarch64: present
+// when the element has a non-trivial destructor or the usual deallocation
+// function is the class's SIZED `operator delete[]` (the unsized one wins
+// when both are declared, [expr.delete]/10.4); `max(sizeof(size_t),
+// alignof(T))` bytes. The class-scope counterpart of #2419.
+#include <cstddef>
+#include <new>
+
+struct alignas(16) Arena { unsigned char b[1024]; };   // (#2386: not `alignas`
+static Arena arena_;                                    // on the variable)
+static std::size_t used = 0;
+static void* take(std::size_t n) {
+    void* p = arena_.b + used;
+    used += (n + 15) & ~std::size_t(15);
+    return p;
+}
+static std::size_t asked = 0, del_size = 0;
+static void* got = nullptr;
+static void* del_ptr = nullptr;
+static int ctors = 0, dtors = 0, last_dtor = -1, order_ok = 1;
+static int deletes = 0;
+
+struct Triv {   // trivially destructible, unsized delete[]: no cookie
+    int a = 1;
+    static void* operator new[](std::size_t n) { asked = n; return got = take(n); }
+    static void operator delete[](void* p) noexcept { ++deletes; del_ptr = p; }
+};
+struct NonTriv {   // a non-trivial destructor: a cookie
+    int a;
+    NonTriv() : a(ctors++) {}
+    ~NonTriv() {
+        if (last_dtor != -1 && a != last_dtor - 1) order_ok = 0;
+        last_dtor = a;
+        ++dtors;
+    }
+    static void* operator new[](std::size_t n) { asked = n; return got = take(n); }
+    static void operator delete[](void* p) noexcept { ++deletes; del_ptr = p; }
+};
+struct TrivSized {   // the sized delete[] alone: a cookie, the size passed back
+    int a = 1;
+    static void* operator new[](std::size_t n) { asked = n; return got = take(n); }
+    static void operator delete[](void* p, std::size_t s) noexcept {
+        ++deletes; del_ptr = p; del_size = s;
+    }
+};
+struct TrivBoth {   // both: the unsized one is the usual one, no cookie
+    int a = 1;
+    static void* operator new[](std::size_t n) { asked = n; return got = take(n); }
+    static void operator delete[](void* p) noexcept { ++deletes; del_ptr = p; del_size = 1; }
+    static void operator delete[](void* p, std::size_t s) noexcept {
+        ++deletes; del_ptr = p; del_size = s;
+    }
+};
+struct alignas(16) Big {   // the cookie is alignof(Big) = 16 bytes
+    int a = 1;
+    ~Big() { ++dtors; }
+    static void* operator new[](std::size_t n) { asked = n; return got = take(n); }
+    static void operator delete[](void* p, std::size_t s) noexcept {
+        ++deletes; del_ptr = p; del_size = s;
+    }
+};
+struct Derived : NonTriv { int b = 5; };   // the base's functions
+
+// The global allocation functions behind class-scope ones (called from a
+// namespace-scope helper: a qualified `::operator new[]` inside the class
+// is #2472).
+static void* gnew(std::size_t n) { return ::operator new[](n); }
+static void gdel(void* p) { ::operator delete[](p); }
+struct DelOnly {   // only `operator delete[]`: the global new[] allocates
+    int a = 3;
+    ~DelOnly() { ++dtors; }
+    static void operator delete[](void* p, std::size_t s) noexcept {
+        ++deletes; del_size = s; gdel(p);
+    }
+};
+struct NewOnly {   // only `operator new[]`: the global delete[] frees
+    int a = 4;
+    ~NewOnly() { ++dtors; }
+    static void* operator new[](std::size_t n) { asked = n; return got = gnew(n); }
+};
+
+static bool in_arena(const void* p) {
+    const unsigned char* c = static_cast<const unsigned char*>(p);
+    return c >= arena_.b && c < arena_.b + sizeof(arena_.b);
+}
+static long offset(const void* elems, const void* storage) {
+    return static_cast<const unsigned char*>(elems)
+         - static_cast<const unsigned char*>(storage);
+}
+
+int main() {
+    const std::size_t zc = sizeof(std::size_t);   // the cookie of an int-aligned class
+
+    Triv* t = new Triv[3];
+    if (asked != 3 * sizeof(Triv)) return 50;
+    if (offset(t, got) != 0 || !in_arena(t)) return 51;
+    if (t[0].a != 1 || t[2].a != 1) return 52;
+    delete[] t;
+    if (deletes != 1 || del_ptr != got) return 53;
+
+    NonTriv* n = new NonTriv[3];
+    if (asked != zc + 3 * sizeof(NonTriv)) return 54;
+    if (offset(n, got) != static_cast<long>(zc)) return 55;
+    if (ctors != 3 || n[0].a != 0 || n[2].a != 2) return 56;
+    delete[] n;
+    if (dtors != 3 || !order_ok || last_dtor != 0) return 57;   // reverse order
+    if (deletes != 2 || del_ptr != got) return 58;
+
+    TrivSized* s = new TrivSized[5]();   // value-initialised
+    if (asked != zc + 5 * sizeof(TrivSized)) return 59;
+    if (offset(s, got) != static_cast<long>(zc)) return 60;
+    if (s[4].a != 1) return 61;
+    delete[] s;
+    if (deletes != 3 || del_ptr != got || del_size != zc + 5 * sizeof(TrivSized)) return 62;
+
+    TrivBoth* b = new TrivBoth[3];
+    if (asked != 3 * sizeof(TrivBoth) || offset(b, got) != 0) return 63;
+    delete[] b;
+    if (deletes != 4 || del_ptr != got || del_size != 1) return 64;
+
+    dtors = 0;
+    Big* g = new Big[3];
+    if (asked != 16 + 3 * sizeof(Big) || offset(g, got) != 16) return 65;
+    delete[] g;
+    if (dtors != 3 || deletes != 5 || del_ptr != got || del_size != 64) return 66;
+
+    // A runtime count, a braced initializer, the base's functions.
+    ctors = 0; dtors = 0; last_dtor = -1;
+    std::size_t k = 2;
+    Derived* d = new Derived[k];
+    if (asked != zc + 2 * sizeof(Derived) || offset(d, got) != static_cast<long>(zc)) return 67;
+    if (ctors != 2 || d[1].a != 1 || d[1].b != 5) return 68;
+    delete[] d;
+    if (dtors != 2 || !order_ok || deletes != 6 || del_ptr != got) return 69;
+    Triv* tb = new Triv[3]{Triv{7}};
+    if (tb[0].a != 7 || tb[1].a != 1 || offset(tb, got) != 0) return 70;
+    delete[] tb;
+    if (deletes != 7 || del_ptr != got) return 71;
+
+    // Only one of the pair declared in the class.
+    dtors = 0;
+    DelOnly* o = new DelOnly[3];
+    if (o[2].a != 3) return 72;
+    delete[] o;
+    if (dtors != 3 || deletes != 8 || del_size != zc + 3 * sizeof(DelOnly)) return 73;
+    NewOnly* w = new NewOnly[2];
+    if (asked != zc + 2 * sizeof(NewOnly) || offset(w, got) != static_cast<long>(zc)) return 74;
+    if (w[1].a != 4) return 75;
+    delete[] w;
+    if (dtors != 5) return 76;
+    return 42;
+}
