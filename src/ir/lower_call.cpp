@@ -200,6 +200,30 @@ Function* Lowerer::find_class_alloc_fn(Class* cls,
     return ir::find_class_alloc_fn(cls, want);
 }
 
+// #2618 — [expr.new]/28: the deallocation function matching a class's
+// (non-placement) `operator new` is the one the normal deallocation lookup
+// of a delete-expression of the class finds ([expr.delete]/9-10): the
+// class's usual `operator delete` (unsized preferred, /10.4), else the
+// global one. Of the global ones the unsized `operator delete(void*)` is
+// taken: the executor serves the declared ones alike, and a program that
+// replaces only that one (the common replacement) sees its call.
+const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized) const {
+    *sized = false;
+    if (const Function* f = ir::find_usual_class_dealloc_fn(cls, "operator delete", sized))
+        return f;
+    *sized = false;
+    const Function* found = nullptr;
+    for (const auto& f : module_->functions) {
+        if (!f || f->owning_class || f->name != "operator delete" || f->params.size() != 1
+            || !f->params[0] || !f->params[0]->type
+            || f->params[0]->type->kind != TypeKind::Pointer)
+            continue;
+        if (f->body) return f.get();   // a replacement
+        if (!found) found = f.get();
+    }
+    return found;
+}
+
 // Re-route a heap `New` node through the class's own `operator new`.
 // The built-in allocator stays in place for every class that declares
 // none (`find_class_alloc_fn` returns null and `out` comes back
@@ -254,15 +278,35 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     //
     // A throwing allocation function may not return null; its null still
     // traps at the placement ("null place pointer").
+    //
+    // #2618 — [expr.new]/26: if the initialization (the new-initializer's
+    // expressions included, [expr.new]/19 sequences the allocation before
+    // them) exits by an exception, the matching deallocation function is
+    // called with the storage. For a non-placement allocation function
+    // that is the one a delete-expression of T selects ([expr.new]/28,
+    // [expr.delete]/9-10, `new_init_dealloc_fn`): the class's usual
+    // `operator delete` — given `sizeof(T)` when it is the sized one, the
+    // size the allocation function was asked for — else the global one.
+    // Spelled with the existing EH nodes around the initialization, the
+    // #651 static-guard shape:
+    //
+    //    ExprBlock(Try(Block(<the initialization below, through tmp>),
+    //                  Catch(...) { dealloc((void*)tmp[, sizeof(T)]); throw; }),
+    //              tmp)
+    //
+    // (also below the null check of a `noexcept` allocation function).
+    bool dealloc_sized = false;
+    const Function* dealloc = new_init_dealloc_fn(pointee->class_def, &dealloc_sized);
     Variable* checked = nullptr;
     IrNodePtr checked_mat;
-    if (opnew->is_noexcept) {
+    if (opnew->is_noexcept || dealloc) {
         checked_mat = make_materialize(std::move(place), ptr_t, n);
         if (checked_mat && checked_mat->kind == IrKind::Materialize
             && checked_mat->var_ref) {
             checked = checked_mat->var_ref;
         } else {
-            place = std::move(checked_mat);   // no slot: unchecked, as before
+            // No slot: unchecked and unguarded, as before.
+            place = std::move(checked_mat);
         }
     }
     auto checked_ref = [&]() {
@@ -272,8 +316,57 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
         return to_rvalue(std::move(vr));
     };
     if (checked) place = checked_ref();
-    auto null_checked = [&](IrNodePtr built) -> IrNodePtr {
+    auto guarded = [&](IrNodePtr built) -> IrNodePtr {
+        if (!checked || !dealloc) return built;
+        auto body = make_node(IrKind::Block, n);
+        auto init_stmt = make_node(IrKind::ExprStmt, n);
+        init_stmt->children.push_back(std::move(built));
+        body->children.push_back(std::move(init_stmt));
+        auto call = make_node(IrKind::Call, n);
+        call->callee = const_cast<Function*>(dealloc);
+        call->type = dealloc->return_type;
+        auto vp = make_node(IrKind::Convert, n);
+        vp->type = dealloc->params[0] && dealloc->params[0]->type
+                       ? dealloc->params[0]->type
+                       : module_->types.pointer_to(module_->types.void_t());
+        vp->children.push_back(checked_ref());
+        call->children.push_back(std::move(vp));
+        if (dealloc_sized) {
+            auto dsz = make_node(IrKind::IntConst, n);
+            dsz->int_value = sizeof_of_type(pointee);
+            dsz->type = dealloc->params[1] && dealloc->params[1]->type
+                            ? dealloc->params[1]->type
+                            : size_t_ir_type();
+            call->children.push_back(std::move(dsz));
+        }
+        auto call_stmt = make_node(IrKind::ExprStmt, n);
+        call_stmt->children.push_back(std::move(call));
+        auto handler_body = make_node(IrKind::Block, n);
+        handler_body->children.push_back(std::move(call_stmt));
+        handler_body->children.push_back(make_node(IrKind::Throw, n));   // rethrow
+        auto handler = make_node(IrKind::Catch, n);   // catch (...)
+        handler->children.push_back(std::move(handler_body));
+        auto guard = make_node(IrKind::Try, n);
+        guard->children.push_back(std::move(body));
+        guard->children.push_back(std::move(handler));
+        auto eb = make_node(IrKind::ExprBlock, n);
+        eb->type = ptr_t;
+        eb->children.push_back(std::move(guard));
+        eb->children.push_back(checked_ref());
+        return eb;
+    };
+    auto finish = [&](IrNodePtr built) -> IrNodePtr {
         if (!checked) return built;
+        built = guarded(std::move(built));
+        if (!opnew->is_noexcept) {
+            auto mat_stmt = make_node(IrKind::ExprStmt, n);
+            mat_stmt->children.push_back(std::move(checked_mat));
+            auto eb = make_node(IrKind::ExprBlock, n);
+            eb->type = ptr_t;
+            eb->children.push_back(std::move(mat_stmt));
+            eb->children.push_back(std::move(built));
+            return eb;
+        }
         auto ne = make_node(IrKind::BinaryOp, n);
         ne->bin_op = BinOp::Ne;
         ne->type = module_->types.bool_t();
@@ -304,7 +397,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
         out->int_value = 4;
         out->class_ref = pointee->class_def;
         out->children.insert(out->children.begin(), std::move(place));
-        return null_checked(std::move(out));
+        return finish(std::move(out));
     }
     // Mode 5 is "allocate a slot and copy this value into it". Split
     // it: a childless mode-4 New morphs the raw storage into a default
@@ -349,7 +442,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     eb->children.push_back(std::move(mat_stmt));
     eb->children.push_back(std::move(asg_stmt));
     eb->children.push_back(tmp_ref());
-    return null_checked(std::move(eb));
+    return finish(std::move(eb));
 }
 
 IrNodePtr Lowerer::zero_init_const(const TypePtr& t, const Node& site) {

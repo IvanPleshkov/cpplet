@@ -3625,6 +3625,12 @@ private:
     // the class declares none. #689.
     IrNodePtr apply_class_operator_new(IrNodePtr out, const Node& n);
 
+    // #2618 — the deallocation function matching a class `operator new`
+    // of `cls` ([expr.new]/28): the class's usual `operator delete`
+    // (`sized`: it takes the size), else the global `operator delete(void*)`,
+    // else null (none declared: the storage is not freed).
+    const Function* new_init_dealloc_fn(const Class* cls, bool* sized) const;
+
     // `typeid(Type-or-Expr)` → IrKind::TypeId (#626). Static types
     // spell their identity at lowering; a polymorphic-class glvalue
     // operand becomes the runtime form reading the pointee's dynamic

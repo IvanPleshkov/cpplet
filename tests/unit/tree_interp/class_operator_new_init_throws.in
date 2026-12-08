@@ -1,0 +1,118 @@
+// #2618 — [expr.new]/26: when the initialization of `new T(...)` exits
+// by an exception, the deallocation function matching the class's
+// `operator new` ([expr.new]/28: the one a delete-expression of T
+// selects, [expr.delete]/10) is called with the storage.
+#include <new>
+using std::size_t;
+
+int news = 0, deletes = 0, dtors = 0;
+void* last_new = nullptr;
+void* last_delete = nullptr;
+size_t last_size = 0;
+alignas(16) unsigned char arena[1024];
+size_t used = 0;
+void* take(size_t n) {
+    void* p = arena + used;
+    used += (n + 15) / 16 * 16;
+    ++news;
+    last_new = p;
+    return p;
+}
+int thrower() { throw 5; }
+struct M { ~M() { ++dtors; } };
+
+// A throwing constructor; the class's unsized `operator delete`.
+struct A {
+    int v;
+    A(int x) : v(x) { if (x < 0) throw 5; }
+    static void* operator new(size_t n) { return take(n); }
+    static void operator delete(void* p) { ++deletes; last_delete = p; }
+};
+// Only the sized one: it is given the size `operator new` was asked for.
+struct S {
+    long long a[3];
+    S(bool t) { if (t) throw 6; }
+    static void* operator new(size_t n) { return take(n); }
+    static void operator delete(void* p, size_t n) { ++deletes; last_delete = p; last_size = n; }
+};
+// Both: the unsized one is selected ([expr.delete]/10.4).
+struct U2 {
+    int k;
+    U2() { throw 7; }
+    static void* operator new(size_t n) { return take(n); }
+    static void operator delete(void* p, size_t n) { deletes += 100; }
+    static void operator delete(void* p) { ++deletes; last_delete = p; }
+};
+// A `noexcept` allocation function that succeeds.
+struct N {
+    N(int x) { if (x) throw 8; }
+    static void* operator new(size_t n) noexcept { return take(n); }
+    static void operator delete(void* p) { ++deletes; last_delete = p; }
+};
+// A default member initializer throws.
+struct B {
+    int x;
+    int y = thrower();
+    static void* operator new(size_t n) { return take(n); }
+    static void operator delete(void* p) { ++deletes; last_delete = p; }
+};
+// The functions of a base.
+struct Base {
+    static void* operator new(size_t n) { return take(n); }
+    static void operator delete(void* p) { ++deletes; last_delete = p; }
+};
+struct D : Base {
+    M m;
+    D(int x) { if (x) throw 9; }
+};
+// The implicit copy of a class with no user copy constructor.
+struct Y {
+    int a, b;
+    static void* operator new(size_t n) { return take(n); }
+    static void operator delete(void* p) { ++deletes; last_delete = p; }
+};
+Y mk(bool t) { if (t) throw 10; return Y{1, 2}; }
+// Only `operator new`, forwarding: the global `operator delete` frees it.
+struct G {
+    G() { throw 11; }
+    static void* operator new(size_t n) { ++news; return ::operator new(n); }
+};
+
+int main() {
+    try { new A(-1); return 50; } catch (int e) { if (e != 5) return 51; }
+    if (news != 1 || deletes != 1 || last_delete != last_new) return 52;
+    // The allocation is sequenced before the initializer's expressions
+    // ([expr.new]/19), which belong to the initialization.
+    try { new A(thrower()); return 53; } catch (int) {}
+    if (news != 2 || deletes != 2 || last_delete != last_new) return 54;
+    A* a = new A(3);
+    if (news != 3 || deletes != 2 || a->v != 3) return 55;
+    delete a;
+    if (deletes != 3 || last_delete != a) return 56;
+
+    try { new S(true); return 57; } catch (int e) { if (e != 6) return 58; }
+    if (deletes != 4 || last_size != sizeof(S) || last_delete != last_new) return 59;
+
+    try { new U2; return 60; } catch (int) {}
+    if (deletes != 5 || last_delete != last_new) return 61;
+
+    try { new N(1); return 62; } catch (int e) { if (e != 8) return 63; }
+    if (deletes != 6 || last_delete != last_new) return 64;
+    N* nn = new N(0);
+    if (!nn || deletes != 6) return 65;
+
+    try { new B; return 66; } catch (int) {}
+    if (deletes != 7 || last_delete != last_new) return 67;
+
+    try { new D(1); return 68; } catch (int e) { if (e != 9) return 69; }
+    if (deletes != 8 || dtors != 1 || last_delete != last_new) return 70;
+
+    try { new Y(mk(true)); return 71; } catch (int e) { if (e != 10) return 72; }
+    if (deletes != 9 || last_delete != last_new) return 73;
+    Y* y = new Y(mk(false));
+    if (y->a != 1 || y->b != 2 || deletes != 9) return 74;
+
+    try { new G; return 75; } catch (int e) { if (e != 11) return 76; }
+    if (news != 12) return 77;
+    return 42;
+}

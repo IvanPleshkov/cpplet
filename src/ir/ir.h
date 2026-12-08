@@ -2459,6 +2459,31 @@ inline Function* find_class_alloc_fn(const Class* cls,
     return nullptr;
 }
 
+// #2300 T7d-2b review r1 B2 — which optional parameters a (de)allocation
+// function declares past its first: a size (`std::size_t`, an integer), an
+// alignment (`std::align_val_t`, an enumeration the IR holds as its
+// `size_t` underlying type, so it is told apart by its declared name), a
+// `const std::nothrow_t&` (a reference), or `other` — anything else (a
+// placement parameter, `std::destroying_delete_t`).
+struct AllocFnForm { bool size = false, align = false, nothrow = false, other = false; };
+AllocFnForm alloc_fn_form(const Function& fn);
+
+// #2512 — every class-scope allocation / deallocation function named `want`
+// that ordinary class-member lookup finds from `cls`: its own declarations
+// of the name, else the first base declaring it (the name hides the bases'
+// and the global ones). Bodiless declarations included.
+void class_alloc_overloads(const Class* cls, std::string_view want,
+                           std::vector<const Function*>& out);
+
+// #2512 / #2478 / #2618 — the USUAL deallocation function named `want`
+// ("operator delete" / "operator delete[]") class-member lookup finds from
+// `cls`, as a delete-expression selects it ([expr.delete]/10.4: of
+// class-scope ones the one WITHOUT a `std::size_t` parameter; the sized
+// `(void*, std::size_t)` when it is the only one), or null when `cls`
+// declares none with a body. `sized`: the one selected takes the size.
+const Function* find_usual_class_dealloc_fn(const Class* cls, std::string_view want,
+                                            bool* sized = nullptr);
+
 // =============================================================================
 // Backend interface
 // =============================================================================
