@@ -4625,6 +4625,26 @@ private:
         return eb > 0 && expr->text.size() % eb == 0;
     }
 
+    // The literal's own array type `charT[N]` ([lex.string]/10) for a
+    // string literal still in its decayed `StringConst : Pointer(charT)`
+    // form; null for anything else. Retyping the node to it makes the
+    // interpreter evaluate it as a place, the static array object
+    // holding the literal's cells (#1696's reference binding; #2501's
+    // `__builtin_bit_cast` operand).
+    TypePtr string_literal_array_type(const IrNode* expr) {
+        if (!expr || expr->kind != IrKind::StringConst || !expr->type
+            || expr->type->kind != TypeKind::Pointer
+            || !expr->type->pointee
+            || expr->type->pointee->kind != TypeKind::Int)
+            return nullptr;
+        const TypePtr char_t = expr->type->pointee;
+        const std::size_t unit =
+            module_->target.info.int_rep(char_t->int_.kind).size;
+        if (unit == 0 || expr->text.size() % unit != 0) return nullptr;
+        return module_->types.array_of(
+            char_t, static_cast<std::uint32_t>(expr->text.size() / unit + 1));
+    }
+
     // #2175 — [dcl.init.ref]/5.4.2: an ARITHMETIC lvalue whose type is
     // not reference-related to the referenced arithmetic type (`const
     // long& r = int_lvalue;`, `const double& d = i;`) does not bind
@@ -4956,12 +4976,7 @@ private:
         // char* const&`) still binds a materialised pointer.
         if (string_literal_binds_as_array(module_->target.info, expr.get(),
                                           ref_type)) {
-            const TypePtr char_t = expr->type->pointee;
-            const std::size_t unit =
-                module_->target.info.int_rep(char_t->int_.kind).size;
-            expr->type = module_->types.array_of(
-                char_t, static_cast<std::uint32_t>(
-                            expr->text.size() / unit + 1));
+            expr->type = string_literal_array_type(expr.get());
             auto addr = make_node(IrKind::UnaryOp, src);
             addr->un_op = UnOp::AddrOf;
             addr->type = ref_type;

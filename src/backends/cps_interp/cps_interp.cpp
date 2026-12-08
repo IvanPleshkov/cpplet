@@ -6692,13 +6692,17 @@ private:
                     // #2300 T7c — `__builtin_bit_cast` to or from a CLASS
                     // (#2347): the object representation, through bytes.
                     // A source operand of reference type (#2575: a `const
-                    // P&` parameter) is the class object it names.
+                    // P&` parameter) is the class object it names; an
+                    // ARRAY source (#2501: the lowering reads it as its
+                    // image, undecayed) is an object representation the
+                    // same way.
                     if (c.flag && c.type) {
                         TypePtr bc_from = c.aux ? c.aux->type : nullptr;
                         while (bc_from && bc_from->kind == TypeKind::Reference)
                             bc_from = bc_from->pointee;
                         if (c.type->kind == TypeKind::Struct
-                            || (bc_from && bc_from->kind == TypeKind::Struct)) {
+                            || (bc_from && (bc_from->kind == TypeKind::Struct
+                                            || bc_from->kind == TypeKind::Array))) {
                             reg_ = bit_cast_object(reg_, c.aux ? c.aux->type : reg_.type,
                                                    c.type);
                             break;

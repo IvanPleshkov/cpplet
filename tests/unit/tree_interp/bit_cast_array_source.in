@@ -1,0 +1,68 @@
+// #2501 — `__builtin_bit_cast(To, arr)` with an ARRAY operand reads the
+// array's object representation ([bit.cast]/1: `std::bit_cast` takes
+// `const From&`, so no array-to-pointer conversion applies). It used to
+// bit-cast the decayed `&arr[0]`: garbage on x86_64 (S{0, 0}-ish), a size
+// error for a 4-byte destination, and on i386 a silent reinterpretation
+// of the pointer. Expected values from g++ 13 / clang 18 -std=c++23.
+#include <bit>
+struct S { int a, b; };
+struct W { int arr[2]; };
+struct P { short x, y; };
+template <class T>
+S via_ref(const T& t) { return __builtin_bit_cast(S, t); }
+int (&ref_to(int (&a)[2]))[2] { return a; }
+
+int main() {
+    int arr[2] = {3, 4};
+    S s = __builtin_bit_cast(S, arr);
+    if (s.a * 10 + s.b != 34) return 50;
+    // array -> scalar
+    unsigned char bytes[4] = {1, 2, 3, 4};
+    if (__builtin_bit_cast(unsigned, bytes) != 0x04030201u) return 51;
+    // through std::bit_cast's `const From&` (From = int[2])
+    S s2 = std::bit_cast<S>(arr);
+    if (s2.a != 3 || s2.b != 4) return 52;
+    // an operand of reference-to-array type
+    S s3 = via_ref(arr);
+    if (s3.a != 3 || s3.b != 4) return 53;
+    // an array member, of an lvalue and of a prvalue
+    W w{{5, 6}};
+    S s4 = __builtin_bit_cast(S, w.arr);
+    if (s4.a != 5 || s4.b != 6) return 54;
+    S s5 = __builtin_bit_cast(S, W{{8, 9}}.arr);
+    if (s5.a != 8 || s5.b != 9) return 55;
+    // a two-dimensional array, an array of classes
+    short m[2][2] = {{1, 2}, {3, 4}};
+    S s6 = __builtin_bit_cast(S, m);
+    if (s6.a != (1 | (2 << 16)) || s6.b != (3 | (4 << 16))) return 56;
+    P ps[2] = {{1, 2}, {3, 4}};
+    S s7 = __builtin_bit_cast(S, ps);
+    if (s7.a != (1 | (2 << 16)) || s7.b != (3 | (4 << 16))) return 57;
+    // array -> a class holding an array
+    W w2 = __builtin_bit_cast(W, arr);
+    if (w2.arr[0] != 3 || w2.arr[1] != 4) return 58;
+    // a one-element array is its element's representation
+    int one[1] = {77};
+    if (__builtin_bit_cast(int, one) != 77) return 59;
+    // a string literal is an array lvalue too ([lex.string]/10)
+    if (__builtin_bit_cast(unsigned, "abc")
+        != (unsigned('a') | unsigned('b') << 8 | unsigned('c') << 16))
+        return 60;
+    S s8 = __builtin_bit_cast(S, u"abc");
+    if (s8.a != ('a' | 'b' << 16) || s8.b != 'c') return 61;
+    // a pointer operand is still the pointer's representation
+    int* p = one;
+    if (__builtin_bit_cast(__UINTPTR_TYPE__, p)
+        != reinterpret_cast<__UINTPTR_TYPE__>(&one[0]))
+        return 62;
+    // the source is only read
+    if (arr[0] != 3 || arr[1] != 4) return 63;
+    // an array glvalue conditional, a call returning a reference to array
+    int other[2] = {10, 11};
+    bool c = arr[0] == 3;
+    S s9 = __builtin_bit_cast(S, c ? other : arr);
+    if (s9.a != 10 || s9.b != 11) return 64;
+    S s10 = __builtin_bit_cast(S, ref_to(other));
+    if (s10.a != 10 || s10.b != 11) return 65;
+    return 42;
+}
