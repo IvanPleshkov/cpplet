@@ -279,7 +279,20 @@ public:
             if (base->kind == NodeKind::NameRef
                 && base->text.size() > 1 && base->text[0] == '_'
                 && base->text[1] == '_') return {};
-            bool type_evidence = false;
+            // An EMPTY `()` is a call's argument list only after a
+            // name. After a ptr-operator (`S*()`, `S&()`: `x * ()` is
+            // no expression) or after a head that is itself a type no
+            // expression can spell as a callee (`int`, `const S`) it
+            // is a niladic parameter list, so `W<int*()>` and
+            // `W<const S*()>& r` fold here (wave d08).
+            const bool head_is_unambiguous_type =
+                base->kind == NodeKind::BuiltinType
+                || base->kind == NodeKind::QualifiedType
+                || base->kind == NodeKind::PointerType
+                || base->kind == NodeKind::ReferenceType
+                || base->kind == NodeKind::MemberPointerType;
+            bool type_evidence = args.empty()
+                && (has_pointer || head_is_unambiguous_type);
             for (const Node* arg : args)
                 if ((is_type_kind(arg->kind) && !is_expr_kind(arg->kind))
                     || arg->kind == NodeKind::ParamList

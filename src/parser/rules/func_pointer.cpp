@@ -2209,7 +2209,25 @@ public:
             //     `Tmpl<f()>` stays with func-call — [temp.arg]/2 would
             //     read it as a type-id, but cpplet resolves it as a
             //     constant-expression call and the NTTP tests pin that.
-            if (pg->kind == NodeKind::ParenGroup) {
+            //     The guard is about a NAME head only: when the head is
+            //     itself a type that no expression can spell as a
+            //     callee — `int`, `const int`, `int*`, `int&` — the
+            //     head IS the evidence. `Tmpl<int()>` has no call
+            //     reading at all (only the value-initialisation
+            //     `int()`, which [temp.arg]/3 resolves to the type-id),
+            //     and declining here is lossy rather than late when the
+            //     list closes into a declarator operator: the main
+            //     fixpoint's `unary-prefix` outranks the fixpoint
+            //     instance of this rule and takes `& x` of
+            //     `W<int()>& x` before the FunctionType exists, so the
+            //     declaration never forms (wave d08).
+            const bool head_is_unambiguous_type =
+                t->kind == NodeKind::BuiltinType
+                || t->kind == NodeKind::QualifiedType
+                || t->kind == NodeKind::PointerType
+                || t->kind == NodeKind::ReferenceType
+                || t->kind == NodeKind::MemberPointerType;
+            if (pg->kind == NodeKind::ParenGroup && !head_is_unambiguous_type) {
                 bool any_alive = false;
                 for (const auto& c : pg->children) if (c) { any_alive = true; break; }
                 if (!any_alive) return {};

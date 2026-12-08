@@ -1,0 +1,16 @@
+// Wave d08 — a niladic function-type template argument closed into a
+// declarator operator. The `int` / `int*` / `S&` heads are type
+// evidence on their own; a NAME head (`Buf<f()>`) stays a call.
+template <class T> struct W {};
+template <int N> struct Buf {};
+constexpr int f() { return 1; }
+W<int()>& a(W<int()>* p);
+W<int*()>* b;
+W<S&()>&& c = g();
+Buf<f()>& d = e;
+void h(int x, int y) {
+    W<int()>& r = s;
+    W<const int()>* q;
+    x * y;
+    x & y;
+}
