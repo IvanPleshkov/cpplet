@@ -1201,6 +1201,30 @@ static bool class_has_deleted_copy_or_move_ctor(const Class* c) {
     return false;
 }
 
+// #2581 — the slot a class PRVALUE `raw` of type `target` builds its
+// result object in, in the two shapes whose `OwnedValue::as_value`
+// ELIDED form is that slot built and then its one relocating read: a
+// constructor-running `Construct` into the slot, or an `ExprBlock`
+// whose tail names it (the converting-constructor and
+// `initializer_list` routes). Null for anything else — a by-value call
+// (its return object is lent by the executor already), a value image,
+// a static slot (a relocating read moves out of a frame slot only).
+Variable* prvalue_slot_built_in_place(const IrNode& raw, TypePtr target) {
+    if (!target || raw.type != target) return nullptr;
+    Variable* slot = nullptr;
+    if (raw.kind == IrKind::Construct && raw.callee) {
+        slot = raw.var_ref;
+    } else if (raw.kind == IrKind::ExprBlock && !raw.children.empty()
+               && raw.children.back()
+               && raw.children.back()->kind == IrKind::VarRef) {
+        slot = raw.children.back()->var_ref;
+    }
+    if (!slot || slot->type != target || slot->is_static
+        || slot->is_thread_local)
+        return nullptr;
+    return slot;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------
@@ -1355,6 +1379,29 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         // not deleted. `class_needs_destruction` is deliberately not
         // part of this: a class that needs destruction is already by
         // address.
+        //
+        // #2581 — except the one row where "the slot's own object" is
+        // not what the program sees: an aggregate ELEMENT initialised
+        // from a PRVALUE of its class that computes its result object in
+        // a slot of its own (`A x{0, P(5)}`). [dcl.init.general]/16.6.1
+        // makes the element itself that result object, so a constructor
+        // that stores `this` must see the element's address; declining
+        // built `P(5)` in the temp and copied its bits into `x.p`, every
+        // pointer to `this` left naming the dead temp. The by-address
+        // row's elision below is the answer, and its `as_value` form
+        // (the slot built, then its ONE relocating read) is a VALUE,
+        // which a by-value element slot takes: the executor builds the
+        // object at the element (`collect_aggregate_lends`).
+        Variable* slot = nullptr;
+        if (kind == ConsumerKind::AggregateElement
+            && policy == SlotPolicy::ConsumerOwns
+            && classify_arg(*raw) == ArgShape::Prvalue
+            && (slot = prvalue_slot_built_in_place(*raw, target))) {
+            unregister_temp(slot);
+            slot->owned_by_funnel = true;
+            return OwnedValue(std::move(raw), target, slot,
+                              OwnDecision::Elided, policy, kind);
+        }
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }
