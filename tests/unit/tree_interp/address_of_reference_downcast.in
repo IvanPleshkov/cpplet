@@ -1,0 +1,44 @@
+// #2510 — `&static_cast<D&>(r)` takes the address of the cast's RESULT,
+// the enclosing `D` ([expr.static.cast]/2), not of the `B2` subobject `r`
+// names. The `&` used to keep the reference cast's marker, so a binary
+// operator over it peeled the address-of away and compared `r`'s value.
+struct B { int b = 1; };
+struct B2 { int c = 2; };
+struct D : B, B2 { int d = 3; };
+
+static bool same(const D* a, const D* b) { return a == b; }
+
+int main() {
+    D d;
+    B2& r = d;
+    // The spellings that were right already.
+    D* viaptr = static_cast<D*>(&r);
+    if (viaptr != &d) return 50;
+    D& dr = static_cast<D&>(r);
+    if (&dr != &d) return 51;
+    if (static_cast<D&>(r).d != 3) return 52;
+    // The address of the cast, in every operand position.
+    if (&static_cast<D&>(r) != &d) return 53;
+    if (!(&static_cast<D&>(r) == &d)) return 54;
+    if (&d != &static_cast<D&>(r)) return 55;
+    D* p = &static_cast<D&>(r);
+    if (p != &d) return 56;
+    if (!same(&static_cast<D&>(r), &d)) return 57;
+    if (&static_cast<const D&>(r) != &d) return 58;
+    if (&(D&)r != &d) return 59;
+    if (__builtin_addressof(static_cast<D&>(r)) != &d) return 60;
+    if (&static_cast<D&>(r) - &d != 0) return 61;
+    if ((&static_cast<D&>(r))->d != 3) return 62;
+    // The upcast the other way, and a round trip.
+    if (&static_cast<B2&>(d) != &r) return 63;
+    if (&static_cast<B2&>(static_cast<D&>(r)) != &r) return 64;
+    if (&static_cast<B2&>(d) == static_cast<B2*>(static_cast<void*>(&d)))
+        return 65;
+    // A scalar reference cast: its address is the object's.
+    int x = 7;
+    if (&static_cast<int&>(x) != &x) return 66;
+    if (*&static_cast<int&>(x) != 7) return 67;
+    // The cast itself in a value position still reads the referent.
+    if (static_cast<int&&>(x) + 1 != 8) return 68;
+    return 42;
+}

@@ -3370,10 +3370,20 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         // Re-type the inner AddrOf from Reference(T) to
         // Pointer(T) so consumers (Assign / FieldAccess) read
         // the right type slot.
+        //
+        // #2510 — and drop the cast's `int_value = 1` marker: the node
+        // is now the `&` expression, a pointer PRVALUE, no longer the
+        // reference cast it was built for. Kept, the binary operators'
+        // `peel_cast_addrof` took `&static_cast<D&>(r) == &d` for the
+        // cast itself and peeled the address-of away, comparing the
+        // VALUE of `r` — the B2 subobject's address read before the
+        // explicit derived <-> base pass could convert it to `D*`
+        // ([expr.static.cast]/2: the result is the enclosing `D`).
         if (operand->kind == IrKind::UnaryOp
             && operand->un_op == UnOp::AddrOf) {
             operand->type = module_->types.pointer_to(
                 operand->type->pointee);
+            operand->int_value = 0;
             return operand;
         }
     }
