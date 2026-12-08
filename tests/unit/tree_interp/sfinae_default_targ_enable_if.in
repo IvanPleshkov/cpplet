@@ -1,0 +1,57 @@
+// #1573: SFINAE in a function template's DEFAULT template argument removes
+// the candidate ([temp.deduct]/5: the defaults are substituted after
+// deduction, and an invalid type there is a deduction failure). Each shape
+// below kept the template viable before; the valid arms pin that the
+// template is still chosen when the default substitutes cleanly.
+#include <type_traits>
+
+template<class T, class = std::enable_if_t<(sizeof(T) > 2)>> int big(T) { return 1; }
+int big(...) { return 2; }
+
+template<bool B, class T = void> struct EI {};
+template<class T> struct EI<true, T> { using type = T; };
+template<class T, typename EI<(sizeof(T) > 2), int>::type = 0> int big2(T) { return 1; }
+int big2(...) { return 2; }
+
+// A default naming a member of an earlier parameter.
+template<class T, class U = typename T::value_type> int has_vt(T) { return 1; }
+int has_vt(...) { return 2; }
+struct WithVT { using value_type = int; };
+struct NoVT {};
+
+template<class T> struct is_e : std::false_type {};
+struct Tag {};
+template<> struct is_e<Tag> : std::true_type {};
+template<class T> constexpr bool is_e_v = is_e<T>::value;
+
+struct C {
+    int v;
+    C() : v(1) {}
+    template<class E, class = std::enable_if_t<is_e_v<E>>>
+    C(E) : v(99) {}
+    template<class E, class = std::enable_if_t<is_e_v<E>>>
+    C& operator=(E) { v = 77; return *this; }
+};
+struct H { C c_; H(C c) : c_(c) {} };
+
+int main() {
+    if (big(1) != 1) return 50;
+    if (big('c') != 2) return 51;
+    if (big2(1) != 1) return 52;
+    if (big2('c') != 2) return 53;
+    if (has_vt(WithVT{}) != 1) return 54;
+    if (has_vt(NoVT{}) != 2) return 55;
+    C a;
+    C b(a);
+    if (b.v != 1) return 56;
+    H h(a);
+    if (h.c_.v != 1) return 57;
+    C t(Tag{});
+    if (t.v != 99) return 58;
+    b.v = 5;
+    a = b;
+    if (a.v != 5) return 59;
+    a = Tag{};
+    if (a.v != 77) return 60;
+    return 42;
+}
