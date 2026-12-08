@@ -5988,11 +5988,16 @@ static bool class_has_any_base(const Declaration* d) {
 
 // A specialisation-pattern argument `select_specialization` is known to
 // match: names, builtins, template-ids of such, and pointer / reference /
-// cv wrappers of such. Function, array and member-pointer types and packs
-// are not (the review's `Tr<R(*)(A...)>`, `Tr<T[N]>` fell to the primary).
+// cv wrappers of such, and (#2641) a bool or integer literal in a
+// non-type position, compared by value (`nttp_value`). Function, array
+// and member-pointer types and packs are not (the review's
+// `Tr<R(*)(A...)>`, `Tr<T[N]>` fell to the primary).
 static bool simple_spec_pattern(const Node& n, int depth) {
     if (depth > 8) return false;
     switch (n.kind) {
+        case NodeKind::BoolLit:
+        case NodeKind::IntegerLit:
+            return true;
         case NodeKind::NameRef:
         case NodeKind::BuiltinType:
             return !n.is_pack;
@@ -6018,6 +6023,187 @@ static bool verdict_keep_trait(bool dbg, const Node* leaf) {
                      std::string(leaf->text).c_str());
     }
     return false;
+}
+
+bool signature_type_prunes(const Node& t, const SubstitutionMap& mapping,
+                           const SubstitutionPackMap& pack_mapping,
+                           SymbolTable& st, const Scope* scope,
+                           const Node* param_list);
+
+// Is `d` (a class template primary or specialisation) DEFINED here, with
+// a body whose members the scope builder filed? A declaration-only
+// `template<> struct Tr<int>;` names an incomplete class, which this
+// probe does not judge.
+static bool class_is_defined(const Declaration* d) {
+    if (!d) return false;
+    const Node* n = d->ast_node;
+    if (n && n->kind == NodeKind::TemplateDecl) n = template_wrapped_decl(*n);
+    if (!n || n->kind != NodeKind::ClassDecl) return false;
+    for (const auto& c : n->children) {
+        if (c && c->kind == NodeKind::ClassBody) return true;
+    }
+    return false;
+}
+
+// Recursion bound of the default-argument leg below: a default may name
+// another class template-id whose own defaults are probed in turn.
+static thread_local int g_concrete_tid_probe_depth = 0;
+
+// #2641 — [temp.deduct]/8: `Tmpl<args…>::leaf` in a signature, its
+// arguments CONCRETE once the deduced ones are bound, names nothing when
+//   (a) forming the template-id fails: a USED default template argument
+//       of `Tmpl` is itself provably ill-formed under the arguments
+//       before it (`prom2<S, S>` with `class T2 = typename prom_i<T>::
+//       type` and no `prom_i<S>::type`) — the defaults are substituted
+//       as part of naming the specialisation, in the immediate context;
+//   (b) the class it names provably declares no `leaf`: THE pick (the
+//       instantiator's own `select_specialization`) on the arguments,
+//       defaults filled and substituted, selects the primary or a
+//       specialisation whose body has no `leaf` and no base — whether
+//       the member is missing from a specialisation the primary has it
+//       in (`promote<T, false>`, `template<> struct promote<float> {}`),
+//       or from the primary while only an unselected specialisation
+//       supplies it (`traits<long>` with `traits<int>` alone), or the
+//       selector is a defaulted non-type parameter (`if_int<T, R, bool
+//       = __is_integral(T)>`);
+//   (c) an argument as written is itself provably ill-formed.
+// One-sided: only a positive proof prunes. Anything this leg cannot see
+// completely answers "not proven" and the caller's older legs decide:
+// a pack parameter or argument, a still-dependent argument, a
+// specialisation declared through a qualified head (not listed), a
+// specialisation pattern the pick is not known to match
+// (`simple_spec_pattern`: no function / array / member-pointer type), an
+// ambiguous or undecided pick, a selected class that is only declared or
+// has any base.
+static bool concrete_template_id_names_nothing(
+        const Node& tid, const Declaration& prim, std::string_view leaf,
+        const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
+        SymbolTable& st, const Scope* scope, bool dbg) {
+    if (g_concrete_tid_probe_depth > 8) return false;
+    struct DepthGuard {
+        DepthGuard() { ++g_concrete_tid_probe_depth; }
+        ~DepthGuard() { --g_concrete_tid_probe_depth; }
+    } guard;
+    // (c) — an ARGUMENT as written is provably ill-formed under the
+    // caller's mapping (`en_if<tr<T>::value, int>::type` with no
+    // `tr<char>::value`): the template-id names nothing. The same
+    // question the TemplateId leg of `signature_type_prunes` asks of an
+    // alias-template-id's arguments (#1763, #2135).
+    if (tid.children.size() >= 2 && tid.children[1]
+        && tid.children[1]->kind == NodeKind::TemplateArgList) {
+        for (const auto& a : tid.children[1]->children) {
+            if (a && a->kind != NodeKind::PackExpansion
+                && signature_type_prunes(*a, mapping, pack_mapping, st,
+                                         scope, nullptr)) {
+                if (dbg) {
+                    std::fprintf(stderr, "sfinae-probe   an argument of %s "
+                                 "is ill-formed: the template-id names "
+                                 "nothing\n",
+                                 std::string(prim.name).c_str());
+                }
+                return true;
+            }
+        }
+    }
+    const Node* tdecl = prim.template_decl_node;
+    if (!tdecl || tdecl->kind != NodeKind::TemplateDecl
+        || tdecl->children.empty() || !tdecl->children[0]
+        || tdecl->children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const Node& params = *tdecl->children[0];
+    for (const auto& tp : params.children) {
+        if (!tp || tp->is_pack) return false;
+    }
+    SubstitutionResult sub = substitute(tid, mapping, pack_mapping, st.target_info());
+    if (!sub.ok || !sub.tree || sub.tree->children.size() < 2
+        || !sub.tree->children[1]
+        || sub.tree->children[1]->kind != NodeKind::TemplateArgList
+        || tree_has_dependent_name_ref(*sub.tree)) {
+        return false;
+    }
+    const Node& args = *sub.tree->children[1];
+    if (args.children.size() > params.children.size()) return false;
+    const Scope* prim_scope = prim.owning_scope ? prim.owning_scope : scope;
+    // Bind the primary's parameters to the arguments, left to right,
+    // filling each missing one from its default substituted under the
+    // bindings before it ([temp.arg]/9 — a default may name an earlier
+    // parameter).
+    SubstitutionMap prim_mapping;
+    std::vector<NodePtr> storage;
+    std::vector<const Node*> requested;
+    for (std::size_t k = 0; k < params.children.size(); ++k) {
+        const Node& tp = *params.children[k];
+        const std::string_view name = ast_helpers::template_param_name(tp);
+        const Node* value = nullptr;
+        if (k < args.children.size()) {
+            value = args.children[k].get();
+            if (!value || value->kind == NodeKind::PackExpansion) return false;
+        } else {
+            const Node* dflt = ast_helpers::template_param_default(tp);
+            if (!dflt) return false;
+            // (a) — the default as WRITTEN under the bindings, the way
+            // the signature's own arguments are judged (#2135).
+            if (tp.kind == NodeKind::TemplateTypeParam
+                && signature_type_prunes(*dflt, prim_mapping,
+                                         SubstitutionPackMap{}, st,
+                                         prim_scope, nullptr)) {
+                if (dbg) {
+                    std::fprintf(stderr, "sfinae-probe   default #%zu of %s "
+                                 "is ill-formed: the template-id names "
+                                 "nothing\n", k,
+                                 std::string(prim.name).c_str());
+                }
+                return true;
+            }
+            SubstitutionResult sd = substitute(*dflt, prim_mapping,
+                                               SubstitutionPackMap{},
+                                               st.target_info());
+            if (!sd.ok || !sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
+                return false;
+            }
+            value = sd.tree.get();
+            storage.push_back(std::move(sd.tree));
+        }
+        requested.push_back(value);
+        if (!name.empty()) prim_mapping[name] = value;
+    }
+    // (b) — the pick must see every specialisation, and each must be a
+    // pattern it is known to match.
+    if (!st.qualified_specializations_named(prim.name).empty()) return false;
+    for (const Declaration* spec : st.specializations_of(&prim)) {
+        const Node* sa = spec ? spec->specialization_args : nullptr;
+        if (!sa || sa->kind != NodeKind::TemplateArgList) return false;
+        for (const auto& a : sa->children) {
+            if (!a || !simple_spec_pattern(*a, 0)) return false;
+        }
+    }
+    SpecMatch sm = select_specialization(st, prim, requested);
+    if (sm.ambiguous || sm.undecided) return false;
+    const Declaration* chosen = sm.spec ? sm.spec : &prim;
+    if (!class_is_defined(chosen) || class_has_any_base(chosen)
+        || !chosen->introduced_scope) {
+        return false;
+    }
+    const Scope* member_scope = chosen->introduced_scope;
+    if (member_scope->kind == ScopeKind::TemplateParams) {
+        for (Scope* c : member_scope->children) {
+            if (c && c->kind == ScopeKind::Class) {
+                member_scope = c;
+                break;
+            }
+        }
+    }
+    if (member_scope->kind != ScopeKind::Class) return false;
+    const auto* hit = member_scope->find_direct(leaf);
+    const bool missing = !(hit && !hit->empty());
+    if (dbg) {
+        std::fprintf(stderr, "sfinae-probe   concrete pick %s -> %s: %s\n",
+                     std::string(prim.name).c_str(),
+                     sm.spec ? "specialisation" : "primary",
+                     missing ? "lacks" : "supplies");
+    }
+    return missing;
 }
 
 // #742: [temp.deduct]/8 — a substitution failure in the candidate's
@@ -6117,6 +6303,11 @@ bool qualified_member_provably_missing(const Node& qn,
             if (hit && !hit->empty()) return false;
             return !bases_may_hide_member(member_scope);
         };
+        if (concrete_template_id_names_nothing(tid, *prim, leaf->text,
+                                               mapping, pack_mapping, st,
+                                               scope, dbg)) {
+            return true;
+        }
         if (!class_provably_lacks_leaf(prim)) return false;
         // #2150 r3 — `specializations_of` lists only specialisations
         // whose head is a bare TemplateId; one declared through a
