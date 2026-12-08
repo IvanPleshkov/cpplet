@@ -2906,6 +2906,34 @@ private:
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit,
         const callable_select::BindingVeto* veto = nullptr);
+    // #2179 / #1855 H1 — [over.match.best]/2 for ONE argument of `cls`
+    // ITSELF (`args_holder`'s one child, lowered as `arg_ir`): a
+    // constructor TEMPLATE whose deduced reference binds it strictly
+    // better than the crowned copy / move constructor wins
+    // ([over.ics.rank]/3.2.3: an rvalue to `C&&` over `const C&`; /3.2.6:
+    // a non-const lvalue to `C&` over `const C&` — `template<class T>
+    // C(T&&)` deduces `C&`, so `C b(a)` runs it even beside a user or a
+    // DELETED `C(const C&)`); an equal binding (a const lvalue's `const
+    // C&`) is a tie the non-template keeps (/2.4). `crowned` null stands
+    // for the implicit trivial copy (`const C&`) of a class with no copy
+    // `Function` — the caller's bitwise route — and is weighed for an
+    // lvalue only. Instantiates the template only when one of the class's
+    // templates has a non-const reference first parameter and every one
+    // of them is provably unguarded (the refbind S5 rule: deduction
+    // success must mean viability). Asked by `select_init_ctor` and by
+    // the copy / move funnel (`pick_copy_or_move_ctor`), so a declared
+    // object, a copy-initialisation and a by-value argument agree.
+    Function* prefer_same_class_ctor_template(
+        Class* cls, Function* crowned, const Node& args_holder,
+        const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
+        InitCategory first_arg_cat = InitCategory::AsWritten);
+    // #2179 — is argument expression `e` known to be CONST? The emitter's
+    // receiver reading (`ast_receiver_is_const`) or the #648 / #793 const
+    // veto's (`is_const_qualified_expr_shape`, alias-reducing so
+    // `std::move(cm)` reads const); an unknown shape reads non-const.
+    bool argument_is_const(const Node& e,
+                           value_category::MemberProof proof
+                               = value_category::MemberProof::Unknown);
     // refbind S5 (#2275) — the veto for one argument list. `irs[k]` is
     // the lowered argument (null when there is none — no veto there),
     // read for the #1506 proof and for its type's shape, which the

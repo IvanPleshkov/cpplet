@@ -3598,6 +3598,120 @@ bool Lowerer::failed_cross_instance_conversion_is_provable(
         && !path_to_subobject(src_cls, dst_cls, base_path, ambiguous);
 }
 
+// #2024 part 2 — does constructor template `member` (a class-body
+// TemplateDecl) provably NOT bind one argument of its own class better
+// than the implicit copy constructor's `const C&`? True for a by-value or
+// `const T&` first parameter (the same identity binding, so
+// [over.match.best]/2.4 crowns the non-template), a template that is no
+// constructor, a default constructor, and one a single argument cannot
+// call; false for a non-const `T&` / `T&&` / a pack (a non-const
+// lvalue binds `C&` strictly better, [over.ics.rank]/3.2.6) and for
+// anything unread. Shared by the no-`Function` copy route below and the
+// same-class template leg (`prefer_same_class_ctor_template`).
+//
+// #2179 — `facts`, when the caller knows the argument, sharpens the
+// reference cases by what deduction makes of THAT argument (P0 the
+// written parameter, [temp.deduct.call]/3-4, [dcl.init.ref]/5): a const
+// argument gives `T&` the binding `const C&`, and a forwarding `T&&` the
+// binding `const C&` for a const lvalue; an rvalue cannot bind `T&`'s
+// non-const `C&` and an lvalue no `X&&` but a forwarding one; a
+// non-const rvalue's `C&&` only TIES the implicit move constructor when
+// the class has one (`implicit_move`). Each of those is no better than
+// the implicit copy / move.
+struct CopyArgFacts {
+    bool rvalue = false;
+    bool is_const = false;
+    bool implicit_move = false;
+};
+static bool ctor_template_first_param_ties_copy(
+        const Node& member, const CopyArgFacts* facts = nullptr) {
+    const Node* inner = nullptr;
+    for (const auto& c : member.children) {
+        if (c && c->kind != NodeKind::TemplateParamList) {
+            inner = c.get();
+        }
+    }
+    if (inner && inner->kind == NodeKind::DeclModifierList
+        && !inner->children.empty()) {
+        inner = inner->children.back().get();
+    }
+    if (!inner) return false;
+    if (inner->kind != NodeKind::CtorDef
+        && inner->kind != NodeKind::CtorDecl) {
+        return true;            // not a constructor template
+    }
+    if (inner->children.size() < 2 || !inner->children[1]
+        || inner->children[1]->kind != NodeKind::ParamList) {
+        return false;
+    }
+    const Node* first = nullptr;
+    std::size_t required_after_first = 0, k = 0;
+    for (const auto& pd : inner->children[1]->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+        if (k++ == 0) { first = pd.get(); continue; }
+        const bool has_default =
+            pd->children.size() >= 3 && pd->children[2];
+        if (!has_default && !pd->is_pack) ++required_after_first;
+    }
+    if (!first) return true;                 // default ctor
+    if (required_after_first > 0) return true;  // not viable
+    if (first->is_pack || first->children.empty()
+        || !first->children[0]) {
+        return false;
+    }
+    const Node& t = *first->children[0];
+    if (t.kind != NodeKind::ReferenceType) return true;  // by value
+    const bool referent_const = !t.children.empty() && t.children[0]
+        && t.children[0]->kind == NodeKind::QualifiedType
+        && t.children[0]->keyword_id == KeywordId::Const;
+    if (t.punct_id == PunctuatorId::Amp) {
+        if (referent_const) return true;                 // `const T&`
+        // `T&`: `const C&` from a const argument, not viable for an
+        // rvalue; `C&` (better) only from a non-const lvalue.
+        return facts && (facts->is_const || facts->rvalue);
+    }
+    if (t.punct_id != PunctuatorId::LogicalAnd || !facts) return false;
+    // `T&&` / `const T&&`. An lvalue: `const C&` (a const one, through a
+    // forwarding reference) or not viable; `C&` only from a non-const
+    // lvalue and a forwarding reference.
+    if (!facts->rvalue) return facts->is_const || referent_const;
+    // An rvalue binds `const C&&` / `C&&` better than the copy's
+    // `const C&` ([over.ics.rank]/3.2.3); against the implicit MOVE
+    // `C&&` of a non-const one it ties (`C&&`) or loses (`const C&&`).
+    return !facts->is_const && facts->implicit_move;
+}
+
+// #2179 — [class.copy.ctor]/8: does `cls` have an implicitly-declared
+// move constructor — no user-declared copy or move constructor, copy or
+// move assignment operator, or destructor? Read off the lowered member
+// list; one-sided toward "no" (a member it cannot read keeps the
+// template leg, the pre-#2179 answer).
+static bool class_has_implicit_move_ctor(const Class* cls) {
+    if (!cls) return false;
+    for (const Function* m : cls->methods) {
+        if (!m || m->owning_class != cls || m->implicitly_declared
+            || m->is_template_instance) {
+            continue;
+        }
+        // The implicit destructor `synthesize_implicit_destructors` mints
+        // is pinned to the class declaration itself.
+        if (m->is_destructor) {
+            if (m->ast_back && m->ast_back != cls->ast_back) return false;
+            continue;
+        }
+        if (!m->is_constructor && m->name != "operator=") continue;
+        if (m->params.size() < 2 || !m->params[1] || !m->params[1]->type) {
+            continue;
+        }
+        TypePtr pt = m->params[1]->type;
+        if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+        if (pt && pt->kind == TypeKind::Struct && pt->class_def == cls) {
+            return false;       // a copy / move constructor or assignment
+        }
+    }
+    return true;
+}
+
 Function* Lowerer::try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints, InitCategory first_arg_cat) {
@@ -3700,53 +3814,31 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             same_class = lt && lt->kind == TypeKind::Struct
                 && lt->class_def == cls;
         }
-        auto first_param_ties_implicit_copy = [](const Node& member) {
-            const Node* inner = nullptr;
-            for (const auto& c : member.children) {
-                if (c && c->kind != NodeKind::TemplateParamList) {
-                    inner = c.get();
-                }
-            }
-            if (inner && inner->kind == NodeKind::DeclModifierList
-                && !inner->children.empty()) {
-                inner = inner->children.back().get();
-            }
-            if (!inner) return false;
-            if (inner->kind != NodeKind::CtorDef
-                && inner->kind != NodeKind::CtorDecl) {
-                return true;            // not a constructor template
-            }
-            if (inner->children.size() < 2 || !inner->children[1]
-                || inner->children[1]->kind != NodeKind::ParamList) {
-                return false;
-            }
-            const Node* first = nullptr;
-            std::size_t required_after_first = 0, k = 0;
-            for (const auto& pd : inner->children[1]->children) {
-                if (!pd || pd->kind != NodeKind::ParamDecl) continue;
-                if (k++ == 0) { first = pd.get(); continue; }
-                const bool has_default =
-                    pd->children.size() >= 3 && pd->children[2];
-                if (!has_default && !pd->is_pack) ++required_after_first;
-            }
-            if (!first) return true;                 // default ctor
-            if (required_after_first > 0) return true;  // not viable
-            if (first->is_pack || first->children.empty()
-                || !first->children[0]) {
-                return false;
-            }
-            const Node& t = *first->children[0];
-            if (t.kind != NodeKind::ReferenceType) return true;  // by value
-            if (t.punct_id != PunctuatorId::Amp) return false;   // && / unstamped
-            return !t.children.empty() && t.children[0]
-                && t.children[0]->kind == NodeKind::QualifiedType
-                && t.children[0]->keyword_id == KeywordId::Const;
-        };
+        // #2179 — and by what deduction makes of THIS argument: a const
+        // lvalue gives every reference parameter `const C&` (`const M cm;
+        // M a(cm);` beside `template<class U> M(U&&)` copies), a non-const
+        // xvalue gives `U&&` the implicit move's own `C&&`. The argument
+        // AST is the holder's own (the deduction copy above may be the
+        // #2712 cast).
+        const Node* arg0 = nullptr;
+        for (const auto& a : args_holder.children) {
+            if (a) { arg0 = a.get(); break; }
+        }
+        CopyArgFacts facts;
+        const bool have_facts = same_class && arg0;
+        if (have_facts) {
+            facts.rvalue = init_category_is_xvalue(first_arg_cat)
+                || !value_category::is_lvalue_expr_shape(*arg0);
+            facts.is_const = first_arg_cat == InitCategory::ConstRvalue
+                || argument_is_const(*arg0);
+            facts.implicit_move = class_has_implicit_move_ctor(cls);
+        }
         bool all_tie = same_class;
         for (const auto& m : class_body->children) {
             if (!all_tie) break;
             if (m && m->kind == NodeKind::TemplateDecl
-                && !first_param_ties_implicit_copy(*m)) {
+                && !ctor_template_first_param_ties_copy(
+                       *m, have_facts ? &facts : nullptr)) {
                 all_tie = false;
             }
         }
@@ -4721,6 +4813,170 @@ Function* Lowerer::prefer_better_ctor_template(
     return tf_sum >= crowned_sum + kBetterSequenceMargin ? tf : crowned;
 }
 
+// #2179 — contract in lower_internal.h.
+bool Lowerer::argument_is_const(const Node& e,
+                                value_category::MemberProof proof) {
+    if (ast_receiver_is_const(e)) return true;
+    return value_category::is_const_qualified_expr_shape(
+        e,
+        [this](const Node& tid) -> NodePtr {
+            return try_reduce_alias_template_id(tid, st_);
+        },
+        proof);
+}
+
+namespace {
+
+// #2179 — the reference binding a constructor's ONE parameter makes of an
+// argument of class `cls` itself, as far as [over.ics.rank]/3.2.3 and
+// /3.2.6 read it: the reference's kind and whether its referent is
+// `const`. False when `f` cannot take one argument, its parameter is no
+// reference to `cls`, or the referent's cv is unreadable or `volatile`.
+// The implicitly declared copy / move constructor binds `const C&` /
+// `C&&` ([class.copy.ctor]/7-8); every other one is read off its
+// declaration (a template instance's is the substituted one).
+struct SameClassRefParam {
+    bool rvalue_ref = false;
+    bool const_referent = false;
+};
+
+bool same_class_ref_param(const Function& f, const Class* cls,
+                          SameClassRefParam& out) {
+    if (!f.is_constructor || f.params.size() < 2 || !f.params[1]
+        || !f.params[1]->type || !callable_select::ctor_accepts_arity(f, 1)) {
+        return false;
+    }
+    const TypePtr t = f.params[1]->type;
+    if (t->kind != TypeKind::Reference || !t->pointee
+        || t->pointee->kind != TypeKind::Struct || t->pointee->class_def != cls) {
+        return false;
+    }
+    out.rvalue_ref = t->ref_is_rvalue;
+    if (f.implicitly_declared) {
+        out.const_referent = !t->ref_is_rvalue;
+        return true;
+    }
+    const Variable& pv = *f.params[1];
+    const Node* pt = pv.ast_back && !pv.ast_back->children.empty()
+        ? pv.ast_back->children[0].get() : nullptr;
+    if (!pt || value_category::is_cv_qualified_type(pt, KeywordId::Volatile, {})) {
+        return false;
+    }
+    out.const_referent =
+        value_category::is_cv_qualified_type(pt, KeywordId::Const, {});
+    return true;
+}
+
+// [dcl.init.ref]/5: `C&` binds only a non-const lvalue, `C&&` only a
+// non-const rvalue, `const C&&` any rvalue, `const C&` anything.
+bool same_class_ref_binds(SameClassRefParam p, bool arg_rvalue,
+                          bool arg_const) {
+    if (p.rvalue_ref) return arg_rvalue && (p.const_referent || !arg_const);
+    return p.const_referent || (!arg_rvalue && !arg_const);
+}
+
+// [over.ics.rank]/3.2.3, then /3.2.6, for two VIABLE bindings of the same
+// argument: +1 when `a` is better, -1 when `b` is, 0 when neither rule
+// orders them (a tie, which /2.4 gives to the non-template).
+int compare_same_class_ref(SameClassRefParam a, SameClassRefParam b,
+                           bool arg_rvalue) {
+    if (arg_rvalue && a.rvalue_ref != b.rvalue_ref) return a.rvalue_ref ? 1 : -1;
+    if (a.const_referent != b.const_referent) return a.const_referent ? -1 : 1;
+    return 0;
+}
+
+}  // namespace
+
+// #2179 / #1855 H1 — contract in lower_internal.h.
+Function* Lowerer::prefer_same_class_ctor_template(
+        Class* cls, Function* crowned, const Node& args_holder,
+        const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
+        InitCategory first_arg_cat) {
+    if (!cls || !cls->ast_back || (crowned && crowned->is_template_instance)
+        || !callable_select::class_declares_ctor_template(cls)) {
+        return crowned;
+    }
+    const Node* arg = nullptr;
+    std::size_t argc = 0;
+    for (const auto& c : args_holder.children) {
+        if (c) { ++argc; arg = c.get(); }
+    }
+    if (argc != 1 || arg->kind == NodeKind::InitList || !arg_ir) return crowned;
+    // An argument of `cls` ITSELF: a derived one is the refbind S5 leg's
+    // (`prefer_better_ctor_template`), an unrelated one no copy's.
+    TypePtr at = arg_ir->type;
+    while (at && at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at || at->kind != TypeKind::Struct || at->class_def != cls) {
+        return crowned;
+    }
+    const value_category::MemberProof proof = member_proof_of(arg_ir);
+    const bool arg_rvalue = init_category_is_xvalue(first_arg_cat)
+        || (first_arg_cat != InitCategory::Lvalue
+            && !value_category::is_lvalue_expr_shape(*arg, proof));
+    const bool arg_const = first_arg_cat == InitCategory::ConstRvalue
+        || argument_is_const(*arg, proof);
+    // A const lvalue: every viable binding of it is `const C&`, the copy
+    // constructor's own — nothing beats it.
+    if (!arg_rvalue && arg_const) return crowned;
+    SameClassRefParam n;
+    if (crowned) {
+        if (!same_class_ref_param(*crowned, cls, n)
+            || !same_class_ref_binds(n, arg_rvalue, arg_const)) {
+            return crowned;
+        }
+    } else if (!arg_rvalue) {
+        // No copy constructor `Function`: the class's implicit, TRIVIAL
+        // `C(const C&)` — the caller's bitwise copy route — is the
+        // non-template candidate. (For an rvalue it may be the implicit
+        // move instead, which this does not model: such a call keeps
+        // whatever the caller does.)
+        n.rvalue_ref = false;
+        n.const_referent = true;
+    } else {
+        return crowned;
+    }
+    // Only a template whose first parameter can bind THIS argument better
+    // than `const C&` — or than `C&&`, when that is the non-template's
+    // binding of an rvalue — can win; the rest tie or cannot bind at all.
+    // Checked on the declarations, before anything is instantiated.
+    CopyArgFacts facts;
+    facts.rvalue = arg_rvalue;
+    facts.is_const = arg_const;
+    facts.implicit_move = n.rvalue_ref && !n.const_referent;
+    bool may_beat = false;
+    for (const auto& m : cls->ast_back->children) {
+        if (!m || m->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : m->children) {
+            if (member && member->kind == NodeKind::TemplateDecl
+                && !ctor_template_first_param_ties_copy(*member, &facts)) {
+                may_beat = true;
+            }
+        }
+    }
+    if (!may_beat) return crowned;
+    // The template is crowned on RANK alone, so it must be PROVABLY
+    // viable once deduced — the S5 rule: `try_instantiate_ctor_template`
+    // evaluates no `enable_if_t<…>` guard and no type-constraint
+    // (`template<class U, enable_if_t<!is_same_v<decay_t<U>, C>, int>
+    // = 0> C(U&&)` is exactly the shape that must keep the copy).
+    if (!callable_select::ctor_templates_provably_unguarded(cls)
+        || class_declares_constrained_ctor(st_, *cls)) {
+        return crowned;
+    }
+    Function* tf = try_instantiate_ctor_template(
+        cls, args_holder, loc_src, CtorTemplateConstraints::RequireSatisfied,
+        first_arg_cat);
+    if (!tf || tf == crowned || (!allow_explicit && tf->is_explicit)) {
+        return crowned;
+    }
+    SameClassRefParam t;
+    if (!same_class_ref_param(*tf, cls, t)
+        || !same_class_ref_binds(t, arg_rvalue, arg_const)) {
+        return crowned;
+    }
+    return compare_same_class_ref(t, n, arg_rvalue) > 0 ? tf : crowned;
+}
+
 // #1092 — the one constructor selector for initialising a class object
 // from a positional argument list (contract in lower_internal.h).
 // Everything here was `build_class_ctor_call_block`'s inline body until
@@ -4877,6 +5133,15 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         out.ctor = prefer_forwarding_ctor_template(
             cls, out.ctor, arg_types, /*arg_asts=*/nullptr, args_holder,
             loc_src, allow_explicit);
+    }
+    // #2179 / #1855 H1 — ONE argument of `cls` itself: the copy / move
+    // constructor against a template binding it better (`C&` from a
+    // non-const lvalue over `const C&`). A null pick is left to the
+    // template rescue below, whose #2024 gate asks the same question.
+    if (out.ctor && arg_irs.size() == 1) {
+        out.ctor = prefer_same_class_ctor_template(
+            cls, out.ctor, args_holder, arg_irs[0].get(), loc_src,
+            allow_explicit);
     }
     // #1944 — a better-matching constructor TEMPLATE beats the crowned
     // concrete ctor ([over.match.best]/2.1 before /2.4).

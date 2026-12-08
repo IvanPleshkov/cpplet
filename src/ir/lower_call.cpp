@@ -582,6 +582,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     cls, ctor, arg_types, &arg_asts, *args_holder, n,
                     /*allow_explicit=*/true);
             }
+            // #2179 — and the same-class leg `select_init_ctor` runs
+            // (`::new (p) C(a)` beside `template<class T> C(T&&)`).
+            if (ok && ctor && args_holder && arg_irs.size() == 1 && arg_irs[0]
+                && (args_holder->kind == NodeKind::ArgList
+                    || args_holder->kind == NodeKind::InitList)) {
+                ctor = prefer_same_class_ctor_template(
+                    cls, ctor, *args_holder, arg_irs[0].get(), n,
+                    /*allow_explicit=*/true);
+            }
             // #1106 (route 2) / #1102 — a DECLARED-ONLY ctor (defined in
             // another TU, or never) picked for `::new (p) T(args)`: the
             // mode-4 call would reach `start_new_ctor` with a body-less
@@ -1386,6 +1395,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             if (ok && ctor) {
                 ctor = prefer_forwarding_ctor_template(
                     cls, ctor, arg_types, &arg_asts, *args_holder, n,
+                    /*allow_explicit=*/true);
+            }
+            // #2179 — see the placement twin above (`new C(a)`).
+            if (ok && ctor && arg_irs.size() == 1 && arg_irs[0]) {
+                ctor = prefer_same_class_ctor_template(
+                    cls, ctor, *args_holder, arg_irs[0].get(), n,
                     /*allow_explicit=*/true);
             }
             // #1106 (route 2) / #1102 — see the placement twin above.

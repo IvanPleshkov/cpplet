@@ -4602,62 +4602,6 @@ bool implicit_copy_assign_is_deleted(bool user_copy_assign,
     return !user_copy_assign && (user_move_ctor || user_move_assign);
 }
 
-// #2911 — does `c` declare a constructor TEMPLATE one argument can call
-// (a single parameter without a default, or none and a pack / defaults)?
-// Such a template competes with the copy constructor for a `c` source,
-// and a non-const lvalue binds `template<class T> C(T&&)`'s deduced `C&`
-// better than the copy's `const C&` ([over.ics.rank]/3.2.6). The IR-side
-// constructor pick never weighs a template against the copy for a
-// same-class source (`prefer_better_ctor_template` declines a class
-// argument), so a declared-but-deleted copy would win where the template
-// must. A parameter list it cannot read answers "yes" (one-sided).
-bool declares_unary_ctor_template(const Class* c) {
-    if (!c || !c->ast_back) return false;
-    const Node* body = nullptr;
-    for (const auto& ch : c->ast_back->children) {
-        if (ch && ch->kind == NodeKind::ClassBody) { body = ch.get(); break; }
-    }
-    if (!body) return false;
-    for (const auto& member : body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
-        const Node* inner = nullptr;
-        for (const auto& tc : member->children) {
-            if (tc && tc->kind != NodeKind::TemplateParamList) inner = tc.get();
-        }
-        // `constexpr` / `explicit` / … wrap the declaration:
-        // DeclModifierList [TokenKw…, CtorDef].
-        if (inner && inner->kind == NodeKind::DeclModifierList
-            && !inner->children.empty()) {
-            inner = inner->children.back().get();
-        }
-        if (!inner || (inner->kind != NodeKind::CtorDef
-                       && inner->kind != NodeKind::CtorDecl)) {
-            continue;
-        }
-        if (inner->children.size() < 2 || !inner->children[1]
-            || inner->children[1]->kind != NodeKind::ParamList) {
-            return true;
-        }
-        std::size_t params = 0, required = 0;
-        bool pack = false;
-        for (const auto& pd : inner->children[1]->children) {
-            if (!pd) continue;
-            if (pd->kind == NodeKind::VariadicEllipsis) { pack = true; continue; }
-            if (pd->kind != NodeKind::ParamDecl) return true;
-            ++params;
-            if (pd->is_pack) { pack = true; continue; }
-            // type [name] [default] — the shape
-            // `ctor_templates_provably_unguarded` reads.
-            const bool has_default = pd->children.size() > 2
-                || (pd->children.size() == 2 && pd->children[1]
-                    && pd->children[1]->kind != NodeKind::NameRef);
-            if (!has_default) ++required;
-        }
-        if (required <= 1 && (params >= 1 || pack)) return true;
-    }
-    return false;
-}
-
 // #2497 — [class.copy.assign]/7.1 + /7.4: a defaulted copy / move
 // assignment operator of a class with a non-static data member of
 // `const` non-class type is deleted, and so is one whose `const` member
@@ -6049,13 +5993,12 @@ void Lowerer::synthesize_implicit_constructors() {
         // nothing at all (the arm below is gated on `!has_move`), so
         // `struct M { M(M&&); }; M b(a);` found no copy candidate and
         // copied `a` bitwise. Asked of the USER-declared move ctor
-        // (#2075): an earlier run's own implicit move is no reason. Not
-        // for a class with a one-argument constructor template
-        // (`declares_unary_ctor_template`): there the template may be the
-        // better match for an lvalue source, which the pick cannot weigh,
-        // so such a class keeps the old no-candidate route.
-        const bool copy_deleted_by_move_ctor =
-            !has_copy && user_move_ctor && !declares_unary_ctor_template(c);
+        // (#2075): an earlier run's own implicit move is no reason. A
+        // class with a one-argument constructor template gets it too
+        // (#2179): a template binding an lvalue source better than the
+        // deleted `const C&` (`template<class T> C(T&&)`, `C&`) wins over
+        // it in the pick (`prefer_same_class_ctor_template`).
+        const bool copy_deleted_by_move_ctor = !has_copy && user_move_ctor;
         if (fill_copy) {
             if (!del_copy_ctor.empty()) {
                 mark_deleted(fill_copy, del_copy_ctor);   // #1337

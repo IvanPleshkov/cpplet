@@ -1822,7 +1822,28 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                         : param_t;
         }
     }
-    return pick_constructor(cls, std::vector<TypePtr>{probe});
+    Function* picked = pick_constructor(cls, std::vector<TypePtr>{probe});
+    // #2179 — a constructor TEMPLATE binding the source better than the
+    // copy / move constructor wins here exactly as at a declared object
+    // (`select_init_ctor`): `C c = a;` and `take(a)` beside `template<class
+    // T> C(T&&)` run it for a non-const lvalue `a` — over a DELETED copy
+    // too. Copy-initialisation, so an `explicit` template is no candidate
+    // ([over.match.copy]/1). Only for a class this funnel constructs
+    // (passed by address); a by-value class's copy stays the bitwise
+    // image its caller stores. A synthesized source (`cat == Lvalue`,
+    // `src` the class declaration) and an alias image have no argument
+    // expression to deduce from.
+    if (!force_copy && cat != InitCategory::Lvalue && class_passed_by_address(cls)
+        && callable_select::class_declares_ctor_template(cls)) {
+        Node holder;
+        holder.kind = NodeKind::ArgList;
+        holder.start_loc = src.start_loc;
+        holder.end_loc = src.end_loc;
+        holder.children.push_back(deep_copy(src));
+        picked = prefer_same_class_ctor_template(
+            cls, picked, holder, &arg, src, /*allow_explicit=*/false, cat);
+    }
+    return picked;
 }
 
 // The D2 copy/move stage of `own_into`, and since #1050 B2 its only

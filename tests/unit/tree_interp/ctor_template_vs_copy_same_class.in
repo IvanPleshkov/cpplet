@@ -1,0 +1,182 @@
+// [over.match.best]/2 for one argument of the class itself: a constructor
+// TEMPLATE whose deduced reference binds the source better than the copy /
+// move constructor wins ([over.ics.rank]/3.2.3, /3.2.6); an equal binding
+// is a tie the non-template keeps (/2.4). #2179, #1855 H1.
+
+// a user copy constructor beside a forwarding template
+struct Cpy {
+    int v = 0;
+    Cpy() {}
+    Cpy(const Cpy& o) : v(o.v + 1) {}
+    template <class T> Cpy(T&&) : v(7) {}
+};
+int take(Cpy c) { return c.v; }
+Cpy ret(Cpy& r) { return r; }
+
+// a DELETED copy constructor beside a forwarding template
+struct Del {
+    int v = 0;
+    Del() {}
+    Del(const Del&) = delete;
+    template <class T> Del(T&&) : v(7) {}
+};
+
+// a user move constructor deletes the implicit copy (#2911); the
+// forwarding template still takes a non-const lvalue
+struct Fwd {
+    int v = 0;
+    Fwd() {}
+    Fwd(Fwd&& o) : v(o.v) {}
+    template <class T> Fwd(T&&) : v(7) {}
+};
+int takef(Fwd f) { return f.v; }
+
+// no copy constructor of its own (the implicit, trivial one): #2179
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    template <class U> M(U&& u) : v(900) {}
+};
+
+// a non-forwarding `T&` (#1855 H1)
+struct H {
+    int k;
+    H(int) : k(0) {}
+    template <class T> H(T&) : k(2) {}
+    H(const H&) : k(1) {}
+};
+
+// an abbreviated forwarding constructor
+struct A {
+    int v;
+    A(int x) : v(x) {}
+    A(const A& o) : v(o.v + 100) {}
+    A(auto&& o) : v(o.v + 1) {}
+};
+
+// a `const T&` template ties the copy: the copy runs
+struct CT {
+    int v = 0;
+    CT() {}
+    CT(const CT& o) : v(o.v + 1) {}
+    template <class T> CT(const T&) : v(7) {}
+};
+
+// an explicit forwarding template is no candidate in copy-initialisation
+struct X {
+    int v = 0;
+    X() {}
+    X(const X& o) : v(o.v + 1) {}
+    template <class T> explicit X(T&&) : v(7) {}
+};
+
+// a template guarded against its own class keeps the copy
+template <bool B, class T = int> struct en {};
+template <class T> struct en<true, T> { using type = T; };
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class T> struct rr { using type = T; };
+template <class T> struct rr<T&> { using type = T; };
+template <class T> struct rr<const T&> { using type = T; };
+struct G {
+    int v = 0;
+    G() {}
+    G(const G& o) : v(o.v + 1) {}
+    template <class U,
+              typename en<!same<typename rr<U>::type, G>::value, int>::type = 0>
+    G(U&&) : v(7) {}
+};
+
+// a class template
+template <class T> struct W {
+    T v{};
+    W() {}
+    W(const W& o) : v(o.v + 1) {}
+    template <class U> W(U&&) : v(7) {}
+};
+
+int main() {
+    Cpy c;
+    Cpy c2(c);
+    if (c2.v != 7) return 50;
+    const Cpy cc;
+    Cpy c3(cc);
+    if (c3.v != 1) return 51;
+    Cpy c4 = c;
+    if (c4.v != 7) return 52;
+    if (take(c) != 7) return 53;
+    if (ret(c).v != 7) return 54;
+    Cpy* pc = new Cpy(c);
+    if (pc->v != 7) return 55;
+    delete pc;
+    Cpy c5(static_cast<const Cpy&&>(c));
+    if (c5.v != 7) return 56;
+
+    Del d;
+    Del d2(d);
+    if (d2.v != 7) return 57;
+    Del d3 = d;
+    if (d3.v != 7) return 58;
+
+    Fwd f;
+    Fwd f2(f);
+    if (f2.v != 7) return 59;
+    Fwd f3 = f;
+    if (f3.v != 7) return 60;
+    if (takef(f) != 7) return 61;
+    Fwd f4(static_cast<Fwd&&>(f));
+    if (f4.v != 0) return 62;
+
+    const M cm(6);
+    M m1(cm);
+    if (m1.v != 6) return 63;
+    M* pm = new M(cm);
+    if (pm->v != 6) return 64;
+    delete pm;
+    M m2{cm};
+    if (m2.v != 6) return 65;
+    M m3 = cm;
+    if (m3.v != 6) return 66;
+    M t(7);
+    M m4(t);
+    if (m4.v != 900) return 67;
+    M m5(static_cast<M&&>(t));
+    if (m5.v != 7) return 68;
+    M m6(static_cast<const M&&>(cm));
+    if (m6.v != 900) return 69;
+
+    H h1(0);
+    H h2(h1);
+    if (h2.k != 2) return 70;
+    const H ch(0);
+    H h3(ch);
+    if (h3.k != 1) return 71;
+
+    A a1(41);
+    A a2(a1);
+    if (a2.v != 42) return 72;
+
+    CT ct;
+    CT ct2(ct);
+    if (ct2.v != 1) return 73;
+
+    X x;
+    X x2 = x;
+    if (x2.v != 1) return 74;
+    X x3(x);
+    if (x3.v != 7) return 75;
+
+    G g;
+    G g2(g);
+    if (g2.v != 1) return 76;
+    G g3(5);
+    if (g3.v != 7) return 77;
+
+    W<int> w;
+    W<int> w2(w);
+    if (w2.v != 7) return 78;
+    const W<int> cw;
+    W<int> w3(cw);
+    if (w3.v != 1) return 79;
+    return 42;
+}
