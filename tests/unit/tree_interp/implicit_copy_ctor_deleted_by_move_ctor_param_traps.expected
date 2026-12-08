@@ -1,0 +1,2 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "by-value parameter of M: no callable copy constructor" (at 14:18)
+  #0 main called from <entry>

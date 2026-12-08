@@ -5,7 +5,7 @@
   (Class H
     (Field f (Struct F))
     (Field n (Int int))
-    (Methods H H ~H))
+    (Methods H H H ~H))
   (Function F::~F
     (Returns (Void))
     (Param this (Pointer (Struct F)))
@@ -113,6 +113,10 @@
             (Call ~H
               (UnaryOp AddrOf
                 (VarRef a))))))))
+  (Function H::H deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct H)))
+    (Param __other (Reference (Struct H))))
   (Function H::~H
     (Returns (Void))
     (Param this (Pointer (Struct H)))

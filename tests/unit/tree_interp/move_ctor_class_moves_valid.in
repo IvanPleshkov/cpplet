@@ -1,0 +1,56 @@
+// #2911 — the valid neighbours of [class.copy.ctor]/6: a class with a
+// user-declared move constructor has a DELETED copy constructor, but
+// every rvalue source still selects the move constructor — an xvalue,
+// a prvalue, the implicit move of a returned local or by-value parameter
+// ([class.copy.elision]/3), an aggregate member — a class that also
+// declares its copy constructor stays copyable, and a forwarding
+// constructor template beats the deleted copy for a non-const lvalue.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+struct M { int v = 0; M() {} M(int x) : v(x) {} M(M&& o) : v(o.v + 1) { o.v = -1; } };
+int take(M m) { return m.v; }
+M local() { M m(10); return m; }
+M param(M p) { return p; }
+struct Both {
+    int v = 0;
+    Both() {}
+    Both(Both&& o) : v(o.v) {}
+    Both(const Both& o) : v(o.v + 100) {}
+};
+struct Fwd {
+    int v = 0;
+    Fwd() {}
+    Fwd(Fwd&& o) : v(o.v) {}
+    template <class T> Fwd(T&&) : v(7) {}
+};
+struct Agg { M m; int k; };
+struct Wrap { M m; Wrap() {} Wrap(Wrap&& o) : m(mv(o.m)) {} };
+int main() {
+    M a(5);
+    M b(mv(a));
+    if (b.v != 6 || a.v != -1) return 50;
+    M c = M(20);
+    if (c.v != 20) return 51;
+    if (take(M(30)) != 30) return 52;
+    if (take(mv(b)) != 7) return 53;
+    M d = local();
+    if (d.v != 10 && d.v != 11) return 54;   // NRVO may elide the move
+    M e = param(M(40));
+    if (e.v != 41) return 55;
+    Agg g{M(3), 4};
+    Agg h(mv(g));
+    if (h.m.v != 4 || h.k != 4) return 56;
+    Both x;
+    x.v = 1;
+    Both y(x);
+    if (y.v != 101) return 57;
+    Both z(mv(x));
+    if (z.v != 1) return 58;
+    Fwd f;
+    Fwd f2(f);
+    if (f2.v != 7) return 59;
+    Wrap w;
+    w.m.v = 8;
+    Wrap w2(mv(w));
+    if (w2.m.v != 9) return 60;
+    return 42;
+}

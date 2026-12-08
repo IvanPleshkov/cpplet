@@ -1,0 +1,30 @@
+// #2911 — [class.copy.ctor]/6: a class that declares a move constructor
+// has its implicitly-declared copy constructor defined as DELETED, and
+// the deleted one still takes part in overload resolution
+// ([dcl.fct.def.delete]/2). cpplet used to declare no copy constructor
+// at all for such a class and copied every lvalue source bitwise. clang
+// rejects each of the seven initialisations below.
+struct M { int v = 0; M() {} M(M&& o) : v(o.v) {} };
+// `= default` is user-declared all the same.
+struct Dflt { int v = 0; Dflt() = default; Dflt(Dflt&&) = default; };
+// Through a member and a base: their implicit copy is deleted in turn
+// ([class.copy.ctor]/10).
+struct Holder { M m; };
+struct Derived : M { Derived() {} Derived(Derived&&) = default; };
+struct Plain : M {};
+int main() {
+    M a;
+    M b(a);
+    M c = a;
+    const M cm;
+    M e(static_cast<const M&&>(cm));
+    Dflt f;
+    Dflt g(f);
+    Holder h;
+    Holder h2(h);
+    Derived i;
+    Derived j(i);
+    Plain k;
+    Plain l = k;
+    return 42;
+}

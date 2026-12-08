@@ -1,0 +1,7 @@
+<unknown>:17:5: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:18:5: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:20:5: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:22:5: error: call to deleted constructor 'Dflt' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:24:5: error: call to deleted constructor 'Holder' (implicitly deleted: member 'm' of type 'M' has a deleted copy constructor)
+<unknown>:26:5: error: call to deleted constructor 'Derived' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:28:5: error: call to deleted constructor 'Plain' (implicitly deleted: base class 'M' has a deleted copy constructor)
