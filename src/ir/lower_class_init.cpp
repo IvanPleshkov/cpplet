@@ -641,7 +641,30 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     if (val_ast.kind == NodeKind::InitList && target) {
         if (target->kind == TypeKind::Struct && target->class_def) {
             if (list_init_needs_call(target->class_def, val_ast)) {
-                return nullptr;
+                // In a function body every caller of this value route
+                // has a BLOCK route to decline to (`build_class_brace_
+                // init_block` / `emit_member_ctor_call`), which runs the
+                // constructor on the member itself. A namespace-scope
+                // initializer is not in one even though `current_fn_`
+                // still names the last body job there (#1092), hence
+                // the second test.
+                if (current_fn_ && !cmp_current_global_) return nullptr;
+                // #2635 — at namespace scope and in a default member
+                // initializer there is none: declining left `V w{1, {1,
+                // 2, 3}};` zero-initialised, `struct H { V m{1, {1, 2,
+                // 3}}; };` the same, and a global array of such
+                // aggregates a Placeholder. The element is copy-
+                // initialised from the list ([dcl.init.aggr]/4.2), i.e.
+                // list-initialisation of the member's class
+                // ([over.match.list] picks the constructor): built as
+                // the element's own prvalue — the shape a spelled
+                // `C{…}` element and an omitted one
+                // (`build_omitted_element`, #2431) already take there —
+                // and handed to the element funnel.
+                IrNodePtr built = build_class_init_prvalue(
+                    val_ast, val_ast, target, /*allow_il_ctor=*/true);
+                if (!built || built->kind == IrKind::Placeholder) return nullptr;
+                return own_aggregate_element(std::move(built), target, val_ast);
             }
             return lower_class_construct(val_ast, target->class_def, target);
         }
