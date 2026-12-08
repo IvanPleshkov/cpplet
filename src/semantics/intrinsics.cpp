@@ -300,11 +300,10 @@ bool has_unpinned_operator_call(const Node& n, SymbolTable& st,
     bool all_children = !n.children.empty();
     for (const auto& c : n.children) all_children = all_children && c;
     if (op && !n.resolved_decl && all_children) {
-        // Only a class or enumeration left operand (seen through
-        // references, cv and alias spellings) can have an `operator@`
-        // candidate the written operands select; a type nothing names
-        // is left to the fold, as before.
-        NodePtr lt = infer_unevaluated_type(*n.children[0], st, scope);
+        // Only a class or enumeration operand (seen through references,
+        // cv and alias spellings) can have an `operator@` candidate the
+        // written operands select; a type nothing names is left to the
+        // fold, as before.
         auto peel = [](const Node* t) {
             while (t && (t->kind == NodeKind::ReferenceType
                          || t->kind == NodeKind::QualifiedType)) {
@@ -312,22 +311,25 @@ bool has_unpinned_operator_call(const Node& n, SymbolTable& st,
             }
             return t;
         };
-        const Node* l = peel(lt.get());
-        if (l && (l->kind == NodeKind::NameRef
-                  || l->kind == NodeKind::QualifiedName
-                  || l->kind == NodeKind::TemplateId)) {
-            if (const Node* pv = peel(
-                    peel_type_alias_chain(l, st, scope, nullptr))) {
-                l = pv;
+        auto names_class_or_enum = [&](const Node& operand) {
+            NodePtr ot = infer_unevaluated_type(operand, st, scope);
+            const Node* o = peel(ot.get());
+            if (o && (o->kind == NodeKind::NameRef
+                      || o->kind == NodeKind::QualifiedName
+                      || o->kind == NodeKind::TemplateId)) {
+                if (const Node* pv = peel(
+                        peel_type_alias_chain(o, st, scope, nullptr))) {
+                    o = pv;
+                }
             }
-        }
+            return o && (o->kind == NodeKind::NameRef
+                         || o->kind == NodeKind::QualifiedName
+                         || o->kind == NodeKind::TemplateId);
+        };
         const std::string_view name = subscript
             ? std::string_view("operator[]")
             : op_name_for_punct(n.punct_id);
-        if (l && !name.empty()
-            && (l->kind == NodeKind::NameRef
-                || l->kind == NodeKind::QualifiedName
-                || l->kind == NodeKind::TemplateId)) {
+        if (!name.empty() && names_class_or_enum(*n.children[0])) {
             // The operands as the candidates see them: `a[i]` is
             // `(a).operator[](i)`, `a@` (postfix) `(a).operator@(0)`
             // ([over.inc]/1).
@@ -345,6 +347,19 @@ bool has_unpinned_operator_call(const Node& n, SymbolTable& st,
             const OperatorCandidates cands =
                 operator_candidates(st, args, scope, name, nullptr);
             if (!cands.complete || cands.any_viable) return true;
+        }
+        // #2597 — `x <=> y` also has the SYNTHESIZED candidates of
+        // `y <=> x` ([over.match.oper]/3.4.3): with no `operator<=>`
+        // that takes `x` first, `a <=> b` selects `B::operator<=>(const
+        // A&)` reversed, and is `0 <=> (b <=> a)` — typed by that
+        // operator's result, which only its pin answers.
+        if (n.kind == NodeKind::BinaryOp
+            && n.punct_id == PunctuatorId::Spaceship
+            && names_class_or_enum(*n.children[1])) {
+            const OperatorCandidates reversed = operator_candidates(
+                st, {n.children[1].get(), n.children[0].get()}, scope, name,
+                nullptr);
+            if (!reversed.complete || reversed.any_viable) return true;
         }
     }
     for (const auto& c : n.children) {

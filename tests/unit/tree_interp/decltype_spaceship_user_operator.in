@@ -1,0 +1,88 @@
+// #2597 — `decltype(a <=> b)` is the type of the `operator<=>` overload
+// resolution selects ([expr.spaceship]/1 for built-in operands only;
+// [over.match.oper]/2 hands a class operand to the user operator, whose
+// return type is the expression's type, [expr.call]/14). That covers a
+// member, a free function, a defaulted one (its comparison category,
+// [class.spaceship]/2) and a REVERSED synthesized candidate: `a <=> b`
+// with only `B::operator<=>(const A&)` is `0 <=> (b <=> a)`
+// ([over.match.oper]/3.4.3, /8), whose type is still the operator's
+// comparison category.
+#include <compare>
+struct Ord { int v; };
+struct N {
+    int a;
+    Ord operator+(const N&) const { return Ord{a}; }
+    Ord operator<=>(const N&) const { return Ord{a}; }
+};
+struct F { int a; };
+Ord operator<=>(const F&, const F&) { return Ord{1}; }
+struct D { int a; auto operator<=>(const D&) const = default; };
+struct DW { double a; auto operator<=>(const DW&) const = default; };
+struct E {
+    int a;
+    std::weak_ordering operator<=>(const E&) const {
+        return std::weak_ordering::equivalent;
+    }
+};
+template <class T> struct TT { T a; auto operator<=>(const TT&) const = default; };
+struct A { int v; };
+struct B {
+    int v;
+    std::weak_ordering operator<=>(const A&) const {
+        return std::weak_ordering::less;
+    }
+};
+struct M {
+    int v;
+    Ord operator<=>(int) const { return Ord{v}; }
+};
+template <class T, class U>
+auto cmp(const T& t, const U& u) -> decltype(t <=> u) { return t <=> u; }
+template <class X> struct Tag { static constexpr int k = 0; };
+template <> struct Tag<std::weak_ordering> { static constexpr int k = 9; };
+static_assert(__is_same(decltype(N{1} <=> N{2}), Ord));
+static_assert(__is_same(decltype(A{1} <=> B{2}), std::weak_ordering));
+int main() {
+    N n1{1}, n2{2};
+    if (!__is_same(decltype(n1 + n2), Ord)) return 50;
+    if (!__is_same(decltype(n1 <=> n2), Ord)) return 51;
+    using T = decltype(n1 <=> n2);
+    if (!__is_same(T, Ord)) return 52;
+    auto r = n1 <=> n2;
+    if (!__is_same(decltype(r), Ord)) return 53;
+    if (r.v != 1) return 54;
+    F f1{1}, f2{2};
+    if (!__is_same(decltype(f1 <=> f2), Ord)) return 55;
+    D d1{1}, d2{2};
+    if (!__is_same(decltype(d1 <=> d2), std::strong_ordering)) return 56;
+    DW w1{1}, w2{2};
+    if (!__is_same(decltype(w1 <=> w2), std::partial_ordering)) return 57;
+    E e1{1}, e2{2};
+    if (!__is_same(decltype(e1 <=> e2), std::weak_ordering)) return 58;
+    TT<int> t1{1}, t2{2};
+    if (!__is_same(decltype(t1 <=> t2), std::strong_ordering)) return 59;
+    if (!__is_same(decltype(1 <=> 2), std::strong_ordering)) return 60;
+    // The reversed synthesized candidate.
+    A a{1};
+    B b{2};
+    if (!__is_same(decltype(b <=> a), std::weak_ordering)) return 61;
+    if (!__is_same(decltype(a <=> b), std::weak_ordering)) return 62;
+    using R = decltype(a <=> b);
+    if (!__is_same(R, std::weak_ordering)) return 63;
+    if (Tag<decltype(a <=> b)>::k != 9) return 64;
+    auto ra = a <=> b;
+    if (!__is_same(decltype(ra), std::weak_ordering)) return 65;
+    if (!(ra > 0)) return 66;
+    // A non-category return type, written and through a trailing
+    // return type.
+    M m{3};
+    if (!__is_same(decltype(m <=> 1), Ord)) return 67;
+    auto o = m <=> 1;
+    if (o.v != 3) return 68;
+    if (!__is_same(decltype(cmp(m, 1)), Ord)) return 69;
+    if (cmp(m, 1).v != 3) return 70;
+    if (!__is_same(decltype(cmp(b, a)), std::weak_ordering)) return 71;
+    if (!__is_same(decltype(cmp(a, b)), std::weak_ordering)) return 72;
+    if (!(cmp(a, b) > 0)) return 73;
+    return 42;
+}
