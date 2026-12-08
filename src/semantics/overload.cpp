@@ -13020,6 +13020,27 @@ std::vector<const Declaration*> member_call_candidates(
 // receiver) — set only once the receiver class is PROVEN, i.e. at the
 // point the member set is about to be read; untouched on every early
 // bail-out above it.
+// #1910 — the class a receiver type node names BY IDENTITY when it is a
+// MEMBER class of a concrete class (`scope_pred::is_concrete_member_class`):
+// `struct G { struct Q {…}; Q q(); }` spells `q`'s return type as a bare
+// `Q`, the resolver pinned it at `G::Q` where it was written
+// ([basic.lookup.general]: names in a member's declarator are looked up
+// in its class), and `infer_type` hands that node back as written — to a
+// use site (`g.q() = 5`, `auto r = g.q(); r.k()`) where the bare name
+// finds nothing or, with a namespace-scope `::Q`, a DIFFERENT class.
+// Null for any other pin, which keeps the by-name lookup (it reaches a
+// class-template instance's grafted scope).
+const Declaration* concrete_member_class_pin(const Node& type) {
+    if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName)
+        return nullptr;
+    const Declaration* pin = type.resolved_decl;
+    if (!pin && type.kind == NodeKind::QualifiedName && !type.children.empty()
+        && type.children.back()) {
+        pin = type.children.back()->resolved_decl;
+    }
+    return scope_pred::is_concrete_member_class(pin) ? pin : nullptr;
+}
+
 bool has_nested_template_head(const Node& type) {
     return type.kind == NodeKind::TemplateId && !type.children.empty()
         && type.children[0] && type.children[0]->kind == NodeKind::QualifiedName
@@ -13177,7 +13198,12 @@ void resolve_member_call(SymbolTable& st,
             // the other), so identity beats the name here for exactly
             // the reason it does for a block-local class.
             const bool tu_local = pin->tu_local_index != 0;
-            if ((block_local || tu_local) && !pin->name.empty()) {
+            // #1910 — and a member class of a concrete class: its bare
+            // name is valid only inside its owner, see
+            // `concrete_member_class_pin`.
+            const bool member_class = concrete_member_class_pin(*base_p) == pin;
+            if ((block_local || tu_local || member_class)
+                && !pin->name.empty()) {
                 class_d = pin;
                 // The pseudo-destructor path below reads the class's
                 // own name out of `class_path` (`~S` and `S` share a
@@ -14634,6 +14660,12 @@ const Declaration* try_member_operator(SymbolTable& st,
         && !concrete_receiver->is_dependent
         && scope_pred::is_class(concrete_receiver->introduced_scope))
         class_d = concrete_receiver;
+    // #1910 — identity beats the name for a member class of a concrete
+    // class: `g.q() = 5` with `G::Q q();` spelled `Q` names `G::Q`, not
+    // a namespace-scope `::Q` the operator's scope sees. The by-name
+    // lookup below found `::Q` first and the w31 retry from the
+    // function's scope ran only on a MISS.
+    if (!class_d) class_d = concrete_member_class_pin(*probe);
     for (int hop = 0; !class_d && hop < 4; ++hop) {
         class_path.clear();
         if (probe->kind == NodeKind::NameRef) {

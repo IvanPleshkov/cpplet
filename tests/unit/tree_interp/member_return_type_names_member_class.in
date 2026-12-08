@@ -1,0 +1,108 @@
+// #1910 — a member function's declared return type is looked up in its
+// class ([basic.lookup.general]): `struct G { struct Q {…}; Q q(); }`
+// returns `G::Q`, also when a namespace-scope `::Q` exists. The bare `Q`
+// reached a use site as written (`g.q()`'s type, an `auto` deduced from
+// it) and was looked up again THERE: `g.q() = 5` ran `::Q::operator=`,
+// `r.k()` called `::Q::k`, and the `auto` local got `::Q`'s layout.
+// Shapes: in-class and out-of-line definitions, a trailing return type
+// in and out of class, operator / member call / field on the call
+// result and on an `auto` copy, a member class two levels deep, a
+// member class inside a namespace, a class-template instance's member
+// class (the by-name path), a member class declared in its class and
+// defined outside it (`struct F::Q;` … `struct F::Q {…};`), and `::Q`
+// itself.
+struct Q {
+    int* p;
+    Q& operator=(int x) { *p = 100 + x; return *this; }
+    int k() const { return 2; }
+    int operator+(int) const { return 200; }
+};
+
+struct G {
+    struct Q {
+        int* p;
+        Q& operator=(int x) { *p = -x; return *this; }
+        int k() const { return 1; }
+        int operator+(int) const { return 100; }
+    };
+    int m = 0;
+    Q q() { return Q{&m}; }
+    Q q_ool();
+    auto q_trailing() -> Q { return Q{&m}; }
+    auto q_trailing_ool() -> Q;
+    struct In {
+        struct Q { int v = 7; int k() const { return 3; } };
+        Q q() { return Q{}; }
+    };
+    In in() { return In{}; }
+};
+G::Q G::q_ool() { return Q{&m}; }
+auto G::q_trailing_ool() -> Q { return Q{&m}; }
+
+namespace ns {
+    struct Q { int k() const { return 4; } };
+    struct H {
+        struct Q { int v = 8; int k() const { return 5; } };
+        Q q() { return Q{}; }
+    };
+}
+
+struct F {
+    struct Q;
+    Q q();
+    struct R;
+};
+struct F::Q { int v = 5; int k() const { return 9; } };
+F::Q F::q() { return Q{}; }
+struct F::R { Q q2() { return Q{}; } };
+
+template <class T> struct V {
+    struct Q { T v; int k() const { return 6; } };
+    Q q() { return Q{T{}}; }
+};
+
+int main() {
+    G g;
+    g.q() = 5;
+    if (g.m != -5) return 50;
+    g.q_ool() = 6;
+    if (g.m != -6) return 51;
+    g.q_trailing() = 7;
+    if (g.m != -7) return 52;
+    g.q_trailing_ool() = 8;
+    if (g.m != -8) return 53;
+    auto r = g.q();
+    r = 9;
+    if (g.m != -9) return 54;
+    if (r.k() != 1) return 55;
+    if (g.q().k() != 1) return 56;
+    if (g.q_ool().k() != 1) return 57;
+    if (r + 0 != 100) return 58;
+    if (g.q() + 0 != 100) return 59;
+    auto v = r.k();
+    if (v != 1) return 60;
+    if (r.p != &g.m) return 61;
+    if (g.in().q().k() != 3) return 62;
+    auto iq = g.in().q();
+    if (iq.k() != 3 || iq.v != 7) return 63;
+    ns::H h;
+    if (h.q().k() != 5) return 64;
+    auto hq = h.q();
+    if (hq.k() != 5 || hq.v != 8) return 65;
+    V<int> vi;
+    if (vi.q().k() != 6) return 66;
+    auto vq = vi.q();
+    if (vq.k() != 6) return 67;
+    ::Q gq{&g.m};
+    gq = 1;
+    if (g.m != 101) return 68;
+    if (gq.k() != 2 || gq + 0 != 200) return 69;
+    F f;
+    if (f.q().k() != 9) return 70;
+    auto fq = f.q();
+    if (fq.k() != 9 || fq.v != 5) return 71;
+    F::R fr;
+    auto fq2 = fr.q2();
+    if (fq2.k() != 9 || fq2.v != 5) return 72;
+    return 42;
+}
