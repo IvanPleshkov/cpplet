@@ -1,0 +1,98 @@
+// #2523 — a reference cast of a scalar (`static_cast<int&&>(t)`,
+// `static_cast<int&>(t)`, `(int&)t`) is a glvalue of type `int`
+// ([expr.static.cast]/1, [expr.type]/1); every position that wants its
+// VALUE applies the lvalue-to-rvalue conversion ([conv.lval]). The cast
+// lowers to the bound address, and the built-in unary operators, the
+// contextual conversion to `bool`, a switch subject, a subscript index
+// and an array-new count used to read that ADDRESS.
+template <class T> bool not_fwd(T&& t) { return !static_cast<T&&>(t); }
+template <class T> int neg_fwd(T&& t) { return -static_cast<T&&>(t); }
+struct logical_not_t {
+    template <class T> bool operator()(T&& t) const { return !static_cast<T&&>(t); }
+};
+
+static int pick(int&) { return 1; }
+static int pick(int&&) { return 2; }
+static void set9(int& x) { x = 9; }
+
+int main() {
+    int t = 0, u = 3, one = 1;
+    // Built-in unary operators.
+    if (!static_cast<int&&>(t) != true) return 50;
+    if (!static_cast<int&>(t) != true) return 51;
+    if (!(int&)t != true) return 52;
+    if (!static_cast<int&&>(u)) return 53;
+    if (-static_cast<int&&>(u) != -3) return 54;
+    if (~static_cast<int&&>(u) != -4) return 55;
+    if (+static_cast<int&&>(u) != 3) return 56;
+    if (-static_cast<int&>(u) * 2 != -6) return 57;
+    // Contextual conversion to bool.
+    if (static_cast<int&>(t)) return 58;
+    if (!(static_cast<int&&>(u) ? true : false)) return 59;
+    while (static_cast<int&>(t)) return 60;
+    for (; static_cast<int&&>(t);) return 61;
+    int laps = 0;
+    do { ++laps; } while (static_cast<int&>(t));
+    if (laps != 1) return 62;
+    if (static_cast<int&&>(t) && true) return 63;
+    if (!(static_cast<int&>(u) || false)) return 64;
+    // Initialisation of a scalar of another type.
+    bool b = static_cast<int&&>(t);
+    if (b) return 65;
+    bool c = static_cast<int&&>(u);
+    if (!c) return 66;
+    long l = static_cast<int&&>(u);
+    if (l != 3) return 67;
+    double d = static_cast<int&>(u);
+    if (d != 3.0) return 68;
+    // Floating, bool and pointer referents.
+    double dz = 0.0, dh = 0.5;
+    if (!static_cast<double&&>(dz) != true) return 69;
+    if (-static_cast<double&>(dh) != -0.5) return 70;
+    bool bf = false;
+    if (!static_cast<bool&>(bf) != true) return 71;
+    int* np = nullptr;
+    int* p = &u;
+    if (static_cast<int*&>(np)) return 72;
+    if (!static_cast<int*&&>(p)) return 73;
+    if (!static_cast<int*&>(np) != true) return 74;
+    // Integral operand positions.
+    int a[4] = {10, 11, 12, 13};
+    if (a[static_cast<int&&>(one)] != 11) return 75;
+    if (static_cast<int&>(one)[a] != 11) return 76;
+    switch (static_cast<int&&>(u)) {
+    case 3: break;
+    default: return 77;
+    }
+    int* q = new int[static_cast<int&&>(u)];
+    q[2] = 5;
+    if (q[2] != 5) return 78;
+    delete[] q;
+    // Through a forwarding reference, as std's `logical_not<void>` does.
+    if (!not_fwd(0)) return 79;
+    if (!not_fwd(t)) return 80;
+    if (not_fwd(u)) return 81;
+    if (neg_fwd(u) != -3) return 82;
+    if (neg_fwd(4) != -4) return 83;
+    logical_not_t ln;
+    if (!ln(0) || ln(7) || !ln(t)) return 84;
+    // The cast still designates the object where a reference binds it.
+    int&& rr = static_cast<int&&>(u);
+    rr = 5;
+    if (u != 5) return 85;
+    int& lr = static_cast<int&>(u);
+    if (&lr != &u) return 86;
+    set9(static_cast<int&>(u));
+    if (u != 9) return 87;
+    if (pick(static_cast<int&>(u)) != 1) return 88;
+    if (pick(static_cast<int&&>(u)) != 2) return 89;
+    static_cast<int&>(u) = 7;
+    if (u != 7) return 90;
+    ++static_cast<int&>(u);
+    if (u != 8) return 91;
+    if (&static_cast<int&>(u) != &u) return 92;
+    const long& cl = static_cast<const long&>(u);
+    if (cl != 8) return 93;
+    if (static_cast<int&&>(u) + 1 != 9) return 94;
+    return 42;
+}

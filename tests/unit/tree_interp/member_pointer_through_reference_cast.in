@@ -1,0 +1,59 @@
+// #2615 — `static_cast<S*&>(sp)->*pm`: the left operand of `->*` is a
+// POINTER prvalue ([expr.mptr.oper]/3), so a glvalue of pointer type is
+// read first ([conv.lval]). A reference cast lowers to the bound address
+// of `sp`, and `->*` used to apply the member offset to `&sp` itself.
+// The member pointer operand is a value too: `s.*static_cast<int S::*&>(pm)`.
+struct S {
+    int m;
+    int n;
+    int get() const { return m; }
+    int sum(int k) const { return m + n + k; }
+};
+struct Base { int b = 4; };
+struct Derived : Base { int d = 6; };
+
+template <class T> T&& fwd(T& t) { return static_cast<T&&>(t); }
+
+int main() {
+    S s{5, 7};
+    S s2{1, 2};
+    S* sp = &s;
+    S* sp2 = &s2;
+    int S::* pm = &S::m;
+    int S::* pn = &S::n;
+    int (S::*pf)() const = &S::get;
+    int (S::*ps)(int) const = &S::sum;
+    // Data member through a reference cast of the pointer.
+    if (static_cast<S*&>(sp)->*pm != 5) return 50;
+    if (static_cast<S*&&>(sp)->*pm != 5) return 51;
+    if (static_cast<S* const&>(sp)->*pn != 7) return 52;
+    if ((S*&)sp->*pm != 5) return 53;
+    static_cast<S*&>(sp)->*pn = 9;
+    if (s.n != 9) return 54;
+    // Member function through a reference cast of the pointer.
+    if ((static_cast<S*&>(sp)->*pf)() != 5) return 55;
+    if ((static_cast<S*&&>(sp)->*ps)(1) != 15) return 56;
+    // The member pointer read through a reference cast.
+    if (s.*static_cast<int S::*&>(pm) != 5) return 57;
+    if (sp->*static_cast<int S::*&&>(pn) != 9) return 58;
+    if ((s.*static_cast<int (S::*&)() const>(pf))() != 5) return 59;
+    // A base member through a derived pointer's reference cast.
+    Derived dd;
+    Derived* dp = &dd;
+    int Base::* pb = &Base::b;
+    if (static_cast<Derived*&>(dp)->*pb != 4) return 60;
+    int Derived::* pd = &Derived::d;
+    if (static_cast<Derived*&>(dp)->*pd != 6) return 61;
+    // Through a forwarding function returning `T&&`.
+    if (fwd(sp)->*pm != 5) return 62;
+    // The spellings that were right already.
+    if (sp->*pm != 5) return 63;
+    S*& rp = sp;
+    if (rp->*pm != 5) return 64;
+    if ((*static_cast<S*&>(sp)).*pm != 5) return 65;
+    if (static_cast<S*&>(sp)->m != 5) return 66;
+    bool c = false;
+    if ((c ? sp : sp2)->*pm != 1) return 67;
+    if (((c ? sp : sp2)->*pf)() != 1) return 68;
+    return 42;
+}

@@ -4458,7 +4458,32 @@ private:
         // referent. Without wrapping in LValueToRValue here, an `int v
         // = a1[0]` where `operator[]` returns `T&` would store the
         // raw `Value*` into `v`'s int-typed slot.
-        if (!to_rvalue_wraps(*expr)) return expr;
+        if (!to_rvalue_wraps(*expr)) {
+            // #2523 / #2615 — the one glvalue form `to_rvalue_wraps` does
+            // not name: a REFERENCE CAST (`static_cast<int&&>(t)`,
+            // `static_cast<S*&>(sp)`, `(int&)t` — lower_expr's NamedCast
+            // arm, `bind_ref`'s `AddrOf` typed as the reference). Its
+            // payload is the bound ADDRESS, yet it is a glvalue of the
+            // referent's type ([expr.static.cast]/1, [expr.type]/1), so
+            // [conv.lval] reads the object. Returned as is, every value
+            // position that asks no further question read the address:
+            // `!static_cast<int&&>(t)` was false for `t == 0`, `-` / `~`
+            // negated it, an `if` / `?:` / loop condition, a switch
+            // subject, a subscript index and an array-new count used it,
+            // and `static_cast<S*&>(sp)->*pm` applied the member offset
+            // to `&sp`. Only a SCALAR referent (arithmetic, pointer,
+            // pointer to member) is read here: a class glvalue keeps its
+            // address, which is what its consumers (member access, the
+            // ownership funnels, `convert_arg_via_ctor`'s #516 arm) take,
+            // and a reference BINDING never calls `to_rvalue` — it goes
+            // through `bind_ref`, which passes the carrier on.
+            if (expr->kind == IrKind::UnaryOp && expr->un_op == UnOp::AddrOf
+                && expr->type && expr->type->kind == TypeKind::Reference
+                && is_scalar_kind(expr->type->pointee)) {
+                return referent_value(std::move(expr));
+            }
+            return expr;
+        }
         // Array-to-pointer decay: an array lvalue used in an
         // rvalue context becomes a pointer to its first element
         // (`T[N]` → `T*` per [conv.array]). We emit `&arr[0]`
