@@ -240,6 +240,63 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     place->type = ptr_t;
     place->children.push_back(std::move(call));
 
+    // #2512 — [expr.new]/20: an allocation function with a NON-THROWING
+    // exception specification reports failure by returning null
+    // ([basic.stc.dynamic.allocation]/2), and then the new-expression
+    // yields null: the initialization is not done (nor are the
+    // initializer's expressions evaluated — they belong to it) and no
+    // deallocation function is called. The pointer is read once, from a
+    // temporary, and the object is built only through a non-null one:
+    //
+    //    ExprBlock(tmp = (T*)S::operator new(sizeof(T)),
+    //              tmp != nullptr ? <the rewrite below, through tmp>
+    //                             : (T*)nullptr)
+    //
+    // A throwing allocation function may not return null; its null still
+    // traps at the placement ("null place pointer").
+    Variable* checked = nullptr;
+    IrNodePtr checked_mat;
+    if (opnew->is_noexcept) {
+        checked_mat = make_materialize(std::move(place), ptr_t, n);
+        if (checked_mat && checked_mat->kind == IrKind::Materialize
+            && checked_mat->var_ref) {
+            checked = checked_mat->var_ref;
+        } else {
+            place = std::move(checked_mat);   // no slot: unchecked, as before
+        }
+    }
+    auto checked_ref = [&]() {
+        auto vr = make_node(IrKind::VarRef, n);
+        vr->var_ref = checked;
+        vr->type = ptr_t;
+        return to_rvalue(std::move(vr));
+    };
+    if (checked) place = checked_ref();
+    auto null_checked = [&](IrNodePtr built) -> IrNodePtr {
+        if (!checked) return built;
+        auto ne = make_node(IrKind::BinaryOp, n);
+        ne->bin_op = BinOp::Ne;
+        ne->type = module_->types.bool_t();
+        ne->children.push_back(checked_ref());
+        auto null_cmp = make_node(IrKind::NullPtrConst, n);
+        null_cmp->type = ptr_t;
+        ne->children.push_back(std::move(null_cmp));
+        auto null_result = make_node(IrKind::NullPtrConst, n);
+        null_result->type = ptr_t;
+        auto sel = make_node(IrKind::Ternary, n);
+        sel->type = ptr_t;
+        sel->children.push_back(std::move(ne));
+        sel->children.push_back(std::move(built));
+        sel->children.push_back(std::move(null_result));
+        auto mat_stmt = make_node(IrKind::ExprStmt, n);
+        mat_stmt->children.push_back(std::move(checked_mat));
+        auto eb = make_node(IrKind::ExprBlock, n);
+        eb->type = ptr_t;
+        eb->children.push_back(std::move(mat_stmt));
+        eb->children.push_back(std::move(sel));
+        return eb;
+    };
+
     if (mode != 5) {
         // Modes 0 and 3 already carry exactly the ctor args (none for
         // 0) as their children, which is what mode 4 expects after the
@@ -247,7 +304,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
         out->int_value = 4;
         out->class_ref = pointee->class_def;
         out->children.insert(out->children.begin(), std::move(place));
-        return out;
+        return null_checked(std::move(out));
     }
     // Mode 5 is "allocate a slot and copy this value into it". Split
     // it: a childless mode-4 New morphs the raw storage into a default
@@ -292,7 +349,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     eb->children.push_back(std::move(mat_stmt));
     eb->children.push_back(std::move(asg_stmt));
     eb->children.push_back(tmp_ref());
-    return eb;
+    return null_checked(std::move(eb));
 }
 
 IrNodePtr Lowerer::zero_init_const(const TypePtr& t, const Node& site) {
