@@ -1,0 +1,110 @@
+// #2626 — [dcl.fct.def.coroutine]/5: the promise is constructed from
+// lvalues naming the parameter copies (`*this` first for a member
+// coroutine) when `promise_type promise(q1, ..., qn);` is well-formed, and
+// default-constructed otherwise. Like clang and g++, an aggregate promise
+// whose members take the copies is initialised from them.
+#include <coroutine>
+int seen = 0;
+struct Ctx { int v; };
+template <class P>
+struct Task {
+    using promise_type = P;
+    std::coroutine_handle<P> h;
+    ~Task() { if (h) h.destroy(); }
+};
+template <class P>
+struct Base {
+    Task<P> get_return_object() {
+        return {std::coroutine_handle<P>::from_promise(static_cast<P&>(*this))};
+    }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+};
+// The issue's repro: `(int&, int)` beats the default constructor.
+struct P1 : Base<P1> {
+    P1* self = nullptr;
+    P1() { seen = -1; }
+    P1(int& a, int k) : self(this) { seen = a * 10 + k; }
+};
+Task<P1> f1(int& a, int k) { co_return; }
+// No constructor takes the copies: the default one runs.
+struct P2 : Base<P2> {
+    P2() { seen = 7; }
+    P2(double*) { seen = -2; }
+};
+Task<P2> f2(int a) { co_return; }
+// The lvalues name the COPIES in the frame: a by-value parameter's copy
+// is the frame's object (the body's writes reach it), a reference
+// parameter's copy is the caller's object.
+struct P3 : Base<P3> {
+    int* by_value = nullptr;
+    int* by_ref = nullptr;
+    Ctx* ctx = nullptr;
+    P3(int& v, int& r, Ctx& c) : by_value(&v), by_ref(&r), ctx(&c) {}
+};
+Task<P3> f3(int v, int& r, Ctx c) { v = 70; c.v = 80; co_return; }
+// A member coroutine passes `*this` first; a const one a const lvalue.
+struct Owner {
+    int id = 5;
+    struct P4 : Base<P4> {
+        const Owner* who = nullptr;
+        int k = 0;
+        P4() = default;
+        P4(Owner& o, int x) : who(&o), k(x) {}
+    };
+    struct P5 : Base<P5> {
+        int via = 0;
+        P5(Owner&) { via = 1; }
+        P5(const Owner&) { via = 2; }
+    };
+    Task<P4> m(int x) { co_return; }
+    Task<P5> cm() const { co_return; }
+};
+// An aggregate promise: parenthesized aggregate initialization from the
+// copies when the members take them (clang 18 / g++ 13), its default
+// member initializers otherwise.
+struct P6 {
+    int cur = -1;
+    Task<P6> get_return_object() {
+        return {std::coroutine_handle<P6>::from_promise(*this)};
+    }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+};
+Task<P6> f6(int n) { co_return; }
+Task<P6> f7(int* n) { co_return; }
+int main() {
+    int a = 4;
+    {
+        Task<P1> t = f1(a, 2);
+        if (seen != 42) return 50;
+        if (t.h.promise().self != &t.h.promise()) return 59;   // built in place
+    }
+    { Task<P2> t = f2(3); if (seen != 7) return 51; }
+    int r = 1;
+    {
+        Task<P3> t = f3(10, r, Ctx{20});
+        P3& p = t.h.promise();
+        if (p.by_ref != &r) return 52;
+        if (*p.by_value != 10 || p.ctx->v != 20) return 53;
+        t.h.resume();                               // the body writes its copies
+        if (*p.by_value != 70 || p.ctx->v != 80) return 54;
+    }
+    Owner o;
+    {
+        Task<Owner::P4> t = o.m(9);
+        if (t.h.promise().who != &o || t.h.promise().k != 9) return 55;
+    }
+    {
+        const Owner& co = o;
+        Task<Owner::P5> t = co.cm();
+        if (t.h.promise().via != 2) return 56;
+    }
+    { Task<P6> t = f6(3); if (t.h.promise().cur != 3) return 57; }
+    { Task<P6> t = f7(nullptr); if (t.h.promise().cur != -1) return 58; }
+    return 42;
+}
