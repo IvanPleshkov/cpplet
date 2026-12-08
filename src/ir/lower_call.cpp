@@ -918,9 +918,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     // converting ctor into a temp when that is how
                     // this candidate was crowned; the converted
                     // prvalue still goes through the funnel.
+                    // #1920 — a CLASS argument too (the scorer crowns
+                    // a ctor through the parameter class's converting
+                    // ctor for one).
                     if (needs_conversion) {
-                        maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
-                                                   /*bind_reference=*/true);
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc);
                     }
                     out->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt, asrc));
@@ -1609,10 +1611,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     const Node& asrc =
                         i < arg_asts.size() && arg_asts[i]
                             ? *arg_asts[i] : n;
-                    // #544 / #983 — see the placement twin above.
+                    // #544 / #983 / #1920 — see the placement twin above.
                     if (needs_conversion) {
-                        maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
-                                                   /*bind_reference=*/true);
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc);
                     }
                     out->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt, asrc));
@@ -2078,11 +2079,11 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                     // that is how this candidate was
                     // crowned. The converted temp is a
                     // prvalue this lowering owns, so it
-                    // still goes through the funnel below.
+                    // still goes through the funnel below. #1920 — a
+                    // CLASS argument too, deduced from its own AST.
                     if (needs_conversion) {
-                        maybe_convert_arg_via_ctor(
-                            arg_irs[i], param_type, n,
-                            /*bind_reference=*/true);
+                        convert_arg_for_udc_ctor(arg_irs[i], param_type, n,
+                                                 &asrc);
                     }
                     // D3 (lower_byval.cpp) — the one funnel. The old
                     // `if (ref_type) bind_ref else peel-AddrOf +
@@ -5382,6 +5383,31 @@ bool Lowerer::ctor_tmpl_source_denotes(const Node& src, TypePtr t) {
     while (lt && lt->kind == TypeKind::Reference) lt = lt->pointee;
     while (t && t->kind == TypeKind::Reference) t = t->pointee;
     return lt && lt == t;
+}
+
+void Lowerer::convert_arg_for_udc_ctor(IrNodePtr& arg, TypePtr param_t,
+                                       const Node& site, const Node* arg_ast) {
+    if (maybe_convert_arg_via_ctor(arg, param_t, site, /*bind_reference=*/true,
+                                   /*allow_class_arg=*/true, ConvInit::Copy,
+                                   arg_ast)) {
+        return;
+    }
+    if (!arg || arg->kind == IrKind::Placeholder || !arg->type || !param_t) return;
+    TypePtr at = arg->type;
+    if (at->kind == TypeKind::Reference) at = at->pointee;
+    TypePtr pt = param_t;
+    if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+    if (!at || !pt || at->kind != TypeKind::Struct || pt->kind != TypeKind::Struct
+        || !at->class_def || !pt->class_def || at->class_def == pt->class_def
+        || callable_select::class_is_base_of(at->class_def, pt->class_def)
+        || callable_select::class_is_base_of(pt->class_def, at->class_def)
+        || callable_select::class_converts_to_class(at->class_def, pt->class_def)) {
+        return;
+    }
+    const std::string reason = "no viable converting constructor for '"
+        + std::string(pt->class_def->name) + "'";
+    report_lowering_error(diag_loc(arg_ast ? *arg_ast : site), reason);
+    arg = placeholder(arg_ast ? *arg_ast : site, reason);
 }
 
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,

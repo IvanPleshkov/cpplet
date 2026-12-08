@@ -5839,10 +5839,12 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         // temp when that is how this candidate was crowned. The
         // converted temp is a prvalue this lowering owns, so it still
         // goes through the funnel below.
+        // #1920 — a CLASS argument too (`F f(closure)` through the
+        // parameter class's converting ctor template), deduced from the
+        // argument's own AST, not the declaration's.
         if (ctor_needs_conversion) {
-            maybe_convert_arg_via_ctor(arg_irs[i], param_type,
-                                       var_decl_ast,
-                                       /*bind_reference=*/true);
+            convert_arg_for_udc_ctor(arg_irs[i], param_type, var_decl_ast,
+                                     arg_asts[i]);
         }
         // D3 (lower_byval.cpp) — one funnel. The `bind_ref` /
         // `slice_to_base_subobject` + `copy_construct_by_value_arg` +
@@ -6277,10 +6279,9 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
             const Variable* p = ctor->params[pidx].get();
             if (p) param_type = p->type;
         }
-        if (ctor_needs_conversion) {
-            maybe_convert_arg_via_ctor(arg_irs[i], param_type,
-                                       init_list,
-                                       /*bind_reference=*/true);
+        if (ctor_needs_conversion) {                      // #1920
+            convert_arg_for_udc_ctor(arg_irs[i], param_type, init_list,
+                                     arg_asts[i]);
         }
         // D3 (lower_byval.cpp) — one funnel. `bind_ref` /
         // `slice_to_base_subobject` + `copy_construct_by_value_arg` +

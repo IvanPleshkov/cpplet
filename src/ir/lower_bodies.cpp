@@ -1918,9 +1918,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     // #544 — the pick came from the `allow_udc` retry:
                     // run the parameter class's converting ctor first,
                     // as every other route does.
-                    if (mem_pick.needs_conversion) {
-                        maybe_convert_arg_via_ctor(arg_irs[i], pt, *c,
-                                                   /*bind_reference=*/true);
+                    if (mem_pick.needs_conversion) {      // #1920: class args too
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, *c,
+                                                 i < arg_asts.size()
+                                                     ? arg_asts[i] : nullptr);
                     }
                     // D3 (lower_byval.cpp) — one funnel replacing the
                     // `bind_ref` / `to_rvalue` fork; the member ctor's

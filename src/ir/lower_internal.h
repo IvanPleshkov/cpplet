@@ -4339,6 +4339,21 @@ private:
                                     arg_ast, cat, nullptr, callee, param_index);
     }
 
+    // #1920 — the argument step of a constructor the picker crowned in
+    // its `allow_udc` retry (`needs_conversion`): run the parameter
+    // class's converting constructor, class sources included
+    // (`maybe_convert_arg_via_ctor` with `allow_class_arg`, deduced from
+    // the argument's own AST). When the source is an UNRELATED class
+    // that is still unconverted afterwards and has no conversion
+    // function to the parameter's class either (#2421's leg, which
+    // `pass_arg` runs), the only arm that can have crowned the ctor is
+    // the parameter class's converting ctor template, read from its
+    // pattern — and deduction / its constraints just refused it. The
+    // program is ill-formed ([over.match.ctor]: no viable constructor),
+    // so say so instead of passing the raw object.
+    void convert_arg_for_udc_ctor(IrNodePtr& arg, TypePtr param_t,
+                                  const Node& site, const Node* arg_ast);
+
     // =========================================================================
     // Helpers
     // =========================================================================

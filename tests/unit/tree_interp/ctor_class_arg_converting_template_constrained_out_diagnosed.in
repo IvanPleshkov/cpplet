@@ -1,0 +1,17 @@
+// #1920 — the scorer reads a converting constructor TEMPLATE of the
+// parameter's class from its pattern (`template<class G> W(G)` takes any
+// class), so `F(W)` is crowned for an `Obj` argument; when deduction then
+// refuses the template (here its requires-clause), no constructor of `F`
+// is viable ([over.match.ctor]) and the program is ill-formed — reported,
+// never run with the raw `Obj` in the `W` parameter (clang: "no matching
+// constructor for initialization of 'F'").
+struct Obj { int a = 3; };
+struct W {
+    int v = 0;
+    template<class G> requires (sizeof(G) > 100) W(G) : v(1) {}
+};
+struct F { int k; F(W w) : k(w.v) {} };
+int main() {
+    F f(Obj{});
+    return f.k == 1 ? 42 : 50;
+}

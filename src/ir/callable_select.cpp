@@ -543,6 +543,135 @@ static bool has_converting_ctor(const ::target::TargetInfo& ti, Class* cls,
     return true;
 }
 
+// #1920 — could a NON-explicit constructor TEMPLATE of `cls` take a
+// single argument of an arbitrary CLASS type? Read from the declared
+// pattern (the specialisation does not exist until something deduces
+// it): the first parameter must BE one of the template's own type
+// parameters (`F`, `F&&`, `const F&`), which [temp.deduct.call]/2-3
+// deduces from any class argument, and every later parameter must be
+// defaulted or a pack. A template-id, pointer or non-dependent first
+// parameter answers "no" — deducing it from an unrelated class needs
+// more than this reader knows, and "no" only keeps the pre-#1920
+// verdict. A requires-clause is NOT read: the emitter's deduce-and-
+// instantiate rescue (`convert_arg_via_ctor`) decides it and refuses
+// the conversion loudly when it does not hold.
+static bool ctor_template_deduces_from_class_arg(const ::target::TargetInfo& ti,
+                                                 const Node& tmpl) {
+    std::vector<std::string_view> type_params;
+    const Node* inner = nullptr;
+    for (const auto& c : tmpl.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::TemplateParamList) {
+            for (const auto& tp : c->children) {
+                if (tp && tp->kind == NodeKind::TemplateTypeParam
+                    && !tp->children.empty() && tp->children[0]
+                    && tp->children[0]->kind == NodeKind::NameRef) {
+                    type_params.push_back(tp->children[0]->text);
+                }
+            }
+            continue;
+        }
+        inner = c.get();
+    }
+    if (!inner) return false;
+    if (inner->kind == NodeKind::DeclModifierList) {
+        // `explicit` (but not `explicit(false)`) takes the template out
+        // of a copy-initialisation's candidate set ([over.match.copy]/1).
+        const Node& dml = *inner;
+        for (std::size_t k = 0; k < dml.children.size(); ++k) {
+            const Node* m = dml.children[k].get();
+            if (!m || m->kind != NodeKind::TokenKw
+                || m->keyword_id != KeywordId::Explicit) {
+                continue;
+            }
+            if (k + 1 < dml.children.size() && dml.children[k + 1]
+                && semantics::explicit_condition_is_false(
+                       *dml.children[k + 1], ti)) {
+                continue;
+            }
+            return false;
+        }
+        inner = dml.children.empty() ? nullptr : dml.children.back().get();
+        if (!inner) return false;
+    }
+    if (inner->kind != NodeKind::CtorDef && inner->kind != NodeKind::CtorDecl) {
+        return false;
+    }
+    if (inner->children.size() < 2 || !inner->children[1]
+        || inner->children[1]->kind != NodeKind::ParamList) {
+        return false;
+    }
+    const Node* first = nullptr;
+    std::size_t k = 0;
+    for (const auto& pd : inner->children[1]->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+        if (k++ == 0) {
+            first = pd.get();
+            continue;
+        }
+        const bool has_default = pd->children.size() >= 3 && pd->children[2];
+        if (!has_default && !pd->is_pack) return false;
+    }
+    if (!first || first->is_pack || first->children.empty()) return false;
+    const Node* t = first->children[0].get();
+    while (t && (t->kind == NodeKind::ReferenceType
+                 || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->kind != NodeKind::NameRef) return false;
+    for (std::string_view name : type_params) {
+        if (t->text == name) return true;
+    }
+    return false;
+}
+
+// #1920 — [over.ics.user] / [class.conv.ctor]: is an argument of CLASS
+// type `arg_type` converted to the UNRELATED class `cls` by one of
+// `cls`'s own converting constructors? The class-argument twin of
+// `has_converting_ctor` above (which takes only scalar / pointer
+// sources): a concrete non-explicit ctor whose parameter names the
+// argument's class (or a base of it — the exactness rule
+// `convert_arg_via_ctor` enforces, #516), or a non-explicit ctor
+// template whose parameter is deduced from the argument itself
+// (`template<class F> function(F)`). Related classes (same, base,
+// derived) are a copy or a slice, never this conversion.
+static bool class_arg_has_converting_ctor(const ::target::TargetInfo& ti,
+                                          Class* cls,
+                                          const TypePtr& arg_type) {
+    if (!cls || !arg_type || g_udc_probe_depth > 0) return false;
+    TypePtr at = arg_type;
+    if (at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at || at->kind != TypeKind::Struct || !at->class_def) return false;
+    Class* acls = at->class_def;
+    if (acls == cls || class_has_base(acls, cls) || class_has_base(cls, acls)) {
+        return false;
+    }
+    ++g_udc_probe_depth;
+    Function* c = pick_constructor_by_types(ti, cls, {arg_type}, /*allow_udc=*/false,
+                                            /*allow_explicit=*/false);
+    --g_udc_probe_depth;
+    if (c && ctor_has_runtime_body(c) && c->params.size() > 1 && c->params[1]) {
+        TypePtr cp = c->params[1]->type;
+        if (cp && cp->kind == TypeKind::Reference) cp = cp->pointee;
+        if (cp && cp->kind == TypeKind::Struct && cp->class_def
+            && (cp->class_def == acls || class_has_base(acls, cp->class_def))) {
+            return true;
+        }
+    }
+    if (!cls->ast_back) return false;
+    for (const auto& bc : cls->ast_back->children) {
+        if (!bc || bc->kind != NodeKind::ClassBody) continue;
+        for (const auto& mc : bc->children) {
+            if (mc && mc->kind == NodeKind::TemplateDecl
+                && ctor_template_deduces_from_class_arg(ti, *mc)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The parameter's declared type AST, with `const` / `&` / `&&`
 // peeled — the spelling, as opposed to the lowered `Variable::type`.
 // #1314 hoisted it out of `ctor_param_score`'s `!pt` fallback block:
@@ -1642,6 +1771,39 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
         && pt->class_def && at->class_def && pt->class_def != at->class_def
         && class_converts_to_class(at->class_def, pt->class_def)) {
         return 0;
+    }
+    // #1920 — the other half of [over.ics.user] for a class argument at a
+    // parameter of ANOTHER class: the PARAMETER class's own converting
+    // constructor (`F(std::function<int(int)>)` called with a closure,
+    // through `template<class F> function(F)`; `F1(const Fun&)` with an
+    // `Obj` through `Fun(const Obj&)`). Only scalar / pointer sources had
+    // that leg (#544's `has_converting_ctor` arm above), so no
+    // constructor of `F` matched a class argument it reaches only this
+    // way and the declaration fell into the aggregate route's refusal.
+    // The user-defined tier, `allow_udc` retry only, like #544 / #2421;
+    // the conversion itself is `convert_arg_via_ctor`'s class → class
+    // leg, run by the crowning route's argument loop. A by-value or
+    // `const T&` / `T&&` parameter: a NON-const lvalue reference does not
+    // bind the converted temporary ([dcl.init.ref]/5.3), read off the
+    // spelling since the IR type carries no cv (an unreadable spelling
+    // accepts, the #2631 reading).
+    if (allow_udc && pt->kind == TypeKind::Struct && at->kind == TypeKind::Struct
+        && pt->class_def && at->class_def && pt->class_def != at->class_def) {
+        bool nonconst_lvalue_ref = false;
+        if (pv.type && pv.type->kind == TypeKind::Reference
+            && !pv.type->ref_is_rvalue && pv.ast_back
+            && !pv.ast_back->children.empty() && pv.ast_back->children[0]) {
+            const Node* r = pv.ast_back->children[0].get();
+            nonconst_lvalue_ref = r->kind == NodeKind::ReferenceType
+                && r->punct_id == PunctuatorId::Amp
+                && !r->children.empty() && r->children[0]
+                && !(r->children[0]->kind == NodeKind::QualifiedType
+                     && r->children[0]->keyword_id == KeywordId::Const);
+        }
+        if (!nonconst_lvalue_ref
+            && class_arg_has_converting_ctor(ti, pt->class_def, arg_type)) {
+            return 0;
+        }
     }
     // Both Struct but DIFFERENT classes — no concrete ctor takes
     // `array<int,4>&` and binds via `const span&` etc. Reject so
