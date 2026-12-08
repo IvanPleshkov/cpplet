@@ -325,9 +325,17 @@ public:
         // expression-terminator so we don't prematurely close out a
         // multi-token initializer (`new Type(args)`) before paren-expr
         // has lifted its operand.
+        //
+        // A `:` terminates it too: a new-type-id never contains a lone
+        // `:`, so `new T` followed by one is the complete middle operand
+        // of a conditional (`c ? new D : nullptr`). Leaving it unfolded
+        // stranded the `?` and the `new` for good, and for a class-name
+        // type the `D : nullptr;` behind it folded as a LABEL statement,
+        // taking the enclosing declaration with it (#2516).
         if (!third
             || is_punct(third, PunctuatorId::Semicolon)
             || is_punct(third, PunctuatorId::Comma)
+            || is_punct(third, PunctuatorId::Colon)
             || is_punct(third, PunctuatorId::RightParen)) {
             auto rep = fresh(NodeKind::NewExpr, *k, *ty);
             rep->children.push_back(take_new_type());
