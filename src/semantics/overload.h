@@ -354,6 +354,10 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 // unknown. #2790: an UNQUALIFIED call too, when `definition_scope` (the
 // scope the requirement is written in — its ordinary lookup context)
 // is given and argument-dependent lookup provably adds nothing more.
+// #2894: a MEMBER call `r.m(args)` / `p->m(args)` on a complete
+// non-template class whose own declarations of `m` (no deleted one) are
+// each provably not viable — the set #2786's
+// `expression_provably_selects_deleted` reads.
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope,
