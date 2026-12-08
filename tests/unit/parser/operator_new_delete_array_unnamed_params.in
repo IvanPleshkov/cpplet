@@ -1,0 +1,21 @@
+// Wave d08 — the parameter parens of `operator new[]` / `operator
+// delete[]` are a parameter list even with unnamed parameters. A
+// QUALIFIED operator-function-id followed by `(` in a function body is
+// a call: its parens keep their arguments.
+namespace std { using size_t = unsigned long; }
+struct Y {
+    static void operator delete[](void*, std::size_t) noexcept {}
+    static void* operator new[](std::size_t, void*) noexcept;
+    static void operator delete(void*, std::size_t) noexcept {}
+    bool operator==(const Y&) const;
+};
+void* Y::operator new[](std::size_t, void*) noexcept { return nullptr; }
+bool Y::operator==(const Y&) const { return true; }
+void f(void* p, std::size_t n, Y a) {
+    struct L { static void operator delete[](void*, std::size_t) noexcept {} };
+    ::operator delete[](p, n);
+    Y::operator delete[](p, n);
+    Y::operator delete(p, n);
+    bool b = Y::operator==(a);
+    a.Y::operator==(a);
+}

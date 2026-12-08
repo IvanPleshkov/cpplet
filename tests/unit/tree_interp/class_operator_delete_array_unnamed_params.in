@@ -1,0 +1,51 @@
+// Wave d08 — `operator new[]` / `operator delete[]` declared with
+// UNNAMED parameters. close_frame's CB-191 operator scan marks the
+// parameter parens of an operator-function-id as a declarator context,
+// but it walked back over PUNCTUATORS only, and the array forms put a
+// keyword (`delete` / `new`) between `operator` and the `[]`: the parens
+// stayed unmarked, `(void*, std::size_t)` folded as a comma expression,
+// and the member was silently dropped — `delete[] p` then never called
+// the class's function. (tests/unit/parser/
+// operator_new_delete_array_unnamed_params pins the parse, including
+// the qualified CALL `Y::operator delete[](p, n)` in a function body.)
+#include <cstddef>
+
+struct alignas(16) Buf { unsigned char b[256]; };
+static Buf buf_;
+static int news = 0, dels = 0, dtors = 0;
+static std::size_t del_size = 0;
+
+struct Y {
+    int v = 1;
+    ~Y() { ++dtors; }
+    static void* operator new[](std::size_t) { ++news; return buf_.b; }
+    static void operator delete[](void*, std::size_t) noexcept { ++dels; }
+};
+struct Z {
+    int v = 2;
+    ~Z() { ++dtors; }
+    static void* operator new(std::size_t) { ++news; return buf_.b; }
+    static void operator delete(void*, std::size_t) noexcept { ++dels; }
+};
+struct N {   // a named size still works
+    int v = 3;
+    ~N() { ++dtors; }
+    static void* operator new[](std::size_t) { ++news; return buf_.b; }
+    static void operator delete[](void*, std::size_t s) noexcept { ++dels; del_size = s; }
+};
+
+int main() {
+    Y* p = new Y[3];
+    if (news != 1 || p[2].v != 1) return 50;
+    delete[] p;
+    if (dels != 1 || dtors != 3) return 51;
+    Z* z = new Z;
+    if (news != 2 || z->v != 2) return 52;
+    delete z;
+    if (dels != 2 || dtors != 4) return 53;
+    N* n = new N[2];
+    delete[] n;
+    if (news != 3 || dels != 3 || dtors != 6
+        || del_size != sizeof(std::size_t) + 2 * sizeof(N)) return 54;
+    return 42;
+}
