@@ -2707,6 +2707,7 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             std::string_view init_spill_field,
                             std::string_view final_spill_field,
                             const std::vector<std::string_view>& unwind_fields,
+                            const std::vector<std::string_view>& param_fields,
                             const AwaitSuspend& init_kind,
                             const AwaitSuspend& final_kind) {
     auto out = make_block(src);
@@ -2727,20 +2728,32 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         out->children.push_back(std::move(if_stmt));
     }
 
-    // #2613 — the unwind entry: `if (__frame->state == -2) { if
-    // (__frame->__alive_m) { <m ends>; } … return; }`, the flagged
-    // locals (`add_liveness_flags`) in reverse declaration order. The
-    // interpreter enters it for `coroutine_handle::destroy()` at a
-    // suspend point and for an exception escaping the body, ahead of
-    // `unhandled_exception()` (cps_interp.cpp `__cpplet_coro_resume` /
-    // `__cpplet_coro_destroy`).
+    // #2613 — the unwind entry: `if (__frame->state == -2 ||
+    // __frame->state == -3) { if (__frame->__alive_m) { <m ends>; } …
+    // if (__frame->state == -3) { <promise ends>; <parameter copies
+    // end>; } return; }`, the flagged locals (`add_liveness_flags`) in
+    // reverse declaration order. The interpreter enters it with -2 for an
+    // exception escaping the body, ahead of `unhandled_exception()`
+    // (cps_interp.cpp `__cpplet_coro_resume`), and with -3 for
+    // `coroutine_handle::destroy()` (`__cpplet_coro_destroy`), which
+    // destroys the whole coroutine state: then the promise and the
+    // parameter copies, in reverse order, end after the locals (#2688,
+    // [dcl.fct.def.coroutine]/11 and /13: the copies' lifetime ends
+    // right after the promise's). At the final suspend point no local is
+    // alive, so only the second half runs.
     {
+        auto state_is = [&](long long v) {
+            auto cmp = make_node(NodeKind::BinaryOp, src);
+            cmp->punct_id = PunctuatorId::Equal;
+            cmp->children.push_back(
+                make_arrow_access(frame_ref(frame_param, src), "state", src));
+            cmp->children.push_back(make_state_value(static_cast<int>(v), src));
+            return cmp;
+        };
         auto cmp = make_node(NodeKind::BinaryOp, src);
-        cmp->punct_id = PunctuatorId::Equal;
-        cmp->children.push_back(
-            make_arrow_access(frame_ref(frame_param, src), "state", src));
-        cmp->children.push_back(
-            make_state_value(static_cast<int>(coroutine_frame::kStateUnwind), src));
+        cmp->punct_id = PunctuatorId::LogicalOr;
+        cmp->children.push_back(state_is(coroutine_frame::kStateUnwind));
+        cmp->children.push_back(state_is(coroutine_frame::kStateDestroy));
         auto body = make_block(src);
         for (auto it = unwind_fields.rbegin(); it != unwind_fields.rend(); ++it) {
             std::string_view flag = st.intern("__alive_" + std::string(*it));
@@ -2759,6 +2772,23 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
             if_alive->children.push_back(std::move(alive));
             if_alive->children.push_back(std::move(then));
             body->children.push_back(std::move(if_alive));
+        }
+        {
+            auto state_end = make_block(src);
+            auto end_member = [&](std::string_view member) {
+                auto end = make_node(NodeKind::ExprStmt, src);
+                end->ends_spilled_local = true;
+                end->children.push_back(
+                    make_arrow_access(frame_ref(frame_param, src), member, src));
+                state_end->children.push_back(std::move(end));
+            };
+            end_member("promise");
+            for (auto it = param_fields.rbegin(); it != param_fields.rend(); ++it)
+                end_member(*it);
+            auto if_destroy = make_node(NodeKind::IfStmt, src);
+            if_destroy->children.push_back(state_is(coroutine_frame::kStateDestroy));
+            if_destroy->children.push_back(std::move(state_end));
+            body->children.push_back(std::move(if_destroy));
         }
         body->children.push_back(make_return_stmt(nullptr, src));
         auto if_stmt = make_node(NodeKind::IfStmt, src);
@@ -3332,6 +3362,16 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
         }
     }
     rewrite_param_refs(st, *user_body, ramp_params, frame_param);
+    // Their frame copies, which `destroy()` ends (#2688). A reference
+    // parameter's copy is a reference ([dcl.fct.def.coroutine]/13): it
+    // ends nothing.
+    std::vector<std::string_view> param_fields;
+    for (const Declaration* d : ramp_params) {
+        const Node* pt = d->ast_node && !d->ast_node->children.empty()
+                             ? d->ast_node->children[0].get() : nullptr;
+        if (pt && pt->kind == NodeKind::ReferenceType) continue;
+        param_fields.push_back(st.intern("arg_" + std::string(d->name)));
+    }
 
     // The user body's VarDecls have Declarations in the ORIGINAL
     // function's scope hierarchy. Mirror them into resume_scope
@@ -3351,6 +3391,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
                                                  init_spill_field,
                                                  final_spill_field,
                                                  unwind_fields,
+                                                 param_fields,
                                                  init_kind, final_kind);
     st.bind_node_scope(resume_fd.children[3].get(), resume_scope);
 

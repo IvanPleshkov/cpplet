@@ -1227,13 +1227,15 @@ private:
     }
     // #2613 — destroy the frame's alive locals: the resume function's
     // unwind entry (lower_coroutines.cpp `build_resume_body`), entered
-    // through `state == kStateUnwind`. The caller sets the state after
-    // (done, in both callers).
-    void coro_unwind(const CoroFrame& fr) {
+    // through `state == kStateUnwind`. #2688 — through `kStateDestroy`
+    // the same entry then destroys the promise and the parameter copies
+    // too. The caller sets the state after (done, in both callers).
+    void coro_unwind(const CoroFrame& fr,
+                     long long state = coroutine_frame::kStateUnwind) {
         std::vector<Value> rargs;
         const Function* rf = coro_resume_fn(fr, rargs);
         if (!rf) return;
-        set_coro_state(fr, coroutine_frame::kStateUnwind);
+        set_coro_state(fr, state);
         Value fp;
         fp.payload = fr.at;
         Machine sub(*this, Nested{});
@@ -3544,8 +3546,11 @@ private:
                 // coroutine state at a suspend point destroys the
                 // automatic objects in scope there (the resume
                 // function's unwind entry); at the final suspend point
-                // (`state == -1`) they are already gone.
-                if (coro_state(f) != -1) coro_unwind(f);
+                // (`state == -1`) they are already gone, and the entry
+                // finds no alive flag set. #2688 — /11, /13: then the
+                // promise and the parameter copies, at any suspend
+                // point, final included.
+                coro_unwind(f, coroutine_frame::kStateDestroy);
                 set_coro_done(f);
             }
             out = Value{}; return true;

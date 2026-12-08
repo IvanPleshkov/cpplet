@@ -1077,15 +1077,41 @@
               (IntConst 1)))
           (Return))
         (If
-          (BinaryOp Eq
-            (LValueToRValue
-              (FieldAccess __CoroFrame_foo.state
-                (UnaryOp Deref
-                  (LValueToRValue
-                    (VarRef __frame)))))
-            (UnaryOp Neg
-              (IntConst 2)))
+          (BinaryOp LogicalOr
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess __CoroFrame_foo.state
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame)))))
+              (UnaryOp Neg
+                (IntConst 2)))
+            (BinaryOp Eq
+              (LValueToRValue
+                (FieldAccess __CoroFrame_foo.state
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame)))))
+              (UnaryOp Neg
+                (IntConst 3))))
           (Block
+            (If
+              (BinaryOp Eq
+                (LValueToRValue
+                  (FieldAccess __CoroFrame_foo.state
+                    (UnaryOp Deref
+                      (LValueToRValue
+                        (VarRef __frame)))))
+                (UnaryOp Neg
+                  (IntConst 3)))
+              (Block
+                (ExprStmt
+                  (Call ~promise_type
+                    (UnaryOp AddrOf
+                      (FieldAccess __CoroFrame_foo.promise
+                        (UnaryOp Deref
+                          (LValueToRValue
+                            (VarRef __frame)))))))))
             (Return)))
         (If
           (BinaryOp Eq

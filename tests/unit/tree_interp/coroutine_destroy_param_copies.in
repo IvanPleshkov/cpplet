@@ -1,0 +1,73 @@
+// #2688 — `coroutine_handle::destroy()` ends the frame's parameter COPIES
+// ([dcl.fct.def.coroutine]/13): a by-value parameter's copy is destroyed,
+// a reference parameter's "copy" is a reference and destroys nothing —
+// whether written `D&`, `const D&`, `D&&` or through an alias. Also for a
+// member coroutine (its `this` is no copy), and after an exception left
+// the body (its locals already ended on the way out, the copy is left for
+// `destroy()` at the final suspend point).
+#include <coroutine>
+int dtors = 0;
+long long order = 0;
+struct D {
+  int id = 0;
+  D(int i) : id(i) {}
+  D(const D& o) : id(o.id) {}
+  ~D() { if (id) { ++dtors; order = order * 10 + id; } }
+};
+struct Gen {
+  struct promise_type {
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int) noexcept { return {}; }
+    void return_void() noexcept {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+using R = D&;
+Gen refs(D& r, const D& c, D&& m, R a, D v) {
+  co_yield 1;
+}
+struct S {
+  D own{7};
+  Gen run(D p) { D l{3}; co_yield own.id; }
+};
+Gen thrower(D p) {
+  D l{2};
+  throw 5;
+  co_return;
+}
+int main() {
+  D x{1};
+  {
+    Gen g = refs(x, x, D{0}, x, D{4});  // v's copy: id 4 (temporary dies too)
+    int before = dtors;                  // the D{4} temporary
+    g.h.resume();
+    g.h.destroy();                       // only `v`'s copy
+    if (dtors - before != 1) return 50;
+    if (order % 10 != 4) return 51;
+  }
+  dtors = 0; order = 0;
+  {
+    S s;
+    Gen g = s.run(D{5});
+    int before = dtors;
+    g.h.resume();
+    g.h.destroy();                       // l, then p's copy
+    if (dtors - before != 2) return 52;
+    if (order % 100 != 35) return 53;
+  }
+  // s.own destroyed: 7
+  dtors = 0; order = 0;
+  {
+    Gen g = thrower(D{6});
+    int before = dtors; order = 0;
+    g.h.resume();                        // l ends by the exception; final suspend
+    if (!g.h.done()) return 54;
+    if (order != 2) return 55;
+    g.h.destroy();                       // p's copy
+    if (order != 26) return 56;
+  }
+  return 42;
+}

@@ -3,9 +3,9 @@
 // After ramp + first yield, the coroutine is suspended (not done).
 // destroy() forces state=-1; done() returns true thereafter, and
 // further resume() calls are no-ops. cpplet doesn't actually free
-// the heap frame (no GC, no scoped delete for `new`) — the user
-// can still observe the frame's promise fields, but the coroutine
-// is silenced.
+// the heap frame (no GC, no scoped delete for `new`), so done() still
+// answers — but destroy() ends the promise's lifetime (#2688), so the
+// value the coroutine yielded is read before it.
 
 struct suspend_never {
     bool await_ready() { return true; }
@@ -51,8 +51,9 @@ Gen gen() {
 int main() {
     Gen g = gen();
     if (__cpplet_coro_done(g.frame)) return 100;     // ramp → suspended, not done
+    int seen = *g.current_ptr;                        // 1 — the first yield
     __cpplet_coro_destroy(g.frame);
     if (!__cpplet_coro_done(g.frame)) return 200;    // destroyed → done
     __cpplet_coro_resume(g.frame);                    // no-op after destroy
-    return *g.current_ptr;                            // 1 — frozen at destroy point
+    return seen;
 }
