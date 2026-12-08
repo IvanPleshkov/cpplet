@@ -1,0 +1,59 @@
+// #2966 — `__is_convertible` between pointers whose pointee is itself a
+// pointer, member pointer or array ([conv.qual]/3): cv only ADDS, an
+// array bound may be dropped (C++20) but never gained, the bottoms are
+// one type, and a change at level j needs `const` at every level above
+// it. An array shares one cv with its element ([basic.type.qualifier]
+// /3). Every expectation measured with clang++ and g++ -std=c++23.
+struct C {};
+using A = int(*)[];
+using CA = const int(*)[];
+int main() {
+  // pointers to arrays of unknown bound (the issue's shapes)
+  if (!__is_convertible(int(*)[], int(*)[])) return 50;
+  if (!__is_convertible(int(*)[], const int(*)[])) return 51;
+  if (__is_convertible(const int(*)[], int(*)[])) return 52;
+  if (__is_convertible(long(*)[], int(*)[])) return 53;
+  if (!__is_convertible(A, CA)) return 54;
+  if (!__is_convertible(int(*)[], volatile int(*)[])) return 55;
+  // array bounds: dropped yes, gained or changed no
+  if (!__is_convertible(int(*)[2], int(*)[])) return 56;
+  if (__is_convertible(int(*)[], int(*)[2])) return 57;
+  if (__is_convertible(int(*)[2], int(*)[3])) return 58;
+  if (!__is_convertible(int(*)[2], const int(*)[])) return 59;
+  if (!__is_convertible(int(*)[2], const int(*)[2])) return 60;
+  if (!__is_convertible(int(*)[2][3], int(*)[][3])) return 61;
+  if (!__is_convertible(int(*)[][3], const int(*)[][3])) return 62;
+  // an array source decays first
+  if (!__is_convertible(int[2][3], const int(*)[3])) return 63;
+  if (!__is_convertible(int[2][3], const int(*)[])) return 64;
+  // multi-level pointers: const needed at every level above a change
+  if (__is_convertible(int**, const int**)) return 65;
+  if (!__is_convertible(int**, const int* const*)) return 66;
+  if (!__is_convertible(int**, int* const*)) return 67;
+  if (!__is_convertible(int***, const int* const* const*)) return 68;
+  if (__is_convertible(int***, const int** const*)) return 69;
+  if (__is_convertible(int**, volatile int**)) return 70;
+  if (!__is_convertible(int**, volatile int* const*)) return 71;
+  if (__is_convertible(int**, volatile int* volatile*)) return 72;
+  if (__is_convertible(int(**)[], const int(**)[])) return 73;
+  if (!__is_convertible(int(**)[], const int(* const*)[])) return 74;
+  // member-pointer levels
+  if (__is_convertible(int C::**, const int C::**)) return 75;
+  if (!__is_convertible(int C::**, const int C::* const*)) return 76;
+  // array referents bind when the referent pointers convert
+  if (!__is_convertible(int(&)[], const int(&)[])) return 77;
+  if (!__is_convertible(int(&)[2], int(&)[])) return 78;
+  if (__is_convertible(int(&)[], int(&)[2])) return 79;
+  if (__is_convertible(long(&)[2], const int(&)[2])) return 80;
+  // a reference To binding the converted temporary
+  if (!__is_convertible(int(*)[], const int(* const&)[])) return 81;
+  if (__is_convertible(int(*)[], const int(*&)[])) return 82;
+  if (__is_convertible(int(*&)[], const int(*&)[])) return 83;
+  // the one-level arms stay as they were
+  if (!__is_convertible(int(*)[], void*)) return 84;
+  if (!__is_convertible(int(*)[], const void*)) return 85;
+  if (!__is_convertible(int*, const int*)) return 86;
+  if (__is_convertible(const int*, int*)) return 87;
+  if (!__is_convertible(int**, void*)) return 88;
+  return 42;
+}

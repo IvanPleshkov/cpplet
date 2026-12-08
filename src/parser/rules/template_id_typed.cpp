@@ -609,6 +609,31 @@ public:
                         break;
                 }
             }
+            // #2966 — `Tmpl<R>(*)[]` / `Tmpl<R>(&)[N]` / `Tmpl<R>(*)()`:
+            // a parenthesised ABSTRACT ptr-declarator ([dcl.name]/1)
+            // after the `>`. A group holding nothing but `*` / `&` /
+            // `&&` (and cv after a `*`) has no operand, so it is no
+            // expression and `a < b > (*)` no comparison chain — sound
+            // in every context, expression position included.
+            if (!unambig_trailing && after->kind == NodeKind::ParenGroup) {
+                bool saw_op = false, only_declarator = true;
+                for (const auto& c : after->children) {
+                    if (!c) continue;
+                    if (c->kind == NodeKind::TokenPunct
+                        && (c->punct_id == PunctuatorId::Star
+                            || c->punct_id == PunctuatorId::Amp
+                            || c->punct_id == PunctuatorId::LogicalAnd)) {
+                        saw_op = true;
+                    } else if (saw_op
+                               && (is_kw(c.get(), KeywordId::Const)
+                                   || is_kw(c.get(), KeywordId::Volatile))) {
+                    } else {
+                        only_declarator = false;
+                        break;
+                    }
+                }
+                if (saw_op && only_declarator) unambig_trailing = true;
+            }
             // #806 — `Tmpl<Args>{init}`. Unlike every other signal in
             // this block it is NOT vetoed by `expr_only`: expression
             // position is exactly where it applies.

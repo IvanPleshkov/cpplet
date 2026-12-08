@@ -1824,6 +1824,144 @@ const Node* find_local_alias(const std::vector<LocalTypeAlias>* aliases,
     return nullptr;
 }
 
+// #2966 — [conv.qual]/3 below an outer pointer (or reference,
+// [dcl.init.ref]/4 asks the same of "pointer to T2" → "pointer to T1"):
+// is the pointee `from` qualification-convertible to `to`? Both are
+// read as written (aliases and cv not yet peeled) and split at every
+// pointer / member-pointer level ([conv.qual]/1). An array is no level
+// of its own: its cv is its element's ([basic.type.qualifier]/3,
+// [conv.qual]/1 "taken as the cv-qualifiers of the array"), so a run
+// of array bounds and the element below them share ONE cv — the
+// reading clang and GCC both implement (`int(*)[]` → `volatile
+// int(*)[]` converts). The rule: every cv_j only ADDS (cv1_j ⊆
+// cv2_j), an array bound stays or is dropped (`int[2]` → `int[]`,
+// never the reverse), the levels match (pointer / member pointer of
+// one class), the bottom U is one type, and wherever level j changes
+// every cv2_k with 0 < k < j holds `const` (`int**` → `const int**`
+// is no conversion, `int**` → `const int* const*` is).
+//
+// Answers `Unknown` unless BOTH pointees are such compound types and
+// every datum compared is provably read — a one-level pointee (class
+// derived → base, `void*`) is the caller's own arm, and an unpeeled
+// alias, a non-literal bound or a member-pointer class the canonical
+// speller cannot equate is never taken as "no conversion".
+enum class QualConv { Unknown, Yes, No };
+
+QualConv qualification_convertible(const Node* from, const Node* to,
+                                   SymbolTable& st) {
+    constexpr unsigned kConst = 1u, kVolatile = 2u;
+    enum class P { Pointer, MemberPointer, Bottom };
+    struct Level {
+        unsigned cv = 0;
+        std::vector<const Node*> bounds;   // array bounds (null: unknown)
+        P kind = P::Bottom;
+        const Node* extra = nullptr;   // member-pointer class / bottom U
+    };
+    auto peel_cv = [&](const Node* t, unsigned& cv) {
+        for (int d = 0; t && d < 16; ++d) {
+            t = peel_type_alias_global(t);
+            if (!t || t->kind != NodeKind::QualifiedType
+                || t->children.empty()) {
+                break;
+            }
+            if (t->keyword_id == KeywordId::Const) cv |= kConst;
+            if (t->keyword_id == KeywordId::Volatile) cv |= kVolatile;
+            t = t->children[0].get();
+        }
+        return t;
+    };
+    auto decompose = [&](const Node* t, std::vector<Level>& levels) {
+        for (int guard = 0; t && guard < 64; ++guard) {
+            Level lv;
+            t = peel_cv(t, lv.cv);
+            // A cv on the array (`const A`, A an array alias) is the
+            // element's, and the element's is the array's: one cv.
+            while (t && t->kind == NodeKind::ArrayType
+                   && !t->children.empty() && t->children[0]) {
+                lv.bounds.push_back(t->children.size() >= 2
+                                        ? t->children[1].get() : nullptr);
+                t = peel_cv(t->children[0].get(), lv.cv);
+            }
+            if (!t) return false;
+            if (t->kind == NodeKind::PointerType && !t->children.empty()
+                && t->children[0]) {
+                lv.kind = P::Pointer;
+                levels.push_back(std::move(lv));
+                t = t->children[0].get();
+                continue;
+            }
+            if (t->kind == NodeKind::MemberPointerType
+                && t->children.size() == 2 && t->children[0]
+                && t->children[1]) {
+                lv.kind = P::MemberPointer;
+                lv.extra = t->children[1].get();
+                levels.push_back(std::move(lv));
+                t = t->children[0].get();
+                continue;
+            }
+            lv.kind = P::Bottom;
+            lv.extra = t;
+            levels.push_back(std::move(lv));
+            return true;
+        }
+        return false;
+    };
+    auto compound = [&](const Node* t) {
+        unsigned ignored = 0;
+        t = peel_cv(t, ignored);
+        return t && (t->kind == NodeKind::PointerType
+                     || t->kind == NodeKind::ArrayType
+                     || t->kind == NodeKind::MemberPointerType);
+    };
+    if (!compound(from) || !compound(to)) return QualConv::Unknown;
+    std::vector<Level> fl, tl;
+    if (!decompose(from, fl) || !decompose(to, tl)) return QualConv::Unknown;
+    const target::TargetInfo& ti = st.target_info();
+    auto same_type = [&](const Node& a, const Node& b) {
+        return types_equal(a, b) || same_canonical_type(a, b, ti);
+    };
+    // Different depths or two different bottoms: not similar, and so no
+    // conversion — but only once the bottoms are provably distinct (two
+    // fundamental types), never on an unread spelling.
+    const Node* fu = fl.back().extra;
+    const Node* tu = tl.back().extra;
+    if (fl.size() != tl.size() || !same_type(*fu, *tu)) {
+        const bool fundamental = fu->kind == NodeKind::BuiltinType
+                                 && tu->kind == NodeKind::BuiltinType;
+        return fundamental ? QualConv::No : QualConv::Unknown;
+    }
+    bool const_so_far = true;   // every cv2_k, 0 < k < j, holds const
+    for (std::size_t j = 0; j < fl.size(); ++j) {
+        const Level& a = fl[j];
+        const Level& b = tl[j];
+        if (a.kind != b.kind || a.bounds.size() != b.bounds.size()) {
+            return QualConv::No;
+        }
+        if (a.cv & ~b.cv) return QualConv::No;
+        bool changed = a.cv != b.cv;
+        for (std::size_t i = 0; i < a.bounds.size(); ++i) {
+            const Node* x = a.bounds[i];
+            const Node* y = b.bounds[i];
+            if (!y) {
+                changed = changed || x;   // the bound is dropped
+            } else if (!x) {
+                return QualConv::No;      // `int[]` never gains one
+            } else if (x->kind == NodeKind::IntegerLit
+                       && y->kind == NodeKind::IntegerLit) {
+                if (x->int_value != y->int_value) return QualConv::No;
+            } else if (!types_equal(*x, *y)) {
+                return QualConv::Unknown;
+            }
+        }
+        if (a.kind == P::MemberPointer && !same_type(*a.extra, *b.extra)) {
+            return QualConv::Unknown;
+        }
+        if (changed && !const_so_far) return QualConv::No;
+        const_so_far = const_so_far && (b.cv & kConst) != 0;
+    }
+    return QualConv::Yes;
+}
+
 }  // namespace
 
 bool base_provably_ambiguous(const Declaration* derived,
@@ -4585,6 +4723,25 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (!ref_direct_ok && !ref_temp_ok) {
                 return make_bool_lit(false, call);
             }
+            // #2966 — two ARRAY referents are reference-compatible
+            // ([dcl.init.ref]/4) iff "pointer to From's referent" →
+            // "pointer to To's" is a qualification conversion
+            // (`int(&)[]` → `const int(&)[]`, `int(&)[2]` →
+            // `int(&)[]`); otherwise the binding needs a temporary of
+            // an array type, and no conversion of an array makes one.
+            auto peeled_kind = [&](const Node* q) {
+                const Node* x = peel_type_alias_global(
+                    unwrap_type(peel_type_alias_global(q)));
+                return x ? x->kind : NodeKind::Root;
+            };
+            if (peeled_kind(fq) == NodeKind::ArrayType
+                && peeled_kind(tq) == NodeKind::ArrayType) {
+                const QualConv qc = qualification_convertible(fq, tq, st);
+                if (qc != QualConv::Unknown) {
+                    return make_bool_lit(qc == QualConv::Yes && ref_direct_ok,
+                                         call);
+                }
+            }
             from = peel_type_alias_global(unwrap_type(peel_type_alias_global(fq)));
             to = peel_type_alias_global(unwrap_type(peel_type_alias_global(tq)));
             ref_peeled = true;
@@ -4632,6 +4789,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         bool ptr_peeled = false;
         unsigned from_pointee_cv = 0, to_pointee_cv = 0;
+        const Node* from_pointee_written = nullptr;
+        const Node* to_pointee_written = nullptr;
         // An array `From` decays ([conv.array]): its element is the
         // pointee a pointer `To` is compared against.
         if (from && to
@@ -4639,6 +4798,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 || (from->kind == NodeKind::ArrayType && !ref_peeled))
             && to->kind == NodeKind::PointerType
             && !from->children.empty() && !to->children.empty()) {
+            from_pointee_written = from->children[0].get();
+            to_pointee_written = to->children[0].get();
             from_pointee_cv = cv_mask(from->children[0].get());
             to_pointee_cv = cv_mask(to->children[0].get());
             from = unwrap_type(from->children[0].get());
@@ -4651,6 +4812,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // whichever arm below decides the pointee relation.
         if (ptr_peeled && (from_pointee_cv & ~to_pointee_cv)) {
             return make_bool_lit(false, call);
+        }
+        // #2966 — a pointee that is itself a pointer, member pointer or
+        // array: the whole [conv.qual] chain decides (`int(*)[]` →
+        // `const int(*)[]`, `int**` → `const int* const*`). A pointer
+        // REFERENCE pair (both peeled) keeps its own arms below.
+        if (ptr_peeled && !ref_peeled && from_pointee_written
+            && to_pointee_written) {
+            const QualConv qc = qualification_convertible(
+                from_pointee_written, to_pointee_written, st);
+            if (qc != QualConv::Unknown) {
+                return make_bool_lit(qc == QualConv::Yes, call);
+            }
         }
         // One type, spelled twice (a specialisation the class lookup
         // below cannot resolve, `string&` → `string`).

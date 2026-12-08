@@ -1,0 +1,10 @@
+// #2966 — a template-id whose arguments prove nothing (a bare name)
+// followed by a parenthesised abstract ptr-declarator: `(*)`, `(&)`,
+// `(&&)`, `(* const)` hold no operand, so no comparison reading exists
+// and the `<` opens a template-argument list.
+template<class R> constexpr bool a = __is_convertible(ident<R>(*)[], int(*)[]);
+template<class R> constexpr bool b = __is_convertible(ident<R>(&)[2], int(&)[2]);
+template<class R> constexpr bool c = __is_convertible(ident<R>(*)(), int(*)());
+template<class R> constexpr bool d = __is_convertible(ident<R>(* const)[], int(*)[]);
+template<class R> constexpr bool e = __is_convertible(ident<R>(&&)[2], int(&&)[2]);
+bool f(int x, int y, int z) { return x < y > (z); }

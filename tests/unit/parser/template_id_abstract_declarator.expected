@@ -1,0 +1,142 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef a)
+        (CallExpr
+          (NameRef __is_convertible)
+          (ArgList
+            (PointerType
+              (ArrayType
+                (TemplateId
+                  (NameRef ident)
+                  (TemplateArgList
+                    (NameRef R)))))
+            (PointerType
+              (ArrayType
+                (BuiltinType int))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef b)
+        (CallExpr
+          (NameRef __is_convertible)
+          (ArgList
+            (ReferenceType
+              (ArrayType
+                (TemplateId
+                  (NameRef ident)
+                  (TemplateArgList
+                    (NameRef R)))
+                (IntegerLit 2)))
+            (ReferenceType
+              (ArrayType
+                (BuiltinType int)
+                (IntegerLit 2))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef c)
+        (CallExpr
+          (NameRef __is_convertible)
+          (ArgList
+            (PointerType
+              (FunctionType
+                (TemplateId
+                  (NameRef ident)
+                  (TemplateArgList
+                    (NameRef R)))
+                (ParamList)))
+            (PointerType
+              (FunctionType
+                (BuiltinType int)
+                (ParamList))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef d)
+        (CallExpr
+          (NameRef __is_convertible)
+          (ArgList
+            (QualifiedType const
+              (PointerType
+                (ArrayType
+                  (TemplateId
+                    (NameRef ident)
+                    (TemplateArgList
+                      (NameRef R))))))
+            (PointerType
+              (ArrayType
+                (BuiltinType int))))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef R)))
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef e)
+        (CallExpr
+          (NameRef __is_convertible)
+          (ArgList
+            (ReferenceType
+              (ArrayType
+                (TemplateId
+                  (NameRef ident)
+                  (TemplateArgList
+                    (NameRef R)))
+                (IntegerLit 2)))
+            (ReferenceType
+              (ArrayType
+                (BuiltinType int)
+                (IntegerLit 2))))))))
+  (FuncDef
+    (BuiltinType bool)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef y))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef z)))
+    (Block
+      (ReturnStmt
+        (Ambiguous
+          (CallExpr
+            (TemplateId
+              (NameRef x)
+              (TemplateArgList
+                (NameRef y)))
+            (ArgList
+              (NameRef z)))
+          (BinaryOp >
+            (BinaryOp <
+              (NameRef x)
+              (NameRef y))
+            (ParenExpr
+              (NameRef z))))))))
