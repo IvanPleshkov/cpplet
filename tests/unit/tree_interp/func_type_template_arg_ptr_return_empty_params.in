@@ -1,0 +1,55 @@
+// #1056 — a function type with a POINTER or REFERENCE return and an
+// EMPTY parameter list as a template argument: `Fn<const char*()>`,
+// `Fn<int&()>`. The bare-function-type fold asked the parameter list for
+// type evidence (so `N<g()>` stays a call), and `()` has none — but the
+// ptr-operator before it is a declarator on its own (`a * ()` is no
+// expression), so the member declaration stayed loose tokens and every
+// use was "undeclared" / "member is not a data field".
+template<class Sig> struct Fn;
+template<class R, class... A> struct Fn<R(A...)> {
+    R (*p)(A...) = nullptr;
+    R operator()(A... a) const { return p(a...); }
+    static constexpr int arity = sizeof...(A);
+};
+
+int g_val = 5;
+const char* name() { return "xyz"; }
+char* buf() { static char b[4] = {'a', 'b', 'c', 0}; return b; }
+int& ref() { return g_val; }
+int&& rref() { return static_cast<int&&>(g_val); }
+int** pp() { static int* q = &g_val; return &q; }
+int plain() { return 7; }
+constexpr int g() { return 3; }
+template<int K> struct N { static constexpr int v = K; };
+
+struct S {
+    Fn<const char*()> a;
+    Fn<char*()> b;
+    Fn<int&()> c;
+    Fn<int&&()> d;
+    Fn<int**()> e;
+    Fn<int()> f;
+    Fn<const char*(int)> h;
+};
+
+int main() {
+    S s;
+    s.a.p = &name;
+    s.b.p = &buf;
+    s.c.p = &ref;
+    s.d.p = &rref;
+    s.e.p = &pp;
+    s.f.p = &plain;
+    if (s.a()[2] != 'z') return 50;
+    if (s.b()[0] != 'a') return 51;
+    s.b()[0] = 'q';
+    if (buf()[0] != 'q') return 52;
+    s.c() = 9;
+    if (g_val != 9) return 53;
+    if (s.d() != 9) return 54;
+    if (**s.e() != 9) return 55;
+    if (s.f() != 7) return 56;
+    if (Fn<int*()>::arity != 0 || Fn<const char*(int)>::arity != 1) return 57;
+    if (N<g()>::v != 3) return 58;                 // still a call
+    return 42;
+}

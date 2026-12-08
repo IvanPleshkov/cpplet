@@ -1,0 +1,42 @@
+// #1056 — `std::function<T*(Args...)>`: a function type with a POINTER
+// return spelled inline as the template argument. The member was once
+// "undeclared", its call returned the wrong value and `s.f = lambda`
+// trapped "member is not a data field". Pins the inline spellings (the
+// alias spelling `using P = V*(const N&); std::function<P>` is #2925, an
+// alias-declaration of a function type that does not fold).
+#include <functional>
+
+namespace {
+struct N { int x; };
+struct V { int y; };
+struct S {
+    std::function<V*(const N&)> f;
+    std::function<const char*()> name;
+    std::function<int*(int*, int)> nth;
+    bool g(const N& n) { return f && f(n); }
+    int read(const N& n) const { return f ? f(n)->y : -1; }
+};
+}
+
+int main() {
+    S s;
+    N n{1};
+    if (s.g(n)) return 50;                       // empty: no target
+    if (s.read(n) != -1) return 51;
+    V v{7};
+    s.f = [&](const N& k) { v.y += k.x; return &v; };
+    if (!s.g(n)) return 52;                      // v.y == 8
+    if (s.read(n) != 9) return 53;               // v.y == 9
+    if (s.f(n) != &v) return 54;                 // v.y == 10
+    if (v.y != 10) return 55;
+    s.name = [] { return "abc"; };
+    if (s.name()[1] != 'b') return 56;
+    int arr[4] = {10, 20, 30, 40};
+    s.nth = [](int* p, int i) { return p + i; };
+    if (*s.nth(arr, 2) != 30) return 57;
+    *s.nth(arr, 3) = 41;
+    if (arr[3] != 41) return 58;
+    std::function<V*(const N&)> copy = s.f;
+    if (copy(n)->y != 11) return 59;
+    return 42;
+}

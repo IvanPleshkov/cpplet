@@ -299,6 +299,13 @@ public:
                     || arg->kind == NodeKind::ParamDecl
                     || is_kw(arg, KeywordId::Const)
                     || is_kw(arg, KeywordId::Volatile)) type_evidence = true;
+            // #1056 — a ptr-operator before an EMPTY parameter list is
+            // a declarator by itself: `a * ()` / `a & ()` / `a && ()`
+            // is no expression (`()` is not an operand), so
+            // `std::function<const char*()>` / `F<int&()>` is the
+            // pointer- / reference-returning function type. Without it
+            // the whole member declaration stayed loose tokens.
+            if (!type_evidence && has_pointer && args.empty()) type_evidence = true;
             if (!type_evidence) return {}; // g(M, K) is also an NTTP call.
         }
         const bool template_parameter = angle::starts_template_parameter(p, i);
