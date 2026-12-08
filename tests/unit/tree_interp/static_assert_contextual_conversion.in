@@ -1,0 +1,45 @@
+// #2533 — [dcl.pre]/10: a static_assert condition is CONTEXTUALLY
+// converted to `bool`, so a class operand goes through its conversion
+// function (an `explicit operator bool` included, [conv.general]/4), at
+// namespace, class, block and template-instance scope alike.
+struct S { constexpr operator bool() const { return true; } };
+struct E { bool b; constexpr explicit operator bool() const { return b; } };
+struct I { int v; constexpr operator int() const { return v; } };
+struct D : S {};
+
+static_assert(S{});
+static_assert(E{true});
+static_assert(I{3});
+static_assert(!I{0});
+static_assert(D{});
+
+constexpr S cs{};
+constexpr const S& rs = cs;
+static_assert(rs);
+
+struct H {
+    static_assert(S{});
+    static_assert(E{true});
+    int k = 42;
+};
+
+template<class T> struct TT {
+    static_assert(T{true});
+    int k = 42;
+};
+
+template<class T> constexpr int g() {
+    static_assert(T{});
+    return 42;
+}
+
+int main() {
+    static_assert(S{});
+    static_assert(E{true});
+    constexpr I i{5};
+    static_assert(i);
+    TT<E> tt;
+    if (tt.k != 42) return 50;
+    if (H{}.k != 42) return 51;
+    return g<S>();
+}

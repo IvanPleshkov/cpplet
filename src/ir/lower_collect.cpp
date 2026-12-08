@@ -8087,7 +8087,12 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
             // (constexpr-function calls, etc.) resolve correctly.
             Scope* saved = current_scope_;
             current_scope_ = scope;
-            sa.cond = to_rvalue(lower_expr(*n.children[0]));
+            // #2533 — [dcl.pre]/10: the condition is contextually
+            // converted to `bool` (the block-scope site, lower_stmt.cpp,
+            // says the same).
+            sa.cond = to_rvalue(contextual_convert(
+                to_rvalue(lower_expr(*n.children[0])), BuiltinOperand::Bool,
+                "static_assert condition", *n.children[0]));
             // Optional message — second child. C14 / P2741: a StringLit
             // is fast-pathed (text harvested at compile time); any other
             // expression is lowered to IR and decoded on failure.

@@ -284,8 +284,15 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 sa.loc = n.start_loc;
                 sa.ast_back = &n;
                 // #1050 B8 — a static_assert condition is a bool
-                // constant expression, never an owner.
-                sa.cond = decay(lower_expr(*cond_clone),
+                // constant expression, never an owner. #2533 —
+                // [dcl.pre]/10: it is CONTEXTUALLY CONVERTED to `bool`,
+                // through the class's conversion function as a
+                // condition is (`lower_condition`); read as the class
+                // value, `static_assert(S{})` failed.
+                sa.cond = decay(contextual_convert(
+                                    to_rvalue(lower_expr(*cond_clone)),
+                                    BuiltinOperand::Bool,
+                                    "static_assert condition", *cond_clone),
                                 "static_assert condition", n);
                 // C14 / P2741 — StringLit fast-path or lowered IR.
                 if (n.children.size() >= 2 && n.children[1]) {
