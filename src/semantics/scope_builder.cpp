@@ -480,6 +480,128 @@ void synthesize_elaborated_classes(SymbolTable& st, const Node& parent,
     }
 }
 
+Scope* scope_for_path(SymbolTable& st, std::vector<std::string_view> path,
+                      Scope* parent, const Node& name_node);
+
+// #2932 / #1546 — [dcl.ambig.res]/1 resolves `T x(v);` toward a
+// declaration only when `(v)` CAN be a parameter-declaration-clause.
+// At namespace scope prefold marks the `Type Name (` group as a
+// declarator, so the parser folds `int& gr(ge);` / `V h(s0);` /
+// `int S::x(ge);` into a FuncDecl whose every parameter is an unnamed
+// bare name — the one shape both readings share, and the parser has
+// no lookup to tell them apart. Here, in source order (lookup at the
+// point of the declaration, as for the elaborated specifiers above),
+// a FuncDecl of exactly that shape whose every parameter "type" is a
+// name lookup finds only VALUES for (a variable, a function, an
+// enumerator, a non-type template parameter) cannot be a function
+// declaration: it is rewritten, before it is registered, into the
+// direct-initialised VarDecl the parser builds for every other
+// parenthesised initializer — `ParenExpr(e)` for one argument,
+// `ParenGroup{ArgList(e…)}` for several, as `int g(ge + 2);` and
+// `V h(a, 1);` already are. A name that is a type, is ambiguous, or
+// is found nowhere keeps the function reading. Block scope takes the
+// variable reading in the parser already; the same rule applies if a
+// FuncDecl of this shape ever reaches a Block.
+void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
+                                   std::size_t idx, Scope* current) {
+    Node* decl = parent.children[idx].get();
+    if (decl && decl->kind == NodeKind::DeclModifierList) {
+        decl = decl->children.empty() ? nullptr
+                                      : decl->children.back().get();
+    }
+    if (!decl || decl->kind != NodeKind::FuncDecl) return;
+    Node& fd = *decl;
+    // Exactly (return type, declarator name, parameters): a trailing
+    // noexcept condition, requires-clause or contract, a cv- or ref-
+    // qualifier, `= delete` / `= default` / `= 0`, `final` — any of
+    // them proves the function reading.
+    if (fd.children.size() != 3 || !fd.children[0] || !fd.children[1]
+        || !fd.children[2]) {
+        return;
+    }
+    if (fd.keyword_id != KeywordId::Invalid || fd.is_volatile_method
+        || fd.punct_id != PunctuatorId::Invalid || fd.is_noexcept
+        || fd.is_defaulted || fd.is_deleted || fd.is_pure_virtual
+        || fd.is_final) {
+        return;
+    }
+    const Node& name = *fd.children[1];
+    if (name.kind != NodeKind::NameRef
+        && name.kind != NodeKind::QualifiedName) {
+        return;
+    }
+    Node& params = *fd.children[2];
+    if (params.kind != NodeKind::ParamList || params.children.empty()) {
+        return;
+    }
+    // A qualified declarator (`int S::x(ge);`, a static data member's
+    // definition) looks the names after it up in the scope it names
+    // first — the initializer of a static data member's definition and
+    // the parameters of an out-of-line member are both in the scope of
+    // the class ([class.static.data]/3, [basic.scope.class]).
+    Scope* from = current;
+    if (name.kind == NodeKind::QualifiedName && name.children.size() >= 2) {
+        std::vector<std::string_view> prefix;
+        for (std::size_t k = 0; k + 1 < name.children.size(); ++k) {
+            const Node* c = name.children[k].get();
+            if (!c || c->kind != NodeKind::NameRef) return;
+            prefix.push_back(c->text);
+        }
+        Scope* cls = scope_for_path(st, std::move(prefix), current, name);
+        if (!cls) return;
+        from = cls;
+    }
+    for (const auto& pd : params.children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack
+            || pd->children.size() != 1 || !pd->children[0]) {
+            return;
+        }
+        const Node& ty = *pd->children[0];
+        LookupRequest req;
+        if (ty.kind == NodeKind::NameRef) {
+            req.path.push_back(ty.text);
+        } else if (ty.kind == NodeKind::QualifiedName) {
+            for (const auto& c : ty.children) {
+                if (!c || c->kind != NodeKind::NameRef) return;
+                req.path.push_back(c->text);
+            }
+        } else {
+            return;
+        }
+        if (req.path.empty()) return;
+        req.from_scope = from;
+        req.kind = LookupKind::Ordinary;
+        req.tu = fd.tu_index;
+        apply_global_qualifier(st, ty, req);
+        const LookupResult res = lookup(st, req);
+        if (res.is_ambiguous || !res.is_value_only()) return;
+    }
+    // Every parameter is a value: an object declaration.
+    std::vector<NodePtr> args;
+    for (auto& pd : params.children) args.push_back(std::move(pd->children[0]));
+    auto init = std::make_unique<Node>();
+    init->start_loc = params.start_loc;
+    init->end_loc = params.end_loc;
+    init->tu_index = params.tu_index;
+    init->tu_order = params.tu_order;
+    if (args.size() == 1) {
+        init->kind = NodeKind::ParenExpr;
+        init->children.push_back(std::move(args[0]));
+    } else {
+        auto list = std::make_unique<Node>();
+        list->kind = NodeKind::ArgList;
+        list->start_loc = params.start_loc;
+        list->end_loc = params.end_loc;
+        list->tu_index = params.tu_index;
+        list->tu_order = params.tu_order;
+        for (auto& a : args) list->children.push_back(std::move(a));
+        init->kind = NodeKind::ParenGroup;
+        init->children.push_back(std::move(list));
+    }
+    fd.kind = NodeKind::VarDecl;
+    fd.children[2] = std::move(init);
+}
+
 void visit_children(SymbolTable& st, const Node& node, Scope* current) {
     // [basic.scope.pdecl]/7: the smallest enclosing namespace or BLOCK.
     const bool ns_level = node.kind == NodeKind::Root
@@ -487,6 +609,7 @@ void visit_children(SymbolTable& st, const Node& node, Scope* current) {
                           || node.kind == NodeKind::Block;
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (ns_level) {
+            reread_value_paren_declarator(st, node, i, current);
             const std::size_t before = node.children.size();
             declare_elaborated_classes(st, node, i, current);
             // Each synthesized forward declaration was inserted AT `i`
