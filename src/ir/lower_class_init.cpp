@@ -3404,9 +3404,11 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
 // Function on success, nullptr when no match. CB-72.
 Function* Lowerer::try_instantiate_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
-        CtorTemplateConstraints constraints, InitCategory first_arg_cat) {
+        CtorTemplateConstraints constraints, InitCategory first_arg_cat,
+        bool allow_explicit) {
     if (Function* f = try_instantiate_own_ctor_template(
-            cls, args_holder, loc_src, constraints, first_arg_cat)) {
+            cls, args_holder, loc_src, constraints, first_arg_cat,
+            allow_explicit)) {
         return f;
     }
     return try_instantiate_inherited_ctor_template(
@@ -3714,7 +3716,8 @@ static bool class_has_implicit_move_ctor(const Class* cls) {
 
 Function* Lowerer::try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
-        CtorTemplateConstraints constraints, InitCategory first_arg_cat) {
+        CtorTemplateConstraints constraints, InitCategory first_arg_cat,
+        bool allow_explicit) {
     if (!cls || !cls->ast_back) return nullptr;
     const Node& cd = *cls->ast_back;
     const Node* class_body = nullptr;
@@ -4128,8 +4131,19 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         std::size_t order;
     };
     std::vector<Pass1Candidate> pass1;
+    // #1855 — [over.match.copy]/1: in copy-initialisation an `explicit`
+    // constructor template is no candidate, so it must neither win the
+    // ranking below nor dominate a plain sibling in pass 2 (`template<class
+    // T> explicit S(T*)` beside `template<class T> S(const T&)`: `S s =
+    // &i;` runs the second).
+    auto excluded_explicit = [&](const Node& member) {
+        return !allow_explicit
+            && callable_select::ctor_template_is_provably_explicit(
+                   member, module_->target.info);
+    };
     for (const auto& member : class_body->children) {
         if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        if (excluded_explicit(*member)) continue;
         // The wrapped ctor may sit one layer deeper inside a
         // `DeclModifierList` when the ctor carries modifiers
         // (`constexpr Cls(...)` / `explicit Cls(...)`).
@@ -4247,6 +4261,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // picker returning neither. CB-143.
     std::vector<const Node*> viable;   // TemplateDecl nodes
     for (const Node* member : ctor_templates_callable_with(cls, call_arity)) {
+        if (excluded_explicit(*member)) continue;
         mark_dependent_names(st_, const_cast<Node&>(*member));
         SubstitutionMap m;
         SubstitutionPackMap pm;
@@ -4511,16 +4526,21 @@ static const Node* written_array_type(const Declaration* d) {
     return t;
 }
 
-// #2593 — contract in callable_select.h. A by-value parameter of a
-// non-class type only: a reference is `answer`'s question, and a class
-// parameter is initialised by a constructor the IR scorer ranks itself.
+// #2593 — contract in callable_select.h. A parameter of a non-class
+// type: a class parameter is initialised by a constructor the IR scorer
+// ranks itself. #1855 — a REFERENCE to a non-class type too: the rank of
+// its binding ([over.ics.ref]: the referent conversion's, through
+// `conversion_rank`'s reference arm); whether it binds at all is
+// `answer`'s question.
 int SemanticBindingVeto::standard_rank(const Function& fn, std::size_t i,
                                        std::size_t param_idx) const {
     constexpr int kUnknown = callable_select::BindingVeto::kRankUnknown;
     if (param_idx >= fn.params.size() || !fn.params[param_idx]) return kUnknown;
     const Variable& pv = *fn.params[param_idx];
-    if (!pv.type || pv.type->kind == TypeKind::Reference
-        || pv.type->kind == TypeKind::Struct) {
+    if (!pv.type || pv.type->kind == TypeKind::Struct
+        || (pv.type->kind == TypeKind::Reference
+            && (!pv.type->pointee
+                || pv.type->pointee->kind == TypeKind::Struct))) {
         return kUnknown;
     }
     // The declaration's own type: a synthesized member has none here.
@@ -4553,6 +4573,7 @@ int SemanticBindingVeto::standard_rank(const Function& fn, std::size_t i,
         at = f->type.get();
         cat = f->cat;
     } else if (e && i < shapes.size()
+               && pv.type->kind != TypeKind::Reference
                && shapes[i].kind == IrOperandShape::Kind::Pointer
                && e->kind == NodeKind::NameRef) {
         // #2593 r3/r5 — an ARRAY is ranked only by the type its
@@ -4803,6 +4824,53 @@ Function* Lowerer::prefer_better_ctor_template(
         }
         return tf;
     }
+    // #1855 — [over.match.best]/2.1 on the RANKS a function call gives
+    // each argument (`BindingVeto::standard_rank`, overload.cpp's
+    // `conversion_rank` — the answer the free-function twin `int f(int);
+    // template<class T> int f(T); f('c')` already gets right): the
+    // template wins when it is better at one position and worse at none;
+    // equal ranks are a tie, which /2.4 gives to the non-template. The
+    // scorer bands below flatten exactly that difference — `int` → `long`
+    // (a conversion) and `int` → `int` scored 60 and 65, within the
+    // margin, so `U(int)` beat `template<class T> U(T)` for `U s(5L)`, and
+    // so did the promotion `Q(int)` for `Q r('c')`. Asked only where both
+    // candidates take the position in the same FORM (both by value, or
+    // both the same kind of reference): across forms the ranker's
+    // reference ticks are no [over.ics.rank] order (a by-value `int` and a
+    // `const int&` from the same `int` are indistinguishable, /3.2.6
+    // reads two references only). Any rank it cannot read keeps the
+    // margin rule.
+    if (veto) {
+        constexpr int kUnknownRank = callable_select::BindingVeto::kRankUnknown;
+        bool decided = true;
+        bool better = false;
+        bool worse = false;
+        for (std::size_t i = 0; i < arg_types.size() && decided; ++i) {
+            const std::size_t k = i + 1;
+            const TypePtr pc = k < crowned->params.size() && crowned->params[k]
+                ? crowned->params[k]->type : TypePtr{};
+            const TypePtr pt = k < tf->params.size() && tf->params[k]
+                ? tf->params[k]->type : TypePtr{};
+            if (!pc || !pt) { decided = false; break; }
+            const bool rc_ref = pc->kind == TypeKind::Reference;
+            const bool rt_ref = pt->kind == TypeKind::Reference;
+            if (rc_ref != rt_ref
+                || (rc_ref && pc->ref_is_rvalue != pt->ref_is_rvalue)) {
+                decided = false;
+                break;
+            }
+            const int rc = veto->standard_rank(*crowned, i, k);
+            const int rt = veto->standard_rank(*tf, i, k);
+            if (rc == kUnknownRank || rt == kUnknownRank || rc < 0) {
+                decided = false;
+                break;
+            }
+            if (rt < 0) return crowned;
+            if (rt < rc) better = true;
+            if (rt > rc) worse = true;
+        }
+        if (decided) return better && !worse ? tf : crowned;
+    }
     // A BETTER conversion sequence, not a scorer nuance: the template
     // must win by a whole rank band (an exact / promotion binding
     // against a conversion — `int` → `const int&` 65 vs `int` → `bool`
@@ -4811,6 +4879,31 @@ Function* Lowerer::prefer_better_ctor_template(
     // template this check cannot see) is no evidence.
     constexpr int kBetterSequenceMargin = 10;
     return tf_sum >= crowned_sum + kBetterSequenceMargin ? tf : crowned;
+}
+
+// #1855 — contract in lower_internal.h.
+Function* Lowerer::prefer_better_ctor_template_for(
+        Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
+        const std::vector<const Node*>& arg_asts,
+        const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
+        const Node& loc_src) {
+    if (!crowned || arg_asts.size() != arg_types.size()
+        || arg_irs.size() != arg_types.size()) {
+        return crowned;
+    }
+    std::vector<const Node*> veto_args;
+    std::vector<const IrNode*> veto_irs;
+    std::vector<bool> arg_is_null;
+    for (std::size_t k = 0; k < arg_types.size(); ++k) {
+        const Node* a = arg_asts[k];
+        veto_args.push_back(a && a->kind != NodeKind::InitList ? a : nullptr);
+        veto_irs.push_back(arg_irs[k].get());
+        arg_is_null.push_back(arg_irs[k] && is_nullptr_argument(*arg_irs[k], a));
+    }
+    const SemanticBindingVeto veto = binding_veto(veto_args, veto_irs);
+    return prefer_better_ctor_template(cls, crowned, arg_types, &arg_is_null,
+                                       args_holder, loc_src,
+                                       /*allow_explicit=*/true, &veto);
 }
 
 // #2179 — contract in lower_internal.h.
@@ -5156,6 +5249,17 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // the IR collection step that runs over the freshly-
     // materialised instance tree. CB-72 — `reference_wrapper`
     // shape `template<class U> refwrap(U&& u)`.
+    // #1855 — in copy-initialisation the rescue skips the `explicit`
+    // templates first ([over.match.copy]/1); only when nothing else is
+    // viable does the unfiltered set answer, so an explicit-only match
+    // keeps its "only constructor that matches is explicit" diagnosis.
+    if (!out.ctor && cls->ast_back && !allow_explicit
+        && callable_select::class_declares_explicit_ctor_template(
+               cls, module_->target.info)) {
+        out.ctor = try_instantiate_ctor_template(
+            cls, args_holder, loc_src, CtorTemplateConstraints::Decide,
+            InitCategory::AsWritten, /*allow_explicit=*/false);
+    }
     if (!out.ctor && cls->ast_back) {
         out.ctor = try_instantiate_ctor_template(cls, args_holder, loc_src);
     }

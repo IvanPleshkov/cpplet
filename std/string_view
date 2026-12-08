@@ -33,7 +33,14 @@ public:
     constexpr basic_string_view& operator=(const basic_string_view&) noexcept = default;
     constexpr basic_string_view(const CharT* s, size_type count) : data_(s), size_(count) {}
     constexpr basic_string_view(const CharT* s) : data_(s), size_(Traits::length(s)) {}
-    template<class It, class End> constexpr basic_string_view(It first, End last) : data_(first), size_(last - first) {}
+    // [string.view.cons]/7's constraints. The last is what keeps
+    // `string_view(p, 3)` on the (pointer, count) constructor: with an
+    // `int` count, `End = int` is the better match (#1855).
+    template<class It, class End>
+        requires contiguous_iterator<It> && sized_sentinel_for<End, It>
+              && is_same_v<iter_value_t<It>, CharT>
+              && (!is_convertible_v<End, size_type>)
+    constexpr basic_string_view(It first, End last) : data_(first), size_(last - first) {}
     template<class R> constexpr explicit basic_string_view(R&& r)
         : data_(r.data()), size_(r.size()) {}
     constexpr basic_string_view(nullptr_t) = delete;

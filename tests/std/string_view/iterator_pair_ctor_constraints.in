@@ -1,0 +1,39 @@
+// [string.view.cons]/7: `template<class It, class End>
+// basic_string_view(It, End)` is constrained — It a contiguous iterator,
+// End a sized sentinel for it, `iter_value_t<It>` the character type, and
+// End NOT convertible to `size_type`. Without the last one an `int` count
+// is an exact match for `End = int` and beats the (pointer, count)
+// constructor's conversion to `size_type` (#1855), and `string_view(p, 3)`
+// computed `3 - p`.
+
+#include <string_view>
+#include <string>
+#include <array>
+#include <vector>
+
+int main() {
+    const char* p = "hello";
+    std::string_view a(p, 3);
+    if (a.size() != 3 || a[2] != 'l') return 50;
+    std::string_view b(p, p + 4);
+    if (b.size() != 4 || b[3] != 'l') return 51;
+    std::string s = "world!";
+    std::string_view c(s.begin(), s.end());
+    if (c.size() != 6 || c[0] != 'w') return 52;
+    std::string_view d(s.data(), s.size());
+    if (d.size() != 6) return 53;
+    std::array<char, 3> ar{'x', 'y', 'z'};
+    std::string_view e(ar.begin(), ar.end());
+    if (e.size() != 3 || e[2] != 'z') return 54;
+    std::string_view f("abc", 2);
+    if (f.size() != 2 || f[1] != 'b') return 55;
+    std::vector<char> v{'q', 'r'};
+    std::string_view g(v.data(), v.size());
+    if (g.size() != 2 || g[1] != 'r') return 56;
+    long n = 2;
+    std::string_view h(p, n);
+    if (h.size() != 2) return 57;
+    std::string_view k(c.begin(), c.end());
+    if (k.size() != 6 || k[5] != '!') return 58;
+    return 42;
+}
