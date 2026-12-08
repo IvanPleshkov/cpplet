@@ -1,0 +1,8 @@
+// #2939 — `d.operator=(3)` looks up `operator=` in D only: D's
+// implicitly-declared copy and move assignment hide B's
+// `operator=(int)`, and an int does not convert to D, so no candidate
+// is viable (clang: "no matching member function for call to
+// 'operator='"). It used to run the hidden base operator.
+struct B { int m = 0; B& operator=(int) { m = 99; return *this; } };
+struct D : B { int k = 0; };
+int main() { D d; d.operator=(3); return 50; }

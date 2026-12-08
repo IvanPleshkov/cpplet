@@ -1,0 +1,54 @@
+// #2939 — `x.operator=(y)` is the assignment `x = y`: member lookup of
+// `operator=` stops at x's class, whose implicitly-declared copy and
+// move assignment hide every base `operator=` ([class.copy.assign]/8),
+// and an implicitly-declared operator is callable by name.
+int bops = 0;
+struct B { int m = 0; B& operator=(int) { ++bops; m = 99; return *this; } };
+struct D : B { int k = 0; D() = default; D(int x) : k(x) {} };
+struct TB { int m = 0; template<class T> TB& operator=(const T&) { ++bops; m = 99; return *this; } };
+struct TD : TB { int k = 0; };
+struct P { int v = 0; };
+struct M { int q = 0; M& operator=(const M& o) { q = o.q + 1; return *this; } };
+struct NT { M m; int k = 0; };
+struct U { int v = 0; U& operator=(int x) { v = x * 2; return *this; } };
+struct S {
+    int v = 0;
+    S& operator=(const S& o) { v = o.v + 1; return *this; }
+    void copy_from(const S& o) { this->operator=(o); }
+};
+int main() {
+    D d;
+    d.operator=(3);                 // D::operator=(D&&) from D(3)
+    if (bops != 0) return 50;
+    if (d.k != 3 || d.m != 0) return 51;
+    TD a, b;
+    b.k = 4;
+    a.operator=(b);                 // TD's implicit copy assignment
+    if (bops != 0) return 52;
+    if (a.k != 4) return 53;
+    P p1, p2;
+    p2.v = 7;
+    P& rp = p1.operator=(p2);       // trivial implicit copy, by name
+    if (&rp != &p1 || p1.v != 7) return 54;
+    p1.operator=(P{});
+    if (p1.v != 0) return 55;
+    NT n1, n2;
+    n2.m.q = 5; n2.k = 6;
+    n1.operator=(n2);               // memberwise implicit copy
+    if (n1.m.q != 6 || n1.k != 6) return 56;
+    U u;
+    u.operator=(21);                // a user-declared operator=
+    if (u.v != 42) return 57;
+    U u2;
+    u2.v = 3;
+    u.operator=(u2);                // U's implicit copy beside operator=(int)
+    if (u.v != 3) return 58;
+    S s1, s2;
+    s2.v = 10;
+    s1.copy_from(s2);
+    if (s1.v != 11) return 59;
+    D d2;
+    d2.operator=({});               // a value-initialised D
+    if (d2.k != 0 || d2.m != 0 || bops != 0) return 60;
+    return 42;
+}

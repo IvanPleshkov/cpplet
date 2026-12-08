@@ -1,0 +1,1 @@
+<unknown>:16:5: error: no viable assignment operator of 'W<int>' (the associated constraints of its user-declared copy assignment operator are not satisfied, and no implicit one is declared)
