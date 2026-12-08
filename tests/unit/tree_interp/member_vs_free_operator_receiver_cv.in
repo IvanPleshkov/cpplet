@@ -1,0 +1,48 @@
+// #2537 (probe c15): the implicit object parameter is ranked like every
+// other argument ([over.match.best]/2.1, [over.ics.rank]/3.2.6). For a
+// non-const lvalue the free `operator<(S&, int)` binds the receiver
+// exactly and the member `operator<(int) const` only by adding const, so
+// with the explicit argument tied the free operator wins; a const
+// receiver or an rvalue cannot bind `S&` and takes the member.
+namespace n {
+struct S { int operator<(int) const { return 1; } };
+int operator<(S&, int) { return 2; }
+
+struct T { int operator<(int) { return 1; } };
+int operator<(const T&, int) { return 2; }
+
+struct U { int operator<(int) const { return 1; } };
+template <class X> int operator<(X&, int) { return 2; }
+
+struct V {
+    int operator<(int) const { return 1; }
+    friend int operator<(V&, int) { return 2; }
+};
+}
+
+int main() {
+    n::S a;
+    const n::S& c = a;
+    if ((a < 1) != 2) return 50;
+    if ((c < 1) != 1) return 51;
+    if ((n::S{} < 1) != 1) return 52;
+    // The member binds a non-const receiver exactly, the free `const T&`
+    // by adding const: the member wins; a const receiver has only the free.
+    n::T t;
+    const n::T& ct = t;
+    if ((t < 1) != 1) return 53;
+    if ((ct < 1) != 2) return 54;
+    // A free operator TEMPLATE better at the receiver beats the member.
+    n::U u;
+    const n::U& cu = u;
+    if ((u < 1) != 2) return 55;
+    // X = const U ties the member at the receiver: the non-template wins
+    // ([over.match.best]/2.4).
+    if ((cu < 1) != 1) return 56;
+    // A hidden friend, found by ADL.
+    n::V v;
+    const n::V& cv = v;
+    if ((v < 1) != 2) return 57;
+    if ((cv < 1) != 1) return 58;
+    return 42;
+}

@@ -985,6 +985,51 @@ bool spell_conversion_target(const Node& target, std::string& out) {
     // (its local `spell_builtin` had the arm); r2 routed every target
     // here, and the missing arm DROPPED the function from the class.
     // Ordinary decltype targets also retain their written expression.
+    // #2537 — a FUNCTION TYPE, reached as a template argument of the
+    // target (`operator std::function<int()>&` in an instance of
+    // `reference_wrapper<function<int()>>`'s `operator T&()`): the
+    // return type, the parenthesised parameter types, then the
+    // qualifiers that are part of the type ([dcl.fct]/1), in the order
+    // canonical_name.cpp's FunctionType arm writes them. Without the arm
+    // the whole conversion function was refused and never collected.
+    if (t->kind == NodeKind::FunctionType) {
+        if (t->children.empty() || !t->children[0]) return false;
+        if (!spell_conversion_target(*t->children[0], out)) return false;
+        out += '(';
+        if (t->children.size() >= 2 && t->children[1]) {
+            const Node& params = *t->children[1];
+            if (params.kind != NodeKind::ParamList) return false;
+            // [dcl.fct]/4 — `R(void)` is `R()`.
+            const Node* p0 = params.children.size() == 1
+                ? params.children[0].get() : nullptr;
+            const bool sole_void = p0 && p0->kind == NodeKind::ParamDecl
+                && p0->children.size() == 1 && p0->children[0]
+                && p0->children[0]->kind == NodeKind::BuiltinType
+                && p0->children[0]->keyword_id == KeywordId::Void;
+            bool first = true;
+            for (std::size_t i = 0; !sole_void && i < params.children.size(); ++i) {
+                const Node* pc = params.children[i].get();
+                if (!pc) return false;
+                if (!first) out += ", ";
+                first = false;
+                if (pc->kind == NodeKind::VariadicEllipsis) {
+                    out += "...";
+                    continue;
+                }
+                if (pc->kind != NodeKind::ParamDecl || pc->is_pack
+                    || pc->children.empty() || !pc->children[0])
+                    return false;
+                if (!spell_conversion_target(*pc->children[0], out)) return false;
+            }
+        }
+        out += ')';
+        if (t->keyword_id == KeywordId::Const) out += " const";
+        if (t->is_volatile_method) out += " volatile";
+        if (t->punct_id == PunctuatorId::Amp) out += " &";
+        else if (t->punct_id == PunctuatorId::LogicalAnd) out += " &&";
+        if (t->is_noexcept) out += " noexcept";
+        return true;
+    }
     if (t->kind == NodeKind::DecltypeExpr) {
         if (t->children.size() != 1 || !t->children[0]) return false;
         out += "decltype(";

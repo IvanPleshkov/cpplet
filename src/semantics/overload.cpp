@@ -15964,8 +15964,21 @@ static const Declaration* better_free_operator_ranked(
     // Equal conversion sequences prefer an ordinary function to a
     // specialization of a function template ([over.match.best.general]).
     ObjectArg receiver;
-    const bool receiver_ties = expression_object_arg(*args[0], scope, receiver, &st)
-        && object_param_rank(member, receiver) == free_ranks[0];
+    const bool receiver_known = expression_object_arg(*args[0], scope, receiver, &st);
+    const int member_object_rank =
+        receiver_known ? object_param_rank(member, receiver) : kRankIncompat;
+    const bool receiver_ties = receiver_known && member_object_rank == free_ranks[0];
+    // #2537 — the RECEIVER slot decides too ([over.match.best]/2.1 ranks
+    // every argument, the implicit object one included): a non-const
+    // lvalue binds the free `operator<(S&, int)` exactly and the member
+    // `operator<(int) const`'s implicit object parameter only by adding
+    // const ([over.ics.rank]/3.2.6), so with the explicit arguments tied
+    // the free operator is the better function. A const receiver never
+    // reaches here (the free `S&` is not viable, `pick_best` drops it).
+    if (receiver_known && member_object_rank != kRankIncompat
+        && member_object_rank != kNoObjectIcs && free_ranks[0] != kRankIncompat
+        && free_ranks[0] < member_object_rank)
+        strictly_better = true;
     // [over.ics.rank]/3.2.3 distinguishes rvalue-reference binding
     // even when cv-adjustment gives the two sequences equal numbers.
     const bool member_binds_rvalue_better = receiver.is_rvalue
