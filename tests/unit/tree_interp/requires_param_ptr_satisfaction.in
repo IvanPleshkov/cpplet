@@ -1,0 +1,43 @@
+// Wave d08 — a requires-expression whose ONE parameter has a bare-name
+// type behind a ptr-operator: `requires(A* p) { p->f(); }`. Without a
+// comma to its right, `pointer-type` cannot tell `A * p` from a
+// multiplication, so `binary-op` folded the group and the parameter
+// reached the constraint evaluator as `ParenExpr(BinaryOp(*, A, p))` —
+// no type, every requirement on `p` undecided ("cannot determine the
+// value of this concept-id"). The `requires (` of a requires-expression
+// opens a parameter-declaration-clause, so `requires-expr` decodes the
+// silhouette into the ParamList the other shapes already had.
+struct A { int f() { return 1; } int g() const { return 2; } };
+struct B { };
+
+template <class T> concept PtrF  = requires(T* p) { p->f(); };
+template <class T> concept CPtrG = requires(const T* p) { p->g(); };
+template <class T> concept PPtrF = requires(T** p) { (*p)->f(); };
+template <class T> concept ArrF  = requires(T (&a)[3]) { a[0].f(); };
+template <class T> concept KPtrF = requires(T* const p) { p->f(); };
+template <class T> concept RefF  = requires(T& r) { r.f(); };
+template <class T> concept RRefF = requires(T&& r) { r.f(); };
+
+template <class T> requires requires(T* p) { p->f(); }
+int call_f(T* p) { return p->f(); }
+template <class T>
+int call_f(T*) { return 7; }
+
+int main() {
+    if (!PtrF<A>) return 50;
+    if (PtrF<B>) return 51;
+    if (!CPtrG<A> || CPtrG<B>) return 52;
+    if (!PPtrF<A> || PPtrF<B>) return 53;
+    if (!ArrF<A> || ArrF<B>) return 54;
+    if (!KPtrF<A> || KPtrF<B>) return 55;
+    if (!RefF<A> || RefF<B>) return 56;
+    if (!RRefF<A> || RRefF<B>) return 57;
+    // Outside a template.
+    if (!requires(A* p) { p->f(); }) return 58;
+    // As a requires-clause's requires-expression.
+    A a;
+    B b;
+    if (call_f(&a) != 1) return 59;
+    if (call_f(&b) != 7) return 60;
+    return 42;
+}

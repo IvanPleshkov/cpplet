@@ -85,8 +85,33 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
 
     auto rep = fresh(NodeKind::RequiresExpr, *k, *body);
     if (has_params) {
-        p.children[index_alive_offset(p, i, 1)]->is_pack = false;
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
+        NodePtr& params = p.children[index_alive_offset(p, i, 1)];
+        params->is_pack = false;
+        // A SINGLE parameter whose type is a bare name, `requires(A* p)`
+        // / `requires(T& t)` / `requires(T&& t)`, reaches us as
+        // `Paren{BinaryOp(*|&|&&, A, p)}`: `pointer-type` and
+        // `reference-type` cannot tell `A * p` from a multiplication
+        // without a comma to their right, so `binary-op` folds the
+        // group first. Past this point the parens are proven to be a
+        // requirement-parameter-list ([expr.prim.req.general]/1 — the
+        // `requires (` of a requires-expression opens a
+        // parameter-declaration-clause, never an expression), so
+        // decode it into the `ParenGroup(ParamList(ParamDecl…))` every
+        // other parameter list has — the same decode the lambda
+        // declarator (#723), `func-param-rescue` (#713) and
+        // `catch-clause` perform on this silhouette. Left as an
+        // expression, the parameter had no type and every requirement
+        // on it stayed undecided (wave d08).
+        const Node* only = nullptr;
+        std::size_t alive = 0;
+        for (const auto& c : params->children)
+            if (c) { ++alive; only = c.get(); }
+        if (alive == 1 && is_vexing_param_binop(only)) {
+            auto pg = fresh(NodeKind::ParenGroup, *params, *params);
+            pg->children.push_back(make_vexing_param_list(*only));
+            params = std::move(pg);
+        }
+        rep->children.push_back(std::move(params));
     }
     rep->children.push_back(std::move(p.children[cur]));
     return Match{std::move(rep), cur + 1 - i};

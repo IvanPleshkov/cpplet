@@ -1,0 +1,15 @@
+// Wave d08 — the parens of a requires-expression hold a
+// parameter-declaration-clause: a single bare-name `T* p` / `T& r` /
+// `T&& r` is a ParamDecl, never a multiplication or a bitwise-and. The
+// parenthesised constraint of a requires-CLAUSE stays an expression.
+template <class T> concept P = requires(T* p) { p; };
+template <class T> concept R = requires(T& r) { r; };
+template <class T> concept RR = requires(T&& r) { r; };
+template <class T> concept Two = requires(T* p, T& r) { p; };
+template <int N, int M> requires (N * M > 4) int big();
+template <int N, int M> int g() requires (N & M) { return 1; }
+template <class T> void h() requires requires(T* q) { q; } {}
+void k(int a, int b) {
+    bool x = requires(A* p) { p->f(); };
+    int y = (a * b);
+}

@@ -681,44 +681,12 @@ Scope* synthesise_req_param_scope(const Node& re,
         return synth;
     }
 
-    // Single-param fold-through shape: `requires(T& t)` whose
-    // contents collapsed to a `ParenExpr(BinaryOp(&|&&, T, t))`
-    // because `T & t` looks like a binary expression to the
-    // generic parser. Recognise the pattern explicitly so the
-    // parameter still lands in the synthetic scope with the
-    // right substituted reference type. Without this, the
-    // requires-body's `infer_type(t)` returns null and every
-    // simple-requirement defaults back to "well-formed".
-    auto recognise_paren_expr_param = [&](const Node& pe) -> bool {
-        if (pe.kind != NodeKind::ParenExpr) return false;
-        if (pe.children.size() != 1 || !pe.children[0]) return false;
-        const Node& inner = *pe.children[0];
-        if (inner.kind != NodeKind::BinaryOp || inner.children.size() != 2) {
-            return false;
-        }
-        const bool lref = inner.punct_id == PunctuatorId::Amp;
-        const bool rref = inner.punct_id == PunctuatorId::LogicalAnd;
-        if (!lref && !rref) return false;
-        const Node& tn = *inner.children[0];
-        const Node& nn = *inner.children[1];
-        if (nn.kind != NodeKind::NameRef) return false;
-        // Synthesise `ReferenceType(tn)` so the substituted slot
-        // matches a real `T&` / `T&&` parameter shape. `tn` is
-        // typically the dependent template parameter (NameRef);
-        // substitute fires on the ReferenceType wrapper via
-        // `add_param`.
-        auto ref = std::make_unique<Node>();
-        ref->kind = NodeKind::ReferenceType;
-        ref->punct_id = lref ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
-        ref->start_loc = inner.start_loc;
-        ref->end_loc = inner.end_loc;
-        ref->children.push_back(deep_copy(tn));
-        add_param(*ref, nn, &pe);
-        return true;
-    };
-
-    if (recognise_paren_expr_param(first)) return synth;
-    return synth;  // may still be null when no shape matched
+    // No other shape carries parameters: the parser decodes the
+    // single bare-name `requires(T& t)` / `requires(T* p)` silhouette
+    // (`Paren{BinaryOp(&|&&|*, T, t)}`) into the canonical ParamList
+    // above (`requires-expr`, wave d08), so the `&`/`&&`-only
+    // recognition this function used to carry for it is gone.
+    return nullptr;
 }
 
 // `{ expr } -> Concept[<args...>];` — verify the expression's
