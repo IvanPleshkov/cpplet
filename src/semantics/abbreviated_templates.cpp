@@ -166,16 +166,24 @@ bool is_abbreviable(const Node& n) {
         || is_constructor(n);
 }
 
-// The constructor an `explicit` / `constexpr` DeclModifierList wraps,
-// else null. The parser spells `template<class T> explicit S(T)` as
-// TemplateDecl(DeclModifierList(explicit, CtorDef)), and only that
-// order lets the scope builder stamp `explicit` on the template's
-// Declaration — so an abbreviated constructor is wrapped modifiers and
-// all. (Functions keep the long-standing modifiers-outside shape: the
-// closure builders read a `static` call operator in that order.)
-Node* modified_constructor(Node& n) {
+// The function or constructor a modifier list (`explicit`, `static`,
+// `friend`, `constexpr`, …) wraps, else null. An abbreviated
+// declaration is wrapped modifiers and all —
+// TemplateDecl(DeclModifierList(mods, decl)) — because that is the
+// shape the parser gives the spelled-out `template<class T> explicit
+// S(T)` / `template<class T> static R f(T)` / `template<class T> friend
+// R f(X, T)`, and the only order in which the scope builder applies the
+// modifiers to the template's Declaration: it matches the modifier
+// list's DIRECT child. Wrapped modifiers-outside,
+// DeclModifierList(mods, TemplateDecl(…)), `explicit` was dropped
+// (#2936), a `static` member template took a `this` parameter so
+// `X::sg(41)` bound 41 to `this` and read `k` uninitialised, and a
+// `friend` stayed a MEMBER template that `get(x, 2)` never found
+// (wave d08). The closure builders wrap a static call operator the
+// same way (lower_lambdas.cpp `build_closure_class`).
+Node* modified_function(Node& n) {
     if (n.kind != NodeKind::DeclModifierList || n.children.empty()
-        || !n.children.back() || !is_constructor(*n.children.back())) {
+        || !n.children.back() || !is_abbreviable(*n.children.back())) {
         return nullptr;
     }
     return n.children.back().get();
@@ -292,14 +300,14 @@ void extend_template_decl(Node& td,
 }
 
 // One declaration's step: a FuncDef / FuncDecl / CtorDef / CtorDecl
-// (or a modifier-wrapped constructor, `modified_constructor`) with auto
-// params in `slot` is wrapped (the slot then owns the new
+// (or one under a modifier list, `modified_function`) with
+// auto params in `slot` is wrapped (the slot then owns the new
 // TemplateDecl); a TemplateDecl whose wrapped function has auto params
 // is extended. True when the declaration changed.
 bool abbreviate_slot(NodePtr& slot, SynthNamePool& pool) {
     if (!slot) return false;
     Node& child = *slot;
-    Node* fn = is_abbreviable(child) ? &child : modified_constructor(child);
+    Node* fn = is_abbreviable(child) ? &child : modified_function(child);
     if (fn) {
         AbbrevHarvest h = harvest_auto_params(*fn, pool);
         if (h.new_type_params.empty()) return false;
@@ -314,10 +322,15 @@ bool abbreviate_slot(NodePtr& slot, SynthNamePool& pool) {
     if (child.kind == NodeKind::TemplateDecl
         && child.children.size() >= 2) {
         // The wrapped decl is the last child (handles optional
-        // RequiresClause in the middle).
+        // RequiresClause in the middle). A written template head over a
+        // modifier list — `template<class U> static int f(U, auto)`,
+        // `template<class U> friend int g(X, U, auto)` — is extended
+        // whatever the modifiers: wrapping the FuncDef inside it again
+        // nested a second TemplateDecl under the modifier list, and
+        // the member was never found (wave d08).
         Node& wrapped = *child.children.back();
         Node* inner = is_abbreviable(wrapped) ? &wrapped
-                                              : modified_constructor(wrapped);
+                                              : modified_function(wrapped);
         if (inner) {
             AbbrevHarvest h = harvest_auto_params(*inner, pool);
             if (h.new_type_params.empty()) return false;

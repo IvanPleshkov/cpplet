@@ -237,17 +237,20 @@ void collect_capture_field_names(
 
 // Find the closure's `operator()` FuncDef inside the ClassBody. The
 // operator may be wrapped by a `TemplateDecl` (C++20 explicit-tparams
-// lambdas) and/or a `DeclModifierList` (`static` call-operator from
-// C++23 P1169). Returns null when the shape is unexpected.
+// or `auto`-parameter lambdas) and/or, inside it, a `DeclModifierList`
+// (`static` call-operator from C++23 P1169) —
+// TemplateDecl(DeclModifierList(static, FuncDef)), the order
+// `build_closure_class` and the abbreviation pass both produce.
+// Returns null when the shape is unexpected.
 Node* find_operator_def(Node& classbody) {
     for (auto& c : classbody.children) {
         if (!c) continue;
         Node* candidate = c.get();
-        if (candidate->kind == NodeKind::DeclModifierList
+        if (candidate->kind == NodeKind::TemplateDecl
             && !candidate->children.empty()) {
             candidate = candidate->children.back().get();
         }
-        if (candidate && candidate->kind == NodeKind::TemplateDecl
+        if (candidate && candidate->kind == NodeKind::DeclModifierList
             && !candidate->children.empty()) {
             candidate = candidate->children.back().get();
         }
@@ -270,12 +273,10 @@ void collect_closure_tparam_names(Node& classbody,
                                   std::unordered_set<std::string_view>& out) {
     for (auto& c : classbody.children) {
         if (!c) continue;
+        // A `static` call operator's DeclModifierList sits INSIDE the
+        // TemplateDecl (`find_operator_def`).
         Node* candidate = c.get();
-        if (candidate->kind == NodeKind::DeclModifierList
-            && !candidate->children.empty()) {
-            candidate = candidate->children.back().get();
-        }
-        if (!candidate || candidate->kind != NodeKind::TemplateDecl) continue;
+        if (candidate->kind != NodeKind::TemplateDecl) continue;
         if (candidate->children.empty() || !candidate->children[0]) continue;
         const Node& tpl = *candidate->children[0];
         if (tpl.kind != NodeKind::TemplateParamList) continue;

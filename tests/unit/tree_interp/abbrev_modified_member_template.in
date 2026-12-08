@@ -1,0 +1,67 @@
+// Wave d08 — an abbreviated function under a modifier list (`friend`,
+// `static`, `constexpr`) is a template whose modifiers apply. The
+// abbreviation pass wrapped the function INSIDE its modifier list,
+// DeclModifierList(mods, TemplateDecl(FuncDef)), while the parser
+// spells `template<class K> friend …` as TemplateDecl(DeclModifierList(
+// friend, FuncDef)) — the only order the scope builder applies the
+// modifiers in. So `friend int get(X, auto)` stayed a MEMBER template
+// that `get(x, 2)` never found ("call target unresolved"), and
+// `static int sg(auto)` took a `this` parameter: `X::sg(41)` bound 41
+// to `this` and read `k` uninitialised. A written template head over a
+// modifier list (`template<class U> static int smix(U, auto)`) nested
+// a second TemplateDecl and was never found at all. The closure
+// builder's `static` call operator takes the same order now, so a
+// generic static lambda's `operator()` has no `this` either.
+template <class T> concept Int = __is_same(T, int) || __is_same(T, long);
+
+struct X {
+    int v;
+    friend int get(X x, auto k) { return x.v + k; }
+    friend int cget(X x, Int auto k) { return x.v + k + 100; }
+    friend int cget(X x, auto k) { return x.v + 200; }
+    template <class U> friend int mix(X x, U u, auto k) { return x.v + u + k; }
+    friend int dget(X x, auto k);
+    static int sg(auto k) { return k + 1; }
+    template <class U> static int smix(U u, auto k) { return u + k; }
+    constexpr int cg(auto k) const { return v + k; }
+    static constexpr int scg(auto k) { return k * 2; }
+};
+int dget(X x, auto k) { return x.v - k; }
+
+template <class T> struct Y {
+    T v;
+    friend T yget(Y y, auto k) { return y.v + k; }
+    static T ysg(auto k) { return T(k) + 1; }
+};
+
+template <class T>
+int in_tpl(T v) {
+    auto s = [](auto a) static { return a + 1; };
+    return s(v);
+}
+
+int main() {
+    X x{40};
+    if (get(x, 2) != 42) return 50;
+    if (cget(x, 2) != 142) return 51;
+    if (cget(x, 2.5) != 240) return 52;
+    if (mix(x, 1, 1) != 42) return 53;
+    if (dget(x, -2) != 42) return 54;
+    if (X::sg(41) != 42) return 55;
+    if (x.sg(41) != 42) return 56;
+    if (X::smix(40, 2) != 42) return 57;
+    if (x.cg(2) != 42) return 58;
+    static_assert(X::scg(21) == 42);
+    Y<int> y{39};
+    if (yget(y, 3) != 42) return 59;
+    if (Y<long>::ysg(41) != 42) return 60;
+    // Lambdas: generic, static generic, explicit-tparams static.
+    auto l1 = [](auto a) { return a + 1; };
+    auto l2 = [](auto a) static { return a + 2; };
+    auto l3 = []<class T>(T t, auto u) static { return t + u; };
+    auto l4 = []<class T>(T t) static { return t * 2; };
+    if (l1(41) != 42 || l2(40) != 42) return 61;
+    if (l3(40, 2) != 42 || l4(21) != 42) return 62;
+    if (in_tpl(41) != 42) return 63;
+    return 42;
+}
