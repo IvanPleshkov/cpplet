@@ -11,7 +11,7 @@
     (Field n (Int int))
     (Field r (Reference (Int int)))
     (Field a (Array (Int int) 2))
-    (Methods ~P f A A A operator= operator= ~A B B B operator= operator= ~B)
+    (Methods ~P f A A A operator= operator= ~A B B B operator= ~B)
     (Vtable A::f))
   (Class Q
     (Field P (Struct P))
@@ -331,106 +331,10 @@
                       (UnaryOp Deref
                         (VarRef this))))))
               (Throw)))))))
-  (Function B::operator=
+  (Function B::operator= deleted
     (Returns (Reference (Struct B)))
     (Param this (Pointer (Struct B)))
-    (Param __other (Reference (Struct B)))
-    (Body
-      (Block
-        (ExprStmt
-          (Assign
-            (FieldAccess B.P
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (FieldAccess B.P
-                (VarRef __other)))))
-        (ExprStmt
-          (Call operator=
-            (UnaryOp AddrOf
-              (FieldAccess B.A
-                (UnaryOp Deref
-                  (VarRef this))))
-            (UnaryOp AddrOf
-              (FieldAccess B.A
-                (VarRef __other)))))
-        (ExprStmt
-          (Assign
-            (FieldAccess B.n
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (FieldAccess B.n
-                (VarRef __other)))))
-        (ExprStmt
-          (Assign
-            (FieldAccess B.r
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (FieldAccess B.r
-                (VarRef __other)))))
-        (ExprStmt
-          (Assign
-            (FieldAccess B.a
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (FieldAccess B.a
-                (VarRef __other)))))
-        (Return
-          (LValueToRValue
-            (VarRef this))))))
-  (Function B::operator=
-    (Returns (Reference (Struct B)))
-    (Param this (Pointer (Struct B)))
-    (Param __other (RvalueReference (Struct B)))
-    (Body
-      (Block
-        (ExprStmt
-          (Assign
-            (FieldAccess B.P
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (FieldAccess B.P
-                (VarRef __other)))))
-        (ExprStmt
-          (Call operator=
-            (UnaryOp AddrOf
-              (FieldAccess B.A
-                (UnaryOp Deref
-                  (VarRef this))))
-            (UnaryOp AddrOf
-              (FieldAccess B.A
-                (VarRef __other)))))
-        (ExprStmt
-          (Assign
-            (FieldAccess B.n
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (FieldAccess B.n
-                (VarRef __other)))))
-        (ExprStmt
-          (Assign
-            (FieldAccess B.r
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (FieldAccess B.r
-                (VarRef __other)))))
-        (ExprStmt
-          (Assign
-            (FieldAccess B.a
-              (UnaryOp Deref
-                (VarRef this)))
-            (LValueToRValue
-              (FieldAccess B.a
-                (VarRef __other)))))
-        (Return
-          (LValueToRValue
-            (VarRef this))))))
+    (Param __other (Reference (Struct B))))
   (Function Q::Q
     (Returns (Void))
     (Param this (Pointer (Struct Q)))

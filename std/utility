@@ -171,8 +171,8 @@ struct pair {
     constexpr pair(const pair<U1, U2>& p) : first(p.first), second(p.second) {}
     template<class U1, class U2>
     constexpr pair(pair<U1, U2>&& p) : first(static_cast<U1&&>(p.first)), second(static_cast<U2&&>(p.second)) {}
-    // [pairs.pair] spells the four same-type special members `=
-    // default`, not by hand. #1338: the hand-written bodies were
+    // [pairs.pair] spells the two same-type constructors `= default`,
+    // not by hand. #1338: the hand-written bodies were
     // UNCONDITIONAL, so `pair<int, unique_ptr<int>>` got a copy
     // constructor and a copy assignment whose bodies copy a move-only
     // member — twelve `assignment RHS of unique_ptr<…>: no callable
@@ -185,8 +185,31 @@ struct pair {
     constexpr pair(pair&& p) = default;
 
     // https://en.cppreference.com/w/cpp/utility/pair/operator%3D
-    constexpr pair& operator=(const pair& p) = default;
-    constexpr pair& operator=(pair&& p) = default;
+    // [pairs.pair]/15-21: unlike the constructors, the same-type
+    // assignments are NOT defaulted — they assign each member, so a
+    // `pair<int&, int&>` assigns THROUGH its references, where a
+    // defaulted operator is deleted ([class.copy.assign]/7, #2912). The
+    // copy assignment is "defined as deleted unless" both members are
+    // copy-assignable (the constrained one plus its deleted complement,
+    // as std/optional spells it); the move assignment takes part only
+    // when both are move-assignable. `pair<T1, T2>&&`, not `pair&&`:
+    // #2901 drops a bare `pair&& p` before a parenthesised requires-clause.
+    constexpr pair& operator=(const pair& p)
+        requires (is_copy_assignable_v<T1> && is_copy_assignable_v<T2>)
+    {
+        first = p.first;
+        second = p.second;
+        return *this;
+    }
+    constexpr pair& operator=(const pair&)
+        requires (!(is_copy_assignable_v<T1> && is_copy_assignable_v<T2>)) = delete;
+    constexpr pair& operator=(pair<T1, T2>&& p)
+        requires (is_move_assignable_v<T1> && is_move_assignable_v<T2>)
+    {
+        first = static_cast<T1&&>(p.first);
+        second = static_cast<T2&&>(p.second);
+        return *this;
+    }
     template<class U1, class U2>
     constexpr pair& operator=(const pair<U1, U2>& p) { first = p.first; second = p.second; return *this; }
     template<class U1, class U2>

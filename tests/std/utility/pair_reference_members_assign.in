@@ -1,0 +1,36 @@
+// #2912 — [pairs.pair]/15-21: pair's same-type assignments are not
+// defaulted; they assign each member, so a pair of references assigns
+// THROUGH them (a defaulted operator would be deleted by the reference
+// member, [class.copy.assign]/7). The copy assignment is deleted unless
+// both members are copy-assignable; the move assignment takes part only
+// when both are move-assignable.
+#include <utility>
+#include <memory>
+#include <type_traits>
+
+int main() {
+    int x = 1, y = 2, a = 3, b = 4;
+    std::pair<int&, int&> p(x, y);
+    std::pair<int&, int&> q(a, b);
+    p = q;
+    if (x != 3 || y != 4) return 50;       // 50: copy did not assign through
+    if (&p.first != &x) return 51;         // 51: the reference was re-seated
+    const std::pair<int&, int&> cq(b, a);
+    p = cq;
+    if (x != 4 || y != 3 || &p.second != &y) return 52;  // 52: const source
+
+    std::pair<int, int> c(1, 2), d(5, 6);
+    c = d;
+    if (c.first != 5 || c.second != 6) return 53;
+    c = std::pair<int, int>(7, 8);
+    if (c.first != 7 || c.second != 8) return 54;
+
+    using CP = std::pair<const int, int>;
+    if (std::is_copy_assignable_v<CP>) return 55;
+    if (std::is_move_assignable_v<CP>) return 56;
+    using UP = std::pair<int, std::unique_ptr<int>>;
+    if (std::is_copy_assignable_v<UP>) return 57;
+    if (!std::is_move_assignable_v<UP>) return 58;
+    if (!std::is_copy_assignable_v<std::pair<int&, int&>>) return 59;
+    return 42;
+}

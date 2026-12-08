@@ -1,0 +1,46 @@
+// #2912 — the valid neighbours of the reference-member assignment
+// deletion ([class.copy.assign]/7 deletes only the ASSIGNMENT): a class
+// with a reference member is still copy- and move-CONSTRUCTIBLE
+// ([class.copy.ctor]/10 deletes only for an rvalue reference member's
+// COPY), a user-provided `operator=` that assigns THROUGH the reference
+// stays callable, and a pointer member keeps the implicit assignment.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+struct N { int& ref; N(int& r) : ref(r) {} };
+struct Through {
+    int& ref;
+    Through(int& r) : ref(r) {}
+    Through(const Through&) = default;
+    Through& operator=(const Through& o) { ref = o.ref; return *this; }
+};
+struct Ptr { int* p; };
+struct Holder { N n; int k; };
+struct B { virtual ~B() {} };
+struct Poly : B { int& ref; Poly(int& r) : ref(r) {} };
+N make(int& r) { return N(r); }
+int read(N n) { return n.ref; }
+int main() {
+    int x = 1, y = 2;
+    N a(x);
+    N b(a);
+    N c = mv(a);
+    if (&b.ref != &x) return 50;
+    if (&c.ref != &x) return 51;
+    b.ref = 5;
+    if (x != 5) return 52;
+    N d = make(y);
+    if (&d.ref != &y) return 53;
+    if (read(d) != 2) return 54;
+    Through t(x), u(y);
+    t = u;
+    if (x != 2 || &t.ref != &x) return 55;
+    Ptr p{&x}, q{&y};
+    p = q;
+    if (p.p != &y) return 56;
+    Holder h{N(x), 7};
+    Holder h2(h);
+    if (&h2.n.ref != &x || h2.k != 7) return 57;
+    Poly e(y);
+    Poly f(e);
+    if (&f.ref != &y) return 58;
+    return 42;
+}

@@ -1,0 +1,38 @@
+// #2912 — [class.copy.assign]/7: the implicit copy and move assignment
+// operators of a class with a non-static data member of REFERENCE type
+// are deleted, and so is an in-class `= default`ed one. cpplet used to
+// run every assignment below, writing through the reference member
+// (the twin of #2497's const member, which was already diagnosed).
+// clang rejects each of the eight assignments.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+struct N { int& ref; N(int& r) : ref(r) {} };
+struct Dflt {
+    int& ref;
+    Dflt(int& r) : ref(r) {}
+    Dflt& operator=(const Dflt&) = default;
+};
+struct B { virtual ~B() {} };
+struct Poly : B { int& ref; Poly(int& r) : ref(r) {} };
+struct CRef { const int& ref; CRef(const int& r) : ref(r) {} };
+struct RRef { int&& ref; RRef(int&& r) : ref(static_cast<int&&>(r)) {} };
+struct Holder { N n; };
+struct Derived : N { Derived(int& r) : N(r) {} };
+int main() {
+    int x = 1, y = 2;
+    N a(x), b(y);
+    a = b;
+    a = mv(b);
+    Dflt c(x), d(y);
+    c = d;
+    Poly e(x), f(y);
+    e = f;
+    CRef g(x), h(y);
+    g = h;
+    RRef i(1), j(2);
+    i = mv(j);
+    Holder k{N(x)}, l{N(y)};
+    k = l;
+    Derived m(x), n(y);
+    m = n;
+    return x == 1 ? 42 : 50;
+}

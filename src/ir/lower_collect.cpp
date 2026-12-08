@@ -4589,17 +4589,28 @@ bool implicit_copy_assign_is_deleted(bool user_copy_assign,
 // assignment operator of a class with a non-static data member of
 // `const` non-class type is deleted, and so is one whose `const` member
 // of class type `M` has no assignment operator a `const M` object can
-// call (every `operator=` is a non-const member function). The name of
-// the first such member, or empty. Base slots are never const
-// (`Field::is_const`, which also clears `mutable` members).
-std::string_view const_member_deleting_assign(const Class* c) {
+// call (every `operator=` is a non-const member function).
+// #2912 — and /7.2: one with a non-static data member of REFERENCE type
+// (either form; a reference cannot be re-seated, and assigning through
+// it is not what a defaulted operator does). The first such member, or
+// an empty name; `is_reference` says which rule it trips. Base slots are
+// never const (`Field::is_const`, which also clears `mutable` members)
+// and never references.
+struct AssignDeletingMember {
+    std::string_view name;
+    bool is_reference = false;
+};
+AssignDeletingMember member_deleting_assign(const Class* c) {
     for (std::size_t i = 0; i < c->fields.size(); ++i) {
         const Field& f = c->fields[i];
+        if (f.type && f.type->kind == TypeKind::Reference) {
+            return {f.name, true};
+        }
         if (!f.is_const || f.is_mutable) continue;
         TypePtr ft = f.type;
         while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
         if (!ft) continue;
-        if (ft->kind != TypeKind::Struct) return f.name;
+        if (ft->kind != TypeKind::Struct) return {f.name};
         const Class* m = ft->class_def;
         if (!m) continue;
         bool const_callable = false;
@@ -4608,7 +4619,7 @@ std::string_view const_member_deleting_assign(const Class* c) {
                 const_callable = true;
             }
         }
-        if (!const_callable) return f.name;
+        if (!const_callable) return {f.name};
     }
     return {};
 }
@@ -5101,7 +5112,7 @@ void Lowerer::synthesize_implicit_constructors() {
         // instantiated during body lowering.
         c->implicit_copy_assign_deleted = implicit_copy_assign_is_deleted(
             user_copy_assign, user_move_ctor, user_move_assign)
-            || (!user_copy_assign && !const_member_deleting_assign(c).empty());
+            || (!user_copy_assign && !member_deleting_assign(c).name.empty());
 
         // ---- [class.copy.ctor]/10, [class.copy.assign]/7 (#1337) ---
         // An implicitly-declared — or explicitly `= default`ed
@@ -5154,11 +5165,13 @@ void Lowerer::synthesize_implicit_constructors() {
         };
         auto deleting_subobject = [&](int kind) -> std::string {
             if (kind == kCopyAssign || kind == kMoveAssign) {
-                const std::string_view cm = const_member_deleting_assign(c);
-                if (!cm.empty()) {
+                const AssignDeletingMember dm = member_deleting_assign(c);
+                if (!dm.name.empty()) {
                     std::string why = "member '";
-                    why.append(cm.data(), cm.size());
-                    why += "' is const, so the implicit ";
+                    why.append(dm.name.data(), dm.name.size());
+                    why += dm.is_reference
+                               ? "' is of reference type, so the implicit "
+                               : "' is const, so the implicit ";
                     why += kind == kCopyAssign ? "copy" : "move";
                     why += " assignment operator is deleted"
                            " ([class.copy.assign]/7)";
