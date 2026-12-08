@@ -2333,6 +2333,8 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             if (name_n.punct_id == PunctuatorId::LeftBracket) {
                 buf += "[]";
             }
+        } else if (name_n.keyword_id == KeywordId::CoAwait) {
+            buf += " co_await";  // #775, as `scope_builder` spells it
         } else switch (name_n.punct_id) {
             case PunctuatorId::Less:         buf += "<";   break;
             case PunctuatorId::LessEqual:    buf += "<=";  break;

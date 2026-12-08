@@ -1,0 +1,65 @@
+// #775 — the operand of `co_await` / `co_yield` / `co_return` may be a
+// braced functional cast `T{…}`: each keyword is followed by an
+// expression, never a declaration. The brace-construct-expr rule did not
+// take the keyword as an expression introducer, so `co_await Aw{}` folded
+// as `co_await Aw` with a stray `{}` Block left behind (Placeholder at run
+// time), in every position: statement, initializer, operand of `+`.
+#include <coroutine>
+
+int r = 0;
+int yielded = 0;
+int returned = 0;
+
+struct Aw {
+  int v = 7;
+  bool await_ready() { return true; }
+  void await_suspend(std::coroutine_handle<>) {}
+  int await_resume() { return v; }
+};
+struct V { int a; int b; };
+
+struct T {
+  struct promise_type {
+    T get_return_object() { return {}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    std::suspend_never yield_value(V v) { yielded += v.a * v.b; return {}; }
+    void return_value(V v) { returned = v.a + v.b; }
+    void unhandled_exception() {}
+  };
+};
+
+T co() {
+  co_await std::suspend_never{};      // statement, library awaiter
+  co_await Aw{};                      // statement, user awaiter
+  r = co_await Aw{} + 35;             // operand of `+`
+  int v = co_await Aw{5};             // initializer
+  r += v;                             // 47
+  co_yield V{2, 3};                   // yielded 6
+  co_yield V{4, 5};                   // yielded 26
+  co_return V{10, 32};                // returned 42
+}
+
+std::coroutine_handle<> parked;
+struct Park {
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<> h) { parked = h; }
+  void await_resume() {}
+};
+T co2() {
+  co_await Park{};
+  r += 100;
+  co_return V{0, 0};
+}
+
+int main() {
+  co();
+  if (r != 47) return 50;
+  if (yielded != 26) return 51;
+  if (returned != 42) return 52;
+  co2();
+  if (r != 47) return 53;
+  parked.resume();
+  if (r != 147) return 54;
+  return 42;
+}

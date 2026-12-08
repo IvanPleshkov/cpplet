@@ -1,0 +1,129 @@
+// #775 — [expr.await]/5.1: what `e.await_suspend(h)` returns decides
+// whether the coroutine stays suspended. `void`: it does; `bool`: iff the
+// call returned true (false resumes it at once, no return to the caller);
+// a `coroutine_handle`: it does, and that handle is resumed (symmetric
+// transfer — into this same coroutine, or into another one). The handle
+// argument is a `coroutine_handle<promise_type>` when the awaiter asks for
+// that type. And /3.4: an lvalue awaiter is the awaiter itself, so the
+// state `await_suspend` leaves in it is what `await_resume` and the
+// coroutine read afterwards — never a copy's.
+// Before: every await_suspend was treated as `void` (the coroutine stayed
+// suspended), the frame pointer could not become a typed handle, and an
+// lvalue awaiter was copied into the frame.
+#include <coroutine>
+
+int got = 0;
+int suspends = 0;
+
+struct BoolAw {
+  int v;
+  bool answer;
+  bool await_ready() { return false; }
+  bool await_suspend(std::coroutine_handle<>) { ++suspends; return answer; }
+  int await_resume() { return v; }
+};
+struct SelfAw {
+  int v;
+  bool await_ready() { return false; }
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<> h) { ++suspends; return h; }
+  int await_resume() { return v; }
+};
+
+struct Task {
+  struct promise_type {
+    Task get_return_object() { return Task{}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_value(int v) { got = v; }
+    void unhandled_exception() {}
+  };
+};
+
+std::coroutine_handle<> parked;
+struct Counter {
+  int n = 0;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<> h) { ++n; parked = h; }
+  int await_resume() { return n * 10; }
+};
+
+Task no_suspend() {
+  BoolAw b{5, false};
+  int x = co_await b;             // resumes at once: 5
+  SelfAw s{7};
+  int y = co_await s;             // transfers back into itself: 7
+  co_return x + y;                // 12
+}
+
+Task stays_suspended() {
+  int x = co_await BoolAw{3, true};   // suspended until resumed
+  co_return x + 1;
+}
+
+Task lvalue_awaiter() {
+  Counter c;
+  int x = co_await c;             // c.n == 1 when resumed
+  int y = co_await c;             // c.n == 2
+  co_return x + y + c.n;          // 10 + 20 + 2
+}
+
+// A lazy task awaiting another: `co_await inner()` transfers into the
+// awaited task through a returned handle; the inner task's final awaiter
+// takes its promise-typed handle and resumes the continuation.
+int order = 0;
+struct Lazy {
+  struct promise_type {
+    int value = 0;
+    std::coroutine_handle<> cont;
+    Lazy get_return_object() { return Lazy{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    struct Final {
+      bool await_ready() noexcept { return false; }
+      bool await_suspend(std::coroutine_handle<promise_type> h) noexcept {
+        order = order * 10 + 3;
+        if (h.promise().cont) h.promise().cont.resume();
+        return true;
+      }
+      void await_resume() noexcept {}
+    };
+    Final final_suspend() noexcept { return {}; }
+    void return_value(int v) { value = v; }
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  bool await_ready() { return false; }
+  std::coroutine_handle<> await_suspend(std::coroutine_handle<> c) {
+    order = order * 10 + 1;
+    h.promise().cont = c;
+    return h;
+  }
+  int await_resume() { return h.promise().value; }
+};
+Lazy inner() { order = order * 10 + 2; co_return 20; }
+Lazy outer() { int a = co_await inner(); order = order * 10 + 4; co_return a + 22; }
+
+int main() {
+  no_suspend();
+  if (got != 12) return 50;
+  if (suspends != 2) return 51;
+
+  got = 0;
+  parked = nullptr;
+  stays_suspended();
+  if (got != 0) return 52;          // still suspended at the co_await
+  if (suspends != 3) return 53;
+
+  lvalue_awaiter();
+  if (got != 0) return 54;
+  parked.resume();
+  if (got != 0) return 55;
+  parked.resume();
+  if (got != 32) return 56;
+
+  Lazy t = outer();
+  t.h.resume();
+  if (!t.h.done()) return 57;
+  if (order != 12343) return 58;
+  if (t.h.promise().value != 42) return 59;
+  return 42;
+}

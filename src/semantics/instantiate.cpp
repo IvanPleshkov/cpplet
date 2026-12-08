@@ -3531,6 +3531,7 @@ std::string spell_operator_name(const Node& op) {
     if (op.keyword_id == KeywordId::Delete)
         return op.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
                                                         : "operator delete";
+    if (op.keyword_id == KeywordId::CoAwait) return "operator co_await";  // #775
     // #1223 r2 — a conversion-function TEMPLATE is named by its target,
     // through THE conversion-name speller: `template<class U> operator
     // U()` and `template<class U> operator U*()` are two templates, and

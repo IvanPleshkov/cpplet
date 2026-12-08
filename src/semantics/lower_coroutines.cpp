@@ -10,9 +10,11 @@
 #include "parser/rule_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/lookup.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 namespace {
 
@@ -235,6 +237,70 @@ NodePtr make_state_value(int v, const Node& src) {
 // Sentinel for `stored_state`: "write the dispatcher slot number".
 constexpr int kStoreSlotNumber = INT_MIN;
 
+// [expr.await]/5.1 — what the result of `e.await_suspend(h)` asks of the
+// suspended coroutine: `void` stays suspended; `bool` stays suspended iff
+// the call returned true (false resumes it at once); a
+// `coroutine_handle` stays suspended and resumes the handle it returned
+// (symmetric transfer). Decided from the awaiter class's declared
+// `await_suspend` by `await_suspend_result`; `Void` is the default for
+// an awaiter whose class cannot be read.
+enum class SuspendResult { Void, Bool, Handle };
+
+// The declared `await_suspend` of an awaiter, as the protocol needs it:
+// its result kind, and — when its parameter is a `coroutine_handle<P>`
+// for a promise type `P` — that handle class, whose `from_address`
+// builds the argument `h` from the frame pointer (the frame pointer
+// itself converts only to `coroutine_handle<>`, std/coroutine's
+// `coroutine_handle(void*)`).
+struct AwaitSuspend {
+    SuspendResult result = SuspendResult::Void;
+    const Node* handle_class = nullptr;
+};
+
+// The handle `h` passed to `await_suspend`: the frame pointer, or
+// `<handle class>::from_address(__frame)`.
+NodePtr await_suspend_handle_arg(Declaration* frame_decl,
+                                 const AwaitSuspend& shape, const Node& src) {
+    if (!shape.handle_class) return frame_ref(frame_decl, src);
+    auto qn = make_node(NodeKind::QualifiedName, src);
+    qn->children.push_back(deep_copy(*shape.handle_class));
+    qn->children.push_back(make_name_ref("from_address", src));
+    std::vector<NodePtr> args;
+    args.push_back(frame_ref(frame_decl, src));
+    return make_call(std::move(qn), std::move(args), src);
+}
+
+// `if (!aw.await_ready()) { … <suspend> … }` — the suspend half of the
+// protocol, after `__frame->state = K;` has been stored: call
+// `await_suspend(h)` and leave the resume function as its result asks.
+void append_await_suspend(NodePtr call, SuspendResult kind, Node& if_body,
+                          const Node& src) {
+    switch (kind) {
+        case SuspendResult::Void:
+            if_body.children.push_back(make_expr_stmt(std::move(call), src));
+            if_body.children.push_back(make_return_stmt(nullptr, src));
+            return;
+        case SuspendResult::Bool: {
+            // `if (aw.await_suspend(h)) return;` — false falls through to
+            // the resume label: the coroutine resumes without suspending.
+            auto if_stmt = make_node(NodeKind::IfStmt, src);
+            if_stmt->children.push_back(std::move(call));
+            if_stmt->children.push_back(make_return_stmt(nullptr, src));
+            if_body.children.push_back(std::move(if_stmt));
+            return;
+        }
+        case SuspendResult::Handle:
+            // `aw.await_suspend(h).resume(); return;` — the returned
+            // coroutine is resumed with this one already suspended (its
+            // state stored above), so resuming THIS coroutine through the
+            // handle re-enters the resume function at the label.
+            if_body.children.push_back(
+                make_method_call_stmt(std::move(call), "resume", {}, src));
+            if_body.children.push_back(make_return_stmt(nullptr, src));
+            return;
+    }
+}
+
 // `stored_state` is what the suspension writes into `__frame->state`;
 // by default it is `state_K` (the dispatcher slot / label number).
 // The FINAL suspend point passes -1 instead: `done()` is defined as
@@ -247,7 +313,8 @@ constexpr int kStoreSlotNumber = INT_MIN;
 std::vector<NodePtr> build_spilled_protocol(
         SymbolTable& st, NodePtr e, Declaration* frame_decl,
         int state_K, std::string_view field_name, const Node& src,
-        int stored_state = kStoreSlotNumber) {
+        int stored_state = kStoreSlotNumber,
+        const AwaitSuspend& suspend = AwaitSuspend{}) {
     if (stored_state == kStoreSlotNumber) stored_state = state_K;
     std::vector<NodePtr> out;
     if (!e) return out;
@@ -288,13 +355,12 @@ std::vector<NodePtr> build_spilled_protocol(
     }
     {
         std::vector<NodePtr> sargs;
-        sargs.push_back(frame_ref(frame_decl, src));
+        sargs.push_back(await_suspend_handle_arg(frame_decl, suspend, src));
         auto call = make_call(
             make_member_access(access(), "await_suspend", src),
             std::move(sargs), src);
-        if_body->children.push_back(make_expr_stmt(std::move(call), src));
+        append_await_suspend(std::move(call), suspend.result, *if_body, src);
     }
-    if_body->children.push_back(make_return_stmt(nullptr, src));
 
     auto if_stmt = make_node(NodeKind::IfStmt, src);
     if_stmt->children.push_back(std::move(not_ready));
@@ -319,7 +385,8 @@ std::vector<NodePtr> build_spilled_protocol(
 std::vector<NodePtr> build_suspend_protocol(
         SymbolTable& st, NodePtr e, Declaration* frame_decl,
         int state_K, const Node& src,
-        int stored_state = kStoreSlotNumber) {
+        int stored_state = kStoreSlotNumber,
+        const AwaitSuspend& suspend = AwaitSuspend{}) {
     if (stored_state == kStoreSlotNumber) stored_state = state_K;
     std::vector<NodePtr> out;
     if (!e) return out;
@@ -351,13 +418,12 @@ std::vector<NodePtr> build_suspend_protocol(
     // Tier 3+ work.
     {
         std::vector<NodePtr> sargs;
-        sargs.push_back(frame_ref(frame_decl, src));
+        sargs.push_back(await_suspend_handle_arg(frame_decl, suspend, src));
         auto call = make_call(
             make_member_access(deep_copy(*e), "await_suspend", src),
             std::move(sargs), src);
-        if_body->children.push_back(make_expr_stmt(std::move(call), src));
+        append_await_suspend(std::move(call), suspend.result, *if_body, src);
     }
-    if_body->children.push_back(make_return_stmt(nullptr, src));
 
     auto if_stmt = make_node(NodeKind::IfStmt, src);
     if_stmt->children.push_back(std::move(not_ready));
@@ -372,15 +438,6 @@ std::vector<NodePtr> build_suspend_protocol(
     // E.await_resume();
     out.push_back(make_method_call_stmt(std::move(e), "await_resume", {}, src));
     return out;
-}
-
-std::vector<NodePtr> build_co_await_protocol(
-        SymbolTable& st, Node& cw, Declaration* frame_decl,
-        int state_K) {
-    std::vector<NodePtr> out;
-    if (cw.children.empty()) return out;
-    return build_suspend_protocol(st, std::move(cw.children[0]),
-                                     frame_decl, state_K, cw);
 }
 
 // [class.copy.elision]/3, [expr.prim.id.unqual]/4 — the operand of
@@ -883,6 +940,258 @@ std::string_view yield_spill_field;
 // FuncDefs walked next don't accidentally inherit them.
 Node* coro_frame_body_for_spill = nullptr;
 const Scope* coro_user_body_scope = nullptr;
+// The resume function's scope: a spilled local is already
+// `__frame->member` when the awaiter is typed, and `__frame` is the
+// resume function's parameter, invisible from the user-body scope.
+const Scope* coro_resume_scope = nullptr;
+
+// The type of an operand in the rewritten body: from the user-body scope
+// (its parameters are still the ramp's names), else from the resume
+// function's (a spilled local reads through `__frame`).
+NodePtr infer_operand_type(const Node& e, SymbolTable& st) {
+    if (NodePtr t = infer_type(e, st, coro_user_body_scope)) return t;
+    if (coro_resume_scope) return infer_type(e, st, coro_resume_scope);
+    return nullptr;
+}
+
+// The coroutine's promise class (null when `resolve_promise_class`
+// cannot name it) and how the `yield_value` awaiter's `await_suspend`
+// result is read. Set and cleared by `process_funcdef` with the two
+// above.
+const Declaration* coro_promise_cls = nullptr;
+AwaitSuspend yield_suspend;
+
+const Node* promise_method_return_type(const Declaration* promise_cls,
+                                          std::string_view name);
+
+// A type node with its references and cv-qualifiers peeled.
+const Node* strip_ref_cv(const Node* t) {
+    while (t && (t->kind == NodeKind::ReferenceType
+                 || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t;
+}
+
+// The scope a class declaration's members live in.
+const Scope* class_member_scope(SymbolTable& st, const Declaration* cls) {
+    if (!cls) return nullptr;
+    if (cls->introduced_scope) return cls->introduced_scope;
+    return cls->ast_node ? st.scope_for(cls->ast_node) : nullptr;
+}
+
+// The functions class `cls` itself declares under `name` (none when the
+// class or the name is unknown). A name only a base declares is not
+// seen — the residue of every find_direct member probe in this file.
+std::vector<const Declaration*> class_own_functions(SymbolTable& st,
+                                                    const Declaration* cls,
+                                                    std::string_view name) {
+    std::vector<const Declaration*> out;
+    const Scope* s = class_member_scope(st, cls);
+    if (!s) return out;
+    if (const auto* hits = s->find_direct(name)) {
+        for (const Declaration* d : *hits) {
+            if (d && d->kind == DeclKind::Function) out.push_back(d);
+        }
+    }
+    return out;
+}
+
+// The parameter list of the function `d` declares (through a
+// `DeclModifierList` wrapper), or null.
+const Node* function_param_list(const Declaration& d) {
+    const Node* fn = d.ast_node;
+    if (fn && fn->kind == NodeKind::DeclModifierList && !fn->children.empty())
+        fn = fn->children.back().get();
+    if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+        || fn->children.size() < 3 || !fn->children[2]
+        || fn->children[2]->kind != NodeKind::ParamList) {
+        return nullptr;
+    }
+    return fn->children[2].get();
+}
+
+// The ParamDecls of `params`, in order.
+std::vector<const Node*> param_decls(const Node& params) {
+    std::vector<const Node*> out;
+    for (const NodePtr& p : params.children)
+        if (p && p->kind == NodeKind::ParamDecl) out.push_back(p.get());
+    return out;
+}
+
+// A type node with its pinned alias hops followed (`using B = bool;`,
+// `using handle = std::coroutine_handle<P>;`), references and cv peeled.
+const Node* strip_ref_cv_alias(const Node* t) {
+    t = strip_ref_cv(t);
+    for (int hop = 0; t && hop < 8; ++hop) {
+        const Node* target = value_category::alias_hop_through_pin(t);
+        if (!target) break;
+        t = strip_ref_cv(target);
+    }
+    return t;
+}
+
+// A function's declared return type `rt` as the type of the awaiter it
+// yields, or null when it is still a placeholder (`auto`,
+// `decltype(auto)`) the caller must infer instead.
+const Node* declared_awaiter_type(const Node* rt) {
+    const Node* core = strip_ref_cv(rt);
+    if (!core) return nullptr;
+    if (core->kind == NodeKind::BuiltinType
+        && core->keyword_id == KeywordId::Auto) return nullptr;
+    if (core->kind == NodeKind::DecltypeExpr) return nullptr;
+    return rt;
+}
+
+// [expr.await]/5.1 — the `await_suspend` the awaiter of type
+// `awaiter_type` declares: its return type `void`, `bool`, or a class (a
+// `coroutine_handle`), and the handle class its one parameter names
+// when that is a `coroutine_handle<P>` with a promise type `P` (one with
+// a `from_address`, and an argument other than none or `void`). Every
+// overload must agree; anything this cannot read (an unknown class, a
+// deduced `auto` return) keeps the protocol's historical shape — `Void`,
+// and the frame pointer as the handle.
+AwaitSuspend await_suspend_result(SymbolTable& st, const Node* awaiter_type,
+                                  const Scope* scope) {
+    const Node* t = strip_ref_cv(awaiter_type);
+    if (!t) return {};
+    const Declaration* cls = class_decl_for_type(*t, st, scope, nullptr);
+    bool have = false;
+    AwaitSuspend shape;
+    for (const Declaration* d : class_own_functions(st, cls, "await_suspend")) {
+        const Node* rt = strip_ref_cv_alias(value_category::decl_return_slot(*d));
+        if (!rt) return {};
+        AwaitSuspend k;
+        if (rt->kind == NodeKind::BuiltinType) {
+            if (rt->keyword_id == KeywordId::Void) k.result = SuspendResult::Void;
+            else if (rt->keyword_id == KeywordId::Bool) k.result = SuspendResult::Bool;
+            else return {};
+        } else if (rt->kind == NodeKind::NameRef
+                   || rt->kind == NodeKind::QualifiedName
+                   || rt->kind == NodeKind::TemplateId) {
+            k.result = SuspendResult::Handle;
+        } else {
+            return {};
+        }
+        if (const Node* params = function_param_list(*d)) {
+            std::vector<const Node*> ps = param_decls(*params);
+            const Node* pt = ps.size() == 1 && !ps[0]->children.empty()
+                ? strip_ref_cv_alias(ps[0]->children[0].get()) : nullptr;
+            const Node* args = pt && pt->kind == NodeKind::TemplateId
+                && pt->children.size() >= 2 ? pt->children[1].get() : nullptr;
+            const bool promise_arg = args && args->children.size() == 1
+                && args->children[0]
+                && !(args->children[0]->kind == NodeKind::BuiltinType
+                     && args->children[0]->keyword_id == KeywordId::Void);
+            if (promise_arg
+                && !class_own_functions(
+                        st, class_decl_for_type(*pt, st, d->owning_scope, nullptr),
+                        "from_address").empty()) {
+                k.handle_class = pt;
+            }
+        }
+        if (have && (k.result != shape.result
+                     || (k.handle_class == nullptr) != (shape.handle_class == nullptr))) {
+            return {};
+        }
+        shape = k;
+        have = true;
+    }
+    return shape;
+}
+
+// [expr.await]/3.3 — `o` is `operator co_await` applied to `a` when
+// overload resolution over the operator functions for the argument `a`
+// finds a viable one, and `a` otherwise. The candidates read here are
+// the ones whose viability needs no conversion: the one member `operator
+// co_await()` the class `C` of `a` declares, else the one non-member
+// `operator co_await(C)` that ordinary lookup from the coroutine, the
+// class's own namespace or its hidden friends (the ADL set) find. A
+// template, ref-qualified member overloads, a base-class parameter or
+// more than one viable non-member decides nothing, and `a` stays the
+// awaiter; a non-member is not weighed against a member. On a selection
+// the awaiter's type becomes the operator's declared return type.
+NodePtr apply_operator_co_await(SymbolTable& st, NodePtr a,
+                                NodePtr& awaiter_type, const Node& src) {
+    const Node* at = strip_ref_cv(awaiter_type.get());
+    if (!at || !a) return a;
+    const Declaration* cls = class_decl_for_type(*at, st, coro_user_body_scope,
+                                                 nullptr);
+    if (!cls) return a;
+    static constexpr std::string_view kName = "operator co_await";
+    // Is `d`'s one parameter of the class of `a`?
+    auto takes_class = [&](const Declaration& d) {
+        const Node* params = function_param_list(d);
+        if (!params) return false;
+        std::vector<const Node*> ps = param_decls(*params);
+        if (ps.size() != 1 || ps[0]->children.empty() || !ps[0]->children[0])
+            return false;
+        const Node* pt = strip_ref_cv(ps[0]->children[0].get());
+        return pt && class_decl_for_type(*pt, st, d.owning_scope, nullptr) == cls;
+    };
+    std::vector<const Declaration*> members;
+    std::vector<const Declaration*> free_fns;
+    for (const Declaration* d : class_own_functions(st, cls, kName)) {
+        if (d->is_template) return a;
+        const Node* params = function_param_list(*d);
+        if (params && param_decls(*params).empty()) members.push_back(d);
+    }
+    if (members.empty()) {
+        std::vector<const Declaration*> seen;
+        auto consider = [&](const Declaration* d) {
+            if (!d || d->kind != DeclKind::Function || d->is_template) return;
+            for (const Declaration* s : seen) if (s == d) return;
+            seen.push_back(d);
+            if (takes_class(*d)) free_fns.push_back(d);
+        };
+        LookupRequest req;
+        req.path.push_back(kName);
+        req.from_scope = const_cast<Scope*>(coro_user_body_scope);
+        if (req.from_scope) {
+            for (const Declaration* d : lookup(st, req).candidates) consider(d);
+        }
+        if (cls->owning_scope) {
+            if (const auto* hits = cls->owning_scope->find_direct(kName)) {
+                for (const Declaration* d : *hits) consider(d);
+            }
+        }
+        // A friend DEFINED in the class (a hidden friend) is found only
+        // by ADL on it ([basic.lookup.argdep]/4).
+        for (const Declaration* d : cls->hidden_friends) {
+            if (d && d->name == kName) consider(d);
+        }
+    }
+    const Declaration* pick = nullptr;
+    NodePtr o;
+    if (members.size() == 1 && free_fns.empty()) {
+        pick = members[0];
+        auto callee = make_member_access(std::move(a), kName, src);
+        callee->children[1]->resolved_decl = const_cast<Declaration*>(pick);
+        o = make_call(std::move(callee), {}, src);
+    } else if (members.empty() && free_fns.size() == 1) {
+        pick = free_fns[0];
+        auto callee = make_name_ref(kName, src);
+        callee->resolved_decl = const_cast<Declaration*>(pick);
+        std::vector<NodePtr> args;
+        args.push_back(std::move(a));
+        o = make_call(std::move(callee), std::move(args), src);
+    } else {
+        return a;
+    }
+    const Node* rt = declared_awaiter_type(value_category::decl_return_slot(*pick));
+    awaiter_type = rt ? deep_copy(*rt) : infer_operand_type(*o, st);
+    return o;
+}
+
+// `T&` over a copy of `t` (stamped: an unstamped ReferenceType is
+// undefined, CLAUDE.md).
+NodePtr make_lvalue_ref_type(const Node& t, const Node& src) {
+    auto ref = make_node(NodeKind::ReferenceType, src);
+    ref->punct_id = PunctuatorId::Amp;
+    ref->children.push_back(deep_copy(t));
+    return ref;
+}
 
 // Build the suspend-protocol statement sequence for ONE `co_yield V` /
 // `co_await E` node, consuming its operand. Returns empty when the
@@ -907,34 +1216,78 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
         if (!yield_spill_field.empty()) {
             return build_spilled_protocol(st, std::move(yield_call),
                                              frame_decl, state_K,
-                                             yield_spill_field, co);
+                                             yield_spill_field, co,
+                                             kStoreSlotNumber,
+                                             yield_suspend);
         }
         return build_suspend_protocol(st, std::move(yield_call),
-                                         frame_decl, state_K, co);
+                                         frame_decl, state_K, co,
+                                         kStoreSlotNumber,
+                                         yield_suspend);
     }
     if (co.kind != NodeKind::CoAwaitExpr) return rep;
 
-    // Try awaiter spilling: infer E's type, splice a fresh
-    // `__awaiter_K` field of that type onto the frame, and
-    // emit the single-evaluation protocol. Falls back to
-    // 3-eval if infer_type can't determine the type (typical
-    // for receivers whose member-call return type the
-    // current infer_type doesn't walk through).
-    if (coro_frame_body_for_spill) {
-        NodePtr inferred = infer_type(*co.children[0], st,
-                                         coro_user_body_scope);
-        if (inferred) {
-            std::string fld_raw = "__awaiter_" + std::to_string(state_K);
-            std::string_view fld = st.intern(fld_raw);
-            if (add_awaiter_field(st, coro_frame_body_for_spill,
-                                    inferred.get(), fld, co)) {
-                rep = build_spilled_protocol(st, std::move(co.children[0]),
-                                                frame_decl, state_K, fld, co);
+    // [expr.await]/3 — the awaiter of an explicit `co_await E`.
+    NodePtr operand = std::move(co.children[0]);
+    // The type of the frame field the awaiter is spilled into, when
+    // known: the awaiter's own type for a prvalue, a reference to it for
+    // a glvalue.
+    NodePtr awaiter_type;
+    // /3.2 — `a` is `p.await_transform(E)` when the search for
+    // `await_transform` in the promise class finds a declaration, and E
+    // otherwise. (Not for `co_yield`, the initial and the final suspend.)
+    if (!class_own_functions(st, coro_promise_cls, "await_transform").empty()) {
+        std::vector<NodePtr> args;
+        args.push_back(std::move(operand));
+        operand = make_call(
+            make_member_access(promise_ref(frame_decl, co),
+                                "await_transform", co),
+            std::move(args), co);
+        // A single non-template declaration's return type; a reference
+        // return makes `a` a glvalue, and the field binds it.
+        std::vector<const Declaration*> fns =
+            class_own_functions(st, coro_promise_cls, "await_transform");
+        if (fns.size() == 1 && !fns[0]->is_template) {
+            if (const Node* rt = declared_awaiter_type(
+                    value_category::decl_return_slot(*fns[0]))) {
+                awaiter_type = deep_copy(*rt);
             }
         }
     }
-    if (rep.empty()) {
-        rep = build_co_await_protocol(st, co, frame_decl, state_K);
+    // /3.4 — `e` is the glvalue `o` itself, or the temporary a prvalue
+    // `o` materializes. A glvalue awaiter (`Aw aw; co_await aw;`) is
+    // therefore never copied: the frame keeps a reference to it, so the
+    // state `await_suspend` leaves in it is what `await_resume` reads.
+    if (!awaiter_type) {
+        awaiter_type = infer_operand_type(*operand, st);
+        if (awaiter_type && awaiter_type->kind != NodeKind::ReferenceType
+            && value_category::is_lvalue_expr_shape(*operand)) {
+            awaiter_type = make_lvalue_ref_type(*awaiter_type, co);
+        }
+    }
+    // /3.3 — `o`: a selected `operator co_await` applied to `a`.
+    operand = apply_operator_co_await(st, std::move(operand), awaiter_type, co);
+    const AwaitSuspend kind =
+        await_suspend_result(st, awaiter_type.get(), coro_user_body_scope);
+
+    // Spill the awaiter into a fresh `__awaiter_K` frame field and emit
+    // the single-evaluation protocol. Falls back to the 3-eval protocol
+    // when the awaiter's type is unknown (typical for receivers whose
+    // member-call return type the current infer_type doesn't walk
+    // through).
+    if (coro_frame_body_for_spill && awaiter_type) {
+        std::string fld_raw = "__awaiter_" + std::to_string(state_K);
+        std::string_view fld = st.intern(fld_raw);
+        if (add_awaiter_field(st, coro_frame_body_for_spill,
+                                awaiter_type.get(), fld, co)) {
+            rep = build_spilled_protocol(st, std::move(operand),
+                                            frame_decl, state_K, fld, co,
+                                            kStoreSlotNumber, kind);
+        }
+    }
+    if (rep.empty() && operand) {
+        rep = build_suspend_protocol(st, std::move(operand), frame_decl,
+                                        state_K, co, kStoreSlotNumber, kind);
     }
     return rep;
 }
@@ -2353,7 +2706,9 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             int max_state,
                             std::string_view init_spill_field,
                             std::string_view final_spill_field,
-                            const std::vector<std::string_view>& unwind_fields) {
+                            const std::vector<std::string_view>& unwind_fields,
+                            const AwaitSuspend& init_kind,
+                            const AwaitSuspend& final_kind) {
     auto out = make_block(src);
 
     // `if (__frame->state == -1) return;` — resuming a coroutine
@@ -2444,7 +2799,8 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         if (!init_spill_field.empty()) {
             init_proto = build_spilled_protocol(st, std::move(init_call),
                                                    frame_param, initial_state,
-                                                   init_spill_field, src);
+                                                   init_spill_field, src,
+                                                   kStoreSlotNumber, init_kind);
         } else {
             init_proto = build_suspend_protocol(st, std::move(init_call),
                                                    frame_param,
@@ -2497,7 +2853,8 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
             fin_proto = build_spilled_protocol(st, std::move(fin_call),
                                                   frame_param, final_state,
                                                   final_spill_field, src,
-                                                  /*stored_state=*/-1);
+                                                  /*stored_state=*/-1,
+                                                  final_kind);
         } else {
             fin_proto = build_suspend_protocol(st, std::move(fin_call),
                                                   frame_param,
@@ -2858,12 +3215,17 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     std::string_view init_spill_field;
     std::string_view final_spill_field;
     std::string_view yield_spill_field_local;
+    AwaitSuspend init_kind;
+    AwaitSuspend final_kind;
+    AwaitSuspend yield_kind;
+    const Scope* promise_scope = class_member_scope(st, promise_cls);
     if (promise_cls && frame_body) {
         if (const Node* rt = promise_method_return_type(promise_cls,
                                                           "initial_suspend")) {
             std::string_view fld = st.intern("__awaiter_init");
             if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 init_spill_field = fld;
+                init_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
         if (const Node* rt = promise_method_return_type(promise_cls,
@@ -2871,6 +3233,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
             std::string_view fld = st.intern("__awaiter_final");
             if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 final_spill_field = fld;
+                final_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
         if (const Node* rt = promise_method_return_type(promise_cls,
@@ -2878,14 +3241,18 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
             std::string_view fld = st.intern("__awaiter_yield");
             if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 yield_spill_field_local = fld;
+                yield_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
     }
     yield_spill_field = yield_spill_field_local;
+    yield_suspend = yield_kind;
+    coro_promise_cls = promise_cls;
     // Expose the frame's ClassBody so the walker can splice new
     // `__awaiter_K` fields for user-level `co_await E` spilling.
     coro_frame_body_for_spill = frame_body;
     coro_user_body_scope = func_scope;
+    coro_resume_scope = resume_scope;
 
     // Rewrite co_* in the user body, with frame_param as the frame.
     // State numbering: 1 reserved for initial_suspend, 2..M for
@@ -2936,8 +3303,11 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     int final_state = ++co_await_counter;
     int max_state = co_await_counter;
     yield_spill_field = {};
+    yield_suspend = AwaitSuspend{};
+    coro_promise_cls = nullptr;
     coro_frame_body_for_spill = nullptr;
     coro_user_body_scope = nullptr;
+    coro_resume_scope = nullptr;
 
     // Collect the ramp's parameter Declarations. Body references
     // through these get rerouted to `__frame->arg_<name>` so the
@@ -2980,7 +3350,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
                                                  max_state,
                                                  init_spill_field,
                                                  final_spill_field,
-                                                 unwind_fields);
+                                                 unwind_fields,
+                                                 init_kind, final_kind);
     st.bind_node_scope(resume_fd.children[3].get(), resume_scope);
 
     // Original FuncDef body becomes the ramp; same scope-binding

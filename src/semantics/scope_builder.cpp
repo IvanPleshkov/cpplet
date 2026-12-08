@@ -44,6 +44,7 @@ std::string_view operator_name_text(const Node& n, SymbolTable& st) {
     if (n.keyword_id == KeywordId::Delete)
         return n.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
                                                        : "operator delete";
+    if (n.keyword_id == KeywordId::CoAwait) return "operator co_await";  // #775
     // #814 — cv-qualified conversion target (`operator const char*`).
     // The parser carries the whole target type as the OperatorName's
     // one child; spell it through the SHARED speller so this key and
@@ -102,6 +103,7 @@ std::string_view simple_operator_name_text(const Node& n) {
     if (n.keyword_id == KeywordId::Delete)
         return n.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
                                                        : "operator delete";
+    if (n.keyword_id == KeywordId::CoAwait) return "operator co_await";  // #775
     if (conv_target_of_operator_name(n) || !n.ud_suffix.empty()) return {};
     switch (n.punct_id) {
         case PunctuatorId::Plus:           return "operator+";

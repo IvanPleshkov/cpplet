@@ -148,7 +148,17 @@ public:
                 // group is still unfolded, so this is the only rule
                 // that can build the operand. #568 stage C.
                 || is_kw(prev, KeywordId::Throw)
-                || is_kw(prev, KeywordId::Case);
+                || is_kw(prev, KeywordId::Case)
+                // `co_await T{}`, `co_yield T{v}`, `co_return T{v};`
+                // — each keyword is followed by an expression (a
+                // unary-expression, an assignment-expression and an
+                // expr-or-braced-init-list), never a declaration. The
+                // co-await / co-yield rules fold the bare `T` as their
+                // operand otherwise and strand the braces as a Block
+                // (#775).
+                || is_kw(prev, KeywordId::CoAwait)
+                || is_kw(prev, KeywordId::CoYield)
+                || is_kw(prev, KeywordId::CoReturn);
             // Also accept binary-op punctuators as expression-position
             // introducers. `a + T{x}` is valid; without this the
             // brace-init for the RHS doesn't fold and the surrounding
