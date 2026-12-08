@@ -1070,6 +1070,26 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (!node.children[i]) continue;
         Node& c = *node.children[i];
+        // #2621 — a label is transparent: `lbl: S` is `lbl: ; S`. A
+        // labelled statement carrying a suspend point is split into the
+        // label (now on an empty block) and `S` behind it in this list,
+        // where `S` is flattened like any other statement. Left labelled,
+        // `S` — a loop, an `if`, a block, the protocol of a bare
+        // `co_yield` — would be flattened one level BELOW the label, out
+        // of reach of the resume dispatcher's walk-up `goto`. Only in a
+        // statement list, for the positional-slot reason of the
+        // bare-Block splice below; a labelled branch or loop body is
+        // spliced into a list by its own flattener and met here then.
+        if (node.kind == NodeKind::Block && c.kind == NodeKind::LabelStmt
+            && c.children.size() >= 2 && c.children[1]
+            && body_has_co(*c.children[1])) {
+            NodePtr labelled = std::move(c.children[1]);
+            c.children[1] = make_block(c);
+            node.children.insert(node.children.begin()
+                                     + static_cast<std::ptrdiff_t>(i) + 1,
+                                 std::move(labelled));
+            continue;   // the next iteration flattens `S`
+        }
         if (c.kind == NodeKind::IfStmt && body_has_co(c)) {
             std::vector<NodePtr> rep = flatten_if_with_co(st, c);
             if (!rep.empty()) {
