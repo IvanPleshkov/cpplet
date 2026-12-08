@@ -5059,35 +5059,44 @@ bool Lowerer::is_nullptr_argument(const IrNode& arg, const Node* ast) {
     bool arg_is_null_constant = arg.kind == IrKind::NullPtrConst;
     if (!arg_is_null_constant && ast && type && type->kind == TypeKind::Pointer
         && type->pointee && type->pointee->kind == TypeKind::Void) {
-        NodePtr t = infer_type(*ast, st_, current_scope_, &reg_);
-        NodePtr denoted;
-        const Node* ty = t.get();
-        for (int hops = 0; ty && hops < 8; ++hops) {
-            if ((ty->kind == NodeKind::ReferenceType
-                 || ty->kind == NodeKind::QualifiedType)
-                && !ty->children.empty()) {
-                ty = ty->children[0].get();
-                continue;
-            }
-            // A variable DECLARED `decltype(nullptr)` (std::nullptr_t's
-            // own alias) answers its declared type: resolve it the way
-            // `lower_type`'s DecltypeExpr arm does.
-            if (ty->kind == NodeKind::DecltypeExpr) {
-                denoted = infer_decltype_type(*ty, st_, current_scope_, &reg_);
-                ty = denoted.get();
-                continue;
-            }
-            // …and one spelled through the alias (`std::nullptr_t`).
-            if (const Node* aliased = value_category::alias_hop_through_pin(ty)) {
-                ty = aliased;
-                continue;
-            }
-            break;
-        }
-        arg_is_null_constant = ty && ty->kind == NodeKind::BuiltinType
-            && ty->keyword_id == KeywordId::Nullptr;
+        arg_is_null_constant = expr_type_is_nullptr_t(*ast);
     }
     return arg_is_null_constant;
+}
+
+// #2511 — the AST half of the proof above: does the expression `ast`
+// have type `std::nullptr_t`? Asked by a site that already knows its
+// operand lowered to the `Pointer(Void)` carrier and must tell the two
+// types apart; a `NullPtrConst` node alone does not answer it, since a
+// null `void*` constant can lower to one too.
+bool Lowerer::expr_type_is_nullptr_t(const Node& ast) {
+    NodePtr t = infer_type(ast, st_, current_scope_, &reg_);
+    NodePtr denoted;
+    const Node* ty = t.get();
+    for (int hops = 0; ty && hops < 8; ++hops) {
+        if ((ty->kind == NodeKind::ReferenceType
+             || ty->kind == NodeKind::QualifiedType)
+            && !ty->children.empty()) {
+            ty = ty->children[0].get();
+            continue;
+        }
+        // A variable DECLARED `decltype(nullptr)` (std::nullptr_t's
+        // own alias) answers its declared type: resolve it the way
+        // `lower_type`'s DecltypeExpr arm does.
+        if (ty->kind == NodeKind::DecltypeExpr) {
+            denoted = infer_decltype_type(*ty, st_, current_scope_, &reg_);
+            ty = denoted.get();
+            continue;
+        }
+        // …and one spelled through the alias (`std::nullptr_t`).
+        if (const Node* aliased = value_category::alias_hop_through_pin(ty)) {
+            ty = aliased;
+            continue;
+        }
+        break;
+    }
+    return ty && ty->kind == NodeKind::BuiltinType
+        && ty->keyword_id == KeywordId::Nullptr;
 }
 
 // #1500 — conservative fallback for a constructor that has no concrete

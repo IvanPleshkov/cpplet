@@ -182,6 +182,8 @@ void dump_type(std::ostream& out, const Type& t) {
             // #2291 — a pointer to member function: its class and the
             // member's function type (`this` first).
             if (t.member_of) out << "(MemberPointer " << t.member_of->name << ' ';
+            // #2511 — the exception-object `std::nullptr_t` record.
+            else if (t.is_nullptr_t) out << "(NullptrT ";
             else             out << "(Pointer ";
             if (t.pointee) dump_type(out, *t.pointee);
             else           out << "?";

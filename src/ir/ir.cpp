@@ -264,6 +264,19 @@ TypePtr TypeArena::data_member_pointer_t(::target::IntKind carrier,
     return t;
 }
 
+TypePtr TypeArena::exception_nullptr_t() {
+    // Not interned through `pointer_index_`: `pointer_to(void_t())` must
+    // keep answering the carrier, and this record must never be it.
+    for (const auto& t : owned_) {
+        if (t->is_nullptr_t) return t.get();
+    }
+    TypePtr v = void_t();
+    Type* t = fresh_type(owned_, TypeKind::Pointer);
+    t->pointee = v;
+    t->is_nullptr_t = true;
+    return t;
+}
+
 TypePtr TypeArena::struct_of(Class* cls) {
     if (auto it = struct_index_.find(cls); it != struct_index_.end()) {
         return it->second;

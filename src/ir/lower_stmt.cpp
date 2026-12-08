@@ -1783,10 +1783,11 @@ const Node* peel_type_alias_node(const Node* t) {
 }
 }  // namespace
 
-// [except.handle]/3.3 admits a pointer conversion only for a handler of
+// [except.handle]/3.3 and /3.4 admit a conversion only for a handler of
 // type `cv T` or `const T&`: is the declared type an lvalue reference to
-// a pointer that is NOT const-qualified (`B*&`, `BP&`, `B* volatile&`)?
-// Unknown (an unresolved alias) answers false — the permissive old rule.
+// a pointer or pointer to member that is NOT const-qualified (`B*&`,
+// `BP&`, `B* volatile&`, `int S::*&`)? Unknown (an unresolved alias)
+// answers false — the permissive old rule.
 static bool handler_is_ref_to_nonconst_pointer(const Node* t) {
     t = peel_type_alias_node(t);
     if (!t || t->kind != NodeKind::ReferenceType
@@ -1801,7 +1802,29 @@ static bool handler_is_ref_to_nonconst_pointer(const Node* t) {
         if (r->keyword_id == KeywordId::Const) is_const = true;
         r = r->children.empty() ? nullptr : r->children[0].get();
     }
-    return r && r->kind == NodeKind::PointerType && !is_const;
+    return r && (r->kind == NodeKind::PointerType
+                 || r->kind == NodeKind::MemberPointerType) && !is_const;
+}
+
+// #2511 — does a handler's declared type name `std::nullptr_t` (`cv
+// std::nullptr_t`, a reference to it, `decltype(nullptr)`, an alias of
+// any of them)? Its lowered type is the `void*` carrier (#1314), so the
+// question is read off the declaration, aliases resolved.
+static bool handler_names_nullptr_t(const Node* t) {
+    for (int hop = 0; t && hop < 64; ++hop) {
+        t = peel_type_alias_node(t);
+        if (!t) return false;
+        if (t->kind == NodeKind::QualifiedType
+            || t->kind == NodeKind::ReferenceType) {
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        if (t->kind == NodeKind::BuiltinType)
+            return t->keyword_id == KeywordId::Nullptr;
+        return t->kind == NodeKind::DecltypeExpr && !t->children.empty()
+            && t->children[0] && t->children[0]->kind == NodeKind::NullPtrLit;
+    }
+    return false;
 }
 
 IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
@@ -1831,6 +1854,16 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
         if (!pd.children.empty() && pd.children[0]
             && handler_is_ref_to_nonconst_pointer(pd.children[0].get()))
             out->bool_value = true;
+        // #2511 — `catch (std::nullptr_t)` matches the thrown `nullptr`'s
+        // own record, so it catches a thrown `std::nullptr_t` only, never
+        // a thrown `void*` or `int*` ([except.handle]/3). The handler's
+        // variable keeps the carrier.
+        if (out->type && out->type->kind == TypeKind::Pointer
+            && !out->type->member_of && out->type->pointee
+            && out->type->pointee->kind == TypeKind::Void
+            && !pd.children.empty() && pd.children[0]
+            && handler_names_nullptr_t(pd.children[0].get()))
+            out->type = module_->types.exception_nullptr_t();
         if (pd.children.size() >= 2 && pd.children[1]
             && pd.children[1]->kind == NodeKind::NameRef) {
             auto v = std::make_unique<Variable>();
@@ -3914,6 +3947,17 @@ IrNodePtr Lowerer::lower_throw(const Node& n) {
         // "throwing an instance of 'S&'"); `obj_t` is the [except.throw]/3
         // answer and matches for both spellings.
         out->type = obj_t ? obj_t : (operand ? operand->type : nullptr);
+        // #2511 — `throw nullptr;` (or any `std::nullptr_t` operand)
+        // throws an object of type `std::nullptr_t`, which its
+        // `Pointer(Void)` carrier cannot tell from a thrown `void*`;
+        // the exception's own record can ([except.handle]/3.4,
+        // `Type::is_nullptr_t`). The operand keeps the carrier: the
+        // object is stored as a null `void*`.
+        if (out->type && out->type->kind == TypeKind::Pointer
+            && !out->type->member_of && out->type->pointee
+            && out->type->pointee->kind == TypeKind::Void
+            && expr_type_is_nullptr_t(*n.children[0]))
+            out->type = module_->types.exception_nullptr_t();
         out->children.push_back(std::move(operand));
     }
     return out;

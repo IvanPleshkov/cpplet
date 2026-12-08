@@ -4274,6 +4274,7 @@ private:
     // explicit filter are `apply_user_conversion`'s; `init_ctx` is the
     // site's. On a decline `arg` is handed back unchanged.
     bool is_nullptr_argument(const IrNode& arg, const Node* ast);
+    bool expr_type_is_nullptr_t(const Node& ast);
 
     bool convert_via_source_conversion_fn(IrNodePtr& arg, TypePtr class_t,
                                           const Node& src,

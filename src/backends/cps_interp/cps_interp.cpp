@@ -156,6 +156,7 @@ std::string render_type(const Type& t) {
             if (t.member_of)
                 return (t.pointee ? render_type(*t.pointee) : std::string("?"))
                        + " " + std::string(t.member_of->name) + "::*";
+            if (t.is_nullptr_t) return "std::nullptr_t";   // #2511
             return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "*";
         case TypeKind::Reference:
             return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "&";
@@ -285,6 +286,14 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
     // type `T*&` (a reference to a NON-const pointer, `bool_value`)
     // takes no conversion: only the exact type, matched above.
     if (handler.bool_value) return false;
+    // #2511 — [except.handle]/3.4: a handler of type `cv T` or `const T&`,
+    // T a pointer or pointer-to-member type, matches a thrown
+    // `std::nullptr_t` (the exception's own record, `Type::is_nullptr_t`).
+    // A `std::nullptr_t` handler, carrying the same record, matched above
+    // and matches nothing else: no conversion reaches it.
+    if (thrown_type->is_nullptr_t)
+        return handler.type->kind == TypeKind::Pointer || handler.type->member_of;
+    if (handler.type->is_nullptr_t) return false;
     if (handler.type->kind == TypeKind::Pointer && handler.type->pointee
         && handler.type->pointee->kind == TypeKind::Void
         && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
@@ -8368,10 +8377,23 @@ private:
                         TypePtr hp = hc && hc->kind == TypeKind::Pointer ? hc : nullptr;
                         const Class* tpc = pointee_class_of(exc_rec->type);
                         const Class* hpc = hp ? pointee_class_of(hp) : nullptr;
-                        const bool ptr_conv = tpc && hpc && tpc != hpc
-                                              && up_path(tpc, hpc).found;
+                        // #2511 — a thrown `std::nullptr_t` caught as a
+                        // pointer or pointer to member ([except.handle]/3.4):
+                        // the handler's value is that type's null value,
+                        // converted, never the object's bytes read as it (a
+                        // pointer to member is not a null `void*`).
+                        const bool null_conv =
+                            exc_rec->type && exc_rec->type->is_nullptr_t
+                            && !(cc->type && cc->type->is_nullptr_t)
+                            && hc && (hc->kind == TypeKind::Pointer || hc->member_of);
+                        if (null_conv) hp = hc;
+                        const bool ptr_conv = null_conv
+                                              || (tpc && hpc && tpc != hpc
+                                                  && up_path(tpc, hpc).found);
                         Value conv;
-                        if (ptr_conv) {
+                        if (null_conv) {
+                            conv = scalar_default(hp);
+                        } else if (ptr_conv) {
                             conv = load_object(exc_rec->type, a);
                             if (auto* g = ir::get_if<GuestAddr>(&conv.payload)) {
                                 GuestAddr pa = *g;
@@ -8932,6 +8954,10 @@ private:
             ++exc().uncaught;
         } else {
             Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
+            // #2511 — a `std::nullptr_t` operand: the operand reads as its
+            // `void*` carrier, the exception object is a `std::nullptr_t`
+            // (lower_throw stamps the record on the `Throw`).
+            if (n.type && n.type->is_nullptr_t) k.type = n.type;
             // #2300 T7c-2c review r1 F2 — a thrown object of a class in
             // bytes is allocated first and its initializer's producer
             // builds it there: no relocation of an object that must stay
