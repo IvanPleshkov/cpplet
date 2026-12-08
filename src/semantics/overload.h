@@ -358,6 +358,9 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 // non-template class whose own declarations of `m` (no deleted one) are
 // each provably not viable — the set #2786's
 // `expression_provably_selects_deleted` reads.
+// #2895: or no BEST viable function — the call (free, static or member)
+// is provably AMBIGUOUS by `validate_ambiguous_calls`' own ranking
+// (`arithmetic_call_provably_ambiguous`), equally ill-formed.
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope,

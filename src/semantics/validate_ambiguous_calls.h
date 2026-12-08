@@ -1,8 +1,12 @@
 #pragma once
 
+#include <vector>
+
 class SymbolTable;
 class Diagnostics;
 struct Node;
+struct Declaration;
+namespace target { struct TargetInfo; }
 
 // Diagnoses calls to an overload set where no candidate is the *best
 // viable function* ([over.match.best]) — every other viable candidate must
@@ -34,3 +38,22 @@ struct Node;
 // template, a static member, a mixed-cv overload set, an argument the pass
 // cannot type — makes the whole call unjudged.
 void validate_ambiguous_calls(SymbolTable& st, Diagnostics& diag, Node& root);
+
+// #2895 — the same ranking as a PROOF for one call in a SFINAE context
+// (a requires-expression, a `decltype` in a signature), where an
+// ambiguous call is a substitution failure ([over.match.best]/3,
+// [temp.deduct.general]/8). `candidates` is the call's WHOLE candidate
+// set as the caller gathered it — completeness (lookup, ADL, point of
+// declaration) is the caller's burden; `arg_types` are the argument
+// types (a reference and cv are peeled here; a bit-field argument must
+// not be passed: its promotion depends on its width, not its type).
+// `member_of` is the receiver's class for `obj.g(…)`, null for a call
+// by name. True when the set passes the gate this pass applies to the
+// same callee shape (or, by name, is static members only), every
+// argument is one of its fundamental types, and no viable candidate is
+// better than every other. False: not ambiguous, or not judged.
+bool arithmetic_call_provably_ambiguous(
+        const std::vector<const Declaration*>& candidates,
+        const Declaration* member_of,
+        const std::vector<const Node*>& arg_types,
+        const target::TargetInfo& ti);

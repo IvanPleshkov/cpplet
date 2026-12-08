@@ -8,6 +8,7 @@
 #include "parser/ast.h"
 #include "semantics/adl.h"
 #include "semantics/aggregate.h"
+#include "semantics/validate_ambiguous_calls.h"
 #include "semantics/validate_narrowing.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/canonical_name.h"
@@ -21021,9 +21022,24 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 }
 
 namespace {
-bool member_call_candidates_refused(const Node& e, SymbolTable& st,
+// A member call `recv.m(args)` / `p->m(args)` read for a proof: the
+// receiver's class, its own declarations of `m` (the whole set, see
+// `read_member_call_set`), the explicit arguments and their types.
+struct MemberCallSet {
+    const Declaration* cls = nullptr;
+    std::vector<const Declaration*> raw;
+    std::vector<const Node*> args;
+    std::vector<NodePtr> arg_types;
+};
+bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
+                          MemberCallSet& out);
+bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
                                     const Scope* scope, bool& any_deleted,
                                     bool ranker_proof);
+bool member_call_provably_ambiguous(const MemberCallSet& m,
+                                    SymbolTable& st, const Scope* scope);
+bool args_may_be_bit_fields(const std::vector<const Node*>& args,
+                            SymbolTable& st, const Scope* scope);
 }  // namespace
 
 // #2150 — the DECIDED half of "this call has no type": the call
@@ -21045,6 +21061,8 @@ bool member_call_candidates_refused(const Node& e, SymbolTable& st,
 //     refuses valid calls it cannot model — #1394's lesson): the arity
 //     excludes the call (no pack, no C ellipsis), or one position is
 //     `param_provably_unreachable`. One unprovable candidate → false.
+// #2895 — or, where the ranker found no best among several, a proof
+// that the call is AMBIGUOUS (below), as ill-formed as no viable one.
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope,
@@ -21060,16 +21078,23 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     // the #2786 deleted-selection proof already reads; with no deleted
     // candidate in it and every candidate refused, no function is viable.
     if (call.children[0]->kind == NodeKind::MemberAccess) {
+        UnevaluatedOperandScope unevaluated(scope);
+        MemberCallSet m;
+        if (!read_member_call_set(call, st, scope, m)) return false;
         bool any_deleted = false;
-        if (!member_call_candidates_refused(call, st, scope, any_deleted,
-                                            /*ranker_proof=*/false)
-            || any_deleted) {
+        const char* verdict = nullptr;
+        if (member_call_candidates_refused(m, st, scope, any_deleted,
+                                           /*ranker_proof=*/false)) {
+            if (any_deleted) return false;   // #2786's answer, not this one
+            verdict = "every candidate provably not viable";
+        } else if (member_call_provably_ambiguous(m, st, scope)) {
+            verdict = "provably ambiguous";   // #2895
+        } else {
             return false;
         }
         if (std::getenv("CPPLET_DBG_SFINAE")) {
-            std::fprintf(stderr,
-                         "no-viable-member-call: every candidate provably"
-                         " not viable at %u:%u\n",
+            std::fprintf(stderr, "no-viable-member-call: %s at %u:%u\n",
+                         verdict,
                          static_cast<unsigned>(call.start_loc.line),
                          static_cast<unsigned>(call.start_loc.column));
         }
@@ -21172,7 +21197,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     // [dcl.fct.def.delete]/2).
     const Declaration* winner =
         pick.template_decl ? pick.template_decl : pick.concrete;
-    if ((winner && !winner->is_deleted) || probe.ambiguous) return false;
+    if (winner && !winner->is_deleted) return false;
     // The ranker's own argument types; one untyped / dependent → unknown.
     std::vector<NodePtr> arg_types;
     if (probe.arg_types.size() == args_v.size()) {
@@ -21191,6 +21216,49 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         && !adl_set_complete(callee, arg_types, args_v.size(),
                              st.target_info())) {
         return false;
+    }
+    // #2895 — an AMBIGUOUS call is ill-formed too ([over.match.best]/3).
+    // The ranker's word is not the proof (it refuses to order calls it
+    // cannot model); `validate_ambiguous_calls`' own ranking is, over
+    // the set it can rank whole: arithmetic parameters and arguments,
+    // namespace-scope functions or static members only. A namespace-
+    // scope candidate declared after the call is not one at the
+    // definition ([basic.scope.pdecl], [temp.res]) yet may sit in the
+    // set the lookup returned, and an extra candidate can CREATE an
+    // ambiguity: every one must provably precede the call. Asked when
+    // the ranker left two or more candidates unrefused without a best
+    // (its `ambiguous` flag covers crossing conversion vectors only).
+    auto proven_ambiguous = [&]() -> bool {
+        if (call.children[0]->kind == NodeKind::TemplateId
+            || callee.tu_order == 0) {
+            return false;
+        }
+        for (const Declaration* d : cc.functions) {
+            if (!d || !d->ast_node) return false;
+            if (d->is_static_member) continue;
+            if (d->ast_node->tu_order == 0
+                || d->ast_node->tu_order >= callee.tu_order) {
+                return false;
+            }
+        }
+        std::vector<const Node*> types;
+        for (const NodePtr& t : arg_types) types.push_back(t.get());
+        return arithmetic_call_provably_ambiguous(cc.functions, nullptr, types,
+                                                  st.target_info())
+            && !args_may_be_bit_fields(args_v, st, scope);
+    };
+    if (probe.ambiguous || probe.viable >= 2) {
+        if (proven_ambiguous()) {
+            if (std::getenv("CPPLET_DBG_SFINAE")) {
+                std::fprintf(stderr,
+                             "ambiguous-call: %zu candidate(s) at %u:%u\n",
+                             cc.functions.size(),
+                             static_cast<unsigned>(call.start_loc.line),
+                             static_cast<unsigned>(call.start_loc.column));
+            }
+            return true;
+        }
+        if (probe.ambiguous) return false;
     }
     const int n_args = static_cast<int>(args_v.size());
     for (const Declaration* d : cc.functions) {
@@ -21287,25 +21355,15 @@ bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
 // Class member lookup of `m` in the receiver's class names the whole
 // candidate set (a declaration of `m` hides every base one,
 // [class.member.lookup]; a using-declaration's members are filed in the
-// class's own bucket). A member call has no built-in fallback. True when
-// every NON-deleted candidate is provably not viable for the explicit
-// arguments — the per-candidate proof `candidate_provably_not_viable`,
-// or with `ranker_proof` (#2786's reading) the ranker's Incompat over
-// fully-read types (#2509) — and `any_deleted` then says whether the
-// set holds a deleted one: with it the best viable function is that
-// deleted one or none, without it there is none (#2894); ill-formed
-// either way ([over.match.best]/2, [over.match.viable],
-// [dcl.fct.def.delete]/2). The "none" answer does not take the
-// ranker's word: its Incompat misses a constructor inherited from a
-// template base (`struct D : B<int> { using B<int>::B; }` from `int`).
-// The object argument is never needed: a candidate excluded by its
-// explicit arguments is excluded for any object. False when `e` is not
-// that shape or the set, the receiver or an argument cannot be read:
-// silence, never "viable".
-bool member_call_candidates_refused(const Node& e, SymbolTable& st,
-                                    const Scope* scope, bool& any_deleted,
-                                    bool ranker_proof) {
-    any_deleted = false;
+// class's own bucket). False when `e` is not that shape, or the
+// receiver's complete non-template class, its declarations of `m` or an
+// argument's type cannot be read. Every reader is a requirement /
+// SFINAE operand, UNEVALUATED, and holds an `UnevaluatedOperandScope`
+// across the read and the proof: an unpinned call (`dv<S>()` after
+// substitution) as receiver or argument is typed by the one unevaluated
+// ranker (#2136).
+bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
+                          MemberCallSet& out) {
     if (e.kind != NodeKind::CallExpr || e.children.size() != 2
         || !e.children[0] || !e.children[1]
         || e.children[0]->kind != NodeKind::MemberAccess
@@ -21319,10 +21377,6 @@ bool member_call_candidates_refused(const Node& e, SymbolTable& st,
         return false;
     }
     if (tree_has_dependent_name_ref(e)) return false;
-    // Every reader is a requirement / SFINAE operand, UNEVALUATED: an
-    // unpinned call (`dv<S>()` after substitution) as receiver or
-    // argument is typed by the one unevaluated ranker (#2136).
-    UnevaluatedOperandScope unevaluated(scope);
     NodePtr recv = infer_operand_type(*mem.children[0], st, scope, registry);
     if (!recv || tree_has_dependent_name_ref(*recv)) return false;
     const Node* obj = recv.get();
@@ -21349,33 +21403,113 @@ bool member_call_candidates_refused(const Node& e, SymbolTable& st,
     }
     const auto* hit = cls->introduced_scope->find_direct(mem.children[1]->text);
     if (!hit || hit->empty()) return false;
-    std::vector<const Node*> args;
     for (const auto& c : e.children[1]->children) {
         if (!c || c->kind == NodeKind::PackExpansion
             || c->kind == NodeKind::InitList) {
             return false;
         }
-        args.push_back(c.get());
+        out.args.push_back(c.get());
     }
-    std::vector<NodePtr> arg_types;
-    for (const Node* a : args) {
+    for (const Node* a : out.args) {
         NodePtr t = infer_operand_type(*a, st, scope, registry);
         if (!t || tree_has_dependent_name_ref(*t)) return false;
-        arg_types.push_back(std::move(t));
+        out.arg_types.push_back(std::move(t));
     }
-    const std::vector<const Declaration*> raw(hit->begin(), hit->end());
+    out.cls = cls;
+    out.raw.assign(hit->begin(), hit->end());
+    return true;
+}
+
+// True when every NON-deleted candidate of `m` is provably not viable
+// for the explicit arguments — the per-candidate proof
+// `candidate_provably_not_viable`, or with `ranker_proof` (#2786's
+// reading) the ranker's Incompat over fully-read types (#2509) — and
+// `any_deleted` then says whether the set holds a deleted one: with it
+// the best viable function is that deleted one or none (#2786),
+// without it there is none (#2894); ill-formed either way
+// ([over.match.best]/2, [over.match.viable], [dcl.fct.def.delete]/2).
+// The "none" answer does not take the ranker's word: its Incompat
+// misses a constructor inherited from a template base (`struct D :
+// B<int> { using B<int>::B; }` from `int`). A member call has no
+// built-in fallback, and the object argument is never needed: a
+// candidate excluded by its explicit arguments is excluded for any
+// object. False is silence, never "viable".
+bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
+                                    const Scope* scope, bool& any_deleted,
+                                    bool ranker_proof) {
+    any_deleted = false;
     const bool args_read =
-        ranker_proof && operator_args_fully_read(st, args, scope);
-    for (const Declaration* d : raw) {
+        ranker_proof && operator_args_fully_read(st, m.args, scope);
+    for (const Declaration* d : m.raw) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (decl_is_deleted(d)) { any_deleted = true; continue; }
-        if (!candidate_provably_not_viable(st, d, args, arg_types, raw, scope)
+        if (!candidate_provably_not_viable(st, d, m.args, m.arg_types, m.raw,
+                                           scope)
             && (!ranker_proof
-                || operator_candidate_may_be_viable(st, d, false, args,
+                || operator_candidate_may_be_viable(st, d, false, m.args,
                                                     args_read, scope)))
             return false;
     }
     return true;
+}
+
+// #2895 — a bit-field argument promotes by its WIDTH ([conv.prom]/5),
+// which its type does not show, so an argument ranked by its type alone
+// must provably not be one: a call, a literal, a cast, or a name of a
+// variable that is not a data member. Anything else (a member access, a
+// conditional, an assignment, an unreadable name) → true.
+bool args_may_be_bit_fields(const std::vector<const Node*>& args,
+                            SymbolTable& st, const Scope* scope) {
+    for (const Node* a : args) {
+        const Node* e = a;
+        while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()) {
+            e = e->children[0].get();
+        }
+        if (!e) return true;
+        switch (e->kind) {
+        case NodeKind::CallExpr: case NodeKind::IntegerLit:
+        case NodeKind::FloatLit: case NodeKind::CharLit:
+        case NodeKind::BoolLit: case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
+            continue;
+        case NodeKind::NameRef: {
+            const Declaration* d = e->resolved_decl;
+            if (!d) {
+                LookupRequest req;
+                req.path.push_back(e->text);
+                req.from_scope = const_cast<Scope*>(scope);
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                if (!res.found_any() || res.is_ambiguous
+                    || res.candidates.size() != 1) {
+                    return true;
+                }
+                d = res.candidates[0];
+            }
+            if (!d || d->kind != DeclKind::Variable || !d->owning_scope
+                || d->owning_scope->kind == ScopeKind::Class) {
+                return true;
+            }
+            continue;
+        }
+        default:
+            return true;
+        }
+    }
+    return false;
+}
+
+// #2895 — the member call is AMBIGUOUS by `validate_ambiguous_calls`'
+// own ranking (`arithmetic_call_provably_ambiguous`: a base-less class,
+// one cv-qualification, arithmetic parameters and arguments), the proof
+// that pass reports an evaluated call by.
+bool member_call_provably_ambiguous(const MemberCallSet& m,
+                                    SymbolTable& st, const Scope* scope) {
+    std::vector<const Node*> types;
+    for (const NodePtr& t : m.arg_types) types.push_back(t.get());
+    return arithmetic_call_provably_ambiguous(m.raw, m.cls, types,
+                                              st.target_info())
+        && !args_may_be_bit_fields(m.args, st, scope);
 }
 
 }  // namespace
@@ -21402,8 +21536,11 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         && e.children[0] && e.children[1]
         && e.children[0]->kind == NodeKind::MemberAccess
         && e.children[1]->kind == NodeKind::ArgList) {
+        UnevaluatedOperandScope unevaluated(scope);
+        MemberCallSet m;
         bool any_deleted = false;
-        return member_call_candidates_refused(e, st, scope, any_deleted,
+        return read_member_call_set(e, st, scope, m)
+            && member_call_candidates_refused(m, st, scope, any_deleted,
                                               /*ranker_proof=*/true)
             && any_deleted;
     }
