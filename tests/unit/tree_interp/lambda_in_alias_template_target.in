@@ -1,0 +1,54 @@
+// #1676 — a lambda-expression in an alias template's type-id (C++20,
+// an unevaluated operand): `decltype([] { … }())` names the type the
+// immediately-invoked lambda returns. The closure lives in the alias's
+// namespace; every use expands a copy of the type-id somewhere else
+// (`main`, another namespace, a class-template instance), and that copy
+// still calls the closure the definition named.
+char h(int) { return 0; }
+long g(int) { return 0; }
+
+namespace D {
+template <class T> using L = decltype([] { return h(0); }());
+template <class T> using G = decltype([](int x) { return g(x); }(1));
+template <class T> using A = decltype([](auto x) { return x; }(T{}));
+namespace In {
+template <class T> using L2 = decltype([] { return h(0); }());
+}
+}  // namespace D
+
+// Declared after the aliases: the lambdas' calls were bound at their
+// definitions and never see it.
+long h(long) { return 0; }
+
+template <class T> using Top = decltype([] { return g(0); }());
+
+namespace E {
+int use() {
+    D::L<int> a = 0;
+    D::In::L2<char> b = 0;
+    return (int)sizeof(a) + (int)sizeof(b);
+}
+}  // namespace E
+
+// clang 42; g++ 13 returns 55: inside this template it gives `m` a size
+// of 4 while `sizeof(D::G<int>)` in `main` is 8 — `D::G<int>` is `long`.
+template <class T> int in_template() {
+    D::G<T> m = 0;
+    return (int)sizeof(m);
+}
+
+int main() {
+    D::L<int> v = 0;
+    if (sizeof(v) != 1) return 50;
+    D::G<char> w = 0;
+    if (sizeof(w) != sizeof(long)) return 51;
+    D::A<short> s = 0;
+    if (sizeof(s) != sizeof(short)) return 52;
+    D::A<double> d = 1.5;
+    if (d != 1.5) return 53;
+    if (E::use() != 2) return 54;
+    if (in_template<int>() != (int)sizeof(long)) return 55;
+    Top<int> t = 0;
+    if (sizeof(t) != sizeof(long)) return 56;
+    return 42;
+}

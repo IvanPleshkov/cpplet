@@ -4850,6 +4850,112 @@ bool g_alias_tid_depth_cut = false;
 // an evaluated call must bind to — its instance is the picker's to
 // choose and materialise.
 namespace {
+// Same node shape: kind, spelling and children, recursively.
+bool same_shape(const Node& a, const Node& b) {
+    if (a.kind != b.kind || a.text != b.text || a.keyword_id != b.keyword_id
+        || a.punct_id != b.punct_id || a.children.size() != b.children.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        const Node* x = a.children[i].get();
+        const Node* y = b.children[i].get();
+        if (!x || !y) {
+            if (x != y) return false;
+            continue;
+        }
+        if (!same_shape(*x, *y)) return false;
+    }
+    return true;
+}
+
+// #1676 — the call operator of the closure behind the COPY `le` of an
+// immediately-invoked lambda that an alias expansion took out of its
+// definition, looked up by the closure tag from `def_scope` (the
+// alias's own scope, where `lower_lambdas` parked the closure; a use
+// site in another namespace cannot see it). Every specialization of the
+// alias has its own closure type ([temp.alias]); the ONE closure
+// `lower_lambdas` built from the pattern stands in for this copy's only
+// when the copy is that closure's lambda — nothing in it depended on
+// the alias's parameters, so substitution left the copy's parameters
+// and body exactly the operator's (an `auto` parameter excepted: the
+// closure spells it as its invented template parameter). Otherwise the
+// call stays unbound, as before: a closure built from `T{}` with the
+// template's `T` out of reach would bind a different `T` silently.
+const Declaration* iife_operator_at_definition(const Node& le,
+                                               const Scope* def_scope,
+                                               const SymbolTable& st) {
+    if (le.text.empty() || !def_scope || le.children.empty()
+        || !le.children[0] || le.children[0]->kind != NodeKind::CaptureList
+        || !le.children[0]->children.empty() || !le.children.back()) {
+        return nullptr;
+    }
+    LookupRequest req;
+    req.path = {le.text};
+    req.from_scope = const_cast<Scope*>(def_scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
+    const Declaration* cls = res.candidates.front();
+    if (!cls || cls->kind != DeclKind::Type || !cls->ast_node
+        || !is_closure_class_decl(*cls->ast_node) || !cls->introduced_scope) {
+        return nullptr;
+    }
+    const auto* hit =
+        cls->introduced_scope->find_direct(std::string_view("operator()"));
+    if (!hit || hit->size() != 1) return nullptr;
+    const Declaration* op = hit->front();
+    if (!op || op->kind != DeclKind::Function || !op->ast_node
+        || op->ast_node->kind != NodeKind::FuncDef
+        || op->ast_node->children.size() < 4) {
+        return nullptr;
+    }
+    const Node& fd = *op->ast_node;
+    // The lambda's parameter list, written return type and body.
+    const Node* params = nullptr;
+    const Node* written_ret = nullptr;
+    for (std::size_t i = 1; i + 1 < le.children.size(); ++i) {
+        if (le.children[i] && le.children[i]->kind == NodeKind::ParamList) {
+            params = le.children[i].get();
+            if (i + 2 < le.children.size()) {
+                written_ret = le.children[i + 1].get();
+            }
+            break;
+        }
+    }
+    if (!params || !fd.children[2]
+        || fd.children[2]->kind != NodeKind::ParamList
+        || params->children.size() != fd.children[2]->children.size()) {
+        return nullptr;
+    }
+    for (std::size_t i = 0; i < params->children.size(); ++i) {
+        const Node* p = params->children[i].get();
+        const Node* q = fd.children[2]->children[i].get();
+        if (!p || !q || p->kind != q->kind) return nullptr;
+        if (p->kind != NodeKind::ParamDecl || p->children.size() != q->children.size()) {
+            if (!same_shape(*p, *q)) return nullptr;
+            continue;
+        }
+        for (std::size_t k = 0; k < p->children.size(); ++k) {
+            const Node* x = p->children[k].get();
+            const Node* y = q->children[k].get();
+            if (!x || !y) {
+                if (x != y) return nullptr;
+                continue;
+            }
+            if (k == 0 && ast_helpers::is_auto_builtin(*x)) continue;
+            if (!same_shape(*x, *y)) return nullptr;
+        }
+    }
+    if (written_ret && written_ret->kind != NodeKind::RequiresClause
+        && (!fd.children[0] || !same_shape(*written_ret, *fd.children[0]))) {
+        return nullptr;
+    }
+    if (!fd.children.back() || !same_shape(*le.children.back(), *fd.children.back())) {
+        return nullptr;
+    }
+    return op;
+}
+
 void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
                               const SymbolTable& st, bool unevaluated) {
     // #1601 — a `sizeof` operand is unevaluated too ([expr.sizeof]/1).
@@ -4872,6 +4978,19 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // `operator()` (a niebloid, `inline constexpr F f{}`; ADL does not
     // apply to it, [basic.lookup.argdep]/3).
     const bool has_args = !n.children[1]->children.empty();
+    // #1676 — an immediately-invoked LAMBDA, `decltype([] { return
+    // h(0); }())`: no name, so the definition's answer is the closure
+    // the lambda was given (`lower_lambdas` parks it in the alias's
+    // namespace, where the copy's tag is looked up), whatever the
+    // arguments — a closure has one call operator.
+    if (const Node* le = ast_helpers::peel_parens(n.children[0].get());
+        le && le->kind == NodeKind::LambdaExpr) {
+        if (const Declaration* op = iife_operator_at_definition(*le, def_scope,
+                                                                 st)) {
+            n.resolved_decl = const_cast<Declaration*>(op);
+        }
+        return;
+    }
     Node& callee = *n.children[0];
     Node* name = &callee;
     if (callee.kind == NodeKind::TemplateId) {
