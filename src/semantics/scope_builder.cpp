@@ -3063,6 +3063,40 @@ bool function_specialization_matches(const Node& td, const Node& spec,
     return true;
 }
 
+// The redeclaration test for a FUNCTION-template explicit
+// specialisation: two `template <>` declarations of one primary declare
+// the same specialisation when their COMPLETED argument lists (written
+// arguments plus deduction's tail, as `function_specialization_matches`
+// fills them) name the same arguments ([temp.expl.spec]/1, [temp.spec]/4:
+// a function template specialisation is identified by its template and
+// its template arguments). Each argument is compared as a type, through
+// the alias normalisation the signature match uses, so `f<>(int)` and
+// `f<int>(int)` agree; anything the trees cannot prove equal stays two
+// entities (the old behaviour).
+bool function_specializations_name_same_entity(const Node* a_args,
+                                               const Node* b_args,
+                                               SymbolTable& st,
+                                               const Scope* scope) {
+    if (!a_args || !b_args
+        || a_args->kind != NodeKind::TemplateArgList
+        || b_args->kind != NodeKind::TemplateArgList
+        || a_args->children.size() != b_args->children.size()) {
+        return false;
+    }
+    static const std::vector<std::string_view> kNoNames;
+    for (std::size_t i = 0; i < a_args->children.size(); ++i) {
+        if (!a_args->children[i] || !b_args->children[i]) return false;
+        NodePtr a = deep_copy(*a_args->children[i]);
+        NodePtr b = deep_copy(*b_args->children[i]);
+        normalize_template_signature_type(a, st, scope);
+        normalize_template_signature_type(b, st, scope);
+        if (!spec_trees_equivalent(a.get(), b.get(), kNoNames, kNoNames)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // #2363: names/defaults may change between declarations; parameter
 // kinds, pack positions and the types of value parameters may not.
 bool template_parameter_lists_match(const Node& old, const Node& fresh,
@@ -3555,6 +3589,43 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     break;
                 }
             }
+            // Retain deduction's omitted tail in the source-owned list,
+            // so later specialization matching sees f<int>, not f<>.
+            if (spec_args && completed_function_args) {
+                Node& written = *const_cast<Node*>(spec_args);
+                for (std::size_t i = written.children.size();
+                     i < completed_function_args->children.size(); ++i) {
+                    written.children.push_back(
+                        std::move(completed_function_args->children[i]));
+                }
+            }
+            // The same rule for a FUNCTION specialisation: `template <>
+            // int f<int>(int);` followed by its definition is one entity
+            // too. Filed twice, the pick saw two matching specs, called
+            // it ambiguous and materialised `f<int>` from the PRIMARY's
+            // body, silently. The completed argument lists decide it.
+            if (dk == DeclKind::Function && primary && spec_args) {
+                const bool defines = spec_node.kind == NodeKind::FuncDef;
+                for (Declaration* prior : st.specializations_of(primary)) {
+                    if (!prior || prior->kind != DeclKind::Function
+                        || !prior->ast_node
+                        || (prior->ast_node->kind != NodeKind::FuncDef
+                            && prior->ast_node->kind != NodeKind::FuncDecl)
+                        || !function_specializations_name_same_entity(
+                               prior->specialization_args, spec_args, st,
+                               parent)) {
+                        continue;
+                    }
+                    const bool prior_defines =
+                        prior->ast_node->kind == NodeKind::FuncDef;
+                    if (!defines) return;
+                    if (prior_defines) continue;
+                    spec = prior;
+                    spec->ast_node = &spec_node;
+                    spec->introduced_scope = nullptr;
+                    break;
+                }
+            }
             if (!spec) {
                 spec = st.make_specialization(nm, dk, parent, &spec_node,
                                               primary);
@@ -3570,16 +3641,6 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     if (c->keyword_id == KeywordId::Consteval) {
                         spec->is_consteval = true;
                     }
-                }
-            }
-            // Retain deduction's omitted tail in the source-owned list,
-            // so later specialization matching sees f<int>, not f<>.
-            if (spec_args && completed_function_args) {
-                Node& written = *const_cast<Node*>(spec_args);
-                for (std::size_t i = written.children.size();
-                     i < completed_function_args->children.size(); ++i) {
-                    written.children.push_back(
-                        std::move(completed_function_args->children[i]));
                 }
             }
             spec->specialization_args = spec_args;
