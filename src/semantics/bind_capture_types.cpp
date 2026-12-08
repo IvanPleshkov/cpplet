@@ -1206,8 +1206,16 @@ const Declaration* find_outer_local(std::string_view name,
                     && scope_pred::is_function_local(s)) {
                     continue;   // declared after the lambda
                 }
+                // #1902 — a block scope also holds a NAMESPACE variable
+                // under a block-scope `extern` (or using-) declaration:
+                // the name is found here but the variable is no local,
+                // so it is not captured — and it still hides whatever
+                // the name means further out.
                 if (d->kind == DeclKind::Variable
-                    && (scope_pred::is_function_local(s)
+                    && ((scope_pred::is_function_local(s)
+                         && (!d->owning_scope
+                             || scope_pred::is_function_local(
+                                    d->owning_scope)))
                          // An enclosing closure class's capture field
                          // is the enclosing frame's copy of an outer
                          // local — a lambda nested in `operator()`

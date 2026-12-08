@@ -1817,6 +1817,61 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
     // initializer-less form is a pure declaration.
     const bool has_init = vd.children.size() >= 3 && vd.children[2];
     const bool is_pure_extern_decl = mod_extern && !has_init;
+    // #1902 — a BLOCK-scope `extern T g;` declares no object of its own:
+    // it names the variable `g` of the innermost enclosing namespace
+    // ([basic.link]/6; the block-scope entity "is a member of the
+    // innermost enclosing namespace"). Registering a fresh block-scope
+    // Declaration made it a local — a write through it never reached
+    // `::g`, a read trapped on an uninitialised slot, and a lambda or a
+    // coroutine saw one object or the other. Bind the block name to the
+    // namespace variable instead, exactly as a block-scope using-
+    // declaration does (`apply_using_directive`: the same Declaration
+    // re-registered under the local name, its position noted so a use
+    // BEFORE the `extern` still walks outward, #2612). When no such
+    // variable is declared yet (the definition follows the function),
+    // the `extern` declares it there, the way a namespace-scope
+    // `extern` would, and the later definition merges into it (#956
+    // below). The lowerer emits no slot for the statement (lower_stmt.cpp
+    // `DeclModifierList`).
+    if (is_pure_extern_decl && !mod_static && vd.kind == NodeKind::VarDecl
+        && name_slot.kind == NodeKind::NameRef && parent
+        && (parent->kind == ScopeKind::Block
+            || parent->kind == ScopeKind::Function)) {
+        Scope* ns = parent;
+        while (ns && ns->kind != ScopeKind::Global
+               && ns->kind != ScopeKind::Namespace) {
+            ns = ns->lambda_enclosing ? ns->lambda_enclosing : ns->parent;
+        }
+        if (ns) {
+            Declaration* target = nullptr;
+            if (const auto* bucket = ns->find_direct(nm)) {
+                for (Declaration* d : *bucket) {
+                    if (!d || d->kind != DeclKind::Variable) continue;
+                    if (!decl_visible_in_tu(d, vd.tu_index)) continue;
+                    target = d;
+                    break;
+                }
+            }
+            if (!target) {
+                target = st.make_declaration(nm, DeclKind::Variable, ns, &vd);
+                target->location = vd.start_loc;
+                target->is_extern_decl = true;
+            } else {
+                // #1779 — under `--program` this TU now declares the
+                // entity too, whichever TU's spelling the Declaration
+                // keeps (`int g = 1;` in one TU, `extern int g;` in a
+                // function of another).
+                st.note_tu_declares(ns, nm, &vd);
+            }
+            auto& slot = parent->by_name[nm];
+            if (std::find(slot.begin(), slot.end(), target) == slot.end()) {
+                slot.push_back(target);
+            }
+            parent->note_using_origin(target, nullptr, vd.tu_index,
+                                      vd.tu_order);
+            return;
+        }
+    }
     // [basic.link]/3.2 — under `--program` (`tu_index` is stamped only
     // when linking several TUs), a namespace-scope `const` / `constexpr`
     // variable that is neither `extern` nor `inline` nor a template is

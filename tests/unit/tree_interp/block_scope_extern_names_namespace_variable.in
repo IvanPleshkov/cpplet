@@ -1,0 +1,93 @@
+// #1902 — a block-scope `extern T g;` declares no object of its own: it
+// names the variable `g` of the innermost enclosing namespace
+// ([basic.link]/6). cpplet registered a fresh block-scope Declaration
+// and lowered it as a LOCAL slot, so a write through it never reached
+// `::g`, a read trapped on an uninitialised local, a lambda saw one
+// object or the other, a coroutine spilled the "local" into its frame,
+// and a reference returned through it was "a reference to a local".
+#include <coroutine>
+
+template<class T> struct Fn { T k; T operator()() const { return k; } };
+Fn<int> fg{40};
+int g = 1;
+int gv = 40;
+int& gr = gv;
+int arr[3] = {1, 2, 3};
+
+void write_it() { extern int g; g = 10; }
+int read_it() { extern int g; return g; }
+int via_lambda() { extern int g; auto l = []() { return g; }; g = 5; return l(); }
+// A `[&]` default capture does not capture it: it is no local.
+int via_ref_lambda() { extern int g; auto l = [&] { return g; }; g = 6; return l(); }
+int via_copy_lambda() { extern int g; auto l = [=] { return g; }; g = 9; return l(); }
+int refs() { extern int& gr; extern int gv; gr += 1; return gv + 1; }
+int& ret_ref() { extern int g; return g; }
+int before_after() {
+    if (g != 7) return 70;          // the namespace g, before the extern
+    extern int g;
+    g = 8;
+    return g;
+}
+int array_elem() { extern int arr[]; arr[1] = 20; return arr[0] + arr[1] + arr[2]; }
+int later_def();
+int ext_value();
+int nested() {
+    int r = 0;
+    { extern int ext; ext += 2; r = ext; }
+    return r;
+}
+namespace N {
+    int ng = 3;
+    int f() { extern int ng; ng += 1; return ng; }
+}
+template<class T> T tmpl() { extern int g; return static_cast<T>(g); }
+struct S {
+    int m() const { extern int g; return g * 2; }
+};
+struct Gen {
+    struct promise_type {
+        int v = 0;
+        Gen get_return_object() {
+            return Gen{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int x) { v = x; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+Gen co() { extern int g; co_yield g; }
+
+int main() {
+    {
+        extern Fn<int> fg;          // the issue's shape: a class-template type
+        fg.k = 42;
+        if (::fg.k != 42 || fg() != 42) return 50;
+    }
+    write_it();
+    if (g != 10) return 51;
+    if (read_it() != 10) return 52;
+    if (via_lambda() != 5) return 53;
+    if (via_ref_lambda() != 6) return 54;
+    if (via_copy_lambda() != 9) return 55;
+    if (refs() != 42) return 56;
+    ret_ref() = 7;
+    if (g != 7) return 57;
+    if (before_after() != 8 || g != 8) return 58;
+    if (array_elem() != 24 || arr[1] != 20) return 59;
+    if (later_def() != 42) return 60;           // defined after its use
+    if (nested() != 42 || ext_value() != 42) return 61;
+    if (N::f() != 4 || N::ng != 4) return 62;
+    if (tmpl<long>() != 8) return 63;
+    if (S{}.m() != 16) return 64;
+    Gen c = co();
+    if (c.h.promise().v != 8) return 65;
+    c.h.destroy();
+    return 42;
+}
+int later_def() { extern int late; return late; }
+int late = 42;
+int ext = 40;
+int ext_value() { return ext; }

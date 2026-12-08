@@ -163,6 +163,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             bool has_thread_local_kw = false;
             bool has_constexpr_kw = false;
             bool has_constinit_kw = false;
+            bool has_extern_kw = false;
             if (!n.children.empty()) {
                 for (std::size_t k = n.children.size(); k > 0; --k) {
                     if (n.children[k - 1]
@@ -177,7 +178,17 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     if (c->keyword_id == KeywordId::ThreadLocal) has_thread_local_kw = true;
                     if (c->keyword_id == KeywordId::Constexpr) has_constexpr_kw = true;
                     if (c->keyword_id == KeywordId::Constinit) has_constinit_kw = true;
+                    if (c->keyword_id == KeywordId::Extern) has_extern_kw = true;
                 }
+            }
+            // #1902 — a block-scope `extern T g;` names the namespace
+            // variable `g` ([basic.link]/6; scope_builder binds the block
+            // name to its Declaration): it declares no object here, so it
+            // gets no slot and no statement.
+            if (w && has_extern_kw && w->kind == NodeKind::VarDecl
+                && !(w->children.size() >= 3 && w->children[2])) {
+                out = make_node(IrKind::Block, n);
+                break;
             }
             if (w) {
                 // A function-scope `static`/`thread_local` object has

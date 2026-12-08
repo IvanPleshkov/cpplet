@@ -1,0 +1,18 @@
+// #1902 — a block-scope `extern T x;` names the namespace variable `x`
+// of the whole program ([basic.link]/6), wherever its definition is:
+// here `g_1902` is defined in the OTHER TU (tests/unit/program/
+// aux_1902_block_extern.cpp) and `h_1902` in this one, after its use
+// there. Each TU's block-scope `extern` must reach the one object; the
+// old lowering made it a local slot of the function.
+int bump_1902();
+int read_h_1902();
+int main() {
+    extern int g_1902;
+    if (bump_1902() != 41) return 50;
+    if (g_1902 != 41) return 51;
+    g_1902 = 5;
+    if (bump_1902() != 6) return 52;
+    if (read_h_1902() != 7) return 53;
+    return 42;
+}
+int h_1902 = 7;
