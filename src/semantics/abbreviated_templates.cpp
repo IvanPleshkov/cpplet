@@ -152,10 +152,40 @@ struct AbbrevHarvest {
                                 //   when no constrained-auto params.
 };
 
+// #2936 — a constructor is abbreviated exactly as a function is
+// ([dcl.fct]/22 names any function declaration with a placeholder
+// parameter): `S(auto x)` is `template<class __auto_0> S(__auto_0 x)`.
+// Its ParamList is children[1] (ast.h `CtorDef` / `CtorDecl`), not the
+// children[2] of a FuncDef / FuncDecl behind the return type.
+bool is_constructor(const Node& n) {
+    return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+}
+
+bool is_abbreviable(const Node& n) {
+    return n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl
+        || is_constructor(n);
+}
+
+// The constructor an `explicit` / `constexpr` DeclModifierList wraps,
+// else null. The parser spells `template<class T> explicit S(T)` as
+// TemplateDecl(DeclModifierList(explicit, CtorDef)), and only that
+// order lets the scope builder stamp `explicit` on the template's
+// Declaration — so an abbreviated constructor is wrapped modifiers and
+// all. (Functions keep the long-standing modifiers-outside shape: the
+// closure builders read a `static` call operator in that order.)
+Node* modified_constructor(Node& n) {
+    if (n.kind != NodeKind::DeclModifierList || n.children.empty()
+        || !n.children.back() || !is_constructor(*n.children.back())) {
+        return nullptr;
+    }
+    return n.children.back().get();
+}
+
 AbbrevHarvest harvest_auto_params(Node& fn, SynthNamePool& pool) {
     AbbrevHarvest out;
-    if (fn.children.size() < 3) return out;
-    Node& param_list = *fn.children[2];
+    const std::size_t params_idx = is_constructor(fn) ? 1 : 2;
+    if (fn.children.size() <= params_idx || !fn.children[params_idx]) return out;
+    Node& param_list = *fn.children[params_idx];
     if (param_list.kind != NodeKind::ParamList) return out;
     for (auto& pd_ptr : param_list.children) {
         Node& pd = *pd_ptr;
@@ -261,16 +291,17 @@ void extend_template_decl(Node& td,
     }
 }
 
-// One declaration's step: a FuncDef / FuncDecl with auto params in
-// `slot` is wrapped (the slot then owns the new TemplateDecl); a
-// TemplateDecl whose wrapped function has auto params is extended.
-// True when the declaration changed.
+// One declaration's step: a FuncDef / FuncDecl / CtorDef / CtorDecl
+// (or a modifier-wrapped constructor, `modified_constructor`) with auto
+// params in `slot` is wrapped (the slot then owns the new
+// TemplateDecl); a TemplateDecl whose wrapped function has auto params
+// is extended. True when the declaration changed.
 bool abbreviate_slot(NodePtr& slot, SynthNamePool& pool) {
     if (!slot) return false;
     Node& child = *slot;
-    if (child.kind == NodeKind::FuncDef
-        || child.kind == NodeKind::FuncDecl) {
-        AbbrevHarvest h = harvest_auto_params(child, pool);
+    Node* fn = is_abbreviable(child) ? &child : modified_constructor(child);
+    if (fn) {
+        AbbrevHarvest h = harvest_auto_params(*fn, pool);
         if (h.new_type_params.empty()) return false;
         NodePtr requires_clause = h.extra_constraint
             ? make_requires_clause(std::move(h.extra_constraint))
@@ -285,9 +316,10 @@ bool abbreviate_slot(NodePtr& slot, SynthNamePool& pool) {
         // The wrapped decl is the last child (handles optional
         // RequiresClause in the middle).
         Node& wrapped = *child.children.back();
-        if (wrapped.kind == NodeKind::FuncDef
-            || wrapped.kind == NodeKind::FuncDecl) {
-            AbbrevHarvest h = harvest_auto_params(wrapped, pool);
+        Node* inner = is_abbreviable(wrapped) ? &wrapped
+                                              : modified_constructor(wrapped);
+        if (inner) {
+            AbbrevHarvest h = harvest_auto_params(*inner, pool);
             if (h.new_type_params.empty()) return false;
             extend_template_decl(child, std::move(h.new_type_params),
                                  std::move(h.extra_constraint));
@@ -298,7 +330,7 @@ bool abbreviate_slot(NodePtr& slot, SynthNamePool& pool) {
 }
 
 // Walk the parent node, mutating its children in place. For each
-// FuncDef / FuncDecl with auto params, wrap it; for each
+// function or constructor with auto params, wrap it; for each
 // TemplateDecl with an auto-param wrapped decl, extend it. Recurses
 // into every child so nested namespaces / class bodies / blocks are
 // handled.

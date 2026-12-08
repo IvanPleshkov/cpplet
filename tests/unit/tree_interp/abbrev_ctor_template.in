@@ -1,0 +1,69 @@
+// #2936 — a constructor with a placeholder parameter is an abbreviated
+// constructor TEMPLATE ([dcl.fct]/22): `S(auto x)` is
+// `template<class T> S(T x)`. cpplet left it a non-template whose
+// parameter had the type `auto` (untyped in the body), and a pack-only
+// `P(auto...)` was never the default constructor.
+#include <vector>
+#include <concepts>
+#include <type_traits>
+
+struct P { int v = 0; P(auto... a) : v(42 + (int)sizeof...(a)) {} };
+struct Q { int v; Q(auto x) : v(x + 1) {} };
+struct S2 { int v; S2(bool) : v(-1) {} S2(auto* p) : v(*p) {} };
+struct S4 { int v; S4(auto x) : v((int)x) {} };
+struct S5 { int v; explicit S5(auto x) : v(x + 3) {} };
+struct S6 { int v; S6(const auto& a, auto&& b) : v(a * 10 + b) {} };
+struct S7 { int v; S7(std::integral auto) : v(1) {} S7(std::floating_point auto) : v(2) {} };
+template<class T> struct W { T v; W(auto x) : v((T)x + 1) {} };
+struct S9 { int v; template<class U> S9(U u, auto x) : v((int)u + (int)x) {} };
+struct S10 { int n; S10(auto... xs) : n((int)sizeof...(xs)) {} };
+struct B { int v; B(auto x) : v((int)x) {} };
+struct D : B { using B::B; };
+struct F { int v; F(auto x) : F() { v += (int)x; } F() : v(40) {} };
+template<class T> struct W2 { T v; W2(T t, auto x) : v(t + (T)x) {} };
+struct G { int v; G(auto) = delete; G(int x) : v(x) {} };
+
+int main() {
+    P p;                       // P(auto...) with an empty pack
+    if (p.v != 42) return 50;
+    P* h = new P;
+    int hv = h->v; delete h;
+    if (hv != 42) return 51;
+    Q q(5);
+    if (q.v != 6) return 52;
+    int x = 17;
+    S2 b = &x;                 // the template's exact match beats bool
+    if (b.v != 17) return 53;
+    std::vector<S4> vs;
+    vs.push_back(S4(40));
+    vs.emplace_back(2);
+    if (vs.size() != 2 || vs[0].v + vs[1].v != 42) return 54;
+    S5 e(4);
+    if (e.v != 7) return 55;
+    if (std::is_convertible_v<int, S5>) return 56;   // `explicit` kept
+    if (!std::is_constructible_v<S5, int>) return 57;
+    if (!std::is_convertible_v<int, Q>) return 58;
+    int y = 2;
+    S6 f(y, 1);
+    if (f.v != 21) return 59;
+    S7 g1(1), g2(1.5);
+    if (g1.v != 1 || g2.v != 2) return 60;
+    W<long> w(41);
+    if (w.v != 42) return 61;
+    S9 k(40, 2.0);             // invented parameter after a written one
+    if (k.v != 42) return 62;
+    S10 m0, m3(1, 'a', 2.0);
+    if (m0.n != 0 || m3.n != 3) return 63;
+    S10* hp = new S10(1, 2);
+    int hn = hp->n; delete hp;
+    if (hn != 2) return 64;
+    D d(42);                   // inherited abbreviated constructor
+    if (d.v != 42) return 65;
+    F fd(2);                   // delegating from an abbreviated constructor
+    if (fd.v != 42) return 66;
+    W2 w2(40, 2.0);            // CTAD through the abbreviated constructor
+    if (w2.v != 42) return 67;
+    G g(42);                   // a deleted abbreviated template loses the tie
+    if (g.v != 42) return 68;
+    return 42;
+}
