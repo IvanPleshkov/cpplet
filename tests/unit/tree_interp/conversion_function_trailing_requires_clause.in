@@ -1,0 +1,103 @@
+// #2530 -- a conversion function with a trailing requires-clause folds.
+// conversion-op-decl absorbed the cv-qualifier-seq, the ref-qualifier
+// and the exception specification but stopped at `requires`, so
+// `operator int() const requires (C) { ... }` stayed raw ClassBody
+// tokens, the class had no such conversion function, and `int i = w;`
+// silently stored the raw object (cpplet 50, g++ / clang++ 42).
+// Covered: a parenthesised clause, a concept-id, a conjunction,
+// constrained overloads told apart by the clause alone, `explicit`,
+// a pointer target with a ref-qualifier, `noexcept` before the clause,
+// `= delete` after it, a declaration with an out-of-line definition,
+// a member template, a requires-clause on ordinary member functions
+// next to them, and `!` on a class whose only conversion is
+// constrained.
+// Success = 42; failures from 50.
+template <class T> struct IsInt { static constexpr bool value = false; };
+template <> struct IsInt<int> { static constexpr bool value = true; };
+template <> struct IsInt<long> { static constexpr bool value = true; };
+template <class T> concept Integral = IsInt<T>::value;
+template <class T> concept Small = sizeof(T) < 100;
+
+template <class T> struct W {
+    operator int() const requires (sizeof(T) < 100) { return 7; }
+    operator long() const requires (!Small<T>) = delete;
+};
+template <class T> struct Two {
+    operator int() const requires (sizeof(T) == 1) { return 1; }
+    operator int() const requires (sizeof(T) != 1) { return 2; }
+};
+template <class T> struct C {
+    T v{};
+    operator long() const noexcept requires Small<T> && (sizeof(T) > 0) { return 11; }
+    explicit operator bool() const requires Small<T> { return true; }
+    operator const T*() const& requires Small<T> { return &v; }
+    int f() const requires Small<T> { return 5; }
+    int g() const requires (!Small<T>) = delete;
+    int h() const requires Small<T>;
+};
+template <class T> int C<T>::h() const requires Small<T> { return 6; }
+template <class T> struct D {
+    operator int() const requires Small<T>;
+};
+template <class T> D<T>::operator int() const requires Small<T> { return 9; }
+template <class T> struct R {
+    T v{};
+    operator T&() & requires Small<T> { return v; }
+    operator int() const && noexcept requires Small<T> { return 4; }
+};
+struct S {
+    template <class U> operator U() const requires Integral<U> { return U(3); }
+};
+// The `!` verdict of #2509 refuses to decide a class whose conversion
+// function carries a RequiresClause; before this fix that class body
+// held an unfolded `operator` name instead, and `!x` found no
+// conversion at all.
+template <class T> struct NB {
+    explicit operator bool() const requires Small<T> { return false; }
+};
+template <class T> struct NI {
+    operator int() const requires Small<T> { return 0; }
+};
+template <class T> bool negate(const T& t) { return !t; }
+template <class T> concept Negatable = requires(const T& t) { !t; };
+
+int main() {
+    W<char> w;
+    int i = w;
+    if (i != 7) return 50;                      // 50: the issue's shape
+    long wl = w;
+    if (wl != 7) return 51;                     // 51: deleted one constrained out
+    Two<char> a;
+    Two<int> b;
+    int ia = a, ib = b;
+    if (ia != 1) return 52;                     // 52: first of two by constraint
+    if (ib != 2) return 53;                     // 53: second of two by constraint
+    C<int> c;
+    long l = c;
+    if (l != 11) return 54;                     // 54: noexcept + conjunction
+    if (!static_cast<bool>(c)) return 55;       // 55: explicit operator bool
+    const int* p = c;
+    if (p != &c.v) return 56;                   // 56: pointer target, const&
+    if (c.f() != 5) return 57;                  // 57: constrained member function
+    if (c.h() != 6) return 58;                  // 58: out-of-line member function
+    D<char> d;
+    int id = d;
+    if (id != 9) return 59;                     // 59: out-of-line conversion
+    R<int> r;
+    int& ref = r;
+    ref = 9;
+    if (r.v != 9) return 60;                    // 60: reference target, &
+    int m = R<int>{};
+    if (m != 4) return 61;                      // 61: && + noexcept
+    S s;
+    int sa = s;
+    long sb = s;
+    if (sa != 3 || sb != 3) return 62;          // 62: member template
+    NB<int> nb;
+    if (!nb != true) return 63;                 // 63: `!` through explicit bool
+    NI<char> ni;
+    if (!ni != true) return 64;                 // 64: `!` through int
+    if (!negate(nb)) return 65;                 // 65: `!` in a template
+    if (!Negatable<NB<int>>) return 66;         // 66: `!` in a requires-expr
+    return 42;
+}
