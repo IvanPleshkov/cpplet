@@ -614,6 +614,33 @@ struct BodyRewriter {
             node = std::move(ma);
             return;
         }
+        // #1704 — `tf<int>` naming an outer member TEMPLATE: the
+        // receiver goes in front of the WHOLE template-id
+        // (`this->__this->tf<int>`), the shape `this->tf<int>` parses
+        // to. Reaching the head NameRef through the generic descent
+        // below built `TemplateId(this->__this->tf, <int>)`, a callee
+        // no member-call path resolves ("call target unresolved").
+        // The template arguments are rewritten as before.
+        if (node->kind == NodeKind::TemplateId && !node->children.empty()
+            && node->children[0]
+            && node->children[0]->kind == NodeKind::NameRef
+            && !node->children[0]->is_global_qualified
+            && is_outer_member(*node->children[0])) {
+            for (std::size_t i = 1; i < node->children.size(); ++i) {
+                rewrite(node->children[i]);
+            }
+            const Node& head = *node->children[0];
+            auto ma = std::make_unique<Node>();
+            ma->kind = NodeKind::MemberAccess;
+            ma->punct_id = star_this ? PunctuatorId::Dot
+                                      : PunctuatorId::Arrow;
+            ma->start_loc = node->start_loc;
+            ma->end_loc = node->end_loc;
+            ma->children.push_back(make_outer_obj(head));
+            ma->children.push_back(std::move(node));
+            node = std::move(ma);
+            return;
+        }
         // QualifiedName: skip rewrites — explicit `OtherCls::member`
         // doesn't go through this-capture.
         if (node->kind == NodeKind::QualifiedName) return;
