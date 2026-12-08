@@ -1,0 +1,25 @@
+// #2628 — `auto x = std::string("ab") + "c";` is the `std::string` the
+// selected `operator+(const basic_string&, const CharT*)` returns. The
+// `auto` pass typed the still-unpinned `+` by the built-in pointer
+// arithmetic rule as the literal's decayed `const char*`, and `x.size()`
+// was a member call on a pointer. Also with the literal on the left, a
+// `const char*` variable, and a function template's deduced return type.
+#include <string>
+
+template <class S> auto cat(S s, const char* p) { return s + p; }
+
+int main() {
+    auto x = std::string("ab") + "c";
+    if (x.size() != 3 || x != "abc") return 50;
+    auto y = "z" + std::string("ab");
+    if (y.size() != 3 || y != "zab") return 51;
+    const char* p = "de";
+    std::string s = "f";
+    auto u = s + p;
+    if (u != "fde") return 52;
+    auto v = p + s;
+    if (v != "def") return 53;
+    auto w = cat(std::string("g"), p);
+    if (w.size() != 3 || w != "gde") return 54;
+    return 42;
+}

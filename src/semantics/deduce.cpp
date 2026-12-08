@@ -6912,6 +6912,58 @@ NodePtr infer_type(const Node& expr,
                     || expr.punct_id == PunctuatorId::Minus) {
                     NodePtr lp = as_pointer(deep_copy(*l));
                     NodePtr rp = as_pointer(deep_copy(*r));
+                    // #2628 — [over.match.oper]/1-3: an operand of class
+                    // (or enumeration) type makes a user `operator+` /
+                    // `operator-` a candidate, and the built-in `ptr ± n`
+                    // reading is the answer only once none of them can be
+                    // selected. Answering the pointer operand's type for
+                    // an UNPINNED `Str{2} + p` committed `auto x` to
+                    // `const char*` before overload resolution pinned the
+                    // user `Str operator+(const Str&, const char*)` (the
+                    // `auto` pass runs first in the resolve chain, and a
+                    // deduced type is final) — `auto s = std::string("a")
+                    // + "b"; s.size()` was a member call on a pointer.
+                    // The proof is the one the comma arm uses: the
+                    // operator resolution's own candidate set, complete
+                    // and with nothing viable. A pinned operator never
+                    // reaches here (its return type answered above). A
+                    // DEPENDENT operand (`s + p` with `S s` in a template
+                    // pattern) is no proof either — the candidate set is
+                    // incomplete, so the pattern's `auto` stays open and
+                    // each instance deduces its own. An integral operand,
+                    // or one whose type is not provably a class or an
+                    // enumeration, keeps the built-in reading, as before.
+                    const Node* other = lp && !rp ? r.get()
+                                      : rp && !lp ? l.get() : nullptr;
+                    const Node* other_core = other
+                        ? peel_type_alias_chain(other, st, scope, registry)
+                        : nullptr;
+                    while (other_core
+                           && (other_core->kind == NodeKind::ReferenceType
+                               || other_core->kind == NodeKind::QualifiedType)
+                           && !other_core->children.empty())
+                        other_core = peel_type_alias_chain(
+                            other_core->children[0].get(), st, scope, registry);
+                    const bool other_may_select_user_op = other_core
+                        && (other_core->kind == NodeKind::TemplateId
+                            || tree_has_dependent_name_ref(*other_core)
+                            || ((other_core->kind == NodeKind::NameRef
+                                 || other_core->kind == NodeKind::QualifiedName)
+                                && (resolve_class_decl_for_type(
+                                        other_core, st, scope, registry)
+                                    || enum_decl_named_by_type(other_core))));
+                    if (other_may_select_user_op) {
+                        const OperatorCandidates cands = operator_candidates(
+                            st, std::vector<const Node*>{expr.children[0].get(),
+                                                         expr.children[1].get()},
+                            scope,
+                            expr.punct_id == PunctuatorId::Plus ? "operator+"
+                                                                : "operator-",
+                            registry);
+                        if (!cands.complete || cands.any_viable
+                            || (!scope && cands.any()))
+                            return nullptr;
+                    }
                     if (lp && rp) {
                         // ptr - ptr → std::ptrdiff_t, the target's
                         // `ptrdiff_type` (#2290: it was `int`).
