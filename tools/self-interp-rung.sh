@@ -151,6 +151,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/lexer/named_character_table_data.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
+             src/semantics/desugar_range_for.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp) ;;
 # The resolve segment: the scopes rung's TU set plus resolve_overloads's
@@ -195,6 +196,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/validate_member_access.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
+             src/semantics/desugar_range_for.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp) ;;
 # The instantiation segment: the resolve rung's TU set (its link closure
@@ -238,6 +240,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/validate_member_access.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
+             src/semantics/desugar_range_for.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp) ;;
 # The lowering segment (AST -> Tree IR): the instantiate rung's TU set
@@ -283,7 +286,8 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp
              src/semantics/builtin_kinds.cpp
-             src/semantics/ast_layout.cpp) ;;
+             src/semantics/ast_layout.cpp
+             src/semantics/desugar_range_for.cpp) ;;
 # The execution segment (Tree IR -> the CPS interpreter running a guest
 # program): the lower rung's TU set plus the interpreter, its operator
 # helpers and the default runtime host — the RUN block of run_pipeline.
@@ -334,7 +338,8 @@ execute) probe=$probes/execute_program.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp
              src/semantics/builtin_kinds.cpp
-             src/semantics/ast_layout.cpp) ;;
+             src/semantics/ast_layout.cpp
+             src/semantics/desugar_range_for.cpp) ;;
 *)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute|driver> [outdir]" >&2; exit 2 ;;
 esac
 
