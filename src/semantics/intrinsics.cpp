@@ -468,6 +468,30 @@ bool holds_unanswered_member_decltype(
             }
         }
     }
+    // A member alias of a class-template SPECIALISATION (`Arr<3>::NT`,
+    // `S<int>::A`): its target is written in the class's scope, where a
+    // `decltype` names the class's own members (`using A = decltype(a);`,
+    // `Id<decltype(n)>`). Read the way the key speller reads it (the
+    // primary substituted, the members qualified by the head —
+    // `decltype(Arr<3>::n)`), which is the member-through-class shape
+    // the first arm declines until the instance exists.
+    if (t.kind == NodeKind::QualifiedName && t.children.size() >= 2) {
+        bool through_template_id = false;
+        for (std::size_t i = 0; i + 1 < t.children.size(); ++i) {
+            if (t.children[i]
+                && t.children[i]->kind == NodeKind::TemplateId) {
+                through_template_id = true;
+            }
+        }
+        if (through_template_id && !contains_dependent_node(t)) {
+            if (NodePtr target = reduce_member_alias_for_key(t, st)) {
+                if (holds_unanswered_member_decltype(*target, st, scope, seen,
+                                                     depth + 1)) {
+                    return true;
+                }
+            }
+        }
+    }
     for (const auto& c : t.children) {
         if (c && holds_unanswered_member_decltype(*c, st, scope, seen,
                                                   depth)) {

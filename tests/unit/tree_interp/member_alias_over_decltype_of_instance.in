@@ -1,0 +1,39 @@
+// #2755 — a member alias of a class-template specialisation whose target
+// names the class's own member through `decltype` (`using NT = typename
+// Id<decltype(n)>::type;` in `Arr<N>`) denotes the type the
+// SPECIALISATION's member has ([temp.inst]/3; [dcl.type.decltype]/1.3:
+// `decltype(n)` of a `static constexpr int n` is `const int`). A trait
+// over it must not commit an answer before that instance exists:
+// `__is_same(Arr<3>::NT, const int)` was folded to false.
+template <class X> struct Id { using type = X; };
+template <int N> struct Arr {
+    static constexpr int n = N;
+    using NU = decltype(n);
+    using NT = typename Id<decltype(n)>::type;
+    using NV = Id<decltype(n)>;
+    using NP = const decltype(n)*;
+};
+template <int N> using NT_t = typename Arr<N>::NT;
+struct Plain {
+    static constexpr int n = 3;
+    using NT = typename Id<decltype(n)>::type;
+    using NV = Id<decltype(n)>;
+};
+template <class T> struct S { T a; using A = decltype(a); };
+static_assert(__is_same(Arr<5>::NT, const int));
+static_assert(!__is_same(Arr<5>::NV, Id<int>));
+int main() {
+    if (!__is_same(Arr<3>::NT, const int)) return 50;
+    if (!__is_same(Arr<3>::NV, Id<const int>)) return 51;
+    if (__is_same(Arr<3>::NV, Id<int>)) return 52;
+    if (!__is_same(NT_t<3>, const int)) return 53;
+    if (!__is_same(Arr<3>::NP, const int*)) return 54;
+    if (__is_same(Arr<3>::NT, int)) return 56;
+    if (!__is_same(Arr<3>::NU, const int)) return 57;
+    if (!__is_same(Plain::NT, const int)) return 58;
+    if (!__is_same(Plain::NV, Id<const int>)) return 59;
+    if (!__is_same(S<int>::A, int)) return 60;
+    if (!__is_same(S<long>::A, long)) return 61;
+    Arr<3>::NT k = 7;
+    return 35 + k;
+}
