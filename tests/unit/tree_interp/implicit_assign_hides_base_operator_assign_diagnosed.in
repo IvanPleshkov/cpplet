@@ -1,0 +1,11 @@
+// #2935 / #2839: D's implicitly-declared copy and move assignment hide
+// B's `operator=(int)` ([class.member.lookup]/4), and `int` does not
+// convert to `D`: `d = 3` is ill-formed (clang: "no viable overloaded
+// '='"). The hidden base operator used to run.
+struct B { int m = 0; B& operator=(int) { m = 99; return *this; } };
+struct D : B { int k = 0; };
+int main() {
+    D d;
+    d = 3;
+    return d.m == 99 ? 50 : 42;
+}

@@ -266,6 +266,33 @@ static Function* method_cloned_from(Class* cls, std::string_view name,
     return nullptr;
 }
 
+// #2935 — does the body of `cls` hold a using-declaration naming a
+// base's `operator=` (`using B::operator=;`)? Such a declaration is the
+// one way a base assignment operator joins the class's own lookup set
+// ([namespace.udecl]/4); the IR Class records no using-declarations,
+// so read them off the class body, as `count_member_using_decls` does
+// for the other names.
+static bool class_using_declares_assign(const Class* cls) {
+    if (!cls || !cls->ast_back) return false;
+    for (const auto& ch : cls->ast_back->children) {
+        if (!ch || ch->kind != NodeKind::ClassBody) continue;
+        for (const auto& d : ch->children) {
+            if (!d || d->kind != NodeKind::UsingDecl || d->children.empty()
+                || !d->children[0])
+                continue;
+            const Node& tgt = *d->children[0];
+            if (tgt.kind != NodeKind::QualifiedName || tgt.children.empty()
+                || !tgt.children.back())
+                continue;
+            const Node& leaf = *tgt.children.back();
+            if (leaf.kind == NodeKind::OperatorName
+                && leaf.punct_id == PunctuatorId::Assign)
+                return true;
+        }
+    }
+    return false;
+}
+
 // Value category of an assignment's RHS, as far as the AST can tell:
 // 2 = rvalue (prvalue or xvalue), 1 = lvalue, 0 = can't tell. The
 // callers use this to break ties between a `const T&` and a `T&&`
@@ -931,6 +958,26 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     target = find_method(recv_cls, op_name, ambig,
                                           operand_receiver_is_const(n),
                                           /*call_arg_count=*/1);
+                // #2935 — every class declares its own copy and move
+                // assignment ([class.copy.assign]/2, /4), so lookup of
+                // `operator=` stops at the receiver's class and a base
+                // `operator=` is a candidate only through a
+                // using-declaration ([class.member.lookup]/4,
+                // [namespace.udecl]/4). `find_method` walks the
+                // flattened method list, and a class whose implicit pair
+                // is trivial has no `operator=` Function of its own to
+                // hide the base's: `d = 3` with `D(int)` ran the hidden
+                // `B::operator=(int)` instead of `d.operator=(D(3))`, and
+                // `d = {}` ran it with a value-initialised `int`. The
+                // resolver leaves such a site unpinned (its member walk
+                // stops at the class too); the plain `Assign` arm then
+                // converts the operand to the class and assigns it.
+                if (target && op_name == "operator="
+                    && target->owning_class != recv_cls
+                    && !class_using_declares_assign(recv_cls)) {
+                    target = nullptr;
+                    ambig = false;
+                }
                 // `infer_type` has no case for a class-typed subscript
                 // whose `operator[]` the resolver didn't pin (`s[i]` on
                 // a `basic_string`), so `rhs_t` above stayed null, the

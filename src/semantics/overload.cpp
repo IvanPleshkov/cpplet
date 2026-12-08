@@ -14879,6 +14879,19 @@ const Declaration* try_member_operator(SymbolTable& st,
                     if (b && visited.insert(b).second) next.push_back(b);
                 }
             }
+            // #2935 / #2839 — every class DECLARES its own copy and move
+            // assignment operators, implicitly when the user does not
+            // ([class.copy.assign]/2, /4), so member lookup of
+            // `operator=` always stops at the receiver's class and hides
+            // every base `operator=` ([class.member.lookup]/4;
+            // [class.copy.assign]/8's note), the template included. Only
+            // a using-declaration brings a base's in (`class_own_member_
+            // set` above, [namespace.udecl]/4). An empty own set means the
+            // implicit copy / move assignment is the whole candidate set,
+            // which every later phase reads from an UNPINNED `=`: `d = 3`
+            // with `D(int)` is `d.operator=(D(3))`, `d = {}` assigns a
+            // value-initialised `D`. Walking on ran `B::operator=(int)`.
+            if (name == "operator=") break;
             level = std::move(next);
         }
     };

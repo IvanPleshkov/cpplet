@@ -1,0 +1,86 @@
+// #2935 (and #2839): every class declares its own copy and move
+// assignment operators, implicitly when the user does not
+// ([class.copy.assign]/2, /4), so member lookup of `operator=` stops at
+// the class and hides every base `operator=` ([class.member.lookup]/4,
+// [class.copy.assign]/8). Only a using-declaration brings a base's in
+// ([namespace.udecl]/4). `d = 3` with `D(int)` is `d.operator=(D(3))`,
+// and `d = {}` assigns a value-initialised `D`.
+int tmpl = 0, bint = 0, bcopy = 0;
+struct B {
+    int m = 0;
+    B& operator=(int) { ++bint; m = 99; return *this; }
+};
+struct D : B { int k = 0; D() = default; D(int x) { k = x; } };
+struct A : B { int k; };
+struct BT {
+    int m = 0;
+    template <class T> long operator=(const T&) { ++tmpl; return 8; }
+};
+struct DT : BT { int k = 0; };
+struct BC {
+    int m = 0;
+    BC& operator=(const BC& o) { ++bcopy; m = o.m; return *this; }
+    BC& operator=(int) { ++bint; m = 77; return *this; }
+};
+struct DC : BC { int k = 0; DC() = default; DC(int x) { k = x; } };
+struct Str {
+    int* p = nullptr;
+    Str() = default;
+    Str(const Str& o) : p(o.p) {}
+    Str& operator=(const Str& o) { p = o.p; return *this; }
+};
+struct DN : B { Str s; int k = 0; DN() = default; DN(int x) { k = x; } };
+template <class T> struct TD : B { T k{}; TD() = default; TD(int x) { k = x; } };
+struct DB : B { using B::operator=; int k = 0; };
+
+int main() {
+    // The issue's two shapes.
+    D d;
+    d = 3;
+    if (d.k != 3 || d.m != 0 || bint != 0) return 50;
+    A a{};
+    a.k = 5;
+    a = A{};
+    a = {};
+    if (a.k != 0 || a.m != 0 || bint != 0) return 51;
+    // #2839: a base operator= TEMPLATE is hidden too.
+    DT t, t2;
+    t2.m = 5;
+    t2.k = 6;
+    t = t2;
+    if (tmpl != 0 || t.m != 5 || t.k != 6) return 52;
+    t2.m = 7;
+    t = static_cast<DT&&>(t2);
+    if (tmpl != 0 || t.m != 7) return 53;
+    if (!__is_same(decltype(d = 3), D&)) return 54;
+    // A using-declaration brings the base's in; DB's own copy still
+    // takes a `DB` operand.
+    DB db, db2;
+    db = 3;
+    if (bint != 1 || db.m != 99) return 55;
+    db2.k = 4;
+    db = db2;
+    if (bint != 1 || db.m != 0 || db.k != 4) return 56;
+    // The base subobject is assigned by the base's COPY assignment.
+    DC c, c2;
+    c2.m = 11;
+    c2.k = 12;
+    c = c2;
+    if (bcopy != 1 || c.m != 11 || c.k != 12 || bint != 1) return 57;
+    c = 5;
+    if (bint != 1 || c.k != 5 || c.m != 0 || bcopy != 2) return 58;
+    // A non-trivial implicit assignment, and a class template.
+    DN n;
+    n = 8;
+    if (n.k != 8 || n.m != 0 || bint != 1) return 59;
+    TD<int> td;
+    td = 6;
+    if (td.k != 6 || td.m != 0 || bint != 1) return 60;
+    // The base's own operator still runs on a base operand.
+    B b;
+    b = 1;
+    if (bint != 2 || b.m != 99) return 61;
+    static_cast<B&>(d) = 2;
+    if (bint != 3 || d.m != 99) return 62;
+    return 42;
+}

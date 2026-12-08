@@ -3111,6 +3111,28 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
             if (!comparison) return nullptr;
             left_has_members = false;
         }
+        // #2935 / #2839 — `a = b` over a class whose OWN lookup set of
+        // `operator=` holds no declaration: every class declares its
+        // copy and move assignment ([class.copy.assign]/2, /4), so the
+        // implicit pair hides each base `operator=` and is the whole
+        // candidate set ([class.member.lookup]/4). The member call
+        // below would walk on into the bases (`decltype(d = d2)` read a
+        // base `template<class T> long operator=(const T&)`'s `long`).
+        // Declined: the implicit-assignment arm (`select_implicit_
+        // assignment`) answers `X&` where it can prove the pick, and an
+        // unproven one stays untyped rather than typed as a hidden base's.
+        if (binary && expr.punct_id == PunctuatorId::Assign) {
+            const Declaration* cls = class_decl_for_type(*lt, st, scope, registry);
+            if (cls && cls->introduced_scope
+                && cls->introduced_scope->kind == ScopeKind::Class) {
+                std::vector<Declaration*> own;
+                class_own_member_set(cls->introduced_scope, name, own);
+                bool declared = false;
+                for (const Declaration* d : own)
+                    if (d && d->kind == DeclKind::Function) declared = true;
+                if (!declared) return nullptr;
+            }
+        }
     }
     // No operand of class type and an ENUMERATION one: the non-member
     // ranking below sees every `operator@` as a call would, converting
