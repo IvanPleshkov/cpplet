@@ -1294,15 +1294,17 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // #127 — but only for a genuine Reference-typed rvalue;
             // `new int(a)` over a `const int& a` is an lvalue that
             // LValueToRValue already reads through.
-            if (init_ir->type
-                && init_ir->type->kind == TypeKind::Reference
-                && reference_rvalue_needs_deref(*init_ir)) {
-                auto deref = make_node(IrKind::UnaryOp, *init_expr);
-                deref->un_op = UnOp::Deref;
-                deref->type = init_ir->type->pointee;
-                deref->children.push_back(std::move(init_ir));
-                init_ir = to_rvalue(std::move(deref));
-            }
+            // #2409 — and so is a call returning `T&` that `to_rvalue`
+            // wrapped (`new T(std::forward<U>(u))` with `U = D*&`): its
+            // wrap already READ the referent, and the `Deref` that
+            // `reference_rvalue_needs_deref` asked for dereferenced the
+            // pointer VALUE (`D*` read as a `B*` slot's address: a
+            // misaligned read; `int` read as an address: a null deref).
+            // `referent_value` is the one reader that tells the two
+            // apart ([conv.lval]); it also gives the value its referent
+            // type, which the base adjustment of `B* <- D*` and the
+            // arithmetic conversion below then see.
+            init_ir = referent_value(std::move(init_ir));
             // #1834 #1862 — `new float(0.1)` / `new double(3)` / `new
             // bool(7)`: the heap object is initialised as the pointee
             // type, through the implicit arithmetic conversion's one
