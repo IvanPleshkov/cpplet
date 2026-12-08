@@ -11827,6 +11827,20 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     auto& functions = out.functions;
     functions = filter_functions(res, path.size() == 1 ? &callee : nullptr,
                                  &st.target_info());
+    // #1882 — a template-id names a TEMPLATE ([temp.names]/1), and a
+    // constructor is never found by name ([class.ctor.general]/1). Inside
+    // a member of an INSTANCE (`W<int>`) the instance's constructors are
+    // filed under the bare name `W`, so `W<double>(1.5)` — written, or
+    // deduced from `::W(1.5)` — found `W<int>`'s constructors and built a
+    // `W<int>`. Without them the call is the functional cast it is
+    // everywhere else: its class is the one the template-id names.
+    if (callee.kind == NodeKind::TemplateId) {
+        functions.erase(std::remove_if(functions.begin(), functions.end(),
+                                       [](const Declaration* d) {
+                                           return d && is_ctor_decl(*d);
+                                       }),
+                        functions.end());
+    }
 
     // Callable-object dispatch: if the callee is a Variable whose
     // type is a class with `operator()` in its scope, re-target the

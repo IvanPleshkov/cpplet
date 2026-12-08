@@ -188,9 +188,9 @@
         (MemInit
           (NameRef x -> x@11:5)
           (ArgList
-            (CallExpr -> A@12:5
-              (TemplateId -> A@12:5
-                (NameRef A -> A@12:5)
+            (CallExpr
+              (TemplateId
+                (NameRef A -> A@10:1)
                 (TemplateArgList
                   (BuiltinType int)))
               (ArgList)))))

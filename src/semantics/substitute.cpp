@@ -393,7 +393,12 @@ NodePtr walk(const Node& subtree,
         // reference inside the body doesn't expand to `Box<P><U>`.
         // Ctor / dtor name slots leave the NameRef's `resolved_decl`
         // unset, so they pass through unchanged.
-        if (!in_template_id_head && injected.synth_template_id) {
+        // #1882 — `::W` (a NameRef stamped `is_global_qualified`) is no
+        // injected-class-name: only the UNQUALIFIED name is injected
+        // ([temp.local]/1); the qualified one names the template, and
+        // CTAD decides its arguments.
+        if (!in_template_id_head && injected.synth_template_id
+            && !subtree.is_global_qualified) {
             // Pinned-decl path: covers the common case where the
             // resolver bound the NameRef to either the class type
             // Decl or one of its ctor Decls.
@@ -707,8 +712,14 @@ NodePtr walk(const Node& subtree,
                 && (i <= last || param->is_pack)
                 && param->kind == NodeKind::TemplateTemplateParam;
         }
+        // #1882 — nor is a QUALIFIED component (`ns::W`, the `W` after
+        // the first `::`) the injected-class-name: [temp.local]/1
+        // injects only the unqualified name, and `ns::W(1.5)` in
+        // `W<T>`'s own member is a CTAD context whose deduced
+        // `ns::W<double>` must not grow a second argument list.
         const bool child_in_id_head =
-            (subtree_is_template_id && i == 0) || template_template_argument;
+            (subtree_is_template_id && i == 0) || template_template_argument
+            || (subtree.kind == NodeKind::QualifiedName && i > 0);
         // [temp.local]/1: in a template-template argument the injected
         // name denotes the template, not the current specialization.
         const Node* child_argument_params = nullptr;
