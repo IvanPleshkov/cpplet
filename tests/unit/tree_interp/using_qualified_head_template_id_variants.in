@@ -1,0 +1,73 @@
+// #2134 — a using-declaration whose qualifier is a template-id with a
+// QUALIFIED head (`using ns::sel<A, Bq>::F;`) walked the primary
+// template instead of the specialisation the base was built from, so the
+// base overload set was dropped and `d3.F(A{})` silently reached nothing
+// (50; clang 42). The issue's own program is pinned by
+// using_qualified_template_base_overloads (6310119d); this file covers
+// the head spellings around it: a nested namespace, a `::`-rooted head,
+// a class-template derived class with a dependent argument, an EXPLICIT
+// specialisation, and a derived class in another namespace.
+
+struct A {};
+struct Bq {};
+
+namespace o { namespace ns {
+template<class... Ts> struct sel;
+template<> struct sel<> { int F() { return 100; } };
+template<class H, class... T> struct sel<H, T...> : sel<T...> {
+    using sel<T...>::F;
+    int F(H) { return (int)sizeof...(T); }
+};
+
+template<class T> struct box { int F(long) { return 1; } };
+template<> struct box<A> { int F(A) { return 2; } int F(Bq) { return 3; } };
+} }
+
+struct D3 : o::ns::sel<A, Bq> {
+    using o::ns::sel<A, Bq>::F;
+    int F(int) { return 9; }
+};
+struct D4 : ::o::ns::sel<A, Bq> {
+    using ::o::ns::sel<A, Bq>::F;
+    int F(int) { return 8; }
+};
+template<class U> struct D5 : o::ns::sel<A, U> {
+    using o::ns::sel<A, U>::F;
+    int F(int) { return 7; }
+};
+
+namespace user {
+struct D : o::ns::box<A> { using o::ns::box<A>::F; int F(int) { return 4; } };
+struct E : o::ns::box<Bq> { using o::ns::box<Bq>::F; int F(A) { return 5; } };
+}
+
+int main() {
+    D3 d3;
+    if (d3.F(A{}) != 1) return 50;
+    if (d3.F(Bq{}) != 0) return 51;
+    if (d3.F() != 100) return 52;
+    if (d3.F(1) != 9) return 53;
+
+    D4 d4;
+    if (d4.F(A{}) != 1) return 54;
+    if (d4.F(Bq{}) != 0) return 55;
+    if (d4.F() != 100) return 56;
+    if (d4.F(1) != 8) return 57;
+
+    D5<Bq> d5;
+    if (d5.F(A{}) != 1) return 58;
+    if (d5.F(Bq{}) != 0) return 59;
+    if (d5.F() != 100) return 60;
+    if (d5.F(1) != 7) return 61;
+
+    user::D d;
+    if (d.F(A{}) != 2) return 62;
+    if (d.F(Bq{}) != 3) return 63;
+    if (d.F(1) != 4) return 64;
+    user::E e;
+    if (e.F(1L) != 1) return 65;
+    if (e.F(A{}) != 5) return 66;
+    user::D* pd = &d;
+    if (pd->F(Bq{}) != 3) return 67;
+    return 42;
+}
