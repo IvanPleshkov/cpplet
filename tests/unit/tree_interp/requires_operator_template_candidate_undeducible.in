@@ -1,0 +1,45 @@
+// #1681 — a requires-expression `a <=> b` over a class with no `<=>`
+// is NOT satisfied merely because a free operator TEMPLATE of that name
+// is visible: `operator<=>(const pair<T1, T2>&, const pair<T1, T2>&)`
+// cannot deduce from an `OnlyLess` argument ([temp.deduct.call]/4 —
+// P's template-id must match the argument's class or one of its bases,
+// and a deduced parameter takes no user-defined conversion). The probe
+// read every visible operator template as "may accept", so inside a
+// namespace that declares one (std's pair) std::three_way_comparable
+// held for a class with only `<`, and a specialisation constrained on
+// it was picked. A template whose parameters can all take the operand
+// (`lib::pair` itself, `view<C>` beside a non-deduced second parameter)
+// still counts.
+struct OnlyLess { int v; };
+constexpr bool operator<(const OnlyLess& a, const OnlyLess& b) { return a.v < b.v; }
+namespace lib {
+template<class T1, class T2> struct pair { T1 first; T2 second; };
+template<class T1, class T2>
+constexpr int operator<=>(const pair<T1, T2>& x, const pair<T1, T2>& y) { return 0; }
+template<class C> struct view { const C* p; };
+template<class C> struct ident { using type = C; };
+template<class C>
+constexpr int operator-(view<C> a, typename ident<view<C>>::type b) { return 0; }
+template<class C>
+constexpr bool operator<(const pair<C, C>& a, const C* b) { return false; }
+template<class T> concept HasSp = requires(const T& a, const T& b) { a <=> b; };
+template<class T> concept HasSub = requires(const T& a, const T& b) { a - b; };
+template<class T> concept HasLess = requires(const T& a, const T& b) { a < b; };
+namespace detail {
+template<class T> struct sp { static constexpr int v = 1; };
+template<class T> requires HasSp<T> struct sp<T> { static constexpr int v = 2; };
+template<class T> struct sub { static constexpr int v = 1; };
+template<class T> requires HasSub<T> struct sub<T> { static constexpr int v = 2; };
+constexpr bool sp_only_less = HasSp<OnlyLess>;
+constexpr bool less_only_less = HasLess<OnlyLess>;
+}
+}
+int main() {
+    if (lib::detail::sp_only_less) return 50;
+    if (lib::detail::sp<OnlyLess>::v != 1) return 51;
+    if (lib::detail::sub<OnlyLess>::v != 1) return 52;
+    if (!lib::detail::less_only_less) return 53;
+    if (lib::detail::sp<lib::pair<int, int>>::v != 2) return 54;
+    if (lib::detail::sub<lib::view<char>>::v != 2) return 55;
+    return 42;
+}

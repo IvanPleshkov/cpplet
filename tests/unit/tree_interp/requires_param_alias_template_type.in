@@ -1,0 +1,41 @@
+// #2606 — a requires-expression parameter declared through an alias
+// template names the aliased type ([temp.alias]/2): `requires(const
+// rr_t<T>& a, ...)` with `T = L` declares `a` as `const L&`. The
+// substituted `rr_t<L>` was left unreduced, the requirement checks saw
+// an opaque template-id, and `a < b` read as satisfied for an `L` with
+// no `<` — so an overload or specialisation constrained on it stayed
+// selected. std::three_way_comparable is written this way
+// (`const remove_reference_t<T>&`).
+struct L { int v; };
+struct M { int v; bool operator<(const M& o) const { return v < o.v; } int get() const { return v; } };
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T; };
+template<class T> using rr_t = typename rr<T>::type;
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class A, class B> concept SameAs = same<A, B>::value;
+
+template<class T>
+concept HasLess = requires(const rr_t<T>& a, const rr_t<T>& b) { a < b; };
+template<class T>
+concept HasGet = requires(const rr_t<T>& a) { a.get(); };
+template<class T>
+concept GetIsInt = requires(const rr_t<T>& a) { { a.get() } -> SameAs<int>; };
+
+template<class T> struct pick { static constexpr int value = 1; };
+template<class T> requires HasLess<T> struct pick<T> { static constexpr int value = 2; };
+
+int main() {
+    if (!HasLess<int>) return 50;
+    if (HasLess<L>) return 51;
+    if (!HasLess<M>) return 52;
+    if (!HasLess<M&>) return 53;
+    if (HasLess<L&>) return 54;
+    if (HasGet<L>) return 55;
+    if (!HasGet<M&>) return 56;
+    if (!GetIsInt<M>) return 57;
+    if (pick<L>::value != 1) return 58;
+    if (pick<M>::value != 2) return 59;
+    if (pick<int>::value != 2) return 60;
+    return 42;
+}

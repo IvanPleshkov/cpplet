@@ -4912,7 +4912,41 @@ NodePtr infer_type(const Node& expr,
                             infer_through_auto_init(*d, st, scope)) {
                         return through_init;
                     }
-                    return deep_copy(*t);
+                    NodePtr out = deep_copy(*t);
+                    // #1681 — a variable DECLARED `decltype(e)`
+                    // (`const decltype(a <=> b) c = …;`) has the type
+                    // `decltype(e)` denotes ([dcl.type.decltype]/1);
+                    // the bare `DecltypeExpr` node is no type to an
+                    // operator's candidate set, which then saw no class
+                    // operand and left `c != 0` to the built-in `!=`
+                    // (an integer op on a `strong_ordering`, a trap).
+                    // Answered from the variable's own scope, as the
+                    // #2031 decltype-operand arm does; a cv / reference
+                    // wrapper is kept. Kept as written when no answer.
+                    if (d->kind == DeclKind::Variable && d->owning_scope) {
+                        NodePtr* slot = &out;
+                        while (*slot
+                               && ((*slot)->kind == NodeKind::QualifiedType
+                                   || (*slot)->kind == NodeKind::ReferenceType)
+                               && !(*slot)->children.empty()) {
+                            slot = &(*slot)->children[0];
+                        }
+                        if (*slot && (*slot)->kind == NodeKind::DecltypeExpr) {
+                            if (NodePtr denoted = infer_decltype_type(
+                                    **slot, st, d->owning_scope, registry)) {
+                                // A reference under a wrapper would
+                                // need [dcl.ref]/6 collapsing: kept.
+                                if (denoted->kind != NodeKind::DecltypeExpr
+                                    && !type_contains_auto_anchor(*denoted)
+                                    && (slot == &out
+                                        || denoted->kind
+                                               != NodeKind::ReferenceType)) {
+                                    *slot = std::move(denoted);
+                                }
+                            }
+                        }
+                    }
+                    return out;
                 }
                 // #2586 — a structured binding `resolve_auto_types` has
                 // not typed yet: its type is known as soon as its

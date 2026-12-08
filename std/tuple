@@ -315,14 +315,16 @@ constexpr bool operator==(const tuple<TTypes...>& t, const tuple<UTypes...>& u) 
 }
 // BLOCKED (#1681): [tuple.rel]/5 is the lexicographic synth-three-way
 // fold returning common_comparison_category_t<synth-three-way-result<
-// TTypes, UTypes>...>. Written that way it is blocked on cpplet: a
-// requires-expression parameter spelled through an alias template
-// (std::three_way_comparable's `const remove_reference_t<T>&`) is not
-// decided (#2606), and a decltype of a call to a deduced-return function
-// does not select a class-template specialization through a further
-// alias (#2607); <compare>'s three_way_comparable also needs
-// convertible_to from <concepts>, which it cannot reach (#2609). Kept as
-// a stub until those land.
+// TTypes, UTypes>...>. Written that way it is blocked on cpplet: the
+// fold's result type is an alias chain that bottoms out in a decltype
+// (compare_three_way_result), which overload resolution cannot type yet
+// inside an instance (#2607's family) — so `c != 0` on an element's
+// ordering and `(t <=> u) <= 0` on a partial_ordering result fall to
+// the built-in operator; a partial specialization whose constraint is
+// still undecided is selected; and <compare>'s three_way_comparable
+// needs convertible_to from <concepts>, which it cannot reach (#2609).
+// (#2606, the requires-parameter alias, is fixed.) Kept as a stub until
+// those land.
 template<class... Types1, class... Types2>
 constexpr auto operator<=>(const tuple<Types1...>&, const tuple<Types2...>&) { throw 0; }
 

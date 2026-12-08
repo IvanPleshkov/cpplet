@@ -661,6 +661,15 @@ Scope* synthesise_req_param_scope(const Node& re,
         if (name_n.kind != NodeKind::NameRef) return;
         SubstitutionResult sub = substitute(type_n, mapping, pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return;
+        // #2606 — [temp.alias]/2: an alias-template id NAMES the type it
+        // aliases, so `requires(const rr_t<T>& a)` with `T = L` declares
+        // `a` as a `const L&`. Left as the substituted `rr_t<L>`, the
+        // operand readers below saw an opaque template-id, no class
+        // whose operators they could check, and the requirement `a < b`
+        // read as satisfied for an `L` without `<`. Reduced in place the
+        // way a written declaration's type reads (anything not fully
+        // reducible stays byte-identical).
+        reduce_inferred_alias_ids(sub.tree, st);
         Declaration* pd = st.make_declaration(name_n.text, DeclKind::Variable,
                                                 get_synth(), ast_node);
         pd->synthesized_type = std::move(sub.tree);
@@ -1300,15 +1309,52 @@ ConstraintResult eval_requires_expr(const Node& re,
                     }
                     return false;
                 };
+                // #1681 — a function TEMPLATE's parameter that can never
+                // take an object of `cls`: `const pair<T1, T2>&`, a
+                // class template's id whose arguments name the
+                // template's own parameters. Deduction from a `cls`
+                // argument fails there ([temp.deduct.call]/4: P's
+                // template-id must match the argument's class or, /4.3,
+                // one of its bases), and a deduced parameter takes no
+                // user-defined conversion — so a class with no bases
+                // that is no specialization reaches it in no way. Any
+                // other shape (`T`, an alias template, a non-dependent
+                // id, which converts like a non-template's) may.
+                auto template_param_rejects = [&](const Node* pt,
+                                                  const Declaration* d,
+                                                  const Declaration* cls) {
+                    const Node* b = peel_ref_cv(pt);
+                    if (!b || b->kind != NodeKind::TemplateId
+                        || b->children.size() < 2 || !b->children[1]
+                        || !cls->bases.empty() || cls->is_specialization
+                        || cls->specialization_of) {
+                        return false;
+                    }
+                    std::function<bool(const Node&)> dependent =
+                        [&](const Node& n) -> bool {
+                        if (n.is_dependent) return true;
+                        for (const auto& c : n.children) {
+                            if (c && dependent(*c)) return true;
+                        }
+                        return false;
+                    };
+                    if (!dependent(*b->children[1])) return false;
+                    const Declaration* head = resolve_class_decl_for_concept(
+                        *b, st, d->owning_scope);
+                    return head && head != cls && head->kind == DeclKind::Type
+                        && head->is_template && head->ast_node
+                        && head->ast_node->kind != NodeKind::UsingAliasDecl;
+                };
                 // A free `operator<op>` on the scope chain that could
                 // take `cls` on either side.
                 auto free_operator_may_accept = [&](const Scope* from,
-                                                    const Declaration* cls) {
+                                                    const Declaration* cls,
+                                                    bool both_sides) {
                     auto bucket_may_accept =
                         [&](const std::vector<Declaration*>* hit) {
                         if (!hit) return false;
                         for (const Declaration* d : *hit) {
-                            if (!d || !d->ast_node || d->is_template) return true;
+                            if (!d || !d->ast_node) return true;
                             const Node& fn = *d->ast_node;
                             const Node* pl = nullptr;
                             for (const auto& ch : fn.children) {
@@ -1318,13 +1364,43 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 }
                             }
                             if (!pl) return true;
+                            // A template is viable only where EVERY
+                            // parameter deduces: with `cls` on both
+                            // sides one rejecting parameter rules it
+                            // out; with `cls` on one side (either, for
+                            // a rewritten comparison) one parameter
+                            // that may take it keeps it.
+                            bool tmpl_take = false, tmpl_reject = false;
                             for (const auto& pd : pl->children) {
                                 if (!pd || pd->kind != NodeKind::ParamDecl
                                     || pd->children.empty()
                                     || !pd->children[0]) return true;
+                                if (d->is_template) {
+                                    const Node* pb =
+                                        peel_ref_cv(pd->children[0].get());
+                                    const bool no_object = pb
+                                        && ((pb->kind == NodeKind::BuiltinType
+                                             && pb->keyword_id != KeywordId::Auto)
+                                            || pb->kind == NodeKind::PointerType
+                                            || pb->kind == NodeKind::ArrayType
+                                            || pb->kind == NodeKind::MemberPointerType
+                                            || pb->kind == NodeKind::FunctionType);
+                                    if (no_object
+                                        || template_param_rejects(
+                                               pd->children[0].get(), d, cls)) {
+                                        tmpl_reject = true;
+                                    } else {
+                                        tmpl_take = true;
+                                    }
+                                    continue;
+                                }
                                 if (param_may_take(pd->children[0].get(), cls)) {
                                     return true;
                                 }
+                            }
+                            if (d->is_template && tmpl_take
+                                && !(both_sides && tmpl_reject)) {
+                                return true;
                             }
                         }
                         return false;
@@ -1551,13 +1627,13 @@ ConstraintResult eval_requires_expr(const Node& re,
                         }
                     }
                     if (hidden) { none_for_any_key = false; break; }
-                    if (free_operator_may_accept(eval_scope, cls)) { none_for_any_key = false; break; }
+                    if (free_operator_may_accept(eval_scope, cls, op_cls[0] == op_cls[1])) { none_for_any_key = false; break; }
                     // ADL leg. [basic.lookup.argdep]/4 ignores
                     // using-directives in an associated namespace, but
                     // free_operator_may_accept follows them: that can only
                     // read "may accept" where clang says unsatisfied
                     // (permissive), never reject a valid program.
-                    if (free_operator_may_accept(cls->owning_scope, cls)) { none_for_any_key = false; break; }
+                    if (free_operator_may_accept(cls->owning_scope, cls, op_cls[0] == op_cls[1])) { none_for_any_key = false; break; }
                     // r2 — ADL also searches the namespaces associated
                     // with the OTHER operand ([basic.lookup.argdep]/2):
                     // `nb::operator-(na::A, nb::B)` is found for
@@ -1574,7 +1650,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                             req_undecided = true;
                         } else if (oc != cls
                                    && free_operator_may_accept(oc->owning_scope,
-                                                               cls)) {
+                                                               cls, false)) {
                             other_may = true;
                         }
                     }
