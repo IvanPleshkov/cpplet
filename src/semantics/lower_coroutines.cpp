@@ -1,6 +1,8 @@
 #include "semantics/coroutine_frame_layout.h"
 #include "semantics/lower_coroutines.h"
 
+#include <algorithm>
+#include <cctype>
 #include <climits>
 #include <functional>
 #include <unordered_map>
@@ -10,9 +12,11 @@
 #include "parser/rule_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
+#include "semantics/scope_builder.h"
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
@@ -2504,6 +2508,74 @@ void rewrite_param_refs(SymbolTable& st, Node& node,
     }
 }
 
+// #738 — a call through a class object the coroutine owns: `f(i)` with
+// `F f` a parameter, or `t(4)` with `t` a local, is pinned by the
+// resolver ON ITS NAME to the class's `operator()` ([over.call.object]),
+// so the name no longer says which variable it is — the lowering finds
+// it by name lookup at the call (lower_call.cpp
+// `find_unqualified_receiver`). In the resume function that variable is
+// a frame member: the name is either not declared there (a parameter:
+// the call lost its object) or declares the unconstructed stand-in
+// `expose_user_locals` gives a local. So before the body moves, each
+// such call is spelled the way `f.operator()(i)` resolves —
+// `(MemberAccess . (NameRef f -> f) (NameRef operator() -> op))` — by
+// the same lookup the lowering does, run at the call's scope; the
+// parameter / local rewrites then turn `f` into its frame member like
+// any other use. Only a variable of this function (its parameters and
+// block-scope locals) is touched.
+void spell_object_calls_as_member_calls(SymbolTable& st, Node& n, Scope* scope,
+                                        const Scope* func_scope) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    if (Scope* own = st.scope_for(&n)) scope = own;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef && scope) {
+        Node& callee = *n.children[0];
+        const Declaration* op = callee.resolved_decl;
+        // `operator()`, or an instance of a member template of it
+        // (`operator()<int>`, a generic lambda's) — only a member
+        // function can have that name.
+        std::string_view op_name = op ? std::string_view(op->name) : std::string_view{};
+        if (const auto colons = op_name.rfind("::"); colons != std::string_view::npos)
+            op_name = op_name.substr(colons + 2);
+        if (op && op->kind == DeclKind::Function
+            && op_name.substr(0, 10) == "operator()") {
+            LookupRequest req;
+            req.path = {callee.text};
+            req.from_scope = scope;
+            req.kind = LookupKind::Ordinary;
+            req.tu = callee.tu_index;
+            const LookupResult res = lookup_visible_at(st, req, callee.tu_order);
+            const Declaration* var = nullptr;
+            for (const Declaration* d : res.candidates)
+                if (d && d->kind == DeclKind::Variable) { var = d; break; }
+            bool own = false;
+            for (const Scope* s = var ? var->owning_scope : nullptr; s; s = s->parent) {
+                if (s == func_scope) { own = true; break; }
+                if (s->kind != ScopeKind::Block) break;
+            }
+            if (own) {
+                NodePtr object = std::move(n.children[0]);
+                object->resolved_decl = var;
+                auto member = make_name_ref("operator()", *object);
+                member->resolved_decl = op;
+                auto access = make_node(NodeKind::MemberAccess, *object);
+                access->punct_id = PunctuatorId::Dot;
+                access->children.push_back(std::move(object));
+                access->children.push_back(std::move(member));
+                n.children[0] = std::move(access);
+            }
+        }
+    }
+    for (auto& c : n.children)
+        if (c) spell_object_calls_as_member_calls(st, *c, scope, func_scope);
+}
+
 // Resolve the promise class's Declaration from the function's
 // promise_type_node (a QualifiedName(R, promise_type)). Used to
 // look up promise methods' return types for awaiter spilling.
@@ -2598,10 +2670,32 @@ Scope* frame_class_scope(Scope* parent_scope, std::string_view class_name) {
 // `synth_coroutine_frames` (pre-scope) and `process_funcdef` (post-
 // resolve) derive it independently and MUST agree — the second finds
 // what the first spliced purely by name.
+//
+// #738 — a function-template INSTANCE is named by its registry key
+// (`tg<int>`, `tg<const char*>`), which is no identifier: such a name is
+// spelled with every character outside [A-Za-z0-9] as `_` and two hex
+// digits (`tg_3cint_3e`). One-to-one, so two instances never share a
+// frame class; a plain name stays as written.
 std::string coro_synth_key(std::string_view owner_class,
                              std::string_view fn_name) {
-    if (owner_class.empty()) return std::string(fn_name);
-    return std::string(owner_class) + "_" + std::string(fn_name);
+    std::string fn;
+    const bool plain = std::all_of(fn_name.begin(), fn_name.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    });
+    if (plain) {
+        fn = std::string(fn_name);
+    } else {
+        static const char hex[] = "0123456789abcdef";
+        for (char c : fn_name) {
+            const auto u = static_cast<unsigned char>(c);
+            if (std::isalnum(u)) { fn += c; continue; }
+            fn += '_';
+            fn += hex[u >> 4];
+            fn += hex[u & 15];
+        }
+    }
+    if (owner_class.empty()) return fn;
+    return std::string(owner_class) + "_" + fn;
 }
 
 // The enclosing class name for a member function's scope, empty for a
@@ -3178,7 +3272,12 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
     return out;
 }
 
-void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
+// `synth_key`, when given, names the frame class and resume function
+// instead of the key `coro_synth_key` derives from the function's name
+// (#738: two overloaded function templates can have instances of one
+// name, `over<int>`).
+void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
+                     std::string_view given_key = {}) {
     if (fd.children.size() < 4) return;
     Scope* func_scope = st.scope_for(&fd);
     if (!func_scope || !func_scope->parent) return;
@@ -3204,8 +3303,9 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
 
     // Names from the synth-frames pre-scope pass.
     std::string_view owner_class = owner_class_of(func_scope);
-    std::string synth_key = coro_synth_key(owner_class,
-                                             fd.children[1]->text);
+    std::string synth_key = given_key.empty()
+        ? coro_synth_key(owner_class, fd.children[1]->text)
+        : std::string(given_key);
     std::string_view frame_class_name =
         st.intern("__CoroFrame_" + synth_key);
     std::string_view resume_fn_name = st.intern("__" + synth_key + "_resume");
@@ -3290,6 +3390,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     // first, claim 1 for initial_suspend, walk the body so it claims
     // 2..M, then claim M+1 for final_suspend.
     NodePtr user_body = std::move(fd.children[3]);
+    spell_object_calls_as_member_calls(st, *user_body, func_scope, func_scope);
     co_await_counter = 0;
     int initial_state = ++co_await_counter;   // 1
     // Tier 4 — flatten control-flow that carries suspends. Each
@@ -3425,6 +3526,137 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     fn_decl->is_coroutine = false;  // rewrite consumed it
 }
 
+NodePtr build_frame_class(SymbolTable& st, const Node& fd,
+                            std::string_view class_name,
+                            const Node& return_type,
+                            std::string_view owner_class);
+NodePtr build_resume_fn(const Node& fd, std::string_view fn_name,
+                          std::string_view frame_class_name);
+
+// #738 — a coroutine FUNCTION TEMPLATE. `synth_coroutine_frames` runs
+// before any instance exists and leaves a TemplateDecl alone (its
+// parameter types are dependent), and the walk above sees only the main
+// tree, so an instance's body kept its `co_yield` / `co_await` /
+// `co_return` (a Placeholder at run time). Each instance of a free
+// function template whose body is a coroutine gets here what the
+// pre-scope pass gives an ordinary coroutine: a frame class and a resume
+// function built from the instance's own (substituted) signature, named
+// from its key (`coro_synth_key`), registered in the scope the instance's
+// declaration lives in (`register_declaration`) and spliced into the
+// translation unit right after the template, so the lowerer collects them
+// as ordinary definitions; then `process_funcdef` lowers the instance as
+// it lowers any coroutine. Not handled yet: a member function template of
+// a class (its resume function must be a member of that class), a
+// coroutine lambda, a function template whose instance has no name node.
+void lower_coroutine_template_instances(SymbolTable& st, Node& root,
+                                        Diagnostics& diag) {
+    const InstanceRegistry* registry = st.instance_registry();
+    if (!registry) return;
+    // Where the translation unit holds each function template, in tree
+    // order: the frame class and resume function of an instance go right
+    // after it, in the same namespace body, so they are named like any
+    // declaration there. Built on the first coroutine instance.
+    struct Held { const Node* pattern; Node* body; std::size_t index; };
+    std::vector<Held> held;
+    bool indexed = false;
+    std::function<void(Node&)> index = [&](Node& n) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            Node* c = n.children[i].get();
+            if (!c) continue;
+            if (c->kind == NodeKind::TemplateDecl && !c->children.empty()
+                && c->children.back()
+                && c->children.back()->kind == NodeKind::FuncDef) {
+                held.push_back({c->children.back().get(), &n, i});
+            } else if (c->kind == NodeKind::NamespaceDecl) {
+                for (auto& nc : c->children)
+                    if (nc && nc->kind == NodeKind::NamespaceBody) index(*nc);
+            }
+        }
+    };
+    // Splices made per holder, so an index taken before them still lands
+    // after its template.
+    std::unordered_map<Node*, std::vector<std::pair<std::size_t, NodePtr>>> splices;
+    const std::size_t n_entries = registry->entries().size();
+    for (std::size_t k = 0; k < n_entries; ++k) {
+        Instance* inst = registry->entries()[k].get();
+        if (!inst || inst->pruned || inst->superseded_closure_decoy || !inst->tree
+            || !inst->decl)
+            continue;
+        Node& fd = *inst->tree;
+        Declaration* fn_decl = inst->decl;
+        if (fd.kind != NodeKind::FuncDef || fd.children.size() < 4
+            || !fd.children[1] || fd.children[1]->kind != NodeKind::NameRef)
+            continue;
+        if (fn_decl->kind != DeclKind::Function || !fn_decl->is_coroutine
+            || fn_decl->ast_node != &fd)
+            continue;
+        Scope* func_scope = st.scope_for(&fd);
+        if (!func_scope || !func_scope->parent) continue;
+        Scope* parent_scope = func_scope->parent;
+        if (parent_scope->kind == ScopeKind::Class) continue;
+        // The template the instance came from — a TemplateDecl of the
+        // same scope whose function's name the instance's key extends
+        // with `<…>` — and where it is held.
+        if (!indexed) { index(root); indexed = true; }
+        Node* at = nullptr;
+        std::size_t at_index = 0;
+        for (const Held& h : held) {
+            const Node* pat = h.pattern;
+            if (pat->children.size() < 2 || !pat->children[1]
+                || pat->children[1]->kind != NodeKind::NameRef)
+                continue;
+            const Scope* pat_scope = st.scope_for(pat);
+            const Scope* pat_parent = pat_scope ? pat_scope->parent : nullptr;
+            while (pat_parent && pat_parent->kind == ScopeKind::TemplateParams)
+                pat_parent = pat_parent->parent;
+            if (pat_parent != parent_scope) continue;
+            std::string_view inst_name = fd.children[1]->text;
+            std::string_view pat_name = pat->children[1]->text;
+            if (inst_name.size() <= pat_name.size()
+                || inst_name.substr(0, pat_name.size()) != pat_name
+                || inst_name[pat_name.size()] != '<')
+                continue;
+            at = h.body;
+            at_index = h.index;
+            break;
+        }
+        if (!at) continue;
+        // Instances of two overloaded templates can share a key
+        // (`over<int>` of `over(T)` and of `over(T, T)`): the second
+        // takes the first free `_2`, `_3` … suffix.
+        const std::string base_key = coro_synth_key({}, fd.children[1]->text);
+        std::string key = base_key;
+        for (int n = 2; parent_scope->find_direct(st.intern("__CoroFrame_" + key)); ++n)
+            key = base_key + "_" + std::to_string(n);
+        std::string_view class_name = st.intern("__CoroFrame_" + key);
+        std::string_view resume_name = st.intern("__" + key + "_resume");
+        NodePtr frame = build_frame_class(st, fd, class_name, *fd.children[0], {});
+        NodePtr resume = build_resume_fn(fd, resume_name, class_name);
+        register_declaration(st, *frame, parent_scope);
+        register_declaration(st, *resume, parent_scope);
+        auto& list = splices[at];
+        list.emplace_back(at_index, std::move(frame));
+        list.emplace_back(at_index, std::move(resume));
+        process_funcdef(st, fd, diag, key);
+    }
+    for (auto& [at, list] : splices) {
+        // Insert back to front so earlier indices stay valid; nodes of
+        // one template keep their order (frame class, resume function).
+        std::stable_sort(list.begin(), list.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::size_t i = 0;
+        while (i < list.size()) {
+            std::size_t j = i;
+            while (j < list.size() && list[j].first == list[i].first) ++j;
+            const std::size_t pos = list[i].first + 1;
+            for (std::size_t m = j; m-- > i;)
+                at->children.insert(at->children.begin() + static_cast<std::ptrdiff_t>(pos),
+                                    std::move(list[m].second));
+            i = j;
+        }
+    }
+}
+
 void walk(SymbolTable& st, Node& n, Diagnostics& diag) {
     switch (n.kind) {
         case NodeKind::FuncDef:
@@ -3444,6 +3676,7 @@ void walk(SymbolTable& st, Node& n, Diagnostics& diag) {
 
 void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag) {
     walk(st, root, diag);
+    lower_coroutine_template_instances(st, root, diag);
 }
 
 // ============================================================

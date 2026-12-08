@@ -1,0 +1,49 @@
+// #738 — coroutine function templates, the task shape: `co_await` and
+// `co_return <value>` in an instance; a template declared first and
+// defined later; two OVERLOADED templates whose instances share one key
+// (`over<int>` of `over(T)` and of `over(T, T)`, each with a frame of its
+// own); an exception escaping an instance's body reaching
+// `unhandled_exception()`. The promise has a user default constructor so
+// it is never built from the parameter copies ([dcl.fct.def.coroutine]/5).
+#include <coroutine>
+struct Task {
+  struct promise_type {
+    int value = 0;
+    int caught = 0;
+    promise_type() {}
+    Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(int v) { value = v; }
+    void unhandled_exception() { caught = 1; }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+struct Aw {
+  int v;
+  bool await_ready() { return false; }
+  void await_suspend(std::coroutine_handle<>) {}
+  int await_resume() { return v; }
+};
+// Declared first, defined later.
+template <class T> Task later(T a);
+// Overloads of one name.
+template <class T> Task over(T a) { int x = co_await Aw{(int)a}; co_return x + 1; }
+template <class T> Task over(T a, T b) { int x = co_await Aw{(int)(a + b)}; co_return x + 2; }
+template <class T> Task thrower(T a) { if (a > 0) throw 1; co_return 5; }
+template <class T> Task later(T a) { co_return (int)a * 2; }
+int run(Task t) {
+  while (!t.h.done()) t.h.resume();
+  int v = t.h.promise().caught ? -1 : t.h.promise().value;
+  t.h.destroy();
+  return v;
+}
+int main() {
+  if (run(later(4)) != 8) return 50;
+  if (run(over(3)) != 4) return 51;
+  if (run(over(3, 4)) != 9) return 52;
+  if (run(thrower(1)) != -1) return 53;
+  if (run(thrower(0)) != 5) return 54;
+  if (run(over(2.5)) != 3) return 55;
+  return 42;
+}

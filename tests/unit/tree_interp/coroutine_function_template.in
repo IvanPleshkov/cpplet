@@ -1,0 +1,153 @@
+// #738 — a coroutine FUNCTION TEMPLATE: every instance is a coroutine of
+// its own, with its own frame (the frame class and resume function are
+// built per instance, from its substituted signature). Before: the
+// instances kept their `co_yield` (Placeholder at run time). Covered: the
+// issue's `apply(lim, f)` with a lambda, two instances of one template
+// stepped alternately, explicit template arguments, a template in a
+// namespace with a non-type parameter, a class-type parameter and local
+// destroyed with the coroutine, a template coroutine driving another, and
+// a template coroutine returning a class-template generator.
+// Also [over.call.object] inside a coroutine body: `f(i)` through a
+// by-value functor PARAMETER (a lambda, a generic lambda, a class with a
+// member-template `operator()`) and `t(4)` through a functor LOCAL call
+// the object in the frame (before: the call lost its object, or used an
+// unconstructed stand-in), in a template and in a plain coroutine.
+#include <coroutine>
+
+int dtors = 0;
+
+struct Gen {
+  struct promise_type {
+    long current = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(long v) { current = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  Gen(std::coroutine_handle<promise_type> h) : h(h) {}
+  Gen(Gen&& o) : h(o.h) { o.h = {}; }
+  ~Gen() { if (h) h.destroy(); }
+};
+// The next value, or -100 once the coroutine has finished.
+long step(Gen& g) { g.h.resume(); return g.h.done() ? -100 : g.h.promise().current; }
+
+template <class T>
+struct Gen2 {
+  struct promise_type {
+    T cur{};
+    Gen2 get_return_object() { return Gen2{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(T v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+
+template <class F> Gen apply(int lim, F f) { for (int i = 1; i <= lim; ++i) { co_yield f(i); } }
+
+template <class T> Gen twice(T v) {
+  T local = v;
+  co_yield (long)local;
+  local = local + v;
+  co_yield (long)local;
+}
+
+namespace ns {
+template <class T, int N> Gen scaled(T v) { co_yield (long)(v * N); co_yield (long)(v * N * 2); }
+}
+
+struct D {
+  int id;
+  D(int i) : id(i) {}
+  D(const D& o) : id(o.id) {}
+  ~D() { if (id) ++dtors; }
+};
+template <class T> Gen holds(T t) { T copy = t; co_yield copy.id; co_yield copy.id + 1; }
+
+template <class T> Gen outer(T v) {
+  Gen in = twice(v);
+  long a = step(in);
+  co_yield a;
+  long b = step(in);
+  co_yield b;
+}
+
+template <class T> Gen2<T> countdown(T from) {
+  for (T i = from; i > 0; --i) co_yield i;
+}
+
+struct Tens {
+  int k = 10;
+  int operator()(int i) const { return i * k; }
+};
+struct Triple { template <class T> T operator()(T v) const { return v * 3; } };
+Gen by_param(Tens f) { co_yield f(3); }
+Gen by_local() { Tens t; t.k = 7; co_yield 1; co_yield t(4); }
+
+int main() {
+  {
+    // The issue's repro: 2 + 4 + 6 + 8.
+    Gen g = apply(4, [](int x) { return x + x; });
+    long sum = 0;
+    for (long v = step(g); v != -100; v = step(g)) sum += v;
+    if (sum != 20) return 50;
+    // A generic lambda and a member-template `operator()`.
+    Gen h = apply(2, [](auto x) { return x + 100; });
+    long h1 = step(h), h2 = step(h);
+    Gen t = apply(1, Triple{});
+    long t1 = step(t);
+    if (h1 != 101 || h2 != 102 || t1 != 3) return 62;
+  }
+  {
+    Gen a = twice(4);
+    Gen b = twice(2.5);
+    long a1 = step(a), b1 = step(b), a2 = step(a), b2 = step(b);
+    if (a1 != 4 || a2 != 8) return 51;
+    if (b1 != 2 || b2 != 5) return 52;
+    Gen c = twice<long>(7);
+    long c1 = step(c), c2 = step(c), c3 = step(c);
+    if (c1 != 7 || c2 != 14 || c3 != -100) return 53;
+  }
+  {
+    Gen g = ns::scaled<int, 3>(2);
+    long g1 = step(g), g2 = step(g);
+    Gen h = ns::scaled<short, 5>(1);
+    long h1 = step(h), h2 = step(h);
+    if (g1 != 6 || g2 != 12) return 54;
+    if (h1 != 5 || h2 != 10) return 55;
+  }
+  {
+    dtors = 0;
+    {
+      Gen g = holds(D{7});   // the argument temporary ends here
+      if (step(g) != 7) return 56;
+    }                        // destroyed at the co_yield: `copy`, then `t`
+    if (dtors != 3) return 57;
+  }
+  {
+    Gen g = outer(3);
+    long a = step(g), b = step(g);
+    if (a != 3 || b != 6) return 58;
+  }
+  {
+    Gen2<int> g = countdown(3);
+    int sum = 0;
+    g.h.resume();
+    while (!g.h.done()) { sum = sum * 10 + g.h.promise().cur; g.h.resume(); }
+    g.h.destroy();
+    if (sum != 321) return 59;
+  }
+  {
+    Gen p = by_param(Tens{});
+    if (step(p) != 30) return 60;
+    Gen l = by_local();
+    long l1 = step(l), l2 = step(l);
+    if (l1 != 1 || l2 != 28) return 61;
+  }
+  return 42;
+}
