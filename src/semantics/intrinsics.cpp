@@ -3320,6 +3320,34 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     }
                 }
             }
+            // #2968 — an alias-template id in a TYPE operand
+            // (`__is_array(remove_cvref_t<int(&)[2]>)`, what a concept
+            // atom over `is_array_v<remove_cvref_t<R>>` substitutes to)
+            // names the type it reduces to ([temp.alias]/2). The traits
+            // below peel a NAMED alias but read an alias-template id as
+            // a class template-id no lookup finds — a silent `false`,
+            // which a constraint read as "satisfied" once negated. The
+            // pipeline reduced such ids before folding an instance
+            // body; a constraint atom folds the substituted tree as it
+            // stands. The ONE reducer for an inferred type, so anything
+            // it cannot reduce stays byte-identical. A DEPENDENT operand
+            // is left to the bail below: its reduction could pick a
+            // specialisation before the arguments are known.
+            const std::function<bool(const Node&)> any_dependent =
+                [&any_dependent](const Node& n) {
+                if (n.is_dependent) return true;
+                for (const auto& c : n.children) {
+                    if (c && any_dependent(*c)) return true;
+                }
+                return false;
+            };
+            if (a->kind != NodeKind::DecltypeExpr
+                && operand_type_spells_alias_template(*a)
+                && !any_dependent(*a)) {
+                NodePtr r = deep_copy(*a);
+                reduce_inferred_alias_ids(r, st);
+                stage(std::move(r));
+            }
             if (a->kind != NodeKind::DecltypeExpr) continue;
             if (a->children.empty() || !a->children[0]) continue;
             // w118 (#2136, #1052) — the ONE answer to "what type does

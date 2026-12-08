@@ -213,6 +213,16 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* base = peek(p, i);
         if (!base || !is_type_kind(base->kind)) return {};
+        // #2968 — `typename id<int>::type (&)[N]`: a name right after
+        // `::` is the LAST component of a nested-name-specifier that
+        // has not folded yet (a template-id qualifier folds after this
+        // composer reaches its tail). Deriving from `type` alone split
+        // the qualified name from its declarator and left the whole
+        // declaration unfolded; `qualified-name` folds first, and the
+        // declarator is composed on the QualifiedName.
+        if (is_punct(peek_prev_alive(p, i), PunctuatorId::ScopeResolution)) {
+            return {};
+        }
         const Node* second = peek(p, i, 1);
         if (!second || (!ptr_op(second) && second->kind != NodeKind::ParenGroup)) return {};
         int group_offset = 1;

@@ -1,0 +1,9 @@
+// #2968 — a parenthesised declarator after a qualified type name whose
+// qualifier is a template-id: the declarator is composed on the whole
+// QualifiedName (`id<int>::type`), never on its trailing `type` alone.
+template<unsigned long N> int f1(typename id<int>::type (&)[N]);
+template<unsigned long N> int f2(id<int>::type (*)[N]);
+template<unsigned long N> int f3(ns::type (&)[N]);
+template<unsigned long N> int f4(typename id<int>::type (&a)[N]);
+int f5(typename id<int>::type (*)(int));
+int f6(typename a::b<int>::type (&)[3]);

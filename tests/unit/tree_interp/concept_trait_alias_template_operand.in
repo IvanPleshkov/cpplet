@@ -1,0 +1,47 @@
+// #2968 — a type-trait intrinsic whose operand is an alias-template id
+// (`__is_array(remove_cvref_t<R>)`, the body every
+// `is_X_v<remove_cvref_t<R>>` concept and requires-clause reaches) reads
+// the type the id names. A constraint atom folds the freshly substituted
+// tree, and the trait used to take the unreduced id for a class it could
+// not find: a silent `false` — so a negated constraint read "satisfied"
+// and a constrained-out overload won. clang/g++: 42.
+#include <type_traits>
+template<class T> struct rcv { using type = T; };
+template<class T> using rcv_t = typename rcv<T>::type;
+template<class R> concept Arr = std::is_array_v<std::remove_cvref_t<R>>;
+template<class R> concept ArrRef = std::is_array_v<std::remove_reference_t<R>>;
+template<class R> concept ArrCv = std::is_array_v<std::remove_cv_t<R>>;
+template<class R> concept ClassUser = __is_class(rcv_t<R>);
+template<class R> concept PtrStd = std::is_pointer_v<std::remove_cv_t<R>>;
+template<class R> concept ArrIdent = std::is_array_v<std::type_identity_t<R>>;
+template<class R> concept SameArr = std::is_same_v<std::remove_cvref_t<R>, int[2]>;
+template<class R> requires (std::is_array_v<std::remove_cvref_t<R>>) constexpr int f(R&&) { return 1; }
+template<class R> requires (!std::is_array_v<std::remove_cvref_t<R>>) constexpr int f(R&&) { return 2; }
+template<class R> constexpr int g(R&&) { if constexpr (Arr<R>) return 1; else return 2; }
+template<class R> requires (!std::is_array_v<std::remove_cvref_t<R>>) constexpr int h(R&&) { return 2; }
+constexpr int h(...) { return 1; }
+struct K {};
+// In a generic body the operand is dependent: it folds per instance.
+template<class T> constexpr int in_body() { return __is_class(rcv_t<T>) ? 1 : 2; }
+int main() {
+  int raw[2] = {4, 5};
+  int one = 1;
+  if (!Arr<int(&)[2]>) return 50;
+  if (Arr<int&>) return 51;
+  if (!ArrRef<int(&)[2]>) return 52;
+  if (!ArrCv<const int[2]>) return 53;
+  if (!ClassUser<K>) return 54;
+  if (ClassUser<int>) return 55;
+  if (!PtrStd<int* const>) return 56;
+  if (!ArrIdent<int[2]>) return 57;
+  if (!SameArr<int(&)[2]>) return 58;
+  if (f(raw) != 1) return 59;
+  if (f(one) != 2) return 60;
+  if (g(raw) != 1) return 61;
+  if (g(one) != 2) return 62;
+  if (h(raw) != 1) return 63;
+  if (h(one) != 2) return 64;
+  if (in_body<K>() != 1) return 65;
+  if (in_body<int>() != 2) return 66;
+  return 42;
+}

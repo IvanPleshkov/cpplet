@@ -396,6 +396,13 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
+        // #2968 — a name right after `::` is the tail of a qualified
+        // name still to fold (`typename id<int>::type (*)(int)`): the
+        // declarator belongs to the whole QualifiedName, as in
+        // `grouped-declarator`.
+        if (is_punct(peek_prev_alive(p, i), PunctuatorId::ScopeResolution)) {
+            return {};
+        }
         const Node* star_pg = peek(p, i, 1);
         if (!star_pg || star_pg->kind != NodeKind::ParenGroup) return {};
         if (star_pg->children.size() != 1) return {};
