@@ -1184,10 +1184,64 @@ private:
                                   coro_field_at(f, coroutine_frame::kState),
                                   boom_fail()));
     }
-    void set_coro_done(const CoroFrame& f) {
+    void set_coro_state(const CoroFrame& f, std::int64_t v) {
         TypePtr st = f.cls->fields[coroutine_frame::kState].type;
         gmem().store(st, coro_field_at(f, coroutine_frame::kState),
-                     make_int_value(tinfo(), st, Wide::from_i64(-1)), boom_fail());
+                     make_int_value(tinfo(), st, Wide::from_i64(v)), boom_fail());
+    }
+    void set_coro_done(const CoroFrame& f) { set_coro_state(f, -1); }
+    // The frame's resume function and its arguments (`this` from the
+    // frame's `__this` for a member coroutine, then `__frame`); null when
+    // the frame has none.
+    const Function* coro_resume_fn(const CoroFrame& fr, std::vector<Value>& rargs) {
+        // #1037 — a coroutine in a MEMBER function synthesises its
+        // frame class INSIDE the owner (`Counter::__CoroFrame_
+        // Counter_run` since A6 qualified `Class::name`), while
+        // the resume function keeps the flat synth key. Match on
+        // the leaf.
+        std::string_view cls = fr.cls->leaf;
+        const std::string_view pfx = "__CoroFrame_";
+        if (cls.size() < pfx.size() || cls.substr(0, pfx.size()) != pfx)
+            return nullptr;
+        std::string rn = "__"; rn.append(cls.substr(pfx.size()));
+        rn.append("_resume");
+        const Function* rf = nullptr;
+        if (module_)
+            for (auto& f : module_->functions)
+                if (f && f->name == rn) { rf = f.get(); break; }
+        if (!rf || !rf->body) return nullptr;
+        TypePtr pt = rf->params.empty() ? nullptr : rf->params.back()->type;
+        Value arg = gptr_val(pt, fr.at);
+        // A member coroutine's resume fn is a non-static method of
+        // the same class, so it takes `this` ahead of `__frame`.
+        // The ramp stashed the receiver in the frame's `__this`
+        // field precisely so we can hand it back here.
+        if (rf->owning_class && !rf->is_static) {
+            const std::size_t tf = coro_field(fr, coroutine_frame::kThis);
+            if (tf == static_cast<std::size_t>(-1)) return nullptr;
+            rargs.push_back(gmem().load(fr.cls->fields[tf].type,
+                                        coro_field_at(fr, tf), boom_fail()));
+        }
+        rargs.push_back(std::move(arg));
+        return rf;
+    }
+    // #2613 — destroy the frame's alive locals: the resume function's
+    // unwind entry (lower_coroutines.cpp `build_resume_body`), entered
+    // through `state == kStateUnwind`. The caller sets the state after
+    // (done, in both callers).
+    void coro_unwind(const CoroFrame& fr) {
+        std::vector<Value> rargs;
+        const Function* rf = coro_resume_fn(fr, rargs);
+        if (!rf) return;
+        set_coro_state(fr, coroutine_frame::kStateUnwind);
+        Value fp;
+        fp.payload = fr.at;
+        Machine sub(*this, Nested{});
+        sub.coro_current_frame_ = coro_current_frame_;
+        sub.coro_current_frame_.push_back(fp);
+        Value ignored;
+        (void)sub.run_entry_uncaught(*rf, std::move(rargs), ignored);
+        propagate_nested_throw(sub);
     }
     // A pointer to the frame's field `i` (`this` of its promise).
     Value coro_field_ptr(const CoroFrame& f, std::size_t i) {
@@ -3485,8 +3539,15 @@ private:
         }
         if (nm == "__cpplet_coro_destroy") {
             CoroFrame f;
-            if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty())
+            if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty()) {
+                // #2613 — [dcl.fct.def.coroutine]/12: destroying the
+                // coroutine state at a suspend point destroys the
+                // automatic objects in scope there (the resume
+                // function's unwind entry); at the final suspend point
+                // (`state == -1`) they are already gone.
+                if (coro_state(f) != -1) coro_unwind(f);
                 set_coro_done(f);
+            }
             out = Value{}; return true;
         }
         if (nm == "__cpplet_coro_resume") {
@@ -3495,38 +3556,11 @@ private:
             if (args.empty() || !coro_frame_of(args[0], fr) || fr.cls->fields.empty())
                 return true;
             if (coro_state(fr) == -1) return true;
-            // #1037 — a coroutine in a MEMBER function synthesises its
-            // frame class INSIDE the owner (`Counter::__CoroFrame_
-            // Counter_run` since A6 qualified `Class::name`), while
-            // the resume function keeps the flat synth key. Match on
-            // the leaf.
-            std::string_view cls = fr.cls->leaf;
-            const std::string_view pfx = "__CoroFrame_";
-            if (cls.size() < pfx.size() || cls.substr(0, pfx.size()) != pfx)
-                return true;
-            std::string rn = "__"; rn.append(cls.substr(pfx.size()));
-            rn.append("_resume");
-            const Function* rf = nullptr;
-            if (module_)
-                for (auto& f : module_->functions)
-                    if (f && f->name == rn) { rf = f.get(); break; }
-            if (!rf || !rf->body) return true;
-            TypePtr pt = rf->params.empty() ? nullptr : rf->params.back()->type;
-            Value arg = gptr_val(pt, fr.at);
             std::vector<Value> rargs;
-            // A member coroutine's resume fn is a non-static method of
-            // the same class, so it takes `this` ahead of `__frame`.
-            // The ramp stashed the receiver in the frame's `__this`
-            // field precisely so we can hand it back here.
-            if (rf->owning_class && !rf->is_static) {
-                const std::size_t tf = coro_field(fr, coroutine_frame::kThis);
-                if (tf == static_cast<std::size_t>(-1)) return true;
-                rargs.push_back(gmem().load(fr.cls->fields[tf].type,
-                                            coro_field_at(fr, tf), boom_fail()));
-            }
+            const Function* rf = coro_resume_fn(fr, rargs);
+            if (!rf) return true;
             Value fp;   // this frame, as `__cpplet_current_frame` answers it
             fp.payload = fr.at;
-            rargs.push_back(std::move(arg));
             Machine sub(*this, Nested{});
             sub.coro_current_frame_ = coro_current_frame_;
             // #396 — the body we are about to run belongs to `fp`, so
@@ -3568,6 +3602,10 @@ private:
                     : new_exception_object(sub.uw_.value, sub.uw_.thrown_type);
                 sub.uw_ = Unwind{};
                 sub.unwinding_ = false;
+                // #2613 — the exception leaves the body's scopes first:
+                // their spilled locals are destroyed (the unwind entry)
+                // before the handler runs, while it is still uncaught.
+                coro_unwind(fr);
                 exc().active.push_back(o);
                 if (exc().uncaught > 0) --exc().uncaught;
                 const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);

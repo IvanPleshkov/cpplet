@@ -1,0 +1,164 @@
+// #2613 — a coroutine local is destroyed on every path that ends its
+// lifetime, not only at the end of its scope: `destroy()` at a suspend
+// point destroys the locals in scope there in reverse order of
+// construction ([dcl.fct.def.coroutine]/12), an exception escaping the
+// body destroys them before `unhandled_exception()` runs, and a `goto`
+// destroys the locals of the scopes it leaves and those it jumps back
+// past ([stmt.jump]/2).
+#include <coroutine>
+int trail = 0;          // the destructor ids, as decimal digits
+int live = 0;
+int live_in_handler = -1;
+struct C {
+    int id;
+    C(int i) : id(i) { ++live; }
+    ~C() { trail = trail * 10 + id; --live; }
+};
+struct G {
+    struct promise_type {
+        int cur = 0;
+        G get_return_object() {
+            return {std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() { live_in_handler = live; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+G at_suspend() { C a(1); { C b(2); co_await std::suspend_always(); } }
+G nested_scopes() {
+    C a(1);
+    { C b(2); co_yield 0; }                      // b ends here: trail 2
+    C c(3);
+    co_yield 1;                                  // destroyed here: c, then a
+}
+G in_loop() {
+    C a(1);
+    for (int i = 0; i < 3; ++i) { C b(i + 4); co_yield i; }
+}
+G on_throw(int n) {
+    C a(1);
+    co_await std::suspend_always();
+    C b(2);
+    if (n) throw 1;
+    C c(3);                                       // never constructed
+}
+G on_goto(int n) {
+    { C c(1); co_await std::suspend_always(); if (n) goto out; }
+out:
+    co_yield live;
+}
+G goto_back() {
+    int n = 0, passes = 0;
+again:
+    ++passes;
+    C c(n + 1);
+    co_yield n;
+    if (++n < 3) goto again;                     // jumps back past c
+}
+G goto_out_of_loop() {
+    C a(1);
+    for (int i = 0; i < 9; ++i) {
+        C b(i + 2);
+        co_yield i;
+        if (i == 1) goto done;
+    }
+done:
+    co_yield live;
+}
+struct Owner {
+    int base = 7;
+    G run() { C a(base); co_await std::suspend_always(); }
+};
+struct R {
+    struct promise_type {
+        R get_return_object() {
+            return {std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+R rethrows() { C a(5); co_await std::suspend_always(); throw 9; }
+int main() {
+    // destroy() at a suspend point: inner first.
+    { G g = at_suspend(); g.h.resume(); g.h.destroy(); }
+    if (trail != 21 || live != 0) return 50;
+    // At the initial suspend point nothing is constructed yet.
+    trail = 0; { G g = at_suspend(); g.h.destroy(); }
+    if (trail != 0 || live != 0) return 51;
+    // A scope that already ended is not destroyed again.
+    trail = 0; { G g = nested_scopes(); g.h.resume(); g.h.resume(); g.h.destroy(); }
+    if (trail != 231 || live != 0) return 52;
+    // At the final suspend point every local is already gone.
+    trail = 0;
+    {
+        G g = nested_scopes();
+        g.h.resume(); g.h.resume(); g.h.resume();
+        if (!g.h.done() || trail != 231) return 53;
+        g.h.destroy();
+    }
+    if (trail != 231 || live != 0) return 54;
+    // Only the current iteration's local is alive in a loop.
+    trail = 0; { G g = in_loop(); g.h.resume(); g.h.resume(); g.h.destroy(); }
+    if (trail != 451 || live != 0) return 55;
+    // An exception destroys the constructed locals, then the handler runs.
+    trail = 0; live_in_handler = -1;
+    { G g = on_throw(1); g.h.resume(); g.h.resume(); if (!g.h.done()) return 56; g.h.destroy(); }
+    if (trail != 21 || live != 0 || live_in_handler != 0) return 57;
+    // Without the throw the body ends normally.
+    trail = 0; { G g = on_throw(0); g.h.resume(); g.h.resume(); g.h.destroy(); }
+    if (trail != 321 || live != 0) return 58;
+    // A goto out of the block destroys `c` before the label.
+    trail = 0;
+    {
+        G g = on_goto(1); g.h.resume(); g.h.resume();
+        if (trail != 1 || g.h.promise().cur != 0) return 59;
+        g.h.destroy();
+    }
+    if (trail != 1 || live != 0) return 60;
+    trail = 0; { G g = on_goto(0); g.h.resume(); g.h.resume(); g.h.destroy(); }
+    if (trail != 1 || live != 0) return 61;
+    // A goto back past a declaration destroys it; each pass constructs it anew.
+    trail = 0;
+    {
+        G g = goto_back();
+        for (int k = 0; k < 3; ++k) {
+            g.h.resume();
+            if (g.h.promise().cur != k || live != 1) return 62;
+        }
+        g.h.resume();
+        if (!g.h.done()) return 63;
+        g.h.destroy();
+    }
+    if (trail != 123 || live != 0) return 64;
+    // A goto out of a loop destroys the iteration's local, not the outer one.
+    trail = 0;
+    {
+        G g = goto_out_of_loop();
+        g.h.resume(); g.h.resume(); g.h.resume();
+        if (trail != 23 || g.h.promise().cur != 1) return 65;
+        g.h.destroy();
+    }
+    if (trail != 231 || live != 0) return 66;
+    // A member coroutine destroyed at a suspend point.
+    trail = 0; { Owner o; G g = o.run(); g.h.resume(); g.h.destroy(); }
+    if (trail != 7 || live != 0) return 67;
+    // The locals are gone before a rethrowing handler lets the exception out.
+    trail = 0;
+    {
+        R r = rethrows(); r.h.resume();
+        int caught = 0;
+        try { r.h.resume(); } catch (int v) { caught = v; }
+        if (caught != 9 || trail != 5 || live != 0 || !r.h.done()) return 68;
+        r.h.destroy();
+    }
+    if (trail != 5) return 69;
+    return 42;
+}

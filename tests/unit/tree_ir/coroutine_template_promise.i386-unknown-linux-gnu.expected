@@ -1083,6 +1083,17 @@
                 (UnaryOp Deref
                   (LValueToRValue
                     (VarRef __frame)))))
+            (UnaryOp Neg
+              (IntConst 2)))
+          (Block
+            (Return)))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))
             (IntConst 1))
           (Goto __coro_resume_1))
         (If

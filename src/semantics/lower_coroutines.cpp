@@ -2,6 +2,7 @@
 #include "semantics/lower_coroutines.h"
 
 #include <climits>
+#include <functional>
 #include <unordered_map>
 
 #include "diagnostics/diagnostics.h"
@@ -518,14 +519,47 @@ void move_implicitly_movable_co_return_operands(SymbolTable& st, Node& node,
 // `continue` that leaves the block and before the `goto __coro_final` of
 // a `co_return`. The IR lowering destroys the object in the member once
 // the name is `__frame->member`, and lowers the statement to nothing for
-// a local that was not spilled (its own scope destroys it). Not covered
-// (as before): a `goto` out of a scope, an exception, and
-// `coroutine_handle::destroy()` at a suspend point.
+// a local that was not spilled (its own scope destroys it). A user
+// `goto` gets the ends of the scopes it leaves and of the declarations
+// it jumps back past ([stmt.jump]/2, #2613); an exception and
+// `coroutine_handle::destroy()` at a suspend point are covered by the
+// liveness flags of `add_liveness_flags` instead, because which locals
+// are alive there is not a static fact of the flattened body.
 struct LifetimeFrame {
     enum Kind { Block, Loop, Switch } kind = Block;
+    // The statement whose scope this is (a Block, a loop, a `switch`, an
+    // `if` with a header declaration): a `goto` leaves the frame unless
+    // its label lies inside `owner`.
+    const Node* owner = nullptr;
     std::vector<std::pair<const Node*, Declaration*>> decls;
 };
 std::unordered_map<const Node*, std::vector<NodePtr>> lifetime_end_at_jump;
+
+// #2613 — the user labels of the body and each node's parent, for the
+// scopes a `goto` leaves (`mark_goto_lifetime_ends`). Filled before
+// `mark_local_lifetime_ends` runs.
+struct GotoTargets {
+    std::unordered_map<std::string_view, const Node*> label;
+    std::unordered_map<const Node*, const Node*> parent;
+};
+GotoTargets goto_targets;
+
+void collect_goto_targets(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    if (n.kind == NodeKind::LabelStmt && !n.children.empty() && n.children[0])
+        goto_targets.label[n.children[0]->text] = &n;
+    for (const NodePtr& c : n.children) {
+        if (!c) continue;
+        goto_targets.parent[c.get()] = &n;
+        collect_goto_targets(*c);
+    }
+}
 
 Declaration* find_decl_for_vardecl(Scope* root, Node* vd);
 
@@ -604,6 +638,72 @@ void wrap_header_decl_ends(NodePtr& slot, Scope* func_scope) {
     slot = std::move(block);
 }
 
+// #2613 — [stmt.jump]/2: a `goto` destroys the locals of every scope it
+// transfers out of and those it jumps BACK past (declared after the
+// label in the scope both share). The frames on `stack` whose owner does
+// not enclose the label are left whole; in the innermost one that does,
+// the declarations recorded so far that sit at or after the label's
+// statement are jumped back past (a forward jump past a declaration
+// into its scope is ill-formed, so none of those is recorded yet). The
+// ends go to `lifetime_end_at_jump`, emitted by `end_lifetimes_at_gotos`.
+void mark_goto_lifetime_ends(const Node& g, const std::vector<LifetimeFrame>& stack) {
+    if (g.children.empty() || !g.children[0]) return;
+    auto lit = goto_targets.label.find(g.children[0]->text);
+    if (lit == goto_targets.label.end()) return;
+    auto parent_of = [](const Node* x) -> const Node* {
+        auto it = goto_targets.parent.find(x);
+        return it == goto_targets.parent.end() ? nullptr : it->second;
+    };
+    std::vector<NodePtr> ends;
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        // The child of the frame's owner that holds the label, if any.
+        const Node* in_owner = it->owner ? lit->second : nullptr;
+        while (in_owner && parent_of(in_owner) != it->owner)
+            in_owner = parent_of(in_owner);
+        if (!in_owner) {
+            append_frame_ends(*it, ends);
+            continue;
+        }
+        const auto& kids = it->owner->children;
+        auto index_of = [&](const Node* c) -> std::ptrdiff_t {
+            for (std::size_t k = 0; k < kids.size(); ++k)
+                if (kids[k].get() == c) return static_cast<std::ptrdiff_t>(k);
+            return -1;
+        };
+        const std::ptrdiff_t at_label = index_of(in_owner);
+        for (auto d = it->decls.rbegin(); d != it->decls.rend(); ++d) {
+            const std::ptrdiff_t at_decl = index_of(d->first);
+            if (at_label >= 0 && at_decl >= at_label)
+                ends.push_back(make_lifetime_end(*d->first, d->second));
+        }
+        break;
+    }
+    if (!ends.empty()) lifetime_end_at_jump[&g] = std::move(ends);
+}
+
+NodePtr goto_ending_lifetimes(const Node& j, std::string_view label);
+
+// Each user `goto` that `mark_goto_lifetime_ends` gave lifetime ends
+// becomes `{ <ends…>; goto L; }` in its slot.
+void end_lifetimes_at_gotos(Node& n) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    for (NodePtr& c : n.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::GotoStmt && lifetime_end_at_jump.count(c.get())
+            && !c->children.empty() && c->children[0]) {
+            c = goto_ending_lifetimes(*c, c->children[0]->text);
+            continue;
+        }
+        end_lifetimes_at_gotos(*c);
+    }
+}
+
 void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
                               Scope* func_scope) {
     switch (n.kind) {
@@ -615,6 +715,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
     }
     if (n.kind == NodeKind::Block) {
         stack.push_back({});
+        stack.back().owner = &n;
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             if (!n.children[i]) continue;
             Node& c = *n.children[i];
@@ -645,6 +746,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
     if (loop || n.kind == NodeKind::SwitchStmt) {
         LifetimeFrame f;
         f.kind = loop ? LifetimeFrame::Loop : LifetimeFrame::Switch;
+        f.owner = &n;
         stack.push_back(std::move(f));
         // #2798 — `while (T k = e) body` declares `k` afresh on every
         // iteration ([stmt.while]/2): it dies at the end of the body, at
@@ -658,6 +760,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
             if (!n.children[i]) continue;
             if (per_iteration_decl && i == 1) {
                 LifetimeFrame iter;
+                iter.owner = &n;
                 record_header_decls(n, func_scope, iter);
                 stack.push_back(std::move(iter));
                 mark_local_lifetime_ends(*n.children[i], stack, func_scope);
@@ -699,6 +802,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
     const bool if_decl = n.kind == NodeKind::IfStmt && header_decl(n);
     if (if_decl) {
         LifetimeFrame hdr;
+        hdr.owner = &n;
         record_header_decls(n, func_scope, hdr);
         stack.push_back(std::move(hdr));
     }
@@ -708,6 +812,10 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
         wrap_header_decl_ends(c, func_scope);
     }
     if (if_decl) stack.pop_back();
+    if (n.kind == NodeKind::GotoStmt) {
+        mark_goto_lifetime_ends(n, stack);
+        return;
+    }
     const bool is_break = n.kind == NodeKind::BreakStmt;
     const bool is_continue = n.kind == NodeKind::ContinueStmt;
     if (n.kind != NodeKind::CoReturnStmt && !is_break && !is_continue) return;
@@ -1841,6 +1949,116 @@ void rewrite_local_refs(Node& node,
     }
 }
 
+// #2613 — which spilled locals are ALIVE is not a static fact of the
+// flattened body where an exception escapes it or where
+// `coroutine_handle::destroy()` destroys the coroutine at a suspend
+// point ([dcl.fct.def.coroutine]/12: the automatic objects in scope
+// there are destroyed, in reverse order of construction). So each
+// spilled local that may have a destructor gets a frame flag
+// `int __alive_<member> = 0;`, set by the store that constructs it in its
+// member (`spill_locals`) and cleared by each of its lifetime ends
+// (`mark_local_lifetime_ends`); the resume function's unwind entry
+// (`build_resume_body`, state `coroutine_frame::kStateUnwind`) destroys
+// the flagged ones in reverse declaration order — the construction order
+// of locals alive together, since each one's scope encloses the next one's
+// declaration. A reference, scalar, pointer or array local has no flag:
+// its lifetime end destroys nothing (lower_stmt.cpp). Returns the
+// flagged members in declaration order.
+std::vector<std::string_view> add_liveness_flags(
+        SymbolTable& st, Node& user_body, const std::vector<SpilledLocal>& spilled,
+        Node* frame_body, Scope* frame_scope, Declaration* frame_decl) {
+    std::vector<std::string_view> flagged;
+    if (!frame_body) return flagged;
+    std::unordered_map<std::string_view, std::string_view> flag_of;
+    for (const SpilledLocal& s : spilled) {
+        const Node* member = nullptr;
+        for (const NodePtr& m : frame_body->children)
+            if (m && m->kind == NodeKind::VarDecl && m->children.size() >= 2
+                && m->children[1] && m->children[1]->text == s.field_name) {
+                member = m.get();
+                break;
+            }
+        if (!member || !member->children[0]) continue;
+        const Node& t = *member->children[0];
+        if (t.kind == NodeKind::ReferenceType || t.kind == NodeKind::PointerType
+            || t.kind == NodeKind::MemberPointerType || t.kind == NodeKind::ArrayType
+            || (t.kind == NodeKind::BuiltinType && t.keyword_id != KeywordId::Auto))
+            continue;
+        std::string_view flag = st.intern("__alive_" + std::string(s.field_name));
+        auto vd = make_node(NodeKind::VarDecl, *member);
+        auto int_t = make_node(NodeKind::BuiltinType, *member);
+        int_t->keyword_id = KeywordId::Int;
+        vd->children.push_back(std::move(int_t));
+        vd->children.push_back(make_name_ref(flag, *member));
+        vd->children.push_back(make_state_value(0, *member));
+        Node& vd_ref = *vd;
+        frame_body->children.push_back(std::move(vd));
+        if (frame_scope)
+            st.make_declaration(flag, DeclKind::Variable, frame_scope, &vd_ref)
+                ->location = member->start_loc;
+        flag_of[s.field_name] = flag;
+        flagged.push_back(s.field_name);
+    }
+    if (flagged.empty()) return flagged;
+    // `__frame-><member>`: the member the statement constructs or ends.
+    auto member_named = [](const Node* e) -> std::string_view {
+        if (!e || e->kind != NodeKind::MemberAccess || e->punct_id != PunctuatorId::Arrow
+            || e->children.size() < 2 || !e->children[1])
+            return {};
+        return e->children[1]->text;
+    };
+    auto flag_store = [&](std::string_view flag, int v, const Node& src) {
+        auto assign = make_node(NodeKind::BinaryOp, src);
+        assign->punct_id = PunctuatorId::Assign;
+        assign->children.push_back(make_arrow_access(frame_ref(frame_decl, src), flag, src));
+        assign->children.push_back(make_state_value(v, src));
+        return make_expr_stmt(std::move(assign), src);
+    };
+    std::function<void(Node&)> walk = [&](Node& n) {
+        switch (n.kind) {
+            case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+            case NodeKind::DtorDef: case NodeKind::ClassDecl:
+                return;
+            default:
+                break;
+        }
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            NodePtr& c = n.children[i];
+            if (!c) continue;
+            std::string_view member;
+            int v = 0;
+            if (c->kind == NodeKind::ExprStmt && c->ends_spilled_local
+                && c->children.size() == 1) {
+                member = member_named(c->children[0].get());
+            } else if (c->kind == NodeKind::ExprStmt && c->children.size() == 1
+                       && c->children[0] && c->children[0]->is_init_assign
+                       && c->children[0]->children.size() == 2
+                       && c->children[0]->children[1]
+                       && c->children[0]->children[1]->kind == NodeKind::VarDecl) {
+                member = member_named(c->children[0]->children[0].get());
+                v = 1;
+            } else {
+                walk(*c);
+                continue;
+            }
+            auto f = flag_of.find(member);
+            if (f == flag_of.end()) continue;
+            NodePtr store = flag_store(f->second, v, *c);
+            if (n.kind == NodeKind::Block) {
+                n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(++i),
+                                  std::move(store));
+            } else {
+                auto block = make_block(*c);
+                block->children.push_back(std::move(c));
+                block->children.push_back(std::move(store));
+                c = std::move(block);
+            }
+        }
+    };
+    walk(user_body);
+    return flagged;
+}
+
 // Walk `node` collecting every VarDecl AST node. The post-flatten
 // resume function's body holds these, but their Declarations were
 // registered by scope-builder in the ORIGINAL function's scope
@@ -2134,7 +2352,8 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             int initial_state, int final_state,
                             int max_state,
                             std::string_view init_spill_field,
-                            std::string_view final_spill_field) {
+                            std::string_view final_spill_field,
+                            const std::vector<std::string_view>& unwind_fields) {
     auto out = make_block(src);
 
     // `if (__frame->state == -1) return;` — resuming a coroutine
@@ -2150,6 +2369,46 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         auto if_stmt = make_node(NodeKind::IfStmt, src);
         if_stmt->children.push_back(std::move(cmp));
         if_stmt->children.push_back(make_return_stmt(nullptr, src));
+        out->children.push_back(std::move(if_stmt));
+    }
+
+    // #2613 — the unwind entry: `if (__frame->state == -2) { if
+    // (__frame->__alive_m) { <m ends>; } … return; }`, the flagged
+    // locals (`add_liveness_flags`) in reverse declaration order. The
+    // interpreter enters it for `coroutine_handle::destroy()` at a
+    // suspend point and for an exception escaping the body, ahead of
+    // `unhandled_exception()` (cps_interp.cpp `__cpplet_coro_resume` /
+    // `__cpplet_coro_destroy`).
+    {
+        auto cmp = make_node(NodeKind::BinaryOp, src);
+        cmp->punct_id = PunctuatorId::Equal;
+        cmp->children.push_back(
+            make_arrow_access(frame_ref(frame_param, src), "state", src));
+        cmp->children.push_back(
+            make_state_value(static_cast<int>(coroutine_frame::kStateUnwind), src));
+        auto body = make_block(src);
+        for (auto it = unwind_fields.rbegin(); it != unwind_fields.rend(); ++it) {
+            std::string_view flag = st.intern("__alive_" + std::string(*it));
+            auto alive = make_arrow_access(frame_ref(frame_param, src), flag, src);
+            auto end = make_node(NodeKind::ExprStmt, src);
+            end->ends_spilled_local = true;
+            end->children.push_back(make_arrow_access(frame_ref(frame_param, src), *it, src));
+            auto clear = make_node(NodeKind::BinaryOp, src);
+            clear->punct_id = PunctuatorId::Assign;
+            clear->children.push_back(make_arrow_access(frame_ref(frame_param, src), flag, src));
+            clear->children.push_back(make_state_value(0, src));
+            auto then = make_block(src);
+            then->children.push_back(std::move(end));
+            then->children.push_back(make_expr_stmt(std::move(clear), src));
+            auto if_alive = make_node(NodeKind::IfStmt, src);
+            if_alive->children.push_back(std::move(alive));
+            if_alive->children.push_back(std::move(then));
+            body->children.push_back(std::move(if_alive));
+        }
+        body->children.push_back(make_return_stmt(nullptr, src));
+        auto if_stmt = make_node(NodeKind::IfStmt, src);
+        if_stmt->children.push_back(std::move(cmp));
+        if_stmt->children.push_back(std::move(body));
         out->children.push_back(std::move(if_stmt));
     }
 
@@ -2644,10 +2903,14 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     // walks UP — it never descends into nested blocks).
     move_implicitly_movable_co_return_operands(st, *user_body, func_scope);
     lifetime_end_at_jump.clear();
+    goto_targets = {};
+    collect_goto_targets(*user_body);
     {
         std::vector<LifetimeFrame> frames;
         mark_local_lifetime_ends(*user_body, frames, func_scope);
     }
+    end_lifetimes_at_gotos(*user_body);
+    goto_targets = {};
     flatten_label_counter = 0;
     flatten_co_control_flow(st, *user_body);
     // Generic local spilling: any VarDecl now at user_body's top
@@ -2667,6 +2930,9 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     // locals it leaves (`goto_ending_lifetimes`), naming them — route
     // those names through the frame too (idempotent on the rest).
     if (frame_body) rewrite_local_refs(*user_body, spilled, frame_param);
+    const std::vector<std::string_view> unwind_fields = add_liveness_flags(
+        st, *user_body, spilled, frame_body,
+        frame_class_scope(func_scope->parent, frame_class_name), frame_param);
     int final_state = ++co_await_counter;
     int max_state = co_await_counter;
     yield_spill_field = {};
@@ -2713,7 +2979,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
                                                  initial_state, final_state,
                                                  max_state,
                                                  init_spill_field,
-                                                 final_spill_field);
+                                                 final_spill_field,
+                                                 unwind_fields);
     st.bind_node_scope(resume_fd.children[3].get(), resume_scope);
 
     // Original FuncDef body becomes the ramp; same scope-binding

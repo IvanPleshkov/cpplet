@@ -12,4 +12,10 @@ namespace coroutine_frame {
 constexpr std::size_t kState = 0;     // int: the resume point, -1 when done
 constexpr std::size_t kPromise = 1;   // the promise object
 constexpr std::size_t kThis = 2;      // `Owner*`, member coroutines only
+// #2613 — the `state` VALUE that makes the resume function run its unwind
+// entry (lower_coroutines.cpp `build_resume_body`): destroy the frame's
+// alive locals and return. Set by the interpreter for
+// `coroutine_handle::destroy()` at a suspend point and for an exception
+// escaping the body; -1 is "done", positive values are resume points.
+constexpr long long kStateUnwind = -2;
 }  // namespace coroutine_frame
