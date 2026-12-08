@@ -20801,8 +20801,10 @@ namespace {
 //     argument (pointer → bool is the one boolean conversion).
 //   - #2790: a class argument against a pointer / pointer-to-member /
 //     fundamental parameter, when the class has no conversion function.
-// A class parameter, a `nullptr_t` argument, an enum, anything
-// unreadable: no proof.
+//   - #2864: an enumeration argument against a parameter of ANOTHER
+//     enumeration.
+// A class parameter, a `nullptr_t` argument, an enum against anything
+// else, anything unreadable: no proof.
 bool builtin_is_arithmetic(const Node& n) {
     if (n.kind != NodeKind::BuiltinType) return false;
     switch (n.keyword_id) {
@@ -20824,12 +20826,52 @@ bool arg_may_be_null_pointer_constant(const Node& arg) {
     return a->kind == NodeKind::IntegerLit;
 }
 
+// The namespace-scope enumeration a type NAMES straight (no alias hop),
+// or null.
+const Declaration* written_namespace_enum(const Node& t) {
+    if (t.kind != NodeKind::NameRef && t.kind != NodeKind::QualifiedName) {
+        return nullptr;
+    }
+    if (t.is_dependent || value_category::alias_hop_through_pin(&t)) {
+        return nullptr;
+    }
+    const Node* leaf = &t;
+    if (t.kind == NodeKind::QualifiedName && !t.resolved_decl
+        && !t.children.empty() && t.children.back()) {
+        leaf = t.children.back().get();
+    }
+    const Declaration* d = leaf->resolved_decl;
+    if (!d || d->kind != DeclKind::Type || d->is_dependent
+        || d->template_decl_node || !d->ast_node
+        || d->ast_node->kind != NodeKind::EnumDecl || !d->owning_scope
+        || (d->owning_scope->kind != ScopeKind::Namespace
+            && d->owning_scope->kind != ScopeKind::Global)) {
+        return nullptr;
+    }
+    return d;
+}
+
 bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
                                 const Node& arg, SymbolTable& st,
                                 const Scope* scope) {
     const RefCvShape p = peel_ref_cv(param_type);
     const RefCvShape a = peel_ref_cv(arg_type);
     if (!p.core || !a.core) return false;
+    // #2864 — two DIFFERENT enumerations: no standard conversion yields
+    // an enumeration ([conv.integral] takes an unscoped one to an
+    // integer type only, [conv.prom] likewise) and neither type has a
+    // constructor or a conversion function, so no implicit conversion
+    // sequence exists, by value or by reference ([over.best.ics],
+    // [dcl.init.ref]/5). Two declarations of one enumeration (an opaque
+    // declaration and its definition) share name and scope.
+    if (const Declaration* pe = written_namespace_enum(*p.core)) {
+        if (const Declaration* ae = written_namespace_enum(*a.core)) {
+            if (pe != ae && (pe->name != ae->name
+                             || pe->owning_scope != ae->owning_scope)) {
+                return true;
+            }
+        }
+    }
     // #2790 — a CLASS argument against a pointer, pointer-to-member or
     // fundamental parameter (by value or by reference): only a
     // conversion function of the class could bridge the two
@@ -21040,6 +21082,11 @@ bool member_call_provably_ambiguous(const MemberCallSet& m,
                                     SymbolTable& st, const Scope* scope);
 bool args_may_be_bit_fields(const std::vector<const Node*>& args,
                             SymbolTable& st, const Scope* scope);
+bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
+                                const std::vector<const Node*>& args,
+                                const std::vector<NodePtr>& arg_types,
+                                const std::vector<const Declaration*>& raw,
+                                const Scope* scope);
 }  // namespace
 
 // #2150 — the DECIDED half of "this call has no type": the call
@@ -21260,7 +21307,6 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         }
         if (probe.ambiguous) return false;
     }
-    const int n_args = static_cast<int>(args_v.size());
     for (const Declaration* d : cc.functions) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (d->is_deleted) continue;            // viable or not: ill-formed
@@ -21269,18 +21315,10 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
             return false;
         }
-        const int pc = param_count(*d);
-        const int pmin = merged_param_count_min(st, *d, cc.res.candidates);
-        if (pc < 0 || pmin < 0) return false;
-        if (n_args > pc || n_args < pmin) continue;     // arity excludes it
-        bool proved = false;
-        for (int i = 0; i < n_args && !proved; ++i) {
-            const Node* pt = param_type_at(*d, i);
-            if (!pt) return false;
-            proved = param_provably_unreachable(*pt, *arg_types[i], *args_v[i],
-                                                st, scope);
+        if (!candidate_refused_by_proof(st, d, args_v, arg_types,
+                                        cc.res.candidates, scope)) {
+            return false;
         }
-        if (!proved) return false;
     }
     if (std::getenv("CPPLET_DBG_SFINAE")) {
         std::fprintf(stderr,
@@ -21327,6 +21365,28 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
             return true;
     }
     return false;
+}
+
+// #2864 — the ranker-independent proof that the NON-deleted candidate
+// `d` cannot take `args` in a requirement or SFINAE context:
+// `candidate_provably_not_viable` (the arity, a
+// `param_provably_unreachable` position) or, for a non-template
+// candidate, the refbind S4 proof the evaluated verdicts read
+// (`candidate_provably_nonviable`): a class or reference parameter no
+// conversion reaches — an UNRELATED class or enumeration argument with
+// no conversion function, against a class with no converting
+// constructor ([over.match.viable]/4, [dcl.init.ref]/5).
+bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
+                                const std::vector<const Node*>& args,
+                                const std::vector<NodePtr>& arg_types,
+                                const std::vector<const Declaration*>& raw,
+                                const Scope* scope) {
+    if (candidate_provably_not_viable(st, d, args, arg_types, raw, scope)) {
+        return true;
+    }
+    std::string why;
+    return d && candidate_provably_nonviable(*d, args, arg_types, st, scope,
+                                             why);
 }
 
 // A complete non-template class with no conversion function in itself or
@@ -21443,8 +21503,8 @@ bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
     for (const Declaration* d : m.raw) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (decl_is_deleted(d)) { any_deleted = true; continue; }
-        if (!candidate_provably_not_viable(st, d, m.args, m.arg_types, m.raw,
-                                           scope)
+        if (!candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw,
+                                        scope)
             && (!ranker_proof
                 || operator_candidate_may_be_viable(st, d, false, m.args,
                                                     args_read, scope)))
