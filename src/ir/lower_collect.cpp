@@ -4257,6 +4257,22 @@ void Lowerer::lower_global_initializers() {
         if (IrNodePtr fp = closure_to_fn_ptr_arg(init_ir, gv->type, init_ast)) {
             init_ir = std::move(fp);
         }
+        // #1914 — a CLASS initialiser (`double gd = CI();` with
+        // `operator int()`, `long long g = C{1};`, an out-of-line
+        // `double S::d = CI();`, and a class destination the constructor
+        // route above declined, `B g = A{};` through `operator B()`) runs
+        // its conversion function through the one emitter, exactly as
+        // `lower_var_decl`'s block-scope route does (same Direct / Copy
+        // reading of the initialiser's form, [over.match.conv]/1); the
+        // raw object used to be stored into the cell ("byte store: not a
+        // floating value", "a A value stored into an object of type B").
+        if (init_ir && init_ir->kind != IrKind::Placeholder) {
+            const ConvInit g_ctx = (init_ast.kind == NodeKind::ParenExpr
+                                    || init_ast.kind == NodeKind::InitList)
+                                       ? ConvInit::Direct : ConvInit::Copy;
+            init_ir = apply_user_conversion(std::move(init_ir), gv->type, vd,
+                                            g_ctx, &init_ast, /*dst_decl=*/&vd);
+        }
         // #1834 #1862 — `float g = 0.1;` / `double gd = 3;` / `bool gb
         // = 7;` / an out-of-line static data member (`float S::s =
         // 0.1;`): the variable's implicit arithmetic conversion,
