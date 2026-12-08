@@ -684,15 +684,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     cls, ctor, *args_holder, arg_irs[0].get(), n,
                     /*allow_explicit=*/true);
             }
-            // #1855 — and the #1944 better-template leg
-            // (`allocator_traits::construct`'s `::new (p) Q(c)` beside
-            // `Q(int)` and `template<class T> Q(T)`).
-            if (ok && ctor && args_holder
-                && (args_holder->kind == NodeKind::ArgList
-                    || args_holder->kind == NodeKind::InitList)) {
-                ctor = prefer_better_ctor_template_for(
-                    cls, ctor, arg_types, arg_asts, arg_irs, *args_holder, n);
-            }
             // #1106 (route 2) / #1102 — a DECLARED-ONLY ctor (defined in
             // another TU, or never) picked for `::new (p) T(args)`: the
             // mode-4 call would reach `start_new_ctor` with a body-less
@@ -1512,11 +1503,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 ctor = prefer_same_class_ctor_template(
                     cls, ctor, *args_holder, arg_irs[0].get(), n,
                     /*allow_explicit=*/true);
-            }
-            // #1855 — see the placement twin above (`new Q('c')`).
-            if (ok && ctor) {
-                ctor = prefer_better_ctor_template_for(
-                    cls, ctor, arg_types, arg_asts, arg_irs, *args_holder, n);
             }
             // #1106 (route 2) / #1102 — see the placement twin above.
             if (ok && callable_select::ctor_is_declared_only(ctor)) {
@@ -5998,23 +5984,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             ctor_args.children.push_back(deep_copy(deduce_src));
             const std::size_t category_refusals_before =
                 ctor_tmpl_category_refusals_;
-            // #1855 — [over.match.copy]/1: the class's `explicit`
-            // constructor templates are no candidates here, so a plain
-            // one is asked for first; the unfiltered rescue below runs
-            // only when it finds none, for #1500's diagnosis.
-            if (!allow_explicit
-                && callable_select::class_declares_explicit_ctor_template(
-                       class_t->class_def, module_->target.info)) {
-                ctor = try_instantiate_ctor_template(
-                    class_t->class_def, ctor_args, deduce_src,
-                    CtorTemplateConstraints::Decide, cat,
-                    /*allow_explicit=*/false);
-            }
-            if (!ctor) {
-                ctor = try_instantiate_ctor_template(
-                    class_t->class_def, ctor_args, deduce_src,
-                    CtorTemplateConstraints::Decide, cat);
-            }
+            ctor = try_instantiate_ctor_template(
+                class_t->class_def, ctor_args, deduce_src,
+                CtorTemplateConstraints::Decide, cat);
             const bool category_refused =
                 ctor_tmpl_category_refusals_ != category_refusals_before;
             // #1401 — [class.copy.ctor]/5: "A member function template

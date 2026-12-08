@@ -4912,41 +4912,7 @@ NodePtr infer_type(const Node& expr,
                             infer_through_auto_init(*d, st, scope)) {
                         return through_init;
                     }
-                    NodePtr out = deep_copy(*t);
-                    // #1681 — a variable DECLARED `decltype(e)`
-                    // (`const decltype(a <=> b) c = …;`) has the type
-                    // `decltype(e)` denotes ([dcl.type.decltype]/1);
-                    // the bare `DecltypeExpr` node is no type to an
-                    // operator's candidate set, which then saw no class
-                    // operand and left `c != 0` to the built-in `!=`
-                    // (an integer op on a `strong_ordering`, a trap).
-                    // Answered from the variable's own scope, as the
-                    // #2031 decltype-operand arm does; a cv / reference
-                    // wrapper is kept. Kept as written when no answer.
-                    if (d->kind == DeclKind::Variable && d->owning_scope) {
-                        NodePtr* slot = &out;
-                        while (*slot
-                               && ((*slot)->kind == NodeKind::QualifiedType
-                                   || (*slot)->kind == NodeKind::ReferenceType)
-                               && !(*slot)->children.empty()) {
-                            slot = &(*slot)->children[0];
-                        }
-                        if (*slot && (*slot)->kind == NodeKind::DecltypeExpr) {
-                            if (NodePtr denoted = infer_decltype_type(
-                                    **slot, st, d->owning_scope, registry)) {
-                                // A reference under a wrapper would
-                                // need [dcl.ref]/6 collapsing: kept.
-                                if (denoted->kind != NodeKind::DecltypeExpr
-                                    && !type_contains_auto_anchor(*denoted)
-                                    && (slot == &out
-                                        || denoted->kind
-                                               != NodeKind::ReferenceType)) {
-                                    *slot = std::move(denoted);
-                                }
-                            }
-                        }
-                    }
-                    return out;
+                    return deep_copy(*t);
                 }
                 // #2586 — a structured binding `resolve_auto_types` has
                 // not typed yet: its type is known as soon as its
@@ -7028,43 +6994,10 @@ NodePtr infer_type(const Node& expr,
                                 expr, st.target_info());
                         }
                         // ptr + ptr is ill-formed; fall through.
-                    } else if (lp
-                               || (rp && expr.punct_id == PunctuatorId::Plus)) {
-                        // #1563 — [over.match.oper]/1-3: an operand of
-                        // CLASS type opposite the pointer makes every user
-                        // `operator+` / `operator-` a candidate, and an
-                        // unpinned node is the built-in pointer arithmetic
-                        // only once none of them can be selected. Answered
-                        // as the pointer before the resolver ran, `s +
-                        // "b"` with `Str operator+(const Str&, const
-                        // char*)` committed a lambda's deduced return type
-                        // to `const char*` for good, and the closure's
-                        // `Str` result was rebuilt through `Str(const
-                        // char*)` from whatever the call returned. Same
-                        // rule as the comma arm above (#2741): undecided
-                        // while the operator's own candidate set is
-                        // incomplete or holds a viable candidate, and the
-                        // built-in reading once the resolver's pins are
-                        // final (`enum_operands_reading` for an enum).
-                        const Node* other = lp ? r.get() : l.get();
-                        if (!st.operator_pins_final()
-                            && resolve_class_decl_for_type(other, st, scope,
-                                                           registry)) {
-                            std::string name = "operator";
-                            name += punct_spelling(expr.punct_id);
-                            const OperatorCandidates cands =
-                                operator_candidates(
-                                    st,
-                                    std::vector<const Node*>{
-                                        expr.children[0].get(),
-                                        expr.children[1].get()},
-                                    scope, name, registry);
-                            if (!cands.complete || cands.any_viable) {
-                                st.note_operator_typing_deferred();
-                                return nullptr;
-                            }
-                        }
-                        return lp ? std::move(lp) : std::move(rp);
+                    } else if (lp) {
+                        return lp;
+                    } else if (rp && expr.punct_id == PunctuatorId::Plus) {
+                        return rp;
                     }
                 }
                 // [expr.shift]/1: the type of the PROMOTED LEFT operand,

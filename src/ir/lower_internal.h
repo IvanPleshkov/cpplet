@@ -2749,15 +2749,11 @@ private:
         empty.end_loc = loc_src.end_loc;
         return try_instantiate_ctor_template(cls, empty, loc_src);
     }
-    // `allow_explicit == false` (copy-initialisation, #1855) leaves the
-    // class's OWN `explicit` constructor templates out of the candidate
-    // set ([over.match.copy]/1); the inherited half is not filtered.
     Function* try_instantiate_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints =
             CtorTemplateConstraints::Decide,
-        InitCategory first_arg_cat = InitCategory::AsWritten,
-        bool allow_explicit = true);
+        InitCategory first_arg_cat = InitCategory::AsWritten);
     // #1873 — the two halves of the above: a ctor template the class
     // declares ITSELF, and one it INHERITS through `using B::B;`
     // ([namespace.udecl]/13 — B's constructor templates are candidates
@@ -2767,8 +2763,7 @@ private:
     Function* try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints,
-        InitCategory first_arg_cat = InitCategory::AsWritten,
-        bool allow_explicit = true);
+        InitCategory first_arg_cat = InitCategory::AsWritten);
     Function* try_instantiate_inherited_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints,
@@ -2948,16 +2943,6 @@ private:
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit,
         const callable_select::BindingVeto* veto = nullptr);
-    // #1855 — `prefer_better_ctor_template` for a route that holds the
-    // lowered arguments (`arg_irs`, parallel to `arg_types` / `arg_asts`;
-    // a null slot is a deferred braced argument) but no selector of its
-    // own: builds the null-constant bits and the [dcl.init.ref]/5 veto the
-    // way `select_init_ctor` does. The new-expression routes.
-    Function* prefer_better_ctor_template_for(
-        Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
-        const std::vector<const Node*>& arg_asts,
-        const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
-        const Node& loc_src);
     // #2179 / #1855 H1 — [over.match.best]/2 for ONE argument of `cls`
     // ITSELF (`args_holder`'s one child, lowered as `arg_ir`): a
     // constructor TEMPLATE whose deduced reference binds it strictly

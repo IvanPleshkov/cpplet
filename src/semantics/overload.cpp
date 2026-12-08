@@ -4069,26 +4069,6 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                                               arg_cat);
                     --peel_depth;
                     if (r != kRankIncompat && r < kRankConversion) return r;
-                    // #1563 — the gate's one exact exception on THIS side:
-                    // a USER-DEFINED conversion into the peeled class. The
-                    // strip dropped only the PARAMETER's top-level cv, and
-                    // neither half of a user-defined conversion reads it:
-                    // the candidates are T's converting constructors and
-                    // the conversion functions yielding cv-unqualified T
-                    // ([over.match.copy]/1, [dcl.init.ref]/5.4.1 — the
-                    // referent's cv1 is applied to the temporary, never
-                    // a condition on the conversion). So `const S&` with
-                    // `using S = BS<char>` ranks exactly as `const
-                    // BS<char>&` spelled out — the only rank the arm
-                    // below hands back from `user_defined_conversion`,
-                    // never the lenient class-shape fallback the chrono
-                    // lesson is about. Before, `f("a")` against
-                    // `f(const std::string&)` beside any other overload
-                    // (or as an object call's `operator()`) found no
-                    // viable candidate, stayed unpinned, and the call's
-                    // type was nothing — `f2("a") == "ab"` compared two
-                    // pointers.
-                    if (r == kRankUserConversion) return r;
                 }
             }
         }
@@ -20831,63 +20811,7 @@ bool probe_assign(const Node& target_type,
 
 }  // namespace
 
-static const Declaration* object_call_template_winner(
-        const PickResult& pick, const Declaration* outer, SymbolTable& st,
-        const InstanceRegistry& registry);
-
 namespace {
-
-// #1681 — the deduced return type of an unevaluated pick's template
-// winner whose declared return is a placeholder (`template<class T> auto
-// f(const T&)`): [dcl.spec.auto.general]/12 instantiates the definition
-// to learn it whenever the program needs the type — a `decltype`
-// operand, a requires-expression's `{ f(a) } -> C` — whether or not
-// anything calls `f`. `infer_type` never materialises (#854), so the
-// answer is the instance the resolver ALREADY filed for exactly this
-// key; a missing one is RECORDED through the #1618 request door
-// (`object_call_template_winner` — the same key, completion retry and
-// once-per-key recording), and the resolve fixpoint files it, so the
-// next inference of the same call finds it. Only a NAMESPACE-scope
-// template: a member template's key needs the enclosing class
-// instance, which an unevaluated pick does not carry. Null = no answer
-// now, as before.
-NodePtr deduced_instance_return(const PickResult& pick, SymbolTable& st) {
-    const Declaration* primary = pick.template_decl;
-    const InstanceRegistry* registry = st.instance_registry();
-    if (!registry || !primary || !primary->template_decl_node
-        || !primary->owning_scope
-        || (primary->owning_scope->kind != ScopeKind::Namespace
-            && primary->owning_scope->kind != ScopeKind::Global)
-        || !primary->ast_node || primary->ast_node->children.empty()
-        || !primary->ast_node->children[0]
-        || request_key_is_dependent(pick.template_mapping,
-                                    pick.template_pack_mapping)) {
-        return nullptr;
-    }
-    // Only a PLACEHOLDER return (`auto`, `decltype(auto)`) is deduced
-    // from the body; a `decltype(e)` return is substitution alone and
-    // must not instantiate the definition ([temp.inst]/11).
-    std::function<bool(const Node&)> spells_auto = [&](const Node& n) {
-        if (n.kind == NodeKind::BuiltinType && n.keyword_id == KeywordId::Auto)
-            return true;
-        for (const auto& c : n.children)
-            if (c && spells_auto(*c)) return true;
-        return false;
-    };
-    if (!spells_auto(*primary->ast_node->children[0])) return nullptr;
-    const Declaration* inst =
-        object_call_template_winner(pick, nullptr, st, *registry);
-    if (!inst || !inst->ast_node
-        || (inst->ast_node->kind != NodeKind::FuncDef
-            && inst->ast_node->kind != NodeKind::FuncDecl)
-        || inst->ast_node->children.empty()
-        || !inst->ast_node->children[0]) {
-        return nullptr;
-    }
-    NodePtr ret = deep_copy(*inst->ast_node->children[0]);
-    if (return_needs_deduction(*ret)) return nullptr;
-    return ret;
-}
 
 // #2031 — does `n` still name a template parameter, or wait for a
 // deduction (`auto` / `decltype`)? Then no type answers without
@@ -21059,18 +20983,7 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
         return up;
     }
     SubstitutionResult sr = substitute(*ret, pick.template_mapping, ti);
-    if (!sr.ok || !sr.tree) return up;
-    if (return_needs_deduction(*sr.tree)) {
-        // #1681 — a placeholder return type is deduced from the
-        // INSTANCE's definition ([dcl.spec.auto.general]/12): answer
-        // from it when it exists, else record the request — see
-        // `deduced_instance_return`.
-        if (NodePtr deduced = deduced_instance_return(pick, st)) {
-            up.owned_return = std::move(deduced);
-            up.return_type = up.owned_return.get();
-        }
-        return up;
-    }
+    if (!sr.ok || !sr.tree || return_needs_deduction(*sr.tree)) return up;
     up.owned_return = std::move(sr.tree);
     up.return_type = up.owned_return.get();
     return up;

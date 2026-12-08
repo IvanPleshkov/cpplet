@@ -393,84 +393,6 @@ bool ctor_templates_provably_unguarded(const Class* cls) {
     return true;
 }
 
-static bool node_is_ctor(const Node& n) {
-    return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
-}
-
-static bool dml_is_explicit(const Node& dml, const target::TargetInfo& ti) {
-    for (std::size_t k = 0; k < dml.children.size(); ++k) {
-        const Node* m = dml.children[k].get();
-        if (!m || m->kind != NodeKind::TokenKw) continue;
-        if (m->keyword_id != KeywordId::Explicit) continue;
-        if (k + 1 < dml.children.size() && dml.children[k + 1]
-            && semantics::explicit_condition_is_false(
-                   *dml.children[k + 1], ti)) {
-            continue;
-        }
-        return true;
-    }
-    return false;
-}
-
-// `dml_is_explicit`'s one-sided twin: `explicit` with no condition, or
-// with one that folds to TRUE. A condition that does not fold (one over
-// the template's own parameters) answers false.
-static bool dml_is_provably_explicit(const Node& dml,
-                                     const target::TargetInfo& ti) {
-    for (std::size_t k = 0; k < dml.children.size(); ++k) {
-        const Node* m = dml.children[k].get();
-        if (!m || m->kind != NodeKind::TokenKw) continue;
-        if (m->keyword_id != KeywordId::Explicit) continue;
-        const Node* cond = k + 1 < dml.children.size()
-            ? dml.children[k + 1].get() : nullptr;
-        if (!cond || (cond->kind != NodeKind::ParenExpr
-                      && cond->kind != NodeKind::ParenGroup)) {
-            return true;
-        }
-        const Node* inner = nullptr;
-        if (cond->kind == NodeKind::ParenExpr && !cond->children.empty()) {
-            inner = cond->children[0].get();
-        } else if (cond->kind == NodeKind::ParenGroup
-                   && cond->children.size() == 1) {
-            inner = cond->children[0].get();
-        }
-        if (!inner) return false;
-        if (inner->kind == NodeKind::BoolLit) {
-            return inner->keyword_id == KeywordId::True;
-        }
-        if (auto folded = semantics::try_fold_constant(*inner, ti)) {
-            if (folded->kind == NodeKind::BoolLit) {
-                return folded->keyword_id == KeywordId::True;
-            }
-            if (folded->kind == NodeKind::IntegerLit) {
-                return folded->int_value != 0;
-            }
-        }
-        return false;
-    }
-    return false;
-}
-
-bool ctor_template_is_provably_explicit(const Node& template_decl,
-                                        const target::TargetInfo& ti) {
-    for (const auto& tc : template_decl.children) {
-        if (!tc || tc->kind != NodeKind::DeclModifierList) continue;
-        for (const auto& mc : tc->children) {
-            if (mc && node_is_ctor(*mc)) {
-                return dml_is_provably_explicit(*tc, ti);
-            }
-        }
-    }
-    return false;
-}
-
-bool class_declares_explicit_ctor_template(const Class* cls,
-                                           const target::TargetInfo& ti) {
-    std::size_t explicit_n = 0, plain_n = 0;
-    count_ctor_templates_by_explicitness(cls, explicit_n, plain_n, ti);
-    return explicit_n > 0;
-}
-
 void count_ctor_templates_by_explicitness(const Class* cls,
                                           std::size_t& explicit_n,
                                           std::size_t& plain_n, const target::TargetInfo& ti) {
@@ -481,15 +403,32 @@ void count_ctor_templates_by_explicitness(const Class* cls,
         if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
     }
     if (!class_body) return;
+    auto is_ctor = [](const Node& n) {
+        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+    };
+    auto dml_is_explicit = [&ti](const Node& dml) {
+        for (std::size_t k = 0; k < dml.children.size(); ++k) {
+            const Node* m = dml.children[k].get();
+            if (!m || m->kind != NodeKind::TokenKw) continue;
+            if (m->keyword_id != KeywordId::Explicit) continue;
+            if (k + 1 < dml.children.size() && dml.children[k + 1]
+                && semantics::explicit_condition_is_false(
+                       *dml.children[k + 1], ti)) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    };
     for (const auto& member : class_body->children) {
         if (!member || member->kind != NodeKind::TemplateDecl) continue;
         for (const auto& tc : member->children) {
             if (!tc) continue;
-            if (node_is_ctor(*tc)) { ++plain_n; continue; }
+            if (is_ctor(*tc)) { ++plain_n; continue; }
             if (tc->kind != NodeKind::DeclModifierList) continue;
             for (const auto& mc : tc->children) {
-                if (!mc || !node_is_ctor(*mc)) continue;
-                if (dml_is_explicit(*tc, ti)) ++explicit_n;
+                if (!mc || !is_ctor(*mc)) continue;
+                if (dml_is_explicit(*tc)) ++explicit_n;
                 else ++plain_n;
             }
         }

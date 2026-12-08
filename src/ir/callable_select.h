@@ -374,20 +374,6 @@ bool ctor_templates_provably_unguarded(const Class* cls);
 void count_ctor_templates_by_explicitness(const Class* cls,
                                           std::size_t& explicit_n,
                                           std::size_t& plain_n, const target::TargetInfo& ti);
-// Is the class-body member `template_decl` (a `TemplateDecl`) PROVABLY
-// an `explicit` constructor template — `explicit` with no condition, or
-// one that folds to true? One-sided, unlike the count above: an
-// `explicit(cond)` over the template's own parameters is decided only
-// after deduction, so it answers false. A copy-initialisation's template
-// rescue asks it, because [over.match.copy]/1 leaves such a template out
-// of the candidate set (#1855).
-bool ctor_template_is_provably_explicit(const Node& template_decl,
-                                        const target::TargetInfo& ti);
-// Does the class body declare at least one `explicit` constructor
-// template (the count's reading, an undecided `explicit(cond)` included)?
-// The cheap gate in front of a filtered template rescue.
-bool class_declares_explicit_ctor_template(const Class* cls,
-                                           const target::TargetInfo& ti);
 
 // Site 3 — per-arg compatibility score against a ctor's user param
 // at `param_idx` (skipping the synth `this`). Higher = better;
@@ -445,9 +431,8 @@ struct BindingVeto {
     bool refuses(const Function& ctor, std::size_t arg_idx) const {
         return answer(ctor, arg_idx, arg_idx + 1) == BindingAnswer::Refuses;
     }
-    // #2593 — the semantic rank of argument `arg_idx` at the non-class
-    // parameter `fn.params[param_idx]` (by value, or since #1855 a
-    // reference to a non-class type, ranked by its binding): overload.cpp's
+    // #2593 — the semantic rank of argument `arg_idx` at the BY-VALUE
+    // non-class parameter `fn.params[param_idx]`: overload.cpp's
     // `argument_standard_rank`, the rank a function call gives it (lower
     // is better, -1 = not convertible), or `kRankUnknown`. The scorer's
     // bands flatten what it orders — the pointee cv (/3.2.5), `B*` vs
