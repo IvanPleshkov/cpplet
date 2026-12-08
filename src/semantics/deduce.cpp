@@ -11526,24 +11526,36 @@ bool deduce_template_args(const Node& template_decl,
         walk(n);
         return found;
     };
-    for (const auto& p : params.children) {
+    for (std::size_t pi = 0; pi < params.children.size(); ++pi) {
+        const auto& p = params.children[pi];
         if (!p) continue;
         const Node* name_node = ast_helpers::template_param_name_node(*p);
         const Node* default_node = ast_helpers::template_param_default(*p);
         if (!name_node) continue;
         if (out_mapping.count(name_node->text)) continue;
         if (!default_node) continue;
+        NodePtr filled;
         if (references_bound_param(*default_node)) {
             // #2141 / w118 r4 — the ONE substituted-default rule
             // (`substitute_template_param_default`, shared with the
             // unnamed parameter's key synthesis in instantiate.cpp).
-            if (NodePtr sub = substitute_template_param_default(
-                    *default_node, template_decl, out_mapping,
-                    out_pack_mapping, st)) {
-                owned_storage.push_back(std::move(sub));
-                out_mapping[name_node->text] = owned_storage.back().get();
-                continue;
+            filled = substitute_template_param_default(
+                *default_node, template_decl, out_mapping,
+                out_pack_mapping, st);
+        }
+        // #2874 — a non-type default is a VALUE in the key
+        // (instantiate.h `fold_deduced_nttp_default`).
+        if (p->kind == NodeKind::TemplateNonTypeParam) {
+            if (NodePtr value = fold_deduced_nttp_default(
+                    filled ? *filled : *default_node, params, pi,
+                    out_mapping, st)) {
+                filled = std::move(value);
             }
+        }
+        if (filled) {
+            owned_storage.push_back(std::move(filled));
+            out_mapping[name_node->text] = owned_storage.back().get();
+            continue;
         }
         out_mapping[name_node->text] = default_node;
     }

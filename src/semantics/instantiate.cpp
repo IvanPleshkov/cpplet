@@ -4254,6 +4254,33 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
     return nttp_arg_needs_value_fold(arg, ti);
 }
 
+// #2874 — see instantiate.h.
+NodePtr fold_deduced_nttp_default(const Node& value, const Node& params,
+                                  std::size_t index,
+                                  const SubstitutionMap& bound,
+                                  SymbolTable& st) {
+    const InstanceRegistry* registry = st.instance_registry();
+    const Node* tu_root = registry ? registry->root_ast() : nullptr;
+    if (!tu_root
+        || !nttp_arg_wants_evaluation(value, params, index,
+                                      st.target_info())) {
+        return nullptr;
+    }
+    // G1's guard (`fold_default_filled_nttp_args`): never next to an
+    // argument that is itself unreduced — the default reads it, and the
+    // fold would freeze a value read from a primary trait.
+    for (const auto& [name, v] : bound) {
+        if (!v) continue;
+        if (arg_has_no_identity(*v, st.target_info())
+            || !args_are_concrete_at(*v, /*unresolved_is_concrete=*/false)) {
+            return nullptr;
+        }
+    }
+    NodePtr slot = deep_copy(value);
+    if (!fold_nttp_slot_to_value(slot, st, tu_root)) return nullptr;
+    return slot;
+}
+
 // w11-r2 — [temp.arg.nontype]/2: the value a non-type parameter stands
 // for in a substituted BODY is a converted constant expression of the
 // PARAMETER's type. An integer-literal argument is filed as written

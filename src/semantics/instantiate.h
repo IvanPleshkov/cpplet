@@ -348,6 +348,22 @@ bool template_arg_is_default_filled(const Node& arg);
 bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
                                std::size_t index, const target::TargetInfo& ti);
 
+// #2874 — a FUNCTION template's non-type default, filled by
+// `deduce_template_args` ([temp.param]/14), folded to its VALUE by the
+// folds G1 (`fold_default_filled_nttp_args`) applies to a class
+// template's default-filled slot: `bool B = !is_en<T>::value` filled for
+// `fn<int>()` is `false` in the key, not the expression ([temp.type]/1 —
+// otherwise `fn<int, is_en<int>::value>` is a decoy beside `fn<int,
+// true>`, and `!is_en<int>::value` has no identity at all and the call
+// is left unresolved). `value` is the filled default at position `index`
+// of `params`. Returns the literal it folds to, or null — not a slot the
+// #2171 test wants evaluated, no literal reached, or (as for G1) some
+// argument in `bound` is itself unreduced.
+NodePtr fold_deduced_nttp_default(const Node& value, const Node& params,
+                                  std::size_t index,
+                                  const SubstitutionMap& bound,
+                                  SymbolTable& st);
+
 // Drive instantiation across an entire (resolved + dependent-name-
 // marked) AST. Walks `root`, finds every `TemplateId` whose head
 // resolves to a `is_template` Declaration, queues an instantiation

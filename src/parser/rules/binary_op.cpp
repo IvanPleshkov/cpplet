@@ -263,9 +263,22 @@ public:
             // and does not count `>>`.
             const angle::Enclosing e = angle::find_enclosing_angle(
                 p, i, angle::kBackBinaryOpPrecedence);
+            // #2874 — or the `>` closes a still-unfolded TEMPLATE-HEAD
+            // (`template<class S, bool = A<S>::value && true>`): the
+            // #2164 rule above never folds it as a comparison, so a
+            // defer here waited for a fold that cannot happen and the
+            // whole template declaration stayed raw tokens — a
+            // lower-precedence default (`&&`, `||`, `==`, `&`, …)
+            // lost the template it belongs to. Never for the
+            // assignment tier: in a template-head `N = E` is the
+            // parameter and its default, which template-param-list
+            // folds — not an assignment expression.
             if (!(e.found
                   && angle::head_matches(e.head,
-                                         angle::kHeadNameOrQualified))) {
+                                         angle::kHeadNameOrQualified))
+                && (is_assign_punct(o->punct_id)
+                    || !angle::closes_template_head(
+                           p, index_alive_offset(p, i, 3)))) {
                 return {};
             }
         }
