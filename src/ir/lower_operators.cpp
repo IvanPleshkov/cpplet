@@ -2485,6 +2485,30 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         }
         return eb;
     }
+    // Peel `static_cast<T&&>(t)` synthetic AddrOf wrap when used in
+    // a value-operand position. The cast lowering marks its AddrOf
+    // with `int_value = 1` (see lower_expr.cpp's NamedCast /
+    // CastExpr branch). User-written `&x` produces an unmarked
+    // AddrOf and is left alone — its address-of-referent semantics
+    // are correct as-is, also when `x` is a reference ([expr.unary.op]
+    // /3: `&r` is the address of the object `r` denotes, so `&r1 <=>
+    // &r2` is a pointer comparison). Without this peel every
+    // `<void>`-transparent functor's `static_cast<T&&>(t) op
+    // static_cast<U&&>(u)` body collapses to a parameter-slot
+    // address compare / pointer add. CB-207 for the binary operators
+    // below, CB-96 for `<=>` (the canonical `compare_three_way`
+    // body), which shares this one predicate: it used to peel ANY
+    // AddrOf over a Reference-typed operand, the user's `&r`
+    // included, and so compared the referents' values.
+    auto peel_cast_addrof = [](IrNodePtr e) -> IrNodePtr {
+        if (e && e->kind == IrKind::UnaryOp
+            && e->un_op == UnOp::AddrOf
+            && e->int_value == 1
+            && e->children.size() == 1 && e->children[0]) {
+            return std::move(e->children[0]);
+        }
+        return e;
+    };
     // Built-in three-way comparison `<=>` on primitive operands.
     // #1635 — [expr.spaceship]/4-8: the result is a VALUE of the
     // comparison-category class — `std::strong_ordering` for integral
@@ -2504,33 +2528,18 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // operands take the overloaded-operator path above and aren't
     // affected.
     if (n.punct_id == PunctuatorId::Spaceship) {
-        auto lhs_lo = lower_expr(*n.children[0]);
-        auto rhs_lo = lower_expr(*n.children[1]);
+        // Peel the cast's AddrOf back to the lvalue, which `to_rvalue`
+        // then reads through: here the cast is a VALUE operand, and
+        // its value is the referent. Without this the comparison saw
+        // `&t` (the reference slot's address) and compared parameter
+        // addresses → layout-dependent (flaky) result. Move/forwarding
+        // contexts keep the AddrOf (they bind, not read). CB-96.
+        auto lhs_lo = peel_cast_addrof(lower_expr(*n.children[0]));
+        auto rhs_lo = peel_cast_addrof(lower_expr(*n.children[1]));
         if (!lhs_lo || !rhs_lo
             || !lhs_lo->type || !rhs_lo->type) {
             return placeholder(n, "spaceship: operand didn't lower");
         }
-        // `static_cast<T&&>(t)` (the canonical `compare_three_way` /
-        // forwarding-ref body) lowers to `AddrOf(t)` so it can BIND a
-        // reference — but here it's a VALUE operand, and the value is
-        // the referent. Peel the spurious `AddrOf` back to the
-        // reference lvalue, which `to_rvalue` then reads through.
-        // Without this the comparison saw `&t` (the reference slot's
-        // address) and compared parameter addresses → layout-dependent
-        // (flaky) result. Move/forwarding contexts keep the AddrOf
-        // (they bind, not read). CB-96.
-        auto peel_ref_addrof = [](IrNodePtr e) -> IrNodePtr {
-            if (e && e->kind == IrKind::UnaryOp
-                && e->un_op == UnOp::AddrOf
-                && e->children.size() == 1 && e->children[0]
-                && e->children[0]->type
-                && e->children[0]->type->kind == TypeKind::Reference) {
-                return std::move(e->children[0]);
-            }
-            return e;
-        };
-        lhs_lo = peel_ref_addrof(std::move(lhs_lo));
-        rhs_lo = peel_ref_addrof(std::move(rhs_lo));
         // #1685 — [over.match.oper]/3 + [over.built]/19: no user
         // `operator<=>` was pinned, so what is left are the built-in
         // candidates, which a class operand reaches only through its
@@ -2812,25 +2821,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     }
     auto out = make_node(IrKind::BinaryOp, n);
     out->bin_op = op;
-    // Peel `static_cast<T&&>(t)` synthetic AddrOf wrap when used in
-    // a value-operand position. The cast lowering marks its AddrOf
-    // with `int_value = 1` (see lower_expr.cpp's NamedCast /
-    // CastExpr branch). User-written `&x` produces an unmarked
-    // AddrOf and is left alone — its address-of-referent semantics
-    // are correct as-is. Without this peel every `<void>`-
-    // transparent functor's `static_cast<T&&>(t) op
-    // static_cast<U&&>(u)` body collapses to a parameter-slot
-    // address compare / pointer add. CB-207. Mirrors the same
-    // strategy applied to Spaceship above.
-    auto peel_cast_addrof = [](IrNodePtr e) -> IrNodePtr {
-        if (e && e->kind == IrKind::UnaryOp
-            && e->un_op == UnOp::AddrOf
-            && e->int_value == 1
-            && e->children.size() == 1 && e->children[0]) {
-            return std::move(e->children[0]);
-        }
-        return e;
-    };
+    // The cast AddrOf peel (`peel_cast_addrof`, CB-207) — above.
     auto lhs_lo = peel_cast_addrof(lower_expr(*n.children[0]));
     auto rhs_lo = peel_cast_addrof(lower_expr(*n.children[1]));
     // #619 — no user-declared `operator@` matched, so the built-in
