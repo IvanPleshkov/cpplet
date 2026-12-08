@@ -1,0 +1,35 @@
+// #2639 — the initializer of an out-of-line static data member definition
+// is in the scope of its class ([class.static.data]/3, [basic.scope.class]):
+// `int D::s = f(x);` names `D::x` (an `int`), never the namespace-scope
+// `long x`. It was looked up from namespace scope: one candidate read the
+// global (`g(x)` was 14), and an overload set either judged `f(x)`
+// ambiguous (loud, false) or dropped the call and left `D::s` at 0.
+// Every initializer form: `=`, parenthesised, braced.
+long x = 5;
+int f(int) { return 10; }
+int f(unsigned) { return 11; }
+int h(int) { return 10; }
+int h(long long) { return 12; }
+int g(int v) { return v + 9; }
+
+struct D {
+    static const int x = 1;
+    static int s1, s2, s3, s4, s5, s6;
+};
+int D::s1 = f(x);      // f(int)
+int D::s2 = h(x);      // h(int)
+int D::s3 = g(x);      // 1 + 9
+int D::s4(g(x));       // parenthesised initializer
+int D::s5{g(x)};       // braced initializer
+int D::s6 = x;         // D::x, not 5
+
+int main() {
+    if (D::s1 != 10) return 50;
+    if (D::s2 != 10) return 51;
+    if (D::s3 != 10) return 52;
+    if (D::s4 != 10) return 53;
+    if (D::s5 != 10) return 54;
+    if (D::s6 != 1) return 55;
+    if (x != 5) return 56;
+    return 42;
+}

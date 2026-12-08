@@ -1,0 +1,58 @@
+// #2639 — the scope a member definition's initializer is in, around the
+// shapes the fix touches: a namespace member's definition (`int N::v = x;`
+// finds `N::x`, [namespace.memdef]), a static member function, an
+// enumerator, a member alias, a base-class member, a private member, a
+// lambda, a nested class, a nested class's member (through its enclosing
+// class), an array bound after the declarator-id, and a class template's
+// static member. The decl-specifiers BEFORE the declarator-id stay in the
+// enclosing scope: `Q D::q;` is `::Q`.
+long x = 5;
+int f(int) { return 10; }
+int f(unsigned) { return 11; }
+int f(long long) { return 12; }
+
+namespace N { int x = 3; extern int v; }
+int N::v = x;
+
+struct B { static const int bx = 2; };
+struct Q { int a = 7; };
+struct D : B {
+    static const int x = 1;
+    enum { A = 4 };
+    using T = short;
+    struct Q { int a = 9; };
+    static int make() { return 6; }
+    static int s1, s2, s3, s4, s5;
+    static ::Q q;
+    static const int N2 = 2;
+    static int arr[N2];
+    struct I { static int s; };
+private:
+    static int hidden() { return 30; }
+};
+int D::s1 = make() + A;
+int D::s2 = bx + sizeof(T);
+int D::s3 = [] { return x + 20; }();
+int D::s4 = hidden();
+int D::s5 = sizeof(Q) == sizeof(int) ? 1 : 0;
+Q D::q;
+int D::arr[N2] = {x, x + 1};
+int D::I::s = x + A;
+
+template <class T> struct X { static const int x = 1; static int s; };
+template <class T> int X<T>::s = f(x);
+
+int main() {
+    if (N::v != 3) return 50;
+    if (D::s1 != 10) return 51;
+    if (D::s2 != 4) return 52;
+    if (D::s3 != 21) return 53;
+    if (D::s4 != 30) return 54;
+    if (D::s5 != 1) return 55;
+    if (D::q.a != 7) return 56;
+    if (sizeof(D::arr) != 2 * sizeof(int)) return 57;
+    if (D::arr[0] != 1 || D::arr[1] != 2) return 58;
+    if (D::I::s != 5) return 59;
+    if (X<int>::s != 10) return 60;
+    return 42;
+}

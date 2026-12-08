@@ -1769,9 +1769,42 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                 }
             }
         }
-        // Walk the init for scope-introducing forms inside it.
-        if (vd.children.size() >= 3) {
-            visit(st, *vd.children[2], parent);
+        // #2639 — the initializer of the DEFINITION is in the scope of
+        // the entity's owner: [basic.scope.class]/[class.static.data]/3
+        // ("the initializer expression in the definition of a static
+        // data member is in the scope of its class"), and
+        // [basic.lookup.unqual]/[namespace.memdef] for a namespace
+        // member (`int N::v = x;` finds `N::x`). Every walker moves its
+        // scope cursor through `scope_for(&node)`, so the initializer
+        // gets a Block scope nested in the OWNER and bound to it — the
+        // same shape an out-of-line member function's body gets
+        // (`register_func_scope` under `out_of_line_owner_scope`). Only
+        // the initializer: the decl-specifiers before the declarator-id
+        // (`Q D::s`) are still looked up from `parent`. Walking it under
+        // `parent`, every reader (the resolver, overload resolution,
+        // `validate_ambiguous_calls`) typed `int D::s = f(x);`'s `x` as
+        // a namespace-scope `x` instead of `D::x`. An array bound of the
+        // declarator (`int D::a[N]`) follows the declarator-id too, so
+        // it is in the owner's scope as well: each bound of the
+        // declarator's array suffixes gets the same nested Block scope.
+        Scope* owner_scope = in_class->owning_scope ? in_class->owning_scope
+                                                    : parent;
+        for (const Node* t = vd.children[0].get();
+             t && t->kind == NodeKind::ArrayType && t->children.size() >= 2;
+             t = t->children[0].get()) {
+            if (const Node* bound = t->children[1].get()) {
+                Scope* bound_scope =
+                    st.make_scope(ScopeKind::Block, owner_scope, bound);
+                st.bind_node_scope(bound, bound_scope);
+            }
+        }
+        if (vd.children.size() >= 3 && vd.children[2]) {
+            const Node& init = *vd.children[2];
+            Scope* init_scope =
+                st.make_scope(ScopeKind::Block, owner_scope, &init);
+            st.bind_node_scope(&init, init_scope);
+            // Walk the init for scope-introducing forms inside it.
+            visit(st, init, init_scope);
         }
         return;
     }
