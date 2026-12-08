@@ -2692,10 +2692,23 @@ bool spec_trees_equivalent(const Node* a, const Node* b,
     return true;
 }
 
+void normalize_template_signature_type(NodePtr& type, SymbolTable& st,
+                                       const Scope* scope);
+
 // The parts of a specialisation's TemplateDecl that make up its
 // identity: the parameter list, the head's requires-clause (type-
 // constraints are already folded into it), and the written arguments.
-bool class_specializations_declare_same_entity(const Node& a_td,
+// #2882 — the arguments are the same when they are the same TYPES
+// ([temp.type]/1): `S<unsigned long>` and `S<UL>` (a typedef of it), or
+// `S<size_t>` on LP64, are one specialisation. Arguments that differ as
+// written are compared again with every alias declared so far peeled,
+// each side looked up from its own template-head scope — the
+// `normalize_template_signature_type` rule the function-specialisation
+// matcher (#2271) and the parameter-list match (#2363) already use — so
+// a template parameter still renames by position, and a name nothing
+// declares yet stays as written.
+bool class_specializations_declare_same_entity(SymbolTable& st,
+                                               const Node& a_td,
                                                const Node* a_args,
                                                const Node& b_td,
                                                const Node* b_args) {
@@ -2730,9 +2743,32 @@ bool class_specializations_declare_same_entity(const Node& a_td,
                    && td.children[1]->kind == NodeKind::RequiresClause
             ? td.children[1].get() : nullptr;
     };
-    return spec_trees_equivalent(requires_of(a_td), requires_of(b_td),
-                                 a_names, b_names)
-        && spec_trees_equivalent(a_args, b_args, a_names, b_names);
+    if (!spec_trees_equivalent(requires_of(a_td), requires_of(b_td),
+                               a_names, b_names)) {
+        return false;
+    }
+    if (spec_trees_equivalent(a_args, b_args, a_names, b_names)) return true;
+    if (!a_args || !b_args
+        || a_args->children.size() != b_args->children.size()) {
+        return false;
+    }
+    const Scope* a_scope = st.scope_for(&a_td);
+    const Scope* b_scope = st.scope_for(&b_td);
+    if (!a_scope || !b_scope) return false;
+    for (std::size_t i = 0; i < a_args->children.size(); ++i) {
+        const Node* a = a_args->children[i].get();
+        const Node* b = b_args->children[i].get();
+        if (!a || !b) return false;
+        if (spec_trees_equivalent(a, b, a_names, b_names)) continue;
+        NodePtr an = deep_copy(*a);
+        NodePtr bn = deep_copy(*b);
+        normalize_template_signature_type(an, st, a_scope);
+        normalize_template_signature_type(bn, st, b_scope);
+        if (!spec_trees_equivalent(an.get(), bn.get(), a_names, b_names)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool class_decl_has_body(const Node& cls) {
@@ -3402,7 +3438,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                         || !prior->ast_node || !prior->template_decl_node
                         || prior->ast_node->kind != NodeKind::ClassDecl
                         || !class_specializations_declare_same_entity(
-                               *prior->template_decl_node,
+                               st, *prior->template_decl_node,
                                prior->specialization_args, td, spec_args)) {
                         continue;
                     }
