@@ -5997,6 +5997,18 @@ void Lowerer::synthesize_implicit_constructors() {
         const bool copy_declared = fill_copy || (!has_copy && !has_move);
         const bool keep_trivial_move =
             copy_declared && !del_copy_ctor.empty();
+        // #2835 / #1141 — a `= default`ed copy / move constructor stays a
+        // member of the class's overload set whatever its body, so when
+        // the class is passed by address for a USER-PROVIDED copy / move
+        // constructor (`class_has_nontrivial_copy_or_move`: `C(C&&) { … }`
+        // beside `C(const C&) = default;`, or a copy ctor defaulted OUT
+        // OF LINE, which is itself user-provided) the funnel calls the
+        // one a source selects and refuses a body-less one ("no callable
+        // copy constructor") instead of imaging it. Its trivial body is
+        // the blanket bitwise `Assign` — exactly its effect — so keep it
+        // there. A class trivial for calls keeps discarding it, as before.
+        const bool keep_trivial_defaulted =
+            (fill_copy || fill_move) && class_has_nontrivial_copy_or_move(c);
         // [class.copy.ctor]/10: a user `= default`ed move member the
         // rule deletes stays a Function of the module (its AST is a
         // real CtorDef / FuncDef and the body pass knows the marked
@@ -6034,7 +6046,8 @@ void Lowerer::synthesize_implicit_constructors() {
                 fill_copy->body = build_body(
                     fill_copy, 1, fill_copy->params[0].get(),
                     fill_copy->params[1].get(),
-                    fill_copy->most_derived_local);
+                    fill_copy->most_derived_local, nullptr, nullptr,
+                    keep_trivial_defaulted);
             }
         } else if (!has_copy && (!has_move || copy_deleted_by_move_ctor)) {
             Function* fn = new_ctor_fn(true, false);
@@ -6066,7 +6079,8 @@ void Lowerer::synthesize_implicit_constructors() {
                     fill_move, 2, fill_move->params[0].get(),
                     fill_move->params[1].get(),
                     fill_move->most_derived_local, nullptr, nullptr,
-                    keep_trivial_move);                   // #1384
+                    keep_trivial_move                     // #1384
+                        || keep_trivial_defaulted);
             }
         } else if (!has_move && !has_copy && !has_own_dtor
                    && !user_copy_assign && !user_move_assign) {
