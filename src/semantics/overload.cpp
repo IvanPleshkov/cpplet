@@ -943,6 +943,71 @@ bool same_canonical_type(const Node& a, const Node& b, const target::TargetInfo&
     return same_type_by_structure(a, b, ti);
 }
 
+std::string_view conversion_function_member_key(const Scope* cls,
+                                                const Node& name,
+                                                const target::TargetInfo& ti) {
+    const Node* wanted = name.kind == NodeKind::NameRef
+                             && name.children.size() == 1 && name.children[0]
+                         ? conv_target_of_operator_name(*name.children[0])
+                         : nullptr;
+    if (!wanted || !cls) return name.text;
+    // The declared conversion-type-id of a non-template conversion
+    // function (its OperatorName's one child).
+    auto declared_target = [](const Declaration* d) -> const Node* {
+        if (!d || d->kind != DeclKind::Function || d->is_template
+            || !d->ast_node) {
+            return nullptr;
+        }
+        for (const auto& c : d->ast_node->children) {
+            if (c && c->kind == NodeKind::OperatorName) {
+                return conv_target_of_operator_name(*c);
+            }
+        }
+        return nullptr;
+    };
+    auto class_body = [](const Scope* s) -> const Scope* {
+        if (s && s->kind == ScopeKind::TemplateParams) {
+            for (const Scope* c : s->children) {
+                if (c && c->kind == ScopeKind::Class) return c;
+            }
+        }
+        return s;
+    };
+    std::vector<const Scope*> tier{class_body(cls)};
+    std::vector<const Scope*> visited;
+    for (int depth = 0; !tier.empty() && depth < 16; ++depth) {
+        std::vector<const Scope*> next;
+        for (const Scope* s : tier) {
+            if (!s || std::find(visited.begin(), visited.end(), s)
+                          != visited.end()) {
+                continue;
+            }
+            visited.push_back(s);
+            // The spelled key, where it is filed, is the answer as is.
+            if (const auto* hit = s->find_direct(name.text);
+                hit && !hit->empty()) {
+                return name.text;
+            }
+            for (const auto& [key, decls] : s->by_name) {
+                if (key.substr(0, 9) != "operator ") continue;
+                for (const Declaration* d : decls) {
+                    const Node* t = declared_target(d);
+                    if (t && same_canonical_type(*t, *wanted, ti)) return key;
+                }
+            }
+            if (s->owning_decl) {
+                for (const Declaration* b : s->owning_decl->bases) {
+                    if (b && b->introduced_scope) {
+                        next.push_back(class_body(b->introduced_scope));
+                    }
+                }
+            }
+        }
+        tier = std::move(next);
+    }
+    return name.text;
+}
+
 namespace {
 // The prefix's answer for two NAMED shapes (#1385 / #2128 above).
 bool same_named_spelling(const Node& a, const Node& b, const target::TargetInfo& ti) {
@@ -13451,9 +13516,13 @@ void resolve_member_call(SymbolTable& st,
     // the dtor and ctor share — same `by_name` bucket. Use the
     // class name itself when the marker is set; otherwise the
     // method NameRef's text.
+    // #2967 — a conversion-function-id is looked up by the TYPE it
+    // names: `d.operator BSV<char>()` reaches `operator SV()` filed
+    // under its own spelling (`using SV = BSV<char>`).
     std::string_view lookup_name = is_dtor_call
         ? class_path.back()
-        : method_name_node->text;
+        : conversion_function_member_key(class_scope, *method_name_node,
+                                         st.target_info());
     if (receiver_class_out && receiver_class_proven) {
         *receiver_class_out = class_scope;
     }

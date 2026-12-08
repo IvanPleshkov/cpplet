@@ -1061,7 +1061,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                             }
                         }
                         const auto* hit =
-                            member_scope->find_direct(method_ref.text);
+                            member_scope->find_direct(conversion_function_member_key(
+                                member_scope, method_ref, st.target_info()));
                         if (!hit || hit->empty()) {
                             if (!bases_may_hide_member(member_scope)) {
                                 return false;
@@ -1638,7 +1639,9 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && cls->introduced_scope->kind == ScopeKind::Class
                 && !bases_may_hide_member(cls->introduced_scope)) {
                 const auto* hit =
-                    cls->introduced_scope->find_direct(e.children[1]->text);
+                    cls->introduced_scope->find_direct(conversion_function_member_key(
+                        cls->introduced_scope, *e.children[1],
+                        st.target_info()));
                 if (!hit || hit->empty()) return false;
             }
         }
@@ -1725,7 +1728,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                 }
             }
             const auto* hit =
-                member_scope->find_direct(e.children[1]->text);
+                member_scope->find_direct(conversion_function_member_key(
+                    member_scope, *e.children[1], st.target_info()));
             if ((!hit || hit->empty())
                 && !bases_may_hide_member(member_scope)) {
                 return false;

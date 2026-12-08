@@ -177,6 +177,23 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // only ever confirms.
 bool same_canonical_type(const Node& a, const Node& b, const target::TargetInfo& ti);
 
+// #2967 — [class.conv.fct]/1: a conversion-function-id names the
+// conversion function to the TYPE its conversion-type-id denotes; the
+// spelled name (`spell_conversion_target`) is only the key the symbol
+// table files it under. `name` is a member-name NameRef; when it carries
+// a conversion target (`d.operator SV()`), answers the `by_name` key of
+// the conversion function to the same type (`same_canonical_type`) in
+// the nearest class of `cls`'s hierarchy — `cls` itself first, then its
+// bases nearest-first — so `operator BSV<char>` finds `operator SV`
+// (`using SV = BSV<char>`) and `operator N::SV<char>` finds `operator
+// N::SV<char, N::tr<char>>` (a defaulted argument written out). A
+// conversion function TEMPLATE is matched by its spelling only. Answers
+// `name.text` itself when it is no conversion-function-id or no class
+// declares a function to that type.
+std::string_view conversion_function_member_key(const Scope* cls,
+                                                const Node& name,
+                                                const target::TargetInfo& ti);
+
 // Structural equality with #1454's declaration-identity veto: unlike
 // types_equal, this refuses identical trees pinned to provably different
 // types. Unresolved/unspellable shapes retain the structural answer.
