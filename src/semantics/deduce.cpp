@@ -6994,10 +6994,43 @@ NodePtr infer_type(const Node& expr,
                                 expr, st.target_info());
                         }
                         // ptr + ptr is ill-formed; fall through.
-                    } else if (lp) {
-                        return lp;
-                    } else if (rp && expr.punct_id == PunctuatorId::Plus) {
-                        return rp;
+                    } else if (lp
+                               || (rp && expr.punct_id == PunctuatorId::Plus)) {
+                        // #1563 — [over.match.oper]/1-3: an operand of
+                        // CLASS type opposite the pointer makes every user
+                        // `operator+` / `operator-` a candidate, and an
+                        // unpinned node is the built-in pointer arithmetic
+                        // only once none of them can be selected. Answered
+                        // as the pointer before the resolver ran, `s +
+                        // "b"` with `Str operator+(const Str&, const
+                        // char*)` committed a lambda's deduced return type
+                        // to `const char*` for good, and the closure's
+                        // `Str` result was rebuilt through `Str(const
+                        // char*)` from whatever the call returned. Same
+                        // rule as the comma arm above (#2741): undecided
+                        // while the operator's own candidate set is
+                        // incomplete or holds a viable candidate, and the
+                        // built-in reading once the resolver's pins are
+                        // final (`enum_operands_reading` for an enum).
+                        const Node* other = lp ? r.get() : l.get();
+                        if (!st.operator_pins_final()
+                            && resolve_class_decl_for_type(other, st, scope,
+                                                           registry)) {
+                            std::string name = "operator";
+                            name += punct_spelling(expr.punct_id);
+                            const OperatorCandidates cands =
+                                operator_candidates(
+                                    st,
+                                    std::vector<const Node*>{
+                                        expr.children[0].get(),
+                                        expr.children[1].get()},
+                                    scope, name, registry);
+                            if (!cands.complete || cands.any_viable) {
+                                st.note_operator_typing_deferred();
+                                return nullptr;
+                            }
+                        }
+                        return lp ? std::move(lp) : std::move(rp);
                     }
                 }
                 // [expr.shift]/1: the type of the PROMOTED LEFT operand,

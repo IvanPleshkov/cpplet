@@ -1,0 +1,42 @@
+// #1563 — `std::function<std::string(const std::string&)>` called with
+// a string literal. Two compiler defects met here:
+//  * the wrapped lambda's deduced return type was read off `s + "b"` as
+//    built-in pointer arithmetic (`const char*`) before the resolver
+//    pinned `operator+`, so the closure's `std::string` result was
+//    rebuilt through `basic_string(const char*)` from a string object
+//    (`Subscript on null pointer` in `char_traits::length`);
+//  * `const std::string&` (an alias of a class-template instance under
+//    `const`) refused the user-defined conversion from `const char*`, so
+//    `f2("a")` — an object call — stayed unpinned, had no type, and
+//    `f2("a") == "ab"` compared two pointers.
+#include <functional>
+#include <string>
+
+std::string twice(const std::string& s) { return s + s; }
+int pick(const std::string& s) { return static_cast<int>(s.size()); }
+int pick(double) { return 7; }
+
+int main() {
+    std::function<std::string(const std::string&)> f2 =
+        [](const std::string& s) { return s + "b"; };
+    // 50: the issue's shape.
+    if (!(f2("a") == "ab")) return 50;
+    // 51: the result stored, then compared.
+    std::string r = f2("xy");
+    if (r != "xyb") return 51;
+    // 52: an lvalue argument.
+    std::string a = "q";
+    if (f2(a) != "qb") return 52;
+    // 53: the literal on the LEFT of the user `operator+`.
+    auto pre = [](const std::string& s) { return "b" + s; };
+    if (pre("a") != "ba") return 53;
+    // 54: a function pointer target.
+    std::function<std::string(const std::string&)> f3 = twice;
+    if (f3("ab") != "abab") return 54;
+    // 55: overload resolution with a `const std::string&` candidate.
+    if (pick("abc") != 3) return 55;
+    if (pick(1.5) != 7) return 56;
+    // 57: size of the converted result.
+    if (f2("hello").size() != 6) return 57;
+    return 42;
+}

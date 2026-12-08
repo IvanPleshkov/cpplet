@@ -1,0 +1,36 @@
+// #1563 — an UNPINNED `class + pointer` is not provably built-in pointer
+// arithmetic: a user `operator+` / `operator-` may take the class
+// operand ([over.match.oper]/1-3). Typed as the pointer before the
+// resolver ran, a lambda's deduced return type was committed to
+// `const char*` and its `Str` result read as a pointer. A class that
+// only CONVERTS to an integer still reads as the built-in operator.
+struct Str {
+    int n;
+    Str(const char* s) : n(0) { while (s[n]) ++n; }
+    Str(const Str& o) : n(o.n) {}
+};
+Str operator+(const Str& a, const char* b) { Str r = a; r.n += 10; return r; }
+Str operator+(const char* a, const Str& b) { Str r = b; r.n += 20; return r; }
+Str operator-(const Str& a, const char* b) { Str r = a; r.n += 30; return r; }
+struct I { operator int() const { return 1; } };
+enum E { one = 1 };
+template<class T> auto shift(const char* p, T t) { return p + t; }
+int main() {
+    auto l1 = [](const Str& s) { return s + "b"; };
+    auto l2 = [](const Str& s) { return "b" + s; };
+    auto l3 = [](const Str& s) { return s - "b"; };
+    Str a = "a";
+    if (l1(a).n != 11) return 50;
+    if (l2(a).n != 21) return 51;
+    if (l3(a).n != 31) return 52;
+    const char* p = "xyz";
+    auto q1 = [](const char* s) { return s + 1; };
+    if (*q1(p) != 'y') return 53;
+    auto q2 = [](const char* s, I i) { return s + i; };
+    if (*q2(p, I{}) != 'y') return 54;
+    auto q3 = [](const char* s) { return s + one; };
+    if (*q3(p) != 'y') return 55;
+    if (*shift(p, 2) != 'z') return 56;
+    if (*shift(p, I{}) != 'y') return 57;
+    return 42;
+}

@@ -4069,6 +4069,26 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                                               arg_cat);
                     --peel_depth;
                     if (r != kRankIncompat && r < kRankConversion) return r;
+                    // #1563 — the gate's one exact exception on THIS side:
+                    // a USER-DEFINED conversion into the peeled class. The
+                    // strip dropped only the PARAMETER's top-level cv, and
+                    // neither half of a user-defined conversion reads it:
+                    // the candidates are T's converting constructors and
+                    // the conversion functions yielding cv-unqualified T
+                    // ([over.match.copy]/1, [dcl.init.ref]/5.4.1 — the
+                    // referent's cv1 is applied to the temporary, never
+                    // a condition on the conversion). So `const S&` with
+                    // `using S = BS<char>` ranks exactly as `const
+                    // BS<char>&` spelled out — the only rank the arm
+                    // below hands back from `user_defined_conversion`,
+                    // never the lenient class-shape fallback the chrono
+                    // lesson is about. Before, `f("a")` against
+                    // `f(const std::string&)` beside any other overload
+                    // (or as an object call's `operator()`) found no
+                    // viable candidate, stayed unpinned, and the call's
+                    // type was nothing — `f2("a") == "ab"` compared two
+                    // pointers.
+                    if (r == kRankUserConversion) return r;
                 }
             }
         }
