@@ -3417,10 +3417,25 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     break;
                 }
             }
+            // #1785: a FUNCTION specialization spelling a decl-specifier
+            // (`template <> constexpr bool s<int>() { … }`, `inline`,
+            // `consteval`, …) is the FuncDef behind a DeclModifierList.
+            // It is filed, scoped and lowered as that FuncDef — reading
+            // `wrapped` filed it as a Variable whose body never got a
+            // scope, and every call of it was "call target unresolved".
+            // The specifiers land as flags on the spec, as the
+            // DeclModifierList visit puts them on an ordinary
+            // declaration. A variable specialization keeps its wrapper
+            // as the node (its readers peel it already).
+            const bool wrapped_function =
+                wrapped.kind == NodeKind::DeclModifierList
+                && (inner_decl.kind == NodeKind::FuncDef
+                    || inner_decl.kind == NodeKind::FuncDecl);
+            const Node& spec_node = wrapped_function ? inner_decl : wrapped;
             DeclKind dk = DeclKind::Variable;
-            if (wrapped.kind == NodeKind::FuncDef
-                || wrapped.kind == NodeKind::FuncDecl) dk = DeclKind::Function;
-            else if (wrapped.kind == NodeKind::ClassDecl) dk = DeclKind::Type;
+            if (spec_node.kind == NodeKind::FuncDef
+                || spec_node.kind == NodeKind::FuncDecl) dk = DeclKind::Function;
+            else if (spec_node.kind == NodeKind::ClassDecl) dk = DeclKind::Type;
 
             // #2842 — a class specialisation declared before (or again
             // after) its definition is ONE entity: never file a second
@@ -3453,10 +3468,22 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 }
             }
             if (!spec) {
-                spec = st.make_specialization(nm, dk, parent, &wrapped,
+                spec = st.make_specialization(nm, dk, parent, &spec_node,
                                               primary);
             }
             spec->location = wrapped.start_loc;
+            if (wrapped_function) {
+                for (const auto& c : wrapped.children) {
+                    if (!c || c->kind != NodeKind::TokenKw) continue;
+                    if (c->keyword_id == KeywordId::Inline) spec->is_inline = true;
+                    if (c->keyword_id == KeywordId::Constexpr) {
+                        spec->is_constexpr = true;
+                    }
+                    if (c->keyword_id == KeywordId::Consteval) {
+                        spec->is_consteval = true;
+                    }
+                }
+            }
             // Retain deduction's omitted tail in the source-owned list,
             // so later specialization matching sees f<int>, not f<>.
             if (spec_args && completed_function_args) {
@@ -3474,7 +3501,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             // is empty; for partial specs it carries the deducible
             // names (e.g. `T` in `template<T> struct Box<T*>`).
             spec->template_decl_node = &td;
-            register_specialization_body(st, wrapped, spec, parent);
+            register_specialization_body(st, spec_node, spec, parent);
 
             // Splice the TemplateParams scope between parent and the
             // spec's introduced scope (so any `T` references inside

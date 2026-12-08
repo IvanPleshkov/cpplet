@@ -1,0 +1,47 @@
+// #1785 (issue comment) — an explicit specialisation of a FUNCTION
+// template that spells a decl-specifier (`constexpr`, `inline`,
+// `consteval`) between `template <>` and the return type is the FuncDef
+// behind a DeclModifierList. The scope builder filed it by the wrapper's
+// kind — a Variable with no function scope — so every call of it was
+// "call target unresolved", in a static_assert as well as at run time.
+template<class T> constexpr bool s() { return false; }
+template<> constexpr bool s<int>() { return true; }
+static_assert(s<int>());
+static_assert(!s<char>());
+
+template<class T> inline int u(T) { return 1; }
+template<> inline int u<int>(int) { return 2; }
+
+// The template arguments deduced from the declared signature.
+template<class T> constexpr int w(T) { return 1; }
+template<> constexpr int w(long x) { return 3 + static_cast<int>(x); }
+
+template<class T> consteval int ce() { return 1; }
+template<> consteval int ce<int>() { return 7; }
+
+namespace N {
+template<class T> constexpr int k() { return 1; }
+template<> constexpr int k<double>() { return 9; }
+}
+
+// Without a specifier: the shape that already worked.
+template<class T> int p() { return 1; }
+template<> int p<int>() { return 6; }
+
+int main() {
+    if (!s<int>()) return 50;
+    if (s<char>()) return 51;
+    if (u(1) != 2) return 52;
+    if (u('c') != 1) return 53;
+    if (w(4L) != 7) return 54;
+    if (w(4) != 1) return 55;
+    if (ce<int>() != 7) return 56;
+    if (ce<char>() != 1) return 57;
+    if (N::k<double>() != 9) return 58;
+    if (N::k<int>() != 1) return 59;
+    constexpr int kk = N::k<double>();
+    static_assert(kk == 9);
+    if (p<int>() != 6) return 60;
+    if (p<char>() != 1) return 61;
+    return 42;
+}

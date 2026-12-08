@@ -1,0 +1,49 @@
+// #1785 — an explicit specialisation of ONE class-template member that
+// spells a decl-specifier between `template <>` and the return type
+// (`inline` here) parses as a DeclModifierList around the definition.
+// It was never collected as a member specialisation, so the primary's
+// body ran for the specialised instance, silently.
+template<class T> struct Z {
+    T v;
+    int f() const { return 1; }                 // const member
+    int g() { return 2; }                       // non-const member
+    static int h();                             // static, defined out of line
+    int k() const { return 4; }                 // plain spec, no specifier
+};
+template<class T> int Z<T>::h() { return 3; }
+
+template<> inline int Z<char>::f() const { return 10; }
+template<> inline int Z<char>::g() { return 20; }
+template<> inline int Z<char>::h() { return 30; }
+template<> int Z<char>::k() const { return 40; }
+
+// `constexpr` on both declarations, as [dcl.constexpr]/1 requires.
+template<class T> struct K { constexpr int f() const { return 1; } };
+template<> constexpr int K<char>::f() const { return 12; }
+static_assert(K<char>{}.f() == 12);
+static_assert(K<int>{}.f() == 1);
+
+namespace ns {
+template<class T> struct Y { int f() const { return 1; } };
+template<> inline int Y<long>::f() const { return 11; }
+}
+
+int main() {
+    Z<char> c{0};
+    Z<int> i{0};
+    if (c.f() != 10) return 50;
+    if (c.g() != 20) return 51;
+    if (Z<char>::h() != 30) return 52;
+    if (c.k() != 40) return 53;
+    // The other instance keeps the primary's bodies.
+    if (i.f() != 1) return 54;
+    if (i.g() != 2) return 55;
+    if (Z<int>::h() != 3) return 56;
+    if (i.k() != 4) return 57;
+    ns::Y<long> yl;
+    ns::Y<int> yi;
+    if (yl.f() != 11) return 58;
+    if (yi.f() != 1) return 59;
+    if (K<char>{}.f() != 12) return 60;
+    return 42;
+}

@@ -1243,7 +1243,31 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
             return true;
         }
     }
-    const Node& def = *d.children[1];
+    // `inline` / `constexpr` / `consteval` between `template <>` and the
+    // declarator wrap the definition in a DeclModifierList (#1785: the
+    // wrapped form was never collected, so the primary's body ran
+    // silently). Look through it to the one definition it holds, as
+    // `try_merge_member_def` does (#1933): the splice keeps the
+    // instance's in-class declaration and its specifiers, and a
+    // member of a class template specialization must agree with that
+    // declaration on `constexpr` ([dcl.constexpr]/1), so only the
+    // definition moves.
+    const Node* defp = d.children[1].get();
+    if (defp->kind == NodeKind::DeclModifierList) {
+        const Node* inner = nullptr;
+        for (const auto& c : defp->children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::TokenKw) continue;
+            if (inner) return false;
+            inner = c.get();
+        }
+        if (!inner || (inner->kind != NodeKind::FuncDef
+                       && inner->kind != NodeKind::VarDecl)) {
+            return false;
+        }
+        defp = inner;
+    }
+    const Node& def = *defp;
     if (def.kind == NodeKind::ClassDecl && !def.children.empty()
         && def.children[0]) {
         const Node& name = *def.children[0];
