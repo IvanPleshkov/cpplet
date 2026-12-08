@@ -1,0 +1,46 @@
+// #1915 — an arithmetic argument reaching a pair / tuple element of
+// another arithmetic type through the element or converting constructor
+// is converted to the element's type ([pairs.pair]/11-13, [tuple.cnstr]):
+// `std::pair<double,int> p{1, 2}; p.first / 2` is 0.5, not the int
+// division the stored int payload gave. Every construction route —
+// block scope, namespace scope, `new`, paren, copy-list, NSDMI,
+// `make_pair`, a vector element — plus float rounding and char
+// truncation. clang/g++: 42.
+#include <tuple>
+#include <utility>
+#include <vector>
+
+std::pair<double, int> gp{1, 2};
+std::pair<double, int> gp2(1, 2);
+std::tuple<double, int> gt{1, 2};
+struct D { std::pair<double, int> p{1, 2}; };
+
+int main() {
+    std::pair<double, int> p{1, 2};
+    if (p.first / 2 != 0.5) return 50;
+    if (gp.first / 2 != 0.5) return 51;
+    if (gp2.first / 2 != 0.5) return 52;
+    auto* np = new std::pair<double, int>{1, 2};
+    if (np->first / 2 != 0.5) { delete np; return 53; }
+    delete np;
+    std::pair<double, int> p3(1, 2);
+    if (p3.first / 2 != 0.5) return 54;
+    std::pair<double, int> p4 = {1, 2};
+    if (p4.first / 2 != 0.5) return 55;
+    std::pair<double, int> p5 = std::make_pair(1, 2);
+    if (p5.first / 2 != 0.5) return 56;
+    D d;
+    if (d.p.first / 2 != 0.5) return 57;
+    std::vector<std::pair<double, int>> v{{1, 2}};
+    if (v[0].first / 2 != 0.5) return 58;
+    std::pair<float, int> pf{0.1, 1};
+    if (!(pf.first == static_cast<float>(0.1))) return 59;   // FEM-2 safe
+    std::pair<char, int> pc{300, 1};
+    if (pc.first != 44) return 60;
+    if (std::get<0>(gt) / 2 != 0.5) return 61;
+    std::tuple<double, int> t{1, 2};
+    if (std::get<0>(t) / 2 != 0.5) return 62;
+    std::tuple<double, int> t2 = std::make_tuple(1, 2);
+    if (std::get<0>(t2) / 2 != 0.5) return 63;
+    return 42;
+}

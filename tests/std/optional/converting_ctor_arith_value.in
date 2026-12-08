@@ -1,0 +1,37 @@
+// #1915 — `std::optional<double>` from an `int` takes the converting
+// `optional(U&&)` ([optional.ctor]/23-25) and stores the CONVERTED value:
+// `std::optional<double> o = 3; o.value() / 2` is 1.5. It used to trap
+// "FieldAccess parent is not a struct value" in `value()`, and the
+// direct form from an int lvalue (`optional<double> o(i)`) found no
+// viable constructor. Block and namespace scope, an NSDMI, assignment,
+// `value_or`, float rounding. clang/g++: 42.
+#include <optional>
+
+std::optional<double> go = 3;
+std::optional<double> go2{3};
+struct D { std::optional<double> o = 3; };
+
+int main() {
+    std::optional<double> o = 3;
+    if (o.value() / 2 != 1.5) return 50;
+    if (go.value() / 2 != 1.5) return 51;
+    if (*go2 / 2 != 1.5) return 52;
+    int i = 42;
+    std::optional<double> o2(i);
+    if (static_cast<int>(*o2) != 42) return 53;
+    if (*o2 / 4 != 10.5) return 54;
+    D d;
+    if (*d.o / 2 != 1.5) return 55;
+    std::optional<double> o3;
+    o3 = 3;
+    if (*o3 / 2 != 1.5) return 56;
+    std::optional<double> o4{i};
+    if (*o4 / 4 != 10.5) return 57;
+    std::optional<int> oi;
+    if (oi.value_or(2.9) != 2) return 58;
+    std::optional<double> od;
+    if (od.value_or(3) / 2 != 1.5) return 59;
+    std::optional<float> of = 0.1;
+    if (!(*of == static_cast<float>(0.1))) return 60;   // FEM-2 safe
+    return 42;
+}
