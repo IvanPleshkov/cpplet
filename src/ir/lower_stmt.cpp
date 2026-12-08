@@ -2404,7 +2404,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         // a struct value"). Same hole #266/#516 closed at argument
         // sites, so route through the same helper — it already declines
         // the cases that belong elsewhere (same class = copy, a
-        // base/derived pair = slicing, a ctor with no runtime body).
+        // derived source = slicing, a ctor with no runtime body).
         // `bind_reference=false`: a Reference return type never gets a
         // temp minted for it here, that would return a dangling
         // reference rather than fix anything.
@@ -5451,10 +5451,11 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // `convert_arg_via_ctor`'s own #516 Reference arm is
             // written for exactly this operand and keeps every
             // one-sidedness this leg relies on — it declines the same
-            // class (a copy), declines a base/derived pair in either
-            // direction (the #650 peel and `slice_to_base_subobject`
-            // just below still own those), and declines any ctor whose
-            // parameter does not name the source's class.
+            // class (a copy), declines a source DERIVED from the target
+            // (the #650 peel and `slice_to_base_subobject` just below
+            // still own that slice; a BASE source converts, #2930), and
+            // declines any ctor whose parameter does not name the
+            // source's class.
             const bool init_is_class_glvalue =
                 init && init->type
                 && init->type->kind == TypeKind::Reference

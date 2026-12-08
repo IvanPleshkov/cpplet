@@ -2128,8 +2128,15 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             }
             if (lhs_class_t && lhs_class_t->kind == TypeKind::Struct
                 && lhs_class_t->class_def) {
+                // #2930 — a class-typed RHS too: `convert_arg_via_ctor`
+                // itself declines the same class (the plain copy) and a
+                // class derived from the target (the slice), so what is
+                // left is a base or unrelated class whose only route to
+                // the implicit `operator=(D&&)` is a converting
+                // constructor ([over.best.ics]/4, [dcl.init.ref]/5.4.1).
                 maybe_convert_arg_via_ctor(rhs_rv, lhs_class_t, n,
-                                   /*bind_reference=*/false);
+                                   /*bind_reference=*/false,
+                                   /*allow_class_arg=*/true);
             }
         }
         // Bool ↔ Int integral promotion at the assign site

@@ -1,0 +1,1 @@
+<unknown>:16:5: error: no viable conversion in copy-initialisation: the only constructor of 'D' that matches is explicit

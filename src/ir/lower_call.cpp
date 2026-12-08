@@ -5424,10 +5424,11 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                 break;
             }
             // #516 — class → class converting ctor. Only for a class
-            // UNRELATED to the parameter's: same class is a copy, and
-            // a base/derived pair (either direction) belongs to
-            // `slice_to_base_subobject` / the up-cast paths, which
-            // must keep seeing the un-rewritten argument.
+            // UNRELATED to the parameter's or a BASE of it (#2930,
+            // below): same class is a copy, and a class DERIVED from
+            // the parameter's belongs to `slice_to_base_subobject` /
+            // the up-cast paths, which must keep seeing the
+            // un-rewritten argument.
             //
             // A REFERENCE-typed argument is a glvalue of some class — a
             // `T&&`-returning call (`std::move(x)`), the
@@ -5445,14 +5446,21 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             if (!cls_t || cls_t->kind != TypeKind::Struct
                 || !cls_t->class_def) return false;
             if (cls_t->class_def == class_t->class_def) return false;
+            // #2930 — only the DERIVED-to-base direction is a slice. An
+            // argument of a BASE of the parameter's class has no standard
+            // conversion to it at all ([conv], [dcl.init.ref]/5: a
+            // reference to the derived class does not bind a base
+            // object), so a converting constructor `D(const B&)` is its
+            // only route — the same user-defined conversion an unrelated
+            // class takes. Declining it here left the raw `B` in the `D`
+            // slot: `d = b` copied the base slice (or trapped "a B value
+            // stored into an object of type D"), and `f(b)` at an
+            // `f(D)` parameter passed the `B` bits.
             {
                 std::vector<std::size_t> path;
                 bool ambig = false;
                 if (path_to_subobject(cls_t->class_def,
                                       class_t->class_def, path, ambig)
-                    || ambig) return false;
-                if (path_to_subobject(class_t->class_def,
-                                      cls_t->class_def, path, ambig)
                     || ambig) return false;
             }
             break;
