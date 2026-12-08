@@ -4167,8 +4167,29 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
 }
 
 NodePtr infer_this_type(const Node& source, const Scope* scope) {
+    // #1703 — a `this` the USER wrote inside a hoisted closure class is
+    // the enclosing object's: [expr.prim.lambda.closure]/12 types `this`
+    // "in the context of the lambda-expression", and an init-capture's
+    // initializer is evaluated there too. The copy `build_capture_field`
+    // puts into the closure field (`[self = *this]` → `auto self =
+    // *this;`) is deduced from the closure's own class scope, where the
+    // walk below met the CLOSURE first: the field became `__lambda_N` —
+    // a class containing itself, with no layout. Such a `this` crosses
+    // to the block the lambda was written in (`Scope::lambda_enclosing`,
+    // #1397), as unqualified lookup does. The closure's OWN object
+    // (`int_value` 2, `BodyRewriter::make_outer_obj`) stays the closure.
+    const bool user_this =
+        source.kind == NodeKind::ThisExpr && source.int_value != 2;
     const Node* member = nullptr;
-    for (const Scope* s = scope; s; s = s->parent) {
+    for (const Scope* s = scope; s;
+         s = user_this && s->kind == ScopeKind::Class && s->lambda_enclosing
+                 ? s->lambda_enclosing : s->parent) {
+        if (user_this && s->kind == ScopeKind::Class && s->lambda_enclosing) {
+            // The closure's call operator is not the member whose cv
+            // `this` carries: the enclosing member function is.
+            member = nullptr;
+            continue;
+        }
         // Original lambda bodies have lexical function scopes too; their
         // qualifiers belong to operator(), not to the captured object.
         if (!member && s->kind == ScopeKind::Function && s->ast_node

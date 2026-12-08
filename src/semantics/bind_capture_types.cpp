@@ -446,6 +446,26 @@ bool class_member_is_all_static(const Scope* cls, std::string_view name) {
     return true;
 }
 
+// #1703 — the INITIALIZERS of a nested lambda's init-captures
+// (`[self = *this]`, `[v = m]`): unlike the nested body, they are
+// evaluated in the frame the nested lambda is written in
+// ([expr.prim.lambda.capture]/6) — inside a closure's `operator()`,
+// where the nested closure is built from them. Every walk that treats
+// a nested LambdaExpr as a boundary still owes them its own frame's
+// rule. Calls `f` on each initializer slot.
+template<class Le, class F>
+void for_each_nested_capture_init(Le& le, F&& f) {
+    if (le.children.empty() || !le.children[0]
+        || le.children[0]->kind != NodeKind::CaptureList) return;
+    for (auto& cap : le.children[0]->children) {
+        if (!cap || cap->keyword_id == KeywordId::This) continue;
+        if (cap->children.size() < 2) continue;
+        for (std::size_t i = 1; i < cap->children.size(); ++i) {
+            if (cap->children[i]) f(cap->children[i]);
+        }
+    }
+}
+
 // Rewrite the closure's `operator()` body to route outer-member
 // references through the captured `this` pointer. After this pass:
 //
@@ -455,7 +475,8 @@ bool class_member_is_all_static(const Scope* cls, std::string_view name) {
 //
 // Where `this` is the closure's implicit receiver and `__this` is the
 // synth field holding the outer class' `this` pointer. Nested
-// LambdaExpr aren't descended — they carry their own capture rules.
+// LambdaExpr aren't descended — they carry their own capture rules —
+// except for their init-capture initializers (#1703, above).
 struct BodyRewriter {
     const Scope* outer_class_scope;
     std::string_view this_field_name;  // usually "__this"
@@ -529,8 +550,12 @@ struct BodyRewriter {
         // Don't descend into nested LambdaExpr — that lambda has its
         // own capture machinery and any rewrites here would
         // double-substitute its body when the inner closure's body
-        // gets visited.
-        if (node->kind == NodeKind::LambdaExpr) return;
+        // gets visited. Its init-capture initializers are this frame's.
+        if (node->kind == NodeKind::LambdaExpr) {
+            for_each_nested_capture_init(*node,
+                                         [&](NodePtr& e) { rewrite(e); });
+            return;
+        }
         // Class declarations inside the body (rare) — leave alone.
         if (node->kind == NodeKind::ClassDecl) return;
 
@@ -748,8 +773,13 @@ struct StaticMemberQualifier {
         // Same boundaries as `BodyRewriter`: a nested lambda carries
         // its own capture rules and is rewritten from its own copy, a
         // class declared in the body is not ours, and an explicit
-        // qualified path is already spelled out.
-        if (node->kind == NodeKind::LambdaExpr) return;
+        // qualified path is already spelled out. A nested lambda's
+        // init-capture initializers are this frame's (#1703).
+        if (node->kind == NodeKind::LambdaExpr) {
+            for_each_nested_capture_init(*node,
+                                         [&](NodePtr& e) { rewrite(e); });
+            return;
+        }
         if (node->kind == NodeKind::ClassDecl) return;
         if (node->kind == NodeKind::QualifiedName) {
             // #943 — "already spelled out" holds only for a path whose
@@ -1049,7 +1079,15 @@ struct BodyShadowWalk {
 
     void visit(const Node& n) {
         if (n.kind == NodeKind::LambdaExpr) {
-            if (free_out) visit_nested_lambda(n);
+            if (free_out) {
+                visit_nested_lambda(n);
+            } else {
+                // #1703 — the rewrites now reach a nested lambda's
+                // init-capture initializers, so a body local hiding a
+                // member must be seen there too.
+                for_each_nested_capture_init(
+                    n, [&](const NodePtr& e) { visit(*e); });
+            }
             return;
         }
         if (free_out) {

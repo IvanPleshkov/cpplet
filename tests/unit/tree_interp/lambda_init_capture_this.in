@@ -1,0 +1,90 @@
+// #1703 — an init-capture's initializer is evaluated in the context of
+// the lambda-expression ([expr.prim.lambda.capture]/6, and
+// [expr.prim.lambda.closure]/12 for the type of `this`), so `this` in
+// it is the ENCLOSING object's. cpplet deduced the closure field's
+// type from its copy of the initializer inside the hoisted closure
+// class, where `this` met the closure first: `[self = *this]` got a
+// field of the closure's own type (no layout), `[p = this]` a pointer
+// to the closure.
+#include <utility>
+
+struct C {
+    int m = 40;
+    int f() { auto l = [self = *this] { return self.m + 2; }; return l(); }
+    int g() const { auto l = [self = *this] { return self.m; }; return l(); }
+    int h() { auto l = [self = *this](auto k) { return self.m + k; }; return l(2); }
+    int mut() {
+        auto l = [self = *this]() mutable { self.m += 5; return self.m; };
+        int r = l();
+        return r == 45 && m == 40 ? 42 : 0;
+    }
+    int ref() { auto l = [&self = *this] { self.m = 42; }; l(); return m; }
+    template<class U> int t(U u) { auto l = [self = *this, u] { return self.m + u; }; return l(); }
+    int a() { auto l = [p = this] { return p->m + 2; }; return l(); }
+    int b() { auto l = [v = this->m] { return v + 2; }; return l(); }
+    int c() { auto l = [v = m] { return v + 2; }; return l(); }
+    int d() { auto l = [self = *this] { auto in = [s2 = self] { return s2.m + 2; }; return in(); }; return l(); }
+    int e() { auto l = [this] { auto in = [self = *this] { return self.m + 2; }; return in(); }; return l(); }
+    // A nested lambda's init-capture initializer is evaluated in the
+    // ENCLOSING lambda's body, where the nested closure is built.
+    static constexpr int K = 40;
+    int s() { auto l = [this] { auto in = [v = m] { return v + 2; }; return in(); }; return l(); }
+    int k() { auto l = [] { auto in = [v = K] { return v + 2; }; return in(); }; return l(); }
+    int sh() { auto l = [this] { int m = 1; auto in = [v = m] { return v; }; return in() + this->m + 1; }; return l(); }
+    int dflt() { auto l = [&] { auto in = [self = *this] { return self.m + 2; }; return in(); }; return l(); }
+    int dflt2() { auto l = [=] { auto in = [p = this] { return p->m + 2; }; return in(); }; return l(); }
+};
+template<class T> struct D {
+    T m = 40;
+    int f() { auto l = [self = *this] { return self.m + 2; }; return l(); }
+    int h() { auto l = [self = *this](auto k) { return self.m + k; }; return l(2); }
+    int a() { auto l = [p = this] { return p->m + 2; }; return l(); }
+    template<class U> int t(U u) { auto l = [s = *this, u] { return s.m + u; }; return l(); }
+    int c() { auto l = [v = m] { return v + 2; }; return l(); }
+    int n() { auto l = [this] { auto in = [self = *this] { return self.m + 2; }; return in(); }; return l(); }
+};
+// Init-captures in template instances: the per-instance closure deduces
+// each field from the INSTANCE's initializer; one it cannot type yet
+// keeps the by-name route (`[f = std::move(f)]` finds the parameter).
+template<class T> struct H {
+    T v;
+    int g() const { auto l = [&r = v] { return r; }; return l(); }
+    int h() { auto l = [w = v * 2] { return w; }; return l(); }
+};
+template<class F> auto wrap(F f) { return [f = std::move(f)] { return f(); }; }
+template<class T> double bump(T x) { auto l = [x = x + 1.5] { return x; }; return l(); }
+
+int main() {
+    C c;
+    if (c.f() != 42) return 50;
+    if (c.g() != 40) return 51;
+    if (c.h() != 42) return 52;
+    if (c.mut() != 42) return 53;
+    if (c.t(2) != 42) return 54;
+    if (c.a() != 42) return 55;
+    if (c.b() != 42) return 56;
+    if (c.c() != 42) return 57;
+    if (c.d() != 42) return 58;
+    if (c.e() != 42) return 59;
+    if (c.ref() != 42 || c.m != 42) return 60;
+    D<int> d;
+    if (d.f() != 42) return 61;
+    if (d.h() != 42) return 62;
+    if (d.a() != 42) return 63;
+    if (d.t(2) != 42) return 64;
+    if (d.c() != 42) return 65;
+    if (d.n() != 42) return 66;
+    C c2;                      // `c.ref()` above wrote c.m
+    if (c2.s() != 42) return 67;
+    if (c2.k() != 42) return 68;
+    if (c2.sh() != 42) return 69;
+    if (c2.dflt() != 42) return 70;
+    if (c2.dflt2() != 42) return 71;
+    H<int> hi{21};
+    if (hi.g() != 21) return 72;
+    if (hi.h() != 42) return 73;
+    auto w = wrap([] { return 42; });
+    if (w() != 42) return 74;
+    if (bump(1) != 2.5) return 75;
+    return 42;
+}

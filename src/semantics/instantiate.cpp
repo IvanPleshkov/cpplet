@@ -6772,6 +6772,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // `by_ref` is unused for it; `star_this` is `[*this]`.
         bool is_this = false;
         bool star_this = false;
+        // #1703 — an init-capture's initializer (`[v = e]`, `[&r = e]`):
+        // the field's type is deduced from it, never looked up by name.
+        const Node* init = nullptr;
     };
     std::vector<CapEntry> entries;
     // Pack-init capture (`[args = vs...]`) shape detector — first
@@ -6831,6 +6834,21 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // on the entry and applied by `capture_field_type` below.
         // Reading the source param's declared type verbatim was
         // #1058.
+        //
+        // #1703 — an init-capture (`[v = e]`: the name, then the
+        // initializer, the shape `bind_capture_types` tests) declares
+        // its own variable; a same-named local or parameter is not the
+        // entity, so the entry carries the initializer instead.
+        if (cap->children.size() >= 2 && cap->children[0]
+            && cap->children[0]->kind == NodeKind::NameRef
+            && cap->children[1]) {
+            const Node& v = *cap->children[0];
+            entries.push_back({v.text,
+                               const_cast<Declaration*>(v.resolved_decl),
+                               cap->is_pack, false, false,
+                               cap->children[1].get()});
+            continue;
+        }
         const Node* nm = nullptr;
         for (const auto& c : cap->children) {
             if (c && c->kind == NodeKind::NameRef) {
@@ -7178,6 +7196,59 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                                                   class_scope, vd.get());
             body->children.push_back(std::move(vd));
             continue;
+        }
+        if (e.init) {
+            // #1703 — `[v = e]` is `auto v = e;`, `[&v = e]` is
+            // `auto& v = e;` ([expr.prim.lambda.capture]/6), the
+            // initializer read where the lambda was WRITTEN — this
+            // instance (`*this` is `C<int>`), the deduction
+            // `sync_for_lambda` gives the primary closure's field. The
+            // primary's own field is no answer here: it was deduced in
+            // the template, and for a name it is still `auto`. An
+            // initializer not typeable yet (a call overload resolution
+            // has not pinned) takes the by-name route below, as every
+            // init-capture did before — `[f = std::move(f)]` still
+            // finds the parameter `f`; so does one beside a pack
+            // init-capture, whose field naming below owns every slot.
+            NodePtr t;
+            if (pack_init_field_name.empty()) {
+                t = infer_type(*e.init, st, class_scope->lambda_enclosing);
+            }
+            if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+                NodePtr referent = std::move(t->children[0]);
+                t = std::move(referent);
+            }
+            if (t && type_contains_auto_anchor(*t)) t.reset();
+            if (t && e.by_ref) {
+                auto rt = std::make_unique<Node>();
+                rt->kind = NodeKind::ReferenceType;
+                rt->punct_id = PunctuatorId::Amp;   // #1227 — `auto&`
+                rt->start_loc = le.start_loc;
+                rt->end_loc = le.end_loc;
+                rt->children.push_back(std::move(t));
+                t = std::move(rt);
+            } else if (t) {
+                t = decay_auto_inference(std::move(t));
+            }
+            if (t) {
+                auto vd = std::make_unique<Node>();
+                vd->kind = NodeKind::VarDecl;
+                vd->start_loc = le.start_loc;
+                vd->end_loc = le.end_loc;
+                vd->children.push_back(std::move(t));
+                auto fn = std::make_unique<Node>();
+                fn->kind = NodeKind::NameRef;
+                fn->text = e.name;
+                fn->start_loc = le.start_loc;
+                fn->end_loc = le.end_loc;
+                vd->children.push_back(std::move(fn));
+                Declaration* fd = st.make_declaration(
+                    e.name, DeclKind::Variable, class_scope, vd.get());
+                field_map[e.name] = fd;
+                if (e.src_decl) source_params.insert(e.src_decl);
+                body->children.push_back(std::move(vd));
+                continue;
+            }
         }
         const Node* src_type = nullptr;
         Declaration* src_decl_real = nullptr;
