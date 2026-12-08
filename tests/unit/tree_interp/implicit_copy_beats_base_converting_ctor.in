@@ -1,0 +1,104 @@
+// #2941 — initialising a `D` from a `D` (or from a class derived from
+// `D`) must run D's implicitly declared copy / move constructor, not a
+// converting constructor `D(const B&)` taking a base `B` of `D`. The
+// implicit `D(const D&)` binds the argument by identity (Exact Match),
+// which beats the Conversion rank of the derived-to-base binding
+// ([over.ics.rank]/3.2.2, [over.best.ics]/6); for a source of a class
+// derived from `D`, /4.4.4 prefers the nearer base, `D` itself. The
+// implicit copy of a trivially copyable class keeps no constructor
+// `Function` in cpplet, so the converting constructor was the only
+// candidate the picker saw and every direct-initialisation form ran it.
+// The same holds for constructors inherited with `using B::B;`
+// ([over.match.best]/2.4: a non-template beats a template, /2.7: a
+// non-inherited constructor beats an inherited one).
+#include <vector>
+#include <utility>
+
+int cb = 0;
+int tb = 0;
+int tmpl = 0;
+
+struct B { int m = 0; };
+struct D : B {
+    int k = 0;
+    D() = default;
+    D(const B& b) : B(b) { ++cb; k = 7; }
+};
+struct E : D { int e = 0; };                 // derived from D
+struct H { D d; int z = 0; };                // memberwise copy of a D
+
+// The converting constructor takes an rvalue reference to the base.
+struct DR : B {
+    int k = 0;
+    DR() = default;
+    DR(B&& b) : B(b) { ++cb; k = 7; }
+};
+
+// Inherited constructors: `B2(const A&)` needs a derived-to-base
+// conversion of a `DI`; `CB(T)` with `T = EI` ties the implicit copy.
+struct A { int a = 0; };
+struct B2 { int b = 0; B2() = default; B2(const A&) { ++tb; } };
+struct DI : A, B2 { int k = 7; using B2::B2; DI() = default; };
+struct CB { int m = 0; CB() = default; template<class T> CB(T) { ++tmpl; } };
+struct EI : CB { int k = 0; using CB::CB; EI() = default; };
+
+D make(D& d) { return d; }
+void take(D x) { if (x.k != 5) throw 1; }
+
+int main() {
+    D d; d.k = 5; d.m = 3;
+    { cb = 0; D e(d); if (cb != 0 || e.k != 5 || e.m != 3) return 50; }
+    { cb = 0; D f(static_cast<D&&>(d)); if (cb != 0 || f.k != 5) return 51; }
+    { cb = 0; D g = d; if (cb != 0 || g.k != 5) return 52; }
+    { cb = 0; D* p = new D(d); if (cb != 0 || p->k != 5) return 53; delete p; }
+    { cb = 0; D* p = new D{d}; if (cb != 0 || p->k != 5) return 54; delete p; }
+    { cb = 0; D i = D(d); if (cb != 0 || i.k != 5) return 55; }
+    { cb = 0; const D& cd = d; D j(cd); if (cb != 0 || j.k != 5) return 56; }
+    { cb = 0; D h{d}; if (cb != 0 || h.k != 5) return 57; }
+    { cb = 0; D x = make(d); if (cb != 0 || x.k != 5) return 58; }
+    { cb = 0; take(d); if (cb != 0) return 59; }
+
+    // A source of a class derived from D: D's copy, through the nearer base.
+    { cb = 0; E e; e.k = 5; e.m = 4; D x(e); if (cb != 0 || x.k != 5 || x.m != 4) return 60; }
+    { cb = 0; E e; e.k = 5; D x(static_cast<E&&>(e)); if (cb != 0 || x.k != 5) return 61; }
+
+    // The memberwise copy / move of a class holding a D.
+    { cb = 0; H h; h.d.k = 5; H h2(h); if (cb != 0 || h2.d.k != 5) return 62; }
+    { cb = 0; H h; h.d.k = 5; H h2 = std::move(h); if (cb != 0 || h2.d.k != 5) return 63; }
+
+    // An rvalue-reference converting constructor loses to the implicit move.
+    { cb = 0; DR r; r.k = 5; DR s(static_cast<DR&&>(r)); if (cb != 0 || s.k != 5) return 64; }
+
+    // Through the library.
+    {
+        cb = 0;
+        std::vector<D> v;
+        v.push_back(d);
+        v.emplace_back(d);
+        D tmp = d;
+        v.push_back(std::move(tmp));
+        if (cb != 0 || v.size() != 3) return 65;
+        if (v[0].k != 5 || v[1].k != 5 || v[2].k != 5) return 66;
+    }
+
+    // Inherited constructors.
+    {
+        DI x; x.a = 1; x.b = 2; x.k = 3;
+        DI y(x);
+        if (tb != 0) return 67;
+        if (y.a != 1 || y.b != 2 || y.k != 3) return 68;
+        EI e; e.m = 5; e.k = 9;
+        EI g(e);
+        if (tmpl != 0) return 69;
+        if (g.m != 5 || g.k != 9) return 70;
+    }
+
+    // The converting constructors still run for a base-class source.
+    { cb = 0; B b; b.m = 8; D x(b); if (cb != 1 || x.k != 7 || x.m != 8) return 71; }
+    { cb = 0; B b; b.m = 8; D x = b; if (cb != 1 || x.k != 7 || x.m != 8) return 72; }
+    { cb = 0; D x(B{}); if (cb != 1 || x.k != 7) return 73; }
+    { cb = 0; B b; DR x(static_cast<B&&>(b)); if (cb != 1 || x.k != 7) return 74; }
+    { tb = 0; A a; DI x(a); if (tb != 1) return 75; }
+    { tmpl = 0; EI x(3); if (tmpl != 1) return 76; }
+    return 42;
+}

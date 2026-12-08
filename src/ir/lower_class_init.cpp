@@ -3434,6 +3434,55 @@ Function* Lowerer::try_instantiate_inherited_ctor_template(
         }
     }
     if (!class_body) return nullptr;
+    // #2941 — ONE argument of `cls` itself, and `cls` declares no copy
+    // or move constructor of its own: its implicit copy / move
+    // constructor binds the argument by identity and beats every
+    // inherited one. A first parameter that is a reference to `cls`
+    // (or to a base of it derived from the inheriting base — what a
+    // `T&&` / `const T&` deduces) is excluded outright by
+    // [over.match.funcs]/9; any other binding of a `cls` argument is at
+    // best the same identity (`template<class T> B(T)`, T = cls, by
+    // value), and then [over.match.best]/2.4 prefers the non-template
+    // and /2.7 the non-inherited constructor. So the leg declines and the
+    // caller's copy route runs — `E g(e)` with `using CB::CB;` over a
+    // `template<class T> CB(T)` no longer runs `CB(E)`. The own leg's
+    // #2024 test is the same question asked of the base's OWN class,
+    // which an argument of the derived class never is.
+    {
+        std::size_t argc = 0;
+        const Node* only = nullptr;
+        for (const auto& a : args_holder.children) {
+            if (a) { ++argc; only = a.get(); }
+        }
+        if (argc == 1 && only->kind != NodeKind::InitList) {
+            bool same_class = false;
+            if (NodePtr at = infer_type(*only, st_, current_scope_)) {
+                TypePtr lt = lower_type(*at);
+                while (lt && lt->kind == TypeKind::Reference) lt = lt->pointee;
+                same_class = lt && lt->kind == TypeKind::Struct
+                    && lt->class_def == cls;
+            }
+            bool user_copy_or_move = false;
+            for (const Function* m : cls->methods) {
+                if (!m || !m->is_constructor || m->owning_class != cls
+                    || m->implicitly_declared || m->is_template_instance
+                    || m->params.size() != 2 || !m->params[1]) {
+                    continue;
+                }
+                // An unlowered parameter type may be the self reference
+                // (CB-180): counted as one, so the leg runs as before.
+                const TypePtr pt = m->params[1]->type;
+                if (!pt || (pt->kind == TypeKind::Reference
+                            && (!pt->pointee
+                                || (pt->pointee->kind == TypeKind::Struct
+                                    && pt->pointee->class_def == cls)))) {
+                    user_copy_or_move = true;
+                    break;
+                }
+            }
+            if (same_class && !user_copy_or_move) return nullptr;
+        }
+    }
     for (const auto& ch : class_body->children) {
         if (!ch || ch->kind != NodeKind::UsingDecl) continue;
         Class* base = inherited_ctor_base(cls, *ch);

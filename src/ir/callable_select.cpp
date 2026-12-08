@@ -2094,6 +2094,87 @@ static bool special_ctor_may_be_missing(const Class* cls,
     return !move && copy->implicitly_declared;
 }
 
+// #2941 — the missing implicitly declared copy constructor as a
+// CANDIDATE, not only as a tie-breaker's excuse. A trivial implicit copy
+// / move constructor keeps no `Function` (the synthesis discards a
+// call-free body, #1384), so the scorer never sees it — and a converting
+// constructor that takes the argument through a derived-to-base
+// conversion (`D(const B&)` for a `D` source, `struct D : B`) was then
+// the only candidate and won outright: `D e(d)`, `new D(d)`, `D(d)` ran
+// the converting constructor instead of copying. [over.ics.rank]/3.2.2
+// and [over.best.ics]/6: the implicit `D(const D&)` binds a `D` by
+// identity (Exact Match), which beats the Conversion rank of every
+// derived-to-base binding, and for a source of a class derived from `D`
+// /4.4.4 prefers the nearer base, `D` itself.
+//
+// Returns the sum (the same scale as `pick_constructor_by_types`, with
+// its full-arity point) that missing candidate scores for the one
+// argument, or -1 when there is no such candidate to speak for: more or
+// fewer than one argument, an argument that is not `cls` or a class
+// derived from it, a copy constructor `Function` that is scored itself,
+// a user-declared move constructor (the implicit copy is then DELETED,
+// [class.copy.ctor]/6 — the synthesis keeps no Function for it either,
+// and deferring would copy a class the program may not copy), or a
+// one-argument constructor whose parameter did not lower (the self-
+// referential `const X&` inside X's own definition, which may BE the
+// copy constructor). An rvalue is scored at the copy's binding (90 / 84)
+// even when an implicit move would score higher: a lower bound only
+// defers fewer picks. `arg_cls_out` receives the argument's class.
+static int missing_implicit_copy_sum(const Class* cls,
+                                     const std::vector<TypePtr>& arg_types,
+                                     const Class** arg_cls_out) {
+    if (!cls || arg_types.size() != 1 || !arg_types[0]) return -1;
+    const TypePtr& raw = arg_types[0];
+    const bool arg_is_rref = raw->kind == TypeKind::Reference
+        && raw->ref_is_rvalue;
+    TypePtr at = raw->kind == TypeKind::Reference ? raw->pointee : raw;
+    if (!at || at->kind != TypeKind::Struct || !at->class_def) return -1;
+    const Class* ac = at->class_def;
+    if (ac != cls && !class_has_base(ac, cls)) return -1;
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls) continue;
+        if (m->is_template_instance) continue;   // never a copy/move ctor
+        if (!ctor_accepts_arity(*m, 1) || m->params.size() < 2
+            || !m->params[1]) {
+            continue;
+        }
+        const TypePtr pt = m->params[1]->type;
+        if (!pt || (pt->kind == TypeKind::Reference && !pt->pointee)) {
+            return -1;
+        }
+        if (pt->kind != TypeKind::Reference
+            || pt->pointee->kind != TypeKind::Struct
+            || pt->pointee->class_def != cls) {
+            continue;
+        }
+        if (!pt->ref_is_rvalue) return -1;            // a copy ctor exists
+        if (!m->implicitly_declared) return -1;       // user move ctor
+    }
+    if (arg_cls_out) *arg_cls_out = ac;
+    if (ac == cls) return (arg_is_rref ? 90 : 100) + 1;
+    return (arg_is_rref ? 84 : 85) + 1;
+}
+
+// #2941 — does the missing implicit copy constructor (scored `sum` by
+// `missing_implicit_copy_sum`) beat candidate `fn`, scored `fn_sum`?
+// A higher score is enough; on an equal one, a source of a class
+// DERIVED from `cls` binds `const cls&` through the nearer base than a
+// parameter naming a proper base of `cls` ([over.ics.rank]/4.4.4: `E`
+// → `const D&` over `E` → `const B&` for `E : D : B`).
+static bool missing_implicit_copy_beats(const Class* cls, const Class* arg_cls,
+                                        int sum, const Function& fn,
+                                        int fn_sum) {
+    if (sum > fn_sum) return true;
+    if (sum < fn_sum || arg_cls == cls) return false;
+    if (fn.params.size() < 2 || !fn.params[1] || !fn.params[1]->type) {
+        return false;
+    }
+    TypePtr pt = fn.params[1]->type;
+    if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+    return pt && pt->kind == TypeKind::Struct && pt->class_def
+        && pt->class_def != cls && class_has_base(cls, pt->class_def);
+}
+
 static bool udc_ref_binding_better(const ::target::TargetInfo& ti,
                                    const Function& a, const Function& b,
                                    const std::vector<TypePtr>& arg_types,
@@ -2291,6 +2372,25 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             ambiguous = false;
         } else if (sum == best_score) {
             ambiguous = true;
+        }
+    }
+    // #2941 — a candidate the missing implicit copy constructor beats
+    // is never the pick: answer null, which every caller already reads
+    // as "the copy route decides" (the trivial copy is the bitwise one).
+    if (!viable.empty()) {
+        const Class* arg_cls = nullptr;
+        const int implicit_sum =
+            missing_implicit_copy_sum(cls, arg_types, &arg_cls);
+        if (implicit_sum >= 0) {
+            bool beats_all = true;
+            for (const Scored& c : viable) {
+                if (!missing_implicit_copy_beats(cls, arg_cls, implicit_sum,
+                                                 *c.fn, c.sum)) {
+                    beats_all = false;
+                    break;
+                }
+            }
+            if (beats_all) return nullptr;
         }
     }
     if (ambiguous) {
