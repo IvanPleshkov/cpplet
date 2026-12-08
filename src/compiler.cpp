@@ -309,85 +309,82 @@ constexpr const char* kLibraryBuiltinSupport =
     "extern \"C\" void __cpplet_memmove(void*, const void*, decltype(sizeof 0));\n"
     "extern \"C\" void __cpplet_memset(void*, int, decltype(sizeof 0));\n";
 
+constexpr LibraryBuiltin kLibraryBuiltins[] = {
+    {"__builtin_memcpy",
+     "inline void* __builtin_memcpy(void* __d, const void* __s, decltype(sizeof 0) __n)"
+     " { __cpplet_memcpy(__d, __s, __n); return __d; }\n"},
+    {"__builtin_memmove",
+     "inline void* __builtin_memmove(void* __d, const void* __s, decltype(sizeof 0) __n)"
+     " { __cpplet_memmove(__d, __s, __n); return __d; }\n"},
+    {"__builtin_memset",
+     "inline void* __builtin_memset(void* __d, int __c, decltype(sizeof 0) __n)"
+     " { __cpplet_memset(__d, __c, __n); return __d; }\n"},
+    {"__builtin_memcmp",
+     "inline int __builtin_memcmp(const void* __a, const void* __b, decltype(sizeof 0) __n) {"
+     " const unsigned char* __p = (const unsigned char*)__a;"
+     " const unsigned char* __q = (const unsigned char*)__b;"
+     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i)"
+     " { if (__p[__i] != __q[__i]) return __p[__i] < __q[__i] ? -1 : 1; }"
+     " return 0; }\n"},
+    {"__builtin_memchr",
+     "inline void* __builtin_memchr(const void* __s, int __c, decltype(sizeof 0) __n) {"
+     " const unsigned char* __p = (const unsigned char*)__s;"
+     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i)"
+     " { if (__p[__i] == (unsigned char)__c) return (void*)(__p + __i); }"
+     " return nullptr; }\n"},
+    {"__builtin_strlen",
+     "inline decltype(sizeof 0) __builtin_strlen(const char* __s)"
+     " { decltype(sizeof 0) __n = 0; while (__s[__n] != '\\0') ++__n; return __n; }\n"},
+    {"__builtin_strcmp",
+     "inline int __builtin_strcmp(const char* __a, const char* __b) {"
+     " decltype(sizeof 0) __i = 0;"
+     " while (__a[__i] != '\\0' && __a[__i] == __b[__i]) ++__i;"
+     " if ((unsigned char)__a[__i] == (unsigned char)__b[__i]) return 0;"
+     " return (unsigned char)__a[__i] < (unsigned char)__b[__i] ? -1 : 1; }\n"},
+    {"__builtin_strncmp",
+     "inline int __builtin_strncmp(const char* __a, const char* __b, decltype(sizeof 0) __n) {"
+     " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i) {"
+     " if ((unsigned char)__a[__i] != (unsigned char)__b[__i])"
+     " return (unsigned char)__a[__i] < (unsigned char)__b[__i] ? -1 : 1;"
+     " if (__a[__i] == '\\0') return 0; }"
+     " return 0; }\n"},
+    {"__builtin_strchr",
+     "inline char* __builtin_strchr(const char* __s, int __c) {"
+     " for (;; ++__s) { if (*__s == (char)__c) return (char*)__s;"
+     " if (*__s == '\\0') return nullptr; } }\n"},
+    {"__builtin_strrchr",
+     "inline char* __builtin_strrchr(const char* __s, int __c) {"
+     " const char* __r = nullptr;"
+     " for (;; ++__s) { if (*__s == (char)__c) __r = __s;"
+     " if (*__s == '\\0') return (char*)__r; } }\n"},
+    {"__builtin_strcpy",
+     "inline char* __builtin_strcpy(char* __d, const char* __s) {"
+     " decltype(sizeof 0) __i = 0;"
+     " for (; __s[__i] != '\\0'; ++__i) __d[__i] = __s[__i];"
+     " __d[__i] = '\\0'; return __d; }\n"},
+    {"__builtin_strncpy",
+     "inline char* __builtin_strncpy(char* __d, const char* __s, decltype(sizeof 0) __n) {"
+     " decltype(sizeof 0) __i = 0;"
+     " for (; __i < __n && __s[__i] != '\\0'; ++__i) __d[__i] = __s[__i];"
+     " for (; __i < __n; ++__i) __d[__i] = '\\0';"
+     " return __d; }\n"},
+    {"__builtin_strcat",
+     "inline char* __builtin_strcat(char* __d, const char* __s) {"
+     " decltype(sizeof 0) __e = 0; while (__d[__e] != '\\0') ++__e;"
+     " decltype(sizeof 0) __i = 0;"
+     " for (; __s[__i] != '\\0'; ++__i) __d[__e + __i] = __s[__i];"
+     " __d[__e + __i] = '\\0'; return __d; }\n"},
+    {"__builtin_strncat",
+     "inline char* __builtin_strncat(char* __d, const char* __s, decltype(sizeof 0) __n) {"
+     " decltype(sizeof 0) __e = 0; while (__d[__e] != '\\0') ++__e;"
+     " decltype(sizeof 0) __i = 0;"
+     " for (; __i < __n && __s[__i] != '\\0'; ++__i) __d[__e + __i] = __s[__i];"
+     " __d[__e + __i] = '\\0'; return __d; }\n"},
+};
+
 // The definitions of every library builtin `tokens` names, or "" when
 // it names none.
 std::string library_builtin_prelude(const std::vector<Token>& tokens) {
-    // Function-local, not namespace scope: cpplet does not yet lower a
-    // namespace-scope array of aggregates with a nested brace
-    // initialiser (#2598), and the `driver` self-interp rung runs this
-    // file under cpplet. Move it back out when #2598 is fixed.
-    static constexpr LibraryBuiltin kLibraryBuiltins[] = {
-        {"__builtin_memcpy",
-         "inline void* __builtin_memcpy(void* __d, const void* __s, decltype(sizeof 0) __n)"
-         " { __cpplet_memcpy(__d, __s, __n); return __d; }\n"},
-        {"__builtin_memmove",
-         "inline void* __builtin_memmove(void* __d, const void* __s, decltype(sizeof 0) __n)"
-         " { __cpplet_memmove(__d, __s, __n); return __d; }\n"},
-        {"__builtin_memset",
-         "inline void* __builtin_memset(void* __d, int __c, decltype(sizeof 0) __n)"
-         " { __cpplet_memset(__d, __c, __n); return __d; }\n"},
-        {"__builtin_memcmp",
-         "inline int __builtin_memcmp(const void* __a, const void* __b, decltype(sizeof 0) __n) {"
-         " const unsigned char* __p = (const unsigned char*)__a;"
-         " const unsigned char* __q = (const unsigned char*)__b;"
-         " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i)"
-         " { if (__p[__i] != __q[__i]) return __p[__i] < __q[__i] ? -1 : 1; }"
-         " return 0; }\n"},
-        {"__builtin_memchr",
-         "inline void* __builtin_memchr(const void* __s, int __c, decltype(sizeof 0) __n) {"
-         " const unsigned char* __p = (const unsigned char*)__s;"
-         " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i)"
-         " { if (__p[__i] == (unsigned char)__c) return (void*)(__p + __i); }"
-         " return nullptr; }\n"},
-        {"__builtin_strlen",
-         "inline decltype(sizeof 0) __builtin_strlen(const char* __s)"
-         " { decltype(sizeof 0) __n = 0; while (__s[__n] != '\\0') ++__n; return __n; }\n"},
-        {"__builtin_strcmp",
-         "inline int __builtin_strcmp(const char* __a, const char* __b) {"
-         " decltype(sizeof 0) __i = 0;"
-         " while (__a[__i] != '\\0' && __a[__i] == __b[__i]) ++__i;"
-         " if ((unsigned char)__a[__i] == (unsigned char)__b[__i]) return 0;"
-         " return (unsigned char)__a[__i] < (unsigned char)__b[__i] ? -1 : 1; }\n"},
-        {"__builtin_strncmp",
-         "inline int __builtin_strncmp(const char* __a, const char* __b, decltype(sizeof 0) __n) {"
-         " for (decltype(sizeof 0) __i = 0; __i < __n; ++__i) {"
-         " if ((unsigned char)__a[__i] != (unsigned char)__b[__i])"
-         " return (unsigned char)__a[__i] < (unsigned char)__b[__i] ? -1 : 1;"
-         " if (__a[__i] == '\\0') return 0; }"
-         " return 0; }\n"},
-        {"__builtin_strchr",
-         "inline char* __builtin_strchr(const char* __s, int __c) {"
-         " for (;; ++__s) { if (*__s == (char)__c) return (char*)__s;"
-         " if (*__s == '\\0') return nullptr; } }\n"},
-        {"__builtin_strrchr",
-         "inline char* __builtin_strrchr(const char* __s, int __c) {"
-         " const char* __r = nullptr;"
-         " for (;; ++__s) { if (*__s == (char)__c) __r = __s;"
-         " if (*__s == '\\0') return (char*)__r; } }\n"},
-        {"__builtin_strcpy",
-         "inline char* __builtin_strcpy(char* __d, const char* __s) {"
-         " decltype(sizeof 0) __i = 0;"
-         " for (; __s[__i] != '\\0'; ++__i) __d[__i] = __s[__i];"
-         " __d[__i] = '\\0'; return __d; }\n"},
-        {"__builtin_strncpy",
-         "inline char* __builtin_strncpy(char* __d, const char* __s, decltype(sizeof 0) __n) {"
-         " decltype(sizeof 0) __i = 0;"
-         " for (; __i < __n && __s[__i] != '\\0'; ++__i) __d[__i] = __s[__i];"
-         " for (; __i < __n; ++__i) __d[__i] = '\\0';"
-         " return __d; }\n"},
-        {"__builtin_strcat",
-         "inline char* __builtin_strcat(char* __d, const char* __s) {"
-         " decltype(sizeof 0) __e = 0; while (__d[__e] != '\\0') ++__e;"
-         " decltype(sizeof 0) __i = 0;"
-         " for (; __s[__i] != '\\0'; ++__i) __d[__e + __i] = __s[__i];"
-         " __d[__e + __i] = '\\0'; return __d; }\n"},
-        {"__builtin_strncat",
-         "inline char* __builtin_strncat(char* __d, const char* __s, decltype(sizeof 0) __n) {"
-         " decltype(sizeof 0) __e = 0; while (__d[__e] != '\\0') ++__e;"
-         " decltype(sizeof 0) __i = 0;"
-         " for (; __i < __n && __s[__i] != '\\0'; ++__i) __d[__e + __i] = __s[__i];"
-         " __d[__e + __i] = '\\0'; return __d; }\n"},
-    };
     // `sizeof` rather than `std::size`: cpplet does not yet deduce the bound
     // of an array completed by its initializer (#2599).
     constexpr std::size_t kCount = sizeof kLibraryBuiltins / sizeof kLibraryBuiltins[0];
