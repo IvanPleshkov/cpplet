@@ -2667,6 +2667,84 @@ void Lowerer::find_qualified_receiver(const Node& callee,
     }
 }
 
+// Wave d08 (#1452) — declaration comment in lower_internal.h. Every
+// class declares a copy and a move assignment operator, implicitly when
+// the user does not ([class.copy.assign]/2, /4), so `B::operator=(o)`
+// names one even for `struct B { int v; };` — but no resolver ever sees
+// an implicit member, and a trivial pair has no ir::Function at all
+// ([class.copy.assign]/12: a bitwise copy). The same ONE predicate the
+// operator spelling `b = o` asks selects it here: Call → the synthesized
+// memberwise operator, Trivial → the store into the `B` subobject, whose
+// lvalue is the call's value ([class.copy.assign]/14 returns `*this`),
+// Deleted → the refusal.
+IrNodePtr Lowerer::lower_implicit_assign_by_name(const Node& n, IrNodePtr& obj,
+                                                 Class* cls) {
+    if (!obj || !obj->type || !cls || n.children.size() < 2
+        || !n.children[1] || n.children[1]->kind != NodeKind::ArgList
+        || n.children[1]->children.size() != 1
+        || !n.children[1]->children[0]) {
+        return nullptr;
+    }
+    auto struct_class = [](TypePtr t) -> Class* {
+        while (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+        return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+    };
+    auto is_cls_or_derived = [&](Class* c) {
+        if (!c) return false;
+        if (c == cls) return true;
+        std::vector<std::size_t> path;
+        bool ambiguous = false;
+        return path_to_subobject(c, cls, path, ambiguous) && !ambiguous;
+    };
+    if (!is_cls_or_derived(struct_class(obj->type))) return nullptr;
+    const Node& arg_ast = *n.children[1]->children[0];
+    if (arg_ast.kind == NodeKind::InitList
+        || arg_ast.kind == NodeKind::PackExpansion) {
+        return nullptr;
+    }
+    IrNodePtr rhs = lower_expr(arg_ast);
+    if (!rhs || !is_cls_or_derived(struct_class(rhs->type))) return nullptr;
+    const AssignRhsCategory cat = assign_rhs_category(arg_ast);
+    Function* op = nullptr;
+    const AssignVerdict v = class_assign_op(cls, cat, &op);
+    if (v == AssignVerdict::Call
+        && (!op || op->params.size() != 2 || !op->params[1]
+            || !op->params[1]->type)) {
+        return nullptr;
+    }
+    if (v == AssignVerdict::Deleted) {
+        return op ? refuse_deleted_assign(n, *op)
+                  : refuse_deleted_assign(n, *cls,
+                                          cat == AssignRhsCategory::Rvalue,
+                                          /*always_placeholder=*/true);
+    }
+    const TypePtr cls_t = module_->types.struct_of(cls);
+    IrNodePtr lhs = materialize_if_class_prvalue(std::move(obj), n);
+    if (struct_class(lhs->type) != cls) slice_to_base_subobject(lhs, cls_t, n);
+    if (v == AssignVerdict::Call) {
+        auto addr = make_node(IrKind::UnaryOp, n);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(cls_t);
+        addr->children.push_back(std::move(lhs));
+        auto call = make_node(IrKind::Call, n);
+        call->callee = op;
+        call->type = op->return_type;
+        call->children.push_back(std::move(addr));
+        call->children.push_back(pass_arg(std::move(rhs), op->params[1]->type,
+                                          arg_ast, InitCategory::AsWritten,
+                                          op, 1));
+        ++assign_leg_calls_;
+        return call;
+    }
+    if (struct_class(rhs->type) != cls) slice_to_base_subobject(rhs, cls_t, arg_ast);
+    auto out = make_node(IrKind::Assign, n);
+    out->children.push_back(std::move(lhs));
+    out->children.push_back(to_rvalue(std::move(rhs)));
+    out->type = out->children[0]->type;
+    own_assign_trivial(*out, cls, cat);
+    return out;
+}
+
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
     if (n.children[0] && n.children[0]->volatile_receiver_unviable) {
@@ -3418,6 +3496,26 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                             "expanding a pack expansion");
                         return placeholder(*arg,
                             "mismatched argument pack lengths");
+                    }
+                }
+            }
+            // Wave d08 (#1452) — `B::operator=(o)` in a member function of
+            // `B` or of a class derived from it, where `B`'s assignment
+            // is the implicitly-declared one: the call on `*this`'s `B`
+            // subobject. (`resolve_call_target_free` keeps such a name
+            // off its by-name rescues.)
+            if (callee.kind == NodeKind::QualifiedName && this_var_
+                && current_class_ && callee.children.size() >= 2
+                && callee.children.back()
+                && callee.children.back()->kind == NodeKind::NameRef
+                && callee.children.back()->text == "operator="
+                && callee.children[callee.children.size() - 2]) {
+                if (Class* qcls = qualifier_class_of_this(
+                        *callee.children[callee.children.size() - 2])) {
+                    IrNodePtr self = synthesize_this_field_access(n, {});
+                    if (IrNodePtr out =
+                            lower_implicit_assign_by_name(n, self, qcls)) {
+                        return out;
                     }
                 }
             }
@@ -4564,6 +4662,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     && callee.children[1]->is_field_callable_pin))) {
             field_callable_pin = method;
             method = nullptr;
+        }
+        // Wave d08 (#1452) — `d.B::operator=(e)` / `this->B::operator=(o)`
+        // with no pin: `B`'s assignment is the implicitly-declared one
+        // (the name-only `find_method` below would take any other
+        // one-parameter `operator=` B or ITS bases declare).
+        if (!method && !field_callable_pin && method_qualifier && !is_dtor_call
+            && method_ast.text == "operator=") {
+            if (IrNodePtr out = lower_implicit_assign_by_name(n, obj_ir, lookup_cls))
+                return out;
         }
         if (!method && !field_callable_pin) {
             // Pass the call's user-arg count so the picker

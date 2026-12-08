@@ -3862,6 +3862,27 @@ private:
                                            const Node& rhs_ast);
     AssignVerdict class_assign_op(Class* cls, AssignRhsCategory rhs,
                                   Function** op_out = nullptr);
+    // Wave d08 (#1452) — an explicit call of `cls`'s copy / move
+    // assignment by a QUALIFIED name the resolver left unpinned
+    // (`B::operator=(o)` in a member of a class derived from `B`,
+    // `this->B::operator=(o)`, `d.B::operator=(e)`): `B` declares no
+    // `operator=` overload resolution could select, so the implicitly-
+    // declared one is the call, decided by `class_assign_op` exactly as
+    // for `b = o`. `obj` is the object expression's lvalue (its class
+    // `cls` or derived from it; it is narrowed to the `cls` subobject).
+    // Only a single argument of class `cls` or a class derived from it
+    // is taken — the copy / move parameter binds it directly. Anything
+    // else answers null with `obj` untouched, and the caller keeps its
+    // own (loud) route.
+    IrNodePtr lower_implicit_assign_by_name(const Node& n, IrNodePtr& obj,
+                                            Class* cls);
+    // #639 — the class a qualifier names inside a member body (`B` of
+    // `B::f()`): the enclosing class or one of its bases, or null.
+    // A bare name walks the enclosing class's base lattice by leaf
+    // (ordinary lookup of the class name finds the destructor's
+    // Declaration, scope_builder); a template-id goes through
+    // `class_for_qualifier`.
+    Class* qualifier_class_of_this(const Node& qual);
     // The `Trivial` arm's emitter half: stamp `assign` (an `Assign`
     // whose LHS is a `cls` object) as the class's trivial assignment
     // for that category, after asking `class_assign_op` — a non-trivial

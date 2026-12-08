@@ -483,10 +483,19 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                         }
                     }
                 }
+                // Wave d08 — the same [dcl.meaning]/1 exception the
+                // CB-191 scan below makes: outside a declaration scope
+                // a QUALIFIED `B::operator()(x)` is a call (a derived
+                // call operator extending its base's), so its parens
+                // hold arguments.
+                const bool in_decl_scope = stack.back().opener == nullptr
+                    || stack.back().is_decl_body;
                 if (pre_prev
                     && pre_prev->kind == NodeKind::TokenKw
                     && pre_prev->keyword_id == KeywordId::Operator
-                    && !operator_kw_is_member_spelling(sibs, pre_prev_k)) {
+                    && !operator_kw_is_member_spelling(sibs, pre_prev_k)
+                    && (in_decl_scope
+                        || !operator_kw_is_qualified(sibs, pre_prev_k))) {
                     decl_context = true;
                 }
             }

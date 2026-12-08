@@ -132,7 +132,7 @@
         (CallExpr
           (QualifiedName
             (NameRef Y)
-            (OperatorName operator delete[]))
+            (NameRef operator delete[]))
           (ArgList
             (NameRef p)
             (NameRef n))))
@@ -140,7 +140,7 @@
         (CallExpr
           (QualifiedName
             (NameRef Y)
-            (OperatorName operator delete))
+            (NameRef operator delete))
           (ArgList
             (NameRef p)
             (NameRef n))))
@@ -150,7 +150,7 @@
         (CallExpr
           (QualifiedName
             (NameRef Y)
-            (OperatorName operator==))
+            (NameRef operator==))
           (ArgList
             (NameRef a))))
       (ExprStmt
@@ -159,6 +159,6 @@
             (NameRef a)
             (QualifiedName
               (NameRef Y)
-              (OperatorName operator==)))
+              (NameRef operator==)))
           (ArgList
             (NameRef a)))))))
