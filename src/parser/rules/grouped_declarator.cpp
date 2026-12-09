@@ -138,7 +138,7 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth) {
     return true;
 }
 
-NodePtr parameters(const Node& source) {
+NodePtr parameters(const Node& source, bool type_id_only) {
     auto pg = deep_copy(source);
     pg->is_pack = true;
     // The enclosing declarator supplies the parameter context which
@@ -149,6 +149,19 @@ NodePtr parameters(const Node& source) {
     if (pg->children.empty()) return fresh(NodeKind::ParamList, *pg, *pg);
     if (pg->children.size() == 1 && pg->children[0]->kind == NodeKind::ParamList)
         return take_param_list_from(*pg);
+    // #2925 — a lone `Name& p` / `Name&& p` / `Name* p` parameter: the
+    // composers refuse it without a comma to its right (the #713
+    // vexing silhouette). In an alias-declaration's type-id it can only
+    // be that parameter; decode it as func-param-rescue does.
+    if (type_id_only && pg->children.size() == 3
+        && is_type_kind(pg->children[0]->kind) && ptr_op(pg->children[1].get())
+        && pg->children[2]->kind == NodeKind::NameRef) {
+        auto binop = fresh(NodeKind::BinaryOp, *pg->children[0], *pg->children[2]);
+        binop->punct_id = pg->children[1]->punct_id;
+        binop->children.push_back(std::move(pg->children[0]));
+        binop->children.push_back(std::move(pg->children[2]));
+        return make_vexing_param_list(*binop);
+    }
     static const RulePtr rule = make_param_list_rule();
     auto result = rule->apply(*pg, 0);
     if (!result.replacement || result.consumed != pg->children.size()) return nullptr;
@@ -157,12 +170,12 @@ NodePtr parameters(const Node& source) {
     return take_param_list_from(*pg);
 }
 
-NodePtr derive(const Node& base, const Declarator& d) {
+NodePtr derive(const Node& base, const Declarator& d, bool type_id_only = false) {
     NodePtr type = deep_copy(base);
     for (const Step& s : d.steps) {
         auto next = fresh(s.kind, *type, *s.source);
         if (s.kind == NodeKind::FunctionType) {
-            auto params = parameters(*s.source);
+            auto params = parameters(*s.source, type_id_only);
             if (!params) return nullptr;
             next->children.push_back(s.trailing_return ? deep_copy(*s.trailing_return)
                                                        : std::move(type));
@@ -199,6 +212,30 @@ NodePtr derive(const Node& base, const Declarator& d) {
         type = std::move(next);
     }
     return type;
+}
+
+// #2925 — is the type at `i` the WHOLE defining-type-id of an
+// alias-declaration, `using identifier attribute-specifier-seq(opt) =
+// type-id ;` ([dcl.pre]/1), and does it derive a function type? The
+// left context is `using Name [attrs] =` and the declarator runs to the
+// `;`; a type-id has no declarator-id.
+bool is_alias_function_type_id(const Node& p, std::size_t i,
+                               const Node* term, const Declarator& d) {
+    if (d.steps.empty() || d.steps.back().kind != NodeKind::FunctionType) return false;
+    if (!is_punct(term, PunctuatorId::Semicolon)) return false;
+    // A compiler intrinsic takes its TYPE argument in a call silhouette
+    // and yields a type: `using type = __underlying_type(T);` (std/'s
+    // traits). That is the intrinsic's result, not a function type.
+    const Node* base = peek(p, i);
+    if (base && base->kind == NodeKind::NameRef && base->text.size() > 1
+        && base->text[0] == '_' && base->text[1] == '_') return false;
+    long back = -1;
+    if (!is_punct(peek(p, i, back), PunctuatorId::Assign)) return false;
+    --back;
+    while (peek(p, i, back) && peek(p, i, back)->kind == NodeKind::AttributeList) --back;
+    const Node* name = peek(p, i, back);
+    if (!name || name->kind != NodeKind::NameRef) return false;
+    return is_kw(peek(p, i, back - 1), KeywordId::Using);
 }
 
 class GroupedDeclaratorRule : public Rule {
@@ -261,7 +298,18 @@ public:
         }
         const Node* term = count < ns.size() ? ns[count] : nullptr;
         const Node* prev = peek_prev_alive(p, i);
-        if (!d.grouped) {
+        const bool alias_type_id =
+            !d.grouped && !d.name && is_alias_function_type_id(p, i, term, d);
+        if (alias_type_id) {
+            // #2925 — the defining-type-id of an alias-declaration,
+            // `using F = int(int);` / `using Fn = void();` /
+            // `template<class T> using G = T(T);`. Nothing to prove
+            // here: [dcl.pre]/1 makes the whole run between `=` and
+            // `;` a type-id, so `T(T)` cannot be a call and `void()`
+            // cannot be a value-initialisation. Left to the fixpoint,
+            // `func-call` took `T(T)` as a call, the other spellings
+            // stayed raw, and the alias was never declared.
+        } else if (!d.grouped) {
             // A bare function type is only claimed in a template type
             // argument, with parameter evidence beyond a call's names.
             if (d.name || (!is_punct(prev, PunctuatorId::Less)
@@ -350,7 +398,7 @@ public:
                 }
             }
         }
-        auto type = derive(*base, d);
+        auto type = derive(*base, d, alias_type_id);
         if (!type) return {};
         RuleResult r;
         r.consumed = indices[count - 1] + 1 - i;
