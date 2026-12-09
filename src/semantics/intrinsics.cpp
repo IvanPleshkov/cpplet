@@ -23,6 +23,7 @@
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -761,6 +762,18 @@ bool is_dtor_node(const Node& n) {
     return n.kind == NodeKind::DtorDef || n.kind == NodeKind::DtorDecl;
 }
 
+// #2910 — does the class body declare a destructor with a trailing
+// requires-clause, i.e. possibly several prospective destructors?
+bool declares_constrained_destructor(const Node& class_body) {
+    for (const auto& c : class_body.children) {
+        const Node* m = peel_member(c.get());
+        if (!m || !is_dtor_node(*m)) continue;
+        for (const auto& part : m->children)
+            if (part && part->kind == NodeKind::RequiresClause) return true;
+    }
+    return false;
+}
+
 // A ctor with an empty parameter list is the class's *default* ctor —
 // the one triviality is defined over. `(CtorDecl (NameRef S) (ParamList))`.
 bool is_default_ctor(const Node& ctor) {
@@ -1051,6 +1064,9 @@ struct CopyOperationState {
     unsigned parameter_cv = 1; // implicit copy takes const C&, move takes C&&
     unsigned object_cv = 0;
     bool by_value = false;
+    // A user-declared member whose requires-clause is decided TRUE: more
+    // constrained than an unconstrained one of the same kind (#2910).
+    bool constraint_satisfied = false;
 };
 struct CopyabilityState {
     // Eligibility model below does not rank constrained/ref-qualified or
@@ -1173,12 +1189,14 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         // undecided one (a template primary's own, still dependent) leaves
         // the member viable, as before.
         bool constraint_false = false;
+        bool constraint_true = false;
         for (const auto& part : fn->children) {
             if (!part || part->kind != NodeKind::RequiresClause) continue;
             result.assignment_proof_known = false;
             if (part->children.empty() || !part->children[0]) continue;
             const ConstraintResult cr = evaluate_constraint(*part->children[0], {}, {}, st, scope);
             if (!cr.satisfied && !cr.undecided) constraint_false = true;
+            if (cr.satisfied && !cr.undecided) constraint_true = true;
         }
         CopyOperationState state;
         state.declared = true;
@@ -1190,7 +1208,27 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         state.object_cv = (fn->keyword_id == KeywordId::Const ? 1u : 0u)
             | (fn->is_volatile_method ? 2u : 0u);
         state.by_value = by_value;
+        state.constraint_satisfied = constraint_true;
         result.operations[static_cast<std::size_t>(op)].push_back(state);
+    }
+    // #2910 — a class may declare several PROSPECTIVE destructors
+    // ([class.dtor]/4); the selected one is viable and more constrained
+    // than every other viable one, and a constrained declaration is more
+    // constrained than an unconstrained one ([temp.constr.order]). An
+    // unconstrained destructor beside one whose clause holds is therefore
+    // not eligible ([special]/6) — `~X() requires C<T> = default;` beside
+    // `~X() { … }` — and every reader takes the destructor as `front()`,
+    // so the viable ones go first.
+    {
+        auto& dtors = result.operations[index(CopyOperation::Dtor)];
+        bool constrained_viable = false;
+        for (const auto& d : dtors)
+            if (d.viable && d.constraint_satisfied) constrained_viable = true;
+        if (constrained_viable)
+            for (auto& d : dtors)
+                if (!d.constraint_satisfied) d.viable = d.eligible = false;
+        std::stable_partition(dtors.begin(), dtors.end(),
+                              [](const CopyOperationState& d) { return d.viable; });
     }
     const bool user_move = !result.operations[index(CopyOperation::MoveCtor)].empty()
         || !result.operations[index(CopyOperation::MoveAssign)].empty();
@@ -4445,6 +4483,31 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(true, call);
+        // #2910 — a class whose own body declares a CONSTRAINED destructor
+        // has several prospective destructors ([class.dtor]/4), and the
+        // SELECTED one decides triviality ([class.dtor]/8); the scan below
+        // reads every user-provided destructor as non-trivial, the
+        // unselected `~X() { … }` beside `~X() requires C<T> = default;`
+        // included. The special-member model makes the selection.
+        if (name == "__is_trivially_destructible"
+            && declares_constrained_destructor(*cf.class_body)) {
+            // The INSTANCE the argument names, as `type_trivially_copyable`
+            // reads it: the primary's clause is still dependent.
+            const Node* t = strip_cv(args.children[0].get());
+            const Declaration* cls = t ? class_decl_for_type(*t, st, scope,
+                                                             st.instance_registry())
+                                       : nullptr;
+            if (!cls || cls->is_dependent || cls->is_template) return nullptr;
+            const auto state = copyability_state(cls, st, 0);
+            if (!state.known || (state.pending && !t_final_fold)) return nullptr;
+            const auto& dtor =
+                state.operations[static_cast<std::size_t>(CopyOperation::Dtor)].front();
+            const Node* own = class_body_of(cls);
+            return make_bool_lit(dtor.eligible && dtor.trivial
+                                     && !(own && has_virtual_destructor(*own))
+                                     && !any_in_hierarchy(cls, has_virtual_destructor),
+                                 call);
+        }
         // Trivially-X is broken by a user ctor/dtor OR a virtual member
         // (vptr) anywhere in the class or its bases. A union is scanned
         // by the same rule — it has no bases, and a union without user-

@@ -1932,6 +1932,47 @@ MemberConstraint check_member_constraint(const Node& member, SymbolTable& st,
     }
     return result;
 }
+
+bool has_requires_clause(const Node& member) {
+    for (const auto& child : member.children)
+        if (child && child->kind == NodeKind::RequiresClause) return true;
+    return false;
+}
+
+// #2910 — [class.dtor]/4: a class may declare several PROSPECTIVE
+// destructors, each with its own trailing requires-clause, and at the
+// end of the class overload resolution selects the one whose
+// constraints are satisfied and that is more constrained than every
+// other viable one ([over.match.best.general]/2.6; [temp.constr.order]
+// makes a constrained declaration more constrained than an
+// unconstrained one). Only the selected one is the destructor. So
+// `dtor_ast` is not selected when its own clause is false, or when it
+// is unconstrained and a sibling's clause is decided true — the
+// conditionally trivial `~X() requires C<T> = default;` beside
+// `~X() { … }`. Two satisfied clauses stay as they are (subsumption
+// between them is not modelled here), and a still-dependent clause (a
+// template primary's own) keeps its destructor, as before.
+bool prospective_destructor_selected(const Node& dtor_ast, const Class& owning,
+                                     SymbolTable& st, const Scope* scope) {
+    const MemberConstraint own = check_member_constraint(dtor_ast, st, scope);
+    if (own.rejected) return false;
+    if (has_requires_clause(dtor_ast) || !owning.ast_back) return true;
+    const Node* body = nullptr;
+    for (const auto& c : owning.ast_back->children)
+        if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
+    if (!body) return true;
+    for (const auto& c : body->children) {
+        const Node* m = c.get();
+        if (m && m->kind == NodeKind::DeclModifierList && !m->children.empty())
+            m = m->children.back().get();
+        if (!m || m == &dtor_ast
+            || (m->kind != NodeKind::DtorDef && m->kind != NodeKind::DtorDecl)
+            || !has_requires_clause(*m)) continue;
+        const MemberConstraint other = check_member_constraint(*m, st, scope);
+        if (other.satisfied && !other.dependent) return false;
+    }
+    return true;
+}
 } // namespace
 
 namespace {
@@ -2766,6 +2807,15 @@ void Lowerer::collect_one_destructor(const Node& dtor_ast, Class* owning,
                             DeclMods mods) {
     if (!owning) return;
     if (dtor_ast.children.empty()) return;
+    // #2910 — only the SELECTED prospective destructor is the class's
+    // destructor; the others are neither called nor lowered.
+    {
+        const Scope* scope = st_.scope_for(&dtor_ast);
+        if (!scope && owning->ast_back) scope = st_.scope_for(owning->ast_back);
+        if (!prospective_destructor_selected(dtor_ast, *owning, st_,
+                                             scope ? scope : current_scope_))
+            return;
+    }
 
     auto fn = std::make_unique<Function>();
     // Use `~ClassName` as the synthetic name so dumps stay

@@ -42,6 +42,19 @@ public:
         bool dtor_is_final = false;
         after_pg = absorb_virt_specifiers(p, after_pg, &dtor_is_final);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
+        // A prospective destructor's trailing requires-clause before
+        // `= default` / `= delete` / `;` ([class.dtor]/4):
+        // `~optional() requires C<T> = default;` (#2910, dtor-def's twin).
+        std::size_t req_kw_idx = SIZE_MAX;
+        std::size_t req_last_idx = SIZE_MAX;
+        if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
+            const std::size_t last = scan_requires_clause(p, after_pg);
+            if (last == static_cast<std::size_t>(-1)) return {};
+            req_kw_idx = after_pg;
+            req_last_idx = last;
+            after_pg = index_alive_offset(p, last, 1);
+            if (after_pg == static_cast<std::size_t>(-1)) return {};
+        }
         bool is_deleted = false;
         bool is_defaulted = false;
         std::string_view deleted_reason;
@@ -82,6 +95,10 @@ public:
         rep->deleted_reason = deleted_reason;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         if (exception_condition) rep->children.push_back(std::move(exception_condition));
+        if (req_kw_idx != SIZE_MAX) {
+            rep->children.push_back(
+                take_requires_clause(p, req_kw_idx, req_last_idx));
+        }
         return {after_pg + 1 - i, std::move(rep)};
     }
 };

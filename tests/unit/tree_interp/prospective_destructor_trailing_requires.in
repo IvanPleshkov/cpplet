@@ -1,0 +1,70 @@
+// #2910 — a destructor with a trailing requires-clause (a prospective
+// destructor, [class.dtor]/4) used to stay raw tokens and was silently
+// dropped, so only an unconstrained destructor beside it was seen. At the
+// end of the class the selected destructor is the one whose constraints
+// are satisfied and that is more constrained than any other viable one.
+template <class T> constexpr bool never = false;
+template <class T> constexpr bool small = sizeof(T) <= 4;
+template <class T> constexpr bool trivial_dtor = __is_trivially_destructible(T);
+
+int log_ = 0;
+
+template <class T> struct P {
+    int v = 0;
+    ~P() requires never<T> { log_ += 100; }
+    ~P() { log_ += 1; }
+};
+
+// The conditionally trivial destructor pair (P0848).
+template <class T> struct Opt {
+    T v{};
+    ~Opt() requires trivial_dtor<T> = default;
+    ~Opt() { log_ += 10; }
+};
+
+struct NT { ~NT() {} };
+
+template <class T> struct Q {
+    ~Q() requires small<T> { log_ += 1000; }
+    ~Q() requires (!small<T>) { log_ += 2000; }
+};
+
+template <class T> struct D {
+    ~D() noexcept requires small<T> { log_ += 5; }
+    ~D() noexcept requires (!small<T>) = default;
+};
+
+// The implicit destructor of a class holding one runs the selected one.
+struct HoldsNT { Opt<NT> o; };
+struct HoldsInt { Opt<int> o; };
+
+int main() {
+    { P<int> p; }
+    if (log_ != 1) return 50;
+    log_ = 0;
+    { Opt<int> o; }
+    if (log_ != 0) return 51;
+    { Opt<NT> o; }
+    if (log_ != 10) return 52;
+    if (!__is_trivially_destructible(Opt<int>)) return 53;
+    if (__is_trivially_destructible(Opt<NT>)) return 54;
+    log_ = 0;
+    { Q<char> q; }
+    if (log_ != 1000) return 55;
+    { Q<double> q; }
+    if (log_ != 3000) return 56;
+    log_ = 0;
+    { D<char> d; }
+    if (log_ != 5) return 57;
+    { D<double> d; }
+    if (log_ != 5) return 58;
+    if (__is_trivially_destructible(D<char>)) return 59;
+    if (!__is_trivially_destructible(D<double>)) return 60;
+    if (__is_trivially_destructible(P<long>)) return 61;
+    log_ = 0;
+    { HoldsNT h; }
+    if (log_ != 10) return 62;
+    { HoldsInt h; }
+    if (log_ != 10) return 63;
+    return 42;
+}
