@@ -1864,6 +1864,10 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
         }
         out->type = unwrap_for_match(full_t);
         out->class_ref = class_of_catch_type(out->type);
+        // #2800 — a by-value class handler copy-initialises its
+        // variable from an lvalue ([except.handle]/15).
+        if (full_t && full_t->kind == TypeKind::Struct && full_t->class_def)
+            report_deleted_handler_copy(full_t->class_def, pd);
         // #2300 T7c review r2/r3 — `catch (B*& e)`: a reference to a
         // non-const pointer. The IR carries no const, so the declared
         // type is read from the AST — RESOLVED through type aliases
@@ -1902,6 +1906,7 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
             // its body's frame is pushed at the depth the try-statement
             // was lowered at, after the try body's frame was popped.
             handler_var_depth_[v_ptr] = {block_locals_.size(), &pd};
+            handler_params_.insert(v_ptr);   // #2800
             current_fn_->locals.push_back(std::move(v));
             // Register in var_map_ so NameRefs inside the handler
             // body resolve to this Variable. The scope-builder
@@ -2546,8 +2551,18 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                        conv_cat);
             // #2283 — still the raw operand where a class object belongs:
             // ill-formed when no converting constructor can take it.
+            // #2800 — an object of ANOTHER class too (the reader proves
+            // the classes unrelated): `return m;` of a `const M` local
+            // against `Box(M&&)` alone, whose xvalue of `const M` the
+            // pick above refused.
+            TypePtr left_t = expr && expr->type ? expr->type : nullptr;
+            if (left_t && left_t->kind == TypeKind::Reference)
+                left_t = left_t->pointee;
             if (expr && ret_t->kind == TypeKind::Struct && ret_t->class_def
-                && expr->type && expr->type->kind != TypeKind::Struct) {
+                && left_t
+                && (left_t->kind != TypeKind::Struct
+                    || (left_t->class_def
+                        && left_t->class_def != ret_t->class_def))) {
                 report_no_viable_copy_init(ret_t->class_def, *expr, operand,
                                            conv_cat, n);
             }
@@ -2659,7 +2674,8 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                              RefBind::Initialise,
                                              current_fn_ ? spelled_type_here(
                                                                current_fn_->ret_type_ast)
-                                                         : nullptr));
+                                                         : nullptr,
+                                             ConvInit::Copy, &operand));
         } else {
             // C5 of #1051 — EVERY class-aware leg of this by-value
             // return path is gated on `ret_t && ret_t->kind ==
@@ -4288,7 +4304,8 @@ void Lowerer::emit_array_assigns(IrNode& block,
         if (class_needs_ctor_call(elem_type->class_def,
                                    elem_ast.children.size())) {
             if (emit_member_ctor_call(block, elem_type->class_def,
-                                       *lhs_prefix, elem_ast)) {
+                                       *lhs_prefix, elem_ast,
+                                       /*check_access=*/true)) {
                 stamp_slot_progress(*lhs_prefix);
             }
         } else {
@@ -4319,7 +4336,8 @@ void Lowerer::emit_array_assigns(IrNode& block,
             && ct->class_def == elem_type->class_def
             && emit_member_ctor_call(block, elem_type->class_def,
                                      *lhs_prefix,
-                                     *elem_ast.children[1])) {
+                                     *elem_ast.children[1],
+                                     /*check_access=*/true)) {
             stamp_slot_progress(*lhs_prefix);
             return;
         }
@@ -4422,7 +4440,8 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
             any |= emit_array_default_ctors(block, *subscript, elem, 0, src,
                                             linear_base + k * stride);
         } else if (emit_member_ctor_call(block, elem->class_def,
-                                          *subscript, empty_init)) {
+                                          *subscript, empty_init,
+                                          /*check_access=*/true)) {   // #2956
             any = true;
             if (!block.children.empty() && block.children.back()) {
                 mark_ctor_progress(*block.children.back(), owner,
@@ -5804,7 +5823,14 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             if (is_ref) {
                 out->children.push_back(
                     bind_ref(std::move(init), v_ptr->type, n,
-                             RefBind::Initialise, spelled_decl_type(&n)));
+                             RefBind::Initialise, spelled_decl_type(&n),
+                             // #2889 — `T& r(e);` is direct-initialisation;
+                             // `T& r{e}` is not, for a referent the element
+                             // is not reference-related to (bind_ref's
+                             // `init_ctx`, [dcl.init.list]/3.11).
+                             init_kind == NodeKind::ParenExpr
+                                 ? ConvInit::Direct : ConvInit::Copy,
+                             n.children[2].get()));
             } else {
                 IrNodePtr rv = to_rvalue(std::move(init));
                 rv = promote_integral_if_needed(v_ptr->type, std::move(rv), n);

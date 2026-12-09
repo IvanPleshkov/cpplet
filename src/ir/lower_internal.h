@@ -2783,6 +2783,61 @@ private:
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints,
         InitCategory first_arg_cat = InitCategory::AsWritten);
+    // #1116 / #2047 / #2179 — ONE argument of class `cls` itself: does a
+    // constructor template beat `cls`'s copy / move constructors
+    // ([over.match.best]/2.1 by [over.ics.rank]/3.2.3 and /3.2.6, the
+    // non-template winning a tie by /2.4 — and an inherited template by
+    // /2.7 as well)? What is known of the argument: its category
+    // (`rvalue` 1 / 0, -1 unknown; a prvalue counts as an rvalue and
+    // sets `prvalue`) and its cv (`cv` 1 const / 0 not, -1 unknown).
+    // `volatile_arg`: a volatile argument, which no verdict rests on.
+    struct SelfCtorArg {
+        int rvalue = -1;
+        int cv = -1;
+        bool prvalue = false;
+        bool volatile_arg = false;
+    };
+    // What the argument `arg` (may be null) of a construction of `cls`
+    // is, as far as it is PROVEN: the semantic type the overload ranker
+    // reads (`argument_binding_type`) must be `cls` itself, its category
+    // is the ranker's (`argument_value_category`) unless the caller
+    // states it (`cat`), and it is non-const only when the written type
+    // names the class directly (an alias may hide a `const`).
+    SelfCtorArg self_ctor_arg(Class* cls, const Node* arg, InitCategory cat);
+    // The one argument `args_holder` holds when its type is `cls`
+    // itself (reference peeled), else null.
+    const Node* single_self_class_arg(Class* cls, const Node& args_holder);
+    enum class SelfTmplVerdict { NotCandidate, NotBetter, Better, Unknown };
+    // THE predicate: constructor template `member` (a TemplateDecl of
+    // `owner`'s body; `owner` is `cls` or, through `using B::B;`, a base
+    // of it) against the copy / move constructors of `cls` for the
+    // argument `a`. `NotCandidate`: not a constructor template, or not
+    // viable for one argument of this category. `Unknown`: a first
+    // parameter the classifier cannot read, or facts that decide it
+    // both ways. Read off the template's AST before any instantiation.
+    SelfTmplVerdict self_ctor_template_verdict(const Node& member,
+                                               const Class* cls,
+                                               const SelfCtorArg& a);
+    // The aggregate of the above over the constructor templates of
+    // `owner`: true when NONE of them can beat `cls`'s copy / move
+    // constructor (each `NotBetter` or `NotCandidate`) — the selector
+    // then declines rather than instantiate one.
+    bool ctor_templates_lose_to_self_copy(const Class* owner,
+                                          const Class* cls,
+                                          const SelfCtorArg& a);
+    // The constructor template that beats `crowned` — a copy / move
+    // constructor of `cls`, or null for the implicit one — for the ONE
+    // argument `arg` of `cls` itself, instantiated; else `crowned`.
+    // Taken only when every constructor template of `cls` is `Better`
+    // or `NotCandidate` for the argument (at least one `Better`), the
+    // argument is a proven lvalue or xvalue, and the templates carry no
+    // guard `try_instantiate_ctor_template` cannot evaluate (S5 R1's
+    // rule). `allow_explicit` is false in copy-initialisation.
+    Function* prefer_self_ctor_template(Class* cls, Function* crowned,
+                                        const Node& arg, InitCategory cat,
+                                        const Node& args_holder,
+                                        const Node& loc_src,
+                                        bool allow_explicit);
     // #2067 round 2 — THE candidate set of the own-ctor-template
     // selector for a call of `call_arity` arguments: the TemplateDecl
     // nodes of `cls`'s OWN constructor templates whose arity window
@@ -2907,7 +2962,8 @@ private:
                                   const Node& args_holder,
                                   const Node& loc_src,
                                   ConvInit init_ctx,
-                                  bool forwarding_tiebreak = true);
+                                  bool forwarding_tiebreak = true,
+                                  bool check_access = true);
     // #1128 / #1265 — [over.ics.rank]/3.2.3: an rvalue argument binds
     // an rvalue reference BETTER than an lvalue reference, so a
     // forwarding constructor TEMPLATE outranks a concrete
@@ -2928,6 +2984,9 @@ private:
     // of `args_holder`, which is how every positional caller builds
     // `arg_types`; the placement-new route passes its own list because
     // its `args_holder` can be a single non-ArgList node.
+    // #1116 — ONE argument of `cls` itself against a crowned copy / move
+    // constructor is `prefer_self_ctor_template`'s question first (an
+    // lvalue too: `B(U&&)` [U = B&] beats `B(const B&)` by /3.2.6).
     Function* prefer_forwarding_ctor_template(
         Class* cls, Function* crowned,
         const std::vector<TypePtr>& arg_types,
@@ -2958,28 +3017,12 @@ private:
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit,
         const callable_select::BindingVeto* veto = nullptr);
-    // #2179 / #1855 H1 — [over.match.best]/2 for ONE argument of `cls`
-    // ITSELF (`args_holder`'s one child, lowered as `arg_ir`): a
-    // constructor TEMPLATE whose deduced reference binds it strictly
-    // better than the crowned copy / move constructor wins
-    // ([over.ics.rank]/3.2.3: an rvalue to `C&&` over `const C&`; /3.2.6:
-    // a non-const lvalue to `C&` over `const C&` — `template<class T>
-    // C(T&&)` deduces `C&`, so `C b(a)` runs it even beside a user or a
-    // DELETED `C(const C&)`); an equal binding (a const lvalue's `const
-    // C&`) is a tie the non-template keeps (/2.4). `crowned` null stands
-    // for the implicit trivial copy (`const C&`) of a class with no copy
-    // `Function` — the caller's bitwise route — and is weighed for an
-    // lvalue only. Instantiates the template only when one of the class's
-    // templates has a non-const reference first parameter and every one
-    // of them is provably unguarded (the refbind S5 rule: deduction
-    // success must mean viability). Asked by `select_init_ctor` and by
-    // the copy / move funnel (`pick_copy_or_move_ctor`), so a declared
-    // object, a copy-initialisation and a by-value argument agree.
-    //
-    // #2938 — it also owns the non-template half of the same question
-    // for an XVALUE of `const C` (an rvalue-reference-typed argument
-    // that is const, or `first_arg_cat == ConstRvalue`): see
-    // `prefer_const_rvalue_ctor`.
+    // IR-aware adapter to prefer_self_ctor_template. Requires one
+    // argument whose lowered type is cls; category, cv, implicit special
+    // members and guarded templates use that shared semantic proof.
+    // #2938 — for an XVALUE of `const C` it first asks
+    // `prefer_const_rvalue_ctor` (a declared `C(const C&&)` beats the
+    // copy constructor, [over.ics.rank]/3.2.3).
     Function* prefer_same_class_ctor_template(
         Class* cls, Function* crowned, const Node& args_holder,
         const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
@@ -3039,12 +3082,25 @@ private:
     // (`deleted_call_reported_`). One body for the ctor-call route and
     // the funnel (#1050 B5).
     void report_deleted_ctor_pick(const Node& site, const Function& ctor);
-    // #2940 — the access twin: "calling a private constructor of class
-    // 'D'" at `site`, once (`deleted_call_reported_`), when the selected
-    // `ctor` is PROVABLY inaccessible from `current_scope_`
-    // (`selected_conversion_provably_inaccessible`). Returns whether it
-    // reported.
-    bool report_inaccessible_ctor_pick(const Node& site, const Function& ctor);
+    // #2800 — [except.handle]/15: a handler `catch (T t)` of class type
+    // copy-initialises `t` from an LVALUE (the exception object or its
+    // `T` base subobject), so the copy constructor that lvalue selects
+    // must be usable. Reports a deleted one at `site` (the handler's
+    // declaration); one-sided — a class with a constructor template is
+    // not judged (lower_byval.cpp).
+    void report_deleted_handler_copy(Class* cls, const Node& site);
+    // #2940 — the selected constructor `ctor` of `cls` is provably
+    // inaccessible from `current_scope_` (`selected_conversion_provably_
+    // inaccessible`, one-sided): its Declaration, else null.
+    // `report_inaccessible_ctor_pick` says so
+    // at `site`, once (`deleted_call_reported_`), with `what` as the
+    // message when given. Every route that selects a constructor for a
+    // complete object calls it; a base-subobject mem-initializer does not.
+    const Declaration* ctor_pick_provably_inaccessible(const Function& ctor,
+                                                       const Class* cls);
+    void report_inaccessible_ctor_pick(const Node& site, const Function& ctor,
+                                       const Class* cls,
+                                       const char* what = nullptr);
     // Its verdict from an explicit context `from`: the Declaration of the
     // constructor `ctor` names (an inherited one's base constructor) when
     // it is provably inaccessible there, else null (#2956).
@@ -3168,7 +3224,13 @@ private:
     // CLONED (the caller keeps ownership). Returns false when no
     // callable ctor matches, in which case the caller drops the block
     // and falls back to its other init paths.
-    bool emit_member_ctor_call(IrNode& block, Class* member_cls, const IrNode& member_lvalue, const Node& init_list);
+    // #2940 — `check_access`: the member is a complete object of the
+    // class (a member's `m{…}` mem-initializer), so the selected
+    // constructor's access is checked; false for a base subobject.
+    // #2956 — so is an aggregate's member or element and a
+    // default-initialised array element.
+    bool emit_member_ctor_call(IrNode& block, Class* member_cls, const IrNode& member_lvalue, const Node& init_list,
+                               bool check_access = false);
 
     // Structural deep-clone of an already-lowered lvalue chain
     // (VarRef / FieldAccess / Subscript / Deref). Tree-IR nodes own
@@ -4995,8 +5057,29 @@ private:
     // refusal below. REQUIRED at every call, so a new caller decides it:
     // a site with no spelled type passes `nullptr` with a comment saying
     // why, and the refusal then never fires there.
+    //
+    // `init_ctx` — which initialisation binds the reference, read only by
+    // the #2889 conversion-function leg below: [over.match.ref]/1.1 makes
+    // an `explicit` conversion function a candidate in DIRECT-
+    // initialisation (`T& r(e);`, a parenthesised mem-initializer
+    // `r(e)`, `static_cast<T&>(e)` — [expr.static.cast]/4's `T t(e);`)
+    // and not in copy-initialisation (`T& r = e;`, a return, an argument,
+    // an aggregate element). A brace form is NOT direct here: an
+    // initializer list whose element is not reference-related to the
+    // referent makes a prvalue by COPY-list-initialisation
+    // ([dcl.init.list]/3.11), so `int& r{e}` keeps `Copy`.
+    //
+    // `operand` — the initializer's own AST when `src` is the enclosing
+    // construct (a declaration, a return statement, a cast), or null when
+    // `src` already IS the initializer. Read only by the same leg: the
+    // implied object argument's constness and value category decide which
+    // conversion function is viable ([over.match.funcs]/4-5) —
+    // `static_cast<const int&>(cc)` on a `const C&` cannot call a
+    // non-const `operator int&()`.
     IrNodePtr bind_ref(IrNodePtr expr, TypePtr ref_type, const Node& src,
-                       RefBind how, const Node* dest_type_ast) {
+                       RefBind how, const Node* dest_type_ast,
+                       ConvInit init_ctx = ConvInit::Copy,
+                       const Node* operand = nullptr) {
         if (!expr) return expr;
         // #2100 — a pointer reference binds a temporary pointer after
         // array-to-pointer conversion, never the array object's storage.
@@ -5005,6 +5088,51 @@ private:
         TypePtr source_type = expr->type;
         if (source_type && source_type->kind == TypeKind::Reference) {
             source_type = source_type->pointee;
+        }
+        // #2889 — [dcl.init.ref]/5.1.2, 5.3.2, 5.4.1: a CLASS initializer
+        // whose class is not reference-related to the referenced type
+        // reaches it only through a conversion function ([over.match.ref],
+        // [over.match.copy]/[over.match.conv]): `int& r = w;` with
+        // `operator int&()` binds what that function returns, and a
+        // `const int&` the temporary it yields. Every arm below binds the
+        // CLASS object's own storage instead — `int& r = w` aliased `w`'s
+        // bytes, and `std::make_tuple(std::ref(n))`'s `int&` element kept
+        // a copy of nothing. The call arguments convert through
+        // `convert_argument_via_user_function` (#2286) before reaching
+        // here; a declaration, a member initializer and a return did not.
+        // The one copy-initialisation emitter decides which function
+        // runs; a class with no conversion function keeps the old path.
+        if (how == RefBind::Initialise && ref_type
+            && ref_type->kind == TypeKind::Reference && ref_type->pointee
+            && source_type && source_type->kind == TypeKind::Struct
+            && source_type->class_def
+            && !callable_select::conversion_functions_in_hierarchy(
+                    source_type->class_def).empty()) {
+            const TypePtr referent = ref_type->pointee;
+            Class* const from = source_type->class_def;
+            const bool scalar = is_scalar_kind(referent);
+            const bool unrelated_class = referent->kind == TypeKind::Struct
+                && referent->class_def && referent->class_def != from
+                && !callable_select::class_is_base_of(referent->class_def, from)
+                && !callable_select::class_is_base_of(from, referent->class_def);
+            if (scalar || unrelated_class) {
+                IrNodePtr converted = apply_user_conversion(
+                    std::move(expr), scalar ? referent : ref_type, src,
+                    init_ctx, operand ? operand : &src);
+                if (!converted || !converted->type
+                    || converted->kind == IrKind::Placeholder) {
+                    return converted;
+                }
+                TypePtr after = converted->type;
+                if (after->kind == TypeKind::Reference && after->pointee) {
+                    after = after->pointee;
+                }
+                if (after->kind != TypeKind::Struct || after->class_def != from) {
+                    return bind_ref(std::move(converted), ref_type, src, how,
+                                    dest_type_ast, init_ctx, operand);
+                }
+                expr = std::move(converted);
+            }
         }
         // A nullptr_t glvalue binds a converted member-pointer temporary,
         // not its own pointer-shaped storage. Convert before either direct
@@ -7025,6 +7153,13 @@ private:
     // any AST mutation that may happen during lowering (e.g. lazy
     // instantiation triggered by `resolve_overloads` chains).
     NodeKeyMap<Variable*>  param_decl_map_;
+    // #2800 — the variables a handler's exception-declaration introduces
+    // (`catch (M m)`). [class.copy.elision]/3 makes such an object an
+    // implicitly movable entity of the enclosing function's body, so
+    // `return m;` treats it as an xvalue; it is neither a parameter nor a
+    // registered block local (its storage is the exception's), so the
+    // predicate asks this set. NRVO never applies to it (/1.1).
+    std::unordered_set<const Variable*> handler_params_;
     NodeKeyMap<Function*>  fn_ast_to_ir_;
     NodeKeyMap<Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;
@@ -7193,6 +7328,37 @@ private:
     std::unordered_map<const Declaration*, GlobalVar*> global_var_map_;
     // Declaring scope for lazily discovered constexpr member initializers.
     std::unordered_map<const GlobalVar*, Scope*> constexpr_member_scopes_;
+    // #2940 — a static data member's initializer is in the scope of its
+    // class ([class.static.data]/3), so the class's private constructors
+    // are accessible there (`S S::inst(3);` beside a private `S(int)`).
+    // The ACCESS context of each such global's initializer; name lookup
+    // still runs in `current_scope_`.
+    std::unordered_map<const GlobalVar*, const Scope*> static_member_access_scopes_;
+    // #2940 — the ACCESS context of code lowered away from where it is
+    // written: a default argument at a call site is judged from the
+    // function that declares it ([dcl.fct.default]/5), a static data
+    // member's initializer from its class. It applies only while
+    // `current_fn_` and `current_scope_` are still the ones it was set
+    // under — a body lowered meanwhile is its own context. A null
+    // `access` means the context is unknown: nothing is judged.
+    struct AccessContext {
+        bool active = false;
+        const Function* fn = nullptr;
+        const Scope* scope = nullptr;
+        const Scope* access = nullptr;
+    };
+    AccessContext access_context_;
+    struct AccessContextScope {
+        Lowerer& l;
+        AccessContext saved;
+        AccessContextScope(Lowerer& lw, const Scope* access)
+            : l(lw), saved(lw.access_context_) {
+            l.access_context_ = {true, l.current_fn_, l.current_scope_, access};
+        }
+        ~AccessContextScope() { l.access_context_ = saved; }
+        AccessContextScope(const AccessContextScope&) = delete;
+        AccessContextScope& operator=(const AccessContextScope&) = delete;
+    };
 
     struct BodyJob {
         Function* fn;

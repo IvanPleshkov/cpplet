@@ -1,0 +1,18 @@
+// [over.match.funcs.general]/9 for a NON-template inherited constructor:
+// `CB(const D&)` names the derived class itself (P = D; C = CB is a base
+// of D, so reference-related to it, [dcl.init.ref]/4). With one argument
+// it is not a candidate and D's implicit copy constructor runs — the
+// inherited one would leave D's own member `k` default-initialised.
+int inh = 0;
+struct D;
+struct CB { int m = 0; CB() = default; CB(const D&); };
+struct D : CB { int k = 0; using CB::CB; D() = default; };
+CB::CB(const D&) { ++inh; }
+
+int main() {
+    D d; d.m = 5; d.k = 9;
+    D e(d);
+    if (inh != 0) return 50;
+    if (e.m != 5 || e.k != 9) return 51;
+    return 42;
+}

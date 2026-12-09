@@ -1,0 +1,65 @@
+// #2425 r2: a nothrow / trivial trait asks the function overload
+// resolution SELECTS ([meta.unary.prop]: "known not to throw" of the
+// assignment / variable definition). Two candidates with the same
+// conversion rank are not a tie when a call breaks them:
+// - [over.ics.rank]/3.2.3: `T&&` beats `const T&` for an rvalue;
+// - [over.ics.rank]/3.2.6: `T&` beats `const T&` for a modifiable lvalue;
+// - [over.match.funcs]/4-5, [over.ics.rank]/3.2.3-3.2.6: the implicit
+//   object parameter's cv- and ref-qualifier against the target;
+// - [namespace.udecl]/14: a using-declared base `operator=` is hidden by
+//   the class's own with the same parameter-type-list;
+// - [over.match.best]/2.4: an exact deleted non-template beats a
+//   template of equal rank, so the type is not assignable;
+// - [over.match.best]/3: an ambiguous pick selects nothing, so nothing is
+//   known not to throw.
+// clang gives 42.
+struct W {};
+struct Aw {
+    Aw& operator=(const W&) noexcept(false) { return *this; }
+    Aw& operator=(W&&) noexcept { return *this; }
+};
+struct Cw { Cw(const W&) noexcept(false) {} Cw(W&&) noexcept {} };
+struct Cr { Cr(int&&) noexcept {} Cr(const int&) noexcept(false) {} };
+struct Cl { Cl(int&) noexcept {} Cl(const int&) noexcept(false) {} };
+struct Al {
+    Al& operator=(int&) noexcept { return *this; }
+    Al& operator=(const int&) noexcept(false) { return *this; }
+};
+struct Ar {
+    Ar& operator=(int&&) noexcept { return *this; }
+    Ar& operator=(const int&) noexcept(false) { return *this; }
+};
+struct Ac {
+    Ac& operator=(int) noexcept { return *this; }
+    const Ac& operator=(int) const noexcept(false) { return *this; }
+};
+struct Aq {
+    Aq& operator=(int) & noexcept { return *this; }
+    Aq& operator=(int) && noexcept(false) { return *this; }
+};
+struct Bu { Bu& operator=(int) noexcept(false) { return *this; } };
+struct Du : Bu { using Bu::operator=; Du& operator=(int) noexcept { return *this; } };
+struct Sd {
+    Sd& operator=(int) = delete;
+    template<class U> Sd& operator=(U) noexcept { return *this; }
+};
+struct Amb { Amb(long) noexcept {} Amb(unsigned) noexcept(false) {} };
+
+int main() {
+    if (!__is_nothrow_assignable(Aw&, W)) return 50;          // operator=(W&&)
+    if (__is_nothrow_assignable(Aw&, const W&)) return 51;    // operator=(const W&)
+    if (!__is_nothrow_constructible(Cw, W)) return 52;        // Cw(W&&)
+    if (!__is_nothrow_constructible(Cr, int)) return 53;      // Cr(int&&)
+    if (!__is_nothrow_constructible(Cl, int&)) return 54;     // Cl(int&)
+    if (__is_nothrow_constructible(Cl, const int&)) return 55;
+    if (!__is_nothrow_assignable(Al&, int&)) return 56;       // operator=(int&)
+    if (!__is_nothrow_assignable(Ar&, int)) return 57;        // operator=(int&&)
+    if (!__is_nothrow_assignable(Ac&, int)) return 58;        // the non-const one
+    if (__is_nothrow_assignable(const Ac&, int)) return 59;   // only the const one
+    if (!__is_nothrow_assignable(Aq&, int)) return 60;        // the &-qualified one
+    if (!__is_nothrow_assignable(Du&, int)) return 61;        // Bu's is hidden
+    if (__is_assignable(Sd&, int)) return 62;                 // the deleted one wins
+    if (!__is_assignable(Sd&, long)) return 63;               // the template, U = long
+    if (__is_nothrow_constructible(Amb, int)) return 64;      // ambiguous
+    return 42;
+}

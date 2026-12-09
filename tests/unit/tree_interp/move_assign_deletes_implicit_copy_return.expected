@@ -1,3 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "return object of D: no callable move constructor" (at 4:24)
-  #0 make called from 5:20
-  #1 main called from <entry>
+<unknown>:4:24: error: call to deleted constructor 'D' (implicitly deleted: base class 'B' has a deleted copy constructor)

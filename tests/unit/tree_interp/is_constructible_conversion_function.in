@@ -1,0 +1,118 @@
+// #2889: `__is_constructible(T, src)` with a single source of CLASS type
+// also reaches T through a user-defined conversion — a conversion
+// function of the source ([class.conv.fct]), a template one included
+// ([temp.deduct.conv]). A non-class T is initialized from the result of
+// a conversion function chosen by [over.match.conv] ([dcl.init.general]
+// /16.7); direct-initialization also admits an explicit conversion
+// function yielding T itself ([over.match.conv]/1.2, [class.conv.fct]/2),
+// copy-initialization does not. A reference to const binds to the
+// converted value ([dcl.init.ref]/5.3, 5.4.1); a non-const lvalue
+// reference binds only an lvalue result ([over.match.ref], 5.1.2, 5.2),
+// and an rvalue reference never does (5.4.4). A class T with no
+// constructor taking the source directly is direct-initialized by its
+// copy or move constructor from what the conversion function returns
+// ([dcl.init.general]/16.6.2, [over.match.ctor], [over.best.ics]/4): an
+// lvalue result needs the copy constructor, and a const prvalue cannot
+// bind `T&&` ([dcl.init.ref]/5.4.4) — so a deleted copy constructor
+// makes `operator M&` and `operator const M` fail, and a deleted move
+// constructor makes `operator N&` succeed through the copy. The
+// constructor so selected must be accessible from a context unrelated
+// to the class ([meta.unary.prop]/9): a protected copy or move does
+// not construct, from a class source or its own type.
+// A conversion function that is not noexcept makes the initialization
+// potentially throwing ([meta.unary.prop] is_nothrow_constructible).
+// std::variant's converting constructor asks exactly this of each
+// alternative ([variant.ctor]/14). clang gives 78, and 81 without 78: it
+// applies the open CWG2327 (eliding the constructor when a conversion
+// function yields a prvalue of the class), where the text of
+// [dcl.init.general]/16.6.2 calls the deleted copy (78) or the protected
+// move (81) constructor; every other check matches clang.
+#include <variant>
+#include <functional>
+#include <tuple>
+
+struct S { operator int() const { return 1; } };
+struct Q { operator int() const noexcept { return 2; } };
+struct R { explicit operator int() const { return 3; } };
+struct CT { template <class T> operator T() const { return T(); } };
+struct P { int v = 4; operator int*() { return &v; } };
+
+struct B { int k = 1; };
+struct D : B { D() { k = 2; } };
+struct X { operator D() const { return D(); } };
+struct E { E() {} };
+struct Y { explicit operator E() const { return E(); } };
+struct Z { operator E() const { return E(); } };
+struct NoConv { int q = 0; };
+
+struct L { int v = 5; operator int&() { return v; } };
+struct CL { int v = 5; operator const int&() const { return v; } };
+struct RR { int v = 5; operator int&&() { return static_cast<int&&>(v); } };
+struct XL { int v = 5; explicit operator int&() { return v; } };
+
+struct M { M() = default; M(const M&) = delete; M(M&&) = default; };
+struct N { N() = default; N(const N&) = default; N(N&&) = delete; };
+struct XMr { operator M&() const { static M m; return m; } };
+struct XMx { operator M&&() const { static M m; return static_cast<M&&>(m); } };
+struct XMc { operator const M() const { return M(); } };
+struct XNr { operator N&() const { static N n; return n; } };
+
+struct Pc { Pc() = default; protected: Pc(const Pc&) = default; Pc(Pc&&) = default; };
+struct XPc { operator Pc&() const { static Pc p; return p; } };
+struct XPcv { operator Pc() const { return Pc(); } };
+struct BPc { BPc() = default; protected: BPc(const BPc&) = default; };
+struct DPc : BPc { };
+struct XDPc { operator DPc&() const { static DPc d; return d; } };
+
+struct C7 { operator int() const { return 7; } };
+
+int main() {
+    if (!__is_constructible(int, S)) return 50;             // /16.7
+    if (!__is_constructible(long, S)) return 51;            // int -> long after
+    if (!__is_nothrow_constructible(int, Q)) return 52;
+    if (__is_nothrow_constructible(int, S)) return 53;      // operator int not noexcept
+    if (!__is_constructible(int, R)) return 54;             // [over.match.conv]/1.2
+    if (__is_convertible_to(R, int)) return 55;             // copy-init: no explicit
+    if (!__is_constructible(int, CT)) return 56;            // [temp.deduct.conv]
+    if (!__is_constructible(int*, P&)) return 57;
+    if (!__is_constructible(const int&, S)) return 58;      // [dcl.init.ref]/5.4.1
+    if (__is_constructible(int&, S)) return 59;             // prvalue result
+    if (__is_constructible(int, NoConv)) return 60;
+    if (__is_trivially_constructible(int, S)) return 61;
+    if (!__is_constructible(D, X)) return 62;               // /16.6.2 via D(D&&)
+    if (!__is_constructible(E, Y)) return 63;               // [over.match.copy]/1.2
+    if (!__is_constructible(E, Z)) return 64;
+    if (__is_constructible(E, NoConv)) return 65;
+    if (__is_trivially_constructible(D, X)) return 66;
+    if (!__is_constructible(int&, L)) return 69;            // [dcl.init.ref]/5.1.2
+    if (__is_constructible(int&, CL)) return 70;            // const lvalue result
+    if (__is_constructible(int&&, L)) return 71;            // 5.4.4
+    if (!__is_constructible(int&&, RR)) return 72;          // 5.3.2
+    if (!__is_constructible(int&&, S)) return 73;           // temporary, 5.4.1
+    if (!__is_constructible(const long&, L)) return 74;
+    if (!__is_constructible(int&, XL)) return 75;           // [over.match.ref]/1.1
+    if (__is_constructible(M, XMr)) return 76;              // lvalue: deleted copy
+    if (!__is_constructible(M, XMx)) return 77;             // xvalue: move
+    if (__is_constructible(M, XMc)) return 78;              // const prvalue: deleted copy
+    if (!__is_constructible(N, XNr)) return 79;             // lvalue: copy
+    if (__is_constructible(Pc, XPc)) return 80;               // protected copy
+    if (__is_constructible(Pc, XPcv)) return 81;              // protected move
+    if (__is_constructible(BPc, XDPc)) return 82;             // protected base copy
+    if (__is_constructible(Pc, Pc&)) return 83;               // [meta.unary.prop]/9
+    if (__is_constructible(BPc, DPc&)) return 84;
+
+    std::variant<int, double> v(C7{});                      // [variant.ctor]/14
+    if (v.index() != 0 || std::get<int>(v) != 7) return 67;
+    int x = 3;
+    std::variant<int, double> w(std::ref(x));               // operator int&
+    if (w.index() != 0 || std::get<0>(w) != 3) return 68;
+    // `is_constructible_v<int&, reference_wrapper<int>>` is true, so
+    // tuple<int&>'s converting constructor is chosen ([tuple.cnstr]);
+    // its `int&` element binds what `operator int&()` returns.
+    int m = 7;
+    auto mt = std::make_tuple(std::ref(m));
+    std::get<0>(mt) = 42;
+    if (m != 42) return 85;
+    if (!__is_constructible(int&, std::reference_wrapper<int>)) return 86;
+    return 42;
+}

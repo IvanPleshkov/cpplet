@@ -1,0 +1,2 @@
+<unknown>:17:5: error: no viable conversion from a const 'C': conversion function 'operator int&' is not const-qualified
+<unknown>:19:5: error: no viable conversion from an lvalue of type 'R': conversion function 'operator int&' is '&&'-qualified

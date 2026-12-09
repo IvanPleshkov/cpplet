@@ -174,6 +174,14 @@ struct ImplicitAssignmentSignatures {
     bool copy_const = true;
     bool copy_deleted = false;
     bool move_present = false; // deleted implicit moves are excluded
+    // #2839 — the SHAPE half alone, when `known` is false only because
+    // no definitive selection proof exists (a subobject with an
+    // `operator=` template, a constrained member): `copy_present` and
+    // `copy_const` hold, `move_suppressed` says a user-declared special
+    // member suppresses the implicit move ([class.copy.assign]/4);
+    // `copy_deleted` and `move_present` stay unproven.
+    bool shape_known = false;
+    bool move_suppressed = false;
 };
 ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* cls, SymbolTable& st);
 

@@ -1,0 +1,57 @@
+// #2425 r3 — [namespace.udecl]/14: a base `operator=` a using-declaration
+// brings in is hidden by an `operator=` the class declares with the same
+// parameter-type-list, and "the same" is type identity, not spelling: an
+// alias names its type ([dcl.typedef]/2), and a cv-qualifier on the
+// parameter itself is not part of the list ([dcl.fct]/5). The hidden
+// base operator is no candidate, so it neither ties with the class's own
+// operator nor decides `is_nothrow_assignable` ([meta.unary.prop]).
+typedef int I;
+using J = int;
+template <class T> using Id = T;
+template <class T> struct Tr { typedef T type; };
+typedef const int CI;
+typedef int* IP;
+typedef unsigned long UL;
+enum E { e0 };
+typedef E EE;
+
+struct B1 { B1& operator=(I) noexcept(false) { return *this; } };
+struct D1 : B1 { using B1::operator=; D1& operator=(int) noexcept { return *this; } };
+struct B2 { B2& operator=(J) noexcept(false) { return *this; } };
+struct D2 : B2 { using B2::operator=; D2& operator=(int) noexcept { return *this; } };
+struct B3 { B3& operator=(const int) noexcept(false) { return *this; } };
+struct D3 : B3 { using B3::operator=; D3& operator=(int) noexcept { return *this; } };
+struct B4 { B4& operator=(UL) noexcept(false) { return *this; } };
+struct D4 : B4 { using B4::operator=; D4& operator=(unsigned long) noexcept { return *this; } };
+struct B5 { B5& operator=(Id<int>) noexcept(false) { return *this; } };
+struct D5 : B5 { using B5::operator=; D5& operator=(int) noexcept { return *this; } };
+struct B6 { B6& operator=(Tr<int>::type) noexcept(false) { return *this; } };
+struct D6 : B6 { using B6::operator=; D6& operator=(int) noexcept { return *this; } };
+struct B7 { B7& operator=(CI) noexcept(false) { return *this; } };
+struct D7 : B7 { using B7::operator=; D7& operator=(int) noexcept { return *this; } };
+struct B8 { B8& operator=(IP const) noexcept(false) { return *this; } };
+struct D8 : B8 { using B8::operator=; D8& operator=(int*) noexcept { return *this; } };
+struct B9 { B9& operator=(EE) noexcept(false) { return *this; } };
+struct D9 : B9 { using B9::operator=; D9& operator=(E) noexcept { return *this; } };
+
+// A parameter cv-qualifier does not make another function either.
+int f(const int x);
+int f(int x) { return x + 1; }
+struct S { int g(const long); };
+int S::g(long v) { return static_cast<int>(v) + 2; }
+
+int main() {
+    if (!__is_nothrow_assignable(D1&, int)) return 50;
+    if (!__is_nothrow_assignable(D2&, int)) return 51;
+    if (!__is_nothrow_assignable(D3&, int)) return 52;
+    if (!__is_nothrow_assignable(D4&, unsigned long)) return 53;
+    if (!__is_nothrow_assignable(D5&, int)) return 54;
+    if (!__is_nothrow_assignable(D6&, int)) return 55;
+    if (!__is_nothrow_assignable(D7&, int)) return 56;
+    if (!__is_nothrow_assignable(D8&, int*)) return 57;
+    if (!__is_nothrow_assignable(D9&, E)) return 58;
+    if (f(40) != 41) return 59;
+    S s;
+    if (s.g(40) != 42) return 60;
+    return 42;
+}

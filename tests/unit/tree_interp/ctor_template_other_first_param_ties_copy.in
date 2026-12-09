@@ -1,0 +1,41 @@
+// #1116 — constructor templates whose first parameter is NOT spelled with
+// the template's own `T` (`T*`, `const A<U>&`) against the copy
+// constructor, for one argument of the class itself. Such a parameter
+// binds the argument at best as `T` / `const T&` would — once it deduces
+// the class itself it IS that binding, otherwise the argument reaches it
+// by a conversion or not at all — so it ties the copy, and
+// [over.match.best]/2.4 crowns the non-template. And [class.copy.ctor]/1:
+// an instance `V(V&)` [U = V] filed by an earlier pick is not a copy
+// constructor, so V's implicit `V(const V&)` still beats `V(const B&)`
+// for a const V lvalue ([over.ics.rank]/4.4.4).
+int tm = 0;
+struct P { int v; P(int x) : v(x) {} template<class T> P(const T&) : v(7) { ++tm; }
+           template<class T> P(T*) : v(8) { ++tm; } };
+template<class T> struct A {
+    int k = 0;
+    A() {}
+    template<class U> A(const A<U>&) : k(1) { ++tm; }
+};
+struct B { int b = 1; };
+struct V : B { int k = 0; V() {} V(B&) : k(1) {} V(const B&) : k(2) {}
+               template<class U> V(U&) : k(3) {} };
+int main() {
+    P p(2);
+    P p2(p);
+    if (p2.v != 2 || tm != 0) return 50;
+    int i = 0;
+    P p3(&i);
+    if (p3.v != 8 || tm != 1) return 51;
+    A<int> a;
+    A<int> b(a);                             // the implicit copy
+    if (b.k != 0 || tm != 1) return 52;
+    A<long> c(a);                            // a different specialisation: the template
+    if (c.k != 1 || tm != 2) return 53;
+    V v; v.k = 9;
+    V w(v);                                  // non-const lvalue: `V(U&)` [U = V]
+    if (w.k != 3) return 54;
+    const V cv;
+    V y(cv);                                 // the implicit copy
+    if (y.k != 0) return 55;
+    return 42;
+}

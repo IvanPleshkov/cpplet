@@ -1,2 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "by-value parameter of M: no callable copy constructor" (at 14:18)
-  #0 main called from <entry>
+<unknown>:11:22: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)

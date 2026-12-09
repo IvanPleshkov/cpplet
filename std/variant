@@ -243,10 +243,18 @@ public:
     // from T, never for a `variant` or an in-place tag. An rvalue source
     // is MOVED into its slot (#2115).
     // BLOCKED (#2899): /16's `noexcept(is_nothrow_constructible_v<T_j,
-    // T>)` is not declared — a constructor template's exception
-    // specification over its own parameter leaves the nothrow trait
-    // unfolded, so is_nothrow_constructible reads false here
-    // (tests/std/variant/converting_ctor_noexcept).
+    // T>)` is not declared, so is_nothrow_constructible reads false here
+    // (tests/std/variant/converting_ctor_noexcept, check 50). The trait
+    // now decides a constructor TEMPLATE's condition with T deduced, but
+    // not every T_j condition is decided, and forwarding an undecided
+    // T_j answer would leave this trait undecided where it now reads
+    // false. Open: a substituted condition that calls a constexpr
+    // function TEMPLATE (`noexcept(f<T>())` — the specialisation is
+    // never instantiated), and one whose dependent default template
+    // argument names a class (`class U = typename W<T>::type` — `W<T>`
+    // is never instantiated); and, for ANY declaration, a constexpr call
+    // with arguments (`g(1)`), an explicit specialisation of a constexpr
+    // function template, a body that is more than one `return`.
     //
     // The KNOWN LIMIT that used to sit here — "in a TU that declares
     // any operator() (a functor, even unused, or any lambda) the
@@ -316,7 +324,10 @@ public:
     // picker-rank problem no longer reproduces).
     // BLOCKED (#2899): /15's `noexcept(is_nothrow_assignable_v<T_j&, T>
     // && is_nothrow_constructible_v<T_j, T>)` is not declared, as for
-    // the converting constructor.
+    // the converting constructor; besides, the assignability probe still
+    // evaluates an `operator=` TEMPLATE's condition on the primary,
+    // without the deduced T (tests/std/variant/converting_ctor_noexcept,
+    // check 51).
     template<class T>
         requires (!is_same_v<remove_cvref_t<T>, variant>)
               && (__variant_fun_index(T, Types...) < sizeof...(Types))

@@ -1,0 +1,119 @@
+// A type trait over a constructor or `operator=` set whose overload
+// resolution is AMBIGUOUS answers false: the variable definition
+// `T t(declval<Args>()...)` or the expression `declval<T>() = declval<U>()`
+// the trait tests is ill-formed ([meta.unary.prop] `is_constructible`,
+// `is_assignable`; [over.match.best]/3). A deleted candidate takes part in
+// that resolution ([dcl.fct.def.delete]/2), and a base `operator=` brought
+// in by a using-declaration is hidden by the class's own one with the same
+// parameter-type-list ([namespace.udecl]/14), an alias spelling included —
+// and so is an inherited constructor ([namespace.udecl]/14), a parameter
+// naming the base class included. An inherited constructor whose first
+// parameter is a reference to its own class is no candidate for a
+// one-argument initialization ([over.match.funcs.general]/9). The control rows keep a unique best
+// candidate and stay true.
+// Returns 42 on success; each check its own code from 50.
+
+struct C { C(long) noexcept {} C(unsigned) noexcept {} };
+struct S { S& operator=(long) noexcept { return *this; } S& operator=(unsigned) noexcept { return *this; } };
+struct Q { Q(long); Q(short); };
+using U = unsigned;
+struct HB { HB& operator=(U) noexcept(false) { return *this; } };
+struct HD : HB { using HB::operator=; HD& operator=(int) noexcept { return *this; } };
+
+struct B {}; struct M : B {}; struct D : M {};
+struct B1 {}; struct B2 {}; struct DD : B1, B2 {};
+struct P { P(B*) noexcept {} P(M*) noexcept(false) {} };
+struct UP { UP(B1*) {} UP(B2*) {} };
+struct AU { AU& operator=(const B1&) { return *this; } AU& operator=(const B2&) { return *this; } };
+struct LD { LD(long) {} LD(double) {} };
+struct LI { LI(long) {} LI(int) {} };
+struct TwoArg { TwoArg(int, long) {} TwoArg(long, int) {} };
+struct TwoArgOk { TwoArgOk(int, long) {} TwoArgOk(long, long) {} };
+struct BoolPtr { BoolPtr(bool) {} BoolPtr(void*) {} };
+
+struct Del { Del(long) = delete; Del(unsigned) {} };
+struct DA { DA& operator=(long) = delete; DA& operator=(unsigned) { return *this; } };
+struct DR { DR(const int&) = delete; DR(int&&) noexcept {} };
+struct TD { template <class T> TD(T) = delete; TD(int) noexcept {} };
+
+// A parameter-type-list drops top-level cv ([dcl.fct]/5), an alias's
+// included, so the class's own `operator=(CI)` hides the base's
+// `operator=(int)` ([namespace.udecl]/14) and nothing ties.
+using CI = const int;
+using VI = volatile int;
+struct AB { AB& operator=(int) { return *this; } };
+struct AH : AB { using AB::operator=; AH& operator=(CI) { return *this; } };
+struct AV : AB { using AB::operator=; AV& operator=(VI) { return *this; } };
+// An inherited constructor is hidden by the class's own one with the same
+// parameter-type-list ([namespace.udecl]/14).
+struct IB { IB(int) {} IB(long) {} };
+struct ID : IB { using IB::IB; ID(int) noexcept : IB(0) {} };
+struct ID2 : IB { using IB::IB; ID2(CI) : IB(0) {} };
+// The parameter names the base: `KB` in `KD(const KB&)` and the
+// injected-class-name in `KB(const KB&)` are one class, so the
+// inherited copy constructor is hidden, and excluded besides.
+struct KB { KB() {} KB(const KB&) {} KB(int) {} };
+struct KD : KB { using KB::KB; KD(const KB&) {} };
+struct PB { PB() {} PB(PB*) {} PB(int) {} };
+struct PD : PB { using PB::PB; PD(PB*) {} };
+template <class T> struct TKB { TKB() {} TKB(const TKB&) {} TKB(T) {} };
+template <class T> struct TKD : TKB<T> { using TKB<T>::TKB; TKD(const TKB<T>&) {} };
+template <class T> struct TPB { TPB() {} TPB(TPB*) {} TPB(T) {} };
+template <class T> struct TPD : TPB<T> { using TPB<T>::TPB; TPD(TPB<T>*) {} };
+// [over.match.funcs.general]/9: the inherited copy constructor does not
+// initialize the derived class; one from a BASE of its class does (its
+// class C is not reference-related to that base).
+struct OB { OB() {} OB(const OB&) {} OB(int) {} };
+struct OD : OB { using OB::OB; OD(int) : OB(0) {} };
+struct GB {};
+struct GC : GB { GC() {} GC(const GB&) {} };
+struct GD : GC { using GC::GC; };
+
+int main() {
+    // Ambiguous: two equally good integral conversions.
+    if (__is_constructible(C, int)) return 50;
+    if (__is_nothrow_constructible(C, int)) return 51;
+    if (__is_assignable(S&, int)) return 52;
+    if (__is_nothrow_assignable(S&, int)) return 53;
+    if (__is_constructible(Q, int)) return 54;
+    if (__is_constructible(LD, int)) return 55;
+    if (__is_assignable(LD&, int)) return 56;
+    if (__is_constructible(TwoArg, int, int)) return 57;
+    // HB::operator=(U) is not hidden: HD's own takes `int`, a different
+    // parameter-type-list. A `long` converts to either alike.
+    if (__is_assignable(HD&, long)) return 58;
+    if (__is_nothrow_assignable(HD&, long)) return 59;
+    // Ambiguous: unrelated bases.
+    if (__is_constructible(UP, DD*)) return 60;
+    if (__is_assignable(AU&, const DD&)) return 61;
+    // Ambiguous with a deleted candidate.
+    if (__is_constructible(Del, int)) return 62;
+    if (__is_assignable(DA&, int)) return 63;
+
+    // Unique best candidate: still true.
+    if (!__is_constructible(P, D*)) return 64;
+    if (__is_nothrow_constructible(P, D*)) return 65;  // M* is nearer
+    if (!__is_constructible(LI, short)) return 66;
+    if (!__is_constructible(TwoArgOk, int, int)) return 67;
+    if (!__is_constructible(BoolPtr, int*)) return 68;
+    if (!__is_nothrow_constructible(DR, int)) return 69;
+    if (!__is_nothrow_constructible(TD, int)) return 70;
+    if (!__is_assignable(HD&, int)) return 71;
+    if (!__is_assignable(AH&, long)) return 72;
+    if (!__is_assignable(AV&, long)) return 73;
+    if (!__is_constructible(ID, int)) return 74;
+    if (!__is_nothrow_constructible(ID, int)) return 75;
+    if (!__is_constructible(ID, short)) return 76;
+    if (!__is_constructible(ID2, int)) return 77;
+    if (!__is_constructible(ID, long)) return 78;
+    if (!__is_constructible(KD, const KB&)) return 79;
+    if (!__is_constructible(KD, KB)) return 80;
+    if (!__is_constructible(PD, PB*)) return 81;
+    if (!__is_constructible(TKD<int>, const TKB<int>&)) return 82;
+    if (!__is_constructible(TPD<int>, TPB<int>*)) return 83;
+    if (__is_constructible(OD, const OB&)) return 84;
+    if (!__is_constructible(OD, int)) return 85;
+    if (!__is_constructible(GD, const GB&)) return 86;
+    if (!__is_constructible(GD, const GD&)) return 87;
+    return 42;
+}

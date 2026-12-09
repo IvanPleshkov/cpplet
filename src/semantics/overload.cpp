@@ -8332,6 +8332,101 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         }
     }
 
+    // #2654 — [over.ics.rank]/4.4.3-4.4.6: two derived-to-base
+    // conversions of ONE argument, by pointer (`B*` / `Mid*` from `D*`),
+    // by reference (`const B&` / `const Mid&` from a `D`) or by value,
+    // and two pointer-to-member conversions (`int A::*` to `int B::*` /
+    // `int C::*`, the other way round, [conv.mem]): the conversion to the
+    // class NEARER the argument's is the better one. The integer rank
+    // cannot carry it (both are Conversion). Recorded here as the pair
+    // of classes each candidate's conversion at a position links;
+    // `compare_ics` orders two such pairs from the same class.
+    struct BaseConversion {
+        const Declaration* from = nullptr;
+        const Declaration* to = nullptr;
+        bool member = false;   // a pointer-to-member conversion (reversed)
+        // A reference binding: +1 an rvalue reference, -1 an lvalue one,
+        // and whether the argument is an rvalue — what /3.2.3 compares
+        // when the two classes are unrelated.
+        // `category_known` is false when `arg_category` cannot prove the
+        // argument's category (a conditional, a builtin comma): /3.2.3
+        // is then undecided here, and `compare_ics` keeps the pre-#2654
+        // comparison for that argument instead of calling it a tie.
+        int ref = 0;
+        bool rvalue_arg = false;
+        bool category_known = false;
+    };
+    std::vector<std::vector<BaseConversion>> base_conversions(survivors.size());
+    for (std::size_t k = 0; k < survivors.size(); ++k) {
+        const Candidate& c = survivors[k];
+        if (c.ranks.size() != args.size() + object_offset
+            || pack_position(*c.decl) != SIZE_MAX || !c.decl->ast_node) continue;
+        auto class_of = [&](const Node* type, const Scope* where) -> const Declaration* {
+            type = ast_helpers::peel_cv(peel_type_alias_chain(type, st, where, registry));
+            if (!type) return nullptr;
+            const Declaration* d = class_decl_for_type(*type, st, where, registry);
+            return d && d->ast_node && d->ast_node->kind == NodeKind::ClassDecl ? d : nullptr;
+        };
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const int r = c.ranks[i + object_offset];
+            if (r < kRankConversion || r >= kRankUserConversion || !args[i]
+                || i >= cached_arg_types.size() || !cached_arg_types[i]) continue;
+            const Node* pt = param_type_at_node(*c.decl->ast_node, static_cast<int>(i));
+            if (!pt) continue;
+            NodePtr substituted;
+            if (c.is_template) {
+                SubstitutionResult sub = substitute(*pt, c.mapping, c.pack_mapping,
+                                                    st.target_info());
+                if (!sub.ok || !sub.tree) continue;
+                substituted = std::move(sub.tree);
+                pt = substituted.get();
+            }
+            const Scope* owner = c.decl->owning_scope;
+            pt = ast_helpers::peel_cv(peel_type_alias_chain(pt, st, owner, registry));
+            const Node* at = cached_arg_types[i].get();
+            for (int hop = 0; at && hop < 4; ++hop) {
+                at = ast_helpers::peel_cv(peel_type_alias_chain(at, st, scope, registry));
+                if (at && at->kind == NodeKind::ReferenceType && !at->children.empty()) {
+                    at = at->children[0].get();
+                    continue;
+                }
+                break;
+            }
+            if (!pt || !at) continue;
+            BaseConversion bc;
+            if (pt->kind == NodeKind::ReferenceType) {
+                if (pt->children.empty()) continue;
+                bc.to = class_of(pt->children[0].get(), owner);
+                bc.from = class_of(at, scope);
+                if (pt->punct_id == PunctuatorId::LogicalAnd) bc.ref = 1;
+                else if (pt->punct_id == PunctuatorId::Amp) bc.ref = -1;
+                const auto cat = arg_category(*args[i], cached_arg_types[i].get(), st, scope);
+                bc.rvalue_arg = cat == refbind::Category::PRValue
+                    || cat == refbind::Category::XValue;
+                bc.category_known = cat != refbind::Category::Unknown;
+            } else if (pt->kind == NodeKind::PointerType) {
+                if (at->kind != NodeKind::PointerType || pt->children.empty()
+                    || at->children.empty()) continue;
+                bc.to = class_of(pt->children[0].get(), owner);
+                bc.from = class_of(at->children[0].get(), scope);
+            } else if (pt->kind == NodeKind::MemberPointerType) {
+                if (at->kind != NodeKind::MemberPointerType || pt->children.size() != 2
+                    || at->children.size() != 2) continue;
+                bc.to = class_of(pt->children[1].get(), owner);
+                bc.from = class_of(at->children[1].get(), scope);
+                bc.member = true;
+            } else {
+                bc.to = class_of(pt, owner);
+                bc.from = class_of(at, scope);
+            }
+            if (!bc.from || !bc.to || bc.from == bc.to) continue;
+            if (bc.member ? !is_derived_from(bc.to, bc.from) : !is_derived_from(bc.from, bc.to))
+                continue;
+            if (base_conversions[k].empty()) base_conversions[k].assign(c.ranks.size(), {});
+            base_conversions[k][i + object_offset] = bc;
+        }
+    }
+
     // #994 #1958 — [over.ics.rank]/3.2.3: of two reference
     // bindings of an RVALUE argument, the one binding an rvalue
     // reference is the better conversion sequence. The integer ranks
@@ -8460,6 +8555,60 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         int x = survivors[a].ranks[pos], y = survivors[b].ranks[pos];
         const int old_order = x == y ? 0 : (x < y ? -1 : 1);
         if (x == kNoObjectIcs || y == kNoObjectIcs) return 0;
+        // #2654 — two conversions of the argument's class to two
+        // different classes: the nearer one is better
+        // ([over.ics.rank]/4.4.3-4.4.6), and two classes neither of which
+        // derives from the other are indistinguishable (#1465: `g(const
+        // B1&)` / `g(B2&)` for a `D : B1, B2` is ambiguous). The cv tick
+        // of [over.ics.rank]/3.2.6 compares two bindings to ONE type only.
+        if (!base_conversions[a].empty() && !base_conversions[b].empty()) {
+            const BaseConversion& ca = base_conversions[a][pos];
+            const BaseConversion& cb = base_conversions[b][pos];
+            if (ca.to && cb.to && ca.from == cb.from && ca.member == cb.member
+                && ca.to != cb.to) {
+                int order = 0;
+                if (ca.member ? is_derived_from(cb.to, ca.to) : is_derived_from(ca.to, cb.to))
+                    order = -1;
+                else if (ca.member ? is_derived_from(ca.to, cb.to)
+                                   : is_derived_from(cb.to, ca.to))
+                    order = 1;
+                if (order != 0) {
+                    if (order != old_order) reference_comparison_refined = true;
+                    return order;
+                }
+                // Unrelated classes: /4.4 distinguishes nothing, so the
+                // comparison goes on to /3.2.3 — an rvalue reference
+                // bound to an rvalue beats an lvalue reference (`f(const
+                // B1&)` / `f(B2&&)` for a `D()`) — but not to the cv and
+                // identity tie-breaks, which compare bindings to one type.
+                if (pos >= object_offset && !binds[a].empty() && !binds[b].empty()) {
+                    const int ar = binds[a][pos - object_offset];
+                    const int br = binds[b][pos - object_offset];
+                    if (ar && br && ar != br) {
+                        reference_comparison_refined = true;
+                        return ar > br ? -1 : 1;
+                    }
+                }
+                // /3.2.3 applies only between an rvalue and an lvalue
+                // reference binding. Any other pair is decided here: the
+                // two sequences are indistinguishable.
+                const bool rref_vs_lref = ca.ref && cb.ref && ca.ref != cb.ref;
+                if (!rref_vs_lref) {
+                    reference_comparison_refined = true;
+                    return 0;
+                }
+                // The rvalue the `binds` reader does not prove (`D()`):
+                // the argument's own category, as reference binding reads
+                // it. Only a PROVEN category decides; an unknown one (a
+                // conditional, a comma) keeps the comparison below, as it
+                // ran before #2654, rather than reading a false tie.
+                if (ca.category_known && cb.category_known) {
+                    reference_comparison_refined = true;
+                    if (ca.rvalue_arg) return ca.ref > cb.ref ? -1 : 1;
+                    return 0;
+                }
+            }
+        }
         const bool both_user = x == kRankUserConversion && y == kRankUserConversion;
         if (both_user) {
             const UserSequence& as = user_sequences[a][pos];
@@ -9350,6 +9499,60 @@ bool tparam_kinds_match(const Declaration* a, const Declaration* b) {
 // candidate. Distinct overloads that merely share a param-shape
 // (`get` by-index vs by-type) are kept apart by the param-kind and
 // return-type checks.
+// #2954 r2 — a parameter's type as the parameter-type-list holds it
+// ([dcl.fct]/5: top-level cv dropped), with every plain alias that names
+// the WHOLE type hopped through its own pin (`value_category::
+// alias_hop_through_pin`, never a by-name lookup) and the top-level cv
+// the alias carried dropped too: `using CI = const int;` makes `f(CI)`'s
+// list `(int)`. Inner aliases (`const CI*`) are left to the speller.
+static const Node* param_list_type_through_aliases(const Node* n) {
+    for (int hop = 0; n && hop < 16; ++hop) {
+        n = ast_helpers::peel_cv(n);
+        const Node* target = n ? value_category::alias_hop_through_pin(n) : nullptr;
+        if (!target) return n;
+        n = target;
+    }
+    return nullptr;
+}
+
+// #2954 r2 — built from builtin types alone (cv, pointers, references),
+// optionally through plain aliases (`through_aliases`; `using U =
+// unsigned;`, `std::size_t`) hopped through their own pin.
+static bool param_type_builtin_only(const Node* n, bool through_aliases) {
+    for (int hop = 0; n && hop < 16; ++hop) {
+        if (n->kind == NodeKind::BuiltinType) return true;
+        if ((n->kind == NodeKind::QualifiedType || n->kind == NodeKind::PointerType
+             || n->kind == NodeKind::ReferenceType) && n->children.size() == 1) {
+            n = n->children[0].get();
+            continue;
+        }
+        if (through_aliases) {
+            if (const Node* target = value_category::alias_hop_through_pin(n)) {
+                n = target;
+                continue;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+// #2954 r2 — the registry spellings of two builtin-only parameter types
+// reached through aliases, top-level cv dropped: equal spellings are the
+// same type, different ones different types. Null when either is not
+// builtin-only or cannot be spelled.
+static std::optional<bool> builtin_param_types_same(const Node* a, const Node* b,
+                                                    const target::TargetInfo& ti) {
+    const Node* ta = param_list_type_through_aliases(a);
+    const Node* tb = param_list_type_through_aliases(b);
+    if (!ta || !tb || !param_type_builtin_only(ta, true) || !param_type_builtin_only(tb, true))
+        return std::nullopt;
+    std::string sa, sb;
+    if (!canonical::spell(*ta, sa, ti) || !canonical::spell(*tb, sb, ti)
+        || sa.empty() || sb.empty()) return std::nullopt;
+    return sa == sb;
+}
+
 bool function_param_lists_equal(const Declaration* a, const Declaration* b,
                                 const target::TargetInfo* ti = nullptr) {
     if (!a || !b || !a->ast_node || !b->ast_node) return false;
@@ -9462,12 +9665,64 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
         if (xa->kind != NodeKind::ParamDecl
             || xb->kind != NodeKind::ParamDecl) return false;
         if (xa->children.empty() || xb->children.empty()) return false;
-        if (!types_equal_modulo_tparams(*xa->children[0], *xb->children[0], ma, mb)
+        // [dcl.fct]/5: a cv-qualifier on the parameter itself is not part
+        // of the parameter-type-list — `f(const int)` redeclares `f(int)`.
+        const Node* ta = ast_helpers::peel_cv(xa->children[0].get());
+        const Node* tb = ast_helpers::peel_cv(xb->children[0].get());
+        if (!ta || !tb) return false;
+        if (!types_equal_modulo_tparams(*ta, *tb, ma, mb)
             && !(ti && !a->is_template && !b->is_template
-                 && same_canonical_type(*xa->children[0], *xb->children[0], *ti)))
+                 && (same_canonical_type(*ta, *tb, *ti)
+                     || builtin_param_types_same(ta, tb, *ti).value_or(false))))
             return false;
     }
     return true;
+}
+
+// #2425 r3 — are two functions' parameter-type-lists PROVABLY different?
+// A different arity is, and so is a pair of parameter types built from
+// builtin types alone (cv, pointers, references), which no alias can
+// make equal. Any other pair `function_param_lists_equal` did not prove
+// equal is unknown: a type named through an alias the identity check
+// could not decide may still be the same type.
+bool function_param_lists_provably_differ(const Declaration* a, const Declaration* b,
+                                          const target::TargetInfo& ti) {
+    if (!a || !b || !a->ast_node || !b->ast_node || a->is_template || b->is_template)
+        return false;
+    auto get_pl = [](const Node& n) -> const Node* {
+        if ((n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl)
+            || n.children.size() < 3 || !n.children[2]
+            || n.children[2]->kind != NodeKind::ParamList) return nullptr;
+        return n.children[2].get();
+    };
+    const Node* pa = get_pl(*a->ast_node);
+    const Node* pb = get_pl(*b->ast_node);
+    if (!pa || !pb) return false;
+    if (pa->children.size() != pb->children.size()) {
+        for (const Node* pl : {pa, pb})
+            for (const auto& p : pl->children)
+                if (!p || p->kind != NodeKind::ParamDecl) return false;   // `...`, a pack
+        return true;
+    }
+    for (std::size_t i = 0; i < pa->children.size(); ++i) {
+        const Node* xa = pa->children[i].get();
+        const Node* xb = pb->children[i].get();
+        if (!xa || !xb || xa->kind != NodeKind::ParamDecl || xb->kind != NodeKind::ParamDecl
+            || xa->children.empty() || xb->children.empty()) return false;
+        const Node* ta = ast_helpers::peel_cv(xa->children[0].get());
+        const Node* tb = ast_helpers::peel_cv(xb->children[0].get());
+        if (!ta || !tb) return false;
+        if (param_type_builtin_only(ta, false) && param_type_builtin_only(tb, false)
+            && !same_canonical_type(*ta, *tb, ti))
+            return true;
+        // #2954 — a builtin reached through an alias: the two canonical
+        // spellings differ only for different types. r2: top-level cv is
+        // dropped after every alias hop too ([dcl.fct]/5), so `using CI =
+        // const int;` makes `f(CI)` the list `(int)`, never a proof of
+        // difference against `f(int)`.
+        if (builtin_param_types_same(ta, tb, ti) == false) return true;
+    }
+    return false;
 }
 
 // Drop forward declarations from a function-template candidate set
@@ -15171,6 +15426,15 @@ const Declaration* try_member_operator(SymbolTable& st,
                         out.push_back(d);
                     }
                 }
+                // #2839 — every class declares a copy assignment
+                // operator, implicitly when the user declares none
+                // ([class.copy.assign]/2), so lookup of `operator=` in a
+                // class always stops there and hides every base
+                // `operator=`, a template included ([class.member.lookup],
+                // [class.copy.assign]/8). A base's assignment reaches the
+                // derived class only through a using-declaration, which
+                // the class's own set above already holds.
+                if (name == "operator=") continue;
                 for (const Declaration* b : concrete_member_bases(cd, st, active_registry)) {
                     if (b && visited.insert(b).second) next.push_back(b);
                 }
@@ -19919,17 +20183,89 @@ bool probe_inaccessible(const Declaration& d) {
         || d.access == Declaration::Access::Protected;
 }
 
+// The argument expression a trait's type operand stands for
+// ([meta.unary.prop]: `declval<U>()`): `(U&&)0`, so `U&` is an lvalue
+// and `U` / `U&&` an xvalue, for the overload ranking of a probe.
+NodePtr probe_argument_expression(const Node& type) {
+    auto expression = std::make_unique<Node>();
+    expression->kind = NodeKind::CastExpr;
+    NodePtr value_type = deep_copy(type);
+    if (value_type->kind != NodeKind::ReferenceType) {
+        auto ref = std::make_unique<Node>();
+        ref->kind = NodeKind::ReferenceType;
+        ref->punct_id = PunctuatorId::LogicalAnd;
+        ref->children.push_back(std::move(value_type));
+        value_type = std::move(ref);
+    }
+    expression->children.push_back(std::move(value_type));
+    auto zero = std::make_unique<Node>();
+    zero->kind = NodeKind::IntegerLit;
+    expression->children.push_back(std::move(zero));
+    return expression;
+}
+
 struct ProbeCandidates {
     int best_usable = kProbeNoMatch;
     int best_deleted = kProbeNoMatch;
+    // #2425 — what a trivial / nothrow trait asks of the SELECTED
+    // function ([meta.unary.prop]: "the assignment / variable definition
+    // is known not to throw"), never of every viable one: `ok` and
+    // `undecided` of the best usable candidate. A tie keeps the
+    // non-template ([over.match.best]/2.4). Two of a kind are `tied`:
+    // this score cannot break their tie (it has no [over.ics.rank]/3.2
+    // reference rules, no implicit object parameter, no derived-to-base
+    // distance), so `probe_selected_ok` asks the call's own ranker.
+    bool best_ok = true;
+    bool best_undecided = false;
+    bool best_is_template = false;
+    // Every candidate at `best_deleted` is a template: a deleted
+    // NON-template wins a tie with a usable template ([over.match.best]/2.4).
+    bool best_deleted_non_template = false;
+    struct Tied {
+        const Declaration* decl;   // null: an implicit special member
+        bool ok;
+        bool undecided;
+    };
+    std::vector<Tied> tied;
+    // #2954 — the deleted candidates at `best_deleted` ([dcl.fct.def.
+    // delete]/2: they take part in overload resolution). When that score
+    // ties `best_usable`, `probe_selected_ok` ranks them WITH `tied`: a
+    // deleted winner or an ambiguity selects nothing usable. Null entries
+    // (an implicit special member) make the tie one `rank` cannot judge.
+    std::vector<const Declaration*> tied_deleted;
 
-    void add(int score, bool deleted) {
-        int& slot = deleted ? best_deleted : best_usable;
-        if (score < slot) slot = score;
+    void add(int score, bool deleted, bool ok = true, bool undecided = false,
+             bool is_template = false, const Declaration* decl = nullptr) {
+        if (deleted) {
+            if (score < best_deleted) {
+                best_deleted = score;
+                best_deleted_non_template = !is_template;
+                tied_deleted.assign(1, decl);
+            } else if (score == best_deleted) {
+                if (!is_template) best_deleted_non_template = true;
+                tied_deleted.push_back(decl);
+            }
+            return;
+        }
+        if (score < best_usable
+            || (score == best_usable && best_is_template && !is_template)) {
+            best_usable = score;
+            best_ok = ok;
+            best_undecided = undecided;
+            best_is_template = is_template;
+            tied.assign(1, Tied{decl, ok, undecided});
+        } else if (score == best_usable && best_is_template == is_template) {
+            best_ok = best_ok && ok;
+            best_undecided = best_undecided || undecided;
+            tied.push_back(Tied{decl, ok, undecided});
+        }
     }
     bool has_usable() const { return best_usable != kProbeNoMatch; }
     bool deleted_wins() const {
-        return best_deleted != kProbeNoMatch && best_deleted < best_usable;
+        if (best_deleted == kProbeNoMatch) return false;
+        return best_deleted < best_usable
+            || (best_deleted == best_usable && best_is_template
+                && best_deleted_non_template);
     }
 };
 
@@ -19947,6 +20283,228 @@ bool defaulted_without_exception_spec(const Node& fn) {
     return fn.is_defaulted && !fn.is_noexcept && !semantics::exception_spec_of(fn);
 }
 
+// #2425 r2 — the trivial / nothrow answer of the candidate overload
+// resolution SELECTS among `cands`' best. A tie whose candidates all
+// answer alike needs no break. Otherwise `rank` — the call's own ranker,
+// `pick_best`, over the tied declarations — breaks it: its winner
+// answers; an ambiguity ([over.match.best]/3) means nothing is selected,
+// so nothing is known not to throw. A tie `rank` cannot judge (an
+// implicit special member in it, an argument it cannot type) keeps the
+// rule the probe had before: some tied candidate answers.
+struct ProbeTiePick {
+    const Declaration* winner = nullptr;
+    bool ambiguous = false;
+};
+//
+// #2954 — the tie is ranked even when its candidates answer alike, and
+// for the plain `__is_constructible` / `__is_assignable` too (every
+// candidate `ok`): an AMBIGUOUS set ([over.match.best]/3) makes the
+// variable definition / assignment the trait tests ill-formed, so the
+// answer is false whatever the tied candidates would have said.
+template <class Rank>
+bool probe_selected_ok(const ProbeCandidates& cands, Rank&& rank, bool* undecided) {
+    const auto& tied = cands.tied;
+    bool alike = true;
+    bool all_declared = true;
+    for (const auto& e : tied) {
+        if (e.ok != tied.front().ok || e.undecided != tied.front().undecided) alike = false;
+        if (!e.decl) all_declared = false;
+    }
+    // A deleted candidate scored alike joins the ranking (`Del(long) =
+    // delete` beside `Del(unsigned)` for an `int`: ambiguous, so the
+    // definition is ill-formed — [over.match.best]/3, [dcl.fct.def.
+    // delete]/2).
+    const bool deleted_tie = cands.best_deleted == cands.best_usable
+        && !cands.tied_deleted.empty();
+    for (const Declaration* d : cands.tied_deleted) {
+        if (deleted_tie && !d) all_declared = false;
+    }
+    const std::size_t ranked = tied.size() + (deleted_tie ? cands.tied_deleted.size() : 0);
+    if (ranked > 1 && all_declared) {
+        std::vector<const Declaration*> decls;
+        for (const auto& e : tied) decls.push_back(e.decl);
+        if (deleted_tie) {
+            for (const Declaration* d : cands.tied_deleted) decls.push_back(d);
+        }
+        const ProbeTiePick pick = rank(decls);
+        for (const auto& e : tied) {
+            if (pick.winner && e.decl == pick.winner) {
+                if (e.undecided && undecided) *undecided = true;
+                return e.ok;
+            }
+        }
+        if (pick.winner && pick.winner->is_deleted) return false;
+        if (pick.ambiguous) return false;
+    }
+    if (tied.empty() || alike) {
+        if (cands.best_undecided && undecided) *undecided = true;
+        return cands.best_ok;
+    }
+    bool any_ok = false, any_undecided = false;
+    for (const auto& e : tied) {
+        any_ok = any_ok || e.ok;
+        any_undecided = any_undecided || e.undecided;
+    }
+    if (!any_ok && any_undecided && undecided) *undecided = true;
+    return any_ok;
+}
+
+// #2954 r3 — the class a class-shaped parameter type names, compared
+// by IDENTITY: cv at every level and the pointer / reference structure
+// must agree, and the leaves must resolve — each from its own
+// declaration's scope — to ONE class. `B` written in `D(const B&)` and
+// the injected-class-name `B` in `B(const B&)` are spelled from
+// different scopes, so no spelling comparison can equate them.
+//
+// A class template's injected-class-name, read from inside the primary
+// (`TB(const TB&)` in `template<class T> struct TB`), resolves to the
+// primary; in a constructor `cls` inherits from a specialization of
+// that template it denotes the specialization — the base of `cls`
+// whose base-specifier names the primary ([temp.local]/1).
+static const Declaration* injected_name_class(const Declaration* d, const Node& leaf,
+                                              const Scope* scope, const Declaration& cls,
+                                              SymbolTable& st) {
+    if (!d || !d->template_decl_node) return d;
+    if (leaf.kind != NodeKind::NameRef || !scope || scope->owning_decl != d) return d;
+    const std::vector<const Declaration*> concrete =
+        concrete_member_bases(&cls, st, st.instance_registry());
+    if (concrete.size() != cls.bases.size()) return d;
+    const Declaration* found = nullptr;
+    for (std::size_t i = 0; i < concrete.size(); ++i)
+        if (cls.bases[i] == d && concrete[i] && !concrete[i]->template_decl_node) {
+            if (found && found != concrete[i]) return d;
+            found = concrete[i];
+        }
+    return found ? found : d;
+}
+
+static bool param_types_same_class(const Node* a, const Scope* sa,
+                                   const Node* b, const Scope* sb,
+                                   const Declaration& cls, SymbolTable& st) {
+    auto take_cv = [](const Node*& n, unsigned& cv) {
+        while (n && n->kind == NodeKind::QualifiedType && n->children.size() == 1) {
+            if (n->keyword_id == KeywordId::Const) cv |= 1u;
+            else if (n->keyword_id == KeywordId::Volatile) cv |= 2u;
+            else return false;
+            n = n->children[0].get();
+        }
+        return n != nullptr;
+    };
+    for (int hop = 0; hop < 16; ++hop) {
+        unsigned ca = 0, cb = 0;
+        if (!take_cv(a, ca) || !take_cv(b, cb) || ca != cb) return false;
+        const bool ia = a->kind == NodeKind::PointerType || a->kind == NodeKind::ReferenceType;
+        const bool ib = b->kind == NodeKind::PointerType || b->kind == NodeKind::ReferenceType;
+        if (ia || ib) {
+            if (a->kind != b->kind || a->children.size() != 1 || b->children.size() != 1)
+                return false;
+            if (a->kind == NodeKind::ReferenceType && a->punct_id != b->punct_id) return false;
+            a = a->children[0].get();
+            b = b->children[0].get();
+            continue;
+        }
+        const Declaration* da = injected_name_class(
+            class_instance_for_type(*a, st, sa, st.instance_registry()), *a, sa, cls, st);
+        const Declaration* db = injected_name_class(
+            class_instance_for_type(*b, st, sb, st.instance_registry()), *b, sb, cls, st);
+        return da && da == db && !da->template_decl_node;
+    }
+    return false;
+}
+
+// Is `p` the class `c` or one of its bases (transitively)?
+static bool class_is_or_base_of(const Declaration* p, const Declaration* c, SymbolTable& st,
+                                int depth = 0) {
+    if (!p || !c || depth > 16) return false;
+    if (p == c) return true;
+    for (const Declaration* base : concrete_member_bases(c, st, st.instance_registry()))
+        if (class_is_or_base_of(p, base, st, depth + 1)) return true;
+    return false;
+}
+
+// #2954 r2 — [namespace.udecl]/14: a constructor a using-declarator
+// inherits is hidden by a constructor of the class itself with the same
+// parameter-type-list (top-level cv dropped, [dcl.fct]/5; an alias
+// hopped through its own pin). Without this, `struct D : B { using
+// B::B; D(int); }` ties `B(int)` and `D(int)` for an `int`, and the
+// probe's ranker — which has no [over.match.best]/2.7 — reads the tie
+// as an ambiguity. Only non-template pairs whose every parameter is
+// PROVED the same type are dropped; anything else stays a candidate.
+// r3: a class-typed parameter is proved the same by the class it
+// resolves to (`param_types_same_class`), and [over.match.funcs]/9 is
+// applied too.
+void drop_inherited_ctors_hidden_by_own(std::vector<const Declaration*>& ctors,
+                                        const Declaration& cls, SymbolTable& st,
+                                        std::size_t arg_count) {
+    const target::TargetInfo& ti = st.target_info();
+    const Scope* body = cls.introduced_scope;
+    if (body && body->kind == ScopeKind::TemplateParams)
+        for (const Scope* child : body->children)
+            if (child && child->kind == ScopeKind::Class) { body = child; break; }
+    if (!body) return;
+    auto plain_params = [](const Declaration& d) {
+        const Node* n = d.ast_node;
+        if (!n || (n->kind != NodeKind::CtorDef && n->kind != NodeKind::CtorDecl)
+            || n->children.size() < 2 || !n->children[1]
+            || n->children[1]->kind != NodeKind::ParamList) return false;
+        for (const auto& p : n->children[1]->children)
+            if (!p || p->kind != NodeKind::ParamDecl || p->is_pack || p->children.empty())
+                return false;
+        return true;
+    };
+    auto same_list = [&](const Declaration& a, const Declaration& b) {
+        const std::size_t n = ctor_param_count(a);
+        if (n != ctor_param_count(b)) return false;
+        for (std::size_t i = 0; i < n; ++i) {
+            const Node* ta = ast_helpers::peel_cv(ctor_param_type_at(a, i));
+            const Node* tb = ast_helpers::peel_cv(ctor_param_type_at(b, i));
+            if (!ta || !tb) return false;
+            if (!same_canonical_type(*ta, *tb, ti)
+                && !builtin_param_types_same(ta, tb, ti).value_or(false)
+                && !param_types_same_class(ta, a.owning_scope, tb, b.owning_scope, cls, st))
+                return false;
+        }
+        return true;
+    };
+    // #2954 r3 — [over.match.funcs.general]/9: an inherited constructor
+    // whose first parameter is "reference to cv P" is no candidate for a
+    // ONE-argument initialization of the derived class when its own class
+    // C is reference-related to P and P to the derived class
+    // ([dcl.init.ref]/4: T1 is reference-related to T2 when it is T2 or a
+    // base of it) — P is C, or derived from C and the derived class or one
+    // of its bases: the inherited copy / move constructor above all. A
+    // constructor from a BASE of C stays.
+    auto excluded_one_argument = [&](const Declaration& d) {
+        if (arg_count != 1 || !d.owning_scope || d.owning_scope->kind != ScopeKind::Class)
+            return false;
+        const Declaration* c = d.owning_scope->owning_decl;
+        const Node* first = ctor_param_type_at(d, 0);
+        first = ast_helpers::peel_cv(first);
+        if (!c || !first || first->kind != NodeKind::ReferenceType || first->children.size() != 1)
+            return false;
+        const Node* referent = ast_helpers::peel_cv(first->children[0].get());
+        if (!referent) return false;
+        const Declaration* p = class_instance_for_type(*referent, st, d.owning_scope,
+                                                       st.instance_registry());
+        if (!p) return false;
+        // The injected-class-name of a class template names C itself.
+        if (p == c && p->template_decl_node)
+            return referent->kind == NodeKind::NameRef;
+        return !p->template_decl_node && !c->template_decl_node
+            && class_is_or_base_of(c, p, st) && class_is_or_base_of(p, &cls, st);
+    };
+    std::vector<const Declaration*> own;
+    for (const Declaration* d : ctors)
+        if (d && d->owning_scope == body && !d->is_template && plain_params(*d)) own.push_back(d);
+    ctors.erase(std::remove_if(ctors.begin(), ctors.end(), [&](const Declaration* d) {
+        if (!d || d->owning_scope == body || d->is_template || !plain_params(*d)) return false;
+        if (excluded_one_argument(*d)) return true;
+        for (const Declaration* o : own)
+            if (same_list(*o, *d)) return true;
+        return false;
+    }), ctors.end());
+}
+
 // Try `T(args...)` constructibility. Built-in / pointer / reference
 // `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
 // classes (no user-written ctors) accept empty args (default-init).
@@ -19961,6 +20519,41 @@ bool probe_construct(const Node& target_type,
                       bool* undecided = nullptr) {
     const Node* t = unwrap_type_for_probe(&target_type);
     if (!t) return false;
+
+    // #2889 — a single argument of CLASS type also reaches the target
+    // through a conversion function of the source ([class.conv.fct],
+    // [over.match.conv], [over.match.copy], [over.match.ref]) — a
+    // template one included ([temp.deduct.conv]); the target's own
+    // constructors are the ctor walks' below. Direct initialization
+    // admits the explicit ones ([class.conv.fct]/2). `user_conversion_
+    // exists` (#1939) is the one predicate that knows this route; it is
+    // asked (no converting-constructor leg: `to_cls` is null), never
+    // re-derived. An answer it cannot decide is NOT a `false`: the
+    // caller keeps the answer it had before the route was tried.
+    auto user_conversion_route = [&](const Node& to,
+                                     const Declaration** selected,
+                                     bool to_lvalue_ref,
+                                     NodePtr* result) -> bool {
+        if (arg_types.size() != 1 || !arg_types[0]) return false;
+        const Node* src = unwrap_type_for_probe(arg_types[0]);
+        if (!src) return false;
+        const Scope* at = scope ? scope : &st.root();
+        const Declaration* src_cls = class_instance_for_type(*src, st, at,
+                                                             st.instance_registry());
+        if (!src_cls) src_cls = probe_resolve_class_decl(*src, st, scope);
+        if (!src_cls || src_cls->template_decl_node || !src_cls->ast_node
+            || src_cls->ast_node->kind != NodeKind::ClassDecl) {
+            return false;
+        }
+        const ProbeRefShape shape = probe_ref_shape(*arg_types[0]);
+        if (shape.is_volatile) return false;
+        bool open = false;
+        const bool found = user_conversion_exists(*src, src_cls, to, nullptr,
+            st, at, shape.is_ref && !shape.is_rvalue_ref, shape.is_const,
+            to_lvalue_ref, /*allow_explicit=*/!copy_init, selected,
+            false, nullptr, result, nullptr, &open);
+        return found && !open;
+    };
 
     // Non-class targets: built-in / pointer / pointer-to-member (after
     // unwrap, references already peeled). Single-arg conversion-rank
@@ -19981,45 +20574,47 @@ bool probe_construct(const Node& target_type,
         if (arg_types.size() != 1) return false;
         const Node* src = unwrap_type_for_probe(arg_types[0]);
         if (!src) return false;
-        // #2889 — a CLASS source initialises a scalar through its
-        // conversion functions ([dcl.init.general]/16.7,
-        // [over.match.conv]), called on the source expression (its value
-        // category and constness), an explicit one too unless this is a
-        // copy-initialisation; the standard conversion after it is the
-        // picker's. The ranking below reads standard conversions only,
-        // so `int t(declval<S>())` with `S::operator int()` was false.
-        // Through a conversion function the initialisation is never
-        // trivial, and nothrow exactly when the selected function is.
-        if (src->kind == NodeKind::NameRef
-            || src->kind == NodeKind::QualifiedName
-            || src->kind == NodeKind::TemplateId) {
-            const Declaration* src_cls = probe_resolve_class_decl(*src, st, scope);
-            if (src_cls && src_cls->ast_node
-                && src_cls->ast_node->kind == NodeKind::ClassDecl) {
-                const ProbeRefShape shape = probe_ref_shape(*arg_types[0]);
-                const Declaration* conversion = nullptr;
-                bool conversion_undecided = false;
-                const bool ok = user_conversion_exists(*src, src_cls, *t,
-                    nullptr, st, scope ? scope : &st.root(),
-                    shape.is_ref && !shape.is_rvalue_ref, shape.is_const,
-                    /*to_lvalue_ref=*/false, /*allow_explicit=*/!copy_init,
-                    &conversion, false, nullptr, nullptr, nullptr,
-                    &conversion_undecided);
-                if (conversion_undecided) {
-                    if (undecided) *undecided = true;
-                    return false;
-                }
-                if (!ok || require_trivial) return false;
-                return !require_nothrow
-                    || (conversion && conversion->ast_node
-                        && function_is_nothrow(*conversion->ast_node, st,
-                               conversion->owning_scope, undecided));
-            }
-        }
         int r = conversion_rank(*src, *t, st, scope, scope,
                                   /*allow_udc=*/false,
                                   refbind::Category::Unknown);   // probe types
-        if (r == kRankIncompat) return false;
+        if (r == kRankIncompat) {
+            // #2889 — [dcl.init.general]/16.7: a class source initializes
+            // a non-class object through a conversion function chosen by
+            // [over.match.conv]. A reference target binds what such a
+            // function returns ([dcl.init.ref]): a non-const lvalue
+            // reference only an lvalue of a compatible type, read by the
+            // same predicate's lvalue-reference arm ([over.match.ref],
+            // 5.1.2); a reference to const the converted value, directly
+            // or through a temporary (5.3, 5.4.1); an rvalue reference
+            // never an lvalue result (5.4.4). A volatile-qualified
+            // reference does not bind a temporary (5.2) — not read here.
+            const ProbeRefShape to_shape = probe_ref_shape(target_type);
+            if (require_trivial || (to_shape.is_ref && to_shape.is_volatile)) {
+                return false;
+            }
+            const Declaration* conversion = nullptr;
+            if (to_shape.is_ref && !to_shape.is_rvalue_ref && !to_shape.is_const) {
+                const Node* referent = target_type.kind == NodeKind::ReferenceType
+                        && !target_type.children.empty()
+                    ? target_type.children[0].get() : nullptr;
+                if (!referent
+                    || !user_conversion_route(*referent, &conversion, true, nullptr)) {
+                    return false;
+                }
+            } else {
+                NodePtr result;
+                if (!user_conversion_route(*t, &conversion, false, &result)) return false;
+                if (to_shape.is_rvalue_ref) {
+                    if (!result) return false;
+                    const ProbeRefShape returned = probe_ref_shape(*result);
+                    if (returned.is_ref && !returned.is_rvalue_ref) return false;
+                }
+            }
+            // The built-in copy of the converted value never throws.
+            return !require_nothrow || (conversion && conversion->ast_node
+                && function_is_nothrow(*conversion->ast_node, st,
+                                       conversion->owning_scope, undecided));
+        }
         // Built-in conversions are trivial and nothrow.
         return true;
     }
@@ -20089,6 +20684,7 @@ bool probe_construct(const Node& target_type,
     // their constructors retain the injected class name (tuple). Read
     // the constructor set by declaration kind, as ordinary overloads do.
     auto ctor_set = class_constructor_candidates(*cls_decl);
+    drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size());
     const auto* ctors = &ctor_set;
 
     // Implicit copy / move ctor: a single argument of the same class
@@ -20352,6 +20948,16 @@ bool probe_construct(const Node& target_type,
                     }
                     *usable_copy = known;
                 }
+                // [meta.unary.prop]/9: access is checked as if from a
+                // context unrelated to the class, so a selected
+                // constructor that is not public does not construct
+                // (#2889). An implicit one (`best_copy == nullptr`) is
+                // public ([class.copy.ctor]/7, /9).
+                if (!copy_tied && best_copy
+                    && (best_copy->access == Declaration::Access::Private
+                        || best_copy->access == Declaration::Access::Protected)) {
+                    return false;
+                }
                 if (!require_trivial && !require_nothrow) return true;
                 // [meta.unary.prop]: exception and triviality properties belong
                 // to the selected construction, not every copy/move overload.
@@ -20485,6 +21091,56 @@ bool probe_construct(const Node& target_type,
         return true;
     }
 
+    // #2889 — a class target no constructor of which takes the source by
+    // standard conversions: the source's conversion function may still
+    // yield the class. What it RETURNS decides the rest — its value
+    // category and cv, read off the selected function's result type:
+    // - Direct-initialization ([dcl.init.general]/16.6.2,
+    //   [over.match.ctor]) calls the class's copy or move constructor
+    //   with that result ([over.best.ics]/4 admits the user-defined
+    //   conversion there): an lvalue `D&` needs the copy, a `const D`
+    //   prvalue cannot bind `D&&` ([dcl.init.ref]/5.4.4) — the same-class
+    //   pick above is asked with the result's own type.
+    // - Copy-initialization ([dcl.init.general]/16.6.3, [over.match.copy])
+    //   direct-initializes the object from the call: a prvalue of the
+    //   class itself initializes it with no constructor (/16.6.1); any
+    //   other result is asked of the same pick.
+    // A result naming neither the class nor a class derived from it, as
+    // this scope reads it, is not read. A constructor that could take the
+    // source through ANOTHER user-defined conversion would compete with
+    // this one ([over.match.best]); this probe ranks no such pair, so it
+    // keeps the answer it had.
+    auto class_conversion_route = [&]() -> bool {
+        if (require_trivial) return false;
+        for (const Declaration* ctor : *ctors) {
+            if (!ctor || ctor->is_compiler_builtin) continue;
+            if (ctor->is_template) return false;
+            if (!ctor->ast_node || ctor_param_count(*ctor) == 0) continue;
+            const Node* p0 = ctor_param_type_at(*ctor, 0);
+            const Node* d0 = p0 ? unwrap_type_for_probe(p0) : nullptr;
+            if (!d0 || !probe_ref_shape(*p0).is_ref) return false;
+            if (probe_leaf_name(*d0) != cls_decl->name
+                && probe_resolve_class_decl(*d0, st, scope) != cls_decl) return false;
+        }
+        const Declaration* conversion = nullptr;
+        NodePtr result;
+        if (!user_conversion_route(*t, &conversion, false, &result)) return false;
+        if (!conversion || !conversion->ast_node || !result) return false;
+        const Node* result_class = unwrap_type_for_probe(result.get());
+        const Declaration* rc = result_class
+            ? probe_resolve_class_decl(*result_class, st, scope) : nullptr;
+        if (!rc || (rc != cls_decl
+                    && !semantics::derived_to_base_convertible(rc, cls_decl))) {
+            return false;
+        }
+        if (require_nothrow && !function_is_nothrow(*conversion->ast_node, st,
+                                                   conversion->owning_scope, undecided))
+            return false;
+        if (copy_init && rc == cls_decl && !probe_ref_shape(*result).is_ref) return true;
+        return probe_construct(*t, {result.get()}, st, scope, false, require_nothrow,
+                               false, nullptr, undecided);
+    };
+
     if (std::any_of(ctors->begin(), ctors->end(), [](const Declaration* d) {
             return d && d->is_template && d->template_decl_node;
         })) {
@@ -20492,20 +21148,7 @@ bool probe_construct(const Node& target_type,
         std::vector<const Node*> arguments;
         for (const Node* type : arg_types) {
             if (!type) continue;
-            auto expression = std::make_unique<Node>();
-            expression->kind = NodeKind::CastExpr;
-            NodePtr value_type = deep_copy(*type);
-            if (value_type->kind != NodeKind::ReferenceType) {
-                auto ref = std::make_unique<Node>();
-                ref->kind = NodeKind::ReferenceType;
-                ref->punct_id = PunctuatorId::LogicalAnd;
-                ref->children.push_back(std::move(value_type));
-                value_type = std::move(ref);
-            }
-            expression->children.push_back(std::move(value_type));
-            auto zero = std::make_unique<Node>();
-            zero->kind = NodeKind::IntegerLit;
-            expression->children.push_back(std::move(zero));
+            NodePtr expression = probe_argument_expression(*type);
             arguments.push_back(expression.get());
             expressions.push_back(std::move(expression));
         }
@@ -20536,15 +21179,18 @@ bool probe_construct(const Node& target_type,
             || winner->access == Declaration::Access::Private
             || winner->access == Declaration::Access::Protected) return false;
         if (require_trivial && !ctor_looks_trivial(*winner)) return false;
-        if (require_nothrow && !function_is_nothrow(*winner->ast_node, st, winner->owning_scope, undecided)) return false;
+        if (require_nothrow && !function_is_nothrow(*winner->ast_node, st,
+                winner->owning_scope, undecided,
+                pick.template_decl ? &pick.template_mapping : nullptr,
+                pick.template_decl ? &pick.template_pack_mapping : nullptr)) {
+            return false;
+        }
         return true;
     }
 
     ProbeCandidates cands;
     for (const Declaration* ctor : *ctors) {
         if (!ctor || ctor->is_compiler_builtin) continue;
-        if (require_trivial && !ctor_looks_trivial(*ctor)) continue;
-        if (require_nothrow && !function_is_nothrow(*ctor->ast_node, st, ctor->owning_scope, undecided)) continue;
         if (ctor->associated_constraints()
             && !evaluate_associated_constraints(ctor->associated_constraints(), {}, {}, st, scope).satisfied)
             continue;
@@ -20573,12 +21219,45 @@ bool probe_construct(const Node& target_type,
         if (all_ok) {
             // [over.match.ctor]/1 — see the same-class pick above.
             if (!(copy_init && ctor->is_explicit)) {
-                cands.add(score, ctor->is_deleted || probe_inaccessible(*ctor));
+                // #2425 — trivial / nothrow of the SELECTED constructor,
+                // asked after the ranking (`ProbeCandidates::best_ok`):
+                // asked first, `Cr(char) noexcept(false)` was dropped
+                // and `Cr(int) noexcept` answered for a `char`.
+                bool ok = !(require_trivial && !ctor_looks_trivial(*ctor));
+                bool ctor_undecided = false;
+                if (ok && require_nothrow && !ctor->is_deleted
+                    && !function_is_nothrow(*ctor->ast_node, st, ctor->owning_scope,
+                                            &ctor_undecided)) {
+                    ok = false;
+                }
+                cands.add(score, ctor->is_deleted || probe_inaccessible(*ctor), ok, ctor_undecided,
+                          /*is_template=*/false, ctor);
             }
         }
     }
     if (cands.deleted_wins()) return false;
-    return cands.has_usable();
+    if (cands.has_usable()) {
+        // #2425 r2 — the constructor `T(declval<Args>()...)` selects
+        // among the tied best, by the ranker a call runs (`C(int&&)`
+        // over `C(const int&)` for an xvalue, [over.ics.rank]/3.2.3).
+        auto rank = [&](const std::vector<const Declaration*>& tied) {
+            std::vector<NodePtr> expressions;
+            std::vector<const Node*> arguments;
+            for (const Node* type : arg_types) {
+                if (!type) return ProbeTiePick{};
+                expressions.push_back(probe_argument_expression(*type));
+                arguments.push_back(expressions.back().get());
+            }
+            PickProbe probe;
+            const auto pick = pick_best(tied, arguments, st, scope, nullptr,
+                                        st.instance_registry(), &probe, nullptr,
+                                        /*report_equal_sequences=*/true);
+            if (probe.undecided) return ProbeTiePick{};
+            return ProbeTiePick{pick.concrete, probe.ambiguous};
+        };
+        return probe_selected_ok(cands, rank, undecided);
+    }
+    return class_conversion_route();
 }
 
 bool probe_assign(const Node& target_type,
@@ -20797,16 +21476,24 @@ bool probe_assign(const Node& target_type,
         if (user_copy_assign || !implicit_viable) return;
         if (copy_score < 0 && move_score < 0) return;
         const auto& f = assign_facts();
+        // #2955 — the implicit copy / move assignment is potentially-
+        // throwing exactly when a subobject's is ([except.spec]/7).
+        auto add_one = [&](int score, bool deleted, bool move) {
+            bool u = false;
+            const bool ok = !require_nothrow || deleted
+                || implicit_copy_nothrow(cls_decl, true, move, st, &u);
+            cands.add(score, deleted, ok, u);
+        };
         if (!f.known) {
-            if (copy_score >= 0) cands.add(copy_score, false);
-            if (move_score >= 0 && !user_move_assign) cands.add(move_score, false);
+            if (copy_score >= 0) add_one(copy_score, false, false);
+            if (move_score >= 0 && !user_move_assign) add_one(move_score, false, true);
             return;
         }
         if (copy_score >= 0 && f.implicit_copy_declared) {
-            cands.add(copy_score, f.implicit_copy_deleted);
+            add_one(copy_score, f.implicit_copy_deleted, false);
         }
         if (move_score >= 0 && !user_move_assign && f.implicit_move_usable) {
-            cands.add(move_score, false);
+            add_one(move_score, false, true);
         }
     };
     // Copy-initialising the class from a source of ANOTHER type — the
@@ -20841,6 +21528,55 @@ bool probe_assign(const Node& target_type,
     const ProbeRefShape implicit_move_param{/*is_ref=*/true,
                                             /*is_rvalue_ref=*/true,
                                             /*is_const=*/false};
+    // [namespace.udecl]/14: a using-declaration's `operator=` of a base
+    // is hidden by one the class declares itself with the same
+    // parameter-type-list, cv-qualification and ref-qualifier — it is no
+    // candidate at all. The lists are compared by type identity
+    // (#2425 r3: `operator=(I)` with `typedef int I;`, `operator=(const
+    // int)`, `std::size_t` against `unsigned long`). A base operator
+    // whose list is neither proven equal nor provably different is kept
+    // in `maybe_hidden`: a tie it is part of proves no ambiguity.
+    std::vector<const Declaration*> maybe_hidden;
+    auto hidden_by_own = [&](const Declaration& op) {
+        if (op.owning_scope == body || !op.ast_node) return false;
+        for (auto& [_, own_decls] : body->by_name) {
+            for (const Declaration* own : own_decls) {
+                if (!own || own == &op || own->owning_scope != body || !own->ast_node) continue;
+                if (!assign_param(own) || own->is_template != op.is_template) continue;
+                if (own->is_const_method != op.is_const_method
+                    || own->ast_node->is_volatile_method != op.ast_node->is_volatile_method
+                    || member_ref_qual(own) != member_ref_qual(&op)) continue;
+                if (function_param_lists_equal(own, &op, &st.target_info())) return true;
+                if (!function_param_lists_provably_differ(own, &op, st.target_info()))
+                    maybe_hidden.push_back(&op);
+            }
+        }
+        return false;
+    };
+    // #2425 r2 — the operator `declval<T>() = declval<U>()` selects among
+    // a tie the probe's score cannot break, by the ranker a call runs:
+    // the implicit object argument is the target (its cv, its value
+    // category — [over.match.funcs]/4-5), the argument the source
+    // (`operator=(int&&)` over `operator=(const int&)` for an xvalue,
+    // [over.ics.rank]/3.2.3).
+    NodePtr source_expression;   // `declval<U>()`, built once
+    ObjectArg target_object;
+    target_object.is_const = target_const;
+    target_object.is_volatile = target_volatile;
+    target_object.is_rvalue = !target_shape.is_ref || target_shape.is_rvalue_ref;
+    auto rank_assign = [&](const std::vector<const Declaration*>& tied) {
+        if (!source_expression) source_expression = probe_argument_expression(source_type);
+        PickProbe probe;
+        const auto pick = pick_best(tied, {source_expression.get()}, st, scope, nullptr,
+                                    st.instance_registry(), &probe, &target_object,
+                                    /*report_equal_sequences=*/true);
+        if (probe.undecided) return ProbeTiePick{};
+        bool proof = probe.ambiguous;
+        for (const Declaration* d : tied)
+            if (std::find(maybe_hidden.begin(), maybe_hidden.end(), d) != maybe_hidden.end())
+                proof = false;
+        return ProbeTiePick{pick.template_decl ? pick.template_decl : pick.concrete, proof};
+    };
 
     // Implicit copy-assign / move-assign: same-class source is
     // assignable unless a user-declared same-class `operator=` that
@@ -20851,8 +21587,6 @@ bool probe_assign(const Node& target_type,
     {
         const Declaration* src_cls = probe_resolve_class_decl(*u, st, scope);
         if (src_cls == cls_decl) {
-            bool found_user_assign = false;
-            bool assign_ok = true;
             ProbeCandidates same_cls;
             for (auto& [_, decls] : body->by_name) {
                 for (Declaration* op : decls) {
@@ -20861,7 +21595,7 @@ bool probe_assign(const Node& target_type,
                                          : nullptr;
                     if (!dst) continue;
                     const Node& a = *op->ast_node;
-                    if (!object_viable(*op)) continue;
+                    if (!object_viable(*op) || hidden_by_own(*op)) continue;
                     // Viability via conversion_rank (it answers
                     // without a scope cursor, which
                     // probe_resolve_class_decl cannot), then the
@@ -20885,43 +21619,38 @@ bool probe_assign(const Node& target_type,
                         ? user_op_state(*op, probe_ref_shape(*pt))
                         : (op->is_deleted ? 1 : 0);
                     if (state < 0) continue;
-                    const bool deleted = state == 1 || probe_inaccessible(*op);
-                    same_cls.add(cr + b, deleted);
-                    if (deleted) continue;
-                    found_user_assign = true;
-                    if (require_trivial && a.kind == NodeKind::FuncDef) {
-                        assign_ok = false;
+                    const bool deleted = state == 1 || probe_inaccessible(*op);   // #2959
+                    // #2425 — trivial / nothrow is a property of the
+                    // operator overload resolution SELECTS, asked after
+                    // ranking (`ProbeCandidates::best_ok`): the copy
+                    // assignment that `S&&` also binds does not decide
+                    // `is_nothrow_move_assignable` for a class whose
+                    // move assignment is noexcept.
+                    bool ok = !(require_trivial && a.kind == NodeKind::FuncDef);
+                    bool op_undecided = false;
+                    // #2955 — one defaulted without a noexcept-specifier
+                    // has the implicit exception specification.
+                    if (ok && require_nothrow && !deleted
+                        && !(defaulted_without_exception_spec(a)
+                                 ? implicit_copy_nothrow(cls_decl, true,
+                                       probe_ref_shape(*pt).is_rvalue_ref, st,
+                                       &op_undecided)
+                                 : function_is_nothrow(a, st, op->owning_scope,
+                                                       &op_undecided))) {
+                        ok = false;
                     }
-                    if (require_nothrow) {
-                        const bool nothrow = defaulted_without_exception_spec(a)
-                            ? implicit_copy_nothrow(cls_decl, true,
-                                  probe_ref_shape(*pt).is_rvalue_ref, st, undecided)
-                            : function_is_nothrow(a, st, op->owning_scope);
-                        if (!nothrow) assign_ok = false;
-                    }
+                    same_cls.add(cr + b, deleted, ok, op_undecided,
+                                 /*is_template=*/false, op);
                 }
             }
-            int implicit_copy_score = -1, implicit_move_score = -1;
             if (!user_copy_assign && implicit_viable) {
                 const int bc = probe_bind_score(implicit_copy_param(), src_shape);
                 const int bm = probe_bind_score(implicit_move_param, src_shape);
-                implicit_copy_score = bc;
-                if (!user_move_assign) implicit_move_score = bm;
                 add_implicit(same_cls, bc < 0 ? -1 : kRankExact + bc,
                              bm < 0 ? -1 : kRankExact + bm);
             }
             if (!settle(same_cls)) return false;
-            if (!require_trivial && !require_nothrow) return true;
-            if (found_user_assign) return assign_ok;
-            // The implicit copy / move assignment won (#2955): the move
-            // one when it binds the source better.
-            if (require_nothrow) {
-                const bool move = implicit_move_score >= 0
-                    && (implicit_copy_score < 0 || implicit_move_score < implicit_copy_score)
-                    && (!assign_facts().known || assign_facts().implicit_move_usable);
-                return implicit_copy_nothrow(cls_decl, true, move, st, undecided);
-            }
-            return true;
+            return probe_selected_ok(same_cls, rank_assign, undecided);
         }
     }
 
@@ -20941,16 +21670,51 @@ bool probe_assign(const Node& target_type,
         return converts == 1;
     };
     ProbeCandidates cands;
+    // #2425 — trivial / nothrow is asked of the operator the ranking
+    // SELECTS, after it (see `ProbeCandidates::best_ok`): asked first, a
+    // throwing best match was dropped and a worse nothrow one answered,
+    // and a TEMPLATE's condition was read on the primary, undecided, and
+    // dropped the candidate. A template is ranked with its deduced
+    // arguments, and its condition decided with them (#2899's
+    // `function_is_nothrow` mapping).
+    auto selected_ok = [&](const Node& a, const Declaration& op,
+                           const SubstitutionMap* mapping,
+                           const SubstitutionPackMap* packs, bool& op_undecided) {
+        if (require_trivial && a.kind == NodeKind::FuncDef) return false;
+        if (require_nothrow && !op.is_deleted
+            && !function_is_nothrow(a, st, op.owning_scope, &op_undecided,
+                                    mapping, packs)) {
+            return false;
+        }
+        return true;
+    };
     for (auto& [_, decls] : body->by_name) {
         for (Declaration* op : decls) {
             const Node* pt = assign_param(op);
             if (!pt) continue;
             const Node& a = *op->ast_node;
-            if (require_trivial && a.kind == NodeKind::FuncDef) continue;
-            if (require_nothrow && !function_is_nothrow(a, st, op->owning_scope)) continue;
-            if (!object_viable(*op)) continue;
+            if (!object_viable(*op) || hidden_by_own(*op)) continue;
             const Node* dst = unwrap_type_for_probe(pt);
             if (!dst) continue;
+            if (op->is_template) {
+                if (!op->template_decl_node) continue;
+                if (!source_expression) source_expression = probe_argument_expression(source_type);
+                SubstitutionMap mapping;
+                SubstitutionPackMap packs;
+                std::vector<NodePtr> storage;
+                bool rank_undecided = false;
+                const int r = rank_template_candidate(*op, {source_expression.get()},
+                    st, scope, nullptr, mapping, packs, storage, nullptr,
+                    st.instance_registry(), &rank_undecided, nullptr, &rank_undecided);
+                if (rank_undecided && undecided) *undecided = true;
+                if (r == kRankIncompat) continue;
+                bool op_undecided = false;
+                const bool ok = selected_ok(a, *op, &mapping, &packs, op_undecided);
+                cands.add(r, op->is_deleted, ok, op_undecided, /*is_template=*/true, op);
+                continue;
+            }
+            bool op_undecided = false;
+            const bool ok = selected_ok(a, *op, nullptr, nullptr, op_undecided);
             // A copy / move assignment's parameter is the class itself:
             // its argument is copy-initialised from the source, through
             // a converting constructor too ([over.best.ics]/4 forbids no
@@ -20969,14 +21733,14 @@ bool probe_assign(const Node& target_type,
                     score = kRankUserConversion + (ps.is_rvalue_ref ? 0 : 1);
                 }
                 if (score < 0) continue;
-                cands.add(score, state == 1 || probe_inaccessible(*op));
+                cands.add(score, state == 1 || probe_inaccessible(*op), ok, op_undecided, /*is_template=*/false, op);
                 continue;
             }
             int r = conversion_rank(*u, *dst, st, scope, op->owning_scope,
                                       /*allow_udc=*/false,
                                       refbind::Category::Unknown);
             if (r != kRankIncompat) {
-                cands.add(r, op->is_deleted || probe_inaccessible(*op));
+                cands.add(r, op->is_deleted || probe_inaccessible(*op), ok, op_undecided, /*is_template=*/false, op);
             }
         }
     }
@@ -20995,7 +21759,8 @@ bool probe_assign(const Node& target_type,
                          kRankUserConversion);
         }
     }
-    return settle(cands);
+    if (!settle(cands)) return false;
+    return probe_selected_ok(cands, rank_assign, undecided);
 }
 
 // #2955 — [except.spec]/7: the implicitly-declared copy / move
@@ -23199,8 +23964,35 @@ static ImplicitAssignmentPick pick_implicit_assignment_among(const Node& expr,
         const Declaration* rhs_cls = class_decl_for_type(*rhs, st, scope, registry);
         if (!rhs_cls || (rhs_cls != cls && !is_derived_from(rhs_cls, cls))) return {};
     }
-    const auto signatures = semantics::implicit_assignment_signatures(cls, st);
-    if (!signatures.known) return {};
+    auto signatures = semantics::implicit_assignment_signatures(cls, st);
+    // #2839 — the one shape whose implicit pair is DECLARED whatever the
+    // copyability model can prove: the receiver's class declares no
+    // `operator=` of its own, and the competing candidate is a base's,
+    // brought in by a using-declaration. The implicit copy assignment is
+    // then declared ([class.copy.assign]/2), and a base member of the
+    // signature of a copy / move assignment of the derived class is
+    // hidden by it ([namespace.udecl]/4), so it still competes
+    // ([over.match.funcs]: the implicit object parameter is the derived
+    // class's, /4). With no declared candidate at all the pair is the
+    // whole set, by the same paragraph. The model's unknown (a subobject
+    // with an `operator=` template, #2839's `B`) leaves only whether the
+    // implicit members are DELETED unproven (`shape_known`): so whether a
+    // move assignment takes part is tried both ways below, the pick
+    // speaks only when both agree, and it never claims `is_deleted`.
+    bool shapes_unknown = false;
+    if (!signatures.known && signatures.shape_known
+        && (!competing || competing->owning_scope)) {
+        const Scope* cs = class_scope_of(*cls);
+        std::vector<Declaration*> own;
+        if (cs) class_own_member_set(cs, "operator=", own);
+        bool foreign_only = cs && (!competing || competing->owning_scope != cs);
+        for (const Declaration* d : own) {
+            if (!d || d->owning_scope == cs) foreign_only = false;
+        }
+        if (!foreign_only || !signatures.copy_present) return {};
+        shapes_unknown = true;
+    }
+    if (!signatures.known && !shapes_unknown) return {};
     if (!signatures.copy_present && !signatures.move_present)
         return {ImplicitAssignmentPick::None, false, true};
     ObjectArg object;
@@ -23245,25 +24037,52 @@ static ImplicitAssignmentPick pick_implicit_assignment_among(const Node& expr,
         fn->children.push_back(std::move(params));
         return fn;
     };
-    NodePtr copy_ast = signature(false), move_ast = signature(true);
-    Declaration copy, move;
-    copy.kind = move.kind = DeclKind::Function;
-    copy.name = move.name = "operator=";
-    copy.owning_scope = move.owning_scope = const_cast<Scope*>(class_scope_of(*cls));
-    copy.ast_node = copy_ast.get();
-    move.ast_node = move_ast.get();
-    copy.is_deleted = signatures.copy_deleted;
-    std::vector<const Declaration*> candidates;
-    if (competing) candidates.push_back(competing);
-    if (signatures.copy_present) candidates.push_back(&copy);
-    if (signatures.move_present) candidates.push_back(&move);
-    PickProbe probe;
-    const PickResult pick = pick_best(candidates, {expr.children[1].get()}, st, scope,
-                                     nullptr, registry, &probe, &object);
-    if (probe.undecided || probe.ambiguous) return {};
-    if (pick.concrete == &copy) return {ImplicitAssignmentPick::Copy, copy.is_deleted, true};
-    if (pick.concrete == &move) return {ImplicitAssignmentPick::Move, false, true};
-    return {ImplicitAssignmentPick::None, false, true};
+    // One comparison of the declared winner against the implicit pair of
+    // the given shape.
+    auto compare = [&](bool copy_const, bool move_present)
+            -> ImplicitAssignmentPick {
+        signatures.copy_const = copy_const;
+        NodePtr copy_ast = signature(false), move_ast = signature(true);
+        Declaration copy, move;
+        copy.kind = move.kind = DeclKind::Function;
+        copy.name = move.name = "operator=";
+        copy.owning_scope = move.owning_scope = const_cast<Scope*>(class_scope_of(*cls));
+        copy.ast_node = copy_ast.get();
+        move.ast_node = move_ast.get();
+        copy.is_deleted = !shapes_unknown && signatures.copy_deleted;
+        std::vector<const Declaration*> candidates;
+        if (competing) candidates.push_back(competing);
+        if (signatures.copy_present) candidates.push_back(&copy);
+        if (move_present) candidates.push_back(&move);
+        PickProbe probe;
+        const PickResult pick = pick_best(candidates, {expr.children[1].get()}, st, scope,
+                                         nullptr, registry, &probe, &object);
+        if (probe.undecided || probe.ambiguous) return {};
+        if (pick.concrete == &copy) return {ImplicitAssignmentPick::Copy, copy.is_deleted, true};
+        if (pick.concrete == &move) return {ImplicitAssignmentPick::Move, false, true};
+        return {ImplicitAssignmentPick::None, false, true};
+    };
+    if (!shapes_unknown) {
+        return compare(signatures.copy_const, signatures.move_present);
+    }
+    // #2839 — with and without the implicit move assignment the answer
+    // must agree; a split, an undecided or an ambiguous comparison is no
+    // answer. The pick is never "proven" (`known` false).
+    const bool copy_const = signatures.copy_const;
+    ImplicitAssignmentPick first =
+        compare(copy_const, !signatures.move_suppressed);
+    if (!first.known) return {};
+    const bool implicit_wins = first.kind != ImplicitAssignmentPick::None;
+    if (!signatures.move_suppressed) {
+        const ImplicitAssignmentPick r = compare(copy_const, false);
+        if (!r.known
+            || (r.kind != ImplicitAssignmentPick::None) != implicit_wins) {
+            return {};
+        }
+    }
+    first.is_deleted = false;
+    first.known = false;
+    return first;
 }
 
 ImplicitAssignmentPick pick_implicit_assignment(const Node& expr,
@@ -23327,7 +24146,8 @@ bool assignment_provably_deleted(const Node& expr, SymbolTable& st, const Scope*
 }
 
 bool function_is_nothrow(const Node& function, SymbolTable& st,
-    const Scope* enclosing_scope, bool* undecided) {
+    const Scope* enclosing_scope, bool* undecided,
+    const SubstitutionMap* mapping, const SubstitutionPackMap* packs) {
     // `noexcept(condition)` ([except.spec]/2): a condition decided
     // already is stamped on its NoexceptSpec (fold_constants.h); an
     // instance's substituted copy is evaluated here, in its own scope.
@@ -23338,7 +24158,22 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     if (spec->keyword_id == KeywordId::False) return false;
     const Scope* scope = st.scope_for(&function);
     if (!scope) scope = enclosing_scope;
-    const auto value = semantics::evaluate_exception_condition(*spec->children[0], st, scope);
+    // #2899 — a picked function TEMPLATE: the specialisation's condition,
+    // the primary's with the deduced arguments substituted
+    // ([except.spec]/13, [temp.inst]/14). `template<class T> V(T&&)
+    // noexcept(is_nothrow_constructible_v<long, T>)` asked of `V` from
+    // `int` evaluates `is_nothrow_constructible_v<long, int>`. A
+    // substitution that fails keeps the undecided answer.
+    NodePtr substituted;
+    if ((mapping && !mapping->empty()) || (packs && !packs->empty())) {
+        static const SubstitutionPackMap no_packs;
+        SubstitutionResult sub = substitute(*spec->children[0],
+            mapping ? *mapping : SubstitutionMap{}, packs ? *packs : no_packs,
+            st.target_info());
+        if (sub.ok && sub.tree) substituted = std::move(sub.tree);
+    }
+    const Node& condition = substituted ? *substituted : *spec->children[0];
+    const auto value = semantics::evaluate_exception_condition(condition, st, scope);
     if (!value && undecided) *undecided = true;
     return value.value_or(false);
 }

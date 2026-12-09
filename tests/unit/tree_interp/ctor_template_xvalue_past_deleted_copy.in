@@ -1,0 +1,43 @@
+// #1116 — an xvalue of the class itself: a user-declared copy constructor
+// (deleted, too) suppresses the implicit move ([class.copy.ctor]/8), so a
+// forwarding `M(U&&)` [U = M] binds the rvalue to an rvalue reference and
+// beats `M(const M&)` by [over.ics.rank]/3.2.3 — in direct- and
+// copy-initialisation and in a new-expression. With a move constructor
+// (declared, or the implicit one) the two bindings tie and the
+// non-template wins ([over.match.best]/2.4).
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; template<class U> M(U&& u) : v(u.v) {} };
+struct C { int v; C(int x) : v(x) {} C(const C& o) : v(o.v + 10) {} template<class U> C(U&&) : v(900) {} };
+struct K { int v; K(int x) : v(x) {} ~K() {} template<class U> K(U&&) : v(900) {} };
+struct S { int v; S(int x) : v(x) {} template<class U> S(U&&) : v(900) {} };
+struct V { int v; V(int x) : v(x) {} V(const V& o) : v(o.v + 10) {} V(V&& o) : v(o.v + 20) {}
+           template<class U> V(U&&) : v(900) {} };
+int main() {
+    M a(42);
+    M c(static_cast<M&&>(a));
+    if (c.v != 42) return 50;
+    M b = static_cast<M&&>(a);
+    if (b.v != 42) return 51;
+    M* p = new M(static_cast<M&&>(a));
+    const int pv = p->v;
+    delete p;
+    if (pv != 42) return 52;
+    C c1(1);
+    C c2(static_cast<C&&>(c1));
+    if (c2.v != 900) return 53;
+    C c3 = static_cast<C&&>(c1);
+    if (c3.v != 900) return 54;
+    K k1(1);                          // a user destructor: no implicit move
+    K k2(static_cast<K&&>(k1));
+    if (k2.v != 900) return 55;
+    S s1(1);                          // the implicit move ties the template
+    S s2(static_cast<S&&>(s1));
+    if (s2.v != 1) return 56;
+    S s3 = static_cast<S&&>(s1);
+    if (s3.v != 1) return 57;
+    V v1(1);                          // so does a declared one
+    V v2(static_cast<V&&>(v1));
+    if (v2.v != 21) return 58;
+    V v3 = static_cast<V&&>(v1);
+    if (v3.v != 21) return 59;
+    return 42;
+}

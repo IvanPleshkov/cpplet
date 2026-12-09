@@ -1,0 +1,74 @@
+// [over.match.funcs.general]/9: a constructor inherited from class type C
+// whose first parameter is a reference to cv P — including one
+// instantiated from a template — is excluded from the candidates for
+// constructing a D from exactly ONE argument when C is reference-related
+// to P and P is reference-related to D ([dcl.init.ref]/4: the same class
+// or a base). So `D e(d)` runs D's own implicit copy / move constructor,
+// never an inherited `template<class T> C(const T&)` / `C(T&&)` deduced
+// with T = D; an unrelated argument, a derived argument and a
+// two-argument call still reach the inherited template.
+int tmpl = 0;
+struct CB { int m = 0; CB() = default; template<class T> CB(const T&) { ++tmpl; } };
+struct FB { int m = 0; FB() = default; template<class T> FB(T&&) { ++tmpl; } };
+struct D : CB { int k = 0; using CB::CB; D() = default; };
+struct F : FB { int k = 0; using FB::FB; F() = default; };
+
+template<class X> struct TB { X m = 0; TB() = default; template<class T> TB(T&&) { ++tmpl; } };
+template<class X> struct DT : TB<X> { int k = 0; using TB<X>::TB; DT() = default; };
+
+struct U { int v = 7; };
+struct G { int m = 0; G() = default; template<class T> G(const T& t) : m(t.v) {} };
+struct H : G { using G::G; H() = default; };   // G<H> would not compile: H has no v
+
+struct P2 { int m = 0; P2() = default; template<class T> P2(const T& t, int j) : m(t.k + j) {} };
+struct Q2 : P2 { int k = 0; using P2::P2; Q2() = default; };
+
+struct E : D {};
+
+struct Holder { D d; Holder(const D& x) : d(x) {} };
+
+int main() {
+    D d; d.m = 5; d.k = 9;
+    D e1(d);                               // lvalue: implicit copy
+    D e2(static_cast<const D&>(d));        // const lvalue
+    D e3(static_cast<D&&>(d));             // xvalue: implicit move
+    D* p = new D(d);
+    Holder h(d);
+    if (tmpl != 0) return 50;
+    if (e1.m != 5 || e1.k != 9) return 51;
+    if (e2.m != 5 || e2.k != 9) return 52;
+    if (e3.m != 5 || e3.k != 9) return 53;
+    if (p->m != 5 || p->k != 9) return 54;
+    if (h.d.m != 5 || h.d.k != 9) return 55;
+    delete p;
+
+    F f; f.m = 6; f.k = 8;
+    F f1(f);                               // forwarding T&& with T = F&
+    const F& cf = f;
+    F f2(cf);                              // T = const F&
+    F f3(static_cast<F&&>(f));             // T = F
+    if (tmpl != 0) return 56;
+    if (f1.m != 6 || f1.k != 8 || f2.k != 8 || f3.k != 8) return 57;
+
+    DT<int> t; t.m = 4; t.k = 3;
+    DT<int> t1(t);
+    if (tmpl != 0) return 58;
+    if (t1.m != 4 || t1.k != 3) return 59;
+
+    H hh; hh.m = 2;
+    H h1(hh);                              // the excluded instance is never run
+    U u;
+    H h2(u);                               // unrelated: inherited template
+    if (h1.m != 2) return 60;
+    if (h2.m != 7) return 61;
+
+    E ee; ee.m = 1; ee.k = 2;
+    D e4(ee);                              // P = E is not reference-related to D
+    if (tmpl != 1) return 62;
+    if (e4.k != 0) return 63;              // D's k default-initialised by the inherited ctor
+
+    Q2 q; q.k = 10;
+    Q2 q1(q, 1);                           // two arguments: the rule does not apply
+    if (q1.m != 11 || q1.k != 0) return 64;
+    return 42;
+}

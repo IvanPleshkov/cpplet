@@ -1,0 +1,27 @@
+// #2889 — an `explicit` conversion function is a candidate for binding a
+// reference only in DIRECT-initialisation ([over.match.ref]/1.1: "for
+// direct-initialization, the permissible types for explicit conversion
+// functions are ..."). Each shape below is COPY-initialisation, so `E`'s
+// only conversion is not viable and the program is ill-formed:
+//   - `int& r = e;` ([dcl.init.general]/15: the `=` form);
+//   - `return e;` from an `int&` function ([stmt.return]/2);
+//   - the braced mem-initializer `r{e}`: `int` is not reference-related
+//     to `E`, so [dcl.init.list]/3.11 makes an `int` prvalue by
+//     COPY-list-initialisation (and a non-const `int&` could not bind it
+//     anyway — clang: "non-const lvalue reference to type 'int' cannot
+//     bind to an initializer list temporary").
+// Before #2889 all three bound `e`'s own bytes silently (the prefix exits 15:
+// `pad` is read through each alias); now each is refused
+// with the copy-initialisation diagnostic. clang rejects all three.
+// The direct forms (`int& r(e);`, `r(e)`, `static_cast<int&>(e)`) are
+// accepted: reference_init_conversion_function checks 59-62.
+struct E { int pad = 5; int v = 7; explicit operator int&() { return v; } };
+struct MB { int& r; MB(E& e) : r{e} {} };
+E g;
+int& back() { return g; }
+int main() {
+    E e;
+    int& r = e;
+    MB mb(e);
+    return r + back() + mb.r;
+}

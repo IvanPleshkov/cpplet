@@ -1,0 +1,25 @@
+// #2800 — `return m;` of a `const` local into a class whose only
+// converting constructor takes `M&&`. The implicitly movable name is an
+// xvalue of `const M` ([class.copy.elision]/3), and `M&&` cannot bind a
+// const xvalue ([dcl.init.ref]/5.4.4 wants the referenced type not less
+// cv-qualified), so [over.match.copy] has no viable candidate and the
+// program is ill-formed. cpplet used to return the raw `M` object as a
+// `Box` (exit 42); clang: "no viable conversion from returned value of
+// type 'const M' to function return type 'Box'".
+//
+// The other three returns are the same copy-initialisation from an
+// lvalue (`const M&` / `M&` parameters) and from an explicit const
+// xvalue — each refused by the same [dcl.init.ref]/5 veto.
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; M(M&&) = default; };
+struct Box { int v; Box(M&& m) : v(m.v) {} };
+
+Box from_const_local() { const M m(42); return m; }
+Box from_const_ref(const M& m) { return m; }
+Box from_ref(M& m) { return m; }
+Box from_const_xvalue() { const M m(42); return static_cast<const M&&>(m); }
+
+int main() {
+    M m(1);
+    return from_const_local().v + from_const_ref(m).v + from_ref(m).v
+         + from_const_xvalue().v;
+}

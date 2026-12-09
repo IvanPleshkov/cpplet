@@ -1,0 +1,25 @@
+// #2941 — `using CB::CB;` with `template<class T> CB(T)`: for one argument
+// of the derived class E the inherited specialisation `CB(E)` binds it by
+// value, which ties E's implicit copy constructor; the non-template,
+// non-inherited constructor wins ([over.match.best]/2.4, /2.7). An
+// inherited `CB(T&&)` [T = E&] is no candidate at all
+// ([over.match.funcs.general]/9).
+int tmpl = 0;
+struct CB { int m = 0; CB() = default; template<class T> CB(T) { ++tmpl; } };
+struct E : CB { int k = 0; using CB::CB; E() = default; };
+struct FB { int m = 0; FB() = default; template<class T> FB(T&&) { ++tmpl; } };
+struct G : FB { int k = 0; using FB::FB; G() = default; };
+int main() {
+    E e; e.m = 5; e.k = 9;
+    E g(e);
+    if (tmpl != 0) return 50;
+    if (g.m != 5 || g.k != 9) return 51;
+    E h = e;
+    if (tmpl != 0 || h.m != 5 || h.k != 9) return 52;
+    E i(3);                               // the inherited template itself
+    if (tmpl != 1) return 53;
+    G a; a.m = 4; a.k = 8;
+    G b(a);
+    if (tmpl != 1 || b.m != 4 || b.k != 8) return 54;
+    return 42;
+}

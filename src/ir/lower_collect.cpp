@@ -3557,6 +3557,9 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             // partially ordered and a templated one (never reached here)
             // unordered: both keep the first-read route.
             gv->init_ordered = !is_inline && !d->is_constexpr;
+            if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class) {
+                static_member_access_scopes_[gv.get()] = d->owning_scope;
+            }
             global_var_map_[d] = gv.get();
             module_->globals.push_back(std::move(gv));
             return;
@@ -3754,6 +3757,7 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 gv->ast_back = def;
                 gv->definition_on_use = definition_on_use;
                 global_var_map_[d] = gv.get();
+                static_member_access_scopes_[gv.get()] = cls_scope;
                 module_->globals.push_back(std::move(gv));
             }
         }
@@ -3924,7 +3928,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         report_deleted_ctor_pick(site, *ctor);
         return nullptr;
     }
-    report_inaccessible_ctor_pick(site, *ctor);   // #2940
+    report_inaccessible_ctor_pick(site, *ctor, cls);   // #2940
     if (!ctor->body) {
         if (!ctor->ast_back) return nullptr;
         const Node& cb = *ctor->ast_back;
@@ -4054,6 +4058,13 @@ void Lowerer::lower_global_initializers() {
             current_scope_ = it->second;
         }
         global_init_scope_ = current_scope_;   // #2940
+        // #2940 — a static data member's initializer is in the scope of
+        // its class ([class.static.data]/3): access is judged from there.
+        const auto member_it = static_member_access_scopes_.find(gv);
+        std::optional<AccessContextScope> member_access;
+        if (member_it != static_member_access_scopes_.end()) {
+            member_access.emplace(*this, member_it->second);
+        }
         const Node& vd = *gv->ast_back;
         // initializer_list global (`constexpr auto a = {1, 2};`,
         // #495) — must claim the InitList BEFORE the generic
@@ -6817,6 +6828,19 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (np == 1 && bc->params[1]
                     && ctor_param_is_selfref(*bc->params[1], base)) {
                     continue;                       // copy / move ctor
+                }
+                // [over.match.funcs.general]/9: with a single parameter
+                // the forwarder is only ever called with one argument,
+                // and a first parameter `cv P&` / `cv P&&` with P
+                // between the base and `c` (inclusive, [dcl.init.ref]/4)
+                // excludes it from exactly that call — including an
+                // instance of an inherited template, `template<class T>
+                // B(const T&)` with T = c, which reaches this loop once
+                // instantiated. `c`'s own copy / move constructor runs.
+                if (np == 1 && bc->params[1]
+                    && callable_select::inherited_ctor_excluded_for_one_argument(
+                           base, c, bc->params[1]->type)) {
+                    continue;
                 }
                 // A derived ctor with the same signature hides the
                 // inherited one ([class.inhctor.init]/2); so does an

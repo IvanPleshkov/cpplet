@@ -1,0 +1,55 @@
+// A class prvalue converted by a converting constructor: `D(X&&)` binds
+// the rvalue by an rvalue reference and beats `D(const X&)`
+// ([over.ics.rank]/3.2.3), for an unrelated X and for a base class B
+// alike, at an assignment, a by-value argument and a copy-initialised
+// variable, and for a member of a prvalue (an xvalue, [expr.ref]/6). An
+// lvalue, a member of an lvalue included, still picks `D(const X&)`.
+int cc = 0, mc = 0;
+struct X { int m = 0; };
+struct D { int k = 0; int m = 0; D() = default;
+           D(const X& x) { m = x.m; ++cc; k = 7; }
+           D(X&& x) { m = x.m; ++mc; k = 8; } };
+X mk() { X x; x.m = 2; return x; }
+struct H { X x; };
+H mkh() { H h; h.x.m = 5; return h; }
+int f(D d) { return d.k; }
+
+int bc = 0, bm = 0;
+struct B { int m = 0; };
+struct E : B { int k = 0; E() = default;
+               E(const B& b) : B(b) { ++bc; k = 7; }
+               E(B&& b) : B(b) { ++bm; k = 8; } };
+int g(E e) { return e.k; }
+
+int main() {
+    D d;
+    X x;
+    x.m = 3;
+    d = X{};
+    if (mc != 1 || cc != 0 || d.k != 8) return 50;
+    d = mk();
+    if (mc != 2 || d.k != 8 || d.m != 2) return 51;
+    d = static_cast<X&&>(x);
+    if (mc != 3 || d.m != 3) return 52;
+    d = x;
+    if (cc != 1 || d.k != 7) return 53;
+    if (f(X{}) != 8) return 54;
+    D e = X{};
+    if (e.k != 8) return 55;
+
+    E h;
+    h = B{};
+    if (bm != 1 || bc != 0 || h.k != 8) return 56;
+    if (g(B{}) != 8) return 57;
+    E i = B{};
+    if (i.k != 8) return 58;
+    B b;
+    h = b;
+    if (bc != 1 || h.k != 7) return 59;
+    d = mkh().x;
+    if (mc != 6 || d.m != 5) return 60;
+    H hh;
+    d = hh.x;
+    if (cc != 2 || mc != 6) return 61;
+    return 42;
+}

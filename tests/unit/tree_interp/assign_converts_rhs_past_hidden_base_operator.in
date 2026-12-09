@@ -1,0 +1,73 @@
+// `d = x` for a class D with only implicit assignment operators and an x
+// that is not a D: D's own `operator=` hides every base `operator=`
+// ([class.copy.assign]/2,/8, [class.member.lookup]), so the candidates
+// are D's implicit copy / move assignments, reached through a converting
+// constructor ([over.best.ics]/4, [over.ics.user]) — `d.operator=(D(x))`,
+// the move assignment from the converted temporary.
+//   * a base `operator=(int)` with `D(int)`: the base operator never runs;
+//   * the braced forms `d = {}` / `d = {1, 2}` build a D temporary;
+//   * a `using B::operator=;` brings the base operator back and it wins;
+//   * D's own `operator=(int)` still wins.
+struct B { int m = 0; B& operator=(int) { m = 99; return *this; } };
+
+struct D : B { int k = 0; D() = default; D(int x) { k = x; } };
+
+struct A : B { int k; };                       // aggregate
+
+struct P : B { int k = 0, j = 0; P() = default; P(int a, int b) { k = a; j = b; } };
+
+template<class T> struct DT : B { T k = 0; DT() = default; DT(T x) { k = x; } };
+
+int conv = 0, moves = 0;
+struct M : B {
+    int k = 0;
+    M() = default;
+    M(int x) { k = x; ++conv; }
+    M(const M&) = default;
+    M(M&&) = default;
+    M& operator=(const M&) = default;
+    M& operator=(M&& o) { k = o.k; ++moves; return *this; }
+};
+
+struct U : B { int k = 0; using B::operator=; U() = default; U(int x) { k = x; } };
+
+struct O : B { int k = 0; O() = default; O(int x) { k = x; } O& operator=(int x) { k = x + 10; return *this; } };
+
+int main() {
+    D d;
+    D& r = (d = 3);
+    if (&r != &d) return 50;
+    if (d.k != 3 || d.m != 0) return 51;          // B::operator=(int) did not run
+    D* p = &d;
+    *p = 4;
+    if (d.k != 4 || d.m != 0) return 52;
+
+    A a{};
+    a.k = 5;
+    a = A{};
+    a = {};
+    if (a.k != 0 || a.m != 0) return 53;
+
+    P q;
+    q = {1, 2};
+    if (q.k != 1 || q.j != 2 || q.m != 0) return 54;
+
+    DT<int> t;
+    t = 6;
+    if (t.k != 6 || t.m != 0) return 55;
+
+    M mm;
+    mm = 8;
+    if (conv != 1 || moves != 1) return 56;
+    if (mm.k != 8 || mm.m != 0) return 57;
+
+    U u;
+    u = 3;
+    if (u.m != 99 || u.k != 0) return 58;         // the using-declared base operator
+
+    O o;
+    o = 3;
+    if (o.k != 13 || o.m != 0) return 59;
+
+    return 42;
+}

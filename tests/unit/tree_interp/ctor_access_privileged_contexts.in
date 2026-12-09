@@ -1,0 +1,71 @@
+// #2940 — the constructor access check must not reject a context that
+// may use a private or protected constructor: the class's own members
+// and static data member definitions (the initializer is in the class's
+// scope), a default argument (checked where it is declared), a lambda
+// in a static member's initializer, a nested class, a friend, and a
+// derived class's base-subobject mem-initializer.
+class S {
+    S(int i) : v(i) {}
+    S() : v(10) {}
+    friend int friend_use();
+    friend struct F;
+public:
+    int v;
+    static S a;
+    static S b;
+    static const S arr[2];
+    static S def;
+    static S from_lambda;
+    static int with_default(S s = S(1)) { return s.v; }
+    static int with_default_conv(S s = 2) { return s.v; }
+    static S make(int i) { return S(i); }
+    static S make_conv(int i) { return i; }
+    static S* heap(int i) { return new S(i); }
+    struct Nested {
+        int use() { S s(3); return s.v; }
+    };
+};
+S S::a(4);
+S S::b = 5;
+const S S::arr[2] = {S(6), 7};
+S S::def;
+S S::from_lambda = [] { return S(8); }();
+
+int friend_use() { S s(9); S t = S(10); S u{11}; return s.v + t.v + u.v; }
+struct F {
+    S m{12};
+    S n;
+    F() : n(13) {}
+};
+
+class B {
+protected:
+    B(int i) : v(i) {}
+public:
+    int v;
+};
+struct E : B {
+    E() : B(14) {}
+};
+
+int main() {
+    if (S::a.v != 4) return 50;
+    if (S::b.v != 5) return 51;
+    if (S::arr[0].v + S::arr[1].v != 13) return 52;
+    if (S::def.v != 10) return 53;
+    if (S::from_lambda.v != 8) return 54;
+    if (S::with_default() != 1) return 55;
+    if (S::with_default_conv() != 2) return 56;
+    if (S::make(15).v != 15 || S::make_conv(16).v != 16) return 57;
+    S* p = S::heap(17);
+    int pv = p->v;
+    delete p;
+    if (pv != 17) return 58;
+    if (S::Nested{}.use() != 3) return 59;
+    if (friend_use() != 30) return 60;
+    F f;
+    if (f.m.v + f.n.v != 25) return 61;
+    E e;
+    if (e.v != 14) return 62;
+    return 42;
+}

@@ -350,6 +350,17 @@ Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count);
 // it. Cheap gate in front of `try_instantiate_ctor_template`.
 bool class_declares_ctor_template(const Class* cls);
 
+// #2800 — the ONE answer to "is this class-body member a constructor
+// TEMPLATE?": a `TemplateDecl` wrapping a constructor, or a constructor
+// with a placeholder parameter (`M(auto&& u)`), which [dcl.fct]/22 makes
+// an abbreviated function template although no `TemplateDecl` wraps it.
+// Either may sit under a `DeclModifierList` (`explicit`, `constexpr`).
+// On true, `*ctor` (if non-null) is the constructor node and `*tparams`
+// (if non-null) the written `TemplateParamList`, or null for a purely
+// abbreviated one.
+bool member_is_ctor_template(const Node& member, const Node** ctor = nullptr,
+                             const Node** tparams = nullptr);
+
 // refbind S5 review R1 — true when EVERY constructor template `cls`
 // declares is free of a SFINAE-able guard, so a deduction that succeeds
 // is a viable candidate: every template parameter is an undefaulted
@@ -556,6 +567,36 @@ std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls);
 bool class_declares_conversion_template(const Class* cls, int depth = 0);
 // Is `base` a (direct or indirect) base class of `derived`?
 bool class_is_base_of(const Class* base, const Class* derived);
+
+// [over.match.funcs.general]/9: "A constructor inherited from class type
+// C that has a first parameter of type 'reference to cv1 P' (including
+// such a constructor instantiated from a template) is excluded from the
+// set of candidate functions when constructing an object of type cv2 D
+// if the argument list has exactly one argument and C is
+// reference-related to P and P is reference-related to D." Answers the
+// type half for `base` = C, `derived` = D and the inherited
+// constructor's `first_param` type: true when it is a reference to a
+// class P with C reference-related to P and P to D ([dcl.init.ref]/4:
+// the same class or a base of it; cv ignored). The caller owns the
+// one-argument half.
+bool inherited_ctor_excluded_for_one_argument(const Class* base,
+                                              const Class* derived,
+                                              TypePtr first_param);
+
+// #2283 / #1116 — the cv-qualifiers the declared referent of `fn`'s
+// reference parameter at `param_idx` (0 = the first user parameter)
+// carries, as a two-bit set (1 = const, 2 = volatile), or -1 when the
+// parameter is no reference or its declaration is unreadable.
+int declared_referent_cv(const Function& fn, std::size_t param_idx);
+
+// How many member using-declarations in `cls`'s body name `name`
+// (`using Base::f;`, `using Base::operator();`, `using Base::operator=;`;
+// never the inheriting-constructor form `using A::A;`). `out_quals`
+// collects each declaration's qualifier spelling, empty when it is not
+// a plain name. Contract in callable_select.cpp.
+std::size_t count_member_using_decls(
+    const Class* cls, std::string_view name,
+    std::vector<std::string_view>* out_quals = nullptr);
 
 // #2631 — [over.ics.list]/7 (and /9 for a reference parameter): a
 // ONE-element braced-init-list `{x}` at a parameter of AGGREGATE class

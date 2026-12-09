@@ -1,0 +1,56 @@
+// #2899: `__is_nothrow_constructible(C, A)` whose overload resolution
+// picks a constructor TEMPLATE reads the exception specification of the
+// specialisation, the template's condition with the deduced arguments
+// substituted ([except.spec]/13: instantiated when needed; [temp.inst]/14),
+// never the primary's condition, which still names the template's own
+// parameter. Before, the trait stayed an unresolved call and the program
+// trapped.
+// clang gives 42.
+#include <type_traits>
+#include <utility>
+
+struct V {
+    long x = 0;
+    template<class T>
+    V(T&& t) noexcept(__is_nothrow_constructible(long, T)) : x(t) {}
+};
+struct Thr { operator long() const { throw 1; } };
+struct W {
+    long x = 0;
+    template<class T>
+    W(T&& t) noexcept(__is_nothrow_constructible(long, T)) : x(t) {}
+};
+struct R { template<class T> R(T) noexcept(sizeof(T) > 1) {} };
+template<class U> struct B {
+    template<class T> B(T&&) noexcept(__is_nothrow_constructible(U, T)) {}
+};
+struct Pk {                                   // a pack: every deduced A_i substituted
+    template<class... A>
+    Pk(A&&...) noexcept((__is_nothrow_constructible(long, A) && ...)) {}
+};
+struct Df { template<class T, class U = T> Df(T, U* = nullptr) noexcept(sizeof(U) == 4) {} };
+template<class T> struct Box {
+    T t;
+    template<class U> Box(U&& u) noexcept(std::is_nothrow_constructible_v<T, U>)
+        : t(std::forward<U>(u)) {}
+};
+
+int main() {
+    if (!__is_nothrow_constructible(V, int)) return 50;      // T = int
+    if (!__is_nothrow_constructible(V, int&)) return 51;     // T = int&
+    if (__is_nothrow_constructible(W, Thr)) return 52;       // long from Thr may throw
+    if (!__is_nothrow_constructible(R, int)) return 53;      // sizeof(int) > 1
+    if (__is_nothrow_constructible(R, char)) return 54;      // sizeof(char) == 1
+    if (!__is_nothrow_constructible(B<long>, int)) return 55;   // member template of a class template
+    if (__is_nothrow_constructible(B<long>, Thr)) return 56;
+    if (!std::is_nothrow_constructible_v<V, short>) return 57;
+    if (!__is_nothrow_constructible(Pk, int, short)) return 58;
+    if (__is_nothrow_constructible(Pk, int, Thr)) return 59;
+    if (!__is_nothrow_constructible(Df, int)) return 60;     // U defaulted from the deduced T
+    if (__is_nothrow_constructible(Df, char)) return 61;
+    if (!std::is_nothrow_constructible_v<Box<Box<long>>, int>) return 62;  // nested: Box<long> from int
+    if (std::is_nothrow_constructible_v<Box<Box<long>>, Thr>) return 63;
+    V v(3);
+    if (v.x != 3) return 64;
+    return 42;
+}

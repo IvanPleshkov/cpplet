@@ -2278,6 +2278,150 @@ std::optional<bool> enum_values_fit_resolved(const Declaration& ed,
     return enum_values_fit(decl, to, st.target_info(), base, why);
 }
 
+// C2 (wave 8) — `T t(declval<U>());` for a REFERENCE `T` whose
+// referred-to type is REFERENCE-RELATED to `U`'s ([dcl.init.ref]/4: the
+// same type or a base class of it, cv aside). Such a binding is decided
+// by [dcl.init.ref]/5 without any conversion: valid iff the reference is
+// at least as cv-qualified as the operand (/5.4.4), an rvalue reference
+// is not bound to an lvalue (/5.4.4), and an lvalue reference binds an
+// rvalue only when it is to a const, non-volatile type (/5.2, /5.3).
+// `declval<U>()` is an lvalue for an lvalue-reference `U` and an xvalue
+// otherwise ([declval]). nullopt when the shape is anything else — a
+// non-reference target, an unstamped reference, an operand the types
+// cannot be proven related to — and the caller keeps its own answer.
+static std::optional<bool> reference_binds_related(const Node& to_type,
+        const Node& from_type, SymbolTable& st, const Scope* scope,
+        const InstanceRegistry* registry) {
+    NodePtr to = deep_copy(to_type);
+    reduce_inferred_alias_ids(to, st);
+    NodePtr from = deep_copy(from_type);
+    reduce_inferred_alias_ids(from, st);
+    if (!to || !from) return std::nullopt;
+    // The reference shape of a type as [dcl.ref] reads it: a cv-qualifier
+    // applied to a reference is ignored (/1) and a reference to a
+    // reference collapses, to an lvalue reference when either is one
+    // (/6) -- `const T&` with `T = S&` is `S&`, which substitution may
+    // leave spelled `ReferenceType(const ReferenceType(S))`. `cv` is the
+    // referred-to type's; null for an unstamped reference (the
+    // ReferenceType landmine: no category, so no answer).
+    const unsigned kConst = 1u, kVolatile = 2u;
+    struct RefShape { const Node* base = nullptr; bool is_ref = false;
+                      bool lvalue = false; unsigned cv = 0; };
+    const auto ref_shape = [&](const Node* n) {
+        RefShape r;
+        while (n) {
+            if (n->kind == NodeKind::QualifiedType && !n->children.empty()) {
+                if (n->keyword_id == KeywordId::Const) r.cv |= kConst;
+                else if (n->keyword_id == KeywordId::Volatile) r.cv |= kVolatile;
+                else return RefShape{};
+                n = n->children[0].get();
+                continue;
+            }
+            if (n->kind == NodeKind::ReferenceType) {
+                if (n->children.empty()
+                    || (n->punct_id != PunctuatorId::Amp
+                        && n->punct_id != PunctuatorId::LogicalAnd)) {
+                    return RefShape{};
+                }
+                r.lvalue = r.lvalue || n->punct_id == PunctuatorId::Amp;
+                r.is_ref = true;
+                r.cv = 0;
+                n = n->children[0].get();
+                continue;
+            }
+            break;
+        }
+        r.base = n;
+        return r;
+    };
+    const RefShape ts = ref_shape(to.get());
+    if (!ts.base || !ts.is_ref) return std::nullopt;
+    const RefShape fs = ref_shape(from.get());
+    if (!fs.base) return std::nullopt;
+    const bool to_rvalue = !ts.lvalue;
+    const bool src_lvalue = fs.is_ref && fs.lvalue;
+    const unsigned cv1 = ts.cv, cv2 = fs.cv;
+    const Node* t0 = ts.base;
+    const Node* u0 = fs.base;
+    if (!t0 || !u0 || t0->kind == NodeKind::ReferenceType
+        || u0->kind == NodeKind::ReferenceType) {
+        return std::nullopt;
+    }
+    // An alias the caller could not peel to a non-dependent type (the
+    // generic body's `using D = T;`) may still name a reference, void or
+    // a function type per instance: not a type this rule can read.
+    const auto holds_alias_name = [](const Node* n) {
+        std::vector<const Node*> work{n};
+        while (!work.empty()) {
+            const Node* cur = work.back();
+            work.pop_back();
+            if (!cur) continue;
+            const Declaration* d = (cur->kind == NodeKind::NameRef
+                                    || cur->kind == NodeKind::QualifiedName)
+                ? type_node_decl(cur) : nullptr;
+            if (d && d->ast_node
+                && (d->ast_node->kind == NodeKind::UsingAliasDecl
+                    || d->ast_node->kind == NodeKind::TypedefDecl)) {
+                return true;
+            }
+            for (const auto& c : cur->children) work.push_back(c.get());
+        }
+        return false;
+    };
+    if (holds_alias_name(t0) || holds_alias_name(u0)) return std::nullopt;
+    // Reference-related ([dcl.init.ref]/4) is a question of TYPE
+    // IDENTITY, never of spelling: two local `struct L` (or `Box<L>` of
+    // each) are spelled alike and are different types, so the
+    // structural `types_equal` is not an answer. A class is the same
+    // class by its declaration (the instance's, for a template-id); any
+    // other type by the #1454 identity-checked comparison. A class
+    // template's primary standing in for an unmaterialised
+    // specialisation proves nothing (its `bases` are the CB-211
+    // approximation), and a shape neither side can identify keeps the
+    // caller's answer.
+    const target::TargetInfo& ti = st.target_info();
+    const Scope* at = scope ? scope : &st.root();
+    const Declaration* td = class_instance_for_type(*t0, st, at, registry);
+    const Declaration* ud = class_instance_for_type(*u0, st, at, registry);
+    if (td || ud) {
+        if (!td || !ud || td->is_template || ud->is_template) {
+            return std::nullopt;
+        }
+        if (td == ud) {
+            // One declaration; the spellings must still agree by
+            // identity (a decoy instance shared by two keys is not one
+            // type).
+            if (!types_equal_with_identity(*t0, *u0, ti)
+                && !same_canonical_type(*t0, *u0, ti)) {
+                return std::nullopt;
+            }
+        } else if (is_derived_from(ud, td)) {
+            // A base reached through an inaccessible or ambiguous path
+            // is reference-related, and the binding is ill-formed
+            // ([dcl.init.ref]/5.4.4 via [conv.ptr]/3 / [class.access.base]):
+            // `is_constructible` is false.
+            if (base_provably_ambiguous(ud, td)
+                || base_provably_inaccessible(ud, td)) {
+                return false;
+            }
+        } else {
+            return std::nullopt;
+        }
+    } else if (!types_equal_with_identity(*t0, *u0, ti)) {
+        return std::nullopt;
+    }
+    // A function operand is an lvalue whatever reference names it
+    // ([basic.lval]/1: `declval<void(&&)()>()` is a function lvalue),
+    // and every reference to a function binds it directly, an rvalue
+    // reference included ([dcl.init.ref]/5.3.1); a function type has no
+    // cv-qualification.
+    if (t0->kind == NodeKind::FunctionType) return true;
+    if ((cv1 & cv2) != cv2) return false;
+    if (to_rvalue) return !src_lvalue;
+    if (src_lvalue) return true;
+    return cv1 == kConst;
+}
+
 NodePtr try_fold_intrinsic_call(const Node& call,
                                   SymbolTable& st,
                                   std::string_view file_name,
@@ -4741,6 +4885,22 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             owned_args.push_back(denoted_type(*args.children[k]));
             ctor_args.push_back(owned_args.back().get());
         }
+        // C2 (wave 8) — a reference target bound to a REFERENCE-RELATED
+        // operand is decided by [dcl.init.ref]/5 alone, and such a
+        // binding is direct: it calls no function, so it is trivial
+        // and never throws ([meta.unary.prop]: `is_trivially_` /
+        // `is_nothrow_constructible` ask only whether the definition
+        // calls a non-trivial / potentially-throwing operation). The
+        // probe below reads `T&` as `T`, so `const S&` from `S&` asked
+        // whether S's COPY constructor is noexcept. Every other shape
+        // (an unrelated operand, bound through a conversion or a
+        // temporary) keeps the probe's answer.
+        if (ctor_args.size() == 1) {
+            if (const auto bound = reference_binds_related(*target,
+                    *ctor_args[0], st, enclosing_scope, registry)) {
+                return make_bool_lit(*bound, call);
+            }
+        }
         bool undecided = false;
         const bool value = can_construct_type(*target, ctor_args, st,
             enclosing_scope, trivial, nothrow, false, &undecided);
@@ -6030,16 +6190,19 @@ ImplicitAssignmentSignatures implicit_assignment_signatures(const Declaration* c
     ImplicitAssignmentSignatures result;
     if (!cls || cls->is_template || cls->is_dependent) return result;
     const auto state = copyability_state(cls, st, 0);
-    if (!state.known || !state.assignment_proof_known) return result;
+    if (!state.known) return result;
     const auto index = [](CopyOperation op) { return static_cast<std::size_t>(op); };
     const auto& copy = state.operations[index(CopyOperation::CopyAssign)].front();
-    result.known = true;
-    result.copy_present = !copy.declared;
-    result.copy_const = (copy.parameter_cv & 1u) != 0;
-    result.copy_deleted = !copy.eligible;
     bool suppress_move = false;
     for (const auto& overloads : state.operations)
         for (const auto& op : overloads) suppress_move |= op.declared;
+    result.shape_known = true;
+    result.copy_present = !copy.declared;
+    result.copy_const = (copy.parameter_cv & 1u) != 0;
+    result.move_suppressed = suppress_move;
+    if (!state.assignment_proof_known) return result;   // the shape alone (#2839)
+    result.known = true;
+    result.copy_deleted = !copy.eligible;
     const auto& move = state.operations[index(CopyOperation::MoveAssign)].front();
     result.move_present = !suppress_move && move.eligible;
     return result;

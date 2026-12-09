@@ -1,0 +1,22 @@
+// #2940 — [class.protected]/1: a protected constructor creates a `D`,
+// never an object of the derived class, so a member of `E` gains
+// nothing over any other function. Only the base-subobject
+// mem-initializer `E() : D(1)` may name it.
+struct X { int v = 7; };
+class D {
+protected:
+    D(int i) : v(i) {}
+    D(const X& x) : v(x.v) {}
+public:
+    int v;
+};
+struct E : D {
+    E() : D(1) {}                       // valid: the base subobject
+    int direct() { D d(3); return d.v; }
+    int cast() { return D(4).v; }
+    int from_class() { X x; D d(x); return d.v; }
+};
+int main() {
+    E e;
+    return e.direct() + e.cast() + e.from_class();
+}

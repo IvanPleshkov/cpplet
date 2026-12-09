@@ -1,0 +1,4 @@
+<unknown>:23:34: error: call to deleted constructor 'P'
+<unknown>:24:37: error: call to deleted constructor 'T'
+<unknown>:25:67: error: call to deleted constructor 'P'
+<unknown>:25:77: error: call to deleted constructor 'P'

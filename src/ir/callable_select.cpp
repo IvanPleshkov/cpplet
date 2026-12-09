@@ -3,6 +3,7 @@
 #include "ir/arith_conv.h"
 
 #include "parser/ast.h"
+#include "semantics/abbreviated_templates.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/scope.h"
@@ -270,6 +271,46 @@ Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count) {
 // attempt: the overwhelming majority of classes declare none.
 // A `TemplateDecl` may wrap the ctor directly or through the
 // `DeclModifierList` layer a `constexpr` / `explicit` ctor gets.
+bool member_is_ctor_template(const Node& member, const Node** ctor_out,
+                             const Node** tparams_out) {
+    auto is_ctor = [](const Node& n) {
+        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+    };
+    // The constructor under `n`, through a `DeclModifierList`.
+    auto ctor_in = [&](const Node& n) -> const Node* {
+        if (is_ctor(n)) return &n;
+        if (n.kind != NodeKind::DeclModifierList) return nullptr;
+        for (const auto& mc : n.children)
+            if (mc && is_ctor(*mc)) return mc.get();
+        return nullptr;
+    };
+    const Node* ctor = nullptr;
+    const Node* tparams = nullptr;
+    if (member.kind == NodeKind::TemplateDecl) {
+        for (const auto& tc : member.children) {
+            if (!tc) continue;
+            if (tc->kind == NodeKind::TemplateParamList) tparams = tc.get();
+            else if (const Node* c = ctor_in(*tc)) ctor = c;
+        }
+        if (!ctor) return false;
+    } else {
+        ctor = ctor_in(member);
+        if (!ctor) return false;
+        bool abbreviated = false;
+        for (const auto& part : ctor->children) {
+            if (part && part->kind == NodeKind::ParamList
+                && has_placeholder_parameters(*part)) {
+                abbreviated = true;
+                break;
+            }
+        }
+        if (!abbreviated) return false;
+    }
+    if (ctor_out) *ctor_out = ctor;
+    if (tparams_out) *tparams_out = tparams;
+    return true;
+}
+
 bool class_declares_ctor_template(const Class* cls) {
     if (!cls || !cls->ast_back) return false;
     const Node* class_body = nullptr;
@@ -277,19 +318,8 @@ bool class_declares_ctor_template(const Class* cls) {
         if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
     }
     if (!class_body) return false;
-    auto is_ctor = [](const Node& n) {
-        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
-    };
     for (const auto& member : class_body->children) {
-        if (!member || member->kind != NodeKind::TemplateDecl) continue;
-        for (const auto& tc : member->children) {
-            if (!tc) continue;
-            if (is_ctor(*tc)) return true;
-            if (tc->kind != NodeKind::DeclModifierList) continue;
-            for (const auto& mc : tc->children) {
-                if (mc && is_ctor(*mc)) return true;
-            }
-        }
+        if (member && member_is_ctor_template(*member)) return true;
     }
     return false;
 }
@@ -1303,6 +1333,21 @@ bool class_is_base_of(const Class* base, const Class* derived) {
     return class_has_base(derived, base);
 }
 
+// [over.match.funcs.general]/9 — contract in callable_select.h.
+bool inherited_ctor_excluded_for_one_argument(const Class* base,
+                                              const Class* derived,
+                                              TypePtr first_param) {
+    if (!first_param || first_param->kind != TypeKind::Reference) {
+        return false;
+    }
+    const TypePtr pt = first_param->pointee;
+    const Class* p = pt && pt->kind == TypeKind::Struct
+        ? pt->class_def : nullptr;
+    if (!p) return false;
+    return (p == base || class_is_base_of(base, p))
+        && (p == derived || class_is_base_of(p, derived));
+}
+
 // #2631 review r1 — does the single clause `x` (of type `et`) provably
 // initialise aggregate `p`? [dcl.init.aggr]/3-4: the first element (the
 // first base, else the first member) is copy-initialised from `x`. The
@@ -2098,8 +2143,8 @@ static bool udc_binds_nonconst_lvalue_ref(const UdcRefBinding& u,
 // #2283 — the cv-qualifiers the declared referent of `fn`'s reference
 // parameter at `param_idx` carries, as a two-bit set (1 = const,
 // 2 = volatile), or -1 when the parameter is no reference or its
-// declaration is unreadable.
-static int declared_referent_cv(const Function& fn, std::size_t param_idx) {
+// declaration is unreadable. Declared in callable_select.h (#1116).
+int declared_referent_cv(const Function& fn, std::size_t param_idx) {
     const std::size_t k = param_idx + 1;
     if (k >= fn.params.size() || !fn.params[k] || !fn.params[k]->type
         || fn.params[k]->type->kind != TypeKind::Reference) {
@@ -2252,6 +2297,11 @@ static bool special_ctor_may_be_missing(const Class* cls,
     const Function* move = nullptr;
     for (const Function* m : cls->methods) {
         if (!m || !m->is_constructor || m->owning_class != cls) continue;
+        // #1116 — [class.copy.ctor]/1, /3: a specialization of a
+        // constructor TEMPLATE is never a copy or move constructor, so an
+        // instance `V(V&)` [U = V] filed by an earlier pick does not stand
+        // in for the implicit `V(const V&)`, which is still declared.
+        if (m->is_template_instance) continue;
         if (!ctor_accepts_arity(*m, 1) || m->params.size() < 2 || !m->params[1]
             || !m->params[1]->type) {
             continue;
@@ -2420,9 +2470,31 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
     // [over.ics.rank]/3.3 tie-break below.
     struct Scored { Function* fn; int sum; std::vector<int> per_arg; };
     std::vector<Scored> viable;
+    // #2930 — [over.ics.rank]/4.4.4 (and /4 ranks): for ONE argument of
+    // `cls` or of a class derived from it, the implicitly declared copy /
+    // move constructor binds `const cls&` / `cls&&` to it — an identity
+    // or the nearest base — so it beats every constructor whose parameter
+    // is (a reference to) a PROPER base of `cls`, a farther derived-to-
+    // base conversion. That candidate has no `Function` when the
+    // synthesis kept none (a trivial one), so the scorer below would
+    // crown `D(const B&)` for `D e(d)`. Drop such candidates here; when
+    // nothing is left the caller's copy route — the implicit constructor
+    // itself — decides.
+    const bool implicit_copy_missing =
+        special_ctor_may_be_missing(cls, arg_types);
     for (Function* m : cls->methods) {
         if (!m->is_constructor) continue;
         if (m->owning_class != cls) continue;
+        if (implicit_copy_missing && m->params.size() >= 2 && m->params[1]
+            && m->params[1]->type) {
+            TypePtr pt = m->params[1]->type;
+            if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+            if (pt && pt->kind == TypeKind::Struct && pt->class_def
+                && pt->class_def != cls
+                && class_has_base(cls, pt->class_def)) {
+                continue;
+            }
+        }
         // #1062 — [over.match.copy]/1: in a copy-initialisation
         // context an `explicit` constructor is not a candidate at all.
         if (!allow_explicit && m->is_explicit) continue;
@@ -3788,14 +3860,8 @@ std::optional<std::size_t> unhidden_subobject_count(
     return n;
 }
 
-// True when EVERY subobject of `target` inside `from` is a base
-// subobject of some hider's subobject — i.e. `target`'s declarations
-// are hidden along every path ([class.member.lookup]/2), so dropping
-// the candidate is correct. False when at least one `target`
-// subobject is reachable without passing through a hider: that
-// declaration merges into the lookup set and the call is genuinely
-// ambiguous (#515). Route-budget overflow answers true, keeping the
-// pre-#515 dominance behaviour rather than inventing an ambiguity.
+}  // namespace
+
 // How many member using-declarations in `cls`'s body name `name`
 // (`using Base::f;`). Each such declaration merges one base's
 // overload set into the derived class's ([namespace.udecl]/14), so
@@ -3818,7 +3884,7 @@ std::optional<std::size_t> unhidden_subobject_count(
 // empty entry as "unknown base" and not narrow on it.
 std::size_t count_member_using_decls(
     const Class* cls, std::string_view name,
-    std::vector<std::string_view>* out_quals = nullptr) {
+    std::vector<std::string_view>* out_quals) {
     if (!cls || !cls->ast_back) return 0;
     const ::Node* body = nullptr;
     for (const auto& ch : cls->ast_back->children) {
@@ -3838,13 +3904,17 @@ std::size_t count_member_using_decls(
         if (!qual || !nm) continue;
         // `using A::operator();` — the leaf is an OperatorName, not a
         // NameRef, and carries its identity in `punct_id` (empty
-        // `text`). Only the call operator is spelled here; the other
-        // operators reach this lookup under their own IR names and
-        // none of them can be the target of the callable-object
-        // dispatch this probe serves. #609.
+        // `text`). Two operators are spelled here: the call operator,
+        // for the callable-object dispatch this probe serves (#609),
+        // and `operator=`, which a base reaches the derived class's
+        // assignment lookup only through ([class.copy.assign]/8,
+        // [namespace.udecl]/4).
         if (nm->kind == NodeKind::OperatorName) {
-            if (nm->punct_id != PunctuatorId::LeftParen) continue;
-            if (name != "operator()") continue;
+            const bool call_op = nm->punct_id == PunctuatorId::LeftParen
+                && name == "operator()";
+            const bool assign_op = nm->punct_id == PunctuatorId::Assign
+                && name == "operator=";
+            if (!call_op && !assign_op) continue;
             ++hits;
             if (out_quals) {
                 out_quals->push_back(
@@ -3868,6 +3938,16 @@ std::size_t count_member_using_decls(
     return hits;
 }
 
+namespace {
+
+// True when EVERY subobject of `target` inside `from` is a base
+// subobject of some hider's subobject — i.e. `target`'s declarations
+// are hidden along every path ([class.member.lookup]/2), so dropping
+// the candidate is correct. False when at least one `target`
+// subobject is reachable without passing through a hider: that
+// declaration merges into the lookup set and the call is genuinely
+// ambiguous (#515). Route-budget overflow answers true, keeping the
+// pre-#515 dominance behaviour rather than inventing an ambiguity.
 bool owner_hidden_on_all_paths(const Class* from, const Class* target,
                                const std::vector<const Class*>& hiders) {
     const std::optional<std::size_t> n =

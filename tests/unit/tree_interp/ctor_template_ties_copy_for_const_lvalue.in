@@ -1,0 +1,50 @@
+// #2179 — a forwarding `M(U&&)` deduces `U = const M&` from a const lvalue,
+// the same binding as the implicit `M(const M&)`; [over.match.best]/2.4
+// crowns the non-template. Also through an alias that hides the `const`,
+// for a class template, and for `T&` and by-value templates, which never
+// beat the copy constructor for a const lvalue. A non-const lvalue still
+// takes the template (/3.2.6).
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    template <class U> M(U&&) : v(900) {}
+};
+using CM = const M;
+template<class T> struct W { T v; W(T x) : v(x) {} template<class U> W(U&&) : v(900) {} };
+struct R { int v; R(int x) : v(x) {} R(const R& o) : v(o.v + 10) {} template<class U> R(U&) : v(900) {} };
+struct P { int v; P(int x) : v(x) {} template<class U> P(U) : v(900) {} };
+int main() {
+    const M cm(6);
+    M a(cm);
+    if (a.v != 6) return 50;
+    M* p = new M(cm);
+    const int pv = p->v;
+    delete p;
+    if (pv != 6) return 51;
+    M c = cm;
+    if (c.v != 6) return 52;
+    CM am(7);
+    M d(am);
+    if (d.v != 7) return 53;
+    M t(7);
+    M e(t);
+    if (e.v != 900) return 54;
+    const W<int> cw(2);
+    W<int> w(cw);
+    if (w.v != 2) return 55;
+    W<int> w2(w);
+    if (w2.v != 900) return 56;
+    const R cr(3);
+    R r(cr);
+    if (r.v != 13) return 57;
+    R r2(r);
+    if (r2.v != 900) return 58;
+    P p1(4);
+    P p2(p1);
+    if (p2.v != 4) return 59;
+    P p3 = p1;
+    if (p3.v != 4) return 60;
+    M f{cm};
+    if (f.v != 6) return 61;
+    return 42;
+}

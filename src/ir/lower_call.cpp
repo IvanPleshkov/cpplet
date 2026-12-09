@@ -833,8 +833,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 if (arg_t && arg_t->kind == TypeKind::Reference) {
                     arg_t = arg_t->pointee;
                 }
+                // #2930 — or a class DERIVED from it (`new D(e)`, `E : D`):
+                // D's implicit copy / move binds e's D subobject, and
+                // with no `Function` for it the pick is null; the funnel
+                // slices.
                 if (arg_t && arg_t->kind == TypeKind::Struct
-                    && arg_t->class_def == cls) {
+                    && arg_t->class_def
+                    && (arg_t->class_def == cls
+                        || (!ctor && callable_select::class_is_base_of(
+                                         cls, arg_t->class_def)))) {
                     // #602: peel a Reference-typed RVALUE arg
                     // through Deref before the copy — see the
                     // heap-new implicit-copy twin below.
@@ -967,6 +974,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 needs_conversion = ctor != nullptr;
             }
             if (ok && ctor) {
+                // #2940 — the selected constructor's access.
+                report_inaccessible_ctor_pick(n, *ctor, cls);
                 if (callable_select::is_deleted_function(ctor)) {   // #1337 landing (see the heap twin)
                     report_deleted_ctor_pick(n, *ctor);
                     if (!lowering_error_defers()) {
@@ -975,7 +984,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                                   + ": call to a deleted constructor");
                     }
                 }
-                report_inaccessible_ctor_pick(n, *ctor);   // #2940
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
                 out->class_ref = cls;
@@ -1584,8 +1592,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 if (arg_t && arg_t->kind == TypeKind::Reference) {
                     arg_t = arg_t->pointee;
                 }
+                // #2930 — or a class DERIVED from it (`new D(e)`, `E : D`):
+                // D's implicit copy / move binds e's D subobject, and
+                // with no `Function` for it the pick is null; the funnel
+                // slices.
                 if (arg_t && arg_t->kind == TypeKind::Struct
-                    && arg_t->class_def == cls) {
+                    && arg_t->class_def
+                    && (arg_t->class_def == cls
+                        || (!ctor && callable_select::class_is_base_of(
+                                         cls, arg_t->class_def)))) {
                     // #602: a Reference-typed RVALUE arg (`new T(
                     // static_cast<T&&>(x))` — the cast lowers to
                     // AddrOf) is an ADDRESS that to_rvalue passes
@@ -1656,6 +1671,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 report_no_viable_ctor(cls, arg_irs, arg_asts, n);
             }
             if (ctor) {
+                // #2940 — the selected constructor's access.
+                report_inaccessible_ctor_pick(n, *ctor, cls);
                 // #1337 landing — a DELETED constructor is never called:
                 // with the implicit copy/move constructors now RECORDED
                 // as deleted (a body-less Function), this arm would hand
@@ -1676,7 +1693,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                                   + ": call to a deleted constructor");
                     }
                 }
-                report_inaccessible_ctor_pick(n, *ctor);   // #2940
                 out->int_value = 3;       // class-with-ctor marker
                 out->callee = ctor;
                 build_deferred_brace_args(arg_irs, arg_asts, *ctor);
@@ -1798,6 +1814,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 && !callable_select::is_explicitly_defaulted(dctor)
                 && !(dctor->ast_back && dctor->ast_back == pointee->class_def->ast_back);
             if (empty_init && !user_provided) out->bool_value = true;
+            report_inaccessible_ctor_pick(n, *dctor, pointee->class_def);   // #2940
             if (callable_select::is_deleted_function(dctor)) {   // #1337 landing (see above)
                 report_deleted_ctor_pick(n, *dctor);
                 if (!lowering_error_defers()) {
@@ -1806,7 +1823,6 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                               + ": call to a deleted constructor");
                 }
             }
-            report_inaccessible_ctor_pick(n, *dctor);   // #2940
             out->int_value = 3;   // class-with-ctor marker, zero args
             out->callee = dctor;
             // #2300 T7d-2a — a default constructor whose parameters all
@@ -2163,7 +2179,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 ctor = nullptr;
             }
             if (ctor && current_fn_) {
-                report_inaccessible_ctor_pick(n, *ctor);   // #2940
+                report_inaccessible_ctor_pick(n, *ctor, cls_type->class_def);   // #2940
                 build_deferred_brace_args(arg_irs, arg_asts, *ctor);
                 // #630 — this slot backs a materialised temporary
                 // (`f(T(41))`), not a named local: `is_temp` is what
@@ -5844,6 +5860,21 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                && probe_t->kind == TypeKind::Reference && probe_t->pointee
                && probe_t->pointee->kind == TypeKind::Struct) {
         pick_probe_t = probe_t->pointee;
+    } else if (cat == InitCategory::AsWritten && probe_t
+               && probe_t->kind == TypeKind::Struct
+               && deduce_src.kind != NodeKind::InitList) {
+        // #2930 — a class PRVALUE (`d = X{}`, `f(mk())`) lowers to the
+        // same bare `Struct` type an lvalue does, so the probe above
+        // read it as an lvalue and crowned `D(const X&)` over `D(X&&)`,
+        // which [over.ics.rank]/3.2.3 orders the other way. Ask the one
+        // syntactic classifier the var-decl ctor pick uses (#592): it
+        // promotes a non-lvalue, non-const argument to the `&&` probe
+        // and leaves every other one as it is. `member_proof_of` is
+        // [expr.ref]/6's datum (#1129): a member of a prvalue
+        // (`mkh().x`) is an xvalue only when the lowered access proves
+        // a plain data member.
+        pick_probe_t = ctor_pick_arg_type(deduce_src, probe_t,
+                                          member_proof_of(arg.get()));
     }
     // refbind S5 (#2275) — the [dcl.init.ref]/5 veto on the one
     // argument. Not under the probe: the probe's answer stays the
@@ -6367,11 +6398,19 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         }
         return false;
     }
-    // #2940 — the converting constructor selected for a copy-
-    // initialisation (`D b = 4;`, `return x;`, `d = x;`) is checked for
-    // access. A call ARGUMENT (`callee`) is judged before conversion by
-    // `implicit_conversion_access_error` (#2368).
-    if (!callee) report_inaccessible_ctor_pick(src, *ctor);
+    // #2930 — [class.access]/4 + [over.match]/3: the converting
+    // constructor this conversion selected must be accessible where the
+    // conversion happens (`d = b` through a private `D(const B&)` is
+    // ill-formed). An argument of a call (`callee`) is vetted at the
+    // call site by `implicit_conversion_access_error`; every other route
+    // through here — an assignment's right operand, a copy-initialised
+    // variable, a returned operand — asks the shared #2940 check. The
+    // conversion is still built, so the tree stays well-formed for the
+    // lowering gate that rejects the program.
+    if (!callee) {
+        report_inaccessible_ctor_pick(src, *ctor, class_t->class_def,
+                                      "selected implicit conversion is inaccessible");
+    }
 
     // #630 — dies with the full-expression, but this builder does not
     // register it: the caller (`own_class_prvalue`) decides, so the
@@ -7139,6 +7178,10 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // argument; its code is the default argument's unit.
         UnitScope defarg_unit(*this, UnitKey::default_arg(callee, static_cast<int>(k)),
                               /*edge=*/true);
+        // #2940 — access in the default argument is the declaring
+        // function's ([dcl.fct.default]/5), not this caller's.
+        AccessContextScope defarg_access(
+            *this, callee->ast_back ? st_.scope_for(callee->ast_back) : nullptr);
         IrNodePtr lowered = init_ast.kind == NodeKind::InitList
             ? build_brace_list_for_param(init_ast, p_type) : nullptr;
         if (!lowered) lowered = lower_expr(init_ast);

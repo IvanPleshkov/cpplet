@@ -1,0 +1,29 @@
+// #2940 — [class.access]/4 + [over.match]/3: a private constructor
+// selected by overload resolution is ill-formed on every route that
+// creates a complete object outside the class. Each line below used to
+// run `D`'s private constructor.
+struct X { int v = 7; };
+class D {
+    D(int i) : v(i) {}
+    D(const X& x) : v(x.v) {}
+public:
+    int v;
+};
+D global_d(1);                          // namespace-scope object
+struct H {
+    D nsdmi{2};                         // default member initializer
+    D by_paren;
+    D by_brace;
+    H() : by_paren(3), by_brace{4} {}   // member mem-initializers
+};
+int main() {
+    X x;
+    D a(5);                             // direct-initialisation
+    D b(x);                             // ... from another class
+    D c = x;                            // copy-initialisation from a class
+    D e{6};                             // direct-list-initialisation
+    int f = D(7).v;                     // functional cast
+    D* p = new D(8);                    // new-expression
+    D arr[1] = {D(9)};                  // array element
+    return a.v + b.v + c.v + e.v + f + p->v + arr[0].v;
+}

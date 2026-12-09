@@ -1,0 +1,13 @@
+// `d = 3` where D's base declares `operator=(int)` and D's only
+// constructor from int is `explicit`. The base operator is hidden by
+// D's implicit copy / move assignments ([class.copy.assign]/8), and
+// their `const D&` / `D&&` parameter is copy-initialised from `3`
+// ([over.best.ics]/4, [over.match.copy]/1.1), where an explicit
+// constructor is not a candidate. No viable `operator=`: ill-formed.
+struct B { int m = 0; B& operator=(int) { m = 99; return *this; } };
+struct D : B { int k = 0; D() = default; explicit D(int x) { k = x; } };
+int main() {
+    D d;
+    d = 3;
+    return 42;
+}

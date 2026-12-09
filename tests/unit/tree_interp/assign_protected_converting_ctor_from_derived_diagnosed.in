@@ -1,0 +1,13 @@
+// `d = b` inside a member of G : D converts b through D's PROTECTED
+// converting constructor to make a standalone D. [class.protected]/1:
+// the object created is a D, not a G, so G's member gains no access a
+// non-member lacks; only D's own members and friends (and a base-subobject
+// mem-initializer) reach a protected constructor. Ill-formed.
+struct B { int m = 0; };
+struct D : B { protected: D(const B&) {} public: int k = 0; D() = default; };
+struct G : D { int go(const B& b) { D d; d = b; return d.k; } };
+int main() {
+    G g;
+    B b;
+    return g.go(b) + 42;
+}

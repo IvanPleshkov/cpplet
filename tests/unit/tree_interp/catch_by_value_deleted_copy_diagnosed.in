@@ -1,0 +1,11 @@
+// #2800 — a by-value handler `catch (M m)` copy-initialises `m` from an
+// LVALUE designating the exception object ([except.handle]/15), so the
+// copy constructor that lvalue selects must be usable; `M(const M&) =
+// delete` makes the handler ill-formed (clang: "call to deleted
+// constructor of 'M'"). The `return m;` inside it is fine on its own:
+// the handler's variable is implicitly movable ([class.copy.elision]/3)
+// and `M(M&&)` takes it. cpplet used to trap at run time on that return
+// ("no callable copy constructor") and never looked at the handler.
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; M(M&& o) : v(o.v) {} };
+M g() { try { throw M(42); } catch (M m) { return m; } return M(0); }
+int main() { return g().v; }

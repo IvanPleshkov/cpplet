@@ -695,7 +695,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         return select_init_ctor(target, arg_types, arg_irs, *holder, src,
                                 ConvInit::Direct,
-                                /*forwarding_tiebreak=*/true);
+                                /*forwarding_tiebreak=*/true,
+                                // Base/delegating mem-initializers have
+                                // their own semantic access check; the
+                                // complete-object rule rejects valid
+                                // protected base construction (#2940).
+                                /*check_access=*/false);
     };
     // A name designates one of `cls`'s own (non-inherited) fields.
     // `cls->fields` is the FLATTENED table, so the `field_origin`
@@ -1077,12 +1082,30 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // call. A class with a delegating constructor has a
             // declared constructor, so `direct_init_reaches_conversion_fn`
             // holds for braces too.
+            //
+            // #2930 — and the same store when the one argument is
+            // already a `cls` (or of a class derived from it): the
+            // delegation then targets `cls`'s copy / move constructor,
+            // which has no `Function` when it is the implicit trivial
+            // one, so `pick_constructor` returns null instead of a
+            // converting `cls(const B&)` to a farther base.
+            TypePtr deleg_at = arg_types.size() == 1 ? arg_types[0] : nullptr;
+            if (deleg_at && deleg_at->kind == TypeKind::Reference) {
+                deleg_at = deleg_at->pointee;
+            }
+            const bool deleg_copy = deleg_at
+                && deleg_at->kind == TypeKind::Struct && deleg_at->class_def
+                && (deleg_at->class_def == cls
+                    || callable_select::class_is_base_of(
+                           cls, deleg_at->class_def));
             if (!target && arg_irs.size() == 1 && arg_irs[0]
                 && arg_asts.size() == 1 && arg_asts[0]
-                && direct_init_reaches_conversion_fn(cls, *delegating_mi)
-                && convert_via_source_conversion_fn(
-                       arg_irs[0], module_->types.struct_of(cls),
-                       *delegating_mi, ConvInit::Direct, arg_asts[0])) {
+                && (deleg_copy
+                    || (direct_init_reaches_conversion_fn(cls, *delegating_mi)
+                        && convert_via_source_conversion_fn(
+                               arg_irs[0], module_->types.struct_of(cls),
+                               *delegating_mi, ConvInit::Direct,
+                               arg_asts[0])))) {
                 TypePtr self_t = module_->types.struct_of(cls);
                 IrNodePtr rhs =
                     own_into(std::move(arg_irs[0]), self_t, *arg_asts[0],
@@ -1847,7 +1870,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             fa->field_index = field_idx;
             fa->type = field_type;
             fa->children.push_back(std::move(deref));
-            if (emit_member_ctor_call(*block, field_cls, *fa, args_n)) {
+            if (emit_member_ctor_call(*block, field_cls, *fa, args_n,
+                                      /*check_access=*/true)) {
                 continue;
             }
             // An AGGREGATE member (`Agg ag{1, 2}` with no ctor): the
@@ -1904,7 +1928,6 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                             /*forwarding_tiebreak=*/true);
             }
             Function* fctor = mem_pick.ctor;
-            if (fctor) report_inaccessible_ctor_pick(*c, *fctor);   // #2940
             // Templated-ctor fallback — when no concrete ctor matches,
             // try the picker against the field class's ctor templates.
             // Required for the canonical
@@ -2069,8 +2092,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             if (arg_irs.size() == 1) {
                 TypePtr at = arg_types[0];
                 if (at && at->kind == TypeKind::Reference) at = at->pointee;
+                // #2930 — or of a class DERIVED from it: `: d(e)` with `e`
+                // an `E : D` is D's copy / move constructor binding its
+                // `const D&` / `D&&` to e's D subobject ([dcl.init.ref]
+                // /5.1), and when that constructor is the implicit one
+                // there is no `Function` to pick (`pick_constructor_by_
+                // types` returns null rather than a converting `D(const
+                // B&)` to a farther base). The funnel below slices.
                 const bool same_class = at && at->kind == TypeKind::Struct
-                    && at->class_def == field_cls;
+                    && at->class_def
+                    && (at->class_def == field_cls
+                        || callable_select::class_is_base_of(
+                               field_cls, at->class_def));
                 // #1978 — the mem-initializer twin of #1488's declaration
                 // leg (`build_class_ctor_call_block`): `: m(e)` with `e`
                 // of an UNRELATED class and no constructor of `M`
@@ -2226,8 +2259,15 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (value_init_scalar) {
             rhs = zero_init_const(field_type, args_n);
         } else if (field_type && field_type->kind == TypeKind::Reference) {
+            // #2889 — a parenthesised mem-initializer `r(e)` is DIRECT-
+            // initialisation ([class.base.init]/7), where an `explicit`
+            // conversion function is a candidate ([over.match.ref]/1.1);
+            // a braced `r{e}` is list-initialisation, whose /3.11 prvalue
+            // is COPY-list-initialised (bind_ref's `init_ctx`).
             rhs = bind_ref(lower_expr(init_expr), field_type, init_expr,
-                           RefBind::Initialise, spelled_field_type(cls, field_idx));
+                           RefBind::Initialise, spelled_field_type(cls, field_idx),
+                           args_n.kind == NodeKind::ArgList ? ConvInit::Direct
+                                                            : ConvInit::Copy);
         } else {
             // #2160 — a CLASS initialiser of a scalar member (`W(const
             // S& s) : v(s)` with `S::operator long()`) is converted

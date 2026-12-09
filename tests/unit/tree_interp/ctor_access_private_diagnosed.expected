@@ -1,12 +1,12 @@
 <unknown>:28:26: error: calling a private constructor of class 'D'
-<unknown>:10:19: error: calling a private constructor of class 'D'
-<unknown>:11:16: error: calling a private constructor of class 'D'
+<unknown>:10:19: error: selected implicit conversion is inaccessible
+<unknown>:11:16: error: selected implicit conversion is inaccessible
 <unknown>:14:23: error: calling a private constructor of class 'D'
 <unknown>:18:5: error: calling a private constructor of class 'D'
-<unknown>:19:5: error: calling a private constructor of class 'D'
+<unknown>:19:5: error: selected implicit conversion is inaccessible
 <unknown>:20:5: error: calling a private constructor of class 'D'
-<unknown>:22:5: error: calling a private constructor of class 'D'
-<unknown>:23:5: error: calling a private constructor of class 'D'
+<unknown>:22:5: error: selected implicit conversion is inaccessible
+<unknown>:23:5: error: selected implicit conversion is inaccessible
 <unknown>:24:5: error: calling a private constructor of class 'D'
 <unknown>:25:13: error: calling a private constructor of class 'D'
 <unknown>:26:12: error: calling a private constructor of class 'D'

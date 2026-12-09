@@ -1,0 +1,128 @@
+// #2654 — [over.ics.rank]/4.4.3-4.4.6: of two derived-to-base
+// conversions of the same argument, the one to the class NEARER the
+// argument's class is the better conversion sequence — by pointer
+// (/4.4.3 `D*` -> `Mid*` over `D*` -> `B*`), by reference and by value
+// (/4.4.4 `D` -> `Mid&` over `D` -> `B&`), and for pointers to members
+// the other way round (/4.4.5, [conv.mem]: `int B::*` -> `int Mid::*`
+// over `int B::*` -> `int D::*`). The rule applies before the
+// rvalue-reference and cv tie-breakers of /3.2.3 and /3.2.6, which compare
+// two bindings to ONE type; it holds for free functions, member
+// operators, constructors and the type traits that ask which one is
+// selected ([meta.unary.prop]).
+struct B { int b = 0; };
+struct Mid : B {};
+struct D : Mid {};
+
+int q(B*) { return 1; }
+int q(Mid*) { return 2; }
+int h(const B&) { return 1; }
+int h(const Mid&) { return 2; }
+int g(Mid&) { return 1; }
+int g(B&) { return 2; }
+int v(B) { return 1; }
+int v(Mid) { return 2; }
+int hc(const B&) { return 1; }
+int hc(Mid&) { return 2; }
+int f(B&&) { return 1; }
+int f(const Mid&) { return 2; }
+int r(const B&) { return 1; }
+int r(Mid&&) { return 2; }
+int k(B&) { return 1; }
+int k(const Mid&) { return 2; }
+int p(const B*) { return 1; }
+int p(Mid*) { return 2; }
+int s(volatile Mid*) { return 1; }
+int s(B*) { return 2; }
+
+struct BB { int x = 0; };
+struct MM : BB {};
+struct DD : MM {};
+int pm(int MM::*) { return 1; }
+int pm(int DD::*) { return 2; }
+
+struct R {
+    int k = 0;
+    R& operator=(const B&) { k = 1; return *this; }
+    R& operator=(const Mid&) { k = 2; return *this; }
+};
+int operator+(const B&, int) { return 1; }
+int operator+(const Mid&, int) { return 2; }
+
+struct C {
+    int k;
+    C(B*) : k(1) {}
+    C(Mid*) : k(2) {}
+};
+
+template <class T> int t(T*, B*) { return 1; }
+template <class T> int t(T*, Mid*) { return 2; }
+
+// Two unrelated bases are indistinguishable at that argument (#1465);
+// another argument still decides ([over.match.best]/2.1).
+struct B1 {};
+struct B2 {};
+struct DB : B1, B2 {};
+int w(const B1&, int) { return 1; }
+int w(B2&, long) { return 2; }
+// ...and when /4.4 distinguishes nothing, /3.2.3 still applies: an
+// rvalue reference bound to an rvalue beats an lvalue reference.
+int u(const B1&) { return 1; }
+int u(B2&&) { return 2; }
+struct SU { int g(const B1&) & { return 1; } int g(B2&&) & { return 2; } };
+struct CU { CU(const B1&) noexcept(false) {} CU(B2&&) noexcept {} };
+struct AU { AU& operator=(const B1&) noexcept(false) { return *this; }
+            AU& operator=(B2&&) noexcept { return *this; } };
+
+// The traits see the same selection.
+struct X { X(const B&) noexcept; X(const Mid&) noexcept(false); };
+struct Z { Z(B*) noexcept; Z(Mid*) noexcept(false); };
+struct RA { RA& operator=(B*) noexcept; RA& operator=(Mid*) noexcept(false); };
+
+int main() {
+    D d;
+    R a;
+    a = d;
+    if (a.k != 2) return 50;
+    if (q(&d) != 2) return 51;
+    if (h(d) != 2) return 52;
+    if (g(d) != 1) return 53;
+    if (v(d) != 2) return 54;
+    if (hc(d) != 2) return 55;   // nearer wins although it drops no cv
+    const D cd;
+    if (h(cd) != 2) return 56;
+    if (f(D{}) != 2) return 57;   // /4.4.4 before /3.2.3
+    if (r(D{}) != 2) return 58;
+    if (k(d) != 2) return 59;
+    if (p(&d) != 2) return 60;
+    if (s(&d) != 1) return 61;
+    if (pm(&BB::x) != 1) return 62;   // /4.4.5: the nearer class is MM
+    if (d + 1 != 2) return 63;
+    if (C(&d).k != 2) return 64;
+    int i = 0;
+    if (t(&i, &d) != 2) return 65;
+    if (__is_nothrow_constructible(X, D&)) return 66;
+    if (!__is_nothrow_constructible(X, B&)) return 67;
+    if (__is_nothrow_constructible(Z, D*)) return 68;
+    if (!__is_nothrow_constructible(Z, B*)) return 69;
+    if (__is_nothrow_assignable(RA&, D*)) return 70;
+    if (!__is_nothrow_assignable(RA&, B*)) return 71;
+    DB db;
+    if (w(db, 1) != 1) return 72;
+    if (u(DB()) != 2) return 73;
+    if (u(static_cast<DB&&>(db)) != 2) return 74;
+    SU su;
+    if (su.g(DB()) != 2) return 75;
+    if (!__is_nothrow_constructible(CU, DB)) return 76;
+    if (!__is_nothrow_assignable(AU&, DB)) return 77;
+    // A conditional of two prvalues, or of an lvalue and a prvalue, is a
+    // prvalue ([expr.cond]/7), two xvalues of one type an xvalue (/4), and
+    // a builtin comma has its right operand's category ([expr.comma]/1).
+    const bool c = w(db, 1) == 1;
+    DB db2;
+    if (u(c ? DB() : DB()) != 2) return 78;
+    if (u(c ? db : DB()) != 2) return 79;
+    if (u(c ? static_cast<DB&&>(db) : static_cast<DB&&>(db2)) != 2) return 80;
+    if (u((0, DB())) != 2) return 81;
+    if (u(c ? db : db2) != 1) return 82;   // an lvalue: `B2&&` is not viable
+    return 42;
+}

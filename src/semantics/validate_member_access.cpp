@@ -942,11 +942,57 @@ bool selected_member_provably_inaccessible(SymbolTable& st, const Node& access,
         || level == Declaration::Access::Protected;
 }
 
+namespace {
+// [class.protected]/1 for a CONSTRUCTOR: the object it creates is a
+// `cls`, never an object of a class derived from the context, so a
+// derived class's member gains nothing over any other function — a
+// protected constructor is reachable only from `cls`'s own members (and
+// the classes nested in it), from its friends, and as a base-subobject
+// mem-initializer, which never asks this question. So the context is
+// unprivileged unless a class scope on its chain (or on a closure's
+// `lambda_enclosing` edge) is `cls` itself. One-sided like
+// `unprivileged_context`: a class with any friend is not judged, and a
+// class scope whose owner is unknown or spelled like `cls` (a template
+// instance next to its primary) counts as `cls`.
+bool ctor_context_unprivileged(const Declaration* cls, const Scope* from,
+                               int depth = 0) {
+    if (!cls || !cls->ast_node || depth > 16
+        || class_has_any_friend(*cls->ast_node)) return false;
+    for (const Scope* s = from; s; s = s->parent) {
+        if (s->kind == ScopeKind::Class
+            && (!s->owning_decl || s->owning_decl == cls
+                || s->owning_decl->name == cls->name)) return false;
+        // A closure written outside any block (a static data member's
+        // initializer, a default member initializer, a default argument)
+        // has no `lambda_enclosing` edge back to the class it was written
+        // in: its context is unknown, so it is not judged.
+        if (s->kind == ScopeKind::Class && !s->lambda_enclosing
+            && s->owning_decl->ast_node
+            && s->owning_decl->ast_node->lambda_pointer_conversion
+                   != LambdaPointerConversion::NotClosure) return false;
+        if (s->lambda_enclosing
+            && !ctor_context_unprivileged(cls, s->lambda_enclosing, depth + 1))
+            return false;
+    }
+    return true;
+}
+
+bool declares_constructor(const Declaration& member) {
+    const Node* n = member.ast_node;
+    if (n && n->kind == NodeKind::TemplateDecl) n = template_wrapped_decl(*n);
+    return n && (n->kind == NodeKind::CtorDef || n->kind == NodeKind::CtorDecl);
+}
+}  // namespace
+
 bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from) {
     const Scope* owner = member.owning_scope;
     while (owner && owner->kind == ScopeKind::TemplateParams) owner = owner->parent;
-    if (!owner || owner->kind != ScopeKind::Class || !unprivileged_context(owner->owning_decl, from))
+    if (!owner || owner->kind != ScopeKind::Class) return false;
+    if (declares_constructor(member)) {
+        if (!ctor_context_unprivileged(owner->owning_decl, from)) return false;
+    } else if (!unprivileged_context(owner->owning_decl, from)) {
         return false;
+    }
     // Inherited constructors retain the access of the base constructor,
     // independent of the access of the using-declaration.
     return member.access == Declaration::Access::Private || member.access == Declaration::Access::Protected;
