@@ -784,7 +784,25 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
     for (std::size_t i = 0; i < elems.size(); ++i) {
         TypePtr pt = param_type(i);
         IrNodePtr ir;
-        if (elems[i]->kind == NodeKind::InitList) {
+        if (elems[i]->kind == NodeKind::InitList && pt
+            && pt->kind == TypeKind::Reference) {
+            // #2914 — a nested brace element at a REFERENCE parameter
+            // (`R(const P&)` from `return {{3, 4}};`) list-initialises
+            // a temporary of the referenced type ([dcl.init.list]/3.10)
+            // that the parameter binds: the brace-list-at-a-parameter
+            // builder the call route (`f({3, 4})`) and the deferred
+            // ctor arguments (`R r{{3, 4}}`) use. `pass_arg` below
+            // binds it. `lower_aggregate_element`'s reference arm is
+            // for a reference MEMBER, which binds the element itself
+            // and has no target type to build a list against. A list
+            // that builder declines (`{5}` at a `const int&`) keeps
+            // that arm.
+            ir = build_brace_list_for_param(*elems[i], pt);
+            if (!ir) {
+                ir = lower_aggregate_element(
+                    *elems[i], pt, spelled_param_type(ctor, i + 1));
+            }
+        } else if (elems[i]->kind == NodeKind::InitList) {
             // A NESTED brace element is the one shape plain
             // `lower_expr` cannot lower — it needs the destination
             // type in hand (#272). That is what routing here was for.
