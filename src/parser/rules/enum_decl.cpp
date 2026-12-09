@@ -237,6 +237,18 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         scoped = true;
         ++cur;
     }
+    // [dcl.enum]/1 — `enum-key attribute-specifier-seq(opt)
+    // enum-head-name(opt)`: `enum [[maybe_unused]] E { A };`. The
+    // attributes are dropped, as class-decl drops a class-head's; left
+    // in place they stopped the match, and the enumerators were never
+    // declared (#2885). The prefold `[[…]]` group is an AttributeList
+    // only once the main fixpoint folded it, so the skeleton's
+    // before-compose paths still decline here and the fold happens
+    // later, as for any enum whose body is not ready yet.
+    while (peek(p, cur) && peek(p, cur)->kind == NodeKind::AttributeList) {
+        ++cur;
+    }
+    const std::size_t head_name_pos = cur;
     std::size_t name_idx = SIZE_MAX;
     const Node* maybe_name = peek(p, cur);
     // #2239 — `enum class C::E : int { … };`: the out-of-line definition
@@ -353,7 +365,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         put(std::move(tn));
         if (head_name) {
             p.children.insert(p.children.begin()
-                                  + static_cast<std::ptrdiff_t>(i) + 1,
+                                  + static_cast<std::ptrdiff_t>(head_name_pos),
                               std::move(head_name));
         }
         *deferred = true;

@@ -1,0 +1,43 @@
+// #2885 — an attribute-specifier-seq between the enum-key and the
+// enumeration's name ([dcl.enum]/1: `enum-head: enum-key
+// attribute-specifier-seq(opt) enum-head-name(opt) enum-base(opt)`)
+// used to stop the enum-specifier from folding, so its enumerators were
+// never declared ("use of undeclared identifier 'AT'").
+enum [[maybe_unused]] AttE { AT = 12 };
+enum class [[maybe_unused]] AttC { X = 3, Y };
+enum [[maybe_unused]] [[maybe_unused]] Two : unsigned char { P = 7 };
+enum class [[maybe_unused]] Opaque : int;
+enum class Opaque : int { Q = 9 };
+enum [[maybe_unused]] { Anon = 5 };
+enum [[maybe_unused]] { AnonV = 6 } anon_v = AnonV;
+enum [[maybe_unused]] Named { NV = 8 } named_v = NV;
+enum Plain { Z = 1 };   // the attribute-less spelling is unchanged
+
+struct S {
+    enum [[maybe_unused]] In { I1 = 20, I2 };
+    enum class [[maybe_unused]] InC : short { J = 30 };
+};
+
+int local() {
+    enum [[maybe_unused]] Local { L = 40 };
+    enum class [[maybe_unused]] LocalC { M = 41 };
+    return L + static_cast<int>(LocalC::M);
+}
+
+int main() {
+    if (AT != 12) return 50;
+    if (static_cast<int>(AttC::Y) != 4) return 51;
+    if (P != 7 || sizeof(Two) != 1) return 52;
+    if (static_cast<int>(Opaque::Q) != 9) return 53;
+    if (Anon != 5) return 54;
+    if (anon_v != 6) return 55;
+    if (named_v != 8) return 56;
+    if (S::I2 != 21) return 57;
+    if (static_cast<int>(S::InC::J) != 30 || sizeof(S::InC) != sizeof(short))
+        return 58;
+    if (local() != 81) return 59;
+    AttE e = AT;
+    if (e != 12) return 60;
+    if (Z != 1) return 61;
+    return 42;
+}
