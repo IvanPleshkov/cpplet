@@ -1578,6 +1578,15 @@ private:
                                    const Function& ctor);
     IrNodePtr build_brace_list_for_param(const Node& list,
                                          TypePtr param_full);
+    // #2933 — [dcl.init.list]/3.10: a reference to a NON-CLASS type `U`
+    // list-initialised from ONE element of a class type (never
+    // reference-related to `U`) binds a temporary `U` copy-list-
+    // initialised from the element, not the glvalue a conversion
+    // function returns. `elem` is the element as already lowered; on
+    // true it holds that `U` prvalue, for the caller's `bind_ref` /
+    // `pass_arg` to materialise. False leaves `elem` untouched.
+    bool list_init_ref_via_temporary(IrNodePtr& elem, const Node& list,
+                                     TypePtr ref_t, const Node* ref_type_ast);
 
     // Walk every dtor body and append `Call(member_dtor, &this->field)`
     // for each class-typed field, in reverse declaration order. Runs

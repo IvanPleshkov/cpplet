@@ -1,0 +1,47 @@
+// #2933 — [dcl.init.list]/3.10: a reference to a non-class type `U`
+// list-initialised from ONE element of a class type binds a temporary
+// `U` copy-list-initialised from the element (the conversion function's
+// result is READ into it), not the lvalue `operator U&()` returns. The
+// unbraced spelling and a reference-related element bind directly
+// ([dcl.init.ref]/5.1, [dcl.init.list]/3.9).
+struct W { int v = 1; operator int&() { return v; } };
+struct V { int v = 4; operator int() const { return v; } };
+struct PW { int* p; operator int*&() { return p; } };
+struct B { int v = 0; };
+struct D : B {};
+
+int f(const int& r, W& w) { w.v = 9; return r; }
+
+int main() {
+    W w;
+    const int& r = {w};
+    w.v = 7;
+    if (r != 1) return 50;
+    W w2;
+    if (f({w2}, w2) != 1) return 51;
+    const int& s = w;                 // no braces: binds w.v itself
+    w.v = 5;
+    if (s != 5) return 52;
+    W w4;
+    const long& l = {w4};
+    w4.v = 3;
+    if (l != 1) return 53;
+    V v;
+    const int& rv = {v};
+    v.v = 9;
+    if (rv != 4) return 54;
+    int x = 0;
+    PW pw{&x};
+    int* const& pr = {pw};
+    pw.p = nullptr;
+    if (pr != &x) return 55;
+    int i = 1;
+    const int& ri = {i};              // reference-related: binds i
+    i = 5;
+    if (ri != 5) return 56;
+    D d;
+    const B& rb = {d};                // derived class: binds the base
+    d.v = 3;
+    if (rb.v != 3) return 57;
+    return 42;
+}

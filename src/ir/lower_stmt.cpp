@@ -5438,10 +5438,17 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 (init_kind == NodeKind::ParenExpr
                  || init_kind == NodeKind::InitList)
                     ? ConvInit::Direct : ConvInit::Copy;
-            init = apply_user_conversion(std::move(init),
-                                         v_ptr->type, n, vd_ctx,
-                                         n.children[2].get(),
-                                         /*dst_decl=*/&n);
+            // #2933 — `const int& r = {w};` binds a temporary
+            // list-initialised from `w` ([dcl.init.list]/3.10), never the
+            // lvalue `W::operator int&()` returns.
+            if (!list_init_ref_via_temporary(init, *n.children[2],
+                                             v_ptr->type,
+                                             spelled_decl_type(&n))) {
+                init = apply_user_conversion(std::move(init),
+                                             v_ptr->type, n, vd_ctx,
+                                             n.children[2].get(),
+                                             /*dst_decl=*/&n);
+            }
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
             // #2934 — a reference to a SCALAR initialised from a class

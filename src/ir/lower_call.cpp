@@ -6626,6 +6626,65 @@ IrNodePtr Lowerer::build_brace_list_for_param(const Node& list,
     return nullptr;
 }
 
+// #2933 — declared in lower_internal.h. [dcl.init.list]/3.9 binds a
+// reference DIRECTLY to a lone element only when the referenced type is
+// reference-related to the element's; otherwise /3.10 makes a prvalue of
+// the referenced type, copy-list-initialised from the list, and binds
+// the reference to that temporary. A lone element of CLASS type against
+// a reference to a NON-class type is always the second case: the
+// conversion function runs and its result is READ into the temporary,
+// so `const int& r = {w};` with `W::operator int&()` does not alias
+// `w.v` (unlike `const int& r = w;`, [dcl.init.ref]/5.1.2). The class
+// destination (a copy constructor reached through the conversion) is
+// not handled here. An lvalue reference to a provably non-const type
+// cannot bind the temporary (ill-formed) and keeps its old lowering.
+bool Lowerer::list_init_ref_via_temporary(IrNodePtr& elem, const Node& list,
+                                          TypePtr ref_t,
+                                          const Node* ref_type_ast) {
+    if (!elem || list.kind != NodeKind::InitList) return false;
+    if (!ref_t || ref_t->kind != TypeKind::Reference || !ref_t->pointee)
+        return false;
+    std::size_t live = 0;
+    const Node* only = nullptr;
+    for (const auto& c : list.children) {
+        if (!c) continue;
+        ++live;
+        only = c.get();
+    }
+    if (live != 1 || !only || only->kind == NodeKind::InitList
+        || only->kind == NodeKind::DesignatedInit)
+        return false;
+    const TypePtr u = ref_t->pointee;
+    switch (u->kind) {
+        case TypeKind::Int:
+        case TypeKind::Float:
+        case TypeKind::Bool:
+        case TypeKind::Pointer:
+            break;
+        default:
+            return false;
+    }
+    TypePtr e = elem->type;
+    if (e && e->kind == TypeKind::Reference) e = e->pointee;
+    if (!e || e->kind != TypeKind::Struct || !e->class_def) return false;
+    if (!ref_t->ref_is_rvalue
+        && declared_reference_constness(ref_type_ast) == RefConst::NonConst)
+        return false;
+    IrNodePtr conv = apply_user_conversion(std::move(elem), u, *only,
+                                           ConvInit::Copy, only);
+    TypePtr ct = conv ? conv->type : nullptr;
+    if (ct && ct->kind == TypeKind::Reference) ct = ct->pointee;
+    if (!ct || ct->kind == TypeKind::Struct) {
+        elem = std::move(conv);
+        return false;
+    }
+    // A VALUE of `U` (a reference-returning conversion's read relabelled
+    // to the referent), so `bind_ref` materialises it.
+    elem = promote_integral_if_needed(
+        u, referent_value(to_rvalue(std::move(conv))), *only);
+    return true;
+}
+
 // #2124 r4 — declared in lower_internal.h. ONE reader for every
 // indirect callee kind: the member-pointer operand of `.*` / `->*`
 // through `member_pointer_type_of` (the reader the #611 call arm
@@ -6910,7 +6969,14 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // Reference params are left alone: binding a `const U&` to
         // a converted temp needs lifetime handling `bind_ref`
         // doesn't do yet.
-        if (!ref_type && pt) {
+        if (ref_type && a->kind == NodeKind::InitList
+            && list_init_ref_via_temporary(
+                   lowered, *a, ref_type,
+                   callee ? spelled_param_type(callee, pidx) : nullptr)) {
+            // #2933 — `f({w})` at a `const int&` parameter binds a
+            // temporary ([dcl.init.list]/3.10); `pass_arg` materialises
+            // the prvalue below.
+        } else if (!ref_type && pt) {
             // #2124 r3 — the callee's ParamDecl is the declared
             // destination a conversion template deduces T from. r4: an
             // INDIRECT call (`fp(s)`, `(x.*pm)(s)`, a deduced callable)
