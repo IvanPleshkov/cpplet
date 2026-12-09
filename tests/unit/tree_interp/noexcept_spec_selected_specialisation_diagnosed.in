@@ -1,0 +1,16 @@
+// #2944 — [except.spec]/13: the exception specification of a function
+// template specialisation is instantiated when it is needed, and it is
+// needed when a call selects that specialisation. `f(1)` selects
+// `f<int>`, whose `noexcept(T::value)` names `int::value`: ill-formed,
+// diagnosed once per specialisation however often it is called — in a
+// lambda's body as anywhere else.
+template<class T> void f(T) noexcept(T::value) {}
+template<class T> void h(T, int) noexcept(T::value && true) {}
+template<class T> void q(T) noexcept(T::value) {}
+int main() {
+    f(1);
+    f(2);
+    h(2.0, 1);
+    [] { q('c'); }();
+    return 42;
+}

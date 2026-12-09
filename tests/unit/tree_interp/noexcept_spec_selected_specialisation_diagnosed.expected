@@ -1,0 +1,3 @@
+<unknown>:9:38: error: type 'char' cannot be used prior to '::' because it has no members
+<unknown>:7:38: error: type 'int' cannot be used prior to '::' because it has no members
+<unknown>:8:43: error: type 'double' cannot be used prior to '::' because it has no members

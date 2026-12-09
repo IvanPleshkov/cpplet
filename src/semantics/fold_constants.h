@@ -339,6 +339,16 @@ void stamp_exception_specs(Node& root, SymbolTable& st);
 void validate_noexcept_conditions(const Node& root, Diagnostics& diag,
                                   const target::TargetInfo& ti);
 
+// #2944 — [except.spec]/13: the exception specification of the
+// specialisation a call selects is instantiated, so one that is
+// ill-formed for it is an error. One-sided: a call (outside every
+// template) whose name is pinned to the ONE function of that name in
+// the translation unit, a function template with a still-dependent
+// condition, its arguments deduced or written; reported when the
+// substituted condition qualifies a name by a fundamental type
+// (`T::value` with T = int).
+void validate_selected_exception_specs(const Node& root, Diagnostics& diag, SymbolTable& st);
+
 // The NoexceptSpec child of a function-like node, or null.
 const Node* exception_spec_of(const Node& fn);
 

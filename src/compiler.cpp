@@ -1524,6 +1524,8 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("stamp_exception_specs", semantics::stamp_exception_specs(*root, st));
     STEP("validate_noexcept_conditions",
          semantics::validate_noexcept_conditions(*root, diagnostics_, st.target_info()));
+    STEP("validate_selected_exception_specs",
+         semantics::validate_selected_exception_specs(*root, diagnostics_, st));
 
     // ---- INST: variable-template + intrinsic fold, CTAD, instantiation ------
     // --dump-resolved-ast intentionally runs a REDUCED instantiation phase:

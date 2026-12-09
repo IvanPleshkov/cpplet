@@ -1,0 +1,37 @@
+// #2944 — the exception specification of a specialisation that no call
+// selects is never instantiated ([except.spec]/13), so an ill-formed
+// one is not an error: a non-template overload that wins, a template
+// called only with classes that have the member, a template body never
+// instantiated for `int`, generic lambdas and an abbreviated template
+// whose `auto` parameter is no type, a variable declared `auto`. And
+// `int::value` inside a requires-expression is no error at all: it only
+// makes the requirement false.
+struct Yes { static constexpr bool value = true; };
+struct No { static constexpr bool value = false; };
+template<class T> void f(T) noexcept(T::value) {}
+void g(int) {}
+template<class T> void g(T) noexcept(T::value) {}
+template<class T> void unused(T) noexcept(T::value) {}
+template<class T> void wrap(T t) { f(t); }
+template<class T> void r(T) noexcept(requires { T::value; }) {}
+void take(auto x) { f(x); }
+int main() {
+    f(Yes{});
+    f(No{});
+    g(1);
+    wrap(Yes{});
+    r(1);
+    if (noexcept(r(1))) return 50;
+    auto l = [](auto x) { f(x); };
+    auto m = [](const auto& x) { f(x); };
+    auto n = []<class U>(U x) { f(x); };
+    l(Yes{});
+    m(No{});
+    n(Yes{});
+    take(No{});
+    auto a = Yes{};
+    f(a);
+    decltype(auto) d = No{};
+    f(d);
+    return 42;
+}

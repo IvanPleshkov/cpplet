@@ -25,6 +25,7 @@
 #include <exception>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -2482,8 +2483,8 @@ const Node* object_template_args(const Node& callee, std::string_view class_name
 
 // The condition of the specialisation ONE call selects, with every
 // template parameter it names bound ([except.spec]/13 instantiates it
-// for that specialisation), evaluated in the template's scope — never
-// the primary's condition:
+// for that specialisation) — never the primary's condition;
+// decide_for_call evaluates it in the template's scope:
 //  - a member of a class template binds the CLASS's parameters to the
 //    arguments the call names it by: the callee `C<A…>(…)` of a
 //    constructor call, or the object of `obj.m(…)`;
@@ -2493,12 +2494,16 @@ const Node* object_template_args(const Node& callee, std::string_view class_name
 //    looked up from `call_scope`. A constructor callee's written
 //    arguments are the class's, never the constructor template's
 //    (#2943: `B<int>('c')` is `B<int>::B<char>`).
-// nullopt for anything else (packs, defaults, a deduction that fails).
-std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
-                                    const Scope* call_scope, SymbolTable& st) {
+// Null for anything else (packs, defaults, a deduction that fails). A
+// substitution that produced an ill-formed qualified name (`int::value`)
+// is null too, unless `ill_formed` asks for it: then the tree is returned
+// and the flag set (#2944).
+NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
+                              const Scope* call_scope, SymbolTable& st,
+                              bool* ill_formed = nullptr) {
     const Node* spec = exception_spec_of(*d.fn);
-    if (!spec || spec->children.empty() || !spec->children[0]) return std::nullopt;
-    if (!d.class_params && !d.template_params) return std::nullopt;
+    if (!spec || spec->children.empty() || !spec->children[0]) return nullptr;
+    if (!d.class_params && !d.template_params) return nullptr;
     const Node& callee = *call.children[0];
     const bool is_ctor = d.fn->kind == NodeKind::CtorDecl || d.fn->kind == NodeKind::CtorDef;
     const Node* written = callee_template_args(callee);
@@ -2507,15 +2512,15 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
     if (d.class_params) {
         const Node* class_args = is_ctor ? written : object_template_args(callee, d.class_name);
         if (!class_args || !bind_written_args(*d.class_params, *class_args, mapping)) {
-            return std::nullopt;
+            return nullptr;
         }
     }
     if (d.template_params) {
         if (written && !is_ctor) {
-            if (!bind_written_args(*d.template_params, *written, mapping)) return std::nullopt;
+            if (!bind_written_args(*d.template_params, *written, mapping)) return nullptr;
         } else {
             if (!d.template_decl || call.children.size() < 2 || !call.children[1]
-                || call.children[1]->kind != NodeKind::ArgList) return std::nullopt;
+                || call.children[1]->kind != NodeKind::ArgList) return nullptr;
             // [temp.deduct.call]/4: a parameter that names no deducible
             // parameter of THIS template (a class template's `T` in
             // `template<class U> D(T, U)`) takes no part in deduction.
@@ -2523,13 +2528,24 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
             if (!deduce_template_args(*d.template_decl, *call.children[1], st,
                                       call_scope ? call_scope : &st.root(), mapping, packs,
                                       owned, /*ignore_non_deduced_params=*/true)) {
-                return std::nullopt;
+                return nullptr;
             }
         }
     }
     SubstitutionResult sub = substitute(*spec->children[0], mapping, st.target_info());
-    if (!sub.ok || !sub.tree) return std::nullopt;
-    return evaluate_exception_condition(*sub.tree, st, d.scope);
+    if (!sub.tree) return nullptr;
+    if (!sub.ok) {
+        if (!ill_formed) return nullptr;
+        *ill_formed = true;
+    }
+    return std::move(sub.tree);
+}
+
+std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
+                                    const Scope* call_scope, SymbolTable& st) {
+    const NodePtr condition = substituted_condition(d, call, call_scope, st);
+    if (!condition) return std::nullopt;
+    return evaluate_exception_condition(*condition, st, d.scope);
 }
 
 // What evaluating an operand may do, as far as the index can tell.
@@ -2942,6 +2958,97 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
 
 void fold_noexcept_operator(Node& root, const target::TargetInfo& ti) {
     run_noexcept_folds(root, ti, nullptr, false);
+}
+
+namespace {
+
+// #2944 — a qualified name whose qualifier a substitution made a
+// fundamental type (`T::value` with T = int): never well-formed — except
+// inside a requires-expression, where it only makes the requirement false.
+// A placeholder is no fundamental type: deduction from the parameter of a
+// generic lambda binds `T` to its `auto`, which is no specialisation.
+bool fundamental_keyword(KeywordId kw) {
+    switch (kw) {
+    case KeywordId::Void: case KeywordId::Bool: case KeywordId::Char:
+    case KeywordId::Char8T: case KeywordId::Char16T: case KeywordId::Char32T:
+    case KeywordId::WCharT: case KeywordId::Short: case KeywordId::Int:
+    case KeywordId::Long: case KeywordId::Float: case KeywordId::Double:
+    case KeywordId::Signed: case KeywordId::Unsigned:
+        return true;
+    default:
+        return false;
+    }
+}
+
+const Node* builtin_qualifier(const Node& n) {
+    if (n.kind == NodeKind::RequiresExpr) return nullptr;
+    if (n.kind == NodeKind::QualifiedName && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::BuiltinType
+        && fundamental_keyword(n.children[0]->keyword_id)) return &n;
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        if (const Node* q = builtin_qualifier(*c)) return q;
+    }
+    return nullptr;
+}
+
+std::string builtin_spelling(KeywordId kw, std::uint8_t mods);
+
+void check_selected_specs(const Node& n, const NoexceptIndex& index, SymbolTable& st,
+                          const Scope* scope, Diagnostics& diag,
+                          std::set<std::pair<const Node*, std::string>>& reported) {
+    // A lambda's body is checked in its closure class's `operator()` —
+    // and only there, because a generic lambda's operator() is a template
+    // while the LambdaExpr still spells its parameter `auto`.
+    if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr
+        || n.kind == NodeKind::LambdaExpr) return;
+    if (const Scope* s = st.scope_for(&n)) scope = s;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]) {
+        const Node& callee = *n.children[0];
+        const Node* head = callee.kind == NodeKind::TemplateId && !callee.children.empty()
+            ? callee.children[0].get() : &callee;
+        const auto* decls = head && head->kind == NodeKind::NameRef
+            && !index.names_variable(head->text) ? index.lookup(head->text) : nullptr;
+        // Only the ONE function of that name in the translation unit, a
+        // function template the call's name is pinned to: then the call
+        // selects its specialisation, and [except.spec]/13 needs (so
+        // instantiates) its exception specification.
+        const Declaration* pinned = head ? head->resolved_decl : nullptr;
+        if (decls && decls->size() == 1 && pinned && pinned->kind == DeclKind::Function) {
+            const IndexedDecl& d = decls->front();
+            const Node* spec = exception_spec_of(*d.fn);
+            if (d.template_decl && !d.class_params && spec
+                && spec->keyword_id == KeywordId::Invalid
+                && (pinned->ast_node == d.fn || pinned->ast_node == d.template_decl)) {
+                bool ill_formed = false;
+                const NodePtr cond = substituted_condition(d, n, scope, st, &ill_formed);
+                if (cond && ill_formed) {
+                    if (const Node* q = builtin_qualifier(*cond)) {
+                        const Node& type = *q->children[0];
+                        std::string spelled = builtin_spelling(type.keyword_id, type.type_modifiers);
+                        if (reported.insert({d.fn, spelled}).second) {
+                            DiagnosticLocation at;
+                            at.line = static_cast<std::uint32_t>(q->start_loc.line);
+                            at.column = static_cast<std::uint32_t>(q->start_loc.column);
+                            diag.error(at, "type '" + spelled
+                                + "' cannot be used prior to '::' because it has no members");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c) check_selected_specs(*c, index, st, scope, diag, reported);
+    }
+}
+
+}  // namespace
+
+void validate_selected_exception_specs(const Node& root, Diagnostics& diag, SymbolTable& st) {
+    const NoexceptIndex index(root, &st);
+    std::set<std::pair<const Node*, std::string>> reported;
+    check_selected_specs(root, index, st, &st.root(), diag, reported);
 }
 
 void validate_noexcept_conditions(const Node& n, Diagnostics& diag,
