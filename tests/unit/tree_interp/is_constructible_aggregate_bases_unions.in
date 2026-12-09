@@ -1,0 +1,48 @@
+// #2915 — parenthesised aggregate initialisation in `__is_constructible`
+// ([dcl.init.general]/16.6.2.2): more initialisers than elements is
+// ill-formed. The elements of a class aggregate are its direct bases
+// followed by its direct non-static data members ([dcl.init.aggr]/2),
+// and an explicitly initialised union has exactly one, its first member
+// ([dcl.init.aggr]/19). The arity bound was checked only for an
+// aggregate with neither a base nor a union key.
+struct B { int x; };
+struct D : B { int y; };
+struct E : B {};
+union U { int x; double y; };
+union UP { int* p; long l; };
+struct B2 { int z; };
+struct M : B, B2 { int w; };
+struct C { C(int) {} };
+struct DC : C { int k; };
+struct W { U u; int k; };
+
+int main() {
+    // The issue's rows.
+    if (__is_constructible(D, B, int, int)) return 50;
+    if (!__is_constructible(D, B, int)) return 51;
+    if (__is_constructible(U, int, int)) return 52;
+    if (!__is_constructible(U, int)) return 53;
+    if (__is_constructible(E, B, int)) return 54;
+    if (!__is_constructible(E, B)) return 55;
+    // A union element is its FIRST member.
+    if (__is_constructible(UP, long)) return 56;
+    if (!__is_constructible(UP, int*)) return 57;
+    if (!__is_constructible(U, double)) return 58;   // converts to int
+    if (!__is_constructible(U)) return 59;
+    // Two bases, then one member.
+    if (!__is_constructible(M, B, B2, int)) return 60;
+    if (!__is_constructible(M, B, B2)) return 61;
+    if (__is_constructible(M, B, B2, int, int)) return 62;
+    if (__is_constructible(M, B, int, int)) return 63;  // int is no B2
+    // A base element is copy-initialised: a converting constructor
+    // counts; a base with no default constructor must be initialised.
+    if (!__is_constructible(DC, int, int)) return 64;
+    if (!__is_constructible(DC, C)) return 65;
+    if (__is_constructible(DC, int*)) return 66;
+    if (!__is_constructible(D, D)) return 67;          // the copy
+    if (__is_constructible(D, int, int)) return 68;    // int is no B
+    // An aggregate holding a union member (already right).
+    if (!__is_constructible(W, U, int)) return 69;
+    if (__is_constructible(W, U, int, int)) return 70;
+    return 42;
+}

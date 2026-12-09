@@ -20320,17 +20320,68 @@ bool probe_construct(const Node& target_type,
         // argument per direct element, without brace elision. Reuse the
         // shared field walk and conversion ranking for plain aggregates.
         if (!semantics::is_aggregate_class(cls_decl)) return false;
+        // Aggregate initialisation from a parenthesised list is a
+        // DIRECT-initialisation ([dcl.init.general]/16.6.2.2); a
+        // copy-initialisation from a non-class source (a base element
+        // below, #2915) has only converting constructors (/16.6.3).
+        if (copy_init) return false;
         const Node* body = semantics::class_body_of(cls_decl);
-        if (!body || !cls_decl->bases.empty()
-            || body->keyword_id == KeywordId::Union) return true;
-        const auto fields = semantics::own_data_members(cls_decl, st);
-        if (arg_types.size() > fields.size()) return false;
+        if (!body) return true;
+        // #2915 — the elements are the direct bases in declaration
+        // order, then the direct non-static data members
+        // ([dcl.init.aggr]/2), and an explicitly initialised union has
+        // one, its first member (/19): more initialisers than that is
+        // ill-formed ([dcl.init.general]/16.6.2.2). A base element is
+        // copy-initialised from its initialiser, or value-initialised.
+        // A base the class head does not spell as one plain type (a pack
+        // expansion) keeps the old answer, with no bound.
+        std::vector<const Node*> base_types;
+        bool bases_read = cls_decl->ast_node != nullptr;
+        auto add_base = [&](const Node& spec) {
+            if (spec.is_pack || spec.children.empty() || !spec.children[0]) {
+                bases_read = false;
+                return;
+            }
+            base_types.push_back(spec.children[0].get());
+        };
+        if (cls_decl->ast_node) {
+            for (const auto& c : cls_decl->ast_node->children) {
+                if (!c) continue;
+                if (c->kind == NodeKind::BaseSpec) add_base(*c);
+                if (c->kind != NodeKind::BaseSpecList) continue;
+                for (const auto& b : c->children) {
+                    if (b && b->kind == NodeKind::BaseSpec) add_base(*b);
+                }
+            }
+        }
+        if (!bases_read || base_types.size() != cls_decl->bases.size()) {
+            return true;
+        }
+        auto fields = semantics::own_data_members(cls_decl, st);
+        if (body->keyword_id == KeywordId::Union && fields.size() > 1) {
+            fields.resize(1);
+        }
+        const std::size_t nb = base_types.size();
+        if (arg_types.size() > nb + fields.size()) return false;
+        const Scope* head_scope = cls_decl->owning_scope ? cls_decl->owning_scope : scope;
+        for (std::size_t i = 0; i < nb; ++i) {
+            std::vector<const Node*> init;
+            if (i < arg_types.size()) {
+                if (!arg_types[i]) return false;
+                init.push_back(arg_types[i]);
+            }
+            if (!probe_construct(*base_types[i], init, st, head_scope,
+                                 require_trivial, require_nothrow,
+                                 /*copy_init=*/!init.empty(), nullptr, undecided))
+                return false;
+        }
         for (std::size_t i = 0; i < fields.size(); ++i) {
             const Node* field = fields[i]->ast_node;
             if (!field || field->children.empty() || !field->children[0])
                 return false;
             const Node& ft = *field->children[0];
-            if (i >= arg_types.size()) {
+            const std::size_t a = nb + i;
+            if (a >= arg_types.size()) {
                 if (field->children.size() >= 3) continue; // NSDMI
                 if (probe_ref_shape(ft).is_ref) return false;
                 if (!probe_construct(ft, {}, st, fields[i]->owning_scope,
@@ -20338,11 +20389,11 @@ bool probe_construct(const Node& target_type,
                     return false;
                 continue;
             }
-            if (!arg_types[i]) return false;
-            const ProbeRefShape shape = probe_ref_shape(*arg_types[i]);
+            if (!arg_types[a]) return false;
+            const ProbeRefShape shape = probe_ref_shape(*arg_types[a]);
             const refbind::Category category = shape.is_ref && !shape.is_rvalue_ref
                 ? refbind::Category::LValue : refbind::Category::XValue;
-            if (conversion_rank(*arg_types[i], ft, st, scope,
+            if (conversion_rank(*arg_types[a], ft, st, scope,
                                 fields[i]->owning_scope, true, category)
                     == kRankIncompat) return false;
         }
