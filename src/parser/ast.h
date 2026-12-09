@@ -1046,8 +1046,13 @@ void stamp_tu_index(Node& root, std::uint32_t index);
 // A failed implicit operator-> chain is diagnosed when its body is used.
 // The semantic pass must not reject an eagerly materialized unused member.
 enum class ArrowChainError : std::uint8_t { None, Cycle, Limit };
+// `Unavailable` — the lambda has a lambda-capture (a capture-default or a
+// capture-list entry); `ExplicitObjectNoCapture` (#2904) — it has none,
+// but an explicit object parameter takes the conversion away all the
+// same. [expr.prim.lambda.closure]/13 asks the capture question alone.
 enum class LambdaPointerConversion : std::uint8_t {
-    NotClosure, Available, Unavailable, DependentCapturePack
+    NotClosure, Available, Unavailable, DependentCapturePack,
+    ExplicitObjectNoCapture
 };
 
 // The out-of-line part of a floating literal's payload (`TokenFloatLit`,

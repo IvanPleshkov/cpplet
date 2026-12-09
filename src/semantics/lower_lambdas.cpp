@@ -52,11 +52,12 @@ LambdaPointerConversion classify_lambda_pointer_conversion(const Node& lambda) {
     const Node& captures = *lambda.children[0];
     if (captures.punct_id == PunctuatorId::Assign
         || captures.punct_id == PunctuatorId::Amp) return Result::Unavailable;
+    bool explicit_object = false;
     for (const auto& child : lambda.children) {
         if (!child || child->kind != NodeKind::ParamList) continue;
         for (const auto& param : child->children) {
             if (param && param->kind == NodeKind::ParamDecl
-                && param->keyword_id == KeywordId::This) return Result::Unavailable;
+                && param->keyword_id == KeywordId::This) explicit_object = true;
         }
     }
     bool pack = false;
@@ -72,7 +73,26 @@ LambdaPointerConversion classify_lambda_pointer_conversion(const Node& lambda) {
         if (capture->children.empty() && capture->keyword_id != KeywordId::This) continue;
         return Result::Unavailable;
     }
+    // A pack beside an explicit object parameter keeps the old answer.
+    if (explicit_object) {
+        return pack ? Result::Unavailable : Result::ExplicitObjectNoCapture;
+    }
     return pack ? Result::DependentCapturePack : Result::Available;
+}
+
+bool closure_has_lambda_capture(const Node& cls, bool has_fields) {
+    switch (cls.lambda_pointer_conversion) {
+        case LambdaPointerConversion::Unavailable: return true;
+        case LambdaPointerConversion::Available:
+        case LambdaPointerConversion::ExplicitObjectNoCapture: return false;
+        // A pack capture: its instance captured something exactly when
+        // it holds a field (`closure_has_function_pointer_conversion`
+        // reads it the same way). An unstamped closure class keeps the
+        // pre-#2904 field reading.
+        case LambdaPointerConversion::DependentCapturePack:
+        case LambdaPointerConversion::NotClosure: return has_fields;
+    }
+    return has_fields;
 }
 
 namespace {

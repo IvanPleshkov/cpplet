@@ -1,0 +1,18 @@
+// #2904 — [expr.prim.lambda.closure]/13: the closure type of a lambda
+// with a lambda-capture has no default constructor and a deleted copy
+// assignment operator. A capture-default IS a lambda-capture
+// ([expr.prim.lambda.capture]/1), whether or not anything is captured;
+// cpplet read "has captures" off the closure's capture FIELDS, so an
+// `[=]` / `[&]` lambda that uses nothing was assignable and
+// default-constructible. clang rejects each of the four uses below.
+int main() {
+    auto c = [=] { return 0; };
+    auto r = [&] { return 0; };
+    auto c2 = c;
+    c2 = c;
+    auto r2 = r;
+    r2 = static_cast<decltype(r)&&>(r);
+    decltype(c) d;
+    decltype(r) e;
+    return 42;
+}

@@ -5821,8 +5821,11 @@ private:
         }
         // #2183 — every conversion consumer shares the same negative proof.
         // Keep reporting here, where eager instance-body errors are deferred.
-        if (cls->ast_back && cls->ast_back->lambda_pointer_conversion
-                == LambdaPointerConversion::Unavailable) {
+        if (cls->ast_back
+            && (cls->ast_back->lambda_pointer_conversion
+                    == LambdaPointerConversion::Unavailable
+                || cls->ast_back->lambda_pointer_conversion
+                    == LambdaPointerConversion::ExplicitObjectNoCapture)) {
             if (IrNodePtr rejected = closure_to_fn_ptr_arg(expr, dst, src)) {
                 return rejected;
             }

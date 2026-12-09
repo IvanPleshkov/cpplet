@@ -15,6 +15,7 @@
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
@@ -1272,15 +1273,17 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     }
     std::vector<DataMember> members;
     collect_data_members(*body, members);
-    // [expr.prim.lambda.closure]: a closure type with captures has a
-    // DELETED copy assignment operator and no move assignment operator;
-    // a captureless one has defaulted ones. The lowered class declares
-    // neither, so both implicit entries are refused here. A closure
-    // "has captures" when its class holds a capture field — the rule the
-    // lowering's implicit-member synthesis applies too
-    // (ir/lower_collect.cpp `capturing_closure`, which a USE reaches
-    // through ir/lower_operators.cpp `refuse_deleted_assign`).
-    if (cls->ast_node && is_closure_class_decl(*cls->ast_node) && !members.empty()) {
+    // [expr.prim.lambda.closure]/13: a closure type whose lambda has a
+    // lambda-capture has a DELETED copy assignment operator and no move
+    // assignment operator; one without has defaulted ones. The lowered
+    // class declares neither, so both implicit entries are refused here.
+    // "Has a lambda-capture" is the lambda's syntax (#2904: an `[=]` that
+    // captures nothing has one), the predicate the lowering's
+    // implicit-member synthesis asks too (ir/lower_collect.cpp
+    // `capturing_closure`, which a USE reaches through
+    // ir/lower_operators.cpp `refuse_deleted_assign`).
+    if (cls->ast_node && is_closure_class_decl(*cls->ast_node)
+        && closure_has_lambda_capture(*cls->ast_node, !members.empty())) {
         for (CopyOperation op : {CopyOperation::CopyAssign, CopyOperation::MoveAssign})
             for (auto& state : result.operations[index(op)])
                 if (!state.declared) state.eligible = false;

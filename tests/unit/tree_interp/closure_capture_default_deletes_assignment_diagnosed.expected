@@ -1,0 +1,4 @@
+<unknown>:12:5: error: use of deleted assignment operator of '__lambda_0': a closure type with captures has a deleted copy assignment operator
+<unknown>:14:5: error: use of deleted assignment operator of '__lambda_1': a closure type with captures has a deleted copy assignment operator
+<unknown>:15:5: error: call to deleted constructor '__lambda_0': a closure type with captures has no default constructor
+<unknown>:16:5: error: call to deleted constructor '__lambda_1': a closure type with captures has no default constructor

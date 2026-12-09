@@ -842,7 +842,8 @@ IrNodePtr Lowerer::closure_to_fn_ptr_arg(IrNodePtr& arg,
         || !source->class_def->ast_back) return nullptr;
     const auto availability =
         source->class_def->ast_back->lambda_pointer_conversion;
-    if (availability == LambdaPointerConversion::Unavailable) {
+    if (availability == LambdaPointerConversion::Unavailable
+        || availability == LambdaPointerConversion::ExplicitObjectNoCapture) {
         const std::string reason = "lambda has no conversion to a function pointer";
         report_lowering_error(diag_loc(src), reason);
         return placeholder(src, reason);

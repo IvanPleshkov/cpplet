@@ -63,6 +63,17 @@ std::unique_ptr<Node> wrap_call_operator_template(std::unique_ptr<Node> op,
 enum class LambdaPointerConversion : std::uint8_t;
 LambdaPointerConversion classify_lambda_pointer_conversion(const Node& lambda);
 
+// #2904 — [expr.prim.lambda.closure]/13: does the hoisted closure class
+// `cls` come from a lambda WITH a lambda-capture? Then it has no default
+// constructor and a deleted copy assignment operator. A capture-default
+// is a lambda-capture whether or not anything is captured, so the answer
+// is the syntax `lambda_pointer_conversion` preserves, never the capture
+// FIELDS (`[=] { return 0; }` has none). `has_fields` — the class holds
+// a capture field — decides only a pack capture and an unstamped class.
+// ONE predicate for the trait analysis (intrinsics.cpp
+// `copyability_state`) and the lowering's synthesis (lower_collect.cpp).
+bool closure_has_lambda_capture(const Node& cls, bool has_fields);
+
 // Shared cv rule for primary and per-instance call operators.
 bool lambda_call_operator_is_const(const Node& lambda);
 

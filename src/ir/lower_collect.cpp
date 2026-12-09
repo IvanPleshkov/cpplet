@@ -8,6 +8,7 @@
 #include "semantics/fold_constants.h"
 #include "semantics/intrinsics.h"
 #include "semantics/instantiate.h"
+#include "semantics/lower_lambdas.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
 
@@ -5051,8 +5052,10 @@ void Lowerer::synthesize_implicit_constructors() {
         // takes every arm below unchanged. Every closure — the primary
         // `__lambda_N` and the per-instance `__lambda_N_M` alike — is
         // reached by this one pass, so both get the same set.
-        const bool capturing_closure =
-            class_is_closure(c) && !c->fields.empty();
+        // #2904 — "with captures" is the lambda's SYNTAX, a lambda-capture
+        // ([=] / [&] capturing nothing included), not its field count.
+        const bool capturing_closure = class_is_closure(c)
+            && closure_has_lambda_capture(*c->ast_back, !c->fields.empty());
         // #2300 T7d-2a — every implicit special member of a DYNAMIC class
         // is a real Function, trivial or not: each construction of such
         // an object is then a constructor call (the one place T7d-2b's

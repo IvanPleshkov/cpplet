@@ -1,8 +1,8 @@
 (Module
   (Class __lambda_0
-    (Methods operator() ~__lambda_0))
+    (Methods operator() __lambda_0 operator= operator= ~__lambda_0))
   (Class __lambda_1
-    (Methods operator() ~__lambda_1))
+    (Methods operator() __lambda_1 operator= operator= ~__lambda_1))
   (Class SV
     (Field p (Pointer (Int char)))
     (Field n (Int int))
@@ -89,6 +89,28 @@
             (Call ~SV
               (UnaryOp AddrOf
                 (VarRef leaf))))))))
+  (Function __lambda_0::__lambda_0 deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_0))))
+  (Function __lambda_0::operator= deleted
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (Reference (Struct __lambda_0))))
+  (Function __lambda_0::operator= deleted
+    (Returns (Reference (Struct __lambda_0)))
+    (Param this (Pointer (Struct __lambda_0)))
+    (Param __other (RvalueReference (Struct __lambda_0))))
+  (Function __lambda_1::__lambda_1 deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct __lambda_1))))
+  (Function __lambda_1::operator= deleted
+    (Returns (Reference (Struct __lambda_1)))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Param __other (Reference (Struct __lambda_1))))
+  (Function __lambda_1::operator= deleted
+    (Returns (Reference (Struct __lambda_1)))
+    (Param this (Pointer (Struct __lambda_1)))
+    (Param __other (RvalueReference (Struct __lambda_1))))
   (Function __lambda_0::~__lambda_0
     (Returns (Void))
     (Param this (Pointer (Struct __lambda_0)))

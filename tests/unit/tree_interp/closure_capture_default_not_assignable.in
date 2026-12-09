@@ -1,0 +1,35 @@
+// #2904 — [expr.prim.lambda.closure]/13: a closure type has a deleted
+// copy assignment operator (and no move assignment, nor a default
+// constructor) exactly when its lambda has a lambda-capture. A
+// capture-default is one even when nothing is captured; an explicit
+// object parameter is not, although it takes the function-pointer
+// conversion away all the same (#2183 keeps the two facts apart now).
+// cpplet read the capture FIELDS: `[=] { return 0; }` was assignable.
+// clang++ -std=c++23: 42.
+int main() {
+    int v = 1;
+    auto c = [=] { return 0; };
+    auto r = [&] { return 0; };
+    auto n = [] { return 3; };
+    auto u = [=] { return v; };
+    auto e = [](this auto&& self) { return 7; };
+    if (__is_assignable(decltype(c)&, const decltype(c)&)) return 50;
+    if (__is_assignable(decltype(r)&, const decltype(r)&)) return 51;
+    if (__is_assignable(decltype(c)&, decltype(c)&&)) return 52;
+    if (!__is_assignable(decltype(n)&, const decltype(n)&)) return 53;
+    if (__is_assignable(decltype(u)&, const decltype(u)&)) return 54;
+    if (!__is_assignable(decltype(e)&, const decltype(e)&)) return 55;
+    if (!__is_assignable(decltype(e)&, decltype(e)&&)) return 56;
+    if (!__is_constructible(decltype(c), const decltype(c)&)) return 57;
+    if (!__is_constructible(decltype(r), decltype(r)&&)) return 58;
+    // The captureless closures keep their assignment and default
+    // constructor, the explicit-object one included.
+    auto n2 = n;
+    n2 = n;
+    auto e2 = e;
+    e2 = e;
+    decltype(e) e3;
+    decltype(n) n3;
+    if (n2() + n3() + e2() + e3() + c() + r() + u() != 21) return 59;
+    return 42;
+}
