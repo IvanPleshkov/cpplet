@@ -1,0 +1,60 @@
+// #2945 — a noexcept condition may call a constexpr function whose body
+// is more than one `return` ([dcl.constexpr]/3): local declarations,
+// assignments and compound assignments, `++` / `--`, `if` / `else`,
+// nested blocks with shadowing, an early `return` and recursion are all
+// part of the constant expression ([expr.const]/5), and each decides the
+// exception specification the noexcept operator and the nothrow traits
+// read.
+constexpr bool twice() { int n = 4; n *= 2; return n == 8; }
+constexpr bool steps(int n) {
+    n += 1;
+    ++n;
+    n--;
+    const int k = n * 2;
+    constexpr int z = 0;
+    if (k > 100) return false;
+    else n = k + z;
+    return n == 12;
+}
+constexpr bool wraps() { unsigned char c = 250; c += 10; return c == 4; }
+constexpr bool shadow() {
+    int x = 1;
+    {
+        int x = 5;
+        x += 1;
+        if (x != 6) return false;
+    }
+    return x == 1;
+}
+constexpr int sum(int n) {
+    if (n <= 0) return 0;
+    return n + sum(n - 1);
+}
+constexpr bool falls() { int n = 3; if (n == 3) { n = 7; } return n == 3; }
+
+struct A2 { A2(int) noexcept(twice()) {} };
+struct A3 { A3(int) noexcept(falls()) {} };
+void f1() noexcept(twice()) {}
+void f2() noexcept(steps(5)) {}
+void f3() noexcept(steps(6)) {}
+void f4() noexcept(wraps()) {}
+void f5() noexcept(shadow()) {}
+void f6() noexcept(sum(4) == 10) {}
+void f7() noexcept(falls()) {}
+
+int main() {
+    if (!noexcept(f1())) return 50;
+    if (!noexcept(f2())) return 51;
+    if (noexcept(f3())) return 52;
+    if (!noexcept(f4())) return 53;
+    if (!noexcept(f5())) return 54;
+    if (!noexcept(f6())) return 55;
+    if (noexcept(f7())) return 56;
+    if (!__is_nothrow_constructible(A2, int)) return 57;
+    if (__is_nothrow_constructible(A3, int)) return 58;
+    static_assert(twice() && steps(5) && !steps(6) && wraps() && shadow() && sum(4) == 10);
+    f1();
+    A2 a(1);
+    (void)a;
+    return 42;
+}

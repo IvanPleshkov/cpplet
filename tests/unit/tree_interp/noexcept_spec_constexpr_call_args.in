@@ -1,0 +1,50 @@
+// #2945 — [except.spec]/2: a noexcept condition is a constant
+// expression, and a call of a constexpr function WITH arguments is one:
+// `noexcept(eq4(4))` decides the specification the noexcept operator
+// and the nothrow traits read. The arguments are converted to the
+// parameters' types; a function found by argument-dependent lookup, the
+// non-template overload picked over a function template, a parameter of
+// class type the body never reads, and nested and recursive calls all
+// fold.
+constexpr bool eq4(int n) { return n == 4; }
+constexpr bool lo(unsigned char c) { return c == 44; }
+constexpr int twice(int n) { return n * 2; }
+constexpr bool both(int a, int b) { return eq4(a) && twice(b) == 6; }
+constexpr int fact(int n) { return n <= 1 ? 1 : n * fact(n - 1); }
+namespace N { struct A {}; constexpr bool ok(A) { return true; } }
+template<class T> constexpr bool pick(T) { return false; }
+constexpr bool pick(int) { return true; }
+constexpr int K = 4;
+
+struct A1 { A1(int) noexcept(eq4(4)) {} };
+struct A1f { A1f(int) noexcept(eq4(5)) {} };
+struct A3 { A3(int) noexcept(ok(N::A{})) {} };
+struct A4 { A4(int) noexcept(pick(1)) {} };
+void f() noexcept(eq4(4)) {}
+void f2() noexcept(eq4(K + 1)) {}
+void f3() noexcept(lo(300)) {}
+void f4() noexcept(both(4, 3)) {}
+void f5() noexcept(both(4, 4)) {}
+void f6() noexcept(fact(5) == 120) {}
+void f7() noexcept(eq4(K)) {}
+
+int main() {
+    if (!noexcept(f())) return 50;
+    if (noexcept(f2())) return 51;
+    if (!noexcept(f3())) return 52;          // 300 -> unsigned char is 44
+    if (!noexcept(f4())) return 53;
+    if (noexcept(f5())) return 54;
+    if (!noexcept(f6())) return 55;
+    if (!noexcept(f7())) return 56;
+    if (!__is_nothrow_constructible(A1, int)) return 57;
+    if (__is_nothrow_constructible(A1f, int)) return 58;
+    if (!__is_nothrow_constructible(A3, int)) return 59;
+    if (!__is_nothrow_constructible(A4, int)) return 60;
+    if (!noexcept(A1(1))) return 61;
+    if (noexcept(A1f(1))) return 62;
+    static_assert(eq4(4) && !eq4(5) && fact(5) == 120);
+    f();
+    A1 a(1);
+    (void)a;
+    return 42;
+}
