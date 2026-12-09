@@ -45,8 +45,6 @@ template<class... Types> class variant;
 // - Alternatives must be distinct, default-constructible, copyable
 //   types. The converting constructor and assignment select the
 //   alternative by [variant.ctor]/14's FUN(T_i) (see the constructor).
-// - rvalue-variant `get` overloads stay stubbed: returning through a
-//   static_cast-to-reference yields zero today (#347-family).
 namespace __variant_detail {
 
 // Recursive slot storage; default member-init value-initialises every
@@ -401,12 +399,20 @@ constexpr const auto& get(const variant<Types...>& v) {
     if (v.index() != I) throw bad_variant_access();
     return __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::cat(v.__store_);
 }
-// rvalue-variant overloads — blocked on returning through a
-// static_cast-to-reference (#347-family); see subset note.
+// [variant.get]/4-5 — the rvalue-variant overloads: the held
+// alternative as an rvalue reference.
 template<size_t I, class... Types>
-constexpr variant_alternative_t<I, variant<Types...>>&& get(variant<Types...>&& v) { throw 0; }
+constexpr variant_alternative_t<I, variant<Types...>>&& get(variant<Types...>&& v) {
+    if (v.index() != I) throw bad_variant_access();
+    return static_cast<variant_alternative_t<I, variant<Types...>>&&>(
+        __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::at(v.__store_));
+}
 template<size_t I, class... Types>
-constexpr const variant_alternative_t<I, variant<Types...>>&& get(const variant<Types...>&& v) { throw 0; }
+constexpr const variant_alternative_t<I, variant<Types...>>&& get(const variant<Types...>&& v) {
+    if (v.index() != I) throw bad_variant_access();
+    return static_cast<const variant_alternative_t<I, variant<Types...>>&&>(
+        __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::cat(v.__store_));
+}
 
 template<class T, class... Types>
 constexpr T& get(variant<Types...>& v) {
@@ -418,8 +424,17 @@ constexpr const T& get(const variant<Types...>& v) {
     if (!holds_alternative<T>(v)) throw bad_variant_access();
     return __variant_detail::tget<T, Types...>::cat(v.__store_);
 }
-template<class T, class... Types> constexpr T&& get(variant<Types...>&& v) { throw 0; }
-template<class T, class... Types> constexpr const T&& get(const variant<Types...>&& v) { throw 0; }
+// [variant.get]/8-9 — the rvalue-variant overloads.
+template<class T, class... Types>
+constexpr T&& get(variant<Types...>&& v) {
+    if (!holds_alternative<T>(v)) throw bad_variant_access();
+    return static_cast<T&&>(__variant_detail::tget<T, Types...>::at(v.__store_));
+}
+template<class T, class... Types>
+constexpr const T&& get(const variant<Types...>&& v) {
+    if (!holds_alternative<T>(v)) throw bad_variant_access();
+    return static_cast<const T&&>(__variant_detail::tget<T, Types...>::cat(v.__store_));
+}
 
 // https://en.cppreference.com/w/cpp/utility/variant/get_if
 // Deduces the whole variant type as one parameter: deducing the

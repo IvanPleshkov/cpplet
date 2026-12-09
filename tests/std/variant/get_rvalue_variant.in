@@ -1,0 +1,70 @@
+// #2950 — [variant.get]/4-5, /8-9: the four rvalue-variant overloads of
+// std::get (`get<I>(variant&&)`, `get<I>(const variant&&)`,
+// `get<T>(variant&&)`, `get<T>(const variant&&)`) return an rvalue
+// reference to the held alternative and throw bad_variant_access when
+// the index / type is not the active one. They used to be `throw 0;`
+// stubs, so every get on a variant prvalue or xvalue terminated.
+
+#include <variant>
+#include <string>
+#include <utility>
+#include <type_traits>
+
+struct M { int v; M(int x) : v(x) {} };
+std::variant<int, M> f() { const M m(42); return m; }
+const std::variant<int, M> cf() { return M(7); }
+
+// A move-only probe: binding the result to a by-value parameter moves.
+struct Mv {
+    int v;
+    bool moved_from = false;
+    Mv(int x) : v(x) {}
+    Mv(const Mv& o) : v(o.v) {}
+    Mv(Mv&& o) : v(o.v) { o.moved_from = true; }
+    Mv& operator=(const Mv&) = default;
+    Mv& operator=(Mv&&) = default;
+};
+
+int main() {
+    // get<I> / get<T> on a prvalue variant.
+    if (std::get<1>(f()).v != 42) return 50;
+    if (std::get<M>(f()).v != 42) return 51;
+    if (std::get<0>(std::variant<int, long>(42)) != 42) return 52;
+    if (std::get<long>(std::variant<int, long>(9L)) != 9) return 53;
+
+    // const rvalue overloads.
+    if (std::get<1>(cf()).v != 7) return 54;
+    if (std::get<M>(cf()).v != 7) return 55;
+
+    // The result is an rvalue reference of the right type.
+    if (!std::is_same_v<decltype(std::get<1>(f())), M&&>) return 56;
+    if (!std::is_same_v<decltype(std::get<M>(f())), M&&>) return 57;
+    const std::variant<int, M> cv(M(3));
+    if (!std::is_same_v<decltype(std::get<1>(std::move(cv))), const M&&>) return 58;
+    if (!std::is_same_v<decltype(std::get<M>(std::move(cv))), const M&&>) return 59;
+    if (std::get<1>(std::move(cv)).v != 3) return 65;
+
+    // An xvalue variant: the alternative itself is referred to, and a
+    // by-value initialisation from it moves it.
+    std::variant<int, Mv> v(Mv(5));
+    Mv& held = std::get<Mv>(v);
+    Mv&& r = std::get<1>(std::move(v));
+    if (&r != &held) return 60;
+    Mv taken = std::get<Mv>(std::move(v));
+    if (taken.v != 5) return 61;
+    if (!held.moved_from) return 62;
+
+    // A string alternative is moved out of an rvalue variant.
+    std::variant<int, std::string> s(std::string("hello"));
+    std::string t = std::get<1>(std::move(s));
+    if (t != "hello") return 63;
+
+    // The wrong index / type throws bad_variant_access.
+    int caught = 0;
+    try { (void)std::get<0>(f()); } catch (const std::bad_variant_access&) { caught |= 1; }
+    try { (void)std::get<int>(f()); } catch (const std::bad_variant_access&) { caught |= 2; }
+    try { (void)std::get<0>(cf()); } catch (const std::bad_variant_access&) { caught |= 4; }
+    try { (void)std::get<int>(cf()); } catch (const std::bad_variant_access&) { caught |= 8; }
+    if (caught != 15) return 64;
+    return 42;
+}
