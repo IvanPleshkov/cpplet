@@ -1,0 +1,50 @@
+// #2890 — [except.spec]/6, [expr.unary.noexcept]/3: a full-expression
+// that creates a class temporary invokes its destructor, so the noexcept
+// operator answers `false` when that destructor is potentially-throwing,
+// whatever the constructor or the returning function says. A destructor
+// without an exception specification is non-throwing ([except.spec]/8),
+// as is one that is only declared noexcept(false) on a class the operand
+// never materialises.
+struct E { ~E() noexcept(false) {} };
+struct F { F() noexcept {} F(int) noexcept {} ~F() noexcept(false) {} };
+struct G { ~G() {} };
+struct O { ~O() noexcept(false); };
+O::~O() noexcept(false) {}
+constexpr bool kThrows = true;
+struct P { ~P() noexcept(!kThrows) {} };
+struct Q { ~Q() noexcept(kThrows) {} };
+namespace ns { struct R { ~R() noexcept(false) {} }; }
+struct U { int v = 0; int get() const noexcept { return v; } ~U() noexcept(false) {} };
+E mk() noexcept { return E{}; }
+const E mkc() noexcept { return E{}; }
+E& mkr() noexcept;
+E* mkp() noexcept;
+G mkg() noexcept { return G{}; }
+void take(const E&) noexcept {}
+void sink(int) noexcept {}
+
+int main() {
+    if (noexcept(E{})) return 50;
+    if (noexcept(E())) return 51;
+    if (noexcept(F())) return 52;
+    if (noexcept(F(1))) return 53;
+    if (noexcept(mk())) return 54;
+    if (noexcept(mkc())) return 55;
+    if (noexcept(O{})) return 56;
+    if (noexcept(P{})) return 57;
+    if (noexcept(ns::R{})) return 58;
+    if (noexcept(take(E{}))) return 59;
+    if (noexcept(U{}.get())) return 60;
+    if (noexcept(sink(U{}.get()))) return 61;
+    // No temporary, or one whose destructor cannot throw.
+    if (!noexcept(G{})) return 62;
+    if (!noexcept(Q{})) return 63;
+    if (!noexcept(mkg())) return 64;
+    if (!noexcept(mkr())) return 65;
+    if (!noexcept(mkp())) return 66;
+    if (!noexcept(sizeof(E{}))) return 67;
+    if (!noexcept(sink(1))) return 68;
+    E e;
+    if (!noexcept(take(e))) return 69;
+    return 42;
+}

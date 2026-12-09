@@ -2260,6 +2260,12 @@ public:
         return variable_names_.count(std::string(name)) != 0;
     }
 
+    // Every destructor of a class spelled `class_name`, or null.
+    const std::vector<IndexedDecl>* destructors(std::string_view class_name) const {
+        auto it = by_destructor_.find(std::string(class_name));
+        return it == by_destructor_.end() ? nullptr : &it->second;
+    }
+
 private:
     static bool is_named_function_decl(NodeKind k) {
         switch (k) {
@@ -2322,6 +2328,17 @@ private:
                     {&n, scope, template_params, template_decl, class_params, class_name});
             }
         }
+        // A destructor, keyed apart by its CLASS's name (its first
+        // NameRef — `OutOfLineDtorDef` spells the class first too): a
+        // class temporary the operand creates is destroyed at the end of
+        // the full-expression (#2890).
+        if ((n.kind == NodeKind::DtorDecl || n.kind == NodeKind::DtorDef
+             || n.kind == NodeKind::OutOfLineDtorDef)
+            && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef) {
+            by_destructor_[std::string(n.children[0]->text)].push_back(
+                {&n, scope, template_params, template_decl, class_params, class_name});
+        }
         // `auto l = [...](...) noexcept(c) {...};` — a call `l()` runs
         // the closure's call operator, whose exception specification is
         // the lambda's ([expr.prim.lambda.closure]/1).
@@ -2373,6 +2390,7 @@ private:
 
     SymbolTable* st_ = nullptr;
     std::unordered_map<std::string, std::vector<IndexedDecl>> by_name_;
+    std::unordered_map<std::string, std::vector<IndexedDecl>> by_destructor_;
     std::unordered_map<const Node*, IndexedDecl> by_variable_;
     std::unordered_set<std::string> variable_names_;
 };
@@ -2637,6 +2655,53 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     return out;
 }
 
+// The class a function's declared return type names BY VALUE (cv
+// peeled; a reference, a pointer, `auto` or a builtin names none).
+std::string_view returned_class_name(const Node& fn) {
+    if (fn.kind != NodeKind::FuncDecl && fn.kind != NodeKind::FuncDef) return {};
+    const Node* t = fn.children.empty() ? nullptr : fn.children[0].get();
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children.back().get();
+    }
+    return t ? callee_name(*t) : std::string_view{};
+}
+
+// #2890 — [except.spec]/6: a full-expression that creates a class
+// temporary invokes its destructor, so `noexcept(E{})`, `noexcept(E())`
+// and `noexcept(mk())` with `E mk()` are potentially-throwing when E's
+// destructor is. A call names such a temporary when its callee names a
+// class with an indexed destructor (a constructor call), or a function
+// whose declared return type names one by value. A destructor without
+// a written exception specification is non-throwing ([except.spec]/8 —
+// the subobjects' destructors are not consulted, the one-sided side);
+// an undecided condition waits, and at settle time is no evidence.
+Throws temporary_destructor_may_throw(const Node& call, const NoexceptIndex& index,
+                                      bool settle) {
+    if (call.children.empty() || !call.children[0]) return Throws::No;
+    const std::string_view name = callee_name(*call.children[0]);
+    if (name.empty()) return Throws::No;
+    std::vector<std::string_view> classes;
+    if (index.destructors(name)) classes.push_back(name);
+    if (const auto* decls = index.lookup(name)) {
+        const std::optional<std::size_t> nargs = call_arg_count(call);
+        for (const IndexedDecl& d : *decls) {
+            if (nargs && !arity_admits(*d.fn, *nargs)) continue;
+            const std::string_view r = returned_class_name(*d.fn);
+            if (!r.empty() && index.destructors(r)) classes.push_back(r);
+        }
+    }
+    Throws out = Throws::No;
+    for (std::string_view cls : classes) {
+        for (const IndexedDecl& d : *index.destructors(cls)) {
+            const Node* spec = exception_spec_of(*d.fn);
+            if (!spec || d.fn->is_noexcept || spec->keyword_id == KeywordId::True) continue;
+            if (spec->keyword_id == KeywordId::False) return Throws::Yes;
+            if (!settle) out = Throws::Undecided;
+        }
+    }
+    return out;
+}
+
 // Does evaluating `n` have a potentially-throwing step we can prove?
 // One-sided by construction: only evidence answers Yes.
 Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable* st,
@@ -2660,8 +2725,11 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
         default:
             break;
     }
-    Throws out = n.kind == NodeKind::CallExpr ? call_may_throw(n, index, st, scope, settle)
-                                              : Throws::No;
+    Throws out = Throws::No;
+    if (n.kind == NodeKind::CallExpr) {
+        out = merge(call_may_throw(n, index, st, scope, settle),
+                    temporary_destructor_may_throw(n, index, settle));
+    }
     if (out == Throws::Yes) return out;
     for (const auto& c : n.children) {
         if (!c) continue;
