@@ -1,0 +1,44 @@
+// #2881 — a function whose return type is a template-id and whose
+// parameter list carries a default argument, `W<int> load(E = b)`, used
+// to stay loose tokens: the parameter list read as the parenthesised
+// assignment `(E = b)` and the declaration was lost ("use of undeclared
+// identifier 'load'").
+enum E { a, b };
+template <class T> struct W { T v; };
+
+W<int> load(E = b) { return W<int>{40}; }
+W<int> named(E e = b) { return W<int>{e == b ? 41 : 0}; }
+W<int> pair(int x, E = a) { return W<int>{x}; }
+W<long> two(E = a, E = b);
+W<long> two(E x, E y) { return W<long>{x * 10 + y}; }
+template <class T> W<T> make(T v, E = b) { return W<T>{v}; }
+W<int>* ptr(E = b);
+W<int> cell{0};
+W<int>* ptr(E e) { cell.v = e + 5; return &cell; }
+
+struct S {
+    W<int> load(E = b) const noexcept { return W<int>{43}; }
+    static W<int> stat(int k, E = a) { return W<int>{k}; }
+};
+
+template <class T> struct At {
+    T held;
+    W<T> load(E = b) const noexcept { return W<T>{held}; }
+    W<T> exchange(T v, E = b) noexcept { W<T> old{held}; held = v; return old; }
+};
+
+int main() {
+    if (load().v != 40) return 50;
+    if (load(a).v != 40) return 51;
+    if (named().v != 41 || named(a).v != 0) return 52;
+    if (pair(7).v != 7) return 53;
+    if (two().v != 1 || two(b, a).v != 10) return 54;
+    if (make(9).v != 9) return 55;
+    if (ptr()->v != 6 || ptr(a)->v != 5) return 56;
+    S s;
+    if (s.load().v != 43 || S::stat(44).v != 44) return 57;
+    At<int> at{45};
+    if (at.load().v != 45) return 58;
+    if (at.exchange(46).v != 45 || at.load(a).v != 46) return 59;
+    return 42;
+}

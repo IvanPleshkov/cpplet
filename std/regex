@@ -1308,24 +1308,11 @@ basic_string<CharT> regex_replace(const CharT* s, const basic_regex<CharT, Trait
     int flen = 0; while (fmt[flen]) ++flen;
     return __regex_replace_str(s, slen, re.__compiled(), fmt, flen);
 }
-template<class Traits, class CharT>
-basic_string<CharT> regex_replace(const CharT* s, const basic_regex<CharT, Traits>& re,
-                                  const CharT* fmt) {
-    int slen = 0; while (s[slen]) ++slen;
-    int flen = 0; while (fmt[flen]) ++flen;
-    return __regex_replace_str(s, slen, re.__compiled(), fmt, flen);
-}
 template<class Traits, class CharT, class STraits, class SAlloc, class STraits2, class SAlloc2>
 basic_string<CharT, STraits, SAlloc> regex_replace(const basic_string<CharT, STraits, SAlloc>& s,
                                                    const basic_regex<CharT, Traits>& re,
                                                    const basic_string<CharT, STraits2, SAlloc2>& fmt,
                                                    regex_constants::match_flag_type = regex_constants::match_default) {
-    return __regex_replace_str(s.c_str(), (int)s.size(), re.__compiled(), fmt.c_str(), (int)fmt.size());
-}
-template<class Traits, class CharT, class STraits, class SAlloc, class STraits2, class SAlloc2>
-basic_string<CharT, STraits, SAlloc> regex_replace(const basic_string<CharT, STraits, SAlloc>& s,
-                                                   const basic_regex<CharT, Traits>& re,
-                                                   const basic_string<CharT, STraits2, SAlloc2>& fmt) {
     return __regex_replace_str(s.c_str(), (int)s.size(), re.__compiled(), fmt.c_str(), (int)fmt.size());
 }
 template<class Traits, class CharT, class STraits, class SAlloc>

@@ -627,26 +627,13 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                 // the intrinsic call into a ParamList and dropping the
                 // whole ConceptDecl.
                 //
-                // POLICY, not a principle: the new silhouette is held
-                // back from parens that carry a default argument (a
-                // top-level `=`). Those are exactly the shapes CB-194
-                // was written for, and widening the silhouette to them
-                // makes std/regex's four-parameter `regex_replace`
-                // overloads (`… match_flag_type = match_default`) fold
-                // for the first time — which then fails downstream in
-                // the defaulted-parameter path with a Placeholder, a
-                // bug outside src/parser/. Recorded on #318; drop this
-                // clause once that is fixed.
-                bool paren_has_default_arg = false;
-                for (const auto& c : group->children) {
-                    if (c && c->kind == NodeKind::TokenPunct
-                        && c->punct_id == PunctuatorId::Assign) {
-                        paren_has_default_arg = true;
-                        break;
-                    }
-                }
-                if (have_pre_prev && !hopped_ptr_ref
-                    && !paren_has_default_arg && pre_prev
+                // A parameter list with a default argument (a top-level
+                // `=`) is marked too — those are exactly the shapes
+                // CB-194 was written for. A #318 policy used to hold
+                // them back; unmarked, `W<int> load(E = b)` read as the
+                // parenthesised assignment `(E = b)` and the whole
+                // declaration was lost (#2881).
+                if (have_pre_prev && !hopped_ptr_ref && pre_prev
                     && pre_prev->kind == NodeKind::TokenPunct
                     && (pre_prev->punct_id == PunctuatorId::Greater
                          || pre_prev->punct_id == PunctuatorId::RightShift)) {
@@ -924,9 +911,8 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                 // (the angle skip runs only for an immediate `>`,
                 // because an unguarded hop reads `Cls<T> && f(T)` in a
                 // concept body as a declarator). The guarded head
-                // reads it, with the #318 default-argument policy kept.
-                if (!decl_context && decl_parent && prev_is_name
-                    && !paren_has_default_arg) {
+                // reads it, a default argument included (#2881).
+                if (!decl_context && decl_parent && prev_is_name) {
                     std::size_t pk = 0, bk = 0;
                     bool have_pk = false;
                     for (std::size_t z = sibs.size(); z-- > 0;) {
