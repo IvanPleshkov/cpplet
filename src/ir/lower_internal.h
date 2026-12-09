@@ -2760,10 +2760,16 @@ private:
     // of the derived class). The inherited half instantiates B's
     // template for the arguments, re-runs the forwarder synthesis so
     // the derived class gets its forwarding ctor, and returns that.
+    // #2962 — `copy_candidate` false: no non-template copy / move
+    // constructor is a candidate for this initialisation (the class's
+    // own is `explicit` in a copy-initialisation), so the #2024 tie
+    // gate, which declines a template that only ties the implicit copy,
+    // has nothing to tie with and is skipped.
     Function* try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints,
-        InitCategory first_arg_cat = InitCategory::AsWritten);
+        InitCategory first_arg_cat = InitCategory::AsWritten,
+        bool copy_candidate = true);
     Function* try_instantiate_inherited_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
         CtorTemplateConstraints constraints,
@@ -2964,6 +2970,19 @@ private:
         Class* cls, Function* crowned, const Node& args_holder,
         const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
         InitCategory first_arg_cat = InitCategory::AsWritten);
+    // #2962 — in a COPY-initialisation of `cls` from one argument of
+    // `cls` whose only non-template candidate was `explicit` (and so is
+    // none, [over.match.copy]/1), the constructor TEMPLATE the argument
+    // deduces is the only candidate left: instantiate it and return it
+    // when it is not explicit and its first parameter is a reference to
+    // `cls` or to a base of it that [dcl.init.ref]/5 lets bind the
+    // argument. Null otherwise — and, by the refbind S5 rule, whenever a
+    // ctor template of the class is guarded or constrained, because
+    // nothing here evaluates the guard.
+    Function* copy_init_ctor_template_only(Class* cls, const Node& args_holder,
+                                           const IrNode* arg_ir,
+                                           const Node& loc_src,
+                                           InitCategory first_arg_cat);
     // #2179 — is argument expression `e` known to be CONST? The emitter's
     // receiver reading (`ast_receiver_is_const`) or the #648 / #793 const
     // veto's (`is_const_qualified_expr_shape`, alias-reducing so
@@ -4030,17 +4049,21 @@ private:
     // does not pass by address takes the bitwise shortcut, and that
     // shortcut is only the implicit copy when the selected copy/move
     // constructor is not DELETED ([class.prop]/1).
+    // #2962 — `copy_init`: the consumer COPY-initialises (see
+    // `consumer_copy_initialises`, lower_byval.cpp), so an `explicit`
+    // constructor is no candidate.
     Function* pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                                      const Node& src, int shape_i,
                                      TypePtr peeled_ref_t,
-                                     InitCategory cat);
+                                     InitCategory cat, bool copy_init = false);
     IrNodePtr copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
                                      const char* what,
                                      TypePtr peeled_ref_t = nullptr,
                                      InitCategory cat = InitCategory::AsWritten,
                                      Variable* into = nullptr,
-                                     bool report_deleted_pick = false);
+                                     bool report_deleted_pick = false,
+                                     bool copy_init = false);
     // `static_cast<T&&>(x)` from a forwarding pack lowers to
     // `AddrOf(VarRef x)` typed Reference; at a non-reference parameter
     // the lvalue inside is what is wanted (CB-183 / CB-175). The peel

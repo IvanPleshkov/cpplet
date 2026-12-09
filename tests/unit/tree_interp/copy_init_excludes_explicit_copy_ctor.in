@@ -1,0 +1,104 @@
+// #2962 — copy-initialisation excludes an `explicit` constructor
+// ([over.match.copy]/1, [over.match.ctor]/1, [class.conv.ctor]/2): with
+// `explicit X(const X&)` beside `template<class U> X(const U&)`, every
+// copy-initialisation of an X from an X (`X b = n;`, a by-value argument,
+// a return value, an rvalue source, a namespace-scope variable, a
+// default member initializer) runs the template, while every
+// direct-initialisation (`X a(n)`, `X c{n}`, `new X(n)`, `X(n)`) still
+// runs the explicit copy constructor, the non-template winning the tie
+// ([over.match.best]/2.4). Without an explicit copy constructor, the
+// implicit or a declared one keeps winning that tie in copy-init.
+int cp = 0, tm = 0;
+struct X {
+    int v = 0;
+    X() {}
+    explicit X(const X& o) : v(o.v) { ++cp; }
+    template<class U> X(const U& o) : v(o.v + 1) { ++tm; }
+};
+void take(X) {}
+X ret(const X& r) { return r; }
+
+template<class T> struct Base { int v = 7; };
+int cp2 = 0, tm2 = 0;
+struct Y : Base<int> {
+    Y() {}
+    explicit Y(const Y&) { ++cp2; }
+    template<class T> Y(const Base<T>&) { ++tm2; }
+};
+void take_y(Y) {}
+
+// A non-explicit copy constructor keeps winning the tie in copy-init.
+int cp3 = 0, tm3 = 0;
+struct Z {
+    Z() {}
+    Z(const Z&) { ++cp3; }
+    template<class U> Z(const U&) { ++tm3; }
+};
+
+// Namespace scope and a default member initializer.
+int cp4 = 0, tm4 = 0;
+struct G {
+    int v = 0;
+    G() {}
+    explicit G(const G& o) : v(o.v) { ++cp4; }
+    template<class U> G(const U& o) : v(o.v + 1) { ++tm4; }
+};
+G gn;
+G gg = gn;
+struct H { G m = gn; };
+
+// The implicit copy constructor ties the template and wins.
+int tm5 = 0;
+struct W {
+    int v = 5;
+    W() {}
+    template<class U> W(const U& o) : v(o.v + 1) { ++tm5; }
+};
+W wn;
+W wg = wn;
+
+int main() {
+    X n;
+    n.v = 3;
+    X a(n);
+    if (cp != 1 || tm != 0 || a.v != 3) return 50;
+    X b = n;
+    if (tm != 1 || cp != 1 || b.v != 4) return 51;
+    take(n);
+    if (tm != 2 || cp != 1) return 52;
+    X r = ret(n);
+    if (tm != 3 || cp != 1 || r.v != 4) return 53;
+    X d = static_cast<X&&>(n);
+    if (tm != 4 || cp != 1 || d.v != 4) return 54;
+    X c{n};
+    if (cp != 2 || tm != 4 || c.v != 3) return 55;
+    X* p = new X(n);
+    if (cp != 3 || tm != 4 || p->v != 3) return 56;
+    delete p;
+    if (X(n).v != 3 || cp != 4 || tm != 4) return 57;
+    const X k;
+    X e = k;
+    if (tm != 5 || cp != 4) return 58;
+
+    Y yn;
+    Y ya(yn);
+    if (cp2 != 1 || tm2 != 0) return 60;
+    Y yb = yn;
+    if (tm2 != 1 || cp2 != 1) return 61;
+    take_y(yn);
+    if (tm2 != 2 || cp2 != 1) return 62;
+
+    Z zn;
+    Z za = zn;
+    if (cp3 != 1 || tm3 != 0) return 70;
+
+    if (tm4 != 1 || cp4 != 0 || gg.v != 1) return 80;
+    H h;
+    if (tm4 != 2 || cp4 != 0 || h.m.v != 1) return 81;
+    G gd(gn);
+    if (cp4 != 1 || tm4 != 2) return 82;
+
+    W wl = wn;
+    if (tm5 != 0 || wg.v != 5 || wl.v != 5) return 90;
+    return 42;
+}

@@ -4004,7 +4004,8 @@ static bool class_has_implicit_move_ctor(const Class* cls) {
 
 Function* Lowerer::try_instantiate_own_ctor_template(
         Class* cls, const Node& args_holder, const Node& loc_src,
-        CtorTemplateConstraints constraints, InitCategory first_arg_cat) {
+        CtorTemplateConstraints constraints, InitCategory first_arg_cat,
+        bool copy_candidate) {
     if (!cls || !cls->ast_back) return nullptr;
     const Node& cd = *cls->ast_back;
     const Node* class_body = nullptr;
@@ -4095,7 +4096,7 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     // non-const `T&` / a `T&&` (a forwarding reference with a non-const
     // lvalue: `S&` beats `const S&`) / a pack — keeps the template leg;
     // so does anything unrecognised. One-sided: this can only decline.
-    if (call_arity == 1 && synth_args.children[0]) {
+    if (copy_candidate && call_arity == 1 && synth_args.children[0]) {
         bool same_class = false;
         if (NodePtr at = infer_type(*synth_args.children[0], st_,
                                     current_scope_)) {
@@ -5177,6 +5178,67 @@ int compare_same_class_ref(SameClassRefParam a, SameClassRefParam b,
 
 }  // namespace
 
+// #2962 — contract in lower_internal.h.
+Function* Lowerer::copy_init_ctor_template_only(
+        Class* cls, const Node& args_holder, const IrNode* arg_ir,
+        const Node& loc_src, InitCategory first_arg_cat) {
+    if (!cls || !cls->ast_back || !arg_ir
+        || !callable_select::class_declares_ctor_template(cls)) {
+        return nullptr;
+    }
+    const Node* arg = nullptr;
+    std::size_t argc = 0;
+    for (const auto& c : args_holder.children) {
+        if (c) { ++argc; arg = c.get(); }
+    }
+    if (argc != 1 || arg->kind == NodeKind::InitList) return nullptr;
+    // The S5 rule, as in `prefer_same_class_ctor_template`: deduction
+    // success must mean viability, because nothing here evaluates an
+    // `enable_if_t<…>` guard or a type-constraint. A guarded template
+    // keeps the caller's pick.
+    if (!callable_select::ctor_templates_provably_unguarded(cls)
+        || class_declares_constrained_ctor(st_, *cls)) {
+        return nullptr;
+    }
+    const value_category::MemberProof proof = member_proof_of(arg_ir);
+    const bool arg_rvalue = init_category_is_xvalue(first_arg_cat)
+        || (first_arg_cat != InitCategory::Lvalue
+            && !value_category::is_lvalue_expr_shape(*arg, proof));
+    const bool arg_const = first_arg_cat == InitCategory::ConstRvalue
+        || argument_is_const(*arg, proof);
+    // The class's OWN templates: its copy constructor is a declaration
+    // of its own, so an inherited one is never the only candidate left
+    // ([over.match.funcs]/9 excludes one binding a `cls` argument).
+    Function* tf = try_instantiate_own_ctor_template(
+        cls, args_holder, loc_src, CtorTemplateConstraints::RequireSatisfied,
+        first_arg_cat, /*copy_candidate=*/false);
+    if (!tf || tf->is_explicit || !callable_select::ctor_accepts_arity(*tf, 1)
+        || tf->params.size() < 2 || !tf->params[1] || !tf->params[1]->type) {
+        return nullptr;
+    }
+    // The deduced first parameter must be a reference binding the source
+    // directly — to `cls` itself or to one of its bases (`template<class
+    // T> X(const Base<T>&)`) — and [dcl.init.ref]/5 must allow it.
+    const TypePtr pt = tf->params[1]->type;
+    if (pt->kind != TypeKind::Reference || !pt->pointee
+        || pt->pointee->kind != TypeKind::Struct || !pt->pointee->class_def
+        || (pt->pointee->class_def != cls
+            && !callable_select::class_is_base_of(pt->pointee->class_def,
+                                                  cls))) {
+        return nullptr;
+    }
+    const Variable& pv = *tf->params[1];
+    const Node* pta = pv.ast_back && !pv.ast_back->children.empty()
+        ? pv.ast_back->children[0].get() : nullptr;
+    if (!pta || value_category::is_cv_qualified_type(pta, KeywordId::Volatile, {}))
+        return nullptr;
+    SameClassRefParam t;
+    t.rvalue_ref = pt->ref_is_rvalue;
+    t.const_referent =
+        value_category::is_cv_qualified_type(pta, KeywordId::Const, {});
+    return same_class_ref_binds(t, arg_rvalue, arg_const) ? tf : nullptr;
+}
+
 // #2179 / #1855 H1 — contract in lower_internal.h.
 Function* Lowerer::prefer_same_class_ctor_template(
         Class* cls, Function* crowned, const Node& args_holder,
@@ -5448,6 +5510,27 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // shape `template<class U> refwrap(U&& u)`.
     if (!out.ctor && cls->ast_back) {
         out.ctor = try_instantiate_ctor_template(cls, args_holder, loc_src);
+    }
+    // #2962 — a COPY-initialisation from one `cls` source whose copy
+    // constructor is `explicit` (filtered out above): the rescue's
+    // #2024 gate declines a template that only ties the implicit copy
+    // constructor, but there is no copy candidate left to tie with —
+    // the template is the only one (`X g = n;` at namespace scope, an
+    // NSDMI `X m = n;`, with `template<class U> X(const U&)`).
+    // Only when the UNFILTERED pick is that explicit constructor: a class
+    // with no copy constructor of its own has the implicit one, which
+    // does tie the template and win ([over.match.best]/2.4).
+    if (!out.ctor && !allow_explicit && arg_irs.size() == 1 && arg_irs[0]) {
+        Function* unfiltered = callable_select::pick_constructor_by_types(
+            module_->target.info, cls, arg_types, /*allow_udc=*/false,
+            /*allow_explicit=*/true, &arg_is_null, brace_elems,
+            /*arg_is_const=*/nullptr, veto, /*ambiguous=*/nullptr,
+            brace1_kinds);
+        if (unfiltered && unfiltered->is_explicit) {
+            out.ctor = copy_init_ctor_template_only(cls, args_holder,
+                                                    arg_irs[0].get(), loc_src,
+                                                    InitCategory::AsWritten);
+        }
     }
     // #544 — last resort: a ctor whose class-typed parameter the
     // argument only reaches through that class's own converting ctor
