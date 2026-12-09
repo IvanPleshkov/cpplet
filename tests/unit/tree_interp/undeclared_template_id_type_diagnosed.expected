@@ -1,0 +1,7 @@
+<unknown>:8:7: error: no template named 'nosuch' in 'q::d'
+<unknown>:9:1: error: no template named 'nosuch'
+<unknown>:10:4: error: no template named 'nosuch' in 'q'
+<unknown>:11:7: error: no template named 'nosuch'
+<unknown>:12:1: error: no template named 'nosuch'
+<unknown>:12:17: error: no template named 'nosuch'
+<unknown>:15:5: error: no template named 'nosuch'

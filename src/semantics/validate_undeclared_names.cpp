@@ -429,6 +429,64 @@ struct Checker {
                                      + "' in '" + prefix + "'");
     }
 
+    // #2900 — a TEMPLATE-ID type slot whose template name is declared
+    // nowhere (`nosuch<int> f;`, `q::d::nosuch<int, 0> f;` — clang: "no
+    // template named 'nosuch'"). The plain spellings of the same slot
+    // were already diagnosed by `report_type` / `report_qualified_type`;
+    // the template-id spelling escaped both, and the variable was
+    // silently accepted. The head gets the SAME gates as those two: a
+    // bare head must be reachable by ordinary lookup from the use site;
+    // a qualified head is reported only when its prefix resolves and no
+    // declaration anywhere in the TU spells the leaf (`all_names`).
+    void report_template_id_head(const Node* t, Scope* s) {
+        if (ambiguity_only || !t) return;
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()
+            && t->children[0]) {
+            t = t->children[0].get();
+        }
+        if (t->kind != NodeKind::TemplateId || t->children.empty()) return;
+        const Node* head = t->children[0].get();
+        if (!head) return;
+        if (head->kind == NodeKind::NameRef) {
+            if (head->text.empty()) return;
+            if (head->text.size() >= 2 && head->text[0] == '_'
+                && head->text[1] == '_') {
+                return;
+            }
+            if (declared(head->text, s)) return;
+            diag.error(loc_of(*head), "no template named '"
+                                          + std::string(head->text) + "'");
+            return;
+        }
+        if (head->kind != NodeKind::QualifiedName || head->children.size() < 2) {
+            return;
+        }
+        LookupRequest req;
+        for (const auto& c : head->children) {
+            if (!c || c->kind != NodeKind::NameRef || c->text.empty()) return;
+            req.path.push_back(c->text);
+        }
+        const Node& leaf = *head->children.back();
+        if (leaf.text.size() >= 2 && leaf.text[0] == '_' && leaf.text[1] == '_') return;
+        if (all_names.count(leaf.text) != 0) return;
+        req.from_scope = s;
+        req.kind = LookupKind::Ordinary;
+        LookupResult full = lookup(st, req);
+        if (full.found_any() || full.is_ambiguous) return;
+        LookupRequest pre = req;
+        pre.path.pop_back();
+        LookupResult pfx = lookup(st, pre);
+        if (!pfx.found_any() && !pfx.is_ambiguous) return;
+        std::string prefix;
+        for (std::size_t i = 0; i + 1 < head->children.size(); ++i) {
+            if (i) prefix += "::";
+            prefix.append(head->children[i]->text.data(),
+                          head->children[i]->text.size());
+        }
+        diag.error(loc_of(leaf), "no template named '" + std::string(leaf.text)
+                                     + "' in '" + prefix + "'");
+    }
+
     // Children = (Type, NameRef[, Init]). The type slot is checked only
     // for an object declaration written with a bare identifier type;
     // every wrapped form (pointer, reference, array, template-id,
@@ -455,6 +513,7 @@ struct Checker {
                     q = q->children[0].get();
                 }
                 if (q->kind == NodeKind::QualifiedName) report_qualified_type(*q, s);
+                report_template_id_head(t, s);  // #2900
             }
         }
         any(child(n, 2), s);
@@ -540,6 +599,7 @@ struct Checker {
     // declared type (`report_type` / `report_qualified_type`).
     void type_slot(const Node* t, Scope* s) {
         if (!t) return;
+        report_template_id_head(t, s);  // #2900
         if (t->kind == NodeKind::QualifiedType && !t->children.empty()
             && t->children[0]) {
             t = t->children[0].get();

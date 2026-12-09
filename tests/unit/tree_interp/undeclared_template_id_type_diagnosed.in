@@ -1,0 +1,17 @@
+// #2900 — a TEMPLATE-ID type whose template name is declared nowhere
+// (clang: "no template named 'nosuch'"). The plain spellings `nosuch f;`
+// and `q::nosuch f;` were already diagnosed; the template-id spelling
+// escaped the validator and the variable was silently accepted.
+// A `*_diagnosed` test: the golden IS the diagnostic; the program never runs.
+// Valid neighbours: undeclared_template_id_type_legal_shapes.
+namespace q { namespace d { template<class T> struct box { T v; }; } }
+q::d::nosuch<int, 0> f1;      // error: no template named 'nosuch' in 'q::d'
+nosuch<int> f2;               // error: no template named 'nosuch'
+q::nosuch<int> f3;            // error: no template named 'nosuch' in 'q'
+const nosuch<char> f4{};      // error, under `const` too
+nosuch<long> mk(nosuch<short> p) { return p; }   // return and parameter types
+int main() {
+    q::d::box<int> ok{1};     // fine: declared
+    nosuch<int> f5;           // error, at block scope
+    return ok.v + 41;
+}

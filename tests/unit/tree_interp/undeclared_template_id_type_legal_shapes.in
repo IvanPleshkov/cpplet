@@ -1,0 +1,46 @@
+// #2900 — the valid neighbours of undeclared_template_id_type_diagnosed:
+// every template-id type below names a template that IS reachable, through
+// a qualified name, a using-declaration, a using-directive (namespace and
+// block scope), an alias template, an unnamed namespace, a `::`-qualified
+// name, and a member template seen from an in-class and an out-of-line
+// member function body. None may be reported as "no template named".
+namespace q {
+    namespace d { template<class T, int N> struct box { T v[N]; }; }
+    template<class T> struct one { T v; };
+}
+template<class T> struct top { T v; };
+namespace r { using q::one; }
+namespace s { using namespace q; }
+template<class T> using alias_t = top<T>;
+namespace { template<class T> struct anon { T v; }; }
+
+q::d::box<int, 2> f1{{1, 2}};
+top<int> f2{3};
+q::one<int> f3{4};
+r::one<int> f4{5};
+s::one<int> f5{6};
+alias_t<int> f6{7};
+anon<int> f7{8};
+::top<long> f8{9};
+
+struct C {
+    template<class T> struct inner { T v; };
+    int run() { inner<int> i{10}; return i.v; }
+    int later();
+};
+int C::later() { inner<short> j{11}; return j.v; }
+
+top<int> twice(top<int> p) { top<int> r{p.v * 2}; return r; }
+
+int main() {
+    using namespace q::d;
+    box<int, 1> b{{12}};
+    C c;
+    if (f1.v[0] + f1.v[1] != 3) return 50;
+    if (f2.v != 3 || f3.v != 4 || f4.v != 5 || f5.v != 6) return 51;
+    if (f6.v != 7 || f7.v != 8 || f8.v != 9) return 52;
+    if (c.run() != 10 || c.later() != 11) return 53;
+    if (b.v[0] != 12) return 54;
+    if (twice(top<int>{21}).v != 42) return 55;
+    return 42;
+}
