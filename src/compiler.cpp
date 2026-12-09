@@ -1522,6 +1522,8 @@ int Compiler::run_pipeline(Stage stop) {
     // `noexcept(e)` operator that waited on one is folded
     // (fold_constants.h, pass 2 of the noexcept fold).
     STEP("stamp_exception_specs", semantics::stamp_exception_specs(*root, st));
+    STEP("validate_noexcept_conditions",
+         semantics::validate_noexcept_conditions(*root, diagnostics_, st.target_info()));
 
     // ---- INST: variable-template + intrinsic fold, CTAD, instantiation ------
     // --dump-resolved-ast intentionally runs a REDUCED instantiation phase:

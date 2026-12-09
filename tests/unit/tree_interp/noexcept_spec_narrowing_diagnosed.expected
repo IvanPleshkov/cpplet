@@ -1,0 +1,4 @@
+<unknown>:7:19: error: noexcept specifier argument evaluates to 2, which cannot be narrowed to type 'bool'
+<unknown>:8:28: error: noexcept specifier argument evaluates to 4, which cannot be narrowed to type 'bool'
+<unknown>:9:19: error: noexcept specifier argument evaluates to 2, which cannot be narrowed to type 'bool'
+<unknown>:10:19: error: noexcept specifier argument evaluates to 3, which cannot be narrowed to type 'bool'

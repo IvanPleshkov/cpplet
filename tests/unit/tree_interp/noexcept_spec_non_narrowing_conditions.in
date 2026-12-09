@@ -1,0 +1,39 @@
+// #2942 — the conditions a noexcept-specifier DOES accept
+// ([except.spec]/2): a bool expression, an integer 0 or 1 (no
+// narrowing), an explicit conversion to bool, a named constant of those
+// values, and a template's own condition (instantiated per
+// specialisation). None is diagnosed, and each reads its value.
+constexpr int One = 1;
+constexpr bool B = true;
+struct K { static constexpr bool value = true; static constexpr int one = 1; };
+void a() noexcept(0) {}
+void b() noexcept(1) {}
+void c() noexcept(true) {}
+void d() noexcept(sizeof(int) == 4) {}
+void e() noexcept(!2) {}
+void g() noexcept(One) {}
+void h() noexcept(B) {}
+void i() noexcept(K::value) {}
+void j() noexcept(K::one) {}
+void k() noexcept(bool(2)) {}
+void l() noexcept(static_cast<bool>(sizeof(int))) {}
+void m() noexcept(1 + 1 == 2) {}
+template<class T> void t() noexcept(sizeof(T) == 4) {}
+int main() {
+    a(); b(); c(); d(); e(); g(); h(); i(); j(); k(); l(); m(); t<int>();
+    if (noexcept(a())) return 50;
+    if (!noexcept(b())) return 51;
+    if (!noexcept(c())) return 52;
+    if (!noexcept(d())) return 53;
+    if (noexcept(e())) return 54;
+    if (!noexcept(g())) return 55;
+    if (!noexcept(h())) return 56;
+    if (!noexcept(i())) return 57;
+    if (!noexcept(j())) return 58;
+    if (!noexcept(k())) return 59;
+    if (!noexcept(l())) return 60;
+    if (!noexcept(m())) return 61;
+    if (!noexcept(t<int>())) return 62;
+    if (noexcept(t<char>())) return 63;
+    return 42;
+}

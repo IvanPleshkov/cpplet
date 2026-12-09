@@ -329,6 +329,16 @@ void fold_noexcept_operator(Node& root, const target::TargetInfo& ti);
 // instance's copy.
 void stamp_exception_specs(Node& root, SymbolTable& st);
 
+// #2942 — [except.spec]/2, [expr.const]/12: the condition of a
+// noexcept-specifier is a contextually converted constant expression of
+// type bool, which admits no narrowing conversion: `noexcept(2)` and
+// `noexcept(sizeof(int))` are ill-formed. One-sided: a condition of a
+// non-template that folds to an integer other than 0 and 1 is reported;
+// a template's (instantiated per specialisation) and one that does not
+// fold stay silent.
+void validate_noexcept_conditions(const Node& root, Diagnostics& diag,
+                                  const target::TargetInfo& ti);
+
 // The NoexceptSpec child of a function-like node, or null.
 const Node* exception_spec_of(const Node& fn);
 

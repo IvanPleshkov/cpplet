@@ -2944,6 +2944,34 @@ void fold_noexcept_operator(Node& root, const target::TargetInfo& ti) {
     run_noexcept_folds(root, ti, nullptr, false);
 }
 
+void validate_noexcept_conditions(const Node& n, Diagnostics& diag,
+                                  const target::TargetInfo& ti) {
+    // A template's condition is instantiated per specialisation
+    // ([except.spec]/13); only a non-template's is judged here.
+    if (n.kind == NodeKind::TemplateDecl || n.kind == NodeKind::RequiresExpr) return;
+    if (is_function_like(n.kind)) {
+        const Node* spec = exception_spec_of(n);
+        if (spec && !spec->children.empty() && spec->children[0]
+            && !holds_noexcept_expr(*spec->children[0])
+            && !tree_has_dependent_name_ref(*spec->children[0])) {
+            const NodePtr folded = try_fold_constant(*spec->children[0], ti);
+            if (folded && folded->kind == NodeKind::IntegerLit
+                && folded->int_value != 0 && folded->int_value != 1) {
+                DiagnosticLocation at;
+                at.line = static_cast<std::uint32_t>(spec->children[0]->start_loc.line);
+                at.column = static_cast<std::uint32_t>(spec->children[0]->start_loc.column);
+                diag.error(at,
+                    "noexcept specifier argument evaluates to "
+                    + std::to_string(folded->int_value)
+                    + ", which cannot be narrowed to type 'bool'");
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c) validate_noexcept_conditions(*c, diag, ti);
+    }
+}
+
 void stamp_exception_specs(Node& root, SymbolTable& st) {
     run_noexcept_folds(root, st.target_info(), &st, true);
     std::unordered_set<const Scope*> seen;
