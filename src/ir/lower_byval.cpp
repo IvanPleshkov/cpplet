@@ -2035,6 +2035,12 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                                         : src,
                                  *ctor);
     }
+    // #2940 — and an inaccessible one (`E b = a;` with a private
+    // `E(const E&)`), for a declared object only: the copy its own
+    // initializer selects.
+    if (report_deleted_pick && into && into->ast_back && ctor) {
+        report_inaccessible_ctor_pick(*into->ast_back, *ctor);
+    }
     if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) {
         // #1337 — a DELETED best match is never a bitwise image: the
         // program is ill-formed, so the loud Placeholder below is the

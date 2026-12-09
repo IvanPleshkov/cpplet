@@ -975,6 +975,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                                   + ": call to a deleted constructor");
                     }
                 }
+                report_inaccessible_ctor_pick(n, *ctor);   // #2940
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
                 out->class_ref = cls;
@@ -1675,6 +1676,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                                   + ": call to a deleted constructor");
                     }
                 }
+                report_inaccessible_ctor_pick(n, *ctor);   // #2940
                 out->int_value = 3;       // class-with-ctor marker
                 out->callee = ctor;
                 build_deferred_brace_args(arg_irs, arg_asts, *ctor);
@@ -1804,6 +1806,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                               + ": call to a deleted constructor");
                 }
             }
+            report_inaccessible_ctor_pick(n, *dctor);   // #2940
             out->int_value = 3;   // class-with-ctor marker, zero args
             out->callee = dctor;
             // #2300 T7d-2a — a default constructor whose parameters all
@@ -2160,6 +2163,7 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 ctor = nullptr;
             }
             if (ctor && current_fn_) {
+                report_inaccessible_ctor_pick(n, *ctor);   // #2940
                 build_deferred_brace_args(arg_irs, arg_asts, *ctor);
                 // #630 — this slot backs a materialised temporary
                 // (`f(T(41))`), not a named local: `is_temp` is what
@@ -6363,6 +6367,11 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         }
         return false;
     }
+    // #2940 — the converting constructor selected for a copy-
+    // initialisation (`D b = 4;`, `return x;`, `d = x;`) is checked for
+    // access. A call ARGUMENT (`callee`) is judged before conversion by
+    // `implicit_conversion_access_error` (#2368).
+    if (!callee) report_inaccessible_ctor_pick(src, *ctor);
 
     // #630 — dies with the full-expression, but this builder does not
     // register it: the caller (`own_class_prvalue`) decides, so the

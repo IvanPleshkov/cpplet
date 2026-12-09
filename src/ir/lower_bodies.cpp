@@ -1904,6 +1904,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                             /*forwarding_tiebreak=*/true);
             }
             Function* fctor = mem_pick.ctor;
+            if (fctor) report_inaccessible_ctor_pick(*c, *fctor);   // #2940
             // Templated-ctor fallback — when no concrete ctor matches,
             // try the picker against the field class's ctor templates.
             // Required for the canonical

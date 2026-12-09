@@ -9,6 +9,7 @@
 #include "semantics/resolver.h"
 #include "semantics/intrinsics.h"
 #include "semantics/fold_constants.h"
+#include "semantics/validate_member_access.h"
 #include <algorithm>
 #include <functional>
 #include <cstdio>
@@ -6102,6 +6103,81 @@ void Lowerer::report_deleted_ctor_pick(const Node& site, const Function& ctor) {
     report_lowering_error(loc, std::move(msg));
 }
 
+const Declaration* Lowerer::access_declaration_of(const Node& n) {
+    if (const Declaration* d = instance_decl_of(n)) return d;
+    const auto& decls = st_.all_decls();
+    for (; access_decls_indexed_ < decls.size(); ++access_decls_indexed_) {
+        const Declaration* d = decls[access_decls_indexed_].get();
+        if (d && d->ast_node
+            && (semantics::is_ctor_node(*d->ast_node)
+                || d->ast_node->kind == NodeKind::VarDecl)) {
+            access_decl_by_ast_.emplace(d->ast_node, d);
+        }
+    }
+    auto it = access_decl_by_ast_.find(&n);
+    return it == access_decl_by_ast_.end() ? nullptr : it->second;
+}
+
+// #2940 — [class.access]/1, [over.match]/3: overload resolution selects
+// the constructor first, and its access is then checked from the context
+// of the initialisation. Only the by-value ARGUMENT route asked (#2368,
+// `implicit_conversion_access_error`), so a declaration (`D a(3);`,
+// `D b = 4;`), a `return`, an assignment's converted operand, a
+// functional cast and a new-expression ran a private `D(int)` from
+// `main`. Each constructor route calls this next to
+// `report_deleted_ctor_pick`. One-sided through the semantic predicate
+// the argument route uses (`selected_conversion_provably_inaccessible`:
+// a class with any friend, or a context inside the class, a class
+// deriving from it or a lambda in one, is not judged), and never with no
+// scope or inside an `if constexpr`, whose arm may be discarded. An
+// inherited constructor has the access of the base constructor it names
+// ([namespace.udecl]/19, #2927).
+bool Lowerer::report_inaccessible_ctor_pick(const Node& site,
+                                            const Function& ctor) {
+    if (constexpr_if_depth_ != 0) return false;
+    // A namespace-scope or static member initializer: the scope
+    // `lower_global_initializers` leaves is the last body's, so the
+    // context is the variable's own — a static data member's
+    // initializer is in its class's scope ([class.access]/7).
+    const Scope* from = current_scope_;
+    if (cmp_current_global_ && current_scope_ == global_init_scope_) {
+        const Declaration* var = cmp_current_global_->ast_back
+            ? access_declaration_of(*cmp_current_global_->ast_back) : nullptr;
+        from = var ? var->owning_scope : nullptr;
+    }
+    if (!from) return false;
+    const Function* named = &ctor;
+    for (int hop = 0; named->inherited_from && hop < 16; ++hop) {
+        named = named->inherited_from;
+    }
+    if (!named->is_constructor || !named->ast_back
+        || !semantics::is_ctor_node(*named->ast_back)) {
+        return false;
+    }
+    const Declaration* decl = access_declaration_of(*named->ast_back);
+    if (!decl || !selected_conversion_provably_inaccessible(*decl, from)) {
+        return false;
+    }
+    if (!deleted_call_reported_.insert(NodeKey{&site}).second) return true;
+    const Scope* owner = decl->owning_scope;
+    while (owner && owner->kind == ScopeKind::TemplateParams) {
+        owner = owner->parent;
+    }
+    std::string msg = "calling a ";
+    msg += decl->access == Declaration::Access::Private ? "private"
+                                                        : "protected";
+    msg += " constructor of class '";
+    if (owner && owner->owning_decl) {
+        msg.append(owner->owning_decl->name.data(),
+                   owner->owning_decl->name.size());
+    } else {
+        msg.append(named->name.data(), named->name.size());
+    }
+    msg += "'";
+    report_lowering_error(diag_loc(site), std::move(msg));
+    return true;
+}
+
 // C8 / P2573, the non-constructor half: picking a deleted member
 // function is ill-formed. Factored out of the member-call arm in
 // `lower_call` (#1147) so the OPERATOR routes report it in the same
@@ -6384,6 +6460,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // `S(const S&) = delete("…")` is the matched overload) is
     // ill-formed; surface the user-supplied reason.
     report_deleted_ctor_pick(var_decl_ast, *ctor);
+    report_inaccessible_ctor_pick(var_decl_ast, *ctor);   // #2940
     // Declared-only (`C();`) and BODY-LESS defaulted ctors have no
     // executable body — calling them would later trip "function has
     // no body" in the interp; the plain default-init / bitwise path

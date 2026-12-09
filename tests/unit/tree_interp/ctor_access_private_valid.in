@@ -1,0 +1,106 @@
+// #2940 — the VALID uses of non-public constructors next to
+// ctor_access_private_diagnosed: members, static factories,
+// friends, nested classes, lambdas in members, derived-class base init,
+// static data member definitions (in the class's scope, [class.access]/7).
+struct X { int m = 4; };
+class D {
+    D(int v) : k(v) {}
+    D(const X& x) : k(x.m) {}
+public:
+    int k = 0;
+    D() = default;
+    static D make(int v) { return D(v); }
+    static D make_x(const X& x) { D d(x); return d; }
+    static D conv() { return 7; }
+    D twice() const { D t = k * 2; return t; }
+    D via_lambda() const { auto f = [this] { return D(k + 1); }; return f(); }
+    D* heap() const { return new D(k + 5); }
+    struct Nested { static D build() { return D(11); } };
+    D out_of_line(int) const;
+    static D single;
+    static D twin;
+};
+D D::single(13);
+D D::twin = 14;
+D D::out_of_line(int v) const { D r(v + k); r = 1; return r; }
+
+class F {
+    F(int v) : k(v) {}
+public:
+    int k;
+    friend F befriended(int);
+};
+F befriended(int v) { F f(v); f = 2; return f; }
+
+class Single {
+    Single() : k(21) {}
+public:
+    int k;
+    static Single& get() { static Single s; return s; }
+    static Single inst;
+};
+Single Single::inst;
+
+class P {
+protected:
+    P(int v) : k(v) {}
+public:
+    int k = 0;
+};
+struct Q : P {
+    Q() : P(5) {}
+    Q(int v) : P(v * 3) {}
+};
+struct R : P { using P::P; int twice() const { return k * 2; } };
+struct S : R { S() : R(8) {} };
+
+class Pub { public: Pub(int v) : k(v) {} int k; private: Pub(double) : k(-1) {} };
+
+class Cnt {
+    Cnt(int v) : k(v) {}
+public:
+    int k;
+    static Cnt* shared;
+    static Cnt make() { return 18; }
+};
+Cnt* Cnt::shared = new Cnt(17);
+namespace ns { Cnt global = Cnt::make(); }
+
+template<class T> class Box {
+    Box(T v) : v(v) {}
+public:
+    T v;
+    static Box of(T v) { return Box(v); }
+    Box<T> plus(T d) const { Box<T> r = v + d; return r; }
+};
+
+int main() {
+    if (D::make(3).k != 3) return 50;
+    if (D::make_x(X{}).k != 4) return 51;
+    if (D::conv().k != 7) return 52;
+    if (D::make(2).twice().k != 4) return 53;
+    if (D::make(2).via_lambda().k != 3) return 54;
+    if (D::Nested::build().k != 11) return 55;
+    if (befriended(9).k != 2) return 56;
+    if (D::make(1).out_of_line(2).k != 1) return 57;
+    Q q;
+    if (q.k != 5) return 58;
+    Q q2(2);
+    if (q2.k != 6) return 59;
+    Pub a(3);
+    Pub b = 4;
+    if (a.k + b.k != 7) return 60;
+    D d;
+    D e = d;
+    if (e.k != 0) return 61;
+    if (D::single.k != 13 || D::twin.k != 14) return 62;
+    if (Single::get().k != 21 || Single::inst.k != 21) return 63;
+    D* h = D::make(1).heap();
+    if (h->k != 6) return 64;
+    delete h;
+    S s;
+    if (s.twice() != 16) return 65;
+    if (Cnt::shared->k != 17 || ns::global.k != 18) return 66;
+    if (Box<int>::of(4).plus(3).v != 7) return 67;
+    return 42;
+}

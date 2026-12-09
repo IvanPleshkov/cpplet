@@ -3030,6 +3030,25 @@ private:
     // (`deleted_call_reported_`). One body for the ctor-call route and
     // the funnel (#1050 B5).
     void report_deleted_ctor_pick(const Node& site, const Function& ctor);
+    // #2940 — the access twin: "calling a private constructor of class
+    // 'D'" at `site`, once (`deleted_call_reported_`), when the selected
+    // `ctor` is PROVABLY inaccessible from `current_scope_`
+    // (`selected_conversion_provably_inaccessible`). Returns whether it
+    // reported.
+    bool report_inaccessible_ctor_pick(const Node& site, const Function& ctor);
+    // The Declaration whose `ast_node` is `n`, a `CtorDecl` / `CtorDef`
+    // or a `VarDecl` (null for anything else, or a synthesised node),
+    // through `access_decl_by_ast_`, indexed lazily over
+    // `st_.all_decls()` (append-only).
+    const Declaration* access_declaration_of(const Node& n);
+    std::unordered_map<const Node*, const Declaration*> access_decl_by_ast_;
+    std::size_t access_decls_indexed_ = 0;
+    // `current_scope_` as `lower_global_initializers` left it for the
+    // global being initialised (`cmp_current_global_`): the scope of the
+    // last body lowered, i.e. NOT the initializer's own. While it is
+    // still in force, the access check reads the variable's own
+    // Declaration's scope instead (#2940).
+    Scope* global_init_scope_ = nullptr;
     // #2283 / #2081 — every constructor route that found NO constructor
     // for a non-aggregate used to fall back to something silent (a
     // member-wise write, a forced wrong call, a bare `New`, a dropped

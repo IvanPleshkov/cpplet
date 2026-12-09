@@ -2104,6 +2104,13 @@ struct Function {
     // move ctor the FIRST run built. Read through
     // `is_user_declared_special` (lower_collect.cpp) only.
     bool implicitly_declared = false;
+    // #2927 — an INHERITED constructor (`using B::B;`, the forwarder
+    // `synthesize_implicit_constructors` mints): the base constructor it
+    // names. Its `ast_back` is the derived class's anchor, and its access
+    // is that base constructor's ([namespace.udecl]/19), not the
+    // using-declaration's — `Lowerer::report_inaccessible_ctor_pick`
+    // reads it.
+    const Function* inherited_from = nullptr;
     // Set on Functions synthesised from `CtorDef` / `CtorDecl`. The
     // ctor has a hidden `this` first param and returns void.
     // `lower_var_decl` reads this when picking which Function to

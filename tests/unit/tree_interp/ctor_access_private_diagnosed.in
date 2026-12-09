@@ -1,0 +1,34 @@
+// #2940 — [class.access]/1, [over.match]/3: overload resolution selects
+// the constructor, then its access is checked from the context of the
+// initialisation. Every marked line calls a private constructor of D (or,
+// #2927, the protected constructor of B0 an inherited constructor names,
+// [namespace.udecl]/19) from outside the class; clang rejects each one.
+struct X { int m = 0; };
+class D { D(int) {} D(const X&) {} public: int k = 0; D() = default; };
+struct B0 { protected: B0(int) {} public: B0() = default; };
+struct In : B0 { using B0::B0; };
+D from_x() { X b; return b; }      // [x] return through D(const X&)
+D from_int() { return 3; }         // [x] return through D(int)
+D g(1);                            // [x] namespace-scope variable
+struct H { D m = D(5); };          // [x] default member initializer
+struct M { D d; M() : d(2) {} };   // [x] mem-initializer of a member
+template<class T> T make() { return T(3); }
+int main() {
+    X x;
+    D a(3);                         // [x] direct-initialisation
+    D b = 4;                        // [x] copy-initialisation
+    D c(x);                         // [x]
+    D d;
+    d = x;                          // [x] assignment through D(const X&)
+    d = 5;                          // [x] assignment through D(int)
+    D e{6};                         // [x] direct-list-initialisation
+    int t = D(7).k;                 // [x] functional cast
+    D* p = new D(8);                // [x] new-expression
+    D f = {9};                      // [x] copy-list-initialisation
+    auto l = [] { return D(10); };  // [x] in a lambda outside the class
+    In i(5);                        // [x] inherited protected B0(int)
+    H h;
+    M m;
+    return 50 + a.k + b.k + c.k + d.k + e.k + t + p->k + f.k + l().k
+         + make<D>().k + g.k + h.m.k + m.d.k;   // [x] make<D>
+}

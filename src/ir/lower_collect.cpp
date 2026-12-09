@@ -3909,6 +3909,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         report_deleted_ctor_pick(site, *ctor);
         return nullptr;
     }
+    report_inaccessible_ctor_pick(site, *ctor);   // #2940
     if (!ctor->body) {
         if (!ctor->ast_back) return nullptr;
         const Node& cb = *ctor->ast_back;
@@ -4037,6 +4038,7 @@ void Lowerer::lower_global_initializers() {
             it != constexpr_member_scopes_.end() && it->second) {
             current_scope_ = it->second;
         }
+        global_init_scope_ = current_scope_;   // #2940
         const Node& vd = *gv->ast_back;
         // initializer_list global (`constexpr auto a = {1, 2};`,
         // #495) — must claim the InitList BEFORE the generic
@@ -6787,6 +6789,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 fn->name = c->leaf;   // #1037
                 fn->return_type = module_->types.void_t();
                 fn->is_constructor = true;
+                fn->inherited_from = bc;   // #2927
                 fn->owning_class = c;
                 fn->start_loc = c->start_loc;
                 fn->ast_back = anchor;
