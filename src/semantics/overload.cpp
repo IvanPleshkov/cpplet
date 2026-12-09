@@ -23054,6 +23054,200 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
     return value.value_or(false);
 }
 
+// #2924 — `T t(declval<U>());` for a REFERENCE `T` ([meta.unary.prop]/9)
+// binds a reference ([dcl.init.ref]) and constructs nothing, but
+// `probe_construct` reads `T&` as `T` (`unwrap_type_for_probe`): `int&`
+// from `long&` was answered as `int` from `long`. The binding rules that
+// decide such a pair are read here; a pair they leave open keeps the
+// probe's answer (nullopt):
+//   * a reference takes exactly one initialiser ([dcl.init.ref]/1);
+//   * a non-const or volatile lvalue reference binds only a
+//     reference-compatible lvalue, or the lvalue a conversion function
+//     of a class source returns (/5.1) — never a temporary (/5.2);
+//   * a reference-RELATED source binds no reference to a less
+//     cv-qualified type, and no rvalue reference binds a related
+//     lvalue (/5.4.4);
+//   * a function referent binds only a function lvalue whose type is
+//     reference-compatible with it (/4: `void() noexcept` with
+//     `void()`, by [conv.fctptr]); no conversion makes a function.
+// The source's value category is `declval<U>()`'s: an lvalue for
+// `U = X&` and for a function type, an xvalue otherwise. A direct
+// binding is trivial and nothrow; through a conversion function it is
+// neither trivial nor nothrow unless that function is.
+static std::optional<bool> probe_construct_reference(
+        const Node& target, const std::vector<const Node*>& args,
+        SymbolTable& st, const Scope* scope, bool require_trivial,
+        bool require_nothrow, bool copy_init, bool* undecided) {
+    auto hop = [](const Node* t) {
+        for (int i = 0; t && i < 16; ++i) {
+            const Node* next = value_category::alias_hop_through_pin(t);
+            if (!next) break;
+            t = next;
+        }
+        return t;
+    };
+    // The cv-qualifiers of a type as a set, read through every nested
+    // QualifiedType layer (`const volatile T` is two), and the type
+    // under them.
+    auto peel_cv = [&hop](const Node* t, unsigned& cv) {
+        cv = 0;
+        for (int i = 0; t && i < 16; ++i) {
+            t = hop(t);
+            if (!t || t->kind != NodeKind::QualifiedType
+                || t->children.empty() || !t->children[0]) {
+                break;
+            }
+            if (t->keyword_id == KeywordId::Const) cv |= kCvConst;
+            else if (t->keyword_id == KeywordId::Volatile) cv |= kCvVolatile;
+            else break;
+            t = t->children[0].get();
+        }
+        return t;
+    };
+    const Node* ref = hop(&target);
+    if (!ref || ref->kind != NodeKind::ReferenceType
+        || ref->children.empty() || !ref->children[0]) {
+        return std::nullopt;
+    }
+    // An unstamped ReferenceType is undefined (the ReferenceType
+    // landmine): no answer, never a guess.
+    if (ref->punct_id != PunctuatorId::Amp
+        && ref->punct_id != PunctuatorId::LogicalAnd) {
+        return std::nullopt;
+    }
+    if (args.size() != 1) return false;
+    const Node* u = args[0] ? hop(args[0]) : nullptr;
+    if (!u) return std::nullopt;
+    bool src_lvalue = false;
+    if (u->kind == NodeKind::ReferenceType) {
+        if (u->children.empty() || !u->children[0]) return std::nullopt;
+        if (u->punct_id == PunctuatorId::Amp) src_lvalue = true;
+        else if (u->punct_id != PunctuatorId::LogicalAnd) return std::nullopt;
+        u = u->children[0].get();
+    }
+    const Node* referent = ref->children[0].get();
+    unsigned cv1 = 0, cv2 = 0;
+    const Node* t1 = peel_cv(referent, cv1);
+    const Node* t2 = peel_cv(u, cv2);
+    if (!t1 || !t2) return std::nullopt;
+    // A collapsed reference ([dcl.ref]/6) is not read here.
+    if (t1->kind == NodeKind::ReferenceType
+        || t2->kind == NodeKind::ReferenceType) {
+        return std::nullopt;
+    }
+    const bool rref = ref->punct_id == PunctuatorId::LogicalAnd;
+    const bool binds_temporary =
+        rref || ((cv1 & kCvConst) != 0 && (cv1 & kCvVolatile) == 0);
+    auto name_shaped = [](const Node* t) {
+        return t->kind == NodeKind::NameRef
+            || t->kind == NodeKind::QualifiedName
+            || t->kind == NodeKind::TemplateId;
+    };
+    const Declaration* c2 =
+        name_shaped(t2) ? probe_resolve_class_decl(*t2, st, scope) : nullptr;
+    if (name_shaped(t2) && !c2) return std::nullopt;
+    const bool src_class = c2 && c2->ast_node
+        && c2->ast_node->kind == NodeKind::ClassDecl;
+
+    // A function referent ([dcl.init.ref]/5.1, /5.3.1: a function
+    // lvalue binds an lvalue and an rvalue reference alike).
+    if (t1->kind == NodeKind::FunctionType
+        || t2->kind == NodeKind::FunctionType) {
+        if (t1->kind == NodeKind::FunctionType
+            && t2->kind == NodeKind::FunctionType) {
+            return same_function_signature(*t2, *t1, st.target_info())
+                && (t2->is_noexcept || !t1->is_noexcept);
+        }
+        if (t1->kind == NodeKind::FunctionType) {
+            // A conversion function yielding a function lvalue is not
+            // read here.
+            if (src_class) return std::nullopt;
+            return false;
+        }
+        // A function source, an object referent: only a temporary of
+        // the referent's type (a function-to-pointer conversion) binds.
+        if (!binds_temporary) return false;
+        return std::nullopt;
+    }
+
+    enum class Rel { Compatible, RelatedNotCompatible, Unrelated };
+    Rel rel = Rel::Unrelated;
+    const Declaration* c1 =
+        name_shaped(t1) ? probe_resolve_class_decl(*t1, st, scope) : nullptr;
+    if (name_shaped(t1) && !c1) return std::nullopt;
+    if (c1 || c2) {
+        // Reference-related ([dcl.init.ref]/4): the same class or
+        // enumeration, or the referent a base class of the source's.
+        bool related = false;
+        if (c1 && c2 && c1 == c2) {
+            // Two spellings of a class template the registry does not
+            // hold yet name its primary: not one type for sure.
+            if (c1->is_template) return std::nullopt;
+            related = true;
+        } else if (c1 && c2 && is_derived_from(c2, c1)) {
+            // An inaccessible or ambiguous base is not judged here.
+            if (!semantics::derived_to_base_convertible(c2, c1)) {
+                return std::nullopt;
+            }
+            related = true;
+        } else if (c1 && c2) {
+            // Unrelated only where the source's whole base graph is
+            // read: a base recorded as a template's primary (CB-211) may
+            // be the referent's specialisation.
+            std::vector<const Declaration*> work{c2};
+            std::unordered_set<const Declaration*> seen;
+            while (!work.empty()) {
+                const Declaration* c = work.back();
+                work.pop_back();
+                if (!c || c->is_template) return std::nullopt;
+                if (!seen.insert(c).second) continue;
+                for (const Declaration* b : c->bases) work.push_back(b);
+            }
+        }
+        if (related) {
+            rel = (cv2 & ~cv1) != 0 ? Rel::RelatedNotCompatible
+                                    : Rel::Compatible;
+        }
+    } else {
+        switch (classify_reference_binding(*u, *referent, st, scope, scope)) {
+        case RefBinding::Compatible: rel = Rel::Compatible; break;
+        case RefBinding::RelatedNotCompatible:
+            rel = Rel::RelatedNotCompatible;
+            break;
+        case RefBinding::Unrelated: rel = Rel::Unrelated; break;
+        case RefBinding::Unknown: return std::nullopt;
+        }
+    }
+
+    if (!binds_temporary) {
+        if (src_lvalue && rel == Rel::Compatible) return true;
+        if (!src_class) return false;
+        // /5.1.2: the lvalue a conversion function of the source class
+        // returns. Direct-initialisation admits an explicit one.
+        const Declaration* conversion = nullptr;
+        bool conversion_undecided = false;
+        const bool ok = user_conversion_exists(*t2, c2, *referent, nullptr,
+            st, scope ? scope : &st.root(), src_lvalue,
+            (cv2 & kCvConst) != 0, /*to_lvalue_ref=*/true,
+            /*allow_explicit=*/!copy_init, &conversion, false, nullptr,
+            nullptr, nullptr, &conversion_undecided);
+        if (conversion_undecided) {
+            if (undecided) *undecided = true;
+            return false;
+        }
+        if (!ok || require_trivial) return false;
+        if (!require_nothrow) return true;
+        return conversion && conversion->ast_node
+            && function_is_nothrow(*conversion->ast_node, st,
+                                   conversion->owning_scope, undecided);
+    }
+    if (rel != Rel::Unrelated) {
+        if ((cv2 & ~cv1) != 0) return false;
+        if (rref && src_lvalue) return false;
+    }
+    return std::nullopt;
+}
+
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,
                         SymbolTable& st,
@@ -23081,6 +23275,11 @@ bool can_construct_type(const Node& target_type,
         if (unmaterialized(target.get())) { *undecided = true; return false; }
         for (const Node* type : arguments)
             if (unmaterialized(type)) { *undecided = true; return false; }
+    }
+    if (const std::optional<bool> bound = probe_construct_reference(
+            *target, arguments, st, scope, require_trivial, require_nothrow,
+            copy_init, undecided)) {
+        return *bound;
     }
     return probe_construct(*target, arguments, st, scope,
                             require_trivial, require_nothrow, copy_init, nullptr, undecided);

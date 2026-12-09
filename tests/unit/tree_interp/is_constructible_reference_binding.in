@@ -1,0 +1,75 @@
+// #2924 — `__is_constructible(T&, U)` is `T& t(declval<U>());`
+// ([meta.unary.prop]/9): a reference BINDING ([dcl.init.ref]/5), not
+// the construction of a `T`. The probe read `T&` as `T`, so `int&`
+// from `long&` was `int` from `long`. A non-const (or volatile) lvalue
+// reference binds only a reference-compatible lvalue, or the lvalue a
+// conversion function returns; a reference-related source must not
+// lose cv; an rvalue reference never binds a related lvalue; and a
+// reference takes exactly one initialiser.
+struct B { int v = 0; };
+struct Dd : B { };
+struct ToRef { B b; operator B&() { return b; } };
+struct ToVal { operator B() const { return B(); } };
+struct ToInt { operator int() const { return 1; } };
+struct ToIntRef { int i = 0; operator int&() { return i; } };
+enum En { e0 };
+
+int main() {
+    // The issue's rows.
+    if (__is_constructible(int&, long&)) return 50;
+    if (__is_constructible(long&, long long&)) return 51;
+    if (__is_constructible(char&, signed char&)) return 52;
+    if (__is_constructible(void(*&)(), void(&)())) return 53;
+    if (!__is_constructible(void(&)(), void(&)() noexcept)) return 54;
+    if (__is_constructible(Dd&, B&)) return 55;
+    if (__is_constructible(B&, const B&)) return 56;
+    if (__is_constructible(B&, B)) return 57;
+    // An rvalue reference never binds a reference-related lvalue.
+    if (__is_constructible(int&&, int&)) return 58;
+    if (__is_constructible(B&&, B&)) return 59;
+    if (__is_constructible(B&&, Dd&)) return 60;
+    // A reference-related source keeps its cv.
+    if (__is_constructible(const int&, volatile int&)) return 61;
+    if (__is_constructible(int&&, const int)) return 62;
+    // One initialiser exactly.
+    if (__is_constructible(int&)) return 63;
+    if (__is_constructible(const int&, int, int)) return 64;
+    // Function references: no conversion makes a function lvalue.
+    if (__is_constructible(void(&)() noexcept, void(&)())) return 65;
+    if (__is_constructible(void(&)(), int(&)())) return 66;
+    if (__is_constructible(int&, En&)) return 67;
+    if (__is_constructible(int*&, const int*&)) return 68;
+    if (__is_constructible(const int*&, int*&)) return 69;
+    // Valid shapes that must stay true.
+    if (!__is_constructible(int&, int&)) return 70;
+    if (!__is_constructible(const int&, int&)) return 71;
+    if (!__is_constructible(const volatile int&, int&)) return 72;
+    if (!__is_constructible(const int&, long&)) return 73;
+    if (!__is_constructible(const int&, long)) return 74;
+    if (!__is_constructible(int&&, long&)) return 75;
+    if (!__is_constructible(int&&, int)) return 76;
+    if (!__is_constructible(const int&, int)) return 77;
+    if (!__is_constructible(B&, Dd&)) return 78;
+    if (!__is_constructible(const B&, Dd)) return 79;
+    if (!__is_constructible(B&&, Dd)) return 80;
+    if (!__is_constructible(const B&, B&)) return 81;
+    if (!__is_constructible(B&, ToRef&)) return 82;
+    if (!__is_constructible(const B&, ToVal)) return 83;
+    if (!__is_constructible(B&&, ToVal)) return 84;
+    if (__is_constructible(B&, ToVal)) return 85;
+    if (!__is_constructible(int&, ToIntRef&)) return 86;
+    if (__is_constructible(int&, ToInt)) return 87;
+    // `const int&` from `ToInt` binds a converted temporary: #2889.
+    if (!__is_constructible(void(&)(), void(&)())) return 89;
+    if (!__is_constructible(void(&&)(), void(&)())) return 90;
+    if (!__is_constructible(void(*const&)(), void(&)())) return 91;
+    if (!__is_constructible(int* const&, int*&)) return 92;
+    if (!__is_constructible(const int* const&, int*&)) return 93;
+    if (!__is_constructible(const int&, En&)) return 94;
+    // The nothrow and trivial forms of a direct binding.
+    if (!__is_nothrow_constructible(int&, int&)) return 95;
+    if (!__is_trivially_constructible(int&, int&)) return 96;
+    if (__is_nothrow_constructible(int&, long&)) return 97;
+    if (!__is_nothrow_constructible(B&, Dd&)) return 98;
+    return 42;
+}
