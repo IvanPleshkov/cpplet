@@ -1315,6 +1315,15 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             type = member_type(type->children[0].get());
         }
         if (!type) { result.known = false; continue; }
+        // #2931 — a closure's init-capture member (`[m = MO()]`) is
+        // declared `auto` until its initializer's type is deduced
+        // (`resolve_capture_auto_types`, inside the resolve rounds), so
+        // an early fold that read it as a scalar answered "copyable" for
+        // a move-only capture. Undeduced: wait for a later fold.
+        if (type->kind == NodeKind::BuiltinType && type->keyword_id == KeywordId::Auto) {
+            result.pending = true;
+            continue;
+        }
         if (type->kind == NodeKind::ReferenceType || (constant && !class_decl_for_type(*type, st, scope, st.instance_registry()))) {
             for (CopyOperation op : {CopyOperation::CopyAssign, CopyOperation::MoveAssign}) {
                 for (auto& state : result.operations[index(op)])

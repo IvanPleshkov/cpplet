@@ -1,0 +1,34 @@
+// #2931 — [expr.prim.lambda.closure]/14 + [class.copy.ctor]/10: a
+// closure's defaulted copy constructor is deleted when an init-capture
+// declares a member whose type cannot be copied. The member is declared
+// `auto` until the resolve rounds deduce it from the initializer, and the
+// first trait fold read that placeholder as a scalar: a closure holding a
+// move-only `MO` (or a class `H` holding one) read copy-constructible.
+// clang++ -std=c++23: 42.
+struct MO { int v = 3; MO() = default; MO(MO&&) = default; };
+struct H { MO m; };
+struct C { int v = 4; };
+int main() {
+    auto b = [m = MO()] { return m.v; };
+    auto h = [x = H()] { return x.m.v; };
+    int k = 5;
+    auto r = [&k] { return k; };
+    auto c = [q = C()] { return q.v; };
+    auto rr = [&w = k] { return w; };
+    if (__is_constructible(decltype(b), const decltype(b)&)) return 50;
+    if (!__is_constructible(decltype(b), decltype(b)&&)) return 51;
+    if (__is_constructible(decltype(h), const decltype(h)&)) return 52;
+    if (!__is_constructible(decltype(h), decltype(h)&&)) return 53;
+    if (__is_constructible(decltype(b), decltype(b)&)) return 54;
+    // Copyable captures keep the closure copyable.
+    if (!__is_constructible(decltype(r), const decltype(r)&)) return 55;
+    if (!__is_constructible(decltype(c), const decltype(c)&)) return 56;
+    if (!__is_constructible(decltype(rr), const decltype(rr)&)) return 57;
+    auto b2 = static_cast<decltype(b)&&>(b);
+    auto h2 = static_cast<decltype(h)&&>(h);
+    auto r2 = r;
+    auto c2 = c;
+    auto rr2 = rr;
+    if (b2() + h2() + r2() + c2() + rr2() != 20) return 58;
+    return 42;
+}
