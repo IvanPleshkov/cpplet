@@ -1,0 +1,74 @@
+// #2955 — [except.spec]/7: an implicitly-declared copy / move
+// constructor or assignment operator, and one defaulted on its first
+// declaration without a noexcept-specifier, is potentially-throwing
+// exactly when a function it calls for a subobject (a base or a member,
+// an array member through its element) is. An explicit
+// noexcept-specifier on a defaulted one is its own.
+struct Mm {
+    Mm() {}
+    Mm(const Mm&) noexcept(false) {}
+    Mm& operator=(const Mm&) noexcept(false) { return *this; }
+};
+struct Mv {
+    Mv() {}
+    Mv(const Mv&) noexcept(false) {}
+    Mv(Mv&&) noexcept {}
+    Mv& operator=(const Mv&) noexcept(false) { return *this; }
+    Mv& operator=(Mv&&) noexcept { return *this; }
+};
+struct S {
+    int x;
+    S() = default;
+    S(const S&) = default; S(S&&) = default;
+    S& operator=(const S&) = default; S& operator=(S&&) = default;
+};
+struct H { Mm m; };
+struct H2 { Mm m; H2& operator=(int) noexcept { return *this; } };
+struct HM { Mv m; int n; };
+struct D : Mm {};
+struct DM : Mv {};
+struct Arr { Mm a[2]; };
+struct S3 { Mm m; S3() = default; S3(const S3&) = default; S3& operator=(const S3&) = default; };
+struct S4 { Mm m; S4() = default; S4(S4&&) = default; };
+struct S5 { Mm m; S5() = default; S5(const S5&) noexcept = default; };
+struct Ref { int& r; };
+struct Nest { H h; };
+struct NestOk { S s; HM hm; };
+
+int main() {
+    if (!__is_nothrow_assignable(S&, const S&)) return 50;   // defaulted: nothing throws
+    if (!__is_nothrow_assignable(S&, S&&)) return 51;
+    if (!__is_nothrow_constructible(S, const S&)) return 52;
+    if (!__is_nothrow_constructible(S, S&&)) return 53;
+    if (__is_nothrow_assignable(H&, const H&)) return 54;     // implicit: Mm's throws
+    if (__is_nothrow_assignable(H2&, const H2&)) return 55;
+    if (__is_nothrow_constructible(H, const H&)) return 56;
+    if (!__is_nothrow_assignable(H2&, int)) return 57;        // control
+    if (!__is_nothrow_constructible(HM, HM&&)) return 58;      // Mv's move is noexcept
+    if (__is_nothrow_constructible(HM, const HM&)) return 59;
+    if (!__is_nothrow_assignable(S&, S&)) return 60;
+    if (__is_nothrow_assignable(HM&, const HM&)) return 61;
+    if (__is_nothrow_constructible(D, const D&)) return 62;    // a base
+    if (__is_nothrow_assignable(D&, const D&)) return 63;
+    if (!__is_nothrow_constructible(DM, DM&&)) return 64;
+    if (__is_nothrow_constructible(Arr, const Arr&)) return 65; // an array member
+    if (__is_nothrow_constructible(S3, const S3&)) return 66;  // defaulted over a throwing member
+    if (__is_nothrow_assignable(S3&, const S3&)) return 67;
+    if (__is_nothrow_constructible(S4, S4&&)) return 68;      // Mm has no move: its copy
+    if (!__is_nothrow_constructible(S5, const S5&)) return 69; // its own noexcept
+    if (!__is_nothrow_constructible(Ref, const Ref&)) return 70;
+    if (__is_nothrow_constructible(Nest, const Nest&)) return 71;
+    if (!__is_nothrow_constructible(NestOk, NestOk&&)) return 72;
+    if (__is_nothrow_constructible(NestOk, const NestOk&)) return 73;
+    // The members themselves still copy and move.
+    S a{};
+    S b = a;
+    b = static_cast<S&&>(a);
+    H h1;
+    H h2 = h1;
+    h2 = h1;
+    HM m1{};
+    HM m2 = static_cast<HM&&>(m1);
+    (void)b; (void)h2; (void)m2;
+    return 42;
+}

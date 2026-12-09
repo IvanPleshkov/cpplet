@@ -19933,6 +19933,20 @@ struct ProbeCandidates {
     }
 };
 
+bool probe_assign(const Node& target_type, const Node& source_type, SymbolTable& st,
+                  const Scope* scope, bool require_trivial, bool require_nothrow,
+                  bool* undecided);
+bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
+                           SymbolTable& st, bool* undecided);
+
+// #2955 — a copy / move constructor or assignment operator defaulted on
+// its first declaration WITHOUT a noexcept-specifier: its exception
+// specification is the implicit one ([except.spec]/7), never the
+// "no specifier" reading of a user-provided function.
+bool defaulted_without_exception_spec(const Node& fn) {
+    return fn.is_defaulted && !fn.is_noexcept && !semantics::exception_spec_of(fn);
+}
+
 // Try `T(args...)` constructibility. Built-in / pointer / reference
 // `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
 // classes (no user-written ctors) accept empty args (default-init).
@@ -20117,6 +20131,7 @@ bool probe_construct(const Node& target_type,
             bool user_copy_ctor = false, user_move = false;
             const Declaration* best_copy = nullptr;
             bool copy_tied = false;
+            bool implicit_move_wins = false;   // when best_copy stays null
             // [class.copy.ctor]/6,8,10: the implicit copy / move
             // constructors and the deletion of a `= default` one, from
             // the subobject analysis (intrinsics.cpp
@@ -20269,6 +20284,7 @@ bool probe_construct(const Node& target_type,
                         if (base_rank + b < same_cls.best_usable) {
                             best_copy = nullptr;
                             copy_tied = false;
+                            implicit_move_wins = param.is_rvalue_ref;
                         } else if (base_rank + b == same_cls.best_usable) copy_tied = true;
                     }
                     same_cls.add(base_rank + b, deleted);
@@ -20344,7 +20360,20 @@ bool probe_construct(const Node& target_type,
                 if (copy_tied) return false;
                 if (best_copy) {
                     if (require_trivial && !ctor_looks_trivial(*best_copy)) return false;
-                    if (require_nothrow && !function_is_nothrow(*best_copy->ast_node, st, best_copy->owning_scope, undecided)) return false;
+                    if (require_nothrow) {
+                        const Node& fn = *best_copy->ast_node;
+                        if (defaulted_without_exception_spec(fn)) {
+                            const Node* p0 = ctor_param_type_at(*best_copy, 0);
+                            const bool move = p0 && probe_ref_shape(*p0).is_rvalue_ref;
+                            if (!implicit_copy_nothrow(cls_decl, false, move, st, undecided)) return false;
+                        } else if (!function_is_nothrow(fn, st, best_copy->owning_scope, undecided)) {
+                            return false;
+                        }
+                    }
+                } else if (require_nothrow
+                           && !implicit_copy_nothrow(cls_decl, false, implicit_move_wins, st, undecided)) {
+                    // The implicit copy / move constructor won (#2955).
+                    return false;
                 }
                 return true;
             }
@@ -20863,20 +20892,36 @@ bool probe_assign(const Node& target_type,
                     if (require_trivial && a.kind == NodeKind::FuncDef) {
                         assign_ok = false;
                     }
-                    if (require_nothrow && !function_is_nothrow(a, st, op->owning_scope)) {
-                        assign_ok = false;
+                    if (require_nothrow) {
+                        const bool nothrow = defaulted_without_exception_spec(a)
+                            ? implicit_copy_nothrow(cls_decl, true,
+                                  probe_ref_shape(*pt).is_rvalue_ref, st, undecided)
+                            : function_is_nothrow(a, st, op->owning_scope);
+                        if (!nothrow) assign_ok = false;
                     }
                 }
             }
+            int implicit_copy_score = -1, implicit_move_score = -1;
             if (!user_copy_assign && implicit_viable) {
                 const int bc = probe_bind_score(implicit_copy_param(), src_shape);
                 const int bm = probe_bind_score(implicit_move_param, src_shape);
+                implicit_copy_score = bc;
+                if (!user_move_assign) implicit_move_score = bm;
                 add_implicit(same_cls, bc < 0 ? -1 : kRankExact + bc,
                              bm < 0 ? -1 : kRankExact + bm);
             }
             if (!settle(same_cls)) return false;
             if (!require_trivial && !require_nothrow) return true;
-            return found_user_assign ? assign_ok : true;
+            if (found_user_assign) return assign_ok;
+            // The implicit copy / move assignment won (#2955): the move
+            // one when it binds the source better.
+            if (require_nothrow) {
+                const bool move = implicit_move_score >= 0
+                    && (implicit_copy_score < 0 || implicit_move_score < implicit_copy_score)
+                    && (!assign_facts().known || assign_facts().implicit_move_usable);
+                return implicit_copy_nothrow(cls_decl, true, move, st, undecided);
+            }
+            return true;
         }
     }
 
@@ -20951,6 +20996,92 @@ bool probe_assign(const Node& target_type,
         }
     }
     return settle(cands);
+}
+
+// #2955 — [except.spec]/7: the implicitly-declared copy / move
+// constructor or assignment operator of `cls` (or one defaulted on its
+// first declaration without a noexcept-specifier) is potentially-
+// throwing exactly when a function it calls to initialise or assign a
+// subobject is. Each direct base and non-static data member (an array
+// through its element) is asked, by the same probe, whether its copy /
+// move from `const B&` / `B&&` is nothrow; a reference member always
+// is. `undecided` is raised when a subobject's answer waits.
+bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
+                           SymbolTable& st, bool* undecided) {
+    if (!cls) return false;
+    static thread_local int depth = 0;
+    if (depth >= 16) {
+        if (undecided) *undecided = true;
+        return false;
+    }
+    struct Guard {
+        int& d;
+        explicit Guard(int& v) : d(v) { ++d; }
+        ~Guard() { --d; }
+    } guard(depth);
+    auto subobject_nothrow = [&](const Node& type, const Scope* scope) {
+        const Node* t = &type;
+        for (int hop = 0; t && hop < 16; ++hop) {
+            const Node* core = ast_helpers::peel_cv(t);
+            if (!core || core->kind != NodeKind::ArrayType || core->children.empty()) break;
+            t = core->children[0].get();
+        }
+        if (!t) return false;
+        const Node* core = ast_helpers::peel_cv(t);
+        if (core && core->kind == NodeKind::ReferenceType) return true;
+        NodePtr source = deep_copy(*t);
+        if (!move) {
+            auto cv = std::make_unique<Node>();
+            cv->kind = NodeKind::QualifiedType;
+            cv->keyword_id = KeywordId::Const;
+            cv->children.push_back(std::move(source));
+            source = std::move(cv);
+        }
+        auto source_ref = std::make_unique<Node>();
+        source_ref->kind = NodeKind::ReferenceType;
+        source_ref->punct_id = move ? PunctuatorId::LogicalAnd : PunctuatorId::Amp;
+        source_ref->children.push_back(std::move(source));
+        NodePtr target;
+        if (assignment) {
+            target = std::make_unique<Node>();
+            target->kind = NodeKind::ReferenceType;
+            target->punct_id = PunctuatorId::Amp;
+            target->children.push_back(deep_copy(*t));
+        }
+        auto probe = [&](bool require_nothrow, bool* waits) {
+            return assignment
+                ? probe_assign(*target, *source_ref, st, scope, false, require_nothrow, waits)
+                : probe_construct(*t, {source_ref.get()}, st, scope, false, require_nothrow,
+                                  false, nullptr, waits);
+        };
+        bool waits = false;
+        if (probe(true, &waits)) return true;
+        if (waits) {
+            if (undecided) *undecided = true;
+            return false;
+        }
+        // One-sided: only a subobject the probe can copy / move at all,
+        // and not without throwing, is evidence. A subobject it cannot
+        // model (an anonymous union, a closure) keeps the answer the
+        // implicit member always had.
+        return !probe(false, nullptr);
+    };
+    for (const Declaration* base : cls->bases) {
+        if (!base) continue;
+        auto name = std::make_unique<Node>();
+        name->kind = NodeKind::NameRef;
+        name->text = base->name;
+        name->resolved_decl = const_cast<Declaration*>(base);
+        if (!subobject_nothrow(*name, base->owning_scope)) return false;
+    }
+    for (const Declaration* member : semantics::own_data_members(cls, st)) {
+        if (!member || !member->ast_node || member->ast_node->children.empty()
+            || !member->ast_node->children[0]) continue;
+        if (!subobject_nothrow(*member->ast_node->children[0], member->owning_scope)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace
