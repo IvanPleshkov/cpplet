@@ -54,6 +54,50 @@ public:
             ++v_off;
         }
         const Node* v = peek(p, i, v_off);
+        // #2926 — `typedef void F2();` declares F2 a typedef-name for
+        // the FUNCTION TYPE `void()` ([dcl.typedef]/1), but its
+        // declarator has the shape of a function declaration, which
+        // func-decl folds first; left as `[typedef, FuncDecl]` the name
+        // was registered as a function and `__is_function(F2)` was
+        // false. Rebuild the declarator as the FunctionType a type-id
+        // `void()` parses to — return type, ParamList, a written
+        // exception specification, and the cv / ref qualifiers of an
+        // abominable function type — under a TypedefDecl. A declarator
+        // only a function declaration can have (a definition marker, a
+        // requires-clause, a contract, a qualified or operator name)
+        // stays as it was.
+        if (v && v->kind == NodeKind::FuncDecl && spec_idx == SIZE_MAX) {
+            if (v->children.size() < 3 || !v->children[0] || !v->children[1]
+                || v->children[1]->kind != NodeKind::NameRef || !v->children[2]
+                || v->children[2]->kind != NodeKind::ParamList
+                || v->is_defaulted || v->is_deleted || v->is_pure_virtual
+                || v->is_final) {
+                return {};
+            }
+            for (std::size_t c = 3; c < v->children.size(); ++c) {
+                if (!v->children[c]
+                    || v->children[c]->kind != NodeKind::NoexceptSpec) {
+                    return {};
+                }
+            }
+            const std::size_t f_idx = index_alive_offset(p, i, v_off);
+            Node& fd = *p.children[f_idx];
+            auto fnt = fresh(NodeKind::FunctionType, fd, fd);
+            fnt->keyword_id = fd.keyword_id;
+            fnt->is_volatile_method = fd.is_volatile_method;
+            fnt->punct_id = fd.punct_id;
+            fnt->is_noexcept = fd.is_noexcept;
+            NodePtr name = std::move(fd.children[1]);
+            fnt->children.push_back(std::move(fd.children[0]));
+            fnt->children.push_back(std::move(fd.children[2]));
+            for (std::size_t c = 3; c < fd.children.size(); ++c) {
+                attach_exception_condition(*fnt, std::move(fd.children[c]));
+            }
+            auto rep = fresh(NodeKind::TypedefDecl, *k, fd);
+            rep->children.push_back(std::move(fnt));
+            rep->children.push_back(std::move(name));
+            return {f_idx + 1 - i, std::move(rep)};
+        }
         if (!v || v->kind != NodeKind::VarDecl) return {};
         if (v->children.size() < 2) return {};
 

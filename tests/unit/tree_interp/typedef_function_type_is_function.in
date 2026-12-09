@@ -1,0 +1,37 @@
+// #2926 — `typedef void F2();` declares F2 a typedef-name for the
+// function type `void()` ([dcl.typedef]/1). Its declarator has the shape
+// of a function declaration, which the parser folded first and left
+// beside a loose `typedef`, so F2 was registered as a FUNCTION and
+// `__is_function(F2)` was false. The typedef now names the function type,
+// with its exception specification, and is usable as one: in pointer and
+// reference declarators, at class and block scope.
+typedef void F2();
+typedef int F3(int, long) noexcept;
+typedef int F5(int, long);
+void fv() {}
+int add(int a, long b) noexcept { return a + int(b); }
+struct S { typedef int M(int); };
+static_assert(__is_function(F2));
+
+int main() {
+    if (!__is_function(F2)) return 50;
+    if (!__is_function(F3)) return 51;
+    if (!__is_function(S::M)) return 52;
+    if (!__is_same(F2, decltype(fv))) return 53;
+    if (!__is_same(F3, decltype(add))) return 54;
+    if (__is_same(F5, decltype(add))) return 55;   // noexcept is part of the type
+    if (__is_pointer(F2)) return 56;
+    if (__is_class(F2)) return 57;
+    F2* p = &fv;
+    p();
+    F3* q = &add;
+    if (q(40, 2) != 42) return 58;
+    F3& r = add;
+    if (r(1, 1) != 2) return 59;
+    F5* widened = &add;                            // [conv.fctptr]
+    if (widened(2, 3) != 5) return 60;
+    typedef int L(int);
+    if (!__is_function(L)) return 61;
+    if (!__is_function(const F2)) return 62;       // cv on a function type is ignored
+    return 42;
+}
