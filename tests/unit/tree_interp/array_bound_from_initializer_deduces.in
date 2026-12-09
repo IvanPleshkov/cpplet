@@ -1,0 +1,79 @@
+// #2599 — [dcl.array]/3: an array declared without a bound and with an
+// initializer has the COMPLETE type `T[n]`, n the initializer's element
+// count, and template argument deduction against `T (&)[N]`
+// ([temp.deduct.call]) must see it. `int t[] = {1, 2}; sz(t)` was "call
+// target unresolved": the front end saw `int[]`, only the IR lowering
+// recovered the bound.
+template <class T, unsigned long N> constexpr unsigned long sz(const T (&)[N]) { return N; }
+template <class T, unsigned long N> constexpr unsigned long sz_mut(T (&)[N]) { return N; }
+template <class T> struct Extent { static constexpr int v = -1; };
+template <class T, unsigned long N> struct Extent<T[N]> { static constexpr int v = (int)N; };
+struct LB { int a; };
+struct P { int x, y; };
+struct NonAgg { int v; NonAgg(int x) : v(x) {} };
+enum Color { Red, Green, Blue };
+enum class Sc { A, B };
+int g[] = {1, 2, 3};
+namespace ns { const int h[] = {4, 5}; }
+struct S { static constexpr int m[] = {1, 2, 3, 4}; };
+template <class... Ts> unsigned long count_pack(Ts... xs) {
+    int a[] = {0, xs...};
+    return sz(a);
+}
+template <class T> unsigned long count_fixed(T x) {
+    T a[] = {x, x, x};
+    return sz(a);
+}
+template <class T> struct Holder {
+    static unsigned long n() { T a[] = {T(), T()}; return sz(a); }
+};
+int main() {
+    int t[] = {1, 2};
+    if (sz(t) != 2) return 50;
+    if (sz_mut(t) != 2) return 51;
+    if (!__is_same(decltype(t), int[2])) return 52;
+    static_assert(sizeof(t) == 2 * sizeof(int));
+    if (Extent<decltype(t)>::v != 2) return 53;
+    static constexpr int u[] = {1, 2, 3};
+    if (sz(u) != 3) return 54;
+    static constexpr LB w[] = {{1}, {2}};
+    if (sz(w) != 2) return 55;
+    if (w[1].a != 2) return 56;
+    char s[] = "abcd";
+    if (sz(s) != 5) return 57;
+    char bs[] = {"xy"};
+    if (sz(bs) != 3) return 58;
+    wchar_t ws[] = L"ab";
+    if (sz(ws) != 3) return 59;
+    char16_t us[] = u"abc";
+    if (sz(us) != 4) return 60;
+    const char* names[] = {"a", "b", "c"};
+    if (sz(names) != 3) return 61;
+    const char* one[] = {"abc"};
+    if (sz(one) != 1) return 62;
+    Color cs[] = {Red, Blue};
+    if (sz(cs) != 2) return 63;
+    Sc ss[] = {Sc::A, Sc::B, Sc::A};
+    if (sz(ss) != 3) return 64;
+    NonAgg na[] = {1, 2, 3, 4};
+    if (sz(na) != 4 || na[3].v != 4) return 65;
+    P p1{1, 2}, p2{3, 4};
+    P ps[] = {p1, p2, p1};
+    if (sz(ps) != 3 || ps[1].y != 4) return 66;
+    int m[][2] = {{1, 2}, {3, 4}, {5, 6}};
+    if (sz(m) != 3) return 67;
+    if (Extent<decltype(m)>::v != 3) return 68;
+    if (sz(g) != 3) return 69;
+    if (Extent<decltype(ns::h)>::v != 2) return 70;
+    if (sz(S::m) != 4) return 71;
+    if (count_pack(1, 2, 3) != 4) return 72;
+    if (count_pack() != 1) return 73;
+    if (count_fixed(7) != 3) return 74;
+    if (Holder<int>::n() != 2) return 75;
+    if (Holder<LB>::n() != 2) return 76;
+    int r[] = {1, 2};
+    int sum = 0;
+    for (int v : r) sum += v;
+    if (sum != 3) return 77;
+    return 42;
+}

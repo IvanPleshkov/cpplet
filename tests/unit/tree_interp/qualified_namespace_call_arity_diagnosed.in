@@ -1,0 +1,48 @@
+// #1926 — a QUALIFIED call with more arguments than its only candidate
+// has parameters was accepted and lowered with the extra argument:
+// `ns::remove(p, ec)` against a lone `remove(const P&)` ran as
+// `Call remove(&p, ec)` with no diagnostic (how the std/filesystem
+// `fs::remove(p, ec)` sites lowered silently before their `error_code&`
+// overloads existed). [over.match.viable]/2.1: a candidate with fewer
+// parameters than arguments and no ellipsis is not viable, so the call
+// is ill-formed. Fixed by 0c0634af (#2143), which checks the selected
+// callee's arity at lowering after defaults are collected.
+//
+// clang rejects every numbered call below; the unnumbered calls are
+// legal and must stay silent (any extra diagnostic fails this test).
+// (`::f(a, b)` against a lone global `f(int)` is rejected one phase
+// earlier, by the PRE-segment validator, so it is not mixed in here.)
+
+namespace ns {
+struct P { int v; };
+inline bool remove(const P& p) { return p.v > 0; }
+inline int g(int a, int b = 2) { return a + b; }
+inline int v(int a, ...) { return a; }
+namespace in { inline int h(int a) { return a; } }
+}
+
+template<class T> int run(T& p) {
+    int ec = 0;
+    return ns::remove(p, ec) ? 1 : 0;   // 5 — non-dependent, in a template
+}
+
+int main() {
+    ns::P p{1};
+    int ec = 0;
+    int r = 0;
+    r += ns::remove(p, ec);     // 1 — the issue's shape
+    r += ns::g(1, 2, 3);        // 2 — one past the defaulted parameter
+    r += ns::in::h(1, 2);       // 3 — nested namespace
+    r += ns::in::h(1, 2, 3);    // 4 — two past the last parameter
+    r += ns::g();               // 6 — too few
+    r += run(p);
+
+    // legal: every count the defaults and the ellipsis allow.
+    r += ns::remove(p);
+    r += ns::g(1);
+    r += ns::g(1, 2);
+    r += ns::v(1);
+    r += ns::v(1, 2, 3);
+    r += ns::in::h(1);
+    return r;
+}

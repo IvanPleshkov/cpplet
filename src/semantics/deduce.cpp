@@ -3052,7 +3052,8 @@ bool decltype_answer_not_yet_a_value(const Node& decltype_expr,
 // w118 r4 (#2136) — see deduce.h.
 NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
                                          const Scope* scope,
-                                         const InstanceRegistry* registry) {
+                                         const InstanceRegistry* registry,
+                                         bool comparison) {
     if (!scope || expr.resolved_decl) return nullptr;
     const bool postfix = expr.kind == NodeKind::PostfixUnaryOp;
     const bool unary = expr.kind == NodeKind::UnaryOp;
@@ -3072,15 +3073,19 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     // [over.match.oper]/3.4: an equality / relational / three-way
     // operator also has REWRITTEN and synthesized candidates (`b == a`,
     // `(a <=> b) < 0`), which a member lookup of the written name does
-    // not see — not answered here.
+    // not see — not answered here, unless the caller asked for the
+    // written-name selection alone (#2869 `comparison`; never `<=>`).
     if (!subscript) {
         switch (expr.punct_id) {
         case PunctuatorId::Equal: case PunctuatorId::NotEqual:
         case PunctuatorId::Less: case PunctuatorId::Greater:
         case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
+            if (!comparison || !binary) return nullptr;
+            break;
         case PunctuatorId::Spaceship:
             return nullptr;
         default:
+            if (comparison) return nullptr;
             break;
         }
     }
@@ -3089,7 +3094,9 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     if (name.empty()) return nullptr;
     // Only a CLASS left operand has a member `operator@`; a fundamental
     // or pointer one (seen through references and cv) is the built-in
-    // arms' below, untouched.
+    // arms' below, untouched — or, for a #2869 comparison (whose right
+    // operand may be the class), the non-member half alone.
+    bool left_has_members = true;
     {
         NodePtr lt = infer_type(*expr.children[0], st, scope, registry);
         const Node* l = lt.get();
@@ -3097,10 +3104,34 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
                      || l->kind == NodeKind::QualifiedType)) {
             l = l->children.empty() ? nullptr : l->children[0].get();
         }
-        if (!l || l->kind == NodeKind::BuiltinType
+        if (!l) return nullptr;
+        if (l->kind == NodeKind::BuiltinType
             || l->kind == NodeKind::PointerType
             || l->kind == NodeKind::ArrayType) {
-            return nullptr;
+            if (!comparison) return nullptr;
+            left_has_members = false;
+        }
+        // #2935 / #2839 — `a = b` over a class whose OWN lookup set of
+        // `operator=` holds no declaration: every class declares its
+        // copy and move assignment ([class.copy.assign]/2, /4), so the
+        // implicit pair hides each base `operator=` and is the whole
+        // candidate set ([class.member.lookup]/4). The member call
+        // below would walk on into the bases (`decltype(d = d2)` read a
+        // base `template<class T> long operator=(const T&)`'s `long`).
+        // Declined: the implicit-assignment arm (`select_implicit_
+        // assignment`) answers `X&` where it can prove the pick, and an
+        // unproven one stays untyped rather than typed as a hidden base's.
+        if (binary && expr.punct_id == PunctuatorId::Assign) {
+            const Declaration* cls = class_decl_for_type(*lt, st, scope, registry);
+            if (cls && cls->introduced_scope
+                && cls->introduced_scope->kind == ScopeKind::Class) {
+                std::vector<Declaration*> own;
+                class_own_member_set(cls->introduced_scope, name, own);
+                bool declared = false;
+                for (const Declaration* d : own)
+                    if (d && d->kind == DeclKind::Function) declared = true;
+                if (!declared) return nullptr;
+            }
         }
     }
     // No operand of class type and an ENUMERATION one: the non-member
@@ -3195,14 +3226,29 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
     member_call.children.push_back(std::move(access));
     member_call.children.push_back(std::move(arglist));
     UnevaluatedOperandScope unevaluated(scope);
-    const Node* saved_op_call = t_operator_member_call;
-    t_operator_member_call = member_call.children[1].get();
-    NodePtr member_answer = infer_type(member_call, st, scope, registry);
-    t_operator_member_call = saved_op_call;
+    NodePtr member_answer;
+    if (left_has_members) {
+        const Node* saved_op_call = t_operator_member_call;
+        t_operator_member_call = member_call.children[1].get();
+        member_answer = infer_type(member_call, st, scope, registry);
+        t_operator_member_call = saved_op_call;
+    }
     if (!non_member) return member_answer;
     // A set with BOTH halves is the full operator ranker's
-    // (resolve_operator's member-vs-free comparison) — declined.
-    if (member_answer) return nullptr;
+    // (resolve_operator's member-vs-free comparison) — declined. A #2869
+    // comparison whose non-member half is provably not viable for these
+    // operands (`operator_candidates`, the resolver's own lookup and
+    // ranking) is the member half alone.
+    if (member_answer) {
+        if (comparison) {
+            const OperatorCandidates cands = operator_candidates(
+                st, {expr.children[0].get(), expr.children[1].get()},
+                scope, name, registry);
+            if (cands.complete && !cands.any_non_member_viable)
+                return member_answer;
+        }
+        return nullptr;
+    }
     // The non-member half alone: `a @ b` is `operator@(a, b)`, `@a`
     // `operator@(a)`, `a@` `operator@(a, 0)` — ranked by the one
     // unevaluated call ranker over the set `resolve_callee` collects
@@ -3287,6 +3333,40 @@ bool tu_declares_nonmember_operator(const SymbolTable& st,
             continue;
         }
         if (operator_may_take(*d, n)) m->found = true;
+    }
+    return m->found;
+}
+
+// #2869 — the arity key `tu_declares_non_bool_operator` files its memo
+// entries under: no operator function takes this many arguments.
+constexpr std::size_t kNonBoolOperatorQuery = static_cast<std::size_t>(-1);
+
+// #2869 — does ANY function named `op` declared in the TU (a member or a
+// non-member, a template, a friend — hidden ones included) have a declared
+// return type that is not provably `bool` (`operator_returns_bool`)? False
+// PROVES that every user candidate of an `x @ y` spelled with `op` yields
+// a `bool`, whichever is selected. Same memo and resumption as above.
+bool tu_declares_non_bool_operator(const SymbolTable& st,
+                                   std::string_view op) {
+    std::vector<NonmemberOperatorMemo>& memos = nonmember_operator_memos();
+    const auto& decls = st.all_decls();
+    NonmemberOperatorMemo* m = nullptr;
+    for (NonmemberOperatorMemo& e : memos) {
+        if (e.st == &st && e.n == kNonBoolOperatorQuery && e.op == op) {
+            m = &e;
+            break;
+        }
+    }
+    if (!m) {
+        memos.push_back(NonmemberOperatorMemo{
+            &st, std::string(op), kNonBoolOperatorQuery, 0, false});
+        m = &memos.back();
+    }
+    if (m->scanned > decls.size()) { m->scanned = 0; m->found = false; }
+    for (; !m->found && m->scanned < decls.size(); ++m->scanned) {
+        const Declaration* d = decls[m->scanned].get();
+        if (!d || d->name != op || d->kind != DeclKind::Function) continue;
+        if (!operator_returns_bool(*d)) m->found = true;
     }
     return m->found;
 }
@@ -3919,8 +3999,8 @@ static bool class_declares_unary_member_amp(const Node* t, SymbolTable& st,
 //     own comment says why).
 // A class (or a base of it) whose body still holds an `operator` name the
 // parser did not fold into a member declaration: its member set is not
-// known (`int operator!(this const S&)`, C++23, is one today, #2531;
-// a constrained conversion function another, #2530).
+// known (`int operator!(this const S&)`, C++23, is one today, #2531; a
+// constrained conversion function was another until #2530 folded it).
 bool class_has_unfolded_operator_member(const Declaration* cls) {
     std::vector<const Declaration*> todo{cls};
     std::vector<const Declaration*> seen;
@@ -4167,8 +4247,29 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
 }
 
 NodePtr infer_this_type(const Node& source, const Scope* scope) {
+    // #1703 — a `this` the USER wrote inside a hoisted closure class is
+    // the enclosing object's: [expr.prim.lambda.closure]/12 types `this`
+    // "in the context of the lambda-expression", and an init-capture's
+    // initializer is evaluated there too. The copy `build_capture_field`
+    // puts into the closure field (`[self = *this]` → `auto self =
+    // *this;`) is deduced from the closure's own class scope, where the
+    // walk below met the CLOSURE first: the field became `__lambda_N` —
+    // a class containing itself, with no layout. Such a `this` crosses
+    // to the block the lambda was written in (`Scope::lambda_enclosing`,
+    // #1397), as unqualified lookup does. The closure's OWN object
+    // (`int_value` 2, `BodyRewriter::make_outer_obj`) stays the closure.
+    const bool user_this =
+        source.kind == NodeKind::ThisExpr && source.int_value != 2;
     const Node* member = nullptr;
-    for (const Scope* s = scope; s; s = s->parent) {
+    for (const Scope* s = scope; s;
+         s = user_this && s->kind == ScopeKind::Class && s->lambda_enclosing
+                 ? s->lambda_enclosing : s->parent) {
+        if (user_this && s->kind == ScopeKind::Class && s->lambda_enclosing) {
+            // The closure's call operator is not the member whose cv
+            // `this` carries: the enclosing member function is.
+            member = nullptr;
+            continue;
+        }
         // Original lambda bodies have lexical function scopes too; their
         // qualifiers belong to operator(), not to the captured object.
         if (!member && s->kind == ScopeKind::Function && s->ast_node
@@ -4460,6 +4561,69 @@ static EnumOperatorReading enum_operands_reading(
         st.note_operator_typing_deferred();
     }
     return rd;
+}
+
+// #2869 — [over.match.oper]/2 and [expr.call]/14: a comparison `x @ y`
+// that selects a user `operator@` IS that call, and its type is the
+// function's return type. Every other reading yields `bool`: a built-in
+// candidate ([over.built]), a rewritten `!(x == y)` or reversed `y == x`
+// (/9 requires the selected `==` to return `bool`), and a rewritten
+// `(x <=> y) @ 0`. So an UNPINNED comparison over an operand of class (or
+// unknown) type — a pinned one is typed by the pinned-call block — reads:
+//   null, `pending` false  `bool`: no candidate of the written name that
+//                          it may select yields anything else
+//                          (`tu_declares_non_bool_operator`, then
+//                          `operator_may_select_non_bool` over the set
+//                          the resolver assembles), or the resolver is
+//                          done and left it unpinned — the built-in;
+//   a type                 inside an unevaluated operand, which nothing
+//                          pins: the return type of the written-name
+//                          candidate the unevaluated ranker selects
+//                          (`unevaluated_member_operator_type`), else
+//                          `bool` as above;
+//   null, `pending` true   the resolver has not decided it yet: left
+//                          untyped for the pin to answer, with the
+//                          deferral `enum_operands_reading` uses, so a
+//                          comparison it leaves unpinned is typed `bool`
+//                          in the fixpoint's final round.
+static NodePtr class_comparison_reading(const Node& expr, SymbolTable& st,
+                                        const Scope* scope,
+                                        const InstanceRegistry* registry,
+                                        bool& pending) {
+    pending = false;
+    std::string name = "operator";
+    name += punct_spelling(expr.punct_id);
+    if (!tu_declares_non_bool_operator(st, name)) return nullptr;
+    std::vector<const Node*> args;
+    bool class_or_unknown = false;
+    for (const auto& c : expr.children) {
+        if (!c) return nullptr;
+        args.push_back(c.get());
+        NodePtr t = infer_type(*c, st, scope, registry);
+        peel_arith_operand_type(t, expr, st.target_info());
+        reduce_arith_operand_aliases(t, st, expr);
+        // [over.match.oper]/1: no operand of class or enumeration type is
+        // the built-in operator; an enumeration-only one is the rule above.
+        if (!t || (t->kind != NodeKind::BuiltinType
+                   && t->kind != NodeKind::PointerType
+                   && t->kind != NodeKind::ArrayType
+                   && t->kind != NodeKind::MemberPointerType
+                   && t->kind != NodeKind::FunctionType
+                   && !enum_decl_named_by_type(t.get())))
+            class_or_unknown = true;
+    }
+    if (!class_or_unknown) return nullptr;
+    if (!operator_may_select_non_bool(st, args, scope, name, registry))
+        return nullptr;
+    if (t_unevaluated_operand) {
+        const Scope* sc = scope ? scope : t_unevaluated_operand->scope();
+        return unevaluated_member_operator_type(expr, st, sc, registry,
+                                                /*comparison=*/true);
+    }
+    if (st.operator_pins_final()) return nullptr;
+    st.note_operator_typing_deferred();
+    pending = true;
+    return nullptr;
 }
 
 NodePtr infer_type(const Node& expr,
@@ -5273,6 +5437,29 @@ NodePtr infer_type(const Node& expr,
             }
             if (NodePtr rewritten = rewrite_reversed_builtin_spaceship(expr, st, scope, registry))
                 return infer_type(*rewritten, st, scope, registry);
+            // #2869 — a comparison pinned to a REWRITTEN candidate
+            // ([over.match.oper]/8-9) is not a call of the pinned function
+            // alone: `x != y` read as `!(x == y)` is the built-in `!` over
+            // the `==`, which /9 requires to return `bool`; `x < y` read as
+            // `(x <=> y) < 0` compares the three-way result with `0` — a
+            // call of the category's `operator@(C, int)` the resolver chose
+            // (`rewritten_zero_cmp`), else the built-in comparison of a
+            // scalar, a `bool`. Typed as the pinned `operator<=>`, an `int
+            // operator<=>` made `a < b` an `int`.
+            if (expr.kind == NodeKind::BinaryOp && expr.resolved_decl) {
+                if (expr.is_rewritten_eq) return make_builtin(KeywordId::Bool, expr);
+                if (expr.is_rewritten_spaceship) {
+                    const Declaration* zd = expr.rewritten_zero_cmp;
+                    const Node* zfn = zd ? zd->ast_node : nullptr;
+                    if (zfn && (zfn->kind == NodeKind::FuncDef
+                                || zfn->kind == NodeKind::FuncDecl)
+                        && !zfn->children.empty() && zfn->children[0]) {
+                        if (NodePtr r = resolved_return_type(*zd, *zfn)) return r;
+                    }
+                    if (expr.punct_id != PunctuatorId::Spaceship)
+                        return make_builtin(KeywordId::Bool, expr);
+                }
+            }
             const Declaration* callee_decl = expr.resolved_decl;
             if (!callee_decl && expr.kind == NodeKind::CallExpr
                 && !expr.children.empty() && expr.children[0]) {
@@ -6496,20 +6683,30 @@ NodePtr infer_type(const Node& expr,
                 // by its pin (`enum_operands_reading`) — `W
                 // operator<(E, E)` makes `a < b` a `W`. The rewritten
                 // forms all yield `bool` and need no such check.
+                //
+                // #2869 — a CLASS operand likewise: an unpinned comparison
+                // is `bool` only when no candidate it may select yields
+                // anything else (`class_comparison_reading`).
                 switch (expr.punct_id) {
                     case PunctuatorId::Equal:
                     case PunctuatorId::NotEqual:
                     case PunctuatorId::Less:
                     case PunctuatorId::Greater:
                     case PunctuatorId::LessEqual:
-                    case PunctuatorId::GreaterEqual:
+                    case PunctuatorId::GreaterEqual: {
                         if (enum_operands_reading(
                                 expr, {expr.children[0].get(),
                                        expr.children[1].get()},
                                 {}, st, scope, registry)
                             == EnumOperatorReading::User)
                             return nullptr;
+                        bool pending = false;
+                        if (NodePtr sel = class_comparison_reading(
+                                expr, st, scope, registry, pending))
+                            return sel;
+                        if (pending) return nullptr;
                         return make_builtin(KeywordId::Bool, expr);
+                    }
                     case PunctuatorId::LogicalAnd:
                     case PunctuatorId::LogicalOr:
                         return make_builtin(KeywordId::Bool, expr);
@@ -6737,6 +6934,58 @@ NodePtr infer_type(const Node& expr,
                     || expr.punct_id == PunctuatorId::Minus) {
                     NodePtr lp = as_pointer(deep_copy(*l));
                     NodePtr rp = as_pointer(deep_copy(*r));
+                    // #2628 — [over.match.oper]/1-3: an operand of class
+                    // (or enumeration) type makes a user `operator+` /
+                    // `operator-` a candidate, and the built-in `ptr ± n`
+                    // reading is the answer only once none of them can be
+                    // selected. Answering the pointer operand's type for
+                    // an UNPINNED `Str{2} + p` committed `auto x` to
+                    // `const char*` before overload resolution pinned the
+                    // user `Str operator+(const Str&, const char*)` (the
+                    // `auto` pass runs first in the resolve chain, and a
+                    // deduced type is final) — `auto s = std::string("a")
+                    // + "b"; s.size()` was a member call on a pointer.
+                    // The proof is the one the comma arm uses: the
+                    // operator resolution's own candidate set, complete
+                    // and with nothing viable. A pinned operator never
+                    // reaches here (its return type answered above). A
+                    // DEPENDENT operand (`s + p` with `S s` in a template
+                    // pattern) is no proof either — the candidate set is
+                    // incomplete, so the pattern's `auto` stays open and
+                    // each instance deduces its own. An integral operand,
+                    // or one whose type is not provably a class or an
+                    // enumeration, keeps the built-in reading, as before.
+                    const Node* other = lp && !rp ? r.get()
+                                      : rp && !lp ? l.get() : nullptr;
+                    const Node* other_core = other
+                        ? peel_type_alias_chain(other, st, scope, registry)
+                        : nullptr;
+                    while (other_core
+                           && (other_core->kind == NodeKind::ReferenceType
+                               || other_core->kind == NodeKind::QualifiedType)
+                           && !other_core->children.empty())
+                        other_core = peel_type_alias_chain(
+                            other_core->children[0].get(), st, scope, registry);
+                    const bool other_may_select_user_op = other_core
+                        && (other_core->kind == NodeKind::TemplateId
+                            || tree_has_dependent_name_ref(*other_core)
+                            || ((other_core->kind == NodeKind::NameRef
+                                 || other_core->kind == NodeKind::QualifiedName)
+                                && (resolve_class_decl_for_type(
+                                        other_core, st, scope, registry)
+                                    || enum_decl_named_by_type(other_core))));
+                    if (other_may_select_user_op) {
+                        const OperatorCandidates cands = operator_candidates(
+                            st, std::vector<const Node*>{expr.children[0].get(),
+                                                         expr.children[1].get()},
+                            scope,
+                            expr.punct_id == PunctuatorId::Plus ? "operator+"
+                                                                : "operator-",
+                            registry);
+                        if (!cands.complete || cands.any_viable
+                            || (!scope && cands.any()))
+                            return nullptr;
+                    }
                     if (lp && rp) {
                         // ptr - ptr → std::ptrdiff_t, the target's
                         // `ptrdiff_type` (#2290: it was `int`).
@@ -11526,24 +11775,36 @@ bool deduce_template_args(const Node& template_decl,
         walk(n);
         return found;
     };
-    for (const auto& p : params.children) {
+    for (std::size_t pi = 0; pi < params.children.size(); ++pi) {
+        const auto& p = params.children[pi];
         if (!p) continue;
         const Node* name_node = ast_helpers::template_param_name_node(*p);
         const Node* default_node = ast_helpers::template_param_default(*p);
         if (!name_node) continue;
         if (out_mapping.count(name_node->text)) continue;
         if (!default_node) continue;
+        NodePtr filled;
         if (references_bound_param(*default_node)) {
             // #2141 / w118 r4 — the ONE substituted-default rule
             // (`substitute_template_param_default`, shared with the
             // unnamed parameter's key synthesis in instantiate.cpp).
-            if (NodePtr sub = substitute_template_param_default(
-                    *default_node, template_decl, out_mapping,
-                    out_pack_mapping, st)) {
-                owned_storage.push_back(std::move(sub));
-                out_mapping[name_node->text] = owned_storage.back().get();
-                continue;
+            filled = substitute_template_param_default(
+                *default_node, template_decl, out_mapping,
+                out_pack_mapping, st);
+        }
+        // #2874 — a non-type default is a VALUE in the key
+        // (instantiate.h `fold_deduced_nttp_default`).
+        if (p->kind == NodeKind::TemplateNonTypeParam) {
+            if (NodePtr value = fold_deduced_nttp_default(
+                    filled ? *filled : *default_node, params, pi,
+                    out_mapping, st)) {
+                filled = std::move(value);
             }
+        }
+        if (filled) {
+            owned_storage.push_back(std::move(filled));
+            out_mapping[name_node->text] = owned_storage.back().get();
+            continue;
         }
         out_mapping[name_node->text] = default_node;
     }

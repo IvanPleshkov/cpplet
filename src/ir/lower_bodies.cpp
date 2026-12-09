@@ -472,7 +472,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     auto emit_base_ctor_call = [&](Class* base, Function* base_ctor,
                                     std::vector<IrNodePtr>&& arg_irs,
                                     const std::vector<const Node*>& arg_asts,
-                                    const Node& src) -> IrNodePtr {
+                                    const Node& src,
+                                    bool needs_conversion) -> IrNodePtr {
         // #1111 (the fifth route of #1106) — a DECLARED-ONLY base ctor
         // (`B(int, int);` defined in another TU, or never): declining
         // it below DROPPED `: B(1, 2)` and the base subobject ran
@@ -508,11 +509,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         call->ctor_subobject_call = true;
         call->children.push_back(build_base_addr(base, base_slot, src));
         for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-            TypePtr pt;
+            TypePtr pt = nullptr;
             const std::size_t pidx = i + 1;
             if (pidx < base_ctor->params.size()) {
                 const Variable* pv = base_ctor->params[pidx].get();
                 if (pv) pt = pv->type;
+            }
+            // d08 — the pick came from `select_init_ctor`'s one-UDC
+            // retry (#544): run the parameter class's converting
+            // constructor first, as the member route does.
+            if (needs_conversion) {
+                maybe_convert_arg_via_ctor(arg_irs[i], pt, src,
+                                           /*bind_reference=*/true);
             }
             // D3 (lower_byval.cpp) — one funnel; the `bind_ref` /
             // `to_rvalue` fork is inside `pass_arg`, which also builds
@@ -531,6 +539,16 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         append_ctor_default_args(*call, *base_ctor, arg_irs.size());
         auto stmt = make_node(IrKind::ExprStmt, src);
         stmt->children.push_back(std::move(call));
+        return stmt;
+    };
+    // #2593 — the base twin of the member route's refusal: the pick TIED
+    // ([over.match.best]/2), and constructing nothing would leave the
+    // base unwritten in silence.
+    auto ambiguous_base_init = [&](Class* base, const Node& src) {
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(hard_placeholder(
+            src, "mem-initializer: call to constructor of "
+                     + std::string(base->name) + " is ambiguous"));
         return stmt;
     };
 
@@ -633,11 +651,56 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             if (!ac) continue;
             IrNodePtr ir = lower_expr(*ac);
             if (!ir) return false;
-            arg_types.push_back(ir->type);
+            // d08 — the argument-type convention every `select_init_ctor`
+            // caller hands the picker (`ctor_pick_arg_type`: a bare
+            // Struct is an lvalue, `Struct&&` an rvalue — a prvalue
+            // included), the field route's own reading below.
+            arg_types.push_back(
+                ctor_pick_arg_type(*ac, ir->type, member_proof_of(ir.get())));
             arg_asts.push_back(ac.get());
             arg_irs.push_back(std::move(ir));
         }
         return true;
+    };
+    // d08 — a BASE or DELEGATING mem-initializer runs the ONE selector
+    // every other construction route runs (`select_init_ctor`, #1873:
+    // the concrete pick, the forwarding and better-template legs, the
+    // constructor-TEMPLATE rescue, the one-UDC retry and the no-viable
+    // diagnosis). These routes ran the concrete `pick_constructor`
+    // alone, so a base or delegation target reachable only through a
+    // constructor template (`struct E : B { E() : B(40) {} };` with
+    // `template<class X> B(X)`) or through a converting constructor of
+    // its parameter's class picked NOTHING and the mem-initializer was
+    // DROPPED — the subobject ran unwritten, where the member twin
+    // `: b(40)` constructed it. Direct-initialisation ([class.base.init]
+    // /7), so `explicit` constructors are candidates. The DEFAULT
+    // initialisation of a base no mem-initializer names ([class.base.init]
+    // /9) asks the default-constructor question the member route asks
+    // (`default_ctor_or_template`: a `template<class... A> B(A...)` is a
+    // default constructor too); a mem-initializer whose argument holder
+    // the collector does not read keeps the concrete pick.
+    auto select_meminit_ctor = [&](Class* target, const Node* mem_init,
+                                   const std::vector<TypePtr>& arg_types,
+                                   const std::vector<IrNodePtr>& arg_irs,
+                                   const Node& src) -> InitCtorPick {
+        const Node* holder = mem_init && mem_init->children.size() >= 2
+            ? mem_init->children[1].get() : nullptr;
+        if (!holder || (holder->kind != NodeKind::ArgList
+                        && holder->kind != NodeKind::InitList)) {
+            InitCtorPick p;
+            p.ctor = !mem_init && arg_types.empty()
+                ? default_ctor_or_template(target, src)
+                : pick_constructor(target, arg_types);
+            return p;
+        }
+        return select_init_ctor(target, arg_types, arg_irs, *holder, src,
+                                ConvInit::Direct,
+                                /*forwarding_tiebreak=*/true,
+                                // Base/delegating mem-initializers have
+                                // their own semantic access check; the
+                                // complete-object rule rejects valid
+                                // protected base construction (#2940).
+                                /*check_access=*/false);
     };
     // A name designates one of `cls`'s own (non-inherited) fields.
     // `cls->fields` is the FLATTENED table, so the `field_origin`
@@ -877,10 +940,13 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         return base_hits == 1 ? cand : nullptr;
     };
-    auto pick_base_ctor = [&](Class* base,
-                                const std::vector<TypePtr>& arg_types)
+    auto pick_base_ctor = [&](Class* base, const Node* mem_init,
+                              const std::vector<TypePtr>& arg_types,
+                              const std::vector<IrNodePtr>& arg_irs,
+                              const Node& src, InitCtorPick& pick)
             -> Function* {
-        Function* fc = pick_constructor(base, arg_types);
+        pick = select_meminit_ctor(base, mem_init, arg_types, arg_irs, src);
+        Function* fc = pick.ctor;
         // #1111 — a DECLARED-ONLY pick goes through: `emit_base_ctor_call`
         // turns it into the loud Placeholder, where nulling it out here
         // dropped the base's mem-initializer.
@@ -998,7 +1064,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         std::vector<const Node*> arg_asts;
         if (collect_meminit_args(delegating_mi, arg_irs, arg_types,
                                  arg_asts)) {
-            Function* target = pick_constructor(cls, arg_types);
+            const InitCtorPick dpick = select_meminit_ctor(
+                cls, delegating_mi, arg_types, arg_irs, *delegating_mi);
+            Function* target = dpick.ctor;
             // #2730 — the delegating twin of #1488's direct-init leg:
             // `X(const S& s, int) : X(s) {}` with `s` of an UNRELATED
             // class and no constructor of `X` accepting it initialises
@@ -1065,6 +1133,16 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // declared-only / defaulted target has no body for the
             // runtime to enter.
             if (target == &fn) target = nullptr;
+            if (!target && dpick.ambiguous) {
+                auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
+                stmt->children.push_back(hard_placeholder(
+                    *delegating_mi, "delegating mem-initializer: call to "
+                                    "constructor of " + std::string(cls->name)
+                                    + " is ambiguous"));
+                stmt->ctor_inits_slot = kCtorInitsAllSlots;
+                block->children.push_back(std::move(stmt));
+                return block;
+            }
             // #1113 (route 1) — a DECLARED-ONLY delegation target
             // (`D(int x);` defined in another TU, or never): nulling it
             // out below DROPPED the delegation and the object ran
@@ -1131,11 +1209,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 this_ref->type = this_param->type;
                 call->children.push_back(std::move(this_ref));
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                    TypePtr pt;
+                    TypePtr pt = nullptr;
                     const std::size_t pidx = i + 1;
                     if (pidx < target->params.size()) {
                         const Variable* pv = target->params[pidx].get();
                         if (pv) pt = pv->type;
+                    }
+                    // d08 — the one-UDC retry's pick (#544): convert
+                    // first, as the member route does.
+                    if (dpick.needs_conversion) {
+                        maybe_convert_arg_via_ctor(arg_irs[i], pt,
+                                                   *delegating_mi,
+                                                   /*bind_reference=*/true);
                     }
                     // D3 (lower_byval.cpp) — one funnel, replacing the
                     // `bind_ref` / `to_rvalue` fork; a by-value class
@@ -1192,8 +1277,14 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             if (!collect_meminit_args(mi, arg_irs, arg_types, arg_asts)) {
                 continue;
             }
-            Function* fc = pick_base_ctor(vb, arg_types);
             const Node* src = mi ? mi : &mem_init_list;
+            InitCtorPick vb_pick;
+            Function* fc = pick_base_ctor(vb, mi, arg_types, arg_irs, *src,
+                                          vb_pick);
+            if (!fc && vb_pick.ambiguous) {
+                vb_block->children.push_back(ambiguous_base_init(vb, *src));
+                continue;
+            }
             // #2300 T7d-3 — `: V()` VALUE-initialises the virtual base as
             // Phase 2 does a non-virtual one ([dcl.init]/9): with no
             // user-provided default constructor, zero-initialisation of its
@@ -1217,7 +1308,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                        arg_asts, *src))
                 continue;
             if (auto stmt = emit_base_ctor_call(
-                    vb, fc, std::move(arg_irs), arg_asts, *src)) {
+                    vb, fc, std::move(arg_irs), arg_asts, *src,
+                    vb_pick.needs_conversion)) {
                 vb_block->children.push_back(std::move(stmt));
             }
         }
@@ -1280,17 +1372,14 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts)) {
             continue;
         }
-        Function* base_ctor = pick_base_ctor(base, arg_types);
-        // #1116 — `: B(o)` with `o` a B: B's constructor templates are
-        // candidates beside its copy / move constructor, and one that
-        // binds `o` strictly better wins (`template<class U> B(U&&)`
-        // [U = B&] over `B(const B&)` for a non-const lvalue).
-        if (mem_init && arg_asts.size() == 1 && arg_asts[0]
-            && mem_init->children.size() >= 2 && mem_init->children[1]) {
-            base_ctor = prefer_self_ctor_template(
-                base, base_ctor, *arg_asts[0], InitCategory::AsWritten,
-                *mem_init->children[1], *src_for_call,
-                /*allow_explicit=*/true);
+        InitCtorPick base_pick;
+        Function* base_ctor = pick_base_ctor(base, mem_init, arg_types,
+                                             arg_irs, *src_for_call,
+                                             base_pick);
+        if (!base_ctor && base_pick.ambiguous) {
+            block->children.push_back(
+                ambiguous_base_init(base, *src_for_call));
+            continue;
         }
         // #2283 — `: B(y)` with no viable constructor of a non-aggregate
         // base is ill-formed; the call below would silently drop it.
@@ -1325,7 +1414,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             continue;
         if (auto stmt = emit_base_ctor_call(
                 base, base_ctor, std::move(arg_irs), arg_asts,
-                *src_for_call)) {
+                *src_for_call, base_pick.needs_conversion)) {
             block->children.push_back(std::move(stmt));
         }
     }
@@ -1948,9 +2037,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     // #544 — the pick came from the `allow_udc` retry:
                     // run the parameter class's converting ctor first,
                     // as every other route does.
-                    if (mem_pick.needs_conversion) {
-                        maybe_convert_arg_via_ctor(arg_irs[i], pt, *c,
-                                                   /*bind_reference=*/true);
+                    if (mem_pick.needs_conversion) {      // #1920: class args too
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, *c,
+                                                 i < arg_asts.size()
+                                                     ? arg_asts[i] : nullptr);
                     }
                     // D3 (lower_byval.cpp) — one funnel replacing the
                     // `bind_ref` / `to_rvalue` fork; the member ctor's

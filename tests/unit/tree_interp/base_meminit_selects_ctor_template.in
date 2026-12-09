@@ -1,0 +1,106 @@
+// A base or delegating mem-initializer runs the same constructor selector
+// as a member mem-initializer: a constructor TEMPLATE, a converting
+// constructor of the parameter's class and an `explicit` constructor are
+// all candidates. Before, `: B(40)` with only `template<class X> B(X)`
+// picked nothing and the base subobject was never constructed.
+
+// a base whose only constructor is a template, and the member twin
+struct B { int v; template <class X> B(X x) : v(x) {} };
+struct E : B { E() : B(40) {} };
+struct M { B b; M() : b(41) {} };
+
+// delegating to a constructor template
+struct G {
+    int v;
+    template <class X> G(X x) : v(x + 1) {}
+    G() : G(10) {}
+};
+
+// a class-template base whose constructor is a template
+template <class T> struct TB { T v; template <class X> TB(X x) : v(T(x) * 2) {} };
+struct F : TB<int> { F() : TB<int>(21) {} };
+template <class T> struct H : TB<T> { H() : TB<T>(4) {} };
+
+// a virtual base with a constructor template, initialised by the
+// most-derived class
+struct V { int v; template <class X> V(X x) : v(x + 3) {} };
+struct W : virtual V { W() : V(0) {} };
+struct Z : W { Z() : V(5) {} };
+
+// the base's parameter is reached through a converting constructor
+struct S { int n; S(int x) : n(x) {} };
+struct BS { int v; BS(const S& s) : v(s.n) {} };
+struct DS : BS { DS() : BS(5) {} };
+
+// a const derived lvalue: `U = const DF&` is an identity binding, which
+// beats `BF(const BF&)`'s derived-to-base conversion
+struct BF {
+    int v = 0;
+    BF() {}
+    BF(const BF& o) : v(o.v + 1) {}
+    template <class U> BF(U&&) : v(7) {}
+};
+struct DF : BF {
+    DF() {}
+    DF(const DF& o) : BF(o) {}
+};
+
+// a variadic template is a default constructor: the implicit default
+// initialisation of a base, `: P()` and `: P(1, 2)`
+struct P { int v; template <class... A> P(A... a) : v(sizeof...(A) + 5) {} };
+struct Q : P { Q() {} };
+struct R : P { R() : P() {} };
+struct T2 : P { T2() : P(1, 2) {} };
+
+// direct-initialisation: an explicit base constructor is a candidate
+struct X { int v; explicit X(int a) : v(a) {} X(const char*) : v(-1) {} };
+struct Y : X { Y() : X(9) {} };
+
+// copy and move of a base from a derived source keep their picks
+struct CB {
+    int v = 0;
+    CB() {}
+    CB(const CB& o) : v(o.v + 1) {}
+    CB(CB&& o) : v(o.v + 100) {}
+};
+struct CD : CB {
+    CD() {}
+    CD(const CD& o) : CB(o) {}
+    CD(CD&& o) : CB(static_cast<CD&&>(o)) {}
+};
+
+int main() {
+    E e;
+    if (e.v != 40) return 50;
+    M m;
+    if (m.b.v != 41) return 51;
+    G g;
+    if (g.v != 11) return 52;
+    F f;
+    if (f.v != 42) return 53;
+    H<long> h;
+    if (h.v != 8) return 54;
+    Z z;
+    if (z.v != 8) return 55;
+    W w;
+    if (w.v != 3) return 56;
+    DS ds;
+    if (ds.v != 5) return 57;
+    DF a;
+    DF b(a);
+    if (b.v != 7) return 58;
+    Q q;
+    if (q.v != 5) return 59;
+    R r;
+    if (r.v != 5) return 60;
+    T2 t2;
+    if (t2.v != 7) return 61;
+    Y y;
+    if (y.v != 9) return 62;
+    CD c1;
+    CD c2(c1);
+    if (c2.v != 1) return 63;
+    CD c3(static_cast<CD&&>(c1));
+    if (c3.v != 100) return 64;
+    return 42;
+}

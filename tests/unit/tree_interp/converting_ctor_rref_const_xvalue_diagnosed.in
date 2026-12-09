@@ -1,0 +1,23 @@
+// #2949 — copy-initialisation of `Box` from a `const M` xvalue (or an
+// `M` lvalue) when Box's only converting constructor is `Box(M&&)`: an
+// `M&&` binds neither ([dcl.init.ref]/5.4 would drop the const; /5.3
+// needs an rvalue), the copy / move constructors of `Box` would need a
+// second user-defined conversion ([over.best.ics]/4), and `M` has no
+// conversion function — so each marked line is ill-formed (clang: "no
+// viable conversion from 'const M' to 'Box'", "no matching function for
+// call to 'h'"). cpplet stored the raw `M` in the `Box` slot and ran.
+// Direct-initialisation `Box b(static_cast<const M&&>(m));` was already
+// rejected.
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; M(M&&) = default; };
+struct Box { int v; Box(M&& m) : v(m.v) {} };
+void h(Box) {}
+Box f(const M& m) { return static_cast<const M&&>(m); }   // error
+Box g(M& m) { return m; }                                  // error: an lvalue
+int main() {
+    const M m(42);
+    Box b = static_cast<const M&&>(m);                     // error
+    h(static_cast<const M&&>(m));                          // error
+    M n(7);
+    Box c = n;                                             // error: an lvalue
+    return f(m).v == 42 && b.v == 42 && g(n).v == 7 && c.v == 7 ? 42 : 50;
+}

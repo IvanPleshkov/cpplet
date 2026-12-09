@@ -1558,6 +1558,42 @@ Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
 //
 // Extracted from `lower_call_expr` so the same resolution can
 // run in the binding pass (`bind_callsites_in_body`).
+// #639 — the class a bare-name qualifier `B` of `B::f()` names inside a
+// member body: the enclosing class or one of its transitive bases,
+// breadth-first, first name match. Declaration in lower_internal.h.
+// A template-id qualifier (`TB<T>::f()`) is `class_for_qualifier`'s.
+Class* Lowerer::qualifier_class_of_this(const Node& qual) {
+    if (!current_class_) return nullptr;
+    if (qual.kind != NodeKind::NameRef) {
+        Class* c = class_for_qualifier(qual);
+        if (!c || c == current_class_) return c;
+        std::vector<std::size_t> path;
+        bool ambiguous = false;
+        return path_to_subobject(current_class_, c, path, ambiguous)
+            ? c : nullptr;
+    }
+    if (qual.text.empty()) return nullptr;
+    std::vector<Class*> work{current_class_};
+    std::vector<Class*> seen;
+    for (std::size_t i = 0; i < work.size(); ++i) {
+        Class* c = work[i];
+        if (!c) continue;
+        bool dup = false;
+        for (Class* s : seen) {
+            if (s == c) { dup = true; break; }
+        }
+        if (dup) continue;
+        seen.push_back(c);
+        // #1037 — `qual.text` is the bare name the source wrote
+        // (`B::f()`); `Class::name` carries the owner prefix since A6.
+        if (c->leaf == qual.text) return c;
+        for (Class* b : c->bases) {
+            if (b) work.push_back(b);
+        }
+    }
+    return nullptr;
+}
+
 Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     const Node* name_node = (callee.kind == NodeKind::NameRef)
         ? &callee
@@ -1588,33 +1624,31 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     // class name is shadowed in ordinary lookup by the destructor
     // Declaration, which scope_builder registers under the bare
     // class name (scope_builder.cpp:396).
+    //
+    // Set once the qualifier is resolved to a class that has no such
+    // member ([basic.lookup.qual]/1: the member is looked up THERE):
+    // the #543 enclosing-class re-pick at the end must then not run
+    // (#2640, below, for a template-id qualifier; wave d08 for this
+    // branch — `IB::f(0)` with no `IB::f` was bound to the caller's own
+    // `ID::f`, and `IB::operator=(o)` inside `ID::operator=` to itself,
+    // a self-call without bound).
+    bool qualifier_class_found = false;
     if (!target && callee.kind == NodeKind::QualifiedName
         && callee.children.size() >= 2 && name_node
         && name_node->kind == NodeKind::NameRef && current_class_) {
         const Node* qual = callee.children[callee.children.size() - 2].get();
-        Class* qcls = nullptr;
-        if (qual && qual->kind == NodeKind::NameRef && !qual->text.empty()) {
-            // Breadth-first over the enclosing class and its
-            // transitive bases; first name match wins.
-            std::vector<Class*> work{current_class_};
-            std::vector<Class*> seen;
-            for (std::size_t i = 0; i < work.size() && !qcls; ++i) {
-                Class* c = work[i];
-                if (!c) continue;
-                bool dup = false;
-                for (Class* s : seen) {
-                    if (s == c) { dup = true; break; }
-                }
-                if (dup) continue;
-                seen.push_back(c);
-                // #1037 — `qual->text` is the bare name the source
-                // wrote (`B::f()`); `Class::name` carries the owner
-                // prefix since A6.
-                if (c->leaf == qual->text) { qcls = c; break; }
-                for (Class* b : c->bases) {
-                    if (b) work.push_back(b);
-                }
-            }
+        Class* qcls = (qual && qual->kind == NodeKind::NameRef)
+            ? qualifier_class_of_this(*qual) : nullptr;
+        // Wave d08 (#1452) — `B::operator=(o)` the resolver left
+        // unpinned names B's IMPLICITLY-declared copy / move assignment
+        // (it pins any user-declared `operator=` it selects): a by-name
+        // pick here would take whatever one-parameter `operator=` B or
+        // one of ITS bases declares (`operator=(int)` for a `const D&`
+        // argument), or tie B's synthesized pair. `lower_call_expr`
+        // lowers the implicit one through `class_assign_op`.
+        if (qcls && name_node->text == "operator=") {
+            qualifier_class_found = true;
+            qcls = nullptr;
         }
         if (qcls) {
             int argc = -1;
@@ -1629,6 +1663,9 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                     && current_fn_->is_const_method,
                 argc, /*receiver_is_rvalue=*/false);
             if (m && !ambig) target = m;
+            // An ambiguous set keeps the #543 re-pick (its #541
+            // scorer); a class with no such member does not reach it.
+            if (!m && !ambig) qualifier_class_found = true;
         }
     }
     // #926 — a callee qualified by a class-template SPECIALIZATION:
@@ -1672,7 +1709,6 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     // instance is not proof that no pattern matches while the
     // instantiator can file one off a forward-declared specialisation
     // that is defined later.)
-    bool qualifier_class_found = false;
     if (!target && callee.kind == NodeKind::QualifiedName
         && callee.children.size() >= 2 && name_node
         && name_node->kind == NodeKind::NameRef) {
@@ -1693,10 +1729,14 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                     argc = static_cast<int>(n.children[1]->children.size());
                 }
                 bool ambig = false;
-                Function* m = callable_select::find_method(
-                    qcls, name_node->text, ambig,
-                    /*receiver_is_const=*/false, argc,
-                    /*receiver_is_rvalue=*/false);
+                // Wave d08 (#1452) — an unpinned `TB<T>::operator=(o)`
+                // is the implicit assignment, as in the #639 branch.
+                Function* m = name_node->text == "operator="
+                    ? nullptr
+                    : callable_select::find_method(
+                          qcls, name_node->text, ambig,
+                          /*receiver_is_const=*/false, argc,
+                          /*receiver_is_rvalue=*/false);
                 if (m && !ambig) target = m;
             }
         }

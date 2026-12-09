@@ -1,0 +1,91 @@
+// #2688 — [dcl.fct.def.coroutine]/11, /13: `coroutine_handle::destroy()`
+// destroys the whole coroutine state — the automatic objects in scope at
+// the suspend point (in reverse order), then the promise, then the
+// parameter copies (in reverse order; their lifetime ends right after the
+// promise's). At the final suspend point only the promise and the copies
+// are left. Before: the locals were destroyed (#2613) but the promise and
+// the frame's copy of a by-value class parameter never were.
+#include <coroutine>
+
+int dtors = 0;
+long long order = 0;   // destructor ids, in the order they ran
+
+struct D {
+  int id = 0;
+  D(int i) : id(i) {}
+  D(D&& o) : id(o.id) { o.id = 0; }
+  ~D() { if (id) { ++dtors; order = order * 10 + id; } }
+};
+// The promise's member. Not a `D`: the promise must not be constructible
+// from a lone `D` parameter copy ([dcl.fct.def.coroutine]/5), so it is
+// default-initialised for every coroutine below.
+struct Tag {
+  int id = 9;
+  ~Tag() { ++dtors; order = order * 10 + id; }
+};
+
+struct Gen {
+  struct promise_type {
+    Tag tag;           // the promise's own member: destroyed with it
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int) noexcept { return {}; }
+    void return_void() noexcept {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+
+// The issue's shape: two locals live at a co_yield inside a loop.
+Gen locals() {
+  D whole{1};
+  for (int i = 0; i < 3; ++i) { D a{2}; co_yield i; }
+}
+
+// By-value class parameters, destroyed while suspended at a co_yield.
+Gen params(D p, int k, D q) {
+  D whole{3};
+  co_yield k;
+}
+
+// Destroyed at the final suspend point: no local is left, the promise
+// and the parameter copy are.
+Gen finished(D p) {
+  D whole{6};
+  co_return;
+}
+
+int main() {
+  {
+    Gen g = locals();
+    g.h.resume();          // suspended at the first co_yield
+    g.h.destroy();         // `a`, `whole`, then the promise's `tag`
+    if (dtors != 3) return 50;
+    if (order != 219) return 51;
+  }
+  dtors = 0;
+  order = 0;
+  {
+    Gen g = params(D{4}, 7, D{5});   // the arguments were moved from
+    if (dtors != 0) return 52;
+    g.h.resume();
+    g.h.destroy();         // `whole`, the promise, then the copies of `p`
+                           // and `q` (between the two, the order is not
+                           // pinned: clang ends `q` first, g++ `p`)
+    if (dtors != 4) return 53;
+    if (order / 100 != 39 || (order % 100 != 54 && order % 100 != 45)) return 54;
+  }
+  dtors = 0;
+  order = 0;
+  {
+    Gen g = finished(D{8});
+    g.h.resume();          // runs to the final suspend point: `whole` ends
+    if (!g.h.done()) return 55;
+    if (order != 6) return 56;
+    g.h.destroy();         // the promise, then the copy of `p`
+    if (dtors != 3) return 57;
+    if (order != 698) return 58;
+  }
+  return 42;
+}

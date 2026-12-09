@@ -44,6 +44,7 @@ std::string_view operator_name_text(const Node& n, SymbolTable& st) {
     if (n.keyword_id == KeywordId::Delete)
         return n.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
                                                        : "operator delete";
+    if (n.keyword_id == KeywordId::CoAwait) return "operator co_await";  // #775
     // #814 — cv-qualified conversion target (`operator const char*`).
     // The parser carries the whole target type as the OperatorName's
     // one child; spell it through the SHARED speller so this key and
@@ -102,6 +103,7 @@ std::string_view simple_operator_name_text(const Node& n) {
     if (n.keyword_id == KeywordId::Delete)
         return n.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
                                                        : "operator delete";
+    if (n.keyword_id == KeywordId::CoAwait) return "operator co_await";  // #775
     if (conv_target_of_operator_name(n) || !n.ud_suffix.empty()) return {};
     switch (n.punct_id) {
         case PunctuatorId::Plus:           return "operator+";
@@ -480,6 +482,128 @@ void synthesize_elaborated_classes(SymbolTable& st, const Node& parent,
     }
 }
 
+Scope* scope_for_path(SymbolTable& st, std::vector<std::string_view> path,
+                      Scope* parent, const Node& name_node);
+
+// #2932 / #1546 — [dcl.ambig.res]/1 resolves `T x(v);` toward a
+// declaration only when `(v)` CAN be a parameter-declaration-clause.
+// At namespace scope prefold marks the `Type Name (` group as a
+// declarator, so the parser folds `int& gr(ge);` / `V h(s0);` /
+// `int S::x(ge);` into a FuncDecl whose every parameter is an unnamed
+// bare name — the one shape both readings share, and the parser has
+// no lookup to tell them apart. Here, in source order (lookup at the
+// point of the declaration, as for the elaborated specifiers above),
+// a FuncDecl of exactly that shape whose every parameter "type" is a
+// name lookup finds only VALUES for (a variable, a function, an
+// enumerator, a non-type template parameter) cannot be a function
+// declaration: it is rewritten, before it is registered, into the
+// direct-initialised VarDecl the parser builds for every other
+// parenthesised initializer — `ParenExpr(e)` for one argument,
+// `ParenGroup{ArgList(e…)}` for several, as `int g(ge + 2);` and
+// `V h(a, 1);` already are. A name that is a type, is ambiguous, or
+// is found nowhere keeps the function reading. Block scope takes the
+// variable reading in the parser already; the same rule applies if a
+// FuncDecl of this shape ever reaches a Block.
+void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
+                                   std::size_t idx, Scope* current) {
+    Node* decl = parent.children[idx].get();
+    if (decl && decl->kind == NodeKind::DeclModifierList) {
+        decl = decl->children.empty() ? nullptr
+                                      : decl->children.back().get();
+    }
+    if (!decl || decl->kind != NodeKind::FuncDecl) return;
+    Node& fd = *decl;
+    // Exactly (return type, declarator name, parameters): a trailing
+    // noexcept condition, requires-clause or contract, a cv- or ref-
+    // qualifier, `= delete` / `= default` / `= 0`, `final` — any of
+    // them proves the function reading.
+    if (fd.children.size() != 3 || !fd.children[0] || !fd.children[1]
+        || !fd.children[2]) {
+        return;
+    }
+    if (fd.keyword_id != KeywordId::Invalid || fd.is_volatile_method
+        || fd.punct_id != PunctuatorId::Invalid || fd.is_noexcept
+        || fd.is_defaulted || fd.is_deleted || fd.is_pure_virtual
+        || fd.is_final) {
+        return;
+    }
+    const Node& name = *fd.children[1];
+    if (name.kind != NodeKind::NameRef
+        && name.kind != NodeKind::QualifiedName) {
+        return;
+    }
+    Node& params = *fd.children[2];
+    if (params.kind != NodeKind::ParamList || params.children.empty()) {
+        return;
+    }
+    // A qualified declarator (`int S::x(ge);`, a static data member's
+    // definition) looks the names after it up in the scope it names
+    // first — the initializer of a static data member's definition and
+    // the parameters of an out-of-line member are both in the scope of
+    // the class ([class.static.data]/3, [basic.scope.class]).
+    Scope* from = current;
+    if (name.kind == NodeKind::QualifiedName && name.children.size() >= 2) {
+        std::vector<std::string_view> prefix;
+        for (std::size_t k = 0; k + 1 < name.children.size(); ++k) {
+            const Node* c = name.children[k].get();
+            if (!c || c->kind != NodeKind::NameRef) return;
+            prefix.push_back(c->text);
+        }
+        Scope* cls = scope_for_path(st, std::move(prefix), current, name);
+        if (!cls) return;
+        from = cls;
+    }
+    for (const auto& pd : params.children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack
+            || pd->children.size() != 1 || !pd->children[0]) {
+            return;
+        }
+        const Node& ty = *pd->children[0];
+        LookupRequest req;
+        if (ty.kind == NodeKind::NameRef) {
+            req.path.push_back(ty.text);
+        } else if (ty.kind == NodeKind::QualifiedName) {
+            for (const auto& c : ty.children) {
+                if (!c || c->kind != NodeKind::NameRef) return;
+                req.path.push_back(c->text);
+            }
+        } else {
+            return;
+        }
+        if (req.path.empty()) return;
+        req.from_scope = from;
+        req.kind = LookupKind::Ordinary;
+        req.tu = fd.tu_index;
+        apply_global_qualifier(st, ty, req);
+        const LookupResult res = lookup(st, req);
+        if (res.is_ambiguous || !res.is_value_only()) return;
+    }
+    // Every parameter is a value: an object declaration.
+    std::vector<NodePtr> args;
+    for (auto& pd : params.children) args.push_back(std::move(pd->children[0]));
+    auto init = std::make_unique<Node>();
+    init->start_loc = params.start_loc;
+    init->end_loc = params.end_loc;
+    init->tu_index = params.tu_index;
+    init->tu_order = params.tu_order;
+    if (args.size() == 1) {
+        init->kind = NodeKind::ParenExpr;
+        init->children.push_back(std::move(args[0]));
+    } else {
+        auto list = std::make_unique<Node>();
+        list->kind = NodeKind::ArgList;
+        list->start_loc = params.start_loc;
+        list->end_loc = params.end_loc;
+        list->tu_index = params.tu_index;
+        list->tu_order = params.tu_order;
+        for (auto& a : args) list->children.push_back(std::move(a));
+        init->kind = NodeKind::ParenGroup;
+        init->children.push_back(std::move(list));
+    }
+    fd.kind = NodeKind::VarDecl;
+    fd.children[2] = std::move(init);
+}
+
 void visit_children(SymbolTable& st, const Node& node, Scope* current) {
     // [basic.scope.pdecl]/7: the smallest enclosing namespace or BLOCK.
     const bool ns_level = node.kind == NodeKind::Root
@@ -487,6 +611,7 @@ void visit_children(SymbolTable& st, const Node& node, Scope* current) {
                           || node.kind == NodeKind::Block;
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (ns_level) {
+            reread_value_paren_declarator(st, node, i, current);
             const std::size_t before = node.children.size();
             declare_elaborated_classes(st, node, i, current);
             // Each synthesized forward declaration was inserted AT `i`
@@ -1646,9 +1771,42 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                 }
             }
         }
-        // Walk the init for scope-introducing forms inside it.
-        if (vd.children.size() >= 3) {
-            visit(st, *vd.children[2], parent);
+        // #2639 — the initializer of the DEFINITION is in the scope of
+        // the entity's owner: [basic.scope.class]/[class.static.data]/3
+        // ("the initializer expression in the definition of a static
+        // data member is in the scope of its class"), and
+        // [basic.lookup.unqual]/[namespace.memdef] for a namespace
+        // member (`int N::v = x;` finds `N::x`). Every walker moves its
+        // scope cursor through `scope_for(&node)`, so the initializer
+        // gets a Block scope nested in the OWNER and bound to it — the
+        // same shape an out-of-line member function's body gets
+        // (`register_func_scope` under `out_of_line_owner_scope`). Only
+        // the initializer: the decl-specifiers before the declarator-id
+        // (`Q D::s`) are still looked up from `parent`. Walking it under
+        // `parent`, every reader (the resolver, overload resolution,
+        // `validate_ambiguous_calls`) typed `int D::s = f(x);`'s `x` as
+        // a namespace-scope `x` instead of `D::x`. An array bound of the
+        // declarator (`int D::a[N]`) follows the declarator-id too, so
+        // it is in the owner's scope as well: each bound of the
+        // declarator's array suffixes gets the same nested Block scope.
+        Scope* owner_scope = in_class->owning_scope ? in_class->owning_scope
+                                                    : parent;
+        for (const Node* t = vd.children[0].get();
+             t && t->kind == NodeKind::ArrayType && t->children.size() >= 2;
+             t = t->children[0].get()) {
+            if (const Node* bound = t->children[1].get()) {
+                Scope* bound_scope =
+                    st.make_scope(ScopeKind::Block, owner_scope, bound);
+                st.bind_node_scope(bound, bound_scope);
+            }
+        }
+        if (vd.children.size() >= 3 && vd.children[2]) {
+            const Node& init = *vd.children[2];
+            Scope* init_scope =
+                st.make_scope(ScopeKind::Block, owner_scope, &init);
+            st.bind_node_scope(&init, init_scope);
+            // Walk the init for scope-introducing forms inside it.
+            visit(st, init, init_scope);
         }
         return;
     }
@@ -1694,6 +1852,61 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
     // initializer-less form is a pure declaration.
     const bool has_init = vd.children.size() >= 3 && vd.children[2];
     const bool is_pure_extern_decl = mod_extern && !has_init;
+    // #1902 — a BLOCK-scope `extern T g;` declares no object of its own:
+    // it names the variable `g` of the innermost enclosing namespace
+    // ([basic.link]/6; the block-scope entity "is a member of the
+    // innermost enclosing namespace"). Registering a fresh block-scope
+    // Declaration made it a local — a write through it never reached
+    // `::g`, a read trapped on an uninitialised slot, and a lambda or a
+    // coroutine saw one object or the other. Bind the block name to the
+    // namespace variable instead, exactly as a block-scope using-
+    // declaration does (`apply_using_directive`: the same Declaration
+    // re-registered under the local name, its position noted so a use
+    // BEFORE the `extern` still walks outward, #2612). When no such
+    // variable is declared yet (the definition follows the function),
+    // the `extern` declares it there, the way a namespace-scope
+    // `extern` would, and the later definition merges into it (#956
+    // below). The lowerer emits no slot for the statement (lower_stmt.cpp
+    // `DeclModifierList`).
+    if (is_pure_extern_decl && !mod_static && vd.kind == NodeKind::VarDecl
+        && name_slot.kind == NodeKind::NameRef && parent
+        && (parent->kind == ScopeKind::Block
+            || parent->kind == ScopeKind::Function)) {
+        Scope* ns = parent;
+        while (ns && ns->kind != ScopeKind::Global
+               && ns->kind != ScopeKind::Namespace) {
+            ns = ns->lambda_enclosing ? ns->lambda_enclosing : ns->parent;
+        }
+        if (ns) {
+            Declaration* target = nullptr;
+            if (const auto* bucket = ns->find_direct(nm)) {
+                for (Declaration* d : *bucket) {
+                    if (!d || d->kind != DeclKind::Variable) continue;
+                    if (!decl_visible_in_tu(d, vd.tu_index)) continue;
+                    target = d;
+                    break;
+                }
+            }
+            if (!target) {
+                target = st.make_declaration(nm, DeclKind::Variable, ns, &vd);
+                target->location = vd.start_loc;
+                target->is_extern_decl = true;
+            } else {
+                // #1779 — under `--program` this TU now declares the
+                // entity too, whichever TU's spelling the Declaration
+                // keeps (`int g = 1;` in one TU, `extern int g;` in a
+                // function of another).
+                st.note_tu_declares(ns, nm, &vd);
+            }
+            auto& slot = parent->by_name[nm];
+            if (std::find(slot.begin(), slot.end(), target) == slot.end()) {
+                slot.push_back(target);
+            }
+            parent->note_using_origin(target, nullptr, vd.tu_index,
+                                      vd.tu_order);
+            return;
+        }
+    }
     // [basic.link]/3.2 — under `--program` (`tu_index` is stamped only
     // when linking several TUs), a namespace-scope `const` / `constexpr`
     // variable that is neither `extern` nor `inline` nor a template is
@@ -2569,10 +2782,23 @@ bool spec_trees_equivalent(const Node* a, const Node* b,
     return true;
 }
 
+void normalize_template_signature_type(NodePtr& type, SymbolTable& st,
+                                       const Scope* scope);
+
 // The parts of a specialisation's TemplateDecl that make up its
 // identity: the parameter list, the head's requires-clause (type-
 // constraints are already folded into it), and the written arguments.
-bool class_specializations_declare_same_entity(const Node& a_td,
+// #2882 — the arguments are the same when they are the same TYPES
+// ([temp.type]/1): `S<unsigned long>` and `S<UL>` (a typedef of it), or
+// `S<size_t>` on LP64, are one specialisation. Arguments that differ as
+// written are compared again with every alias declared so far peeled,
+// each side looked up from its own template-head scope — the
+// `normalize_template_signature_type` rule the function-specialisation
+// matcher (#2271) and the parameter-list match (#2363) already use — so
+// a template parameter still renames by position, and a name nothing
+// declares yet stays as written.
+bool class_specializations_declare_same_entity(SymbolTable& st,
+                                               const Node& a_td,
                                                const Node* a_args,
                                                const Node& b_td,
                                                const Node* b_args) {
@@ -2607,9 +2833,32 @@ bool class_specializations_declare_same_entity(const Node& a_td,
                    && td.children[1]->kind == NodeKind::RequiresClause
             ? td.children[1].get() : nullptr;
     };
-    return spec_trees_equivalent(requires_of(a_td), requires_of(b_td),
-                                 a_names, b_names)
-        && spec_trees_equivalent(a_args, b_args, a_names, b_names);
+    if (!spec_trees_equivalent(requires_of(a_td), requires_of(b_td),
+                               a_names, b_names)) {
+        return false;
+    }
+    if (spec_trees_equivalent(a_args, b_args, a_names, b_names)) return true;
+    if (!a_args || !b_args
+        || a_args->children.size() != b_args->children.size()) {
+        return false;
+    }
+    const Scope* a_scope = st.scope_for(&a_td);
+    const Scope* b_scope = st.scope_for(&b_td);
+    if (!a_scope || !b_scope) return false;
+    for (std::size_t i = 0; i < a_args->children.size(); ++i) {
+        const Node* a = a_args->children[i].get();
+        const Node* b = b_args->children[i].get();
+        if (!a || !b) return false;
+        if (spec_trees_equivalent(a, b, a_names, b_names)) continue;
+        NodePtr an = deep_copy(*a);
+        NodePtr bn = deep_copy(*b);
+        normalize_template_signature_type(an, st, a_scope);
+        normalize_template_signature_type(bn, st, b_scope);
+        if (!spec_trees_equivalent(an.get(), bn.get(), a_names, b_names)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool class_decl_has_body(const Node& cls) {
@@ -2813,6 +3062,40 @@ bool function_specialization_matches(const Node& td, const Node& spec,
         }
     }
     completed = std::move(full);
+    return true;
+}
+
+// The redeclaration test for a FUNCTION-template explicit
+// specialisation: two `template <>` declarations of one primary declare
+// the same specialisation when their COMPLETED argument lists (written
+// arguments plus deduction's tail, as `function_specialization_matches`
+// fills them) name the same arguments ([temp.expl.spec]/1, [temp.spec]/4:
+// a function template specialisation is identified by its template and
+// its template arguments). Each argument is compared as a type, through
+// the alias normalisation the signature match uses, so `f<>(int)` and
+// `f<int>(int)` agree; anything the trees cannot prove equal stays two
+// entities (the old behaviour).
+bool function_specializations_name_same_entity(const Node* a_args,
+                                               const Node* b_args,
+                                               SymbolTable& st,
+                                               const Scope* scope) {
+    if (!a_args || !b_args
+        || a_args->kind != NodeKind::TemplateArgList
+        || b_args->kind != NodeKind::TemplateArgList
+        || a_args->children.size() != b_args->children.size()) {
+        return false;
+    }
+    static const std::vector<std::string_view> kNoNames;
+    for (std::size_t i = 0; i < a_args->children.size(); ++i) {
+        if (!a_args->children[i] || !b_args->children[i]) return false;
+        NodePtr a = deep_copy(*a_args->children[i]);
+        NodePtr b = deep_copy(*b_args->children[i]);
+        normalize_template_signature_type(a, st, scope);
+        normalize_template_signature_type(b, st, scope);
+        if (!spec_trees_equivalent(a.get(), b.get(), kNoNames, kNoNames)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -3258,10 +3541,25 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     break;
                 }
             }
+            // #1785: a FUNCTION specialization spelling a decl-specifier
+            // (`template <> constexpr bool s<int>() { … }`, `inline`,
+            // `consteval`, …) is the FuncDef behind a DeclModifierList.
+            // It is filed, scoped and lowered as that FuncDef — reading
+            // `wrapped` filed it as a Variable whose body never got a
+            // scope, and every call of it was "call target unresolved".
+            // The specifiers land as flags on the spec, as the
+            // DeclModifierList visit puts them on an ordinary
+            // declaration. A variable specialization keeps its wrapper
+            // as the node (its readers peel it already).
+            const bool wrapped_function =
+                wrapped.kind == NodeKind::DeclModifierList
+                && (inner_decl.kind == NodeKind::FuncDef
+                    || inner_decl.kind == NodeKind::FuncDecl);
+            const Node& spec_node = wrapped_function ? inner_decl : wrapped;
             DeclKind dk = DeclKind::Variable;
-            if (wrapped.kind == NodeKind::FuncDef
-                || wrapped.kind == NodeKind::FuncDecl) dk = DeclKind::Function;
-            else if (wrapped.kind == NodeKind::ClassDecl) dk = DeclKind::Type;
+            if (spec_node.kind == NodeKind::FuncDef
+                || spec_node.kind == NodeKind::FuncDecl) dk = DeclKind::Function;
+            else if (spec_node.kind == NodeKind::ClassDecl) dk = DeclKind::Type;
 
             // #2842 — a class specialisation declared before (or again
             // after) its definition is ONE entity: never file a second
@@ -3279,7 +3577,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                         || !prior->ast_node || !prior->template_decl_node
                         || prior->ast_node->kind != NodeKind::ClassDecl
                         || !class_specializations_declare_same_entity(
-                               *prior->template_decl_node,
+                               st, *prior->template_decl_node,
                                prior->specialization_args, td, spec_args)) {
                         continue;
                     }
@@ -3293,11 +3591,6 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     break;
                 }
             }
-            if (!spec) {
-                spec = st.make_specialization(nm, dk, parent, &wrapped,
-                                              primary);
-            }
-            spec->location = wrapped.start_loc;
             // Retain deduction's omitted tail in the source-owned list,
             // so later specialization matching sees f<int>, not f<>.
             if (spec_args && completed_function_args) {
@@ -3308,6 +3601,50 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                         std::move(completed_function_args->children[i]));
                 }
             }
+            // The same rule for a FUNCTION specialisation: `template <>
+            // int f<int>(int);` followed by its definition is one entity
+            // too. Filed twice, the pick saw two matching specs, called
+            // it ambiguous and materialised `f<int>` from the PRIMARY's
+            // body, silently. The completed argument lists decide it.
+            if (dk == DeclKind::Function && primary && spec_args) {
+                const bool defines = spec_node.kind == NodeKind::FuncDef;
+                for (Declaration* prior : st.specializations_of(primary)) {
+                    if (!prior || prior->kind != DeclKind::Function
+                        || !prior->ast_node
+                        || (prior->ast_node->kind != NodeKind::FuncDef
+                            && prior->ast_node->kind != NodeKind::FuncDecl)
+                        || !function_specializations_name_same_entity(
+                               prior->specialization_args, spec_args, st,
+                               parent)) {
+                        continue;
+                    }
+                    const bool prior_defines =
+                        prior->ast_node->kind == NodeKind::FuncDef;
+                    if (!defines) return;
+                    if (prior_defines) continue;
+                    spec = prior;
+                    spec->ast_node = &spec_node;
+                    spec->introduced_scope = nullptr;
+                    break;
+                }
+            }
+            if (!spec) {
+                spec = st.make_specialization(nm, dk, parent, &spec_node,
+                                              primary);
+            }
+            spec->location = wrapped.start_loc;
+            if (wrapped_function) {
+                for (const auto& c : wrapped.children) {
+                    if (!c || c->kind != NodeKind::TokenKw) continue;
+                    if (c->keyword_id == KeywordId::Inline) spec->is_inline = true;
+                    if (c->keyword_id == KeywordId::Constexpr) {
+                        spec->is_constexpr = true;
+                    }
+                    if (c->keyword_id == KeywordId::Consteval) {
+                        spec->is_consteval = true;
+                    }
+                }
+            }
             spec->specialization_args = spec_args;
             // Specs (both explicit and partial) record the wrapping
             // TemplateDecl so the matcher can read the spec's own
@@ -3315,7 +3652,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             // is empty; for partial specs it carries the deducible
             // names (e.g. `T` in `template<T> struct Box<T*>`).
             spec->template_decl_node = &td;
-            register_specialization_body(st, wrapped, spec, parent);
+            register_specialization_body(st, spec_node, spec, parent);
 
             // Splice the TemplateParams scope between parent and the
             // spec's introduced scope (so any `T` references inside

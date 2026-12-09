@@ -192,6 +192,11 @@ const Declaration* resolved_class_template_primary(const Node& type_n) {
 bool names_injected_class(const Node& type_n, const Declaration* d,
                           const Scope* scope) {
     if (type_n.kind != NodeKind::NameRef || !d) return false;
+    // #1882 — `::W` parses as a NameRef stamped `is_global_qualified`,
+    // not a QualifiedName: it is found by qualified lookup in the global
+    // namespace and names the class TEMPLATE ([temp.local]/1 injects
+    // only the unqualified name), so it is a CTAD context.
+    if (type_n.is_global_qualified) return false;
     const Declaration* pinned = type_n.resolved_decl;
     // Lexical enclosure: a closure class hoisted to Root by
     // lower_lambdas is still written inside the member it came from —

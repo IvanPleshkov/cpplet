@@ -1,0 +1,70 @@
+// #2581 — a braced aggregate ELEMENT initialised from a class PRVALUE of
+// a trivially-copyable class is that prvalue's result object
+// ([dcl.init.aggr]/4.2, [dcl.init.general]/16.6.1): the constructor runs
+// on the member itself, so a `this` it stores names the member. cpplet
+// built `P(5)` in a temporary and copied its bits into `x.p` (50) — only
+// a class with a user copy constructor was elided. Every route that
+// builds an aggregate element: a declaration (both spellings), a
+// prvalue, a namespace-scope variable, a default member initializer, a
+// call argument, `new`, a nested aggregate, a converting constructor
+// (`A c{0, 5}`), a placement new, a returned braced list, the block
+// route (a member that needs a constructor call), array elements.
+#include <new>
+
+struct P {
+    int v; P* self;
+    P(int x) : v(x), self(this) {}
+};
+struct A { int a; P p; };
+struct B { A in; P q; };
+A g{0, P(5)};
+struct N { A m{1, P(6)}; };
+struct V;
+V* seen = nullptr;
+struct V { int w; V(int x) : w(x) { seen = this; } };
+struct U { int a; V v; };
+struct Vec { int n; Vec() : n(0) {} Vec(int a, int b, int c) : n(a + b + c) {} };
+struct A2 { int a; P p; Vec v; };
+struct Arr { P ps[2]; int k; };
+
+bool chk(const A& r) { return r.p.self == &r.p; }
+A mk() { return {2, P(7)}; }
+
+int main() {
+    A x{0, P(5)};
+    if (x.p.self != &x.p || x.p.v != 5) return 50;
+    A y = {0, P(5)};
+    if (y.p.self != &y.p) return 51;
+    A z = A{0, P(5)};
+    if (z.p.self != &z.p) return 52;
+    if (g.p.self != &g.p || g.p.v != 5) return 53;
+    N n;
+    if (n.m.p.self != &n.m.p || n.m.p.v != 6) return 54;
+    if (!chk(A{0, P(5)})) return 55;
+    A* h = new A{0, P(5)};
+    if (h->p.self != &h->p) return 56;
+    delete h;
+    B b{{1, P(2)}, P(3)};
+    if (b.in.p.self != &b.in.p || b.q.self != &b.q) return 57;
+    A c{0, 5};
+    if (c.p.self != &c.p || c.p.v != 5) return 58;
+    alignas(U) unsigned char buf[sizeof(U)];
+    U* u = ::new (buf) U{1, V(2)};
+    if (seen != &u->v || u->v.w != 2) return 59;
+    A r = mk();
+    if (r.p.self != &r.p || r.p.v != 7) return 60;
+    A2 x2{0, P(5), {1, 2, 3}};
+    if (x2.p.self != &x2.p || x2.v.n != 6) return 61;
+    A2 y2 = A2{0, P(6), {1, 1, 1}};
+    if (y2.p.self != &y2.p || y2.v.n != 3) return 62;
+    P arr[2] = {P(1), P(2)};
+    if (arr[1].self != &arr[1]) return 63;
+    Arr ar{{P(3), P(4)}, 1};
+    if (ar.ps[1].self != &ar.ps[1] || ar.ps[0].v != 3) return 64;
+    A2 q{1, P(1), {}};
+    q = {0, P(8), {2, 2, 2}};
+    if (q.p.v != 8 || q.v.n != 6) return 65;
+    A aa[2] = {{0, P(1)}, {1, P(2)}};       // aggregate elements of an array
+    if (aa[1].p.self != &aa[1].p || aa[0].p.v != 1) return 66;
+    return 42;
+}

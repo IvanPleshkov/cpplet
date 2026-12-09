@@ -1,0 +1,66 @@
+// #2511 — [except.handle]/3.4: a handler of type `cv T` or `const T&`,
+// T a pointer or pointer-to-member type, matches a thrown
+// `std::nullptr_t`, and the handler's object is T's null value. A thrown
+// `void*` is NOT a `std::nullptr_t` (/3.3 takes it to `void*` only), and
+// a `std::nullptr_t` handler catches nothing else.
+//
+// NOTE: g++ 14 and clang (the Itanium runtime, which does not encode the
+// reference in the handler's type_info) DO match `int*&` / `int S::*&`
+// against a thrown `nullptr` and return 70; cpplet follows the standard's
+// text ("cv T or const T&"), as for /3.3 (t7c_catch_pointer_handler_forms,
+// the CWG 388 question). With checks 70-73 removed both return 42.
+#include <cstddef>
+
+struct S { int m; void f() {} };
+void g() {}
+
+int main() {
+    // The issue's three shapes.
+    try { throw nullptr; } catch (int* p) { if (p) return 50; } catch (...) { return 51; }
+    try { throw nullptr; } catch (const char* p) { if (p) return 52; } catch (...) { return 53; }
+    try { throw nullptr; } catch (int S::* pm) { if (pm) return 54; } catch (...) { return 55; }
+    // A pointer to member function and a pointer to function.
+    try { throw nullptr; } catch (void (S::*pf)()) { if (pf) return 56; } catch (...) { return 57; }
+    try { throw nullptr; } catch (void (*fp)()) { if (fp) return 58; } catch (...) { return 59; }
+    // `void*` and `std::nullptr_t` itself, by value and by const reference.
+    try { throw nullptr; } catch (void* p) { if (p) return 60; } catch (...) { return 61; }
+    try { throw nullptr; } catch (std::nullptr_t n) { if (n) return 62; } catch (...) { return 63; }
+    try { throw nullptr; } catch (const std::nullptr_t&) { } catch (...) { return 64; }
+    try { throw nullptr; } catch (decltype(nullptr)) { } catch (...) { return 65; }
+    // `const T&` binds a null T; a reference to a NON-const pointer or
+    // pointer to member is not a handler for it.
+    try { throw nullptr; } catch (int* const& p) { if (p) return 66; } catch (...) { return 67; }
+    try { throw nullptr; } catch (int S::* const& pm) { if (pm) return 68; } catch (...) { return 69; }
+    int r = 0;
+    try { throw nullptr; } catch (int*& p) { (void)p; return 70; } catch (...) { r = 1; }
+    if (r != 1) return 71;
+    r = 0;
+    try { throw nullptr; } catch (int S::*& pm) { (void)pm; return 72; } catch (...) { r = 1; }
+    if (r != 1) return 73;
+    // Neither an arithmetic handler nor `bool` matches it.
+    r = 0;
+    try { throw nullptr; } catch (long) { return 74; } catch (bool) { return 75; } catch (...) { r = 1; }
+    if (r != 1) return 76;
+    // A `std::nullptr_t` variable throws a `std::nullptr_t`.
+    std::nullptr_t np = nullptr;
+    try { throw np; } catch (double* p) { if (p) return 77; } catch (...) { return 78; }
+    // Rethrown, it is still a `std::nullptr_t`.
+    try {
+        try { throw nullptr; } catch (...) { throw; }
+    } catch (char* p) { if (p) return 79; } catch (...) { return 80; }
+    // A thrown `void*` — null or not — is no `std::nullptr_t`: only a
+    // `void*` handler takes it.
+    r = 0;
+    try { throw static_cast<void*>(nullptr); }
+    catch (int*) { return 81; } catch (std::nullptr_t) { return 82; } catch (void* p) { if (!p) r = 1; }
+    if (r != 1) return 83;
+    // A `std::nullptr_t` handler does not take a thrown object pointer.
+    int x = 7;
+    r = 0;
+    try { throw &x; } catch (std::nullptr_t) { return 84; } catch (int* p) { if (p == &x) r = 1; }
+    if (r != 1) return 85;
+    r = 0;
+    try { throw &x; } catch (const std::nullptr_t&) { return 86; } catch (void* p) { if (p == &x) r = 1; }
+    if (r != 1) return 87;
+    return 42;
+}

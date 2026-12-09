@@ -155,6 +155,23 @@ public:
             }
             break;
         }
+        // Trailing requires-clause — part of the declarator, so it
+        // comes before the body, the `;` and a `= delete`
+        // ([dcl.decl.general]/1, [class.mem.general]/1):
+        // `operator int() const requires (C<T>) { … }`. The rule used
+        // to stop at the `requires` keyword, the whole member stayed
+        // raw tokens and the class had no such conversion function at
+        // all (#2530). Same scan / take pair as func-def / func-decl.
+        std::size_t req_kw_idx = SIZE_MAX;
+        std::size_t req_last_idx = SIZE_MAX;
+        if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
+            const std::size_t last = scan_requires_clause(p, after_pg);
+            if (last == static_cast<std::size_t>(-1)) return {};
+            req_kw_idx = after_pg;
+            req_last_idx = last;
+            after_pg = index_alive_offset(p, last, 1);
+            if (after_pg == static_cast<std::size_t>(-1)) return {};
+        }
         // Accept either a trailing `;` (decl-only — emit FuncDecl)
         // or a trailing `{ ... }` (definition — emit FuncDef). The
         // canonical std-side shape for `explicit operator bool()
@@ -251,8 +268,12 @@ public:
         if (is_def) {
             rep->children.push_back(std::move(p.children[after_pg]));
         }
-        // Last, as func-def / func-decl place it.
+        // Last, as func-def / func-decl place them.
         if (exception_condition) rep->children.push_back(std::move(exception_condition));
+        if (req_kw_idx != SIZE_MAX) {
+            rep->children.push_back(
+                take_requires_clause(p, req_kw_idx, req_last_idx));
+        }
         return {after_pg + 1 - i, std::move(rep)};
     }
 };

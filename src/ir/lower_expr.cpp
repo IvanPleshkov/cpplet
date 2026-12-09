@@ -888,7 +888,36 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 return ref;
             }
             TargetTypeScope cast_target(*this, target_type);
-            IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
+            IrNodePtr inner = lower_expr(*n.children[1]);
+            // #2501 — `__builtin_bit_cast` reads its operand's OBJECT
+            // representation ([bit.cast]/1: `std::bit_cast` takes it by
+            // `const From&`), so no array-to-pointer conversion applies:
+            // an array glvalue — named, a member, or through a reference
+            // to an array (`std::bit_cast<S>(arr)`'s parameter) — is read
+            // as the array's image, never decayed to `&arr[0]` the way
+            // `to_rvalue`'s [conv.array] arm does. A string literal is
+            // such an array lvalue too ([lex.string]/10), lowered in its
+            // decayed form: retyped to its array, it is read as one.
+            TypePtr bc_array_t =
+                (n.int_value == 1 && inner && inner->type
+                 && to_rvalue_wraps(*inner))
+                    ? inner->type : nullptr;
+            if (bc_array_t && bc_array_t->kind == TypeKind::Reference)
+                bc_array_t = bc_array_t->pointee;
+            if (n.int_value == 1 && !bc_array_t) {
+                if (TypePtr lit_t = string_literal_array_type(inner.get())) {
+                    inner->type = lit_t;
+                    bc_array_t = lit_t;
+                }
+            }
+            if (bc_array_t && bc_array_t->kind == TypeKind::Array) {
+                auto load = make_node(IrKind::LValueToRValue, n);
+                load->type = bc_array_t;
+                load->children.push_back(std::move(inner));
+                inner = std::move(load);
+            } else {
+                inner = to_rvalue(std::move(inner));
+            }
             if (!inner) return placeholder(n, "cast: operand didn't lower");
             if (!target_type) return inner;
             // #1706 — a Reference-typed operand (`(unsigned char)kr`

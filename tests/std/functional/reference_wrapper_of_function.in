@@ -1,0 +1,30 @@
+// #2537 (probe j05): `std::reference_wrapper<std::function<int()>>` —
+// its `operator T&()` names `std::function<int()>&`, a function type as
+// a template argument, and was refused as "cannot be named".
+#include <functional>
+
+int f() { return 1; }
+int g7() { return 7; }
+
+// The alias sidesteps a separate parser gap: `std::function<int()>& x`
+// (an EMPTY function-type argument followed by `&` / `*`) misparses.
+using Fn = std::function<int()>;
+
+int use(Fn& fn) { return fn(); }
+
+int main() {
+    Fn g = f;
+    auto r = std::ref(g);
+    if (!r.get()) return 50;
+    if (&r.get() != &g) return 51;
+    Fn& back = r;   // the conversion function
+    if (&back != &g) return 52;
+    if (use(r) != 1) return 53;
+    if (r.get()() != 1) return 54;   // (`r()` is still a `throw 0;` stub)
+    g = g7;
+    if (back() != 7) return 55;
+    auto cr = std::cref(g);
+    const Fn& cback = cr;
+    if (&cback != &g || cback() != 7) return 56;
+    return 42;
+}

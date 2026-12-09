@@ -12,6 +12,9 @@
 // deleted ([class.copy.assign]/2) and `Box`'s is deleted through
 // the `t` subobject (/7) — clang rejects `Box a{…}, b{…}; a = b;`
 // too. Before #1392 that Function was discarded as "trivial".
+// #2911 — likewise `T`'s copy CONSTRUCTOR: the user-declared move ctor
+// deletes it ([class.copy.ctor]/6), and `Box`'s is deleted through `t`
+// (/10). Before, `Box`'s copy ctor called `T(T&&)` on the source's `t`.
 struct T {
     int v;
     T(int x) : v(x) {}

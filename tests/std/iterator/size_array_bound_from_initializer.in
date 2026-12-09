@@ -1,0 +1,23 @@
+// #2599 — std::size / std::ssize / std::begin / std::end / std::data over
+// an array whose bound comes from its initializer ([dcl.array]/3):
+// `int t[] = {1, 2}` is an `int[2]`, so `T (&)[N]` deduces N = 2.
+#include <iterator>
+#include <string_view>
+struct LB { int a; };
+int main() {
+    int t[] = {1, 2};
+    if (std::size(t) != 2) return 50;
+    static constexpr int c[] = {1, 2, 3};
+    if (std::size(c) != 3) return 51;
+    static constexpr LB lb[] = {{1}, {2}};
+    if (std::size(lb) != 2) return 52;
+    if (std::ssize(t) != 2) return 53;
+    if (std::end(t) - std::begin(t) != 2) return 54;
+    if (std::data(t) != &t[0]) return 55;
+    char s[] = "abc";
+    if (std::size(s) != 4) return 56;
+    constexpr std::string_view names[] = {"one", "two", "three"};
+    if (std::size(names) != 3) return 57;
+    if (names[2] != "three") return 58;
+    return 42;
+}

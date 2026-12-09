@@ -1,0 +1,36 @@
+// #2966 — `A<R>(*)[]`: a template-id followed by a parenthesised
+// abstract declarator. The arguments name a template parameter, so no
+// argument shape proves the `<` opens a template-argument list; the
+// trailing `(*)` / `(&)` does — a group holding only a ptr-operator is
+// no expression. It used to stay unfolded and the trait lowered to a
+// Placeholder. The element type is then an alias-template
+// specialization (`rm_ref<int&>` = `int`). clang/g++: 42.
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T; };
+template<class T> using rm_ref = typename rr<T>::type;
+template<class T> using ident = T;
+template<class R> constexpr bool via_alias = __is_convertible(rm_ref<R>(*)[], int(*)[]);
+template<class R> constexpr bool via_ident = __is_convertible(ident<R>(*)[], int(*)[]);
+template<class X> constexpr bool via_param = __is_convertible(X(*)[], int(*)[]);
+template<class R> constexpr bool ptr_alias = __is_convertible(rm_ref<R>*, int*);
+template<class R> constexpr bool to_const = __is_convertible(rm_ref<R>(*)[], const int(*)[]);
+template<class R> constexpr bool from_const = __is_convertible(const rm_ref<R>(*)[], int(*)[]);
+template<class R> constexpr bool fn_ptr = __is_convertible(ident<R>(*)(), int(*)());
+template<class R> constexpr bool arr_ref = __is_convertible(ident<R>(&)[2], const int(&)[]);
+template<class R> constexpr bool sized = __is_convertible(ident<R>(*)[2], int(*)[]);
+template<class R> bool in_body() { return __is_convertible(ident<R>(*)[], const int(*)[]); }
+int main() {
+  if (!via_alias<int&>) return 50;
+  if (!via_ident<int>) return 51;
+  if (!via_param<int>) return 52;
+  if (!ptr_alias<int&>) return 53;
+  if (!to_const<int&>) return 54;
+  if (from_const<int&>) return 55;
+  if (via_alias<long&>) return 56;
+  if (!fn_ptr<int>) return 57;
+  if (fn_ptr<long>) return 58;
+  if (!arr_ref<int>) return 59;
+  if (!sized<int>) return 60;
+  if (!in_body<int>()) return 61;
+  return 42;
+}

@@ -264,6 +264,19 @@ TypePtr TypeArena::data_member_pointer_t(::target::IntKind carrier,
     return t;
 }
 
+TypePtr TypeArena::exception_nullptr_t() {
+    // Not interned through `pointer_index_`: `pointer_to(void_t())` must
+    // keep answering the carrier, and this record must never be it.
+    for (const auto& t : owned_) {
+        if (t->is_nullptr_t) return t.get();
+    }
+    TypePtr v = void_t();
+    Type* t = fresh_type(owned_, TypeKind::Pointer);
+    t->pointee = v;
+    t->is_nullptr_t = true;
+    return t;
+}
+
 TypePtr TypeArena::struct_of(Class* cls) {
     if (auto it = struct_index_.find(cls); it != struct_index_.end()) {
         return it->second;
@@ -357,6 +370,61 @@ bool value_truth(const Value& v) {
     // #2300 T7c-2a — a null member pointer is false.
     if (auto* m = ir::get_if<MemberPtr>(&v.payload))    return !m->is_null();
     return false;
+}
+
+AllocFnForm alloc_fn_form(const Function& fn) {
+    AllocFnForm f;
+    const auto names = [](const ::Node* n, std::string_view want) {
+        std::vector<const ::Node*> todo{n};
+        while (!todo.empty()) {
+            const ::Node* c = todo.back();
+            todo.pop_back();
+            if (!c) continue;
+            if (c->text == want) return true;
+            for (const auto& ch : c->children) todo.push_back(ch.get());
+        }
+        return false;
+    };
+    for (std::size_t i = 1; i < fn.params.size(); ++i) {
+        const Variable* p = fn.params[i].get();
+        const ::Node* decl = p ? p->ast_back : nullptr;
+        if (p && p->type && p->type->kind == TypeKind::Reference) f.nothrow = true;
+        else if (decl && names(decl, "align_val_t")) f.align = true;
+        else if (p && p->type && p->type->kind == TypeKind::Int) f.size = true;
+        else f.other = true;
+    }
+    return f;
+}
+
+void class_alloc_overloads(const Class* cls, std::string_view want,
+                           std::vector<const Function*>& out) {
+    if (!cls) return;
+    for (const Function* m : cls->methods)
+        if (m && m->name == want && m->owning_class == cls) out.push_back(m);
+    for (const Class* b : cls->bases) {
+        if (!out.empty()) return;
+        class_alloc_overloads(b, want, out);
+    }
+}
+
+const Function* find_usual_class_dealloc_fn(const Class* cls, std::string_view want,
+                                            bool* sized) {
+    std::vector<const Function*> fs;
+    class_alloc_overloads(cls, want, fs);
+    const Function* two = nullptr;
+    for (const Function* f : fs) {
+        if (!f->body) continue;
+        if (f->params.size() == 1) {
+            if (sized) *sized = false;
+            return f;
+        }
+        if (f->params.size() == 2 && !two) {
+            const AllocFnForm form = alloc_fn_form(*f);
+            if (form.size && !form.align && !form.nothrow && !form.other) two = f;
+        }
+    }
+    if (sized) *sized = two != nullptr;
+    return two;
 }
 
 }  // namespace ir

@@ -1,0 +1,92 @@
+// Wave d08 — a function-type template argument with an EMPTY parameter
+// list, `W<int()>`, closed into a `&` / `*` / `&&` declarator operator.
+// The skeleton's strict `func-type-template-arg` composer declined every
+// empty paren (guard (d): "no type evidence", which is right for a NAME
+// head, `Tmpl<f()>`), so the FunctionType was left to the main
+// fixpoint, where `unary-prefix` outranks it and took `& b` of
+// `W<int()>& b = w;` first: the declaration never formed and every use
+// of `b` was "undeclared". A head that is itself a type (`int`,
+// `const int`) is the evidence. The same blind spot in
+// `grouped-declarator` left `W<int*()>` / `W<S&()>` — an empty paren
+// after a ptr-operator, which no expression can spell — unparsed at all.
+#include <functional>
+#include <utility>
+
+struct S { int v; };
+template <class T> struct W { int v = 0; };
+template <class A, class B> struct P { int v = 0; };
+
+W<int()> g_w;
+W<int()>& g_ref = g_w;              // namespace scope, `&`
+W<int()>* g_ptr = &g_w;             // namespace scope, `*`
+
+int use(W<int()>& w) { return w.v; }            // parameter
+W<int()>& pass(W<int()>& w) { return w; }       // return type
+W<int()>* addr(W<int()>* w) { return w; }
+
+int seven() { return 7; }
+std::function<int()> g_fn = seven;
+std::function<int()>& g_fn_ref = g_fn;
+
+int call(std::function<int()>& f) { return f(); }
+
+int main() {
+    g_w.v = 3;
+    if (g_ref.v != 3) return 50;
+    if (g_ptr->v != 3) return 51;
+    if (use(g_w) != 3) return 52;
+    if (&pass(g_w) != &g_w) return 53;
+    if (addr(&g_w) != &g_w) return 54;
+
+    W<int()> w;                     // block scope
+    w.v = 4;
+    W<int()>& b = w;
+    W<int()>* p = &w;
+    W<int()>&& rr = std::move(w);
+    if (b.v != 4 || p->v != 4 || rr.v != 4) return 55;
+
+    W<const int()> cw{5};
+    W<const int()>& cq = cw;
+    if (cq.v != 5) return 56;
+    W<int*()> pw{6};
+    W<int*()>* pp = &pw;
+    if (pp->v != 6) return 57;
+    W<void() noexcept> nw{8};
+    W<void() noexcept>& ne = nw;
+    if (ne.v != 8) return 58;
+    P<long, int()> sw{9};
+    P<long, int()>& second = sw;
+    if (second.v != 9) return 59;
+    W<W<int()>> nw2{10};
+    W<W<int()>>& nested = nw2;
+    if (nested.v != 10) return 60;
+
+    if (g_fn_ref() != 7) return 61;
+    std::function<int()>& lf = g_fn;
+    std::function<int()>* pf = &g_fn;
+    if (lf() != 7 || (*pf)() != 7 || call(g_fn) != 7) return 62;
+
+    // Niladic function types returning a pointer / reference to a class.
+    W<S*()> sp{12};
+    W<S*()>& spr = sp;
+    W<S&()> sr{13};
+    W<S&()>* srp = &sr;
+    W<const S*()> csp{14};
+    if (spr.v != 12 || srp->v != 13 || csp.v != 14) return 63;
+
+    // The spellings that already worked must keep working.
+    W<int(long)> lw{11};
+    W<int(long)>& with_param = lw;
+    if (with_param.v != 11) return 64;
+    W<int()> plain;
+    if (plain.v != 0) return 65;
+
+    // Expression neighbours: `*` and `&` between variables stay binary.
+    int x = 6, y = 3;
+    int prod = x * y;
+    int band = x & y;
+    x * y;
+    x & y;
+    if (prod != 18 || band != 2) return 66;
+    return 42;
+}

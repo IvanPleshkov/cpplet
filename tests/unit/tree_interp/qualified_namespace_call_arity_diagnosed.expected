@@ -1,0 +1,6 @@
+<unknown>:33:10: error: too many arguments to function 'remove'
+<unknown>:34:10: error: too many arguments to function 'g'
+<unknown>:35:10: error: too many arguments to function 'h'
+<unknown>:36:10: error: too many arguments to function 'h'
+<unknown>:37:10: error: too few arguments to function 'g'
+<unknown>:26:12: error: too many arguments to function 'remove'

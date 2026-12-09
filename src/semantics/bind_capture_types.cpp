@@ -237,21 +237,29 @@ void collect_capture_field_names(
 
 // Find the closure's `operator()` FuncDef inside the ClassBody. The
 // operator may be wrapped by a `TemplateDecl` (C++20 explicit-tparams
-// lambdas) and/or a `DeclModifierList` (`static` call-operator from
-// C++23 P1169). Returns null when the shape is unexpected.
+// or `auto`-parameter lambdas) and/or, inside it, a `DeclModifierList`
+// (`static` call-operator from C++23 P1169) —
+// TemplateDecl(DeclModifierList(static, FuncDef)), the order
+// `build_closure_class` and the abbreviation pass both produce.
+// Returns null when the shape is unexpected.
 Node* find_operator_def(Node& classbody) {
     for (auto& c : classbody.children) {
         if (!c) continue;
         Node* candidate = c.get();
-        if (candidate->kind == NodeKind::DeclModifierList
+        if (candidate->kind == NodeKind::TemplateDecl
             && !candidate->children.empty()) {
             candidate = candidate->children.back().get();
         }
-        if (candidate && candidate->kind == NodeKind::TemplateDecl
+        if (candidate && candidate->kind == NodeKind::DeclModifierList
             && !candidate->children.empty()) {
             candidate = candidate->children.back().get();
         }
-        if (candidate && candidate->kind == NodeKind::FuncDef) {
+        // #2630 — a coroutine lambda's closure also holds the resume
+        // function `synth_coroutine_frames` spliced ahead of the
+        // operator (lower_coroutines.cpp), named by a plain NameRef.
+        if (candidate && candidate->kind == NodeKind::FuncDef
+            && !(candidate->children.size() > 1 && candidate->children[1]
+                 && candidate->children[1]->kind == NodeKind::NameRef)) {
             return candidate;
         }
     }
@@ -270,12 +278,10 @@ void collect_closure_tparam_names(Node& classbody,
                                   std::unordered_set<std::string_view>& out) {
     for (auto& c : classbody.children) {
         if (!c) continue;
+        // A `static` call operator's DeclModifierList sits INSIDE the
+        // TemplateDecl (`find_operator_def`).
         Node* candidate = c.get();
-        if (candidate->kind == NodeKind::DeclModifierList
-            && !candidate->children.empty()) {
-            candidate = candidate->children.back().get();
-        }
-        if (!candidate || candidate->kind != NodeKind::TemplateDecl) continue;
+        if (candidate->kind != NodeKind::TemplateDecl) continue;
         if (candidate->children.empty() || !candidate->children[0]) continue;
         const Node& tpl = *candidate->children[0];
         if (tpl.kind != NodeKind::TemplateParamList) continue;
@@ -446,6 +452,26 @@ bool class_member_is_all_static(const Scope* cls, std::string_view name) {
     return true;
 }
 
+// #1703 — the INITIALIZERS of a nested lambda's init-captures
+// (`[self = *this]`, `[v = m]`): unlike the nested body, they are
+// evaluated in the frame the nested lambda is written in
+// ([expr.prim.lambda.capture]/6) — inside a closure's `operator()`,
+// where the nested closure is built from them. Every walk that treats
+// a nested LambdaExpr as a boundary still owes them its own frame's
+// rule. Calls `f` on each initializer slot.
+template<class Le, class F>
+void for_each_nested_capture_init(Le& le, F&& f) {
+    if (le.children.empty() || !le.children[0]
+        || le.children[0]->kind != NodeKind::CaptureList) return;
+    for (auto& cap : le.children[0]->children) {
+        if (!cap || cap->keyword_id == KeywordId::This) continue;
+        if (cap->children.size() < 2) continue;
+        for (std::size_t i = 1; i < cap->children.size(); ++i) {
+            if (cap->children[i]) f(cap->children[i]);
+        }
+    }
+}
+
 // Rewrite the closure's `operator()` body to route outer-member
 // references through the captured `this` pointer. After this pass:
 //
@@ -455,7 +481,8 @@ bool class_member_is_all_static(const Scope* cls, std::string_view name) {
 //
 // Where `this` is the closure's implicit receiver and `__this` is the
 // synth field holding the outer class' `this` pointer. Nested
-// LambdaExpr aren't descended — they carry their own capture rules.
+// LambdaExpr aren't descended — they carry their own capture rules —
+// except for their init-capture initializers (#1703, above).
 struct BodyRewriter {
     const Scope* outer_class_scope;
     std::string_view this_field_name;  // usually "__this"
@@ -529,8 +556,12 @@ struct BodyRewriter {
         // Don't descend into nested LambdaExpr — that lambda has its
         // own capture machinery and any rewrites here would
         // double-substitute its body when the inner closure's body
-        // gets visited.
-        if (node->kind == NodeKind::LambdaExpr) return;
+        // gets visited. Its init-capture initializers are this frame's.
+        if (node->kind == NodeKind::LambdaExpr) {
+            for_each_nested_capture_init(*node,
+                                         [&](NodePtr& e) { rewrite(e); });
+            return;
+        }
         // Class declarations inside the body (rare) — leave alone.
         if (node->kind == NodeKind::ClassDecl) return;
 
@@ -586,6 +617,33 @@ struct BodyRewriter {
             ma->end_loc = node->end_loc;
             ma->children.push_back(std::move(outer_this));
             ma->children.push_back(std::move(name_copy));
+            node = std::move(ma);
+            return;
+        }
+        // #1704 — `tf<int>` naming an outer member TEMPLATE: the
+        // receiver goes in front of the WHOLE template-id
+        // (`this->__this->tf<int>`), the shape `this->tf<int>` parses
+        // to. Reaching the head NameRef through the generic descent
+        // below built `TemplateId(this->__this->tf, <int>)`, a callee
+        // no member-call path resolves ("call target unresolved").
+        // The template arguments are rewritten as before.
+        if (node->kind == NodeKind::TemplateId && !node->children.empty()
+            && node->children[0]
+            && node->children[0]->kind == NodeKind::NameRef
+            && !node->children[0]->is_global_qualified
+            && is_outer_member(*node->children[0])) {
+            for (std::size_t i = 1; i < node->children.size(); ++i) {
+                rewrite(node->children[i]);
+            }
+            const Node& head = *node->children[0];
+            auto ma = std::make_unique<Node>();
+            ma->kind = NodeKind::MemberAccess;
+            ma->punct_id = star_this ? PunctuatorId::Dot
+                                      : PunctuatorId::Arrow;
+            ma->start_loc = node->start_loc;
+            ma->end_loc = node->end_loc;
+            ma->children.push_back(make_outer_obj(head));
+            ma->children.push_back(std::move(node));
             node = std::move(ma);
             return;
         }
@@ -748,8 +806,13 @@ struct StaticMemberQualifier {
         // Same boundaries as `BodyRewriter`: a nested lambda carries
         // its own capture rules and is rewritten from its own copy, a
         // class declared in the body is not ours, and an explicit
-        // qualified path is already spelled out.
-        if (node->kind == NodeKind::LambdaExpr) return;
+        // qualified path is already spelled out. A nested lambda's
+        // init-capture initializers are this frame's (#1703).
+        if (node->kind == NodeKind::LambdaExpr) {
+            for_each_nested_capture_init(*node,
+                                         [&](NodePtr& e) { rewrite(e); });
+            return;
+        }
         if (node->kind == NodeKind::ClassDecl) return;
         if (node->kind == NodeKind::QualifiedName) {
             // #943 — "already spelled out" holds only for a path whose
@@ -1049,7 +1112,15 @@ struct BodyShadowWalk {
 
     void visit(const Node& n) {
         if (n.kind == NodeKind::LambdaExpr) {
-            if (free_out) visit_nested_lambda(n);
+            if (free_out) {
+                visit_nested_lambda(n);
+            } else {
+                // #1703 — the rewrites now reach a nested lambda's
+                // init-capture initializers, so a body local hiding a
+                // member must be seen there too.
+                for_each_nested_capture_init(
+                    n, [&](const NodePtr& e) { visit(*e); });
+            }
             return;
         }
         if (free_out) {
@@ -1129,6 +1200,46 @@ bool body_uses_this(const Node& n) {
 // skipped and the walk goes on outward. Zero on either side (a node
 // synthesized after the stamp, e.g. an enclosing closure's capture
 // field) means "no position" and the declaration is kept.
+// The Function scope `fn` of an ENCLOSING function, met on the walk
+// outward from a lambda: may the walk go on past it? Two enclosing
+// functions are not a frame boundary for a nested lambda's capture,
+// because what lies beyond them is what that function itself captures
+// ([expr.prim.lambda.capture]/7-8 — a name a nested lambda odr-uses
+// is odr-used by the enclosing lambda's compound statement too, so a
+// `[=]` / `[&]` there captures it in turn):
+//   - a closure's `operator()`, whose class scope holds the enclosing
+//     lambda's own capture fields (the copy of a nested LambdaExpr
+//     `lower_lambdas` left inside that `operator()`) — including the
+//     member-TEMPLATE `operator()` of a generic lambda, whose Function
+//     scope hangs off the template-parameter scope, not the class
+//     (#1525: `[&](auto x) { auto e = [&](int f) { return a + f; }; }`
+//     left `a` uncaptured in `e`);
+//   - a LambdaExpr in user code with a capture-default (#1707). The
+//     user-code copy of a nested lambda is the copy a TEMPLATE
+//     instance builds its per-instance closures from
+//     (instantiate.cpp `synthesize_for_lambda`), and the enclosing
+//     lambda declares only its parameters and its EXPLICIT captures in
+//     its own scope (scope_builder `register_lambda_expr` — found
+//     above, before this check); a name its `[=]` / `[&]` captures
+//     implicitly lives further out, at the enclosing function's local.
+//     Stopping here left the instance's nested closure without the
+//     field: `ambiguous or unresolved name: base`.
+// A lambda with no capture-default captures nothing implicitly, so the
+// name is not reachable from inside it: the walk stops.
+bool enclosing_frame_reaches_outward(const Scope& fn) {
+    const Scope* p = fn.parent;
+    if (scope_pred::is_template_params(p)) p = p->parent;
+    if (is_closure_class_scope(p)) return true;
+    const Node* le = fn.ast_node;
+    if (!le || le->kind != NodeKind::LambdaExpr || le->children.empty()
+        || !le->children[0]
+        || le->children[0]->kind != NodeKind::CaptureList) {
+        return false;
+    }
+    const PunctuatorId dflt = le->children[0]->punct_id;
+    return dflt == PunctuatorId::Assign || dflt == PunctuatorId::Amp;
+}
+
 const Declaration* find_outer_local(std::string_view name,
                                       Scope* start,
                                       std::uint32_t at) {
@@ -1141,8 +1252,16 @@ const Declaration* find_outer_local(std::string_view name,
                     && scope_pred::is_function_local(s)) {
                     continue;   // declared after the lambda
                 }
+                // #1902 — a block scope also holds a NAMESPACE variable
+                // under a block-scope `extern` (or using-) declaration:
+                // the name is found here but the variable is no local,
+                // so it is not captured — and it still hides whatever
+                // the name means further out.
                 if (d->kind == DeclKind::Variable
-                    && (scope_pred::is_function_local(s)
+                    && ((scope_pred::is_function_local(s)
+                         && (!d->owning_scope
+                             || scope_pred::is_function_local(
+                                    d->owning_scope)))
                          // An enclosing closure class's capture field
                          // is the enclosing frame's copy of an outer
                          // local — a lambda nested in `operator()`
@@ -1158,12 +1277,12 @@ const Declaration* find_outer_local(std::string_view name,
             }
         }
         // Stop at the next-enclosing function boundary so we don't
-        // leak through nested lambdas — except when that function is
-        // an enclosing closure's `operator()`, whose class scope holds
-        // that lambda's own capture fields (see above).
+        // leak through nested lambdas — except where the enclosing
+        // function's frame still reaches the name
+        // (`enclosing_frame_reaches_outward`).
         if (s->parent && s->kind == ScopeKind::Function
             && s != start
-            && !is_closure_class_scope(s->parent)) return nullptr;
+            && !enclosing_frame_reaches_outward(*s)) return nullptr;
     }
     return nullptr;
 }

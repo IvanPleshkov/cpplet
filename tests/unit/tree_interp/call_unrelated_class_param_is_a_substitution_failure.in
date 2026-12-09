@@ -1,0 +1,67 @@
+// #2864 — a call whose only candidate takes a class or enumeration type
+// the argument's UNRELATED class or enumeration cannot convert to has
+// no viable function ([over.match.viable]/4), so a requires-expression
+// over it is unsatisfied and expression SFINAE drops the overload
+// ([expr.prim.req.simple]/1, [temp.deduct.general]/8) — for a member
+// call too. A derived class, a converting constructor (an inherited one
+// included), a conversion function, the same enumeration and an
+// integral promotion keep the call viable.
+namespace adl {
+// The concept is written before `tag`: ADL finds it at instantiation.
+template<class T> concept HasTag = requires(T t) { tag(t); };
+struct A {}; struct B {};
+void tag(A);
+template<HasTag T> int f(T) { return 50; }
+int f(...) { return 42; }
+template<class T> requires HasTag<T> int g(T) { return 50; }
+int g(...) { return 42; }
+template<class T> requires requires(T t) { tag(t); } int h(T) { return 50; }
+int h(...) { return 42; }
+template<class T> auto s(T t) -> decltype(tag(t), 50) { return 50; }
+int s(...) { return 42; }
+}  // namespace adl
+
+struct A {};
+struct B {};
+struct D : A {};
+struct K { operator A() const { return A{}; } };
+struct C { C(B) {} };
+enum E1 { e1 };
+enum E2 { e2 };
+template<class T> struct Box { Box(T) {} };
+struct DB : Box<int> { using Box<int>::Box; };
+struct M { void m(A); void n(DB); };
+void tag(A);
+void ctag(const A&);
+void etag(E1);
+void vtag(C);
+void itag(int);
+template<class T> concept QTag = requires(T t) { ::tag(t); };
+template<class T> concept CTag = requires(T t) { ctag(t); };
+template<class T> concept ETag = requires(T t) { etag(t); };
+template<class T> concept VTag = requires(T t) { vtag(t); };
+template<class T> concept ITag = requires(T t) { itag(t); };
+template<class T> concept MTag = requires(M o, T t) { o.m(t); };
+template<class T> concept NTag = requires(M o, T t) { o.n(t); };
+
+int main() {
+    if (adl::HasTag<adl::B>) return 50;
+    if (adl::f(adl::B{}) != 42) return 51;
+    if (adl::g(adl::B{}) != 42) return 52;
+    if (adl::h(adl::B{}) != 42) return 53;
+    if (adl::s(adl::B{}) != 42) return 54;
+    if (QTag<B>) return 55;
+    if (CTag<B>) return 56;
+    if (ETag<E2>) return 57;
+    if (ETag<B>) return 58;
+    if (CTag<E1>) return 59;
+    if (MTag<B>) return 60;
+    // Viable: the requirement stays satisfied.
+    if (!adl::HasTag<adl::A> || adl::f(adl::A{}) != 50) return 70;
+    if (!QTag<A> || !QTag<D> || !QTag<K>) return 71;
+    if (!CTag<A> || !CTag<D> || !CTag<K>) return 72;
+    if (!ETag<E1> || !VTag<B> || !VTag<C>) return 73;
+    if (!ITag<E1> || !ITag<E2>) return 74;
+    if (!MTag<A> || !MTag<D> || !NTag<int>) return 75;
+    return 42;
+}

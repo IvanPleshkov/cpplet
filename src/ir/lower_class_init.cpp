@@ -642,7 +642,30 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     if (val_ast.kind == NodeKind::InitList && target) {
         if (target->kind == TypeKind::Struct && target->class_def) {
             if (list_init_needs_call(target->class_def, val_ast)) {
-                return nullptr;
+                // In a function body every caller of this value route
+                // has a BLOCK route to decline to (`build_class_brace_
+                // init_block` / `emit_member_ctor_call`), which runs the
+                // constructor on the member itself. A namespace-scope
+                // initializer is not in one even though `current_fn_`
+                // still names the last body job there (#1092), hence
+                // the second test.
+                if (current_fn_ && !cmp_current_global_) return nullptr;
+                // #2635 — at namespace scope and in a default member
+                // initializer there is none: declining left `V w{1, {1,
+                // 2, 3}};` zero-initialised, `struct H { V m{1, {1, 2,
+                // 3}}; };` the same, and a global array of such
+                // aggregates a Placeholder. The element is copy-
+                // initialised from the list ([dcl.init.aggr]/4.2), i.e.
+                // list-initialisation of the member's class
+                // ([over.match.list] picks the constructor): built as
+                // the element's own prvalue — the shape a spelled
+                // `C{…}` element and an omitted one
+                // (`build_omitted_element`, #2431) already take there —
+                // and handed to the element funnel.
+                IrNodePtr built = build_class_init_prvalue(
+                    val_ast, val_ast, target, /*allow_il_ctor=*/true);
+                if (!built || built->kind == IrKind::Placeholder) return nullptr;
+                return own_aggregate_element(std::move(built), target, val_ast);
             }
             return lower_class_construct(val_ast, target->class_def, target);
         }
@@ -866,6 +889,267 @@ IrNodePtr Lowerer::list_whole_object_value(IrNodePtr elem, Class* cls,
                                            module_->types.struct_of(cls), src);
 }
 
+// #2383 — the ELEMENT types of an aggregate class `c` brace elision can
+// walk ([dcl.init.aggr]/2: its members in declaration order), or false
+// when this normaliser does not model the class: not a stamped
+// aggregate, a base subobject (its elements come first, and eliding
+// into one is #677's own leg), a union member group, no element at all.
+bool Lowerer::elision_class_elements(Class* c, std::vector<TypePtr>& out) {
+    out.clear();
+    if (!c || !c->is_aggregate() || !c->virtual_subobjects.empty())
+        return false;
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (i < c->field_origin.size() && c->field_origin[i] != c) return false;
+        if (i < c->field_union_rep.size() && c->field_union_rep[i] >= 0)
+            return false;
+        if (c->is_element_gap(i)) continue;
+        if (!c->fields[i].type) return false;
+        out.push_back(c->fields[i].type);
+    }
+    return !out.empty();
+}
+
+// #2383 — [dcl.init.aggr]/16: "If the assignment-expression can
+// initialize an element, the element is initialized. Otherwise, if the
+// element is itself a subaggregate, brace elision is assumed". For a
+// CLASS element `elem`: a literal never initialises an aggregate class;
+// any other clause is typed by a speculative lowering — an object of the
+// class (or of a class derived from it) initialises the element, a value
+// of any other class or of a non-class type does not. A class with a
+// conversion function, or a clause with no type, is not decided here.
+Lowerer::ElideAnswer Lowerer::clause_elides_into_class(const Node& clause,
+                                                       TypePtr elem) {
+    if (!elem || elem->kind != TypeKind::Struct || !elem->class_def)
+        return ElideAnswer::No;
+    if (!elem->class_def->is_aggregate()) return ElideAnswer::No;
+    switch (clause.kind) {
+        case NodeKind::IntegerLit:
+        case NodeKind::FloatLit:
+        case NodeKind::CharLit:
+        case NodeKind::BoolLit:
+        case NodeKind::StringLit:
+        case NodeKind::NullPtrLit:
+            return ElideAnswer::Yes;
+        default:
+            break;
+    }
+    TypePtr t = nullptr;
+    auto known = elision_clause_type_.find(NodeKey{&clause});
+    if (known != elision_clause_type_.end()) {
+        t = known->second;
+    } else {
+        // A probe: whatever the lowering registers is dropped (#1012);
+        // the type it finds is kept (`elision_clause_type_`).
+        FullExprFrame probe(*this, FrameKind::Speculative);
+        IrNodePtr ir = lower_expr(clause);
+        if (!ir || ir->kind == IrKind::Placeholder)
+            return ElideAnswer::Unsupported;
+        t = ir->type;
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        if (!t) return ElideAnswer::Unsupported;
+        elision_clause_type_.emplace(NodeKey{&clause}, t);
+    }
+    if (t->kind != TypeKind::Struct) return ElideAnswer::Yes;
+    Class* tc = t->class_def;
+    if (!tc) return ElideAnswer::Unsupported;
+    if (tc == elem->class_def
+        || callable_select::class_is_base_of(elem->class_def, tc))
+        return ElideAnswer::No;
+    // A conversion function (`operator T()`, the spelling every method
+    // scan of this layer reads it by) might reach the element's class.
+    for (const Function* m : tc->methods)
+        if (m && m->name.rfind("operator ", 0) == 0
+            && m->name.rfind("operator new", 0) != 0
+            && m->name.rfind("operator delete", 0) != 0)
+            return ElideAnswer::Unsupported;
+    return ElideAnswer::Yes;
+}
+
+// #2383 — plan the element list of an aggregate of type `target` from
+// `list`'s clauses starting at `pos`. `whole_list`: `list` is the
+// aggregate's own braced list (every clause must be consumed); otherwise
+// the aggregate's braces were elided and it takes as many clauses as it
+// has elements, recursively. `needed` is raised by an elision the
+// lowering routes do not model themselves (see the declaration).
+bool Lowerer::plan_brace_elision(const Node& list, std::size_t& pos,
+                                 TypePtr target, bool whole_list,
+                                 std::vector<ElisionGroup>& out,
+                                 bool& needed, int depth) {
+    if (!target || depth > 32) return false;
+    std::vector<TypePtr> elems;
+    bool unbounded = false;
+    bool is_class = false;
+    if (target->kind == TypeKind::Array) {
+        if (!target->array.elem) return false;
+        // An array of unknown bound (`elided_array_extent`) takes every
+        // clause of its own list.
+        if (target->array.size == 0) {
+            if (!whole_list) return false;
+            unbounded = true;
+        }
+    } else if (target->kind == TypeKind::Struct) {
+        if (!elision_class_elements(target->class_def, elems)) return false;
+        is_class = true;
+        // [dcl.init.list]/3.2 — a lone clause of the class's own type (or
+        // a derived one) initialises the whole object, before any
+        // aggregate reading of the list. Asked only when the clause
+        // could otherwise elide into element 0: when that element is no
+        // subaggregate, neither reading elides anything, and the probe
+        // (a dead slot in the frame for a class prvalue) is skipped.
+        const Node* c0 = list.children.empty() ? nullptr
+                                               : list.children[0].get();
+        if (whole_list && list.children.size() == 1 && c0
+            && c0->kind != NodeKind::InitList
+            && c0->kind != NodeKind::DesignatedInit) {
+            TypePtr e0 = elems.front();
+            const bool may_elide =
+                e0 && ((e0->kind == TypeKind::Array
+                        && clause_elides_into(*c0, e0))
+                       || (e0->kind == TypeKind::Struct && e0->class_def
+                           && e0->class_def->is_aggregate()));
+            if (!may_elide
+                || clause_elides_into_class(*c0, target) != ElideAnswer::Yes) {
+                out.push_back(ElisionGroup{0, false, {}});
+                pos = 1;
+                return true;
+            }
+        }
+    } else {
+        return false;
+    }
+    const std::size_t count =
+        is_class ? elems.size()
+                 : (unbounded ? SIZE_MAX
+                              : static_cast<std::size_t>(target->array.size));
+    for (std::size_t j = 0; j < count && pos < list.children.size(); ++j) {
+        const Node* c = list.children[pos].get();
+        if (!c || c->kind == NodeKind::DesignatedInit) return false;
+        TypePtr e = is_class ? elems[j] : target->array.elem;
+        if (c->kind == NodeKind::InitList) {
+            // A braced sub-list initialises this element; its own
+            // clauses are planned against the element's type. One this
+            // planner cannot decide is kept exactly as written (no
+            // `kids`): its braces are the program's own, and the routes
+            // read it as they always did.
+            ElisionGroup g{pos, false, {}};
+            if (e && (e->kind == TypeKind::Array
+                      || e->kind == TypeKind::Struct)) {
+                std::size_t sub = 0;
+                bool sub_needed = false;
+                if (plan_brace_elision(*c, sub, e, /*whole_list=*/true,
+                                       g.kids, sub_needed, depth + 1))
+                    needed = needed || sub_needed;
+                else
+                    g.kids.clear();
+            }
+            out.push_back(std::move(g));
+            ++pos;
+            continue;
+        }
+        bool elide = false;
+        if (e && e->kind == TypeKind::Array) {
+            elide = clause_elides_into(*c, e);
+        } else if (e && e->kind == TypeKind::Struct) {
+            const ElideAnswer a = clause_elides_into_class(*c, e);
+            if (a == ElideAnswer::Unsupported) return false;
+            elide = a == ElideAnswer::Yes;
+        }
+        if (!elide) {
+            out.push_back(ElisionGroup{pos, false, {}});
+            ++pos;
+            continue;
+        }
+        ElisionGroup g{pos, true, {}};
+        const std::size_t before = pos;
+        if (!plan_brace_elision(list, pos, e, /*whole_list=*/false,
+                                g.kids, needed, depth + 1))
+            return false;
+        if (pos == before) return false;   // consumed nothing
+        // What the routes do not elide by themselves: into a class
+        // element, or into an array member of a class — except the one
+        // shape they do (a class whose sole element is an array of
+        // scalars: `std::array<int, 3>{1, 2, 3}`).
+        if (e->kind == TypeKind::Struct) {
+            needed = true;
+        } else if (is_class) {
+            TypePtr inner = e->array.elem;
+            if (elems.size() != 1 || !inner
+                || inner->kind == TypeKind::Array
+                || inner->kind == TypeKind::Struct)
+                needed = true;
+        }
+        out.push_back(std::move(g));
+    }
+    if (whole_list && pos < list.children.size()) return false;
+    return true;
+}
+
+// #2383 — rebuild `list`'s children from the plan: a planned clause is
+// the very node, moved; an elided group becomes a synthesized `InitList`
+// holding its clauses; a braced sub-list is rebuilt from its own plan.
+void Lowerer::apply_brace_elision(Node& list,
+                                  const std::vector<ElisionGroup>& plan) {
+    std::vector<NodePtr> pool;
+    pool.reserve(list.children.size());
+    for (auto& c : list.children) pool.push_back(std::move(c));
+    std::function<std::vector<NodePtr>(const std::vector<ElisionGroup>&)> emit =
+        [&](const std::vector<ElisionGroup>& groups) {
+            std::vector<NodePtr> outv;
+            for (const ElisionGroup& g : groups) {
+                if (g.synth) {
+                    auto n = std::make_unique<Node>();
+                    n->kind = NodeKind::InitList;
+                    const Node* first =
+                        g.index < pool.size() ? pool[g.index].get() : nullptr;
+                    const Node* anchor = first ? first : &list;
+                    n->start_loc = anchor->start_loc;
+                    n->end_loc = anchor->end_loc;
+                    n->tu_index = list.tu_index;
+                    n->children = emit(g.kids);
+                    if (!n->children.empty() && n->children.back())
+                        n->end_loc = n->children.back()->end_loc;
+                    outv.push_back(std::move(n));
+                    continue;
+                }
+                NodePtr p = std::move(pool[g.index]);
+                if (p && p->kind == NodeKind::InitList && !g.kids.empty())
+                    apply_brace_elision(*p, g.kids);
+                outv.push_back(std::move(p));
+            }
+            return outv;
+        };
+    list.children = emit(plan);
+}
+
+void Lowerer::normalize_brace_elision(const Node& list, TypePtr target) {
+    if (list.kind != NodeKind::InitList || list.children.empty() || !target)
+        return;
+    std::vector<ElisionGroup> plan;
+    std::size_t pos = 0;
+    bool needed = false;
+    if (!plan_brace_elision(list, pos, target, /*whole_list=*/true,
+                            plan, needed, 0)
+        || !needed)
+        return;
+    // The tree is rewritten in place, as instantiation rewrites it: the
+    // braces restored are the ones the program means, so every later
+    // reading of this list (another route, a second lowering) sees the
+    // same, already-normalised clauses.
+    apply_brace_elision(const_cast<Node&>(list), plan);
+}
+
+std::size_t Lowerer::elided_array_extent(const Node& list, TypePtr elem) {
+    if (list.kind != NodeKind::InitList || !elem) return 0;
+    std::vector<ElisionGroup> plan;
+    std::size_t pos = 0;
+    bool needed = false;
+    if (!plan_brace_elision(list, pos, module_->types.array_of(elem, 0),
+                            /*whole_list=*/true, plan, needed, 0)
+        || !needed)
+        return 0;
+    return plan.size();
+}
+
 // Lower `{e0, e1, …}` / `{.a = e0, .b = e1, …}` against the class
 // type `cls` into an `IrKind::Construct` node — children are the
 // arg values in the class's own-field declaration order; the
@@ -876,6 +1160,9 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                                   Class* cls,
                                   TypePtr cls_type) {
     if (!cls) return nullptr;
+    // #2383 — a brace-elided list reads as the braced one it means.
+    normalize_brace_elision(init_list, cls_type ? cls_type
+                                                : module_->types.struct_of(cls));
     // [dcl.init.list]/3.2 — a single non-designated element of the
     // class's own type, or of a class derived from it, initializes the
     // WHOLE object (copy/move, slicing a derived one), never member 0.
@@ -5126,6 +5413,36 @@ Function* Lowerer::prefer_better_ctor_template(
     return tf_sum >= crowned_sum + kBetterSequenceMargin ? tf : crowned;
 }
 
+// #2179 — contract in lower_internal.h.
+bool Lowerer::argument_is_const(const Node& e,
+                                value_category::MemberProof proof) {
+    if (ast_receiver_is_const(e)) return true;
+    return value_category::is_const_qualified_expr_shape(
+        e,
+        [this](const Node& tid) -> NodePtr {
+            return try_reduce_alias_template_id(tid, st_);
+        },
+        proof);
+}
+
+// #2179 — IR-aware entry point for the shared same-class ranking.
+// Keep the incoming call sites, but use the same semantic category/cv
+// proof as the copy funnel and inherited-constructor selection.
+Function* Lowerer::prefer_same_class_ctor_template(
+        Class* cls, Function* crowned, const Node& args_holder,
+        const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
+        InitCategory first_arg_cat) {
+    if (!arg_ir) return crowned;
+    TypePtr at = arg_ir->type;
+    while (at && at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at || at->kind != TypeKind::Struct || at->class_def != cls)
+        return crowned;
+    const Node* arg = single_self_class_arg(cls, args_holder);
+    if (!arg) return crowned;
+    return prefer_self_ctor_template(cls, crowned, *arg, first_arg_cat,
+                                     args_holder, loc_src, allow_explicit);
+}
+
 // #1092 — the one constructor selector for initialising a class object
 // from a positional argument list (contract in lower_internal.h).
 // Everything here was `build_class_ctor_call_block`'s inline body until
@@ -5133,7 +5450,8 @@ Function* Lowerer::prefer_better_ctor_template(
 Lowerer::InitCtorPick Lowerer::select_init_ctor(
         Class* cls, const std::vector<TypePtr>& arg_types,
         const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
-        const Node& loc_src, ConvInit init_ctx, bool forwarding_tiebreak) {
+        const Node& loc_src, ConvInit init_ctx, bool forwarding_tiebreak,
+        bool check_access) {
     InitCtorPick out;
     if (!cls) return out;
     // Type-aware picker: filters by arity AND scores each
@@ -5283,6 +5601,15 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             cls, out.ctor, arg_types, /*arg_asts=*/nullptr, args_holder,
             loc_src, allow_explicit);
     }
+    // #2179 / #1855 H1 — ONE argument of `cls` itself: the copy / move
+    // constructor against a template binding it better (`C&` from a
+    // non-const lvalue over `const C&`). A null pick is left to the
+    // template rescue below, whose #2024 gate asks the same question.
+    if (out.ctor && arg_irs.size() == 1) {
+        out.ctor = prefer_same_class_ctor_template(
+            cls, out.ctor, args_holder, arg_irs[0].get(), loc_src,
+            allow_explicit);
+    }
     // #1944 — a better-matching constructor TEMPLATE beats the crowned
     // concrete ctor ([over.match.best]/2.1 before /2.4).
     out.ctor = prefer_better_ctor_template(cls, out.ctor, arg_types,
@@ -5411,7 +5738,8 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // selected ([over.match]/3), here for every route that shares this
     // selector: a declared object, `T(args)`, a namespace-scope object or
     // NSDMI, and a member's mem-initializer.
-    if (out.ctor) report_inaccessible_ctor_pick(loc_src, *out.ctor, cls);
+    if (check_access && out.ctor)
+        report_inaccessible_ctor_pick(loc_src, *out.ctor, cls);
     out.ambiguous = !out.ctor && tied;
     return out;
 }
@@ -5726,51 +6054,25 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
     if (lowering_template_instance_body()) return false;
     TypePtr at = arg.type;
     if (at->kind == TypeKind::Reference) at = at->pointee;
-    // #2800 — a source of an UNRELATED class too: `Box f() { const M m;
-    // return m; }` with `Box(M&&)` alone. The operand is an xvalue of
-    // `const M` ([class.copy.elision]/3), which `M&&` cannot bind
-    // ([dcl.init.ref]/5), so the converting-constructor pick refused it
-    // and the raw `M` object reached the return as a `Box` image. The
-    // same candidate set as the scalar case ([over.match.copy]/1: the
-    // converting constructors of `cls`, plus the conversion functions
-    // of the source — so a source class that may convert is never
-    // judged), each refused by the veto or provably unable to take the
-    // class (`ctor_param_provably_unviable`: only `cls`'s parameter of
-    // the source's own class or a base of it can, by [over.best.ics]/4).
-    // A source related to `cls` by derivation is the copy / slice route.
-    const bool class_source = at && at->kind == TypeKind::Struct;
-    // A cast to a reference (`static_cast<const M&&>(m)`) lowers to the
-    // `AddrOf` of the place, typed with the cast's reference type: its
-    // class is the place's own, which `ir_value_type_is_certain` reads.
-    const IrNode* certain_of = &arg;
-    while (certain_of && certain_of->kind == IrKind::LValueToRValue
-           && certain_of->children.size() == 1)
-        certain_of = certain_of->children[0].get();
-    if (certain_of && certain_of->kind == IrKind::UnaryOp
-        && certain_of->un_op == UnOp::AddrOf && certain_of->children.size() == 1
-        && certain_of->type && certain_of->type->kind == TypeKind::Reference
-        && certain_of->children[0] && certain_of->children[0]->type
-        && certain_of->children[0]->type == at) {
-        certain_of = certain_of->children[0].get();
-    } else {
-        certain_of = &arg;
-    }
-    if (class_source
-        && (!at->class_def || at->class_def == cls
-            || at->class_def->name == cls->name
-            || callable_select::class_is_base_of(cls, at->class_def)
-            || callable_select::class_is_base_of(at->class_def, cls)
-            || class_may_convert(at->class_def)
-            || class_is_lambda_closure(cls)
-            || !ir_value_type_is_certain(certain_of))) {
-        return false;
-    }
-    if (!at || (!class_source && at->kind != TypeKind::Int
-                && at->kind != TypeKind::Float && at->kind != TypeKind::Bool
-                && at->kind != TypeKind::Pointer)) {
+    // #2949 — a CLASS source too, when nothing but `cls`'s converting
+    // constructors can convert it: a class other than `cls` and not
+    // derived from it (those reach the copy / move constructor), with no
+    // conversion function of its own, own or inherited, and `cls` with no
+    // constructor template (deduction is not a refusal this loop can
+    // read). `Box b = static_cast<const M&&>(m);` with only `Box(M&&)`.
+    const bool class_source = at && at->kind == TypeKind::Struct
+        && at->class_def && at->class_def != cls
+        && !callable_select::class_is_base_of(cls, at->class_def)
+        && !class_may_convert(at->class_def)
+        && !class_is_lambda_closure(cls)
+        && !callable_select::class_declares_ctor_template(cls);
+    if (!at || (at->kind != TypeKind::Int && at->kind != TypeKind::Float
+                && at->kind != TypeKind::Bool && at->kind != TypeKind::Pointer
+                && !class_source)) {
         return false;
     }
     const SemanticBindingVeto veto = binding_veto({&arg_ast}, {&arg}, cat);
+    bool refused_by_binding = false;
     for (const Function* m : cls->methods) {
         if (!m || !m->is_constructor || m->owning_class != cls
             || m->is_explicit || !callable_select::ctor_accepts_arity(*m, 1)) {
@@ -5784,22 +6086,22 @@ bool Lowerer::report_no_viable_copy_init(Class* cls, const IrNode& arg,
         if (pt && pt->kind == TypeKind::Struct && pt->class_def == cls) {
             continue;   // copy / move: /4, no user-defined conversion
         }
-        if (veto.refuses(*m, 0)) continue;
-        if (class_source) {
-            if (ctor_param_provably_unviable(*m, 0, arg, veto)) continue;
-            return false;
-        }
+        if (veto.refuses(*m, 0)) { refused_by_binding = true; continue; }
         if (at->kind == TypeKind::Pointer && pt
             && (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float)) {
             continue;
         }
         return false;
     }
+    // A class source with NO converting constructor taking its type at all
+    // is the always-on unrelated-class store check's (lower_byval.cpp,
+    // `unrelated_class_store`); this proof speaks only where a constructor
+    // takes the type and [dcl.init.ref]/5 refuses the category.
+    if (class_source && !refused_by_binding) return false;
     deleted_call_reported_.insert(NodeKey{&site});
     std::string msg = "no viable conversion from '";
     if (class_source) {
-        // IR types carry no cv; the category does for an implicitly
-        // moved const entity.
+        // Preserve the implicit move's const qualification (#2800).
         if (cat == InitCategory::ConstRvalue) msg += "const ";
         msg.append(at->class_def->name.data(), at->class_def->name.size());
     } else {
@@ -6360,10 +6662,12 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         // temp when that is how this candidate was crowned. The
         // converted temp is a prvalue this lowering owns, so it still
         // goes through the funnel below.
+        // #1920 — a CLASS argument too (`F f(closure)` through the
+        // parameter class's converting ctor template), deduced from the
+        // argument's own AST, not the declaration's.
         if (ctor_needs_conversion) {
-            maybe_convert_arg_via_ctor(arg_irs[i], param_type,
-                                       var_decl_ast,
-                                       /*bind_reference=*/true);
+            convert_arg_for_udc_ctor(arg_irs[i], param_type, var_decl_ast,
+                                     arg_asts[i]);
         }
         // D3 (lower_byval.cpp) — one funnel. The `bind_ref` /
         // `slice_to_base_subobject` + `copy_construct_by_value_arg` +
@@ -6803,10 +7107,9 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
             const Variable* p = ctor->params[pidx].get();
             if (p) param_type = p->type;
         }
-        if (ctor_needs_conversion) {
-            maybe_convert_arg_via_ctor(arg_irs[i], param_type,
-                                       init_list,
-                                       /*bind_reference=*/true);
+        if (ctor_needs_conversion) {                      // #1920
+            convert_arg_for_udc_ctor(arg_irs[i], param_type, init_list,
+                                     arg_asts[i]);
         }
         // D3 (lower_byval.cpp) — one funnel. `bind_ref` /
         // `slice_to_base_subobject` + `copy_construct_by_value_arg` +
@@ -6968,6 +7271,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            bool* sibling_covered,
                                            bool nsdmi_applied) {
     if (!cls) return false;
+    // #2383 — a brace-elided list reads as the braced one it means.
+    normalize_brace_elision(init_list, module_->types.struct_of(cls));
     // [dcl.init.list]/3.2 first: `: P{o}`, `m{p}`, `Agg a{other}` with
     // `o` of the class or a derived one copy-initialises the WHOLE
     // object — a constructing store of the funnel's copy, never `o` in

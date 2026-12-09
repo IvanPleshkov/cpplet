@@ -1,0 +1,11 @@
+// #2533 — the contextual conversion runs the class's conversion function,
+// so a FALSE result still fails the assertion (at namespace and block
+// scope), and a class with no conversion to `bool` is no condition at all.
+struct E { bool b; constexpr explicit operator bool() const { return b; } };
+struct N { int v; };
+static_assert(E{false});
+int main() {
+    static_assert(E{false}, "block scope");
+    static_assert(N{1});
+    return 42;
+}

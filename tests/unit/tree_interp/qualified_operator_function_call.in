@@ -1,0 +1,128 @@
+// Wave d08 (#1452, #2472) — an operator function called by a QUALIFIED
+// operator-function-id: a base's assignment from a derived one
+// (`B::operator=(o)`, `this->B::operator=(o)`, `d.B::operator=(e)`),
+// whether B's operator is user-declared, implicitly-declared trivial or
+// implicitly-declared memberwise; a class template base; a qualified
+// call operator (non-virtual), a static call operator by class name and
+// through `decltype`, class allocation functions, and namespace-scope
+// operators.
+int calls = 0;
+
+struct B {
+    int b = 0;
+    B& operator=(const B& o) { ++calls; b = o.b + 1; return *this; }
+    B& operator=(B&& o) { calls += 10; b = o.b + 2; return *this; }
+    B& operator=(int v) { calls += 100; b = v; return *this; }
+};
+struct D : B {
+    int d = 0;
+    D& operator=(const D& o) { B::operator=(o); d = o.d; return *this; }
+    D& operator=(D&& o) { this->B::operator=(static_cast<B&&>(o)); d = o.d; return *this; }
+};
+
+// B's assignment is the implicitly-declared trivial one.
+struct IB { int v = 0; int u = 0; };
+struct ID : IB {
+    int w = 0;
+    ID& operator=(const ID& o) { IB::operator=(o); w = o.w + 100; return *this; }
+    void set(const ID& o) { this->IB::operator=(o); }
+};
+
+// ... and the implicitly-declared memberwise one (a member with a user
+// copy assignment).
+struct M { int q = 0; M& operator=(const M& o) { q = o.q + 1; return *this; } };
+struct NB { M m; };
+struct ND : NB {
+    int k = 0;
+    ND& operator=(const ND& o) { NB::operator=(o); k = o.k; return *this; }
+};
+
+template<class T> struct TB { T v{}; TB& operator=(const TB& o) { v = o.v * 2; return *this; } };
+template<class T> struct TD : TB<T> {
+    T w{};
+    TD& operator=(const TD& o) { TB<T>::operator=(o); w = o.w; return *this; }
+};
+template<class T> struct TIB { T v{}; };
+template<class T> struct TID : TIB<T> {
+    T w{};
+    TID& operator=(const TID& o) { TIB<T>::operator=(o); w = o.w + 1; return *this; }
+};
+
+struct VB {
+    virtual int operator()(int x) { return x + 1; }
+    virtual ~VB() = default;
+};
+struct VD : VB { int operator()(int x) override { return 100 + VB::operator()(x); } };
+
+struct SC { static int operator()(int a) { return a * 3; } };
+
+alignas(16) unsigned char arena[64];
+struct P {
+    static void* operator new(unsigned long) { ++calls; return arena; }
+    static void operator delete(void*) { calls += 100; }
+    static void operator delete[](void*, unsigned long n) { calls += static_cast<int>(n); }
+};
+
+namespace N {
+struct W { int v; };
+W operator+(W a, W b) { return W{a.v + b.v}; }
+bool operator==(W a, W b) { return a.v == b.v; }
+}
+
+int main() {
+    D x, y;
+    y.b = 40; y.d = 7;
+    x = y;
+    if (x.b != 41 || x.d != 7 || calls != 1) return 50;
+    D z;
+    z = static_cast<D&&>(y);
+    if (z.b != 42 || z.d != 7 || calls != 11) return 51;
+    z.B::operator=(5);
+    if (z.b != 5 || calls != 111) return 52;
+
+    ID a, b;
+    b.v = 5; b.u = 6; b.w = 7;
+    a = b;
+    if (a.v != 5 || a.u != 6 || a.w != 107) return 53;
+    ID c;
+    c.set(b);
+    if (c.v != 5 || c.u != 6 || c.w != 0) return 54;
+    ID e;
+    IB& r = e.IB::operator=(b);
+    if (&r != static_cast<IB*>(&e) || e.v != 5 || e.w != 0) return 55;
+
+    ND n1, n2;
+    n2.m.q = 3; n2.k = 4;
+    n1 = n2;
+    if (n1.m.q != 4 || n1.k != 4) return 56;
+    n1.k = 0;
+    n1.NB::operator=(n2);
+    if (n1.m.q != 4 || n1.k != 0) return 57;
+
+    TD<int> t1, t2;
+    t2.v = 4; t2.w = 9;
+    t1 = t2;
+    if (t1.v != 8 || t1.w != 9) return 58;
+    TID<int> u1, u2;
+    u2.v = 4; u2.w = 9;
+    u1 = u2;
+    if (u1.v != 4 || u1.w != 10) return 59;
+
+    VD vd;
+    VB& vb = vd;
+    if (vb(1) != 102) return 60;
+    if (vd.VB::operator()(1) != 2) return 61;
+    if (SC::operator()(5) != 15) return 62;
+    auto l = [](int k) static { return k + 2; };
+    if (decltype(l)::operator()(40) != 42) return 63;
+
+    calls = 0;
+    void* m = P::operator new(sizeof(P));
+    if (m != arena || calls != 1) return 64;
+    P::operator delete(m);
+    P::operator delete[](m, 7);
+    if (calls != 108) return 65;
+
+    if (!N::operator==(N::operator+(N::W{1}, N::W{2}), N::W{3})) return 66;
+    return 42;
+}

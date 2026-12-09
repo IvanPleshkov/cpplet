@@ -2299,6 +2299,25 @@ inline std::string_view spell_operator_punct(PunctuatorId p) {
     }
 }
 
+// The NameRef spelling of a folded OperatorName that names an
+// operator FUNCTION by a punctuator or `new` / `delete` (array forms
+// keep their `[]`: `"operator delete[]"`, the key scope-builder's
+// `simple_operator_name_text` files them under). Empty for a
+// conversion-function-id (its target rides as the node's child) and a
+// literal operator, whose keys are composite.
+inline std::string_view spell_operator_function_id(const Node& op) {
+    if (op.kind != NodeKind::OperatorName) return {};
+    if (op.keyword_id == KeywordId::New)
+        return op.punct_id == PunctuatorId::LeftBracket ? "operator new[]"
+                                                        : "operator new";
+    if (op.keyword_id == KeywordId::Delete)
+        return op.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
+                                                        : "operator delete";
+    if (op.keyword_id != KeywordId::Invalid || !op.children.empty()
+        || !op.ud_suffix.empty()) return {};
+    return spell_operator_punct(op.punct_id);
+}
+
 // [dcl.spec]/[dcl.stc] #1828 — in `static struct { … } v;` /
 // `static const enum { A } e;` the storage-class, cv and constexpr
 // specifiers written BEFORE a class- / enum-specifier belong to the

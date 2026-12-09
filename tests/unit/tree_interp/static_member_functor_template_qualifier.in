@@ -1,0 +1,64 @@
+// #1888 (residue) — a call through a STATIC DATA MEMBER of class type
+// whose qualifier is a class-template specialization (`TS<int>::fn()`,
+// `ns::Q<int>::h(2)`) or an alias of a class (`using A = TS<char>;
+// A::fn()`, `using B = S; B::fn()`). The receiver walk only stepped
+// through components that introduce a scope by NAME, so a TemplateId head
+// or an alias component found no receiver and the pinned `operator()` was
+// called with no object (a null `this`). Each instance has its own
+// object, so `TS<int>::fn` and `TS<long long>::fn` are distinct.
+template<class T> struct Fn {
+    T v;
+    int operator()() const { return static_cast<int>(v) + static_cast<int>(sizeof(T)); }
+    int operator()(int k) const { return static_cast<int>(v) * k; }
+};
+struct Plain { int base; int operator()(int a, int b) const { return base + a - b; } };
+int twice(int x) { return 2 * x; }
+
+template<class T> struct TS {
+    static Fn<T> fn;
+    static inline Fn<T> gn{3};
+    static Plain p;
+    static int (*fp)(int);
+    static int sf() { return 7; }
+    int inside() const { return fn() + TS<T>::fn(2) + gn(); }
+    int injected() const { return TS::fn() + this->fn(); }
+};
+template<class T> Fn<T> TS<T>::fn{40};
+template<class T> Plain TS<T>::p{100};
+template<class T> int (*TS<T>::fp)(int) = &twice;
+
+namespace ns {
+template<class T> struct Q { static Fn<T> h; };
+template<class T> Fn<T> Q<T>::h{9};
+}
+
+struct S { static Fn<int> fn; };
+Fn<int> S::fn{30};
+using A = TS<char>;
+using B = S;
+namespace ns { using C = S; using D = Q<short>; }
+
+int main() {
+    if (TS<int>::fn() != 44) return 50;          // 40 + sizeof(int)
+    if (TS<long long>::fn() != 48) return 51;    // 40 + sizeof(long long)
+    if (TS<int>::fn(3) != 120) return 52;
+    if (TS<short>::gn() != 5) return 53;         // 3 + sizeof(short)
+    if (TS<int>::p(5, 2) != 103) return 54;
+    if (TS<int>::fp(21) != 42) return 55;
+    if (TS<int>::sf() != 7) return 56;
+    if (ns::Q<int>::h(2) != 18) return 57;
+    if (ns::Q<char>::h() != 10) return 58;
+    TS<int> s;
+    if (s.fn() != 44) return 59;
+    if (s.inside() != 44 + 80 + 7) return 60;
+    if (s.injected() != 88) return 61;
+    if (A::fn() != 41) return 62;                // 40 + sizeof(char)
+    if (B::fn() != 34) return 63;                // 30 + sizeof(int)
+    if (ns::C::fn(2) != 60) return 64;
+    if (ns::D::h() != 11) return 65;             // 9 + sizeof(short)
+    TS<int>::fn.v = 1;
+    if (TS<int>::fn() != 5) return 66;
+    if (TS<long long>::fn() != 48) return 67;    // another instance's object
+    if (S::fn() != 34) return 68;
+    return 42;
+}

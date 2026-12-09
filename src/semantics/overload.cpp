@@ -8,6 +8,7 @@
 #include "parser/ast.h"
 #include "semantics/adl.h"
 #include "semantics/aggregate.h"
+#include "semantics/validate_ambiguous_calls.h"
 #include "semantics/validate_narrowing.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/canonical_name.h"
@@ -940,6 +941,71 @@ bool same_canonical_type(const Node& a, const Node& b, const target::TargetInfo&
         return true;
     }
     return same_type_by_structure(a, b, ti);
+}
+
+std::string_view conversion_function_member_key(const Scope* cls,
+                                                const Node& name,
+                                                const target::TargetInfo& ti) {
+    const Node* wanted = name.kind == NodeKind::NameRef
+                             && name.children.size() == 1 && name.children[0]
+                         ? conv_target_of_operator_name(*name.children[0])
+                         : nullptr;
+    if (!wanted || !cls) return name.text;
+    // The declared conversion-type-id of a non-template conversion
+    // function (its OperatorName's one child).
+    auto declared_target = [](const Declaration* d) -> const Node* {
+        if (!d || d->kind != DeclKind::Function || d->is_template
+            || !d->ast_node) {
+            return nullptr;
+        }
+        for (const auto& c : d->ast_node->children) {
+            if (c && c->kind == NodeKind::OperatorName) {
+                return conv_target_of_operator_name(*c);
+            }
+        }
+        return nullptr;
+    };
+    auto class_body = [](const Scope* s) -> const Scope* {
+        if (s && s->kind == ScopeKind::TemplateParams) {
+            for (const Scope* c : s->children) {
+                if (c && c->kind == ScopeKind::Class) return c;
+            }
+        }
+        return s;
+    };
+    std::vector<const Scope*> tier{class_body(cls)};
+    std::vector<const Scope*> visited;
+    for (int depth = 0; !tier.empty() && depth < 16; ++depth) {
+        std::vector<const Scope*> next;
+        for (const Scope* s : tier) {
+            if (!s || std::find(visited.begin(), visited.end(), s)
+                          != visited.end()) {
+                continue;
+            }
+            visited.push_back(s);
+            // The spelled key, where it is filed, is the answer as is.
+            if (const auto* hit = s->find_direct(name.text);
+                hit && !hit->empty()) {
+                return name.text;
+            }
+            for (const auto& [key, decls] : s->by_name) {
+                if (key.substr(0, 9) != "operator ") continue;
+                for (const Declaration* d : decls) {
+                    const Node* t = declared_target(d);
+                    if (t && same_canonical_type(*t, *wanted, ti)) return key;
+                }
+            }
+            if (s->owning_decl) {
+                for (const Declaration* b : s->owning_decl->bases) {
+                    if (b && b->introduced_scope) {
+                        next.push_back(class_body(b->introduced_scope));
+                    }
+                }
+            }
+        }
+        tier = std::move(next);
+    }
+    return name.text;
 }
 
 namespace {
@@ -5902,11 +5968,16 @@ static bool class_has_any_base(const Declaration* d) {
 
 // A specialisation-pattern argument `select_specialization` is known to
 // match: names, builtins, template-ids of such, and pointer / reference /
-// cv wrappers of such. Function, array and member-pointer types and packs
-// are not (the review's `Tr<R(*)(A...)>`, `Tr<T[N]>` fell to the primary).
+// cv wrappers of such, and (#2641) a bool or integer literal in a
+// non-type position, compared by value (`nttp_value`). Function, array
+// and member-pointer types and packs are not (the review's
+// `Tr<R(*)(A...)>`, `Tr<T[N]>` fell to the primary).
 static bool simple_spec_pattern(const Node& n, int depth) {
     if (depth > 8) return false;
     switch (n.kind) {
+        case NodeKind::BoolLit:
+        case NodeKind::IntegerLit:
+            return true;
         case NodeKind::NameRef:
         case NodeKind::BuiltinType:
             return !n.is_pack;
@@ -5932,6 +6003,187 @@ static bool verdict_keep_trait(bool dbg, const Node* leaf) {
                      std::string(leaf->text).c_str());
     }
     return false;
+}
+
+bool signature_type_prunes(const Node& t, const SubstitutionMap& mapping,
+                           const SubstitutionPackMap& pack_mapping,
+                           SymbolTable& st, const Scope* scope,
+                           const Node* param_list);
+
+// Is `d` (a class template primary or specialisation) DEFINED here, with
+// a body whose members the scope builder filed? A declaration-only
+// `template<> struct Tr<int>;` names an incomplete class, which this
+// probe does not judge.
+static bool class_is_defined(const Declaration* d) {
+    if (!d) return false;
+    const Node* n = d->ast_node;
+    if (n && n->kind == NodeKind::TemplateDecl) n = template_wrapped_decl(*n);
+    if (!n || n->kind != NodeKind::ClassDecl) return false;
+    for (const auto& c : n->children) {
+        if (c && c->kind == NodeKind::ClassBody) return true;
+    }
+    return false;
+}
+
+// Recursion bound of the default-argument leg below: a default may name
+// another class template-id whose own defaults are probed in turn.
+static thread_local int g_concrete_tid_probe_depth = 0;
+
+// #2641 — [temp.deduct]/8: `Tmpl<args…>::leaf` in a signature, its
+// arguments CONCRETE once the deduced ones are bound, names nothing when
+//   (a) forming the template-id fails: a USED default template argument
+//       of `Tmpl` is itself provably ill-formed under the arguments
+//       before it (`prom2<S, S>` with `class T2 = typename prom_i<T>::
+//       type` and no `prom_i<S>::type`) — the defaults are substituted
+//       as part of naming the specialisation, in the immediate context;
+//   (b) the class it names provably declares no `leaf`: THE pick (the
+//       instantiator's own `select_specialization`) on the arguments,
+//       defaults filled and substituted, selects the primary or a
+//       specialisation whose body has no `leaf` and no base — whether
+//       the member is missing from a specialisation the primary has it
+//       in (`promote<T, false>`, `template<> struct promote<float> {}`),
+//       or from the primary while only an unselected specialisation
+//       supplies it (`traits<long>` with `traits<int>` alone), or the
+//       selector is a defaulted non-type parameter (`if_int<T, R, bool
+//       = __is_integral(T)>`);
+//   (c) an argument as written is itself provably ill-formed.
+// One-sided: only a positive proof prunes. Anything this leg cannot see
+// completely answers "not proven" and the caller's older legs decide:
+// a pack parameter or argument, a still-dependent argument, a
+// specialisation declared through a qualified head (not listed), a
+// specialisation pattern the pick is not known to match
+// (`simple_spec_pattern`: no function / array / member-pointer type), an
+// ambiguous or undecided pick, a selected class that is only declared or
+// has any base.
+static bool concrete_template_id_names_nothing(
+        const Node& tid, const Declaration& prim, std::string_view leaf,
+        const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
+        SymbolTable& st, const Scope* scope, bool dbg) {
+    if (g_concrete_tid_probe_depth > 8) return false;
+    struct DepthGuard {
+        DepthGuard() { ++g_concrete_tid_probe_depth; }
+        ~DepthGuard() { --g_concrete_tid_probe_depth; }
+    } guard;
+    // (c) — an ARGUMENT as written is provably ill-formed under the
+    // caller's mapping (`en_if<tr<T>::value, int>::type` with no
+    // `tr<char>::value`): the template-id names nothing. The same
+    // question the TemplateId leg of `signature_type_prunes` asks of an
+    // alias-template-id's arguments (#1763, #2135).
+    if (tid.children.size() >= 2 && tid.children[1]
+        && tid.children[1]->kind == NodeKind::TemplateArgList) {
+        for (const auto& a : tid.children[1]->children) {
+            if (a && a->kind != NodeKind::PackExpansion
+                && signature_type_prunes(*a, mapping, pack_mapping, st,
+                                         scope, nullptr)) {
+                if (dbg) {
+                    std::fprintf(stderr, "sfinae-probe   an argument of %s "
+                                 "is ill-formed: the template-id names "
+                                 "nothing\n",
+                                 std::string(prim.name).c_str());
+                }
+                return true;
+            }
+        }
+    }
+    const Node* tdecl = prim.template_decl_node;
+    if (!tdecl || tdecl->kind != NodeKind::TemplateDecl
+        || tdecl->children.empty() || !tdecl->children[0]
+        || tdecl->children[0]->kind != NodeKind::TemplateParamList) {
+        return false;
+    }
+    const Node& params = *tdecl->children[0];
+    for (const auto& tp : params.children) {
+        if (!tp || tp->is_pack) return false;
+    }
+    SubstitutionResult sub = substitute(tid, mapping, pack_mapping, st.target_info());
+    if (!sub.ok || !sub.tree || sub.tree->children.size() < 2
+        || !sub.tree->children[1]
+        || sub.tree->children[1]->kind != NodeKind::TemplateArgList
+        || tree_has_dependent_name_ref(*sub.tree)) {
+        return false;
+    }
+    const Node& args = *sub.tree->children[1];
+    if (args.children.size() > params.children.size()) return false;
+    const Scope* prim_scope = prim.owning_scope ? prim.owning_scope : scope;
+    // Bind the primary's parameters to the arguments, left to right,
+    // filling each missing one from its default substituted under the
+    // bindings before it ([temp.arg]/9 — a default may name an earlier
+    // parameter).
+    SubstitutionMap prim_mapping;
+    std::vector<NodePtr> storage;
+    std::vector<const Node*> requested;
+    for (std::size_t k = 0; k < params.children.size(); ++k) {
+        const Node& tp = *params.children[k];
+        const std::string_view name = ast_helpers::template_param_name(tp);
+        const Node* value = nullptr;
+        if (k < args.children.size()) {
+            value = args.children[k].get();
+            if (!value || value->kind == NodeKind::PackExpansion) return false;
+        } else {
+            const Node* dflt = ast_helpers::template_param_default(tp);
+            if (!dflt) return false;
+            // (a) — the default as WRITTEN under the bindings, the way
+            // the signature's own arguments are judged (#2135).
+            if (tp.kind == NodeKind::TemplateTypeParam
+                && signature_type_prunes(*dflt, prim_mapping,
+                                         SubstitutionPackMap{}, st,
+                                         prim_scope, nullptr)) {
+                if (dbg) {
+                    std::fprintf(stderr, "sfinae-probe   default #%zu of %s "
+                                 "is ill-formed: the template-id names "
+                                 "nothing\n", k,
+                                 std::string(prim.name).c_str());
+                }
+                return true;
+            }
+            SubstitutionResult sd = substitute(*dflt, prim_mapping,
+                                               SubstitutionPackMap{},
+                                               st.target_info());
+            if (!sd.ok || !sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
+                return false;
+            }
+            value = sd.tree.get();
+            storage.push_back(std::move(sd.tree));
+        }
+        requested.push_back(value);
+        if (!name.empty()) prim_mapping[name] = value;
+    }
+    // (b) — the pick must see every specialisation, and each must be a
+    // pattern it is known to match.
+    if (!st.qualified_specializations_named(prim.name).empty()) return false;
+    for (const Declaration* spec : st.specializations_of(&prim)) {
+        const Node* sa = spec ? spec->specialization_args : nullptr;
+        if (!sa || sa->kind != NodeKind::TemplateArgList) return false;
+        for (const auto& a : sa->children) {
+            if (!a || !simple_spec_pattern(*a, 0)) return false;
+        }
+    }
+    SpecMatch sm = select_specialization(st, prim, requested);
+    if (sm.ambiguous || sm.undecided) return false;
+    const Declaration* chosen = sm.spec ? sm.spec : &prim;
+    if (!class_is_defined(chosen) || class_has_any_base(chosen)
+        || !chosen->introduced_scope) {
+        return false;
+    }
+    const Scope* member_scope = chosen->introduced_scope;
+    if (member_scope->kind == ScopeKind::TemplateParams) {
+        for (Scope* c : member_scope->children) {
+            if (c && c->kind == ScopeKind::Class) {
+                member_scope = c;
+                break;
+            }
+        }
+    }
+    if (member_scope->kind != ScopeKind::Class) return false;
+    const auto* hit = member_scope->find_direct(leaf);
+    const bool missing = !(hit && !hit->empty());
+    if (dbg) {
+        std::fprintf(stderr, "sfinae-probe   concrete pick %s -> %s: %s\n",
+                     std::string(prim.name).c_str(),
+                     sm.spec ? "specialisation" : "primary",
+                     missing ? "lacks" : "supplies");
+    }
+    return missing;
 }
 
 // #742: [temp.deduct]/8 — a substitution failure in the candidate's
@@ -6031,6 +6283,11 @@ bool qualified_member_provably_missing(const Node& qn,
             if (hit && !hit->empty()) return false;
             return !bases_may_hide_member(member_scope);
         };
+        if (concrete_template_id_names_nothing(tid, *prim, leaf->text,
+                                               mapping, pack_mapping, st,
+                                               scope, dbg)) {
+            return true;
+        }
         if (!class_provably_lacks_leaf(prim)) return false;
         // #2150 r3 — `specializations_of` lists only specialisations
         // whose head is a bare TemplateId; one declared through a
@@ -12082,6 +12339,20 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     auto& functions = out.functions;
     functions = filter_functions(res, path.size() == 1 ? &callee : nullptr,
                                  &st.target_info());
+    // #1882 — a template-id names a TEMPLATE ([temp.names]/1), and a
+    // constructor is never found by name ([class.ctor.general]/1). Inside
+    // a member of an INSTANCE (`W<int>`) the instance's constructors are
+    // filed under the bare name `W`, so `W<double>(1.5)` — written, or
+    // deduced from `::W(1.5)` — found `W<int>`'s constructors and built a
+    // `W<int>`. Without them the call is the functional cast it is
+    // everywhere else: its class is the one the template-id names.
+    if (callee.kind == NodeKind::TemplateId) {
+        functions.erase(std::remove_if(functions.begin(), functions.end(),
+                                       [](const Declaration* d) {
+                                           return d && is_ctor_decl(*d);
+                                       }),
+                        functions.end());
+    }
 
     // Callable-object dispatch: if the callee is a Variable whose
     // type is a class with `operator()` in its scope, re-target the
@@ -13261,6 +13532,27 @@ std::vector<const Declaration*> member_call_candidates(
 // receiver) — set only once the receiver class is PROVEN, i.e. at the
 // point the member set is about to be read; untouched on every early
 // bail-out above it.
+// #1910 — the class a receiver type node names BY IDENTITY when it is a
+// MEMBER class of a concrete class (`scope_pred::is_concrete_member_class`):
+// `struct G { struct Q {…}; Q q(); }` spells `q`'s return type as a bare
+// `Q`, the resolver pinned it at `G::Q` where it was written
+// ([basic.lookup.general]: names in a member's declarator are looked up
+// in its class), and `infer_type` hands that node back as written — to a
+// use site (`g.q() = 5`, `auto r = g.q(); r.k()`) where the bare name
+// finds nothing or, with a namespace-scope `::Q`, a DIFFERENT class.
+// Null for any other pin, which keeps the by-name lookup (it reaches a
+// class-template instance's grafted scope).
+const Declaration* concrete_member_class_pin(const Node& type) {
+    if (type.kind != NodeKind::NameRef && type.kind != NodeKind::QualifiedName)
+        return nullptr;
+    const Declaration* pin = type.resolved_decl;
+    if (!pin && type.kind == NodeKind::QualifiedName && !type.children.empty()
+        && type.children.back()) {
+        pin = type.children.back()->resolved_decl;
+    }
+    return scope_pred::is_concrete_member_class(pin) ? pin : nullptr;
+}
+
 bool has_nested_template_head(const Node& type) {
     return type.kind == NodeKind::TemplateId && !type.children.empty()
         && type.children[0] && type.children[0]->kind == NodeKind::QualifiedName
@@ -13418,7 +13710,12 @@ void resolve_member_call(SymbolTable& st,
             // the other), so identity beats the name here for exactly
             // the reason it does for a block-local class.
             const bool tu_local = pin->tu_local_index != 0;
-            if ((block_local || tu_local) && !pin->name.empty()) {
+            // #1910 — and a member class of a concrete class: its bare
+            // name is valid only inside its owner, see
+            // `concrete_member_class_pin`.
+            const bool member_class = concrete_member_class_pin(*base_p) == pin;
+            if ((block_local || tu_local || member_class)
+                && !pin->name.empty()) {
                 class_d = pin;
                 // The pseudo-destructor path below reads the class's
                 // own name out of `class_path` (`~S` and `S` share a
@@ -13665,9 +13962,13 @@ void resolve_member_call(SymbolTable& st,
     // the dtor and ctor share — same `by_name` bucket. Use the
     // class name itself when the marker is set; otherwise the
     // method NameRef's text.
+    // #2967 — a conversion-function-id is looked up by the TYPE it
+    // names: `d.operator BSV<char>()` reaches `operator SV()` filed
+    // under its own spelling (`using SV = BSV<char>`).
     std::string_view lookup_name = is_dtor_call
         ? class_path.back()
-        : method_name_node->text;
+        : conversion_function_member_key(class_scope, *method_name_node,
+                                         st.target_info());
     if (receiver_class_out && receiver_class_proven) {
         *receiver_class_out = class_scope;
     }
@@ -14875,6 +15176,12 @@ const Declaration* try_member_operator(SymbolTable& st,
         && !concrete_receiver->is_dependent
         && scope_pred::is_class(concrete_receiver->introduced_scope))
         class_d = concrete_receiver;
+    // #1910 — identity beats the name for a member class of a concrete
+    // class: `g.q() = 5` with `G::Q q();` spelled `Q` names `G::Q`, not
+    // a namespace-scope `::Q` the operator's scope sees. The by-name
+    // lookup below found `::Q` first and the w31 retry from the
+    // function's scope ran only on a MISS.
+    if (!class_d) class_d = concrete_member_class_pin(*probe);
     for (int hop = 0; !class_d && hop < 4; ++hop) {
         class_path.clear();
         if (probe->kind == NodeKind::NameRef) {
@@ -15096,6 +15403,19 @@ const Declaration* try_member_operator(SymbolTable& st,
                     if (b && visited.insert(b).second) next.push_back(b);
                 }
             }
+            // #2935 / #2839 — every class DECLARES its own copy and move
+            // assignment operators, implicitly when the user does not
+            // ([class.copy.assign]/2, /4), so member lookup of
+            // `operator=` always stops at the receiver's class and hides
+            // every base `operator=` ([class.member.lookup]/4;
+            // [class.copy.assign]/8's note), the template included. Only
+            // a using-declaration brings a base's in (`class_own_member_
+            // set` above, [namespace.udecl]/4). An empty own set means the
+            // implicit copy / move assignment is the whole candidate set,
+            // which every later phase reads from an UNPINNED `=`: `d = 3`
+            // with `D(int)` is `d.operator=(D(3))`, `d = {}` assigns a
+            // value-initialised `D`. Walking on ran `B::operator=(int)`.
+            if (name == "operator=") break;
             level = std::move(next);
         }
     };
@@ -15802,13 +16122,50 @@ OperatorCandidates operator_candidates(SymbolTable& st,
             out.any_viable = true;
             break;
         }
-    if (!out.any_viable)
-        for (const Declaration* d : out.non_members)
-            if (operator_candidate_may_be_viable(st, d, false, args, args_read, scope)) {
-                out.any_viable = true;
-                break;
-            }
+    for (const Declaration* d : out.non_members)
+        if (operator_candidate_may_be_viable(st, d, false, args, args_read, scope)) {
+            out.any_viable = true;
+            out.any_non_member_viable = true;
+            break;
+        }
     return out;
+}
+
+// #2869 — see overload.h.
+bool operator_returns_bool(const Declaration& d) {
+    const Node* fn = d.template_decl_node
+        ? template_wrapped_decl(*d.template_decl_node) : d.ast_node;
+    if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
+    if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+        || fn->children.empty() || !fn->children[0])
+        return false;
+    const Node* r = fn->children[0].get();
+    while (r->kind == NodeKind::QualifiedType && !r->children.empty()
+           && r->children[0])
+        r = r->children[0].get();
+    return r->kind == NodeKind::BuiltinType && r->keyword_id == KeywordId::Bool;
+}
+
+// #2869 — see overload.h.
+bool operator_may_select_non_bool(SymbolTable& st,
+                                  const std::vector<const Node*>& args,
+                                  const Scope* scope, std::string_view name,
+                                  const InstanceRegistry* registry) {
+    const OperatorCandidates cands =
+        operator_candidates(st, args, scope, name, registry);
+    if (!cands.complete) return true;
+    const bool args_read = operator_args_fully_read(st, args, scope);
+    for (const Declaration* d : cands.members)
+        if (!d || (!operator_returns_bool(*d)
+                   && operator_candidate_may_be_viable(st, d, true, args,
+                                                       args_read, scope)))
+            return true;
+    for (const Declaration* d : cands.non_members)
+        if (!d || (!operator_returns_bool(*d)
+                   && operator_candidate_may_be_viable(st, d, false, args,
+                                                       args_read, scope)))
+            return true;
+    return false;
 }
 
 // [over.match.oper]/3.2 — are the operands of an operator expression all
@@ -16131,8 +16488,21 @@ static const Declaration* better_free_operator_ranked(
     // Equal conversion sequences prefer an ordinary function to a
     // specialization of a function template ([over.match.best.general]).
     ObjectArg receiver;
-    const bool receiver_ties = expression_object_arg(*args[0], scope, receiver, &st)
-        && object_param_rank(member, receiver) == free_ranks[0];
+    const bool receiver_known = expression_object_arg(*args[0], scope, receiver, &st);
+    const int member_object_rank =
+        receiver_known ? object_param_rank(member, receiver) : kRankIncompat;
+    const bool receiver_ties = receiver_known && member_object_rank == free_ranks[0];
+    // #2537 — the RECEIVER slot decides too ([over.match.best]/2.1 ranks
+    // every argument, the implicit object one included): a non-const
+    // lvalue binds the free `operator<(S&, int)` exactly and the member
+    // `operator<(int) const`'s implicit object parameter only by adding
+    // const ([over.ics.rank]/3.2.6), so with the explicit arguments tied
+    // the free operator is the better function. A const receiver never
+    // reaches here (the free `S&` is not viable, `pick_best` drops it).
+    if (receiver_known && member_object_rank != kRankIncompat
+        && member_object_rank != kNoObjectIcs && free_ranks[0] != kRankIncompat
+        && free_ranks[0] < member_object_rank)
+        strictly_better = true;
     // [over.ics.rank]/3.2.3 distinguishes rvalue-reference binding
     // even when cv-adjustment gives the two sequences equal numbers.
     const bool member_binds_rvalue_better = receiver.is_rvalue
@@ -21520,8 +21890,10 @@ namespace {
 //     argument (pointer → bool is the one boolean conversion).
 //   - #2790: a class argument against a pointer / pointer-to-member /
 //     fundamental parameter, when the class has no conversion function.
-// A class parameter, a `nullptr_t` argument, an enum, anything
-// unreadable: no proof.
+//   - #2864: an enumeration argument against a parameter of ANOTHER
+//     enumeration.
+// A class parameter, a `nullptr_t` argument, an enum against anything
+// else, anything unreadable: no proof.
 bool builtin_is_arithmetic(const Node& n) {
     if (n.kind != NodeKind::BuiltinType) return false;
     switch (n.keyword_id) {
@@ -21543,12 +21915,52 @@ bool arg_may_be_null_pointer_constant(const Node& arg) {
     return a->kind == NodeKind::IntegerLit;
 }
 
+// The namespace-scope enumeration a type NAMES straight (no alias hop),
+// or null.
+const Declaration* written_namespace_enum(const Node& t) {
+    if (t.kind != NodeKind::NameRef && t.kind != NodeKind::QualifiedName) {
+        return nullptr;
+    }
+    if (t.is_dependent || value_category::alias_hop_through_pin(&t)) {
+        return nullptr;
+    }
+    const Node* leaf = &t;
+    if (t.kind == NodeKind::QualifiedName && !t.resolved_decl
+        && !t.children.empty() && t.children.back()) {
+        leaf = t.children.back().get();
+    }
+    const Declaration* d = leaf->resolved_decl;
+    if (!d || d->kind != DeclKind::Type || d->is_dependent
+        || d->template_decl_node || !d->ast_node
+        || d->ast_node->kind != NodeKind::EnumDecl || !d->owning_scope
+        || (d->owning_scope->kind != ScopeKind::Namespace
+            && d->owning_scope->kind != ScopeKind::Global)) {
+        return nullptr;
+    }
+    return d;
+}
+
 bool param_provably_unreachable(const Node& param_type, const Node& arg_type,
                                 const Node& arg, SymbolTable& st,
                                 const Scope* scope) {
     const RefCvShape p = peel_ref_cv(param_type);
     const RefCvShape a = peel_ref_cv(arg_type);
     if (!p.core || !a.core) return false;
+    // #2864 — two DIFFERENT enumerations: no standard conversion yields
+    // an enumeration ([conv.integral] takes an unscoped one to an
+    // integer type only, [conv.prom] likewise) and neither type has a
+    // constructor or a conversion function, so no implicit conversion
+    // sequence exists, by value or by reference ([over.best.ics],
+    // [dcl.init.ref]/5). Two declarations of one enumeration (an opaque
+    // declaration and its definition) share name and scope.
+    if (const Declaration* pe = written_namespace_enum(*p.core)) {
+        if (const Declaration* ae = written_namespace_enum(*a.core)) {
+            if (pe != ae && (pe->name != ae->name
+                             || pe->owning_scope != ae->owning_scope)) {
+                return true;
+            }
+        }
+    }
     // #2790 — a CLASS argument against a pointer, pointer-to-member or
     // fundamental parameter (by value or by reference): only a
     // conversion function of the class could bridge the two
@@ -21740,6 +22152,32 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
     return adl_set_complete(callee, arg_types, cc.args_v.size(), st.target_info());
 }
 
+namespace {
+// A member call `recv.m(args)` / `p->m(args)` read for a proof: the
+// receiver's class, its own declarations of `m` (the whole set, see
+// `read_member_call_set`), the explicit arguments and their types.
+struct MemberCallSet {
+    const Declaration* cls = nullptr;
+    std::vector<const Declaration*> raw;
+    std::vector<const Node*> args;
+    std::vector<NodePtr> arg_types;
+};
+bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
+                          MemberCallSet& out);
+bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
+                                    const Scope* scope, bool& any_deleted,
+                                    bool ranker_proof);
+bool member_call_provably_ambiguous(const MemberCallSet& m,
+                                    SymbolTable& st, const Scope* scope);
+bool args_may_be_bit_fields(const std::vector<const Node*>& args,
+                            SymbolTable& st, const Scope* scope);
+bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
+                                const std::vector<const Node*>& args,
+                                const std::vector<NodePtr>& arg_types,
+                                const std::vector<const Declaration*>& raw,
+                                const Scope* scope);
+}  // namespace
+
 // #2150 — the DECIDED half of "this call has no type": the call
 // `Q::f(args)` names a COMPLETE candidate set and every candidate in it
 // is provably not viable. A requires-expression's simple / type
@@ -21759,6 +22197,8 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 //     refuses valid calls it cannot model — #1394's lesson): the arity
 //     excludes the call (no pack, no C ellipsis), or one position is
 //     `param_provably_unreachable`. One unprovable candidate → false.
+// #2895 — or, where the ranker found no best among several, a proof
+// that the call is AMBIGUOUS (below), as ill-formed as no viable one.
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope,
@@ -21769,6 +22209,33 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     }
     const Node& args = *call.children[1];
     if (args.kind != NodeKind::ArgList) return false;
+    // #2894 — a MEMBER call `recv.m(args)` / `p->m(args)`: class member
+    // lookup in the receiver's complete class names the whole set, which
+    // the #2786 deleted-selection proof already reads; with no deleted
+    // candidate in it and every candidate refused, no function is viable.
+    if (call.children[0]->kind == NodeKind::MemberAccess) {
+        UnevaluatedOperandScope unevaluated(scope);
+        MemberCallSet m;
+        if (!read_member_call_set(call, st, scope, m)) return false;
+        bool any_deleted = false;
+        const char* verdict = nullptr;
+        if (member_call_candidates_refused(m, st, scope, any_deleted,
+                                           /*ranker_proof=*/false)) {
+            if (any_deleted) return false;   // #2786's answer, not this one
+            verdict = "every candidate provably not viable";
+        } else if (member_call_provably_ambiguous(m, st, scope)) {
+            verdict = "provably ambiguous";   // #2895
+        } else {
+            return false;
+        }
+        if (std::getenv("CPPLET_DBG_SFINAE")) {
+            std::fprintf(stderr, "no-viable-member-call: %s at %u:%u\n",
+                         verdict,
+                         static_cast<unsigned>(call.start_loc.line),
+                         static_cast<unsigned>(call.start_loc.column));
+        }
+        return true;
+    }
     // #2790 — an UNQUALIFIED callee (`g(x)`, `g<int>(x)`) is decided
     // only with the requirement's DEFINITION scope: its ordinary lookup
     // runs from there ([temp.dep.candidate]: unqualified lookup at the
@@ -21866,7 +22333,7 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
     // [dcl.fct.def.delete]/2).
     const Declaration* winner =
         pick.template_decl ? pick.template_decl : pick.concrete;
-    if ((winner && !winner->is_deleted) || probe.ambiguous) return false;
+    if (winner && !winner->is_deleted) return false;
     // The ranker's own argument types; one untyped / dependent → unknown.
     std::vector<NodePtr> arg_types;
     if (probe.arg_types.size() == args_v.size()) {
@@ -21886,7 +22353,49 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
                              st.target_info())) {
         return false;
     }
-    const int n_args = static_cast<int>(args_v.size());
+    // #2895 — an AMBIGUOUS call is ill-formed too ([over.match.best]/3).
+    // The ranker's word is not the proof (it refuses to order calls it
+    // cannot model); `validate_ambiguous_calls`' own ranking is, over
+    // the set it can rank whole: arithmetic parameters and arguments,
+    // namespace-scope functions or static members only. A namespace-
+    // scope candidate declared after the call is not one at the
+    // definition ([basic.scope.pdecl], [temp.res]) yet may sit in the
+    // set the lookup returned, and an extra candidate can CREATE an
+    // ambiguity: every one must provably precede the call. Asked when
+    // the ranker left two or more candidates unrefused without a best
+    // (its `ambiguous` flag covers crossing conversion vectors only).
+    auto proven_ambiguous = [&]() -> bool {
+        if (call.children[0]->kind == NodeKind::TemplateId
+            || callee.tu_order == 0) {
+            return false;
+        }
+        for (const Declaration* d : cc.functions) {
+            if (!d || !d->ast_node) return false;
+            if (d->is_static_member) continue;
+            if (d->ast_node->tu_order == 0
+                || d->ast_node->tu_order >= callee.tu_order) {
+                return false;
+            }
+        }
+        std::vector<const Node*> types;
+        for (const NodePtr& t : arg_types) types.push_back(t.get());
+        return arithmetic_call_provably_ambiguous(cc.functions, nullptr, types,
+                                                  st.target_info())
+            && !args_may_be_bit_fields(args_v, st, scope);
+    };
+    if (probe.ambiguous || probe.viable >= 2) {
+        if (proven_ambiguous()) {
+            if (std::getenv("CPPLET_DBG_SFINAE")) {
+                std::fprintf(stderr,
+                             "ambiguous-call: %zu candidate(s) at %u:%u\n",
+                             cc.functions.size(),
+                             static_cast<unsigned>(call.start_loc.line),
+                             static_cast<unsigned>(call.start_loc.column));
+            }
+            return true;
+        }
+        if (probe.ambiguous) return false;
+    }
     for (const Declaration* d : cc.functions) {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
         if (d->is_deleted) continue;            // viable or not: ill-formed
@@ -21895,18 +22404,10 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
         if (ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
             return false;
         }
-        const int pc = param_count(*d);
-        const int pmin = merged_param_count_min(st, *d, cc.res.candidates);
-        if (pc < 0 || pmin < 0) return false;
-        if (n_args > pc || n_args < pmin) continue;     // arity excludes it
-        bool proved = false;
-        for (int i = 0; i < n_args && !proved; ++i) {
-            const Node* pt = param_type_at(*d, i);
-            if (!pt) return false;
-            proved = param_provably_unreachable(*pt, *arg_types[i], *args_v[i],
-                                                st, scope);
+        if (!candidate_refused_by_proof(st, d, args_v, arg_types,
+                                        cc.res.candidates, scope)) {
+            return false;
         }
-        if (!proved) return false;
     }
     if (std::getenv("CPPLET_DBG_SFINAE")) {
         std::fprintf(stderr,
@@ -21955,6 +22456,28 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
     return false;
 }
 
+// #2864 — the ranker-independent proof that the NON-deleted candidate
+// `d` cannot take `args` in a requirement or SFINAE context:
+// `candidate_provably_not_viable` (the arity, a
+// `param_provably_unreachable` position) or, for a non-template
+// candidate, the refbind S4 proof the evaluated verdicts read
+// (`candidate_provably_nonviable`): a class or reference parameter no
+// conversion reaches — an UNRELATED class or enumeration argument with
+// no conversion function, against a class with no converting
+// constructor ([over.match.viable]/4, [dcl.init.ref]/5).
+bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
+                                const std::vector<const Node*>& args,
+                                const std::vector<NodePtr>& arg_types,
+                                const std::vector<const Declaration*>& raw,
+                                const Scope* scope) {
+    if (candidate_provably_not_viable(st, d, args, arg_types, raw, scope)) {
+        return true;
+    }
+    std::string why;
+    return d && candidate_provably_nonviable(*d, args, arg_types, st, scope,
+                                             why);
+}
+
 // A complete non-template class with no conversion function in itself or
 // any base: no built-in operator candidate ([over.built] — every one
 // takes only fundamental, enumeration and pointer parameters) can take
@@ -21977,6 +22500,167 @@ bool type_reaches_no_builtin_operator(SymbolTable& st, const Node& type,
         && class_has_no_conversion_function(*cls, 0, &st, registry);
 }
 
+// ── member call `recv.m(args)` / `p->m(args)` ───────────────────────
+// Class member lookup of `m` in the receiver's class names the whole
+// candidate set (a declaration of `m` hides every base one,
+// [class.member.lookup]; a using-declaration's members are filed in the
+// class's own bucket). False when `e` is not that shape, or the
+// receiver's complete non-template class, its declarations of `m` or an
+// argument's type cannot be read. Every reader is a requirement /
+// SFINAE operand, UNEVALUATED, and holds an `UnevaluatedOperandScope`
+// across the read and the proof: an unpinned call (`dv<S>()` after
+// substitution) as receiver or argument is typed by the one unevaluated
+// ranker (#2136).
+bool read_member_call_set(const Node& e, SymbolTable& st, const Scope* scope,
+                          MemberCallSet& out) {
+    if (e.kind != NodeKind::CallExpr || e.children.size() != 2
+        || !e.children[0] || !e.children[1]
+        || e.children[0]->kind != NodeKind::MemberAccess
+        || e.children[1]->kind != NodeKind::ArgList) {
+        return false;
+    }
+    const InstanceRegistry* registry = st.instance_registry();
+    const Node& mem = *e.children[0];
+    if (mem.children.size() != 2 || !mem.children[0] || !mem.children[1]
+        || mem.children[1]->kind != NodeKind::NameRef) {
+        return false;
+    }
+    if (tree_has_dependent_name_ref(e)) return false;
+    NodePtr recv = infer_operand_type(*mem.children[0], st, scope, registry);
+    if (!recv || tree_has_dependent_name_ref(*recv)) return false;
+    const Node* obj = recv.get();
+    if (mem.punct_id == PunctuatorId::Arrow) {
+        const RefCvShape p = peel_ref_cv(*obj);
+        if (!p.core || p.core->kind != NodeKind::PointerType
+            || p.core->children.empty() || !p.core->children[0]) {
+            return false;
+        }
+        obj = p.core->children[0].get();
+    }
+    const RefCvShape o = peel_ref_cv(*obj);
+    if (!o.core || (o.core->kind != NodeKind::NameRef
+                    && o.core->kind != NodeKind::QualifiedName
+                    && o.core->kind != NodeKind::TemplateId)) {
+        return false;
+    }
+    const Declaration* cls = class_decl_for_type(*o.core, st, scope, registry);
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template
+        || cls->template_decl_node || !cls->ast_node
+        || cls->ast_node->kind != NodeKind::ClassDecl
+        || !cls->introduced_scope) {
+        return false;
+    }
+    const auto* hit = cls->introduced_scope->find_direct(mem.children[1]->text);
+    if (!hit || hit->empty()) return false;
+    for (const auto& c : e.children[1]->children) {
+        if (!c || c->kind == NodeKind::PackExpansion
+            || c->kind == NodeKind::InitList) {
+            return false;
+        }
+        out.args.push_back(c.get());
+    }
+    for (const Node* a : out.args) {
+        NodePtr t = infer_operand_type(*a, st, scope, registry);
+        if (!t || tree_has_dependent_name_ref(*t)) return false;
+        out.arg_types.push_back(std::move(t));
+    }
+    out.cls = cls;
+    out.raw.assign(hit->begin(), hit->end());
+    return true;
+}
+
+// True when every NON-deleted candidate of `m` is provably not viable
+// for the explicit arguments — the per-candidate proof
+// `candidate_provably_not_viable`, or with `ranker_proof` (#2786's
+// reading) the ranker's Incompat over fully-read types (#2509) — and
+// `any_deleted` then says whether the set holds a deleted one: with it
+// the best viable function is that deleted one or none (#2786),
+// without it there is none (#2894); ill-formed either way
+// ([over.match.best]/2, [over.match.viable], [dcl.fct.def.delete]/2).
+// The "none" answer does not take the ranker's word: its Incompat
+// misses a constructor inherited from a template base (`struct D :
+// B<int> { using B<int>::B; }` from `int`). A member call has no
+// built-in fallback, and the object argument is never needed: a
+// candidate excluded by its explicit arguments is excluded for any
+// object. False is silence, never "viable".
+bool member_call_candidates_refused(const MemberCallSet& m, SymbolTable& st,
+                                    const Scope* scope, bool& any_deleted,
+                                    bool ranker_proof) {
+    any_deleted = false;
+    const bool args_read =
+        ranker_proof && operator_args_fully_read(st, m.args, scope);
+    for (const Declaration* d : m.raw) {
+        if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
+        if (decl_is_deleted(d)) { any_deleted = true; continue; }
+        if (!candidate_refused_by_proof(st, d, m.args, m.arg_types, m.raw,
+                                        scope)
+            && (!ranker_proof
+                || operator_candidate_may_be_viable(st, d, false, m.args,
+                                                    args_read, scope)))
+            return false;
+    }
+    return true;
+}
+
+// #2895 — a bit-field argument promotes by its WIDTH ([conv.prom]/5),
+// which its type does not show, so an argument ranked by its type alone
+// must provably not be one: a call, a literal, a cast, or a name of a
+// variable that is not a data member. Anything else (a member access, a
+// conditional, an assignment, an unreadable name) → true.
+bool args_may_be_bit_fields(const std::vector<const Node*>& args,
+                            SymbolTable& st, const Scope* scope) {
+    for (const Node* a : args) {
+        const Node* e = a;
+        while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()) {
+            e = e->children[0].get();
+        }
+        if (!e) return true;
+        switch (e->kind) {
+        case NodeKind::CallExpr: case NodeKind::IntegerLit:
+        case NodeKind::FloatLit: case NodeKind::CharLit:
+        case NodeKind::BoolLit: case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
+            continue;
+        case NodeKind::NameRef: {
+            const Declaration* d = e->resolved_decl;
+            if (!d) {
+                LookupRequest req;
+                req.path.push_back(e->text);
+                req.from_scope = const_cast<Scope*>(scope);
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                if (!res.found_any() || res.is_ambiguous
+                    || res.candidates.size() != 1) {
+                    return true;
+                }
+                d = res.candidates[0];
+            }
+            if (!d || d->kind != DeclKind::Variable || !d->owning_scope
+                || d->owning_scope->kind == ScopeKind::Class) {
+                return true;
+            }
+            continue;
+        }
+        default:
+            return true;
+        }
+    }
+    return false;
+}
+
+// #2895 — the member call is AMBIGUOUS by `validate_ambiguous_calls`'
+// own ranking (`arithmetic_call_provably_ambiguous`: a base-less class,
+// one cv-qualification, arithmetic parameters and arguments), the proof
+// that pass reports an evaluated call by.
+bool member_call_provably_ambiguous(const MemberCallSet& m,
+                                    SymbolTable& st, const Scope* scope) {
+    std::vector<const Node*> types;
+    for (const NodePtr& t : m.arg_types) types.push_back(t.get());
+    return arithmetic_call_provably_ambiguous(m.raw, m.cls, types,
+                                              st.target_info())
+        && !args_may_be_bit_fields(m.args, st, scope);
+}
+
 }  // namespace
 
 // #2786 — see overload.h.
@@ -21994,73 +22678,20 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
         return true;
     };
     // ── member call `recv.m(args)` / `p->m(args)` ───────────────────
-    // Class member lookup of `m` in the receiver's class names the whole
-    // candidate set (a declaration of `m` hides every base one,
-    // [class.member.lookup]). A member call has no built-in fallback:
-    // when every NON-deleted candidate is provably not viable and the
+    // When every NON-deleted candidate is provably not viable and the
     // set holds a deleted one, the best viable function is either that
-    // deleted one or none — ill-formed either way ([over.match.best]/2,
-    // [dcl.fct.def.delete]/2). The object argument is never needed: a
-    // candidate excluded by its explicit arguments is excluded for any
-    // object.
+    // deleted one or none — ill-formed either way.
     if (e.kind == NodeKind::CallExpr && e.children.size() == 2
         && e.children[0] && e.children[1]
         && e.children[0]->kind == NodeKind::MemberAccess
         && e.children[1]->kind == NodeKind::ArgList) {
-        const Node& mem = *e.children[0];
-        if (mem.children.size() != 2 || !mem.children[0] || !mem.children[1]
-            || mem.children[1]->kind != NodeKind::NameRef) {
-            return false;
-        }
-        if (tree_has_dependent_name_ref(e)) return false;
-        NodePtr recv = infer_operand_type(*mem.children[0], st, scope, registry);
-        if (!recv || tree_has_dependent_name_ref(*recv)) return false;
-        const Node* obj = recv.get();
-        if (mem.punct_id == PunctuatorId::Arrow) {
-            const RefCvShape p = peel_ref_cv(*obj);
-            if (!p.core || p.core->kind != NodeKind::PointerType
-                || p.core->children.empty() || !p.core->children[0]) {
-                return false;
-            }
-            obj = p.core->children[0].get();
-        }
-        const RefCvShape o = peel_ref_cv(*obj);
-        if (!o.core || (o.core->kind != NodeKind::NameRef
-                        && o.core->kind != NodeKind::QualifiedName
-                        && o.core->kind != NodeKind::TemplateId)) {
-            return false;
-        }
-        const Declaration* cls = class_decl_for_type(*o.core, st, scope, registry);
-        if (!cls || cls->kind != DeclKind::Type || cls->is_template
-            || cls->template_decl_node || !cls->ast_node
-            || cls->ast_node->kind != NodeKind::ClassDecl
-            || !cls->introduced_scope) {
-            return false;
-        }
-        const auto* hit = cls->introduced_scope->find_direct(mem.children[1]->text);
-        if (!hit || hit->empty()) return false;
-        std::vector<const Node*> args;
-        for (const auto& c : e.children[1]->children) {
-            if (!c || c->kind == NodeKind::PackExpansion
-                || c->kind == NodeKind::InitList) {
-                return false;
-            }
-            args.push_back(c.get());
-        }
-        std::vector<NodePtr> arg_types;
-        if (!typed(args, arg_types)) return false;
-        const std::vector<const Declaration*> raw(hit->begin(), hit->end());
-        const bool args_read = operator_args_fully_read(st, args, scope);
+        UnevaluatedOperandScope unevaluated(scope);
+        MemberCallSet m;
         bool any_deleted = false;
-        for (const Declaration* d : raw) {
-            if (!d || d->kind != DeclKind::Function || !d->ast_node) return false;
-            if (decl_is_deleted(d)) { any_deleted = true; continue; }
-            if (!candidate_provably_not_viable(st, d, args, arg_types, raw, scope)
-                && operator_candidate_may_be_viable(st, d, false, args, args_read,
-                                                    scope))
-                return false;
-        }
-        return any_deleted;
+        return read_member_call_set(e, st, scope, m)
+            && member_call_candidates_refused(m, st, scope, any_deleted,
+                                              /*ranker_proof=*/true)
+            && any_deleted;
     }
     // ── operator expression `a @ b` / `@a` / `a, b` ─────────────────
     std::string name;

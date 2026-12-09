@@ -1,0 +1,49 @@
+// #2895 — an AMBIGUOUS call is ill-formed ([over.match.best]/3), so in
+// a requires-expression and in a `decltype` in a signature it is a
+// substitution failure ([temp.deduct.general]/8,
+// [expr.prim.req.simple]/1): a free, a `::`-qualified, a static and a
+// member call. An exact match, a promotion that beats a conversion, and
+// an overload declared only AFTER the requirement (not a candidate
+// there) keep the call well-formed.
+int gf(unsigned char);
+long gf(long);
+int df(double);
+long df(long);
+struct A {
+    int f(unsigned char);
+    long f(long);
+    static int sf(unsigned char);
+    static long sf(long);
+};
+struct C {
+    int f(unsigned char) const;
+    long f(long) const;
+};
+long hf(long);
+template<class T> T&& dv();
+template<class S> constexpr bool req = requires { gf(dv<S>()); };
+template<class S> constexpr bool qreq = requires { ::gf(dv<S>()); };
+template<class S> constexpr bool dreq = requires { df(dv<S>()); };
+template<class S> constexpr bool mreq = requires(A a) { a.f(dv<S>()); };
+template<class S> constexpr bool creq = requires(const C c) { c.f(dv<S>()); };
+template<class S> constexpr bool sreq = requires { A::sf(dv<S>()); };
+template<class S> constexpr bool hreq = requires { hf(dv<S>()); };
+int hf(unsigned char);   // not visible from `hreq`: no ambiguity there
+template<class S> auto pick(int) -> decltype(gf(dv<S>()), 50) { return 50; }
+template<class S> int pick(long) { return 42; }
+int main() {
+    if (req<int>) return 50;        // int -> unsigned char / long: ambiguous
+    if (qreq<int>) return 51;
+    if (dreq<int>) return 52;       // int -> double / long: ambiguous
+    if (mreq<int>) return 53;
+    if (creq<int>) return 54;
+    if (sreq<int>) return 55;
+    if (pick<int>(0) != 42) return 56;
+    // Well-formed: an exact match or a promotion is the best.
+    if (!req<long> || !req<unsigned char> || !qreq<long>) return 60;
+    if (!dreq<float> || !dreq<double> || !dreq<long>) return 61;
+    if (!mreq<long> || !creq<long> || !sreq<long>) return 62;
+    if (!hreq<int>) return 63;
+    if (pick<long>(0) != 50) return 64;
+    return 42;
+}

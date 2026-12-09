@@ -598,6 +598,15 @@ struct TargetMaps {
     // in-class declaration has no initialiser.
     std::map<std::pair<const Declaration*, std::string>, const Node*>
         member_definitions;
+    // EXPLICIT specialisations of one static data member
+    // (`template <> const int C<char>::n = 4;`, [temp.expl.spec]/1),
+    // keyed like `member_definitions`, to their VarDecls. The member
+    // fold must read such a specialisation's value for `C<char>::n`,
+    // never the template's. A qualifier with no pin is not filed (a
+    // name alone cannot say WHICH template it is).
+    std::map<std::pair<const Declaration*, std::string>,
+             std::vector<const Node*>>
+        member_specializations;
     // Nodes displaced by an in-place rewrite that one of the maps
     // above may still point at: `type_aliases` stores the target slot
     // of a `UsingAliasDecl`, and the alias fixpoint in `rewrite`
@@ -810,6 +819,59 @@ void record_member_definition(const Node& tdecl, const Node& vd,
         std::make_pair(owner, std::string(qn.children[1]->text)), &tdecl);
 }
 
+// `template <> const int C<char>::n = 4;` — an explicit specialisation of
+// ONE static data member of a class template: an empty template head
+// over a VarDecl whose declarator is `<qualifier>::C<args>::n`. Filed
+// under (the template `C`'s pin, `n`); see `member_specializations`.
+void record_member_specialization(const Node& tdecl, const Node& vd,
+                                  TargetMaps& out) {
+    if (tdecl.children.empty() || !tdecl.children[0]
+        || tdecl.children[0]->kind != NodeKind::TemplateParamList
+        || !tdecl.children[0]->children.empty()) {
+        return;
+    }
+    if (vd.children.size() < 2 || !vd.children[1]) return;
+    const Node& qn = *vd.children[1];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2
+        || !qn.children.back()
+        || qn.children.back()->kind != NodeKind::NameRef) {
+        return;
+    }
+    const Node* tid = qn.children[qn.children.size() - 2].get();
+    if (!tid || tid->kind != NodeKind::TemplateId || tid->children.empty()
+        || !tid->children[0]) {
+        return;
+    }
+    // Only a member of a class template named from namespace scope
+    // (`C<char>::n`, `ns::C<char>::n`): a member class template's
+    // (`O<int>::I<char>::n`) arguments are not all in this template-id,
+    // and the read below compares only those.
+    auto names_a_template = [](const Node& n) {
+        if (n.kind == NodeKind::TemplateId) return true;
+        if (n.kind != NodeKind::QualifiedName) return false;
+        for (const auto& c : n.children) {
+            if (!c || c->kind == NodeKind::TemplateId) return true;
+        }
+        return false;
+    };
+    for (std::size_t k = 0; k + 2 < qn.children.size(); ++k) {
+        if (!qn.children[k] || names_a_template(*qn.children[k])) return;
+    }
+    const Node* head = tid->children[0].get();
+    if (head->kind == NodeKind::QualifiedName && names_a_template(*head)) {
+        return;
+    }
+    const Declaration* d = head->resolved_decl;
+    if (!d && head->kind == NodeKind::QualifiedName && !head->children.empty()
+        && head->children.back()) {
+        d = head->children.back()->resolved_decl;
+    }
+    const Declaration* owner = member_definition_owner(d, out.st);
+    if (!owner) return;
+    out.member_specializations[std::make_pair(
+        owner, std::string(qn.children.back()->text))].push_back(&vd);
+}
+
 // Second pass — variable templates and value-alias class
 // templates. Relies on `out.type_aliases` already being populated.
 //
@@ -828,6 +890,7 @@ void collect_templates(const Node& n, TargetMaps& out,
     if (n.kind == NodeKind::TemplateDecl) {
         if (const Node* vd = var_decl_from_template(n)) {
             record_member_definition(n, *vd, out);
+            record_member_specialization(n, *vd, out);
             std::string_view nm = var_decl_name(*vd);
             if (!nm.empty()) {
                 // First-wins per qualified spelling, mirroring the
@@ -2875,6 +2938,96 @@ NodePtr inherited_member_read(const Node& cd, const Node& qname,
     return qn;
 }
 
+// Does an explicit specialisation of the static data member `leaf`
+// (`member_specializations`) name the class `head` denotes? Both
+// argument lists are bound against the PRIMARY's parameters — so
+// defaults are filled on either side — and compared argument by
+// argument under the registry-key spelling. `Spec` hands back that
+// specialisation's VarDecl (it has an initialiser); `Undecided` — an
+// unspellable argument or a specialisation without an initialiser (its
+// definition is elsewhere) — means the member read must not be folded
+// at all: the primary's value would be a guess.
+enum class MemberSpecPick { None, Spec, Undecided };
+MemberSpecPick pick_member_specialization(const Node& primary_tdecl,
+                                          const Node& head,
+                                          std::string_view leaf,
+                                          const TargetMaps& maps,
+                                          const Node*& out_vd) {
+    if (maps.member_specializations.empty()) return MemberSpecPick::None;
+    const std::string leaf_s(leaf);
+    const Declaration* owner = member_definition_owner(
+        maps.st ? maps.st->primary_for_template_decl(&primary_tdecl) : nullptr,
+        maps.st);
+    if (!owner) return MemberSpecPick::None;
+    auto it = maps.member_specializations.find(std::make_pair(owner, leaf_s));
+    if (it == maps.member_specializations.end()) return MemberSpecPick::None;
+    if (primary_tdecl.children.empty() || !primary_tdecl.children[0]
+        || primary_tdecl.children[0]->kind != NodeKind::TemplateParamList) {
+        return MemberSpecPick::Undecided;
+    }
+    const Node& params = *primary_tdecl.children[0];
+    SubstitutionMap use_map;
+    SubstitutionPackMap use_packs;
+    std::vector<NodePtr> use_owned;
+    if (!build_mapping(primary_tdecl, head, use_map, *maps.ti, &use_packs,
+                       &use_owned)) {
+        return MemberSpecPick::Undecided;
+    }
+    auto spelled = [&maps](const Node* n, std::string& out) {
+        return n && canonical::spell(*n, out, *maps.ti);
+    };
+    for (const Node* vd : it->second) {
+        const Node& qn = *vd->children[1];
+        const Node& tid = *qn.children[qn.children.size() - 2];
+        SubstitutionMap spec_map;
+        SubstitutionPackMap spec_packs;
+        std::vector<NodePtr> spec_owned;
+        if (!build_mapping(primary_tdecl, tid, spec_map, *maps.ti,
+                           &spec_packs, &spec_owned)) {
+            return MemberSpecPick::Undecided;
+        }
+        bool same = true;
+        for (const auto& p : params.children) {
+            const Node* pn = p ? ast_helpers::template_param_name_node(*p)
+                               : nullptr;
+            if (!pn) return MemberSpecPick::Undecided;
+            std::vector<const Node*> a;
+            std::vector<const Node*> b;
+            if (p->is_pack) {
+                auto ua = use_packs.find(pn->text);
+                auto sb = spec_packs.find(pn->text);
+                if (ua != use_packs.end()) a = ua->second;
+                if (sb != spec_packs.end()) b = sb->second;
+            } else {
+                auto ua = use_map.find(pn->text);
+                auto sb = spec_map.find(pn->text);
+                if (ua == use_map.end() || sb == spec_map.end()) {
+                    return MemberSpecPick::Undecided;
+                }
+                a.push_back(ua->second);
+                b.push_back(sb->second);
+            }
+            if (a.size() != b.size()) { same = false; break; }
+            for (std::size_t k = 0; k < a.size(); ++k) {
+                std::string sa;
+                std::string sb;
+                if (!spelled(a[k], sa) || !spelled(b[k], sb)) {
+                    return MemberSpecPick::Undecided;
+                }
+                if (sa != sb) { same = false; break; }
+            }
+            if (!same) break;
+        }
+        if (!same) continue;
+        if (vd->children.size() < 3 || !vd->children[2]) {
+            return MemberSpecPick::Undecided;
+        }
+        out_vd = vd;
+        return MemberSpecPick::Spec;
+    }
+    return MemberSpecPick::None;
+}
+
 NodePtr try_inline_class_member(
     const Node& qname,
     const TargetMaps& maps,
@@ -2977,6 +3130,29 @@ NodePtr try_inline_class_member(
         }
         if (init) break;
     }
+    // An explicit specialisation of this member for these arguments
+    // (`template <> const int C<char>::n = 4;`) IS the member of
+    // `C<char>` ([temp.expl.spec]/1): its initialiser is the value, and,
+    // naming no template parameter, it is read under no mapping. Before,
+    // the fold read the template's initialiser (or the merged
+    // out-of-line definition's) for every argument list.
+    bool from_member_spec = false;
+    if (init || declared_without_init) {
+        const Node* msvd = nullptr;
+        switch (pick_member_specialization(*primary_tdecl, head, leaf.text,
+                                           maps, msvd)) {
+        case MemberSpecPick::Undecided:
+            return nullptr;
+        case MemberSpecPick::Spec:
+            if (!msvd->children[0]) return nullptr;
+            init = msvd->children[2].get();
+            member_type = msvd->children[0].get();
+            from_member_spec = true;
+            break;
+        case MemberSpecPick::None:
+            break;
+        }
+    }
     // #2058 — `static const int value;` defined OUT of line
     // (`template<class T> const int Oo<T>::value = INIT;`): the value is
     // that definition's initialiser, its parameters bound by the
@@ -3014,7 +3190,10 @@ NodePtr try_inline_class_member(
     // #1341 — home for a substituted DEPENDENT default arg; the
     // mapping below borrows from it, so it must outlive `substitute`.
     std::vector<NodePtr> owned_defaults;
-    if (body_tdecl != primary_tdecl
+    if (from_member_spec) {
+        // An explicit specialisation's initialiser names no template
+        // parameter: the empty mapping.
+    } else if (body_tdecl != primary_tdecl
         && (!spec_match.spec_mapping.empty()
             || !spec_match.spec_pack_mapping.empty())) {
         // Partial spec chosen: use its OWN deduced bindings, scalar AND
@@ -4456,6 +4635,17 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         if (n.kind == NodeKind::VarDecl && i == 1
             && n.children[i]
             && n.children[i]->kind == NodeKind::TemplateId) {
+            continue;
+        }
+        // The same for a QUALIFIED declarator — an out-of-line static
+        // data member definition or an explicit specialisation of one
+        // (`template <> const int C<char>::n = 4;`): `C<char>::n` there
+        // DECLARES the member, it does not read it. Folding it to the
+        // member's value left `(VarDecl … (IntegerLit 1) (IntegerLit 4))`
+        // and the specialisation could never be matched to `C<char>`.
+        if (n.kind == NodeKind::VarDecl && i == 1
+            && n.children[i]
+            && n.children[i]->kind == NodeKind::QualifiedName) {
             continue;
         }
         // Re-attempt at this slot until no rule fires. Variable-

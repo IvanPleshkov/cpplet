@@ -1,0 +1,24 @@
+// A forwarding constructor template deduces `const C&` from a CONST
+// lvalue — the same binding as the copy constructor's — so the tie goes to
+// the non-template ([over.match.best]/2.4): a deleted copy is selected and
+// the program is ill-formed (clang: "call to deleted constructor").
+struct Del {
+    int v = 0;
+    Del() {}
+    Del(const Del&) = delete;
+    template <class T> Del(T&&) : v(7) {}
+};
+// a user move constructor deletes the implicit copy ([class.copy.ctor]/6)
+struct Fwd {
+    int v = 0;
+    Fwd() {}
+    Fwd(Fwd&& o) : v(o.v) {}
+    template <class T> Fwd(T&&) : v(7) {}
+};
+int main() {
+    const Del cd;
+    Del d(cd);
+    const Fwd cf;
+    Fwd f = cf;
+    return d.v + f.v;
+}

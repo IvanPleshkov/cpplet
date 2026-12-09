@@ -9,7 +9,8 @@ class SymbolTable;
 // `template<typename __auto_0> void f(__auto_0 x)`, and
 // `void f(Concept auto x)` adds an implicit `Concept<__auto_0>`
 // constraint. This pass walks the AST and rewrites every FuncDef /
-// FuncDecl that has at least one `auto`-typed parameter:
+// FuncDecl — and, #2936, every CtorDef / CtorDecl (`S(auto x)`) — that
+// has at least one `auto`-typed parameter:
 //
 //   - Each `auto` param gets a fresh synthetic template-parameter
 //     name (`__auto_0`, `__auto_1`, …) per function.

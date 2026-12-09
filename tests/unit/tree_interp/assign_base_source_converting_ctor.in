@@ -1,0 +1,65 @@
+// #2930 — `d = b`, with `b` a BASE-class object and a converting
+// constructor `D(const B&)`, creates a temporary `D` from `b` and
+// move-assigns it ([over.match.oper]/3, [class.copy.assign]: D's own
+// implicit `operator=` hides B's, and a `B` reaches its `const D&` /
+// `D&&` parameter only through the user-defined conversion
+// `D(const B&)`, [over.best.ics]/4, [dcl.init.ref]/5.4.1). There is no
+// standard conversion from a base to a derived class, so the converting
+// constructor is the only route — for an argument at a `D` parameter,
+// an aggregate element and a returned value alike. cpplet declined
+// every base-class source in the converting-constructor funnel (it
+// treated "base" like "derived", the slice), and stored the raw `B` in
+// the `D` slot: `d.m` read `b`'s value with the constructor never run,
+// or the program trapped "a B value stored into an object of type D".
+
+int cb = 0;
+int cx = 0;
+int asg = 0;
+
+struct B { int m = 0; };
+struct X { int x = 0; };
+struct D : B {
+    int k = 0;
+    D() = default;
+    D(const B& b) : B(b) { ++cb; k = 7; }
+    D(const X& x) { ++cx; k = 100 + x.x; }
+};
+struct E : D { int e = 0; };
+// Without a member of its own: the trap-free shape of the issue.
+struct D0 : B { D0() = default; D0(const B&) { m = 7; } };
+// A user copy assignment: the converted temporary is its argument.
+struct U : B {
+    int k = 0;
+    U() = default;
+    U(const B& b) : B(b) { ++cb; k = 7; }
+    U& operator=(const U& o) { ++asg; m = o.m; k = o.k + 1; return *this; }
+};
+struct H { D d; int z; };
+
+static B b_of(int m) { B b; b.m = m; return b; }
+static void byval(D x) { if (x.k != 7) throw 1; }
+static int byref(const D& x) { return x.k; }
+static D ret(B& b) { return b; }
+
+int main() {
+    { D0 d; B b; b.m = 3; d = b; if (d.m != 7) return 50; }
+    { cb = 0; D d; B b; b.m = 3; d = b; if (cb != 1 || d.k != 7 || d.m != 3) return 51; }
+    { cb = 0; D d; B b; b.m = 3; d = static_cast<B&&>(b); if (cb != 1 || d.k != 7 || d.m != 3) return 52; }
+    { cb = 0; D d; d = b_of(4); if (cb != 1 || d.k != 7 || d.m != 4) return 53; }
+    { cb = 0; D d; const B b{}; d = b; if (cb != 1 || d.k != 7) return 54; }
+    { cb = 0; D d; B b; B& rb = b; d = rb; if (cb != 1 || d.k != 7) return 55; }
+    { cb = 0; asg = 0; U u; B b; b.m = 5; u = b; if (cb != 1 || asg != 1 || u.k != 8 || u.m != 5) return 56; }
+    { cb = 0; B b; byval(b); if (cb != 1) return 57; }
+    { cb = 0; B b; if (byref(b) != 7 || cb != 1) return 58; }
+    { cb = 0; B b; b.m = 2; D d = ret(b); if (cb != 1 || d.k != 7 || d.m != 2) return 59; }
+    { cb = 0; B b; b.m = 1; H h{b, 2}; if (cb != 1 || h.d.k != 7 || h.d.m != 1) return 60; }
+    { cb = 0; B b; D arr[2] = {b, b}; if (cb != 2 || arr[1].k != 7) return 61; }
+
+    // The shapes that never convert: the same class copies, a derived
+    // source slices, and an unrelated class takes its own constructor.
+    { cb = 0; D d, d2; d2.k = 9; d = d2; if (cb != 0 || d.k != 9) return 62; }
+    { cb = 0; D d; E e; e.k = 9; e.m = 4; d = e; if (cb != 0 || d.k != 9 || d.m != 4) return 63; }
+    { cb = 0; B b; D d; d.m = 6; b = d; if (cb != 0 || b.m != 6) return 64; }
+    { cx = 0; D d; X x; x.x = 3; d = x; if (cx != 1 || d.k != 103) return 65; }
+    return 42;
+}

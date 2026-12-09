@@ -1,0 +1,92 @@
+// A lambda nested in another lambda inside a TEMPLATE, capturing an
+// entity the ENCLOSING LAMBDA declares: one of its parameters (typed by
+// the template parameter) or one of its init-captures (deduced from a
+// dependent initializer). The per-instance closure of the nested lambda
+// takes the field type from the instance's own enclosing LambdaExpr
+// (`int p`, `auto v = base + 1` deduced as `int`), not from the shared
+// closure typed in the template (`T p`, an `auto` field).
+template <class T> int param_default(T base) {
+    auto outer = [=](T p) {
+        auto inner = [=]() { return p + base; };
+        return inner();
+    };
+    return outer(22);
+}
+
+template <class T> int param_explicit(T base) {
+    auto outer = [base](T p) {
+        auto inner = [p, base]() { return p + base; };
+        return inner();
+    };
+    return outer(22);
+}
+
+template <class T> int param_by_ref(T base) {
+    auto outer = [=](T p) {
+        auto inner = [&]() { p += 2; return p; };
+        int r = inner();
+        return r + p + (int)base;   // the write reached outer's `p`
+    };
+    return outer(10);
+}
+
+template <class T> int init_default(T base) {
+    auto outer = [v = base + 1]() {
+        auto inner = [=]() { return v + 1; };
+        return inner();
+    };
+    return outer();
+}
+
+template <class T> int init_explicit(T base) {
+    auto outer = [v = base + 1]() {
+        auto inner = [v]() { return v + 1; };
+        return inner();
+    };
+    return outer();
+}
+
+template <class T> int init_by_ref(T base) {
+    T x = base;
+    auto outer = [&r = x]() {
+        auto inner = [&]() { r += 1; return r; };
+        return inner();
+    };
+    int got = outer();
+    return got + x;   // the write reached `x` through `r`
+}
+
+// A nested block local of the enclosing lambda hides its parameter.
+template <class T> int block_local_hides_param(T base) {
+    auto outer = [=](T p) {
+        {
+            long p = 30;
+            auto inner = [=]() { return p + base; };
+            return (int)inner();
+        }
+    };
+    return outer(1000);
+}
+
+// The explicit-capture shapes of #1344: the outer lambda's own capture,
+// and an inner capture of a generic lambda's `auto` parameter.
+template <class T> int f1(T x) { return [x] { return [x] { return x; }(); }(); }
+template <class T> int f4(T x) {
+    auto o = [x](auto y) { auto in = [x, y] { return x + (int)y; }; return in(); };
+    return o(3);
+}
+
+int main() {
+    if (param_default(20) != 42) return 50;
+    if (param_default(20L) != 42) return 51;
+    if (param_explicit(20) != 42) return 52;
+    if (param_by_ref(18) != 42) return 53;      // 12 + 12 + 18
+    if (init_default(40) != 42) return 54;
+    if (init_explicit(40) != 42) return 55;
+    if (init_by_ref(20) != 42) return 56;       // 21 + 21
+    if (block_local_hides_param(12) != 42) return 57;
+    if (f1(42) != 42) return 58;
+    if (f1('*') != 42) return 59;
+    if (f4(39) != 42) return 60;
+    return 42;
+}

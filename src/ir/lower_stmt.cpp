@@ -163,6 +163,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             bool has_thread_local_kw = false;
             bool has_constexpr_kw = false;
             bool has_constinit_kw = false;
+            bool has_extern_kw = false;
             if (!n.children.empty()) {
                 for (std::size_t k = n.children.size(); k > 0; --k) {
                     if (n.children[k - 1]
@@ -177,7 +178,17 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     if (c->keyword_id == KeywordId::ThreadLocal) has_thread_local_kw = true;
                     if (c->keyword_id == KeywordId::Constexpr) has_constexpr_kw = true;
                     if (c->keyword_id == KeywordId::Constinit) has_constinit_kw = true;
+                    if (c->keyword_id == KeywordId::Extern) has_extern_kw = true;
                 }
+            }
+            // #1902 — a block-scope `extern T g;` names the namespace
+            // variable `g` ([basic.link]/6; scope_builder binds the block
+            // name to its Declaration): it declares no object here, so it
+            // gets no slot and no statement.
+            if (w && has_extern_kw && w->kind == NodeKind::VarDecl
+                && !(w->children.size() >= 3 && w->children[2])) {
+                out = make_node(IrKind::Block, n);
+                break;
             }
             if (w) {
                 // A function-scope `static`/`thread_local` object has
@@ -284,8 +295,15 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 sa.loc = n.start_loc;
                 sa.ast_back = &n;
                 // #1050 B8 — a static_assert condition is a bool
-                // constant expression, never an owner.
-                sa.cond = decay(lower_expr(*cond_clone),
+                // constant expression, never an owner. #2533 —
+                // [dcl.pre]/10: it is CONTEXTUALLY CONVERTED to `bool`,
+                // through the class's conversion function as a
+                // condition is (`lower_condition`); read as the class
+                // value, `static_assert(S{})` failed.
+                sa.cond = decay(contextual_convert(
+                                    to_rvalue(lower_expr(*cond_clone)),
+                                    BuiltinOperand::Bool,
+                                    "static_assert condition", *cond_clone),
                                 "static_assert condition", n);
                 // C14 / P2741 — StringLit fast-path or lowered IR.
                 if (n.children.size() >= 2 && n.children[1]) {
@@ -1783,10 +1801,11 @@ const Node* peel_type_alias_node(const Node* t) {
 }
 }  // namespace
 
-// [except.handle]/3.3 admits a pointer conversion only for a handler of
+// [except.handle]/3.3 and /3.4 admit a conversion only for a handler of
 // type `cv T` or `const T&`: is the declared type an lvalue reference to
-// a pointer that is NOT const-qualified (`B*&`, `BP&`, `B* volatile&`)?
-// Unknown (an unresolved alias) answers false — the permissive old rule.
+// a pointer or pointer to member that is NOT const-qualified (`B*&`,
+// `BP&`, `B* volatile&`, `int S::*&`)? Unknown (an unresolved alias)
+// answers false — the permissive old rule.
 static bool handler_is_ref_to_nonconst_pointer(const Node* t) {
     t = peel_type_alias_node(t);
     if (!t || t->kind != NodeKind::ReferenceType
@@ -1801,7 +1820,29 @@ static bool handler_is_ref_to_nonconst_pointer(const Node* t) {
         if (r->keyword_id == KeywordId::Const) is_const = true;
         r = r->children.empty() ? nullptr : r->children[0].get();
     }
-    return r && r->kind == NodeKind::PointerType && !is_const;
+    return r && (r->kind == NodeKind::PointerType
+                 || r->kind == NodeKind::MemberPointerType) && !is_const;
+}
+
+// #2511 — does a handler's declared type name `std::nullptr_t` (`cv
+// std::nullptr_t`, a reference to it, `decltype(nullptr)`, an alias of
+// any of them)? Its lowered type is the `void*` carrier (#1314), so the
+// question is read off the declaration, aliases resolved.
+static bool handler_names_nullptr_t(const Node* t) {
+    for (int hop = 0; t && hop < 64; ++hop) {
+        t = peel_type_alias_node(t);
+        if (!t) return false;
+        if (t->kind == NodeKind::QualifiedType
+            || t->kind == NodeKind::ReferenceType) {
+            t = t->children.empty() ? nullptr : t->children[0].get();
+            continue;
+        }
+        if (t->kind == NodeKind::BuiltinType)
+            return t->keyword_id == KeywordId::Nullptr;
+        return t->kind == NodeKind::DecltypeExpr && !t->children.empty()
+            && t->children[0] && t->children[0]->kind == NodeKind::NullPtrLit;
+    }
+    return false;
 }
 
 IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
@@ -1835,6 +1876,16 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
         if (!pd.children.empty() && pd.children[0]
             && handler_is_ref_to_nonconst_pointer(pd.children[0].get()))
             out->bool_value = true;
+        // #2511 — `catch (std::nullptr_t)` matches the thrown `nullptr`'s
+        // own record, so it catches a thrown `std::nullptr_t` only, never
+        // a thrown `void*` or `int*` ([except.handle]/3). The handler's
+        // variable keeps the carrier.
+        if (out->type && out->type->kind == TypeKind::Pointer
+            && !out->type->member_of && out->type->pointee
+            && out->type->pointee->kind == TypeKind::Void
+            && !pd.children.empty() && pd.children[0]
+            && handler_names_nullptr_t(pd.children[0].get()))
+            out->type = module_->types.exception_nullptr_t();
         if (pd.children.size() >= 2 && pd.children[1]
             && pd.children[1]->kind == NodeKind::NameRef) {
             auto v = std::make_unique<Variable>();
@@ -2381,7 +2432,7 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         // a struct value"). Same hole #266/#516 closed at argument
         // sites, so route through the same helper — it already declines
         // the cases that belong elsewhere (same class = copy, a
-        // base/derived pair = slicing, a ctor with no runtime body).
+        // derived source = slicing, a ctor with no runtime body).
         // `bind_reference=false`: a Reference return type never gets a
         // temp minted for it here, that would return a dangling
         // reference rather than fix anything.
@@ -3935,6 +3986,17 @@ IrNodePtr Lowerer::lower_throw(const Node& n) {
         // "throwing an instance of 'S&'"); `obj_t` is the [except.throw]/3
         // answer and matches for both spellings.
         out->type = obj_t ? obj_t : (operand ? operand->type : nullptr);
+        // #2511 — `throw nullptr;` (or any `std::nullptr_t` operand)
+        // throws an object of type `std::nullptr_t`, which its
+        // `Pointer(Void)` carrier cannot tell from a thrown `void*`;
+        // the exception's own record can ([except.handle]/3.4,
+        // `Type::is_nullptr_t`). The operand keeps the carrier: the
+        // object is stored as a null `void*`.
+        if (out->type && out->type->kind == TypeKind::Pointer
+            && !out->type->member_of && out->type->pointee
+            && out->type->pointee->kind == TypeKind::Void
+            && expr_type_is_nullptr_t(*n.children[0]))
+            out->type = module_->types.exception_nullptr_t();
         out->children.push_back(std::move(operand));
     }
     return out;
@@ -4049,6 +4111,9 @@ std::size_t Lowerer::emit_array_elements(IrNode& block, const Node& list,
 
 IrNodePtr Lowerer::build_array_value(const Node& list, std::size_t& pos,
                                      TypePtr arr_type, const Node& src) {
+    // #2383 — a whole list (not the tail of an elided one): restore the
+    // braces an elision into a class element removed.
+    if (pos == 0 && &list == &src) normalize_brace_elision(list, arr_type);
     auto out = make_node(IrKind::Construct, src);
     out->class_ref = nullptr;
     out->type = arr_type;
@@ -5048,6 +5113,9 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // [dcl.init.aggr]/16 — with brace elision into an element that
         // is itself an array (`int n[3][2] = {1, 2, 3};`).
         (void)elem_type;
+        // #2383 — brace elision into a CLASS element first restores the
+        // braces it elided (`S a[2] = {1, 2, 3, 4}`).
+        normalize_brace_elision(init_list, v_ptr->type);
         std::size_t clause_pos = 0;
         const std::size_t reached = emit_array_elements(
             *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
@@ -5430,10 +5498,11 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // `convert_arg_via_ctor`'s own #516 Reference arm is
             // written for exactly this operand and keeps every
             // one-sidedness this leg relies on — it declines the same
-            // class (a copy), declines a base/derived pair in either
-            // direction (the #650 peel and `slice_to_base_subobject`
-            // just below still own those), and declines any ctor whose
-            // parameter does not name the source's class.
+            // class (a copy), declines a source DERIVED from the target
+            // (the #650 peel and `slice_to_base_subobject` just below
+            // still own that slice; a BASE source converts, #2930), and
+            // declines any ctor whose parameter does not name the
+            // source's class.
             const bool init_is_class_glvalue =
                 init && init->type
                 && init->type->kind == TypeKind::Reference

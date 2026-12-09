@@ -681,44 +681,12 @@ Scope* synthesise_req_param_scope(const Node& re,
         return synth;
     }
 
-    // Single-param fold-through shape: `requires(T& t)` whose
-    // contents collapsed to a `ParenExpr(BinaryOp(&|&&, T, t))`
-    // because `T & t` looks like a binary expression to the
-    // generic parser. Recognise the pattern explicitly so the
-    // parameter still lands in the synthetic scope with the
-    // right substituted reference type. Without this, the
-    // requires-body's `infer_type(t)` returns null and every
-    // simple-requirement defaults back to "well-formed".
-    auto recognise_paren_expr_param = [&](const Node& pe) -> bool {
-        if (pe.kind != NodeKind::ParenExpr) return false;
-        if (pe.children.size() != 1 || !pe.children[0]) return false;
-        const Node& inner = *pe.children[0];
-        if (inner.kind != NodeKind::BinaryOp || inner.children.size() != 2) {
-            return false;
-        }
-        const bool lref = inner.punct_id == PunctuatorId::Amp;
-        const bool rref = inner.punct_id == PunctuatorId::LogicalAnd;
-        if (!lref && !rref) return false;
-        const Node& tn = *inner.children[0];
-        const Node& nn = *inner.children[1];
-        if (nn.kind != NodeKind::NameRef) return false;
-        // Synthesise `ReferenceType(tn)` so the substituted slot
-        // matches a real `T&` / `T&&` parameter shape. `tn` is
-        // typically the dependent template parameter (NameRef);
-        // substitute fires on the ReferenceType wrapper via
-        // `add_param`.
-        auto ref = std::make_unique<Node>();
-        ref->kind = NodeKind::ReferenceType;
-        ref->punct_id = lref ? PunctuatorId::Amp : PunctuatorId::LogicalAnd;
-        ref->start_loc = inner.start_loc;
-        ref->end_loc = inner.end_loc;
-        ref->children.push_back(deep_copy(tn));
-        add_param(*ref, nn, &pe);
-        return true;
-    };
-
-    if (recognise_paren_expr_param(first)) return synth;
-    return synth;  // may still be null when no shape matched
+    // No other shape carries parameters: the parser decodes the
+    // single bare-name `requires(T& t)` / `requires(T* p)` silhouette
+    // (`Paren{BinaryOp(&|&&|*, T, t)}`) into the canonical ParamList
+    // above (`requires-expr`, wave d08), so the `&`/`&&`-only
+    // recognition this function used to carry for it is gone.
+    return nullptr;
 }
 
 // `{ expr } -> Concept[<args...>];` — verify the expression's
@@ -1061,7 +1029,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                             }
                         }
                         const auto* hit =
-                            member_scope->find_direct(method_ref.text);
+                            member_scope->find_direct(conversion_function_member_key(
+                                member_scope, method_ref, st.target_info()));
                         if (!hit || hit->empty()) {
                             if (!bases_may_hide_member(member_scope)) {
                                 return false;
@@ -1638,7 +1607,9 @@ ConstraintResult eval_requires_expr(const Node& re,
                 && cls->introduced_scope->kind == ScopeKind::Class
                 && !bases_may_hide_member(cls->introduced_scope)) {
                 const auto* hit =
-                    cls->introduced_scope->find_direct(e.children[1]->text);
+                    cls->introduced_scope->find_direct(conversion_function_member_key(
+                        cls->introduced_scope, *e.children[1],
+                        st.target_info()));
                 if (!hit || hit->empty()) return false;
             }
         }
@@ -1725,7 +1696,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                 }
             }
             const auto* hit =
-                member_scope->find_direct(e.children[1]->text);
+                member_scope->find_direct(conversion_function_member_key(
+                    member_scope, *e.children[1], st.target_info()));
             if ((!hit || hit->empty())
                 && !bases_may_hide_member(member_scope)) {
                 return false;
@@ -2529,6 +2501,109 @@ ConstraintResult kleene_logical(const Node& lhs, const Node& rhs, bool is_and,
     out.undecided = true;
     return out;
 }
+
+// #2946 — [temp.constr.atomic]/3: an atomic constraint that CALLS a
+// constexpr function is satisfied only if the call, evaluated as a
+// constant expression, is `true` — `requires (no())` with `no()`
+// returning false, `requires (four<T>())`. The semantic phase has no
+// statement interpreter (the backend fold that answers `static_assert(
+// no())` runs after lowering), so this answers the shape the constant
+// folder already evaluates for a plain call (fold_constants.cpp, the
+// CallExpr arm): a constexpr / consteval function of NO parameters,
+// declared `bool` ([temp.constr.atomic]/3: no conversion), whose body
+// is ONE `return E;`. E — with the call's explicit template arguments
+// substituted for a function template's parameters, all of them
+// written — is evaluated as the atom itself. A function overloaded on
+// its name, a template argument left to a default or a pack, and any
+// other body stay UNDECIDED, as every call atom was before. `call` is
+// the SUBSTITUTED call. False when nothing was decided.
+bool constexpr_call_atom_verdict(const Node& call, const Node& atom,
+                                 SymbolTable& st, ConstraintResult& out) {
+    static thread_local int depth = 0;
+    if (depth >= 16) return false;   // `constexpr bool f() { return f(); }`
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2
+        || !call.children[0] || !call.children[1]
+        || call.children[1]->kind != NodeKind::ArgList
+        || !call.children[1]->children.empty()) {
+        return false;
+    }
+    const Node* callee = call.children[0].get();
+    const Node* explicit_args = nullptr;
+    if (callee->kind == NodeKind::TemplateId) {
+        if (callee->children.size() < 2 || !callee->children[0]
+            || !callee->children[1]
+            || callee->children[1]->kind != NodeKind::TemplateArgList) {
+            return false;
+        }
+        explicit_args = callee->children[1].get();
+        callee = callee->children[0].get();
+    }
+    const Declaration* d = callee->resolved_decl;
+    if (!d && callee->kind == NodeKind::QualifiedName
+        && !callee->children.empty() && callee->children.back()) {
+        d = callee->children.back()->resolved_decl;
+    }
+    if (!d || d->kind != DeclKind::Function
+        || (!d->is_constexpr && !d->is_consteval) || !d->owning_scope) {
+        return false;
+    }
+    // One declaration of that name — no overload set to pick from.
+    const auto* same_name = d->owning_scope->find_direct(d->name);
+    if (!same_name || same_name->size() != 1) return false;
+    const Node* fn = d->ast_node;
+    SubstitutionMap mapping;
+    if (d->is_template) {
+        const Node* td = d->template_decl_node;
+        if (!td || !explicit_args || td->children.empty()
+            || !td->children[0]
+            || td->children[0]->kind != NodeKind::TemplateParamList) {
+            return false;
+        }
+        const Node& params = *td->children[0];
+        if (params.children.size() != explicit_args->children.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < params.children.size(); ++i) {
+            const Node* p = params.children[i].get();
+            const Node* name = p ? ast_helpers::template_param_name_node(*p)
+                                 : nullptr;
+            if (!p || p->is_pack || !name || !explicit_args->children[i]) {
+                return false;
+            }
+            mapping[name->text] = explicit_args->children[i].get();
+        }
+        fn = template_wrapped_decl(*td);
+    } else if (explicit_args) {
+        return false;
+    }
+    if (!fn || fn->kind != NodeKind::FuncDef || fn->children.empty()
+        || !fn->children[0] || fn->children[0]->kind != NodeKind::BuiltinType
+        || fn->children[0]->keyword_id != KeywordId::Bool) {
+        return false;
+    }
+    const Node* params = nullptr;
+    const Node* body = nullptr;
+    for (const auto& c : fn->children) {
+        if (c && c->kind == NodeKind::ParamList) params = c.get();
+        if (c && c->kind == NodeKind::Block) body = c.get();
+    }
+    if (!params || !params->children.empty() || !body
+        || body->children.size() != 1 || !body->children[0]
+        || body->children[0]->kind != NodeKind::ReturnStmt
+        || body->children[0]->children.size() != 1
+        || !body->children[0]->children[0]) {
+        return false;
+    }
+    const Scope* body_scope = st.scope_for(body);
+    if (!body_scope) body_scope = d->owning_scope;
+    ++depth;
+    const ConstraintResult r = evaluate_constraint(
+        *body->children[0]->children[0], mapping, {}, st, body_scope);
+    --depth;
+    if (r.undecided) return false;
+    out = {r.satisfied, r.satisfied ? nullptr : &atom};
+    return true;
+}
 }  // namespace
 
 ConstraintResult evaluate_associated_constraints(
@@ -2733,6 +2808,11 @@ ConstraintResult evaluate_constraint(const Node& expr,
             if (folded && folded->kind == NodeKind::BoolLit) {
                 const bool v = (folded->keyword_id == KeywordId::True);
                 return {v, v ? nullptr : &expr};
+            }
+            // #2946 — a call of a constexpr function.
+            ConstraintResult called;
+            if (constexpr_call_atom_verdict(*sub.tree, expr, st, called)) {
+                return called;
             }
         }
     }

@@ -396,6 +396,13 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
+        // #2968 — a name right after `::` is the tail of a qualified
+        // name still to fold (`typename id<int>::type (*)(int)`): the
+        // declarator belongs to the whole QualifiedName, as in
+        // `grouped-declarator`.
+        if (is_punct(peek_prev_alive(p, i), PunctuatorId::ScopeResolution)) {
+            return {};
+        }
         const Node* star_pg = peek(p, i, 1);
         if (!star_pg || star_pg->kind != NodeKind::ParenGroup) return {};
         if (star_pg->children.size() != 1) return {};
@@ -2202,7 +2209,25 @@ public:
             //     `Tmpl<f()>` stays with func-call — [temp.arg]/2 would
             //     read it as a type-id, but cpplet resolves it as a
             //     constant-expression call and the NTTP tests pin that.
-            if (pg->kind == NodeKind::ParenGroup) {
+            //     The guard is about a NAME head only: when the head is
+            //     itself a type that no expression can spell as a
+            //     callee — `int`, `const int`, `int*`, `int&` — the
+            //     head IS the evidence. `Tmpl<int()>` has no call
+            //     reading at all (only the value-initialisation
+            //     `int()`, which [temp.arg]/3 resolves to the type-id),
+            //     and declining here is lossy rather than late when the
+            //     list closes into a declarator operator: the main
+            //     fixpoint's `unary-prefix` outranks the fixpoint
+            //     instance of this rule and takes `& x` of
+            //     `W<int()>& x` before the FunctionType exists, so the
+            //     declaration never forms (wave d08).
+            const bool head_is_unambiguous_type =
+                t->kind == NodeKind::BuiltinType
+                || t->kind == NodeKind::QualifiedType
+                || t->kind == NodeKind::PointerType
+                || t->kind == NodeKind::ReferenceType
+                || t->kind == NodeKind::MemberPointerType;
+            if (pg->kind == NodeKind::ParenGroup && !head_is_unambiguous_type) {
                 bool any_alive = false;
                 for (const auto& c : pg->children) if (c) { any_alive = true; break; }
                 if (!any_alive) return {};

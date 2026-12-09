@@ -1,7 +1,10 @@
 #include "semantics/coroutine_frame_layout.h"
 #include "semantics/lower_coroutines.h"
 
+#include <algorithm>
+#include <cctype>
 #include <climits>
+#include <functional>
 #include <unordered_map>
 
 #include "diagnostics/diagnostics.h"
@@ -9,8 +12,13 @@
 #include "parser/rule_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/instantiate.h"
+#include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
+#include "semantics/scope_builder.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 namespace {
 
@@ -233,6 +241,70 @@ NodePtr make_state_value(int v, const Node& src) {
 // Sentinel for `stored_state`: "write the dispatcher slot number".
 constexpr int kStoreSlotNumber = INT_MIN;
 
+// [expr.await]/5.1 — what the result of `e.await_suspend(h)` asks of the
+// suspended coroutine: `void` stays suspended; `bool` stays suspended iff
+// the call returned true (false resumes it at once); a
+// `coroutine_handle` stays suspended and resumes the handle it returned
+// (symmetric transfer). Decided from the awaiter class's declared
+// `await_suspend` by `await_suspend_result`; `Void` is the default for
+// an awaiter whose class cannot be read.
+enum class SuspendResult { Void, Bool, Handle };
+
+// The declared `await_suspend` of an awaiter, as the protocol needs it:
+// its result kind, and — when its parameter is a `coroutine_handle<P>`
+// for a promise type `P` — that handle class, whose `from_address`
+// builds the argument `h` from the frame pointer (the frame pointer
+// itself converts only to `coroutine_handle<>`, std/coroutine's
+// `coroutine_handle(void*)`).
+struct AwaitSuspend {
+    SuspendResult result = SuspendResult::Void;
+    const Node* handle_class = nullptr;
+};
+
+// The handle `h` passed to `await_suspend`: the frame pointer, or
+// `<handle class>::from_address(__frame)`.
+NodePtr await_suspend_handle_arg(Declaration* frame_decl,
+                                 const AwaitSuspend& shape, const Node& src) {
+    if (!shape.handle_class) return frame_ref(frame_decl, src);
+    auto qn = make_node(NodeKind::QualifiedName, src);
+    qn->children.push_back(deep_copy(*shape.handle_class));
+    qn->children.push_back(make_name_ref("from_address", src));
+    std::vector<NodePtr> args;
+    args.push_back(frame_ref(frame_decl, src));
+    return make_call(std::move(qn), std::move(args), src);
+}
+
+// `if (!aw.await_ready()) { … <suspend> … }` — the suspend half of the
+// protocol, after `__frame->state = K;` has been stored: call
+// `await_suspend(h)` and leave the resume function as its result asks.
+void append_await_suspend(NodePtr call, SuspendResult kind, Node& if_body,
+                          const Node& src) {
+    switch (kind) {
+        case SuspendResult::Void:
+            if_body.children.push_back(make_expr_stmt(std::move(call), src));
+            if_body.children.push_back(make_return_stmt(nullptr, src));
+            return;
+        case SuspendResult::Bool: {
+            // `if (aw.await_suspend(h)) return;` — false falls through to
+            // the resume label: the coroutine resumes without suspending.
+            auto if_stmt = make_node(NodeKind::IfStmt, src);
+            if_stmt->children.push_back(std::move(call));
+            if_stmt->children.push_back(make_return_stmt(nullptr, src));
+            if_body.children.push_back(std::move(if_stmt));
+            return;
+        }
+        case SuspendResult::Handle:
+            // `aw.await_suspend(h).resume(); return;` — the returned
+            // coroutine is resumed with this one already suspended (its
+            // state stored above), so resuming THIS coroutine through the
+            // handle re-enters the resume function at the label.
+            if_body.children.push_back(
+                make_method_call_stmt(std::move(call), "resume", {}, src));
+            if_body.children.push_back(make_return_stmt(nullptr, src));
+            return;
+    }
+}
+
 // `stored_state` is what the suspension writes into `__frame->state`;
 // by default it is `state_K` (the dispatcher slot / label number).
 // The FINAL suspend point passes -1 instead: `done()` is defined as
@@ -245,7 +317,8 @@ constexpr int kStoreSlotNumber = INT_MIN;
 std::vector<NodePtr> build_spilled_protocol(
         SymbolTable& st, NodePtr e, Declaration* frame_decl,
         int state_K, std::string_view field_name, const Node& src,
-        int stored_state = kStoreSlotNumber) {
+        int stored_state = kStoreSlotNumber,
+        const AwaitSuspend& suspend = AwaitSuspend{}) {
     if (stored_state == kStoreSlotNumber) stored_state = state_K;
     std::vector<NodePtr> out;
     if (!e) return out;
@@ -286,13 +359,12 @@ std::vector<NodePtr> build_spilled_protocol(
     }
     {
         std::vector<NodePtr> sargs;
-        sargs.push_back(frame_ref(frame_decl, src));
+        sargs.push_back(await_suspend_handle_arg(frame_decl, suspend, src));
         auto call = make_call(
             make_member_access(access(), "await_suspend", src),
             std::move(sargs), src);
-        if_body->children.push_back(make_expr_stmt(std::move(call), src));
+        append_await_suspend(std::move(call), suspend.result, *if_body, src);
     }
-    if_body->children.push_back(make_return_stmt(nullptr, src));
 
     auto if_stmt = make_node(NodeKind::IfStmt, src);
     if_stmt->children.push_back(std::move(not_ready));
@@ -317,7 +389,8 @@ std::vector<NodePtr> build_spilled_protocol(
 std::vector<NodePtr> build_suspend_protocol(
         SymbolTable& st, NodePtr e, Declaration* frame_decl,
         int state_K, const Node& src,
-        int stored_state = kStoreSlotNumber) {
+        int stored_state = kStoreSlotNumber,
+        const AwaitSuspend& suspend = AwaitSuspend{}) {
     if (stored_state == kStoreSlotNumber) stored_state = state_K;
     std::vector<NodePtr> out;
     if (!e) return out;
@@ -349,13 +422,12 @@ std::vector<NodePtr> build_suspend_protocol(
     // Tier 3+ work.
     {
         std::vector<NodePtr> sargs;
-        sargs.push_back(frame_ref(frame_decl, src));
+        sargs.push_back(await_suspend_handle_arg(frame_decl, suspend, src));
         auto call = make_call(
             make_member_access(deep_copy(*e), "await_suspend", src),
             std::move(sargs), src);
-        if_body->children.push_back(make_expr_stmt(std::move(call), src));
+        append_await_suspend(std::move(call), suspend.result, *if_body, src);
     }
-    if_body->children.push_back(make_return_stmt(nullptr, src));
 
     auto if_stmt = make_node(NodeKind::IfStmt, src);
     if_stmt->children.push_back(std::move(not_ready));
@@ -370,15 +442,6 @@ std::vector<NodePtr> build_suspend_protocol(
     // E.await_resume();
     out.push_back(make_method_call_stmt(std::move(e), "await_resume", {}, src));
     return out;
-}
-
-std::vector<NodePtr> build_co_await_protocol(
-        SymbolTable& st, Node& cw, Declaration* frame_decl,
-        int state_K) {
-    std::vector<NodePtr> out;
-    if (cw.children.empty()) return out;
-    return build_suspend_protocol(st, std::move(cw.children[0]),
-                                     frame_decl, state_K, cw);
 }
 
 // [class.copy.elision]/3, [expr.prim.id.unqual]/4 — the operand of
@@ -517,14 +580,47 @@ void move_implicitly_movable_co_return_operands(SymbolTable& st, Node& node,
 // `continue` that leaves the block and before the `goto __coro_final` of
 // a `co_return`. The IR lowering destroys the object in the member once
 // the name is `__frame->member`, and lowers the statement to nothing for
-// a local that was not spilled (its own scope destroys it). Not covered
-// (as before): a `goto` out of a scope, an exception, and
-// `coroutine_handle::destroy()` at a suspend point.
+// a local that was not spilled (its own scope destroys it). A user
+// `goto` gets the ends of the scopes it leaves and of the declarations
+// it jumps back past ([stmt.jump]/2, #2613); an exception and
+// `coroutine_handle::destroy()` at a suspend point are covered by the
+// liveness flags of `add_liveness_flags` instead, because which locals
+// are alive there is not a static fact of the flattened body.
 struct LifetimeFrame {
     enum Kind { Block, Loop, Switch } kind = Block;
+    // The statement whose scope this is (a Block, a loop, a `switch`, an
+    // `if` with a header declaration): a `goto` leaves the frame unless
+    // its label lies inside `owner`.
+    const Node* owner = nullptr;
     std::vector<std::pair<const Node*, Declaration*>> decls;
 };
 std::unordered_map<const Node*, std::vector<NodePtr>> lifetime_end_at_jump;
+
+// #2613 — the user labels of the body and each node's parent, for the
+// scopes a `goto` leaves (`mark_goto_lifetime_ends`). Filled before
+// `mark_local_lifetime_ends` runs.
+struct GotoTargets {
+    std::unordered_map<std::string_view, const Node*> label;
+    std::unordered_map<const Node*, const Node*> parent;
+};
+GotoTargets goto_targets;
+
+void collect_goto_targets(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    if (n.kind == NodeKind::LabelStmt && !n.children.empty() && n.children[0])
+        goto_targets.label[n.children[0]->text] = &n;
+    for (const NodePtr& c : n.children) {
+        if (!c) continue;
+        goto_targets.parent[c.get()] = &n;
+        collect_goto_targets(*c);
+    }
+}
 
 Declaration* find_decl_for_vardecl(Scope* root, Node* vd);
 
@@ -603,6 +699,72 @@ void wrap_header_decl_ends(NodePtr& slot, Scope* func_scope) {
     slot = std::move(block);
 }
 
+// #2613 — [stmt.jump]/2: a `goto` destroys the locals of every scope it
+// transfers out of and those it jumps BACK past (declared after the
+// label in the scope both share). The frames on `stack` whose owner does
+// not enclose the label are left whole; in the innermost one that does,
+// the declarations recorded so far that sit at or after the label's
+// statement are jumped back past (a forward jump past a declaration
+// into its scope is ill-formed, so none of those is recorded yet). The
+// ends go to `lifetime_end_at_jump`, emitted by `end_lifetimes_at_gotos`.
+void mark_goto_lifetime_ends(const Node& g, const std::vector<LifetimeFrame>& stack) {
+    if (g.children.empty() || !g.children[0]) return;
+    auto lit = goto_targets.label.find(g.children[0]->text);
+    if (lit == goto_targets.label.end()) return;
+    auto parent_of = [](const Node* x) -> const Node* {
+        auto it = goto_targets.parent.find(x);
+        return it == goto_targets.parent.end() ? nullptr : it->second;
+    };
+    std::vector<NodePtr> ends;
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+        // The child of the frame's owner that holds the label, if any.
+        const Node* in_owner = it->owner ? lit->second : nullptr;
+        while (in_owner && parent_of(in_owner) != it->owner)
+            in_owner = parent_of(in_owner);
+        if (!in_owner) {
+            append_frame_ends(*it, ends);
+            continue;
+        }
+        const auto& kids = it->owner->children;
+        auto index_of = [&](const Node* c) -> std::ptrdiff_t {
+            for (std::size_t k = 0; k < kids.size(); ++k)
+                if (kids[k].get() == c) return static_cast<std::ptrdiff_t>(k);
+            return -1;
+        };
+        const std::ptrdiff_t at_label = index_of(in_owner);
+        for (auto d = it->decls.rbegin(); d != it->decls.rend(); ++d) {
+            const std::ptrdiff_t at_decl = index_of(d->first);
+            if (at_label >= 0 && at_decl >= at_label)
+                ends.push_back(make_lifetime_end(*d->first, d->second));
+        }
+        break;
+    }
+    if (!ends.empty()) lifetime_end_at_jump[&g] = std::move(ends);
+}
+
+NodePtr goto_ending_lifetimes(const Node& j, std::string_view label);
+
+// Each user `goto` that `mark_goto_lifetime_ends` gave lifetime ends
+// becomes `{ <ends…>; goto L; }` in its slot.
+void end_lifetimes_at_gotos(Node& n) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    for (NodePtr& c : n.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::GotoStmt && lifetime_end_at_jump.count(c.get())
+            && !c->children.empty() && c->children[0]) {
+            c = goto_ending_lifetimes(*c, c->children[0]->text);
+            continue;
+        }
+        end_lifetimes_at_gotos(*c);
+    }
+}
+
 void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
                               Scope* func_scope) {
     switch (n.kind) {
@@ -614,6 +776,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
     }
     if (n.kind == NodeKind::Block) {
         stack.push_back({});
+        stack.back().owner = &n;
         for (std::size_t i = 0; i < n.children.size(); ++i) {
             if (!n.children[i]) continue;
             Node& c = *n.children[i];
@@ -644,6 +807,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
     if (loop || n.kind == NodeKind::SwitchStmt) {
         LifetimeFrame f;
         f.kind = loop ? LifetimeFrame::Loop : LifetimeFrame::Switch;
+        f.owner = &n;
         stack.push_back(std::move(f));
         // #2798 — `while (T k = e) body` declares `k` afresh on every
         // iteration ([stmt.while]/2): it dies at the end of the body, at
@@ -657,6 +821,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
             if (!n.children[i]) continue;
             if (per_iteration_decl && i == 1) {
                 LifetimeFrame iter;
+                iter.owner = &n;
                 record_header_decls(n, func_scope, iter);
                 stack.push_back(std::move(iter));
                 mark_local_lifetime_ends(*n.children[i], stack, func_scope);
@@ -698,6 +863,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
     const bool if_decl = n.kind == NodeKind::IfStmt && header_decl(n);
     if (if_decl) {
         LifetimeFrame hdr;
+        hdr.owner = &n;
         record_header_decls(n, func_scope, hdr);
         stack.push_back(std::move(hdr));
     }
@@ -707,6 +873,10 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
         wrap_header_decl_ends(c, func_scope);
     }
     if (if_decl) stack.pop_back();
+    if (n.kind == NodeKind::GotoStmt) {
+        mark_goto_lifetime_ends(n, stack);
+        return;
+    }
     const bool is_break = n.kind == NodeKind::BreakStmt;
     const bool is_continue = n.kind == NodeKind::ContinueStmt;
     if (n.kind != NodeKind::CoReturnStmt && !is_break && !is_continue) return;
@@ -774,6 +944,258 @@ std::string_view yield_spill_field;
 // FuncDefs walked next don't accidentally inherit them.
 Node* coro_frame_body_for_spill = nullptr;
 const Scope* coro_user_body_scope = nullptr;
+// The resume function's scope: a spilled local is already
+// `__frame->member` when the awaiter is typed, and `__frame` is the
+// resume function's parameter, invisible from the user-body scope.
+const Scope* coro_resume_scope = nullptr;
+
+// The type of an operand in the rewritten body: from the user-body scope
+// (its parameters are still the ramp's names), else from the resume
+// function's (a spilled local reads through `__frame`).
+NodePtr infer_operand_type(const Node& e, SymbolTable& st) {
+    if (NodePtr t = infer_type(e, st, coro_user_body_scope)) return t;
+    if (coro_resume_scope) return infer_type(e, st, coro_resume_scope);
+    return nullptr;
+}
+
+// The coroutine's promise class (null when `resolve_promise_class`
+// cannot name it) and how the `yield_value` awaiter's `await_suspend`
+// result is read. Set and cleared by `process_funcdef` with the two
+// above.
+const Declaration* coro_promise_cls = nullptr;
+AwaitSuspend yield_suspend;
+
+const Node* promise_method_return_type(const Declaration* promise_cls,
+                                          std::string_view name);
+
+// A type node with its references and cv-qualifiers peeled.
+const Node* strip_ref_cv(const Node* t) {
+    while (t && (t->kind == NodeKind::ReferenceType
+                 || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t;
+}
+
+// The scope a class declaration's members live in.
+const Scope* class_member_scope(SymbolTable& st, const Declaration* cls) {
+    if (!cls) return nullptr;
+    if (cls->introduced_scope) return cls->introduced_scope;
+    return cls->ast_node ? st.scope_for(cls->ast_node) : nullptr;
+}
+
+// The functions class `cls` itself declares under `name` (none when the
+// class or the name is unknown). A name only a base declares is not
+// seen — the residue of every find_direct member probe in this file.
+std::vector<const Declaration*> class_own_functions(SymbolTable& st,
+                                                    const Declaration* cls,
+                                                    std::string_view name) {
+    std::vector<const Declaration*> out;
+    const Scope* s = class_member_scope(st, cls);
+    if (!s) return out;
+    if (const auto* hits = s->find_direct(name)) {
+        for (const Declaration* d : *hits) {
+            if (d && d->kind == DeclKind::Function) out.push_back(d);
+        }
+    }
+    return out;
+}
+
+// The parameter list of the function `d` declares (through a
+// `DeclModifierList` wrapper), or null.
+const Node* function_param_list(const Declaration& d) {
+    const Node* fn = d.ast_node;
+    if (fn && fn->kind == NodeKind::DeclModifierList && !fn->children.empty())
+        fn = fn->children.back().get();
+    if (!fn || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+        || fn->children.size() < 3 || !fn->children[2]
+        || fn->children[2]->kind != NodeKind::ParamList) {
+        return nullptr;
+    }
+    return fn->children[2].get();
+}
+
+// The ParamDecls of `params`, in order.
+std::vector<const Node*> param_decls(const Node& params) {
+    std::vector<const Node*> out;
+    for (const NodePtr& p : params.children)
+        if (p && p->kind == NodeKind::ParamDecl) out.push_back(p.get());
+    return out;
+}
+
+// A type node with its pinned alias hops followed (`using B = bool;`,
+// `using handle = std::coroutine_handle<P>;`), references and cv peeled.
+const Node* strip_ref_cv_alias(const Node* t) {
+    t = strip_ref_cv(t);
+    for (int hop = 0; t && hop < 8; ++hop) {
+        const Node* target = value_category::alias_hop_through_pin(t);
+        if (!target) break;
+        t = strip_ref_cv(target);
+    }
+    return t;
+}
+
+// A function's declared return type `rt` as the type of the awaiter it
+// yields, or null when it is still a placeholder (`auto`,
+// `decltype(auto)`) the caller must infer instead.
+const Node* declared_awaiter_type(const Node* rt) {
+    const Node* core = strip_ref_cv(rt);
+    if (!core) return nullptr;
+    if (core->kind == NodeKind::BuiltinType
+        && core->keyword_id == KeywordId::Auto) return nullptr;
+    if (core->kind == NodeKind::DecltypeExpr) return nullptr;
+    return rt;
+}
+
+// [expr.await]/5.1 — the `await_suspend` the awaiter of type
+// `awaiter_type` declares: its return type `void`, `bool`, or a class (a
+// `coroutine_handle`), and the handle class its one parameter names
+// when that is a `coroutine_handle<P>` with a promise type `P` (one with
+// a `from_address`, and an argument other than none or `void`). Every
+// overload must agree; anything this cannot read (an unknown class, a
+// deduced `auto` return) keeps the protocol's historical shape — `Void`,
+// and the frame pointer as the handle.
+AwaitSuspend await_suspend_result(SymbolTable& st, const Node* awaiter_type,
+                                  const Scope* scope) {
+    const Node* t = strip_ref_cv(awaiter_type);
+    if (!t) return {};
+    const Declaration* cls = class_decl_for_type(*t, st, scope, nullptr);
+    bool have = false;
+    AwaitSuspend shape;
+    for (const Declaration* d : class_own_functions(st, cls, "await_suspend")) {
+        const Node* rt = strip_ref_cv_alias(value_category::decl_return_slot(*d));
+        if (!rt) return {};
+        AwaitSuspend k;
+        if (rt->kind == NodeKind::BuiltinType) {
+            if (rt->keyword_id == KeywordId::Void) k.result = SuspendResult::Void;
+            else if (rt->keyword_id == KeywordId::Bool) k.result = SuspendResult::Bool;
+            else return {};
+        } else if (rt->kind == NodeKind::NameRef
+                   || rt->kind == NodeKind::QualifiedName
+                   || rt->kind == NodeKind::TemplateId) {
+            k.result = SuspendResult::Handle;
+        } else {
+            return {};
+        }
+        if (const Node* params = function_param_list(*d)) {
+            std::vector<const Node*> ps = param_decls(*params);
+            const Node* pt = ps.size() == 1 && !ps[0]->children.empty()
+                ? strip_ref_cv_alias(ps[0]->children[0].get()) : nullptr;
+            const Node* args = pt && pt->kind == NodeKind::TemplateId
+                && pt->children.size() >= 2 ? pt->children[1].get() : nullptr;
+            const bool promise_arg = args && args->children.size() == 1
+                && args->children[0]
+                && !(args->children[0]->kind == NodeKind::BuiltinType
+                     && args->children[0]->keyword_id == KeywordId::Void);
+            if (promise_arg
+                && !class_own_functions(
+                        st, class_decl_for_type(*pt, st, d->owning_scope, nullptr),
+                        "from_address").empty()) {
+                k.handle_class = pt;
+            }
+        }
+        if (have && (k.result != shape.result
+                     || (k.handle_class == nullptr) != (shape.handle_class == nullptr))) {
+            return {};
+        }
+        shape = k;
+        have = true;
+    }
+    return shape;
+}
+
+// [expr.await]/3.3 — `o` is `operator co_await` applied to `a` when
+// overload resolution over the operator functions for the argument `a`
+// finds a viable one, and `a` otherwise. The candidates read here are
+// the ones whose viability needs no conversion: the one member `operator
+// co_await()` the class `C` of `a` declares, else the one non-member
+// `operator co_await(C)` that ordinary lookup from the coroutine, the
+// class's own namespace or its hidden friends (the ADL set) find. A
+// template, ref-qualified member overloads, a base-class parameter or
+// more than one viable non-member decides nothing, and `a` stays the
+// awaiter; a non-member is not weighed against a member. On a selection
+// the awaiter's type becomes the operator's declared return type.
+NodePtr apply_operator_co_await(SymbolTable& st, NodePtr a,
+                                NodePtr& awaiter_type, const Node& src) {
+    const Node* at = strip_ref_cv(awaiter_type.get());
+    if (!at || !a) return a;
+    const Declaration* cls = class_decl_for_type(*at, st, coro_user_body_scope,
+                                                 nullptr);
+    if (!cls) return a;
+    static constexpr std::string_view kName = "operator co_await";
+    // Is `d`'s one parameter of the class of `a`?
+    auto takes_class = [&](const Declaration& d) {
+        const Node* params = function_param_list(d);
+        if (!params) return false;
+        std::vector<const Node*> ps = param_decls(*params);
+        if (ps.size() != 1 || ps[0]->children.empty() || !ps[0]->children[0])
+            return false;
+        const Node* pt = strip_ref_cv(ps[0]->children[0].get());
+        return pt && class_decl_for_type(*pt, st, d.owning_scope, nullptr) == cls;
+    };
+    std::vector<const Declaration*> members;
+    std::vector<const Declaration*> free_fns;
+    for (const Declaration* d : class_own_functions(st, cls, kName)) {
+        if (d->is_template) return a;
+        const Node* params = function_param_list(*d);
+        if (params && param_decls(*params).empty()) members.push_back(d);
+    }
+    if (members.empty()) {
+        std::vector<const Declaration*> seen;
+        auto consider = [&](const Declaration* d) {
+            if (!d || d->kind != DeclKind::Function || d->is_template) return;
+            for (const Declaration* s : seen) if (s == d) return;
+            seen.push_back(d);
+            if (takes_class(*d)) free_fns.push_back(d);
+        };
+        LookupRequest req;
+        req.path.push_back(kName);
+        req.from_scope = const_cast<Scope*>(coro_user_body_scope);
+        if (req.from_scope) {
+            for (const Declaration* d : lookup(st, req).candidates) consider(d);
+        }
+        if (cls->owning_scope) {
+            if (const auto* hits = cls->owning_scope->find_direct(kName)) {
+                for (const Declaration* d : *hits) consider(d);
+            }
+        }
+        // A friend DEFINED in the class (a hidden friend) is found only
+        // by ADL on it ([basic.lookup.argdep]/4).
+        for (const Declaration* d : cls->hidden_friends) {
+            if (d && d->name == kName) consider(d);
+        }
+    }
+    const Declaration* pick = nullptr;
+    NodePtr o;
+    if (members.size() == 1 && free_fns.empty()) {
+        pick = members[0];
+        auto callee = make_member_access(std::move(a), kName, src);
+        callee->children[1]->resolved_decl = const_cast<Declaration*>(pick);
+        o = make_call(std::move(callee), {}, src);
+    } else if (members.empty() && free_fns.size() == 1) {
+        pick = free_fns[0];
+        auto callee = make_name_ref(kName, src);
+        callee->resolved_decl = const_cast<Declaration*>(pick);
+        std::vector<NodePtr> args;
+        args.push_back(std::move(a));
+        o = make_call(std::move(callee), std::move(args), src);
+    } else {
+        return a;
+    }
+    const Node* rt = declared_awaiter_type(value_category::decl_return_slot(*pick));
+    awaiter_type = rt ? deep_copy(*rt) : infer_operand_type(*o, st);
+    return o;
+}
+
+// `T&` over a copy of `t` (stamped: an unstamped ReferenceType is
+// undefined, CLAUDE.md).
+NodePtr make_lvalue_ref_type(const Node& t, const Node& src) {
+    auto ref = make_node(NodeKind::ReferenceType, src);
+    ref->punct_id = PunctuatorId::Amp;
+    ref->children.push_back(deep_copy(t));
+    return ref;
+}
 
 // Build the suspend-protocol statement sequence for ONE `co_yield V` /
 // `co_await E` node, consuming its operand. Returns empty when the
@@ -798,34 +1220,78 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
         if (!yield_spill_field.empty()) {
             return build_spilled_protocol(st, std::move(yield_call),
                                              frame_decl, state_K,
-                                             yield_spill_field, co);
+                                             yield_spill_field, co,
+                                             kStoreSlotNumber,
+                                             yield_suspend);
         }
         return build_suspend_protocol(st, std::move(yield_call),
-                                         frame_decl, state_K, co);
+                                         frame_decl, state_K, co,
+                                         kStoreSlotNumber,
+                                         yield_suspend);
     }
     if (co.kind != NodeKind::CoAwaitExpr) return rep;
 
-    // Try awaiter spilling: infer E's type, splice a fresh
-    // `__awaiter_K` field of that type onto the frame, and
-    // emit the single-evaluation protocol. Falls back to
-    // 3-eval if infer_type can't determine the type (typical
-    // for receivers whose member-call return type the
-    // current infer_type doesn't walk through).
-    if (coro_frame_body_for_spill) {
-        NodePtr inferred = infer_type(*co.children[0], st,
-                                         coro_user_body_scope);
-        if (inferred) {
-            std::string fld_raw = "__awaiter_" + std::to_string(state_K);
-            std::string_view fld = st.intern(fld_raw);
-            if (add_awaiter_field(st, coro_frame_body_for_spill,
-                                    inferred.get(), fld, co)) {
-                rep = build_spilled_protocol(st, std::move(co.children[0]),
-                                                frame_decl, state_K, fld, co);
+    // [expr.await]/3 — the awaiter of an explicit `co_await E`.
+    NodePtr operand = std::move(co.children[0]);
+    // The type of the frame field the awaiter is spilled into, when
+    // known: the awaiter's own type for a prvalue, a reference to it for
+    // a glvalue.
+    NodePtr awaiter_type;
+    // /3.2 — `a` is `p.await_transform(E)` when the search for
+    // `await_transform` in the promise class finds a declaration, and E
+    // otherwise. (Not for `co_yield`, the initial and the final suspend.)
+    if (!class_own_functions(st, coro_promise_cls, "await_transform").empty()) {
+        std::vector<NodePtr> args;
+        args.push_back(std::move(operand));
+        operand = make_call(
+            make_member_access(promise_ref(frame_decl, co),
+                                "await_transform", co),
+            std::move(args), co);
+        // A single non-template declaration's return type; a reference
+        // return makes `a` a glvalue, and the field binds it.
+        std::vector<const Declaration*> fns =
+            class_own_functions(st, coro_promise_cls, "await_transform");
+        if (fns.size() == 1 && !fns[0]->is_template) {
+            if (const Node* rt = declared_awaiter_type(
+                    value_category::decl_return_slot(*fns[0]))) {
+                awaiter_type = deep_copy(*rt);
             }
         }
     }
-    if (rep.empty()) {
-        rep = build_co_await_protocol(st, co, frame_decl, state_K);
+    // /3.4 — `e` is the glvalue `o` itself, or the temporary a prvalue
+    // `o` materializes. A glvalue awaiter (`Aw aw; co_await aw;`) is
+    // therefore never copied: the frame keeps a reference to it, so the
+    // state `await_suspend` leaves in it is what `await_resume` reads.
+    if (!awaiter_type) {
+        awaiter_type = infer_operand_type(*operand, st);
+        if (awaiter_type && awaiter_type->kind != NodeKind::ReferenceType
+            && value_category::is_lvalue_expr_shape(*operand)) {
+            awaiter_type = make_lvalue_ref_type(*awaiter_type, co);
+        }
+    }
+    // /3.3 — `o`: a selected `operator co_await` applied to `a`.
+    operand = apply_operator_co_await(st, std::move(operand), awaiter_type, co);
+    const AwaitSuspend kind =
+        await_suspend_result(st, awaiter_type.get(), coro_user_body_scope);
+
+    // Spill the awaiter into a fresh `__awaiter_K` frame field and emit
+    // the single-evaluation protocol. Falls back to the 3-eval protocol
+    // when the awaiter's type is unknown (typical for receivers whose
+    // member-call return type the current infer_type doesn't walk
+    // through).
+    if (coro_frame_body_for_spill && awaiter_type) {
+        std::string fld_raw = "__awaiter_" + std::to_string(state_K);
+        std::string_view fld = st.intern(fld_raw);
+        if (add_awaiter_field(st, coro_frame_body_for_spill,
+                                awaiter_type.get(), fld, co)) {
+            rep = build_spilled_protocol(st, std::move(operand),
+                                            frame_decl, state_K, fld, co,
+                                            kStoreSlotNumber, kind);
+        }
+    }
+    if (rep.empty() && operand) {
+        rep = build_suspend_protocol(st, std::move(operand), frame_decl,
+                                        state_K, co, kStoreSlotNumber, kind);
     }
     return rep;
 }
@@ -1070,6 +1536,26 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (!node.children[i]) continue;
         Node& c = *node.children[i];
+        // #2621 — a label is transparent: `lbl: S` is `lbl: ; S`. A
+        // labelled statement carrying a suspend point is split into the
+        // label (now on an empty block) and `S` behind it in this list,
+        // where `S` is flattened like any other statement. Left labelled,
+        // `S` — a loop, an `if`, a block, the protocol of a bare
+        // `co_yield` — would be flattened one level BELOW the label, out
+        // of reach of the resume dispatcher's walk-up `goto`. Only in a
+        // statement list, for the positional-slot reason of the
+        // bare-Block splice below; a labelled branch or loop body is
+        // spliced into a list by its own flattener and met here then.
+        if (node.kind == NodeKind::Block && c.kind == NodeKind::LabelStmt
+            && c.children.size() >= 2 && c.children[1]
+            && body_has_co(*c.children[1])) {
+            NodePtr labelled = std::move(c.children[1]);
+            c.children[1] = make_block(c);
+            node.children.insert(node.children.begin()
+                                     + static_cast<std::ptrdiff_t>(i) + 1,
+                                 std::move(labelled));
+            continue;   // the next iteration flattens `S`
+        }
         if (c.kind == NodeKind::IfStmt && body_has_co(c)) {
             std::vector<NodePtr> rep = flatten_if_with_co(st, c);
             if (!rep.empty()) {
@@ -1820,6 +2306,116 @@ void rewrite_local_refs(Node& node,
     }
 }
 
+// #2613 — which spilled locals are ALIVE is not a static fact of the
+// flattened body where an exception escapes it or where
+// `coroutine_handle::destroy()` destroys the coroutine at a suspend
+// point ([dcl.fct.def.coroutine]/12: the automatic objects in scope
+// there are destroyed, in reverse order of construction). So each
+// spilled local that may have a destructor gets a frame flag
+// `int __alive_<member> = 0;`, set by the store that constructs it in its
+// member (`spill_locals`) and cleared by each of its lifetime ends
+// (`mark_local_lifetime_ends`); the resume function's unwind entry
+// (`build_resume_body`, state `coroutine_frame::kStateUnwind`) destroys
+// the flagged ones in reverse declaration order — the construction order
+// of locals alive together, since each one's scope encloses the next one's
+// declaration. A reference, scalar, pointer or array local has no flag:
+// its lifetime end destroys nothing (lower_stmt.cpp). Returns the
+// flagged members in declaration order.
+std::vector<std::string_view> add_liveness_flags(
+        SymbolTable& st, Node& user_body, const std::vector<SpilledLocal>& spilled,
+        Node* frame_body, Scope* frame_scope, Declaration* frame_decl) {
+    std::vector<std::string_view> flagged;
+    if (!frame_body) return flagged;
+    std::unordered_map<std::string_view, std::string_view> flag_of;
+    for (const SpilledLocal& s : spilled) {
+        const Node* member = nullptr;
+        for (const NodePtr& m : frame_body->children)
+            if (m && m->kind == NodeKind::VarDecl && m->children.size() >= 2
+                && m->children[1] && m->children[1]->text == s.field_name) {
+                member = m.get();
+                break;
+            }
+        if (!member || !member->children[0]) continue;
+        const Node& t = *member->children[0];
+        if (t.kind == NodeKind::ReferenceType || t.kind == NodeKind::PointerType
+            || t.kind == NodeKind::MemberPointerType || t.kind == NodeKind::ArrayType
+            || (t.kind == NodeKind::BuiltinType && t.keyword_id != KeywordId::Auto))
+            continue;
+        std::string_view flag = st.intern("__alive_" + std::string(s.field_name));
+        auto vd = make_node(NodeKind::VarDecl, *member);
+        auto int_t = make_node(NodeKind::BuiltinType, *member);
+        int_t->keyword_id = KeywordId::Int;
+        vd->children.push_back(std::move(int_t));
+        vd->children.push_back(make_name_ref(flag, *member));
+        vd->children.push_back(make_state_value(0, *member));
+        Node& vd_ref = *vd;
+        frame_body->children.push_back(std::move(vd));
+        if (frame_scope)
+            st.make_declaration(flag, DeclKind::Variable, frame_scope, &vd_ref)
+                ->location = member->start_loc;
+        flag_of[s.field_name] = flag;
+        flagged.push_back(s.field_name);
+    }
+    if (flagged.empty()) return flagged;
+    // `__frame-><member>`: the member the statement constructs or ends.
+    auto member_named = [](const Node* e) -> std::string_view {
+        if (!e || e->kind != NodeKind::MemberAccess || e->punct_id != PunctuatorId::Arrow
+            || e->children.size() < 2 || !e->children[1])
+            return {};
+        return e->children[1]->text;
+    };
+    auto flag_store = [&](std::string_view flag, int v, const Node& src) {
+        auto assign = make_node(NodeKind::BinaryOp, src);
+        assign->punct_id = PunctuatorId::Assign;
+        assign->children.push_back(make_arrow_access(frame_ref(frame_decl, src), flag, src));
+        assign->children.push_back(make_state_value(v, src));
+        return make_expr_stmt(std::move(assign), src);
+    };
+    std::function<void(Node&)> walk = [&](Node& n) {
+        switch (n.kind) {
+            case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+            case NodeKind::DtorDef: case NodeKind::ClassDecl:
+                return;
+            default:
+                break;
+        }
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            NodePtr& c = n.children[i];
+            if (!c) continue;
+            std::string_view member;
+            int v = 0;
+            if (c->kind == NodeKind::ExprStmt && c->ends_spilled_local
+                && c->children.size() == 1) {
+                member = member_named(c->children[0].get());
+            } else if (c->kind == NodeKind::ExprStmt && c->children.size() == 1
+                       && c->children[0] && c->children[0]->is_init_assign
+                       && c->children[0]->children.size() == 2
+                       && c->children[0]->children[1]
+                       && c->children[0]->children[1]->kind == NodeKind::VarDecl) {
+                member = member_named(c->children[0]->children[0].get());
+                v = 1;
+            } else {
+                walk(*c);
+                continue;
+            }
+            auto f = flag_of.find(member);
+            if (f == flag_of.end()) continue;
+            NodePtr store = flag_store(f->second, v, *c);
+            if (n.kind == NodeKind::Block) {
+                n.children.insert(n.children.begin() + static_cast<std::ptrdiff_t>(++i),
+                                  std::move(store));
+            } else {
+                auto block = make_block(*c);
+                block->children.push_back(std::move(c));
+                block->children.push_back(std::move(store));
+                c = std::move(block);
+            }
+        }
+    };
+    walk(user_body);
+    return flagged;
+}
+
 // Walk `node` collecting every VarDecl AST node. The post-flatten
 // resume function's body holds these, but their Declarations were
 // registered by scope-builder in the ORIGINAL function's scope
@@ -1910,6 +2506,74 @@ void rewrite_param_refs(SymbolTable& st, Node& node,
         }
         rewrite_param_refs(st, c, ramp_params, frame_param);
     }
+}
+
+// #738 — a call through a class object the coroutine owns: `f(i)` with
+// `F f` a parameter, or `t(4)` with `t` a local, is pinned by the
+// resolver ON ITS NAME to the class's `operator()` ([over.call.object]),
+// so the name no longer says which variable it is — the lowering finds
+// it by name lookup at the call (lower_call.cpp
+// `find_unqualified_receiver`). In the resume function that variable is
+// a frame member: the name is either not declared there (a parameter:
+// the call lost its object) or declares the unconstructed stand-in
+// `expose_user_locals` gives a local. So before the body moves, each
+// such call is spelled the way `f.operator()(i)` resolves —
+// `(MemberAccess . (NameRef f -> f) (NameRef operator() -> op))` — by
+// the same lookup the lowering does, run at the call's scope; the
+// parameter / local rewrites then turn `f` into its frame member like
+// any other use. Only a variable of this function (its parameters and
+// block-scope locals) is touched.
+void spell_object_calls_as_member_calls(SymbolTable& st, Node& n, Scope* scope,
+                                        const Scope* func_scope) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    if (Scope* own = st.scope_for(&n)) scope = own;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef && scope) {
+        Node& callee = *n.children[0];
+        const Declaration* op = callee.resolved_decl;
+        // `operator()`, or an instance of a member template of it
+        // (`operator()<int>`, a generic lambda's) — only a member
+        // function can have that name.
+        std::string_view op_name = op ? std::string_view(op->name) : std::string_view{};
+        if (const auto colons = op_name.rfind("::"); colons != std::string_view::npos)
+            op_name = op_name.substr(colons + 2);
+        if (op && op->kind == DeclKind::Function
+            && op_name.substr(0, 10) == "operator()") {
+            LookupRequest req;
+            req.path = {callee.text};
+            req.from_scope = scope;
+            req.kind = LookupKind::Ordinary;
+            req.tu = callee.tu_index;
+            const LookupResult res = lookup_visible_at(st, req, callee.tu_order);
+            const Declaration* var = nullptr;
+            for (const Declaration* d : res.candidates)
+                if (d && d->kind == DeclKind::Variable) { var = d; break; }
+            bool own = false;
+            for (const Scope* s = var ? var->owning_scope : nullptr; s; s = s->parent) {
+                if (s == func_scope) { own = true; break; }
+                if (s->kind != ScopeKind::Block) break;
+            }
+            if (own) {
+                NodePtr object = std::move(n.children[0]);
+                object->resolved_decl = var;
+                auto member = make_name_ref("operator()", *object);
+                member->resolved_decl = op;
+                auto access = make_node(NodeKind::MemberAccess, *object);
+                access->punct_id = PunctuatorId::Dot;
+                access->children.push_back(std::move(object));
+                access->children.push_back(std::move(member));
+                n.children[0] = std::move(access);
+            }
+        }
+    }
+    for (auto& c : n.children)
+        if (c) spell_object_calls_as_member_calls(st, *c, scope, func_scope);
 }
 
 // Resolve the promise class's Declaration from the function's
@@ -2006,10 +2670,46 @@ Scope* frame_class_scope(Scope* parent_scope, std::string_view class_name) {
 // `synth_coroutine_frames` (pre-scope) and `process_funcdef` (post-
 // resolve) derive it independently and MUST agree — the second finds
 // what the first spliced purely by name.
+//
+// #738 — a function-template INSTANCE is named by its registry key
+// (`tg<int>`, `tg<const char*>`), which is no identifier: such a name is
+// spelled with every character outside [A-Za-z0-9] as `_` and two hex
+// digits (`tg_3cint_3e`). One-to-one, so two instances never share a
+// frame class; a plain name stays as written.
 std::string coro_synth_key(std::string_view owner_class,
                              std::string_view fn_name) {
-    if (owner_class.empty()) return std::string(fn_name);
-    return std::string(owner_class) + "_" + std::string(fn_name);
+    std::string fn;
+    const bool plain = std::all_of(fn_name.begin(), fn_name.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    });
+    if (plain) {
+        fn = std::string(fn_name);
+    } else {
+        static const char hex[] = "0123456789abcdef";
+        for (char c : fn_name) {
+            const auto u = static_cast<unsigned char>(c);
+            if (std::isalnum(u)) { fn += c; continue; }
+            fn += '_';
+            fn += hex[u >> 4];
+            fn += hex[u & 15];
+        }
+    }
+    if (owner_class.empty()) return fn;
+    return std::string(owner_class) + "_" + fn;
+}
+
+// The name a coroutine FuncDef's frame class and resume function are
+// keyed on: its NameRef's text, or `operator()` for a call operator — a
+// coroutine lambda's closure (#738). Empty for any other name (an
+// out-of-line `A::f`, another operator): such a coroutine is not lowered.
+std::string_view coroutine_name_of(const Node& fd) {
+    if (fd.children.size() < 2 || !fd.children[1]) return {};
+    const Node& name = *fd.children[1];
+    if (name.kind == NodeKind::NameRef) return name.text;
+    if (name.kind == NodeKind::OperatorName
+        && simple_operator_name_text(name) == "operator()")
+        return "operator()";
+    return {};
 }
 
 // The enclosing class name for a member function's scope, empty for a
@@ -2113,7 +2813,11 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             int initial_state, int final_state,
                             int max_state,
                             std::string_view init_spill_field,
-                            std::string_view final_spill_field) {
+                            std::string_view final_spill_field,
+                            const std::vector<std::string_view>& unwind_fields,
+                            const std::vector<std::string_view>& param_fields,
+                            const AwaitSuspend& init_kind,
+                            const AwaitSuspend& final_kind) {
     auto out = make_block(src);
 
     // `if (__frame->state == -1) return;` — resuming a coroutine
@@ -2129,6 +2833,75 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         auto if_stmt = make_node(NodeKind::IfStmt, src);
         if_stmt->children.push_back(std::move(cmp));
         if_stmt->children.push_back(make_return_stmt(nullptr, src));
+        out->children.push_back(std::move(if_stmt));
+    }
+
+    // #2613 — the unwind entry: `if (__frame->state == -2 ||
+    // __frame->state == -3) { if (__frame->__alive_m) { <m ends>; } …
+    // if (__frame->state == -3) { <promise ends>; <parameter copies
+    // end>; } return; }`, the flagged locals (`add_liveness_flags`) in
+    // reverse declaration order. The interpreter enters it with -2 for an
+    // exception escaping the body, ahead of `unhandled_exception()`
+    // (cps_interp.cpp `__cpplet_coro_resume`), and with -3 for
+    // `coroutine_handle::destroy()` (`__cpplet_coro_destroy`), which
+    // destroys the whole coroutine state: then the promise and the
+    // parameter copies, in reverse order, end after the locals (#2688,
+    // [dcl.fct.def.coroutine]/11 and /13: the copies' lifetime ends
+    // right after the promise's). At the final suspend point no local is
+    // alive, so only the second half runs.
+    {
+        auto state_is = [&](long long v) {
+            auto cmp = make_node(NodeKind::BinaryOp, src);
+            cmp->punct_id = PunctuatorId::Equal;
+            cmp->children.push_back(
+                make_arrow_access(frame_ref(frame_param, src), "state", src));
+            cmp->children.push_back(make_state_value(static_cast<int>(v), src));
+            return cmp;
+        };
+        auto cmp = make_node(NodeKind::BinaryOp, src);
+        cmp->punct_id = PunctuatorId::LogicalOr;
+        cmp->children.push_back(state_is(coroutine_frame::kStateUnwind));
+        cmp->children.push_back(state_is(coroutine_frame::kStateDestroy));
+        auto body = make_block(src);
+        for (auto it = unwind_fields.rbegin(); it != unwind_fields.rend(); ++it) {
+            std::string_view flag = st.intern("__alive_" + std::string(*it));
+            auto alive = make_arrow_access(frame_ref(frame_param, src), flag, src);
+            auto end = make_node(NodeKind::ExprStmt, src);
+            end->ends_spilled_local = true;
+            end->children.push_back(make_arrow_access(frame_ref(frame_param, src), *it, src));
+            auto clear = make_node(NodeKind::BinaryOp, src);
+            clear->punct_id = PunctuatorId::Assign;
+            clear->children.push_back(make_arrow_access(frame_ref(frame_param, src), flag, src));
+            clear->children.push_back(make_state_value(0, src));
+            auto then = make_block(src);
+            then->children.push_back(std::move(end));
+            then->children.push_back(make_expr_stmt(std::move(clear), src));
+            auto if_alive = make_node(NodeKind::IfStmt, src);
+            if_alive->children.push_back(std::move(alive));
+            if_alive->children.push_back(std::move(then));
+            body->children.push_back(std::move(if_alive));
+        }
+        {
+            auto state_end = make_block(src);
+            auto end_member = [&](std::string_view member) {
+                auto end = make_node(NodeKind::ExprStmt, src);
+                end->ends_spilled_local = true;
+                end->children.push_back(
+                    make_arrow_access(frame_ref(frame_param, src), member, src));
+                state_end->children.push_back(std::move(end));
+            };
+            end_member("promise");
+            for (auto it = param_fields.rbegin(); it != param_fields.rend(); ++it)
+                end_member(*it);
+            auto if_destroy = make_node(NodeKind::IfStmt, src);
+            if_destroy->children.push_back(state_is(coroutine_frame::kStateDestroy));
+            if_destroy->children.push_back(std::move(state_end));
+            body->children.push_back(std::move(if_destroy));
+        }
+        body->children.push_back(make_return_stmt(nullptr, src));
+        auto if_stmt = make_node(NodeKind::IfStmt, src);
+        if_stmt->children.push_back(std::move(cmp));
+        if_stmt->children.push_back(std::move(body));
         out->children.push_back(std::move(if_stmt));
     }
 
@@ -2164,7 +2937,8 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         if (!init_spill_field.empty()) {
             init_proto = build_spilled_protocol(st, std::move(init_call),
                                                    frame_param, initial_state,
-                                                   init_spill_field, src);
+                                                   init_spill_field, src,
+                                                   kStoreSlotNumber, init_kind);
         } else {
             init_proto = build_suspend_protocol(st, std::move(init_call),
                                                    frame_param,
@@ -2217,7 +2991,8 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
             fin_proto = build_spilled_protocol(st, std::move(fin_call),
                                                   frame_param, final_state,
                                                   final_spill_field, src,
-                                                  /*stored_state=*/-1);
+                                                  /*stored_state=*/-1,
+                                                  final_kind);
         } else {
             fin_proto = build_suspend_protocol(st, std::move(fin_call),
                                                   frame_param,
@@ -2230,9 +3005,87 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
     return out;
 }
 
+// #2626 — [dcl.fct.def.coroutine]/5: the promise is initialised by
+// `promise_type(q1, …, qn)` — `*this` first for an implicit object
+// member function, then an lvalue naming each parameter's copy — when
+// overload resolution over that argument list finds a VIABLE
+// CONSTRUCTOR, and by `promise_type()` otherwise. True when the
+// constructor form applies; the caller then has the ramp build the
+// promise in the frame (`build_ramp_body` step 2c) instead of the
+// frame's default constructor. The probe is the `__is_constructible`
+// one over the arguments' types (`T&` / `const T&` for an lvalue of `T`),
+// i.e. "is `promise_type promise(q1, …, qn);` well-formed" — which is
+// what clang and g++ ask: an AGGREGATE promise whose members take the
+// copies is initialised from them by parenthesized aggregate
+// initialization ([dcl.init.general]/16.6.2.2; clang 18 and g++ 13 give
+// `struct P { int cur = -1; … }` with `g(int n)` the value `n`). Not
+// handled (the default constructor, as before): an unnamed parameter (it
+// has no copy in the frame yet), an array or function parameter, and an
+// undecided probe.
+bool promise_takes_parameter_copies(SymbolTable& st, const Node& fd,
+                                    const Declaration& fn_decl,
+                                    Scope* func_scope,
+                                    const Node& promise_type,
+                                    bool member_coro, bool& with_this) {
+    with_this = false;
+    if (fd.children.size() < 3 || !fd.children[2]
+        || fd.children[2]->kind != NodeKind::ParamList)
+        return false;
+    const Node& params = *fd.children[2];
+    std::vector<NodePtr> owned;
+    auto lvalue_of = [&](NodePtr t) {
+        auto ref = make_node(NodeKind::ReferenceType, fd);
+        ref->punct_id = PunctuatorId::Amp;
+        ref->children.push_back(std::move(t));
+        owned.push_back(std::move(ref));
+    };
+    const bool explicit_object = !params.children.empty() && params.children[0]
+        && params.children[0]->kind == NodeKind::ParamDecl
+        && params.children[0]->keyword_id == KeywordId::This;
+    if (member_coro && !fn_decl.is_static_member && !explicit_object) {
+        Declaration* owner = func_scope->parent ? func_scope->parent->owning_decl
+                                                : nullptr;
+        if (!owner) return false;
+        with_this = true;
+        auto cls = make_name_ref(owner->name, fd);
+        cls->resolved_decl = owner;
+        if (fn_decl.is_const_method) {
+            auto q = make_node(NodeKind::QualifiedType, fd);
+            q->keyword_id = KeywordId::Const;
+            q->children.push_back(std::move(cls));
+            cls = std::move(q);
+        }
+        lvalue_of(std::move(cls));
+    }
+    for (const NodePtr& p : params.children) {
+        if (!p || p->kind != NodeKind::ParamDecl) continue;
+        if (p->children.size() < 2 || !p->children[0] || !p->children[1]
+            || p->children[1]->kind != NodeKind::NameRef || p->is_pack)
+            return false;
+        const Node* t = p->children[0].get();
+        if (t->kind == NodeKind::ReferenceType) {
+            if (t->children.empty() || !t->children[0]) return false;
+            t = t->children[0].get();
+        }
+        if (t->kind == NodeKind::ArrayType || t->kind == NodeKind::FunctionType)
+            return false;
+        lvalue_of(deep_copy(*t));
+    }
+    if (owned.empty()) return false;   // `promise_type()` either way
+    std::vector<const Node*> arg_types;
+    for (const NodePtr& t : owned) arg_types.push_back(t.get());
+    bool undecided = false;
+    const bool viable = can_construct_type(promise_type, arg_types, st, func_scope,
+                                           /*require_trivial=*/false,
+                                           /*require_nothrow=*/false,
+                                           /*copy_init=*/false, &undecided);
+    return viable && !undecided;
+}
+
 // Build the ramp body for the original FuncDef. The ramp:
 //   __CoroFrame_<fn>* __frame = new __CoroFrame_<fn>;
 //   __frame->state = 0;
+//   [#2626: __frame->promise = <promise_type __promise(*this?, copies…)>;]
 //   __cpplet_set_current_frame(__frame);
 //   R __ret = __frame->promise.get_return_object();
 //   __<fn>_resume(__frame);
@@ -2240,7 +3093,9 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
 NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
                           std::string_view frame_class_name,
                           std::string_view resume_fn_name,
-                          bool member_coro) {
+                          bool member_coro,
+                          const Node* promise_ctor_type,
+                          bool promise_ctor_this) {
     const Node& src = fd;
     auto out = make_block(src);
 
@@ -2348,6 +3203,42 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
         }
     }
 
+    // 2c. #2626 — [dcl.fct.def.coroutine]/5: the promise constructed
+    //     from `*this` and the parameter copies, when
+    //     `promise_takes_parameter_copies` found a viable constructor:
+    //       __frame->promise = <P __promise(*this, __frame->arg_p…)>;
+    //     A constructing store whose right operand is the declaration
+    //     (the spilled-local form, `lower_init_store`): the declaration
+    //     picks the constructor and builds the object IN the member,
+    //     which the frame then leaves alone (`is_init_assign` on the
+    //     member, `process_funcdef`).
+    if (promise_ctor_type) {
+        auto paren = make_node(NodeKind::ParenGroup, src);
+        auto args = make_arg_list(src);
+        if (promise_ctor_this) {
+            auto deref = make_node(NodeKind::UnaryOp, src);
+            deref->punct_id = PunctuatorId::Star;
+            deref->children.push_back(make_node(NodeKind::ThisExpr, src));
+            args->children.push_back(std::move(deref));
+        }
+        for (const NodePtr& p : fd.children[2]->children) {
+            if (!p || p->kind != NodeKind::ParamDecl) continue;
+            std::string fld_raw = "arg_" + std::string(p->children[1]->text);
+            args->children.push_back(make_arrow_access(
+                frame_ref(ramp_frame, src), st.intern(fld_raw), src));
+        }
+        paren->children.push_back(std::move(args));
+        auto decl = make_var_decl(deep_copy(*promise_ctor_type),
+                                  st.intern("__promise"), std::move(paren), src);
+        register_local(st, func_scope, st.intern("__promise"), *decl);
+        auto assign = make_node(NodeKind::BinaryOp, src);
+        assign->punct_id = PunctuatorId::Assign;
+        assign->is_init_assign = true;
+        assign->children.push_back(promise_ref(ramp_frame, src));
+        assign->children.push_back(std::move(decl));
+        out->children.push_back(make_expr_stmt(std::move(assign), src));
+    }
+
     // 3. __cpplet_set_current_frame(__frame);
     {
         std::vector<NodePtr> args;
@@ -2395,14 +3286,19 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
     return out;
 }
 
-void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
+// `synth_key`, when given, names the frame class and resume function
+// instead of the key `coro_synth_key` derives from the function's name
+// (#738: two overloaded function templates can have instances of one
+// name, `over<int>`).
+void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
+                     std::string_view given_key = {}) {
     if (fd.children.size() < 4) return;
     Scope* func_scope = st.scope_for(&fd);
     if (!func_scope || !func_scope->parent) return;
     Declaration* fn_decl = nullptr;
-    if (fd.children[1]->kind == NodeKind::NameRef) {
-        if (auto* hits = func_scope->parent->find_direct(
-                fd.children[1]->text)) {
+    const std::string_view fn_name = coroutine_name_of(fd);
+    if (!fn_name.empty()) {
+        if (auto* hits = func_scope->parent->find_direct(fn_name)) {
             for (Declaration* d : *hits) {
                 if (d->ast_node == &fd) { fn_decl = d; break; }
             }
@@ -2417,12 +3313,12 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
                           "(needed to lower the body)");
         return;
     }
-    if (fd.children[1]->kind != NodeKind::NameRef) return;
 
     // Names from the synth-frames pre-scope pass.
     std::string_view owner_class = owner_class_of(func_scope);
-    std::string synth_key = coro_synth_key(owner_class,
-                                             fd.children[1]->text);
+    std::string synth_key = given_key.empty()
+        ? coro_synth_key(owner_class, fn_name)
+        : std::string(given_key);
     std::string_view frame_class_name =
         st.intern("__CoroFrame_" + synth_key);
     std::string_view resume_fn_name = st.intern("__" + synth_key + "_resume");
@@ -2462,12 +3358,17 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     std::string_view init_spill_field;
     std::string_view final_spill_field;
     std::string_view yield_spill_field_local;
+    AwaitSuspend init_kind;
+    AwaitSuspend final_kind;
+    AwaitSuspend yield_kind;
+    const Scope* promise_scope = class_member_scope(st, promise_cls);
     if (promise_cls && frame_body) {
         if (const Node* rt = promise_method_return_type(promise_cls,
                                                           "initial_suspend")) {
             std::string_view fld = st.intern("__awaiter_init");
             if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 init_spill_field = fld;
+                init_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
         if (const Node* rt = promise_method_return_type(promise_cls,
@@ -2475,6 +3376,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
             std::string_view fld = st.intern("__awaiter_final");
             if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 final_spill_field = fld;
+                final_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
         if (const Node* rt = promise_method_return_type(promise_cls,
@@ -2482,14 +3384,18 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
             std::string_view fld = st.intern("__awaiter_yield");
             if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 yield_spill_field_local = fld;
+                yield_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
     }
     yield_spill_field = yield_spill_field_local;
+    yield_suspend = yield_kind;
+    coro_promise_cls = promise_cls;
     // Expose the frame's ClassBody so the walker can splice new
     // `__awaiter_K` fields for user-level `co_await E` spilling.
     coro_frame_body_for_spill = frame_body;
     coro_user_body_scope = func_scope;
+    coro_resume_scope = resume_scope;
 
     // Rewrite co_* in the user body, with frame_param as the frame.
     // State numbering: 1 reserved for initial_suspend, 2..M for
@@ -2497,6 +3403,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     // first, claim 1 for initial_suspend, walk the body so it claims
     // 2..M, then claim M+1 for final_suspend.
     NodePtr user_body = std::move(fd.children[3]);
+    spell_object_calls_as_member_calls(st, *user_body, func_scope, func_scope);
     co_await_counter = 0;
     int initial_state = ++co_await_counter;   // 1
     // Tier 4 — flatten control-flow that carries suspends. Each
@@ -2507,10 +3414,14 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     // walks UP — it never descends into nested blocks).
     move_implicitly_movable_co_return_operands(st, *user_body, func_scope);
     lifetime_end_at_jump.clear();
+    goto_targets = {};
+    collect_goto_targets(*user_body);
     {
         std::vector<LifetimeFrame> frames;
         mark_local_lifetime_ends(*user_body, frames, func_scope);
     }
+    end_lifetimes_at_gotos(*user_body);
+    goto_targets = {};
     flatten_label_counter = 0;
     flatten_co_control_flow(st, *user_body);
     // Generic local spilling: any VarDecl now at user_body's top
@@ -2530,11 +3441,17 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     // locals it leaves (`goto_ending_lifetimes`), naming them — route
     // those names through the frame too (idempotent on the rest).
     if (frame_body) rewrite_local_refs(*user_body, spilled, frame_param);
+    const std::vector<std::string_view> unwind_fields = add_liveness_flags(
+        st, *user_body, spilled, frame_body,
+        frame_class_scope(func_scope->parent, frame_class_name), frame_param);
     int final_state = ++co_await_counter;
     int max_state = co_await_counter;
     yield_spill_field = {};
+    yield_suspend = AwaitSuspend{};
+    coro_promise_cls = nullptr;
     coro_frame_body_for_spill = nullptr;
     coro_user_body_scope = nullptr;
+    coro_resume_scope = nullptr;
 
     // Collect the ramp's parameter Declarations. Body references
     // through these get rerouted to `__frame->arg_<name>` so the
@@ -2559,6 +3476,16 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
         }
     }
     rewrite_param_refs(st, *user_body, ramp_params, frame_param);
+    // Their frame copies, which `destroy()` ends (#2688). A reference
+    // parameter's copy is a reference ([dcl.fct.def.coroutine]/13): it
+    // ends nothing.
+    std::vector<std::string_view> param_fields;
+    for (const Declaration* d : ramp_params) {
+        const Node* pt = d->ast_node && !d->ast_node->children.empty()
+                             ? d->ast_node->children[0].get() : nullptr;
+        if (pt && pt->kind == NodeKind::ReferenceType) continue;
+        param_fields.push_back(st.intern("arg_" + std::string(d->name)));
+    }
 
     // The user body's VarDecls have Declarations in the ORIGINAL
     // function's scope hierarchy. Mirror them into resume_scope
@@ -2576,17 +3503,171 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
                                                  initial_state, final_state,
                                                  max_state,
                                                  init_spill_field,
-                                                 final_spill_field);
+                                                 final_spill_field,
+                                                 unwind_fields,
+                                                 param_fields,
+                                                 init_kind, final_kind);
     st.bind_node_scope(resume_fd.children[3].get(), resume_scope);
 
     // Original FuncDef body becomes the ramp; same scope-binding
     // hygiene as above.
+    // #2626 — the promise built from the parameter copies when a
+    // constructor takes them: the frame's `promise` member (slot
+    // `kPromise`, `build_frame_class`) is then constructed by the ramp's
+    // store, not by the frame's default constructor.
+    const Node* promise_ctor_type = nullptr;
+    bool promise_ctor_this = false;
+    if (frame_body && frame_body->children.size() > coroutine_frame::kPromise) {
+        Node* pm = frame_body->children[coroutine_frame::kPromise].get();
+        if (pm && pm->kind == NodeKind::VarDecl && pm->children.size() >= 2
+            && pm->children[0] && pm->children[1]
+            && pm->children[1]->text == "promise"
+            && promise_takes_parameter_copies(st, fd, *fn_decl, func_scope,
+                                              *pm->children[0],
+                                              !owner_class.empty(),
+                                              promise_ctor_this)) {
+            pm->is_init_assign = true;
+            promise_ctor_type = pm->children[0].get();
+        }
+    }
     fd.children[3] = build_ramp_body(st, fd, func_scope,
                                        frame_class_name, resume_fn_name,
-                                       !owner_class.empty());
+                                       !owner_class.empty(),
+                                       promise_ctor_type, promise_ctor_this);
     st.bind_node_scope(fd.children[3].get(), func_scope);
 
     fn_decl->is_coroutine = false;  // rewrite consumed it
+}
+
+NodePtr build_frame_class(SymbolTable& st, const Node& fd,
+                            std::string_view class_name,
+                            const Node& return_type,
+                            std::string_view owner_class);
+NodePtr build_resume_fn(const Node& fd, std::string_view fn_name,
+                          std::string_view frame_class_name);
+
+// #738 — a coroutine FUNCTION TEMPLATE. `synth_coroutine_frames` runs
+// before any instance exists and leaves a TemplateDecl alone (its
+// parameter types are dependent), and the walk above sees only the main
+// tree, so an instance's body kept its `co_yield` / `co_await` /
+// `co_return` (a Placeholder at run time). Each instance of a free
+// function template whose body is a coroutine gets here what the
+// pre-scope pass gives an ordinary coroutine: a frame class and a resume
+// function built from the instance's own (substituted) signature, named
+// from its key (`coro_synth_key`), registered in the scope the instance's
+// declaration lives in (`register_declaration`) and spliced into the
+// translation unit right after the template, so the lowerer collects them
+// as ordinary definitions; then `process_funcdef` lowers the instance as
+// it lowers any coroutine. Not handled yet: a member function template of
+// a class (its resume function must be a member of that class), a
+// coroutine lambda, a function template whose instance has no name node.
+void lower_coroutine_template_instances(SymbolTable& st, Node& root,
+                                        Diagnostics& diag) {
+    const InstanceRegistry* registry = st.instance_registry();
+    if (!registry) return;
+    // Where the translation unit holds each function template, in tree
+    // order: the frame class and resume function of an instance go right
+    // after it, in the same namespace body, so they are named like any
+    // declaration there. Built on the first coroutine instance.
+    struct Held { const Node* pattern; Node* body; std::size_t index; };
+    std::vector<Held> held;
+    bool indexed = false;
+    std::function<void(Node&)> index = [&](Node& n) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            Node* c = n.children[i].get();
+            if (!c) continue;
+            if (c->kind == NodeKind::TemplateDecl && !c->children.empty()
+                && c->children.back()
+                && c->children.back()->kind == NodeKind::FuncDef) {
+                held.push_back({c->children.back().get(), &n, i});
+            } else if (c->kind == NodeKind::NamespaceDecl) {
+                for (auto& nc : c->children)
+                    if (nc && nc->kind == NodeKind::NamespaceBody) index(*nc);
+            }
+        }
+    };
+    // Splices made per holder, so an index taken before them still lands
+    // after its template.
+    std::unordered_map<Node*, std::vector<std::pair<std::size_t, NodePtr>>> splices;
+    const std::size_t n_entries = registry->entries().size();
+    for (std::size_t k = 0; k < n_entries; ++k) {
+        Instance* inst = registry->entries()[k].get();
+        if (!inst || inst->pruned || inst->superseded_closure_decoy || !inst->tree
+            || !inst->decl)
+            continue;
+        Node& fd = *inst->tree;
+        Declaration* fn_decl = inst->decl;
+        if (fd.kind != NodeKind::FuncDef || fd.children.size() < 4
+            || !fd.children[1] || fd.children[1]->kind != NodeKind::NameRef)
+            continue;
+        if (fn_decl->kind != DeclKind::Function || !fn_decl->is_coroutine
+            || fn_decl->ast_node != &fd)
+            continue;
+        Scope* func_scope = st.scope_for(&fd);
+        if (!func_scope || !func_scope->parent) continue;
+        Scope* parent_scope = func_scope->parent;
+        if (parent_scope->kind == ScopeKind::Class) continue;
+        // The template the instance came from — a TemplateDecl of the
+        // same scope whose function's name the instance's key extends
+        // with `<…>` — and where it is held.
+        if (!indexed) { index(root); indexed = true; }
+        Node* at = nullptr;
+        std::size_t at_index = 0;
+        for (const Held& h : held) {
+            const Node* pat = h.pattern;
+            if (pat->children.size() < 2 || !pat->children[1]
+                || pat->children[1]->kind != NodeKind::NameRef)
+                continue;
+            const Scope* pat_scope = st.scope_for(pat);
+            const Scope* pat_parent = pat_scope ? pat_scope->parent : nullptr;
+            while (pat_parent && pat_parent->kind == ScopeKind::TemplateParams)
+                pat_parent = pat_parent->parent;
+            if (pat_parent != parent_scope) continue;
+            std::string_view inst_name = fd.children[1]->text;
+            std::string_view pat_name = pat->children[1]->text;
+            if (inst_name.size() <= pat_name.size()
+                || inst_name.substr(0, pat_name.size()) != pat_name
+                || inst_name[pat_name.size()] != '<')
+                continue;
+            at = h.body;
+            at_index = h.index;
+            break;
+        }
+        if (!at) continue;
+        // Instances of two overloaded templates can share a key
+        // (`over<int>` of `over(T)` and of `over(T, T)`): the second
+        // takes the first free `_2`, `_3` … suffix.
+        const std::string base_key = coro_synth_key({}, fd.children[1]->text);
+        std::string key = base_key;
+        for (int n = 2; parent_scope->find_direct(st.intern("__CoroFrame_" + key)); ++n)
+            key = base_key + "_" + std::to_string(n);
+        std::string_view class_name = st.intern("__CoroFrame_" + key);
+        std::string_view resume_name = st.intern("__" + key + "_resume");
+        NodePtr frame = build_frame_class(st, fd, class_name, *fd.children[0], {});
+        NodePtr resume = build_resume_fn(fd, resume_name, class_name);
+        register_declaration(st, *frame, parent_scope);
+        register_declaration(st, *resume, parent_scope);
+        auto& list = splices[at];
+        list.emplace_back(at_index, std::move(frame));
+        list.emplace_back(at_index, std::move(resume));
+        process_funcdef(st, fd, diag, key);
+    }
+    for (auto& [at, list] : splices) {
+        // Insert back to front so earlier indices stay valid; nodes of
+        // one template keep their order (frame class, resume function).
+        std::stable_sort(list.begin(), list.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::size_t i = 0;
+        while (i < list.size()) {
+            std::size_t j = i;
+            while (j < list.size() && list[j].first == list[i].first) ++j;
+            const std::size_t pos = list[i].first + 1;
+            for (std::size_t m = j; m-- > i;)
+                at->children.insert(at->children.begin() + static_cast<std::ptrdiff_t>(pos),
+                                    std::move(list[m].second));
+            i = j;
+        }
+    }
 }
 
 void walk(SymbolTable& st, Node& n, Diagnostics& diag) {
@@ -2608,6 +3689,7 @@ void walk(SymbolTable& st, Node& n, Diagnostics& diag) {
 
 void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag) {
     walk(st, root, diag);
+    lower_coroutine_template_instances(st, root, diag);
 }
 
 // ============================================================
@@ -2898,15 +3980,18 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
         const Node& body = *c->children[3];
         if (!body_has_co(body)) continue;
         // Skip if the function name isn't a plain NameRef — member
-        // function out-of-line definitions etc. are Tier 2b.
-        if (c->children[1]->kind != NodeKind::NameRef) continue;
+        // function out-of-line definitions etc. are Tier 2b — or a
+        // member `operator()` (a coroutine lambda's closure, #738).
+        const std::string_view fn_name = coroutine_name_of(*c);
+        if (fn_name.empty()
+            || (c->children[1]->kind != NodeKind::NameRef && owner_class.empty()))
+            continue;
         // Key the synth names on <Owner>_<fn> for a member: the IR
         // module holds methods under their UNQUALIFIED name, so two
         // classes each with a `gen()` coroutine would otherwise both
         // synthesise `__gen_resume` and the interpreter's dispatcher
         // would pick whichever it saw first.
-        std::string key = coro_synth_key(owner_class,
-                                           c->children[1]->text);
+        std::string key = coro_synth_key(owner_class, fn_name);
         std::string_view class_name = st.intern("__CoroFrame_" + key);
         std::string_view resume_fn_name = st.intern("__" + key + "_resume");
         NodePtr frame = build_frame_class(st, *c, class_name,

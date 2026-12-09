@@ -1,0 +1,38 @@
+// #2882 — a class-template specialisation declared with one spelling of
+// a type and defined with another spelling of the SAME type (a typedef /
+// alias of it) is one specialisation ([temp.type]/1): the definition
+// defines the declared entity, and the primary is not used.
+typedef unsigned long UL;
+typedef UL UL2;
+using I = int;
+
+template<class T> struct S { static constexpr int v = 50; };
+template<> struct S<unsigned long>;        // declared with the builtin
+template<> struct S<UL> { static constexpr int v = 42; };   // defined via typedef
+
+template<> struct S<I>;                    // declared via `using`
+template<> struct S<int> { static constexpr int v = 43; };
+
+template<> struct S<UL2*>;                 // a typedef chain under a pointer
+template<> struct S<unsigned long*> { static constexpr int v = 44; };
+
+template<> struct S<long> { static constexpr int v = 45; };  // a different type
+
+template<class A, class B> struct P { static constexpr int v = 50; };
+template<class T> struct P<T, UL>;         // partial, renamed parameter
+template<class U> struct P<U, unsigned long> { static constexpr int v = 46; };
+
+template<class T> int via_template() { return S<T>::v; }
+
+int main() {
+    if (S<unsigned long>::v != 42) return 50;
+    if (S<UL>::v != 42) return 51;
+    if (S<int>::v != 43 || S<I>::v != 43) return 52;
+    if (S<unsigned long*>::v != 44 || S<UL*>::v != 44) return 53;
+    if (S<long>::v != 45) return 54;
+    if (S<char>::v != 50) return 55;          // the primary
+    if (P<char, unsigned long>::v != 46 || P<int, UL2>::v != 46) return 56;
+    if (P<char, long>::v != 50) return 57;
+    if (via_template<UL>() != 42 || via_template<int>() != 43) return 58;
+    return 42;
+}

@@ -1,0 +1,79 @@
+// #2932 / #1546 — at NAMESPACE scope `T x(v);` whose parenthesised
+// names are all VALUES (a variable, an enumerator, a static member) is
+// an object direct-initialised from them, not a function declaration:
+// [dcl.ambig.res]/1 picks the declaration reading only when `(v)` can
+// be a parameter-declaration-clause, and a name that denotes a value
+// cannot be a decl-specifier. cpplet folded every such line into a
+// FuncDecl with unnamed parameters "of type v", so the variable was
+// never declared and each use read the function: `gr = 42` trapped
+// "lvalue kind FuncAddr", `(long)gl` read a function pointer, `h.n`
+// was "member-access on non-class type". clang/g++: 42.
+struct V {
+    int n;
+    V() : n(0) {}
+    V(int a) : n(a) {}
+    V(int a, int b) : n(a * 10 + b) {}
+};
+struct Str { int n; operator V() const { return V(n + 100); } };
+struct Agg { int a; int b; };
+struct S { static int x; static int k; };
+int S::k = 6;
+
+int ge = 5;
+int a = 1, b = 2;
+namespace N { int c = 3; enum E { E7 = 7 }; }
+enum Color { Red = 4, Green };
+enum class Sc { P = 8, Q };
+Str s0{4};
+Agg gs{8, 9};
+
+int& gr(ge);            // #2932: traps "lvalue kind FuncAddr"
+long gl(ge);            // read the function, silently
+const int& cr(ge);
+static int si(ge);
+inline int ii(ge);
+int e1(Green);          // an enumerator
+int e2(N::E7);          // a qualified enumerator
+Sc e3(Sc::Q);           // a scoped enumerator
+V h1(a);
+V h2(a, b);             // several names: ParenGroup{ArgList}
+V h3(N::c);             // a qualified variable
+V h4(::b);              // a global-qualified variable
+V h5(s0);               // #1546: through Str's conversion function
+V h6(S::k);             // a static data member
+V h7(a, 1);             // a literal among them (always an object)
+Agg ga(gs);             // #1546: an aggregate copy
+Agg& ar(gs);
+int S::x(ge);           // a static data member's definition
+namespace M {
+int v = 3;
+int& r(v);
+V w(v);
+}
+namespace M { V w2(w); }
+
+int main() {
+    gr = 42;
+    if (ge != 42) return 50;
+    if (gl != 5) return 51;
+    if (cr != 42) return 52;
+    if (si != 5 || ii != 5) return 53;
+    if (e1 != 5 || e2 != 7 || e3 != Sc::Q) return 54;
+    if (h1.n != 1 || h2.n != 12 || h3.n != 3 || h4.n != 2) return 55;
+    if (h5.n != 104) return 56;
+    if (h6.n != 6 || h7.n != 11) return 57;
+    if (ga.a != 8 || ga.b != 9) return 58;
+    ar.a = 11;
+    if (gs.a != 11 || ga.a != 8) return 59;
+    if (S::x != 5) return 60;
+    M::r = 30;
+    if (M::v != 30 || M::w.n != 3 || M::w2.n != 3) return 61;
+    // The same lines at block scope were always objects.
+    int& lr(ge);
+    long ll(ge);
+    V lh(s0);
+    Agg la(gs);
+    lr = 7;
+    if (ge != 7 || ll != 42 || lh.n != 104 || la.a != 11) return 62;
+    return 42;
+}

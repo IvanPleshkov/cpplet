@@ -1,0 +1,3 @@
+<unknown>:8:5: error: static_assert failed: block scope
+<unknown>:9:5: error: static_assert could not be evaluated: cps-interp: expression kind not yet supported: Placeholder "no conversion of class `N` to `bool` at static_assert condition ([conv]/4, [over.match.conv])" (at 9:19)
+<unknown>:6:1: error: static_assert failed

@@ -1,0 +1,70 @@
+// #2949 — copy-initialisation of a class through a converting
+// constructor whose by-value parameter is initialised from a CONST
+// xvalue: `Box b = static_cast<const M&&>(m);` with `Box(M)`. The
+// parameter `M` is copy-initialised from a `const M` xvalue, which
+// `M(M&&)` cannot bind ([dcl.init.ref]/5.4: binding `M&&` would drop
+// the const), so `M(const M&)` builds it — the const object is never
+// moved from. Direct-initialisation was right; the copy-initialisation
+// routes (the declaration and the `return` statement) read the
+// argument's category off the declaration / statement instead of the
+// argument expression, saw a plain xvalue and moved out of `m`.
+
+int copies = 0;
+int moves = 0;
+
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v) { ++copies; }
+    M(M&& o) : v(o.v) { o.v = 0; ++moves; }
+};
+struct Box { int v; Box(M m) : v(m.v) {} };
+// Only an rvalue-reference converting constructor: a non-const rvalue
+// binds it (the const ones are tests/unit/tree_interp/
+// converting_ctor_rref_const_xvalue_diagnosed).
+struct RBox { int v; RBox(M&& m) : v(m.v) { m.v = -1; } };
+static RBox rret(M& m) { return static_cast<M&&>(m); }
+static void rtake(RBox b) { if (b.v != 21) throw 1; }
+
+static Box ret_lref(M& m) { return m; }
+static Box ret_local() { M m(21); return m; }
+static Box ret_const_xvalue(const M& m) { return static_cast<const M&&>(m); }
+static Box ret_xvalue(M& m) { return static_cast<M&&>(m); }
+static void take(Box b) { if (b.v != 21) throw 1; }
+
+int main() {
+    // The issue: a const xvalue copies, in every copy-initialisation.
+    { copies = moves = 0; const M m(21); Box b = static_cast<const M&&>(m);
+      if (b.v != 21 || m.v != 21 || copies != 1 || moves != 0) return 50; }
+    { copies = moves = 0; M m(21); Box b = ret_const_xvalue(m);
+      if (b.v != 21 || m.v != 21 || copies != 1 || moves != 0) return 51; }
+    { copies = moves = 0; const M m(21); Box c(static_cast<const M&&>(m));
+      if (c.v != 21 || m.v != 21 || copies != 1 || moves != 0) return 52; }
+    { copies = moves = 0; const M m(21); take(static_cast<const M&&>(m));
+      if (m.v != 21 || copies != 1 || moves != 0) return 53; }
+
+    // The neighbouring categories keep their constructor.
+    { copies = moves = 0; M m(21); Box b = m;
+      if (b.v != 21 || m.v != 21 || copies != 1 || moves != 0) return 54; }
+    { copies = moves = 0; const M m(21); Box b = m;
+      if (b.v != 21 || copies != 1 || moves != 0) return 55; }
+    { copies = moves = 0; M m(21); Box b = static_cast<M&&>(m);
+      if (b.v != 21 || m.v != 0 || copies != 0 || moves != 1) return 56; }
+    { copies = moves = 0; M m(21); Box b = ret_lref(m);
+      if (b.v != 21 || m.v != 21 || copies != 1 || moves != 0) return 57; }
+    { copies = moves = 0; Box b = ret_local();
+      if (b.v != 21 || copies != 0 || moves != 1) return 58; }
+    { copies = moves = 0; M m(21); Box b = ret_xvalue(m);
+      if (b.v != 21 || m.v != 0 || copies != 0 || moves != 1) return 59; }
+    { copies = moves = 0; Box b = M(21);
+      if (b.v != 21 || copies != 0) return 60; }
+    { copies = moves = 0; M m(21); RBox r = static_cast<M&&>(m);
+      if (r.v != 21 || m.v != -1 || copies != 0 || moves != 0) return 61; }
+    { copies = moves = 0; RBox r = M(21);
+      if (r.v != 21 || copies != 0) return 62; }
+    { copies = moves = 0; M m(21); RBox r = rret(m);
+      if (r.v != 21 || m.v != -1 || copies != 0) return 63; }
+    { copies = moves = 0; M m(21); rtake(static_cast<M&&>(m));
+      if (m.v != -1 || copies != 0) return 64; }
+    return 42;
+}

@@ -239,6 +239,26 @@ public:
                 if (!span) return {};
                 return {span, std::move(nr)};
             }
+        } else if (is_kw(arg, KeywordId::CoAwait)) {
+            // #775 — `operator co_await` ([over.oper]/1), the one
+            // overloadable unary operator spelled by a keyword: a
+            // member `A operator co_await()` or a non-member `A operator
+            // co_await(T)`, applied by the coroutine lowering to a
+            // `co_await` operand ([expr.await]/3.3). Marked like `new` /
+            // `delete`; an explicit call takes the #655 NameRef
+            // spelling under the same left pin.
+            rep->keyword_id = KeywordId::CoAwait;
+            const Node* tail = peek(p, i, 2);
+            if (tail && (tail->kind == NodeKind::ParenGroup
+                          || tail->kind == NodeKind::ParenExpr
+                          || is_punct(tail, PunctuatorId::LeftParen))
+                && explicit_call_pin(p, i)) {
+                auto nr = fresh(NodeKind::NameRef, *kw, *arg);
+                nr->text = "operator co_await";
+                const std::size_t span = raw_span(p, i, 2);
+                if (!span) return {};
+                return {span, std::move(nr)};
+            }
         } else if (arg->kind == NodeKind::BuiltinType) {
             // Conversion operator with builtin target: `operator int()`,
             // `operator unsigned long()`, ... #1223 r2 — the target

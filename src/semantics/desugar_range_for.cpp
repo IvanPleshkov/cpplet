@@ -1,10 +1,14 @@
 #include "semantics/desugar_range_for.h"
 
 #include "parser/ast.h"
+#include "parser/literal_value.h"
+#include "semantics/aggregate.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
 
 #include <cstdint>
@@ -414,6 +418,111 @@ NodePtr init_list_extent_expr(const Node& init, const SymbolTable& st,
     return acc;
 }
 
+// `char a[] = "abc";` — the bound is the literal's code-unit count plus
+// its terminating null ([dcl.init.string]/1). The decoded payload is raw
+// little-endian bytes, one code unit per the TARGET's size of the
+// literal's character kind (the prefix the lexer stashed on
+// `keyword_id`) — the IR's `string_lit_units` reads it the same way.
+NodePtr string_lit_extent(const Node& lit, const SymbolTable& st) {
+    const std::size_t unit = st.target_info()
+        .int_rep(ast_literals::character_kind(lit)).size;
+    const std::size_t units = unit ? lit.text.size() / unit : lit.text.size();
+    return make_int_lit(static_cast<std::int64_t>(units) + 1, lit);
+}
+
+bool contains_dependent_node(const Node& n) {
+    if (n.is_dependent) return true;
+    for (const auto& c : n.children) {
+        if (c && contains_dependent_node(*c)) return true;
+    }
+    return false;
+}
+
+// #2599 — can ONE initializer-clause of `init` initialise less than one
+// whole element of type `elem`, so that the element count is not the
+// clause count? That is brace elision ([dcl.init.aggr]/16), and it needs
+// an aggregate element (an array, or an aggregate class) and a clause
+// that is not a braced list: `struct P { int x, y; }; P a[] = {1, 2, 3,
+// 4};` has two elements. A clause the element type takes as a whole —
+// a braced list, an expression of the element's own class, a string
+// literal for a character-array element — is one element. True ("may")
+// whenever that cannot be proven here: a dependent element type, a
+// class nothing resolves, an aggregate initialised from anything else.
+bool clauses_may_elide(const Node& init, const Node& elem, SymbolTable& st,
+                       const Scope* scope) {
+    std::vector<const Node*> unbraced;
+    for (const auto& c : init.children) {
+        if (!c) return true;
+        if (c->kind != NodeKind::InitList) unbraced.push_back(c.get());
+    }
+    if (unbraced.empty()) return false;
+    const Node* e = &elem;
+    while (e && e->kind == NodeKind::QualifiedType && !e->children.empty()) {
+        e = e->children[0].get();
+    }
+    if (!e || contains_dependent_node(*e)) return true;
+    if (const Node* u = peel_type_alias_chain(e, st, scope, nullptr)) {
+        while (u->kind == NodeKind::QualifiedType && !u->children.empty()
+               && u->children[0]) {
+            u = u->children[0].get();
+        }
+        e = u;
+    }
+    if (contains_dependent_node(*e)) return true;
+    switch (e->kind) {
+        case NodeKind::BuiltinType:
+            return e->keyword_id == KeywordId::Auto
+                || e->keyword_id == KeywordId::Void;
+        case NodeKind::PointerType:
+        case NodeKind::MemberPointerType:
+            return false;
+        case NodeKind::ArrayType:
+            // An array element: only a string literal initialises a
+            // whole (character-array) element without braces.
+            for (const Node* clause : unbraced) {
+                if (clause->kind != NodeKind::StringLit) return true;
+            }
+            return false;
+        default:
+            break;
+    }
+    // An enumeration is a scalar type.
+    {
+        const Declaration* d = e->resolved_decl;
+        if (!d && e->kind == NodeKind::QualifiedName && !e->children.empty()
+            && e->children.back()) {
+            d = e->children.back()->resolved_decl;
+        }
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
+            return false;
+        }
+    }
+    const Declaration* cls = class_decl_for_type(*e, st, scope, nullptr);
+    if (!cls && e->kind == NodeKind::TemplateId && !e->children.empty()
+        && e->children[0]) {
+        // No instance yet: the primary answers for every specialisation
+        // only when the program declares no other (an explicit or
+        // partial specialisation is a different class).
+        const Declaration* primary = class_template_primary(*e->children[0]);
+        if (!primary) return true;
+        for (const auto& d : st.all_decls()) {
+            if (d && d->specialization_of == primary) return true;
+        }
+        cls = primary;
+    }
+    if (!cls || !cls->ast_node) return true;
+    if (!semantics::is_aggregate_class(cls)) return false;
+    // An aggregate class: each unbraced clause must be an object of
+    // that class itself.
+    for (const Node* clause : unbraced) {
+        NodePtr t = infer_type(*clause, st, scope);
+        if (!t || class_decl_for_type(*t, st, scope, nullptr) != cls) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Element count of the array `range_expr` denotes as an expression, or
 // null when it can't be established here.
 //
@@ -455,20 +564,7 @@ NodePtr array_extent(const Node& array_ty, const Node& range_expr,
     if (init->kind == NodeKind::InitList) {
         extent = init_list_extent_expr(*init, st, scope);
     } else if (init->kind == NodeKind::StringLit) {
-        // `char a[] = "abc";` — the bound is the literal's code-unit
-        // count plus its terminating null ([dcl.init.string]/1). The
-        // decoded payload is raw little-endian bytes, `bits / 8` of
-        // them per unit; the width comes from the source prefix the
-        // lexer stashed on `keyword_id` (#618).
-        std::size_t stride = 1;
-        switch (init->keyword_id) {
-            case KeywordId::WCharT:
-            case KeywordId::Char32T: stride = 4; break;
-            case KeywordId::Char16T: stride = 2; break;
-            default:                 stride = 1; break;
-        }
-        extent = make_int_lit(
-            static_cast<std::int64_t>(init->text.size() / stride) + 1, *init);
+        extent = string_lit_extent(*init, st);
     }
     if (!extent) return nullptr;
     Node* decl_array = decl->children[0] ? as_array_type(*decl->children[0])
@@ -543,7 +639,114 @@ void array_walk(SymbolTable& st, Node& n, const Scope* scope) {
     }
 }
 
+// #2599 — the bound an array of unknown bound takes from its
+// initializer ([dcl.array]/3, [dcl.init.string]/1), written into the
+// declaration's own ArrayType. Null when the bound is not provable here:
+// no initializer, a non-braced non-string one (`int a[](1, 2)`), an
+// empty list, a list with a pack expansion (a template pattern's — each
+// instance's expanded list answers for itself), or a list brace elision
+// may regroup (`clauses_may_elide`).
+NodePtr initializer_bound(const Node& elem, const Node& init, SymbolTable& st,
+                          const Scope* scope) {
+    // `char a[] = "abc"` and its braced spelling `{"abc"}`
+    // ([dcl.init.string]/1) — but `const char* a[] = {"abc"}` is a list
+    // of ONE pointer ([dcl.init.aggr]), as the IR's `deduced_array_type`
+    // reads it.
+    const Node* lit = &init;
+    if (init.kind == NodeKind::InitList && init.children.size() == 1
+        && init.children[0] && init.children[0]->kind == NodeKind::StringLit) {
+        lit = init.children[0].get();
+    }
+    if (lit->kind == NodeKind::StringLit) {
+        const Node* e = &elem;
+        if (const Node* u = peel_type_alias_chain(e, st, scope, nullptr)) e = u;
+        while (e && e->kind == NodeKind::QualifiedType && !e->children.empty()) {
+            e = e->children[0].get();
+        }
+        if (e && e->kind == NodeKind::BuiltinType
+            && semantics::int_kind_of(*e)) {
+            return string_lit_extent(*lit, st);
+        }
+        if (lit == &init) return nullptr;
+    }
+    if (init.kind != NodeKind::InitList || init.children.empty()) return nullptr;
+    for (const auto& c : init.children) {
+        if (!c || c->kind == NodeKind::PackExpansion) return nullptr;
+    }
+    if (clauses_may_elide(init, elem, st, scope)) return nullptr;
+    return make_int_lit(static_cast<std::int64_t>(init.children.size()), init);
+}
+
+bool has_static_specifier(const Node& modifiers) {
+    for (const auto& c : modifiers.children) {
+        if (c && c->kind == NodeKind::TokenKw
+            && c->keyword_id == KeywordId::Static) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// `member` marks a NON-STATIC data member: its type must be complete
+// ([class.mem]/2 — `int m[] = {1, 2};` in a class is ill-formed), so it
+// is never completed. `ancestors` is the path from the root (the root
+// AST's nodes are bound to scopes, and the innermost bound ancestor is
+// the declaration's scope — asked only for a declaration that needs it);
+// null for a substituted instance body, which has no scopes.
+void bounds_walk(SymbolTable& st, Node& n, bool member,
+                 std::vector<const Node*>* ancestors) {
+    if (n.kind == NodeKind::VarDecl && !member && n.children.size() >= 3
+        && n.children[0] && n.children[2]) {
+        Node* arr = n.children[0].get();
+        while (arr->kind == NodeKind::QualifiedType && arr->children.size() == 1
+               && arr->children[0]) {
+            arr = arr->children[0].get();
+        }
+        if (arr->kind == NodeKind::ArrayType && arr->children.size() == 1
+            && arr->children[0]) {
+            const Scope* scope = nullptr;
+            if (ancestors) {
+                for (auto it = ancestors->rbegin();
+                     !scope && it != ancestors->rend(); ++it) {
+                    scope = st.scope_for(*it);
+                }
+            }
+            if (NodePtr bound = initializer_bound(*arr->children[0],
+                                                  *n.children[2], st, scope)) {
+                retarget_locs(*bound, *arr);
+                arr->children.push_back(std::move(bound));
+            }
+        }
+    }
+    if (ancestors) ancestors->push_back(&n);
+    for (auto& c : n.children) {
+        if (!c) continue;
+        bool child_member = false;
+        if (n.kind == NodeKind::ClassBody) {
+            child_member = c->kind == NodeKind::VarDecl
+                || (c->kind == NodeKind::DeclModifierList
+                    && !has_static_specifier(*c));
+        } else if (n.kind == NodeKind::DeclModifierList) {
+            child_member = member;
+        }
+        bounds_walk(st, *c, child_member, ancestors);
+    }
+    if (ancestors) ancestors->pop_back();
+}
+
 }  // namespace
+
+void complete_array_bounds(SymbolTable& st, Node& root) {
+    std::vector<const Node*> ancestors;
+    bounds_walk(st, root, /*member=*/false, &ancestors);
+}
+
+// A substituted body has no scopes: the walk reads the pins the copy
+// carries (`peel_type_alias_chain`, `class_decl_for_type` and
+// `infer_type` all answer scope-less from them).
+void complete_array_bounds_in_instance(SymbolTable& st, Node& instance_tree) {
+    bounds_walk(st, instance_tree, /*member=*/false, nullptr);
+}
 
 // #2584 — see desugar_range_for.h.
 const Node* range_array_type(const Node& t, SymbolTable& st,

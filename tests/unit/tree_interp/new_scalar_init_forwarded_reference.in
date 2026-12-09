@@ -1,0 +1,72 @@
+// #2409 — `new T(std::forward<U>(u))` with a scalar / pointer / pointer-to-
+// member `T` and `U` an lvalue reference: the initializer is a call
+// returning `U&`, whose lvalue-to-rvalue read already yields the referent.
+// The scalar `new` initializer dereferenced that VALUE once more — a
+// `D*` read as an address (misaligned read), an `int` read as one (null
+// deref). [expr.new]/22 → [dcl.init]/16: the heap object is initialised
+// from the referent's value, converted to `T` (a `D*` to its `B` base
+// subobject, an `int B::*` to `int D::*`). Expected values from g++ 13
+// -std=c++23 at -m64 and -m32.
+#include <utility>
+#include <new>
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct D : A, B { int d = 3; };
+struct C { int v; C(int x) : v(x) {} };
+template<class T, class U> T* place(U&& u) { return new T(std::forward<U>(u)); }
+template<class T, class U> T* place_brace(U&& u) { return new T{std::forward<U>(u)}; }
+template<class T, class U> T* place_at(void* p, U&& u) { return ::new (p) T(std::forward<U>(u)); }
+template<class T, class U> T* place_cast(U&& u) { return new T(static_cast<U&&>(u)); }
+int& pick(int& a, int& b, bool c) { return c ? a : b; }
+int main() {
+    D d;
+    D* pd = &d;
+    // the issue's two shapes
+    B** h = place<B*>(pd);
+    if ((*h)->b != 2) return 50;
+    int B::* pb = &B::b;
+    int D::** h2 = place<int D::*>(pb);
+    if (d.**h2 != 2) return 51;
+    // scalars through a forwarded lvalue / rvalue
+    int x = 5;
+    int* p1 = place<int>(x);
+    if (*p1 != 5) return 52;
+    int* p2 = place<int>(7);
+    if (*p2 != 7) return 53;
+    long* p3 = place<long>(x);
+    if (*p3 != 5) return 54;
+    double* p4 = place<double>(x);
+    if (*p4 != 5.0) return 55;
+    // the brace form, and the static_cast spelling of forward
+    int* p5 = place_brace<int>(x);
+    if (*p5 != 5) return 56;
+    B** h3 = place_brace<B*>(pd);
+    if ((*h3)->b != 2) return 57;
+    B** h4 = place_cast<B*>(pd);
+    if ((*h4)->b != 2) return 58;
+    int* p6 = place_cast<int>(x);
+    if (*p6 != 5) return 59;
+    // placement forms
+    alignas(B*) unsigned char buf[sizeof(B*)];
+    B** h5 = place_at<B*>(buf, pd);
+    if ((*h5)->b != 2) return 60;
+    alignas(int) unsigned char ibuf[sizeof(int)];
+    int* p7 = place_at<int>(ibuf, x);
+    if (*p7 != 5) return 61;
+    // a reference-returning call written directly, outside a template
+    int y = 9;
+    int* p8 = new int(pick(x, y, false));
+    if (*p8 != 9) return 62;
+    B** h6 = new B*(std::forward<D*&>(pd));
+    if ((*h6)->b != 2) return 63;
+    const D* cpd = &d;
+    const B** h7 = place<const B*>(cpd);
+    if ((*h7)->b != 2) return 64;
+    // a class with a by-value scalar constructor parameter
+    C* c1 = place<C>(x);
+    if (c1->v != 5) return 65;
+    delete h; delete h2; delete p1; delete p2; delete p3; delete p4;
+    delete p5; delete h3; delete h4; delete p6; delete p8; delete h6;
+    delete h7; delete c1;
+    return 42;
+}

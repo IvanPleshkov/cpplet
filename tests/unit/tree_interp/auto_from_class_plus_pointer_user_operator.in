@@ -1,0 +1,74 @@
+// #2628 — `auto x = s + p;` with a class operand `s` and a pointer `p` is a
+// call of the user `operator+` the overload resolution selects
+// ([over.match.oper]/2), so `x` has that function's return type. The
+// `auto` pass typed the still-unpinned `+` by the built-in pointer
+// arithmetic rule (`ptr + n` has the pointer's type) and committed `x`
+// to `const char*`: `x.n` was a member access on a pointer. Same for a
+// pointer LEFT operand, `-`, an array operand, a member operator, and a
+// function template's deduced return type (`return s + p;` with `S s`:
+// the pattern's dependent `s` is no proof either, and the pattern's
+// `auto` was committed to `const char*` for every instance). Controls:
+// built-in pointer arithmetic keeps its types (also over a dependent
+// operand), and a class operand that only CONVERTS to an integer (no
+// user `operator+`) is the built-in `ptr + int`.
+struct Str { int n; };
+Str operator+(const Str& s, const char*) { return Str{s.n + 1}; }
+Str operator+(const char*, const Str& s) { return Str{s.n + 10}; }
+Str operator-(const char*, const Str& s) { return Str{s.n + 20}; }
+
+struct M {
+    int n;
+    M operator+(const char*) const { return M{n + 100}; }
+};
+
+struct I { operator int() const { return 1; } };
+
+enum E { E0, E1, E2 };
+
+template <class S> auto add(S s, const char* p) { return s + p; }
+template <class S> auto add2(S s, const char* p) -> decltype(s + p) { return s + p; }
+template <class T> auto adv(T* p, T n) { return p + n; }
+
+template <class T, class U> struct same { static const bool value = false; };
+template <class T> struct same<T, T> { static const bool value = true; };
+
+int main() {
+    const char* p = "abc";
+    Str z = Str{2} + p;
+    if (z.n != 3) return 50;
+    auto x = Str{2} + p;
+    if (x.n != 3) return 51;
+    auto y = p + Str{2};
+    if (y.n != 12) return 52;
+    auto w = p - Str{2};
+    if (w.n != 22) return 53;
+    char buf[4] = "xyz";
+    auto a = Str{2} + buf;
+    if (a.n != 3) return 54;
+    auto m = M{1} + p;
+    if (m.n != 101) return 55;
+    if (!same<decltype(x), Str>::value) return 56;
+    if (!same<decltype(m), M>::value) return 57;
+    auto q = p + 1;
+    if (*q != 'b') return 58;
+    if (!same<decltype(q), const char*>::value) return 59;
+    auto d = (p + 2) - p;
+    if (d != 2) return 60;
+    auto c = p + I{};
+    if (*c != 'b') return 61;
+    if (!same<decltype(c), const char*>::value) return 62;
+    auto e = p + E2;
+    if (*e != 'c') return 63;
+    auto b = buf + 1;
+    if (*b != 'y') return 64;
+    auto t1 = add(Str{4}, p);
+    if (t1.n != 5) return 65;
+    auto t2 = add2(Str{5}, p);
+    if (t2.n != 6) return 66;
+    if (!same<decltype(t1), Str>::value) return 67;
+    int arr[3] = {7, 8, 9};
+    auto t3 = adv(arr, 2);
+    if (*t3 != 9) return 68;
+    if (!same<decltype(t3), int*>::value) return 69;
+    return 42;
+}

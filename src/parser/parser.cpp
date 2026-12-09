@@ -162,6 +162,32 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
     return found_class;
 }
 
+// A QUALIFIED operator-function-id — `C::operator==`, `N::C::operator
+// delete[]`, `B<T>::operator()` — i.e. the `operator` keyword's live
+// left neighbour is a `::` that follows a name (or a template-id's
+// closing `>`). A global `::operator new` is not qualified in this
+// sense; `operator_kw_is_expression_pinned` judges that one by what
+// precedes its `::`.
+bool operator_kw_is_qualified(
+    const std::vector<NodePtr>& sibs, std::size_t kw) {
+    std::size_t k = kw;
+    const Node* sep = nullptr;
+    while (k-- > 0) {
+        if (sibs[k]) { sep = sibs[k].get(); break; }
+    }
+    if (!sep || sep->kind != NodeKind::TokenPunct
+        || sep->punct_id != PunctuatorId::ScopeResolution) return false;
+    while (k-- > 0) {
+        const Node* t = sibs[k].get();
+        if (!t) continue;
+        return t->kind == NodeKind::TokenId || t->kind == NodeKind::NameRef
+            || (t->kind == NodeKind::TokenPunct
+                && (t->punct_id == PunctuatorId::Greater
+                    || t->punct_id == PunctuatorId::RightShift));
+    }
+    return false;
+}
+
 // #622 — `recv.operator@(args)` / `recv->operator@(args)` is a CALL,
 // not an operator declarator: the two prefold silhouettes below both
 // key on a nearby `operator` keyword, and a member spelling matches
@@ -457,10 +483,19 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                         }
                     }
                 }
+                // Wave d08 — the same [dcl.meaning]/1 exception the
+                // CB-191 scan below makes: outside a declaration scope
+                // a QUALIFIED `B::operator()(x)` is a call (a derived
+                // call operator extending its base's), so its parens
+                // hold arguments.
+                const bool in_decl_scope = stack.back().opener == nullptr
+                    || stack.back().is_decl_body;
                 if (pre_prev
                     && pre_prev->kind == NodeKind::TokenKw
                     && pre_prev->keyword_id == KeywordId::Operator
-                    && !operator_kw_is_member_spelling(sibs, pre_prev_k)) {
+                    && !operator_kw_is_member_spelling(sibs, pre_prev_k)
+                    && (in_decl_scope
+                        || !operator_kw_is_qualified(sibs, pre_prev_k))) {
                     decl_context = true;
                 }
             }
@@ -484,6 +519,14 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
             if (!decl_context && sibs.size() >= 2) {
                 const std::size_t kWindow = 3;
                 std::size_t scanned = 0;
+                // A qualified declarator-id cannot be declared in a
+                // function body or inside parentheses ([dcl.meaning]/1
+                // — a qualified name is declared only at namespace or
+                // class scope), so there `Y::operator delete(p, n)`,
+                // `bool b = Y::operator==(a)` and `a.Y::operator==(a)`
+                // are CALLS and their parens hold arguments.
+                const bool in_decl_scope = stack.back().opener == nullptr
+                    || stack.back().is_decl_body;
                 for (std::size_t k = sibs.size() - 1;
                      k-- > 0 && scanned < kWindow; ) {
                     const Node* s = sibs[k].get();
@@ -492,11 +535,25 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                     if (s->kind == NodeKind::TokenKw
                         && s->keyword_id == KeywordId::Operator) {
                         if (!operator_kw_is_member_spelling(sibs, k)
-                            && !operator_kw_is_expression_pinned(sibs, k)) {
+                            && !operator_kw_is_expression_pinned(sibs, k)
+                            && (in_decl_scope
+                                || !operator_kw_is_qualified(sibs, k))) {
                             decl_context = true;
                         }
                         break;
                     }
+                    // The array forms `operator new[]` / `operator
+                    // delete[]` put a KEYWORD between `operator` and
+                    // the `[]` group that is `prev` (skipped above):
+                    // [operator, delete, BracketGroup{}]. Walk over
+                    // it, or `(void*, std::size_t)` — two unnamed
+                    // parameters — folds as a comma expression and the
+                    // member silently vanishes (wave d08). The
+                    // non-array `operator delete (` already has the
+                    // keyword as `prev`.
+                    if (s->kind == NodeKind::TokenKw
+                        && (s->keyword_id == KeywordId::New
+                            || s->keyword_id == KeywordId::Delete)) continue;
                     // Stop if we hit something that clearly isn't
                     // the operator-name fusion (e.g. semicolon or
                     // a folded decl) — keeps the scan tight.

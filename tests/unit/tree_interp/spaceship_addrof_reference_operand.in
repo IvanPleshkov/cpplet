@@ -1,0 +1,51 @@
+// Found in wave d08 (no issue): the built-in `<=>` lowering peeled ANY
+// AddrOf over a Reference-typed operand (CB-96), so a user-written `&r`
+// compared the referents' VALUES instead of their addresses. Only the
+// reference CAST's AddrOf (CB-207 marker) is a value carrier to peel.
+#include <compare>
+#include <functional>
+
+template <class T, class U>
+auto fwd_cmp(T&& t, U&& u) {
+    return static_cast<T&&>(t) <=> static_cast<U&&>(u);
+}
+
+int main() {
+    int arr[2] = {7, 3};
+    int& r1 = arr[0];
+    int& r2 = arr[1];
+    // [expr.unary.op]/3: `&r` is the address of the referent.
+    if ((&r1 <=> &r2) != std::strong_ordering::less) return 50;
+    if ((&r2 <=> &r1) != std::strong_ordering::greater) return 51;
+    if ((&r1 <=> &arr[0]) != std::strong_ordering::equal) return 52;
+    if ((&arr[0] <=> &arr[1]) != std::strong_ordering::less) return 53;
+    // A reference cast is a value operand: its value is the referent's.
+    if ((static_cast<int&&>(arr[0]) <=> static_cast<int&&>(arr[1]))
+        != std::strong_ordering::greater) return 54;
+    if ((static_cast<int&>(r1) <=> static_cast<const int&>(r2))
+        != std::strong_ordering::greater) return 55;
+    int a = 7, b = 3;
+    if ((static_cast<int&&>(a) <=> static_cast<int&&>(b))
+        != std::strong_ordering::greater) return 56;
+    if ((static_cast<int&&>(b) <=> a) != std::strong_ordering::less) return 57;
+    // Forwarding references (CB-96).
+    if (fwd_cmp(r1, r2) != std::strong_ordering::greater) return 58;
+    if (fwd_cmp(arr[1], 3) != std::strong_ordering::equal) return 59;
+    if (std::compare_three_way{}(r1, r2) != std::strong_ordering::greater)
+        return 60;
+    double d1 = 1.5, d2 = 2.5;
+    double& dr1 = d1;
+    if (fwd_cmp(dr1, d2) != std::partial_ordering::less) return 61;
+    // `&` of a reference to a pointer is a pointer to that pointer.
+    int* ps[2] = {&arr[1], &arr[0]};
+    int*& pr1 = ps[0];
+    int*& pr2 = ps[1];
+    if ((&pr1 <=> &pr2) != std::strong_ordering::less) return 62;
+    if ((pr1 <=> pr2) != std::strong_ordering::greater) return 63;
+    // `&` of a reference parameter.
+    auto by_ref = [](int& x, int& y) { return &x <=> &y; };
+    if (by_ref(r2, r1) != std::strong_ordering::greater) return 64;
+    if (std::compare_three_way{}(&r1, &r2) != std::strong_ordering::less)
+        return 65;
+    return 42;
+}

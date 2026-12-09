@@ -1,0 +1,23 @@
+// #2968 — `span(type_identity_t<element_type> (&arr)[N])`: the
+// constructor from a built-in array. Its parameter used to stay loose
+// tokens (a template-id followed by a NAMED grouped declarator), so
+// `std::span<int> s(raw)` reached the range constructor's `throw 0`
+// stub instead and terminated. (`std::span<const int>(raw)` still does:
+// that stub carries none of [span.cons]'s constraints, so its exact
+// `int(&)[3]` binding outranks the qualification-adding array one.)
+
+#include <span>
+
+int main() {
+    int raw[3] = {4, 5, 6};
+    std::span<int> s(raw);
+    if (s.size() != 3) return 50;
+    if (s[0] != 4 || s[2] != 6) return 51;
+    s[1] = 9;
+    if (raw[1] != 9) return 52;
+    std::span<int> t = raw;
+    if (t.size() != 3 || t.data() != raw) return 53;
+    std::span<int, 3> f(raw);
+    if (f.size() != 3 || f[2] != 6) return 54;
+    return 42;
+}

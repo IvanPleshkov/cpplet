@@ -1,0 +1,199 @@
+// #1707 / #1525 / #1527 — a lambda with a capture-default nested in
+// another lambda inside a TEMPLATE (function template, member function
+// template, class-template member). The per-instance closures are built
+// from the instance's own copy of the lambdas, and the nested lambda's
+// `[=]` / `[&]` there must capture the names it uses through the
+// enclosing lambda's default capture — the same capture set the copy
+// inside the enclosing closure's `operator()` gets. The non-template
+// twins pin that nothing changed where it already worked.
+struct Node { int kind; int extra; };
+struct Var { double d; int id; };
+
+// #1707: `[=]` in `[=]`, the names used by both lambdas.
+template <class T> int eq_eq(T base) {
+    int k = 1;
+    auto outer = [=]() {
+        auto inner = [=]() { return base + k; };
+        return inner() + base + k;
+    };
+    return outer();
+}
+
+// Only the nested lambda names the locals: the enclosing `[=]`
+// captures them for it.
+template <class T> int only_inner(T base) {
+    int k = 2;
+    auto outer = [=]() {
+        auto inner = [=]() { return base + k; };
+        return inner();
+    };
+    return outer();
+}
+
+// `[&]` in `[&]`: the write lands in the function's local.
+template <class T> int ref_ref(T base) {
+    int k = 1;
+    auto outer = [&]() {
+        auto inner = [&]() { k += 10; return base + k; };
+        return inner() + k;
+    };
+    return outer() + k;
+}
+
+// `[&]` in `[=]`: the nested lambda refers to the OUTER closure's copy.
+template <class T> int ref_in_eq(T base) {
+    int k = 5;
+    auto outer = [=]() mutable {
+        auto inner = [&]() { k += 1; return base; };
+        int r = inner();
+        return r + k;
+    };
+    int r = outer();
+    return r + k;   // the function's k is untouched
+}
+
+// #1525: three `[&]` levels, two instantiations.
+template <class T>
+int three_deep(const Node* anchor, Var* this_v, T bump) {
+    auto build = [&](Var* tv) -> int {
+        auto emit = [&](int fidx) -> int {
+            auto one = [&](int k) {
+                return anchor->kind + anchor->extra + tv->id + k + (int)bump;
+            };
+            return one(fidx);
+        };
+        return emit(2);
+    };
+    return build(this_v);
+}
+
+// Enclosing lambdas' parameters and the function's locals, three levels.
+template <class T> int params_levels(T base) {
+    int k = 2;
+    auto outer = [=](int p) {
+        auto mid = [=](int q) {
+            auto inner = [=]() { return base + k + p + q; };
+            return inner();
+        };
+        return mid(10);
+    };
+    return outer(10);
+}
+
+// An explicit capture on one side, a default on the other.
+template <class T> int explicit_outer(T base) {
+    int k = 3;
+    auto outer = [base, k]() {
+        auto inner = [=]() { return base + k; };
+        return inner();
+    };
+    return outer();
+}
+template <class T> int explicit_inner(T base) {
+    int k = 4;
+    auto outer = [=]() {
+        auto inner = [base, k]() { return base + k; };
+        return inner();
+    };
+    return outer();
+}
+
+// A member function template: an implicit `this` through both lambdas.
+struct S {
+    int m = 10;
+    template <class T> int f(T t) {
+        int loc = 2;
+        auto outer = [=]() {
+            auto inner = [=]() { return m + loc + (int)t; };
+            return inner();
+        };
+        return outer();
+    }
+};
+
+// A class-template member: `[&]` in `[&]` writing a local, a member read,
+// and the three-level shape with a member (#1526).
+template <class T> struct C {
+    T m = 10;
+    int f(int t) {
+        int loc = 2;
+        auto outer = [&]() {
+            auto inner = [&]() { loc += 1; return m + loc + t; };
+            return inner();
+        };
+        return outer() + loc - 3;
+    }
+    int run(const Node* anchor, Var* this_v) {
+        auto build = [&](Var* tv) -> int {
+            auto emit = [&](int fidx) -> int {
+                auto one = [&](int k) {
+                    return anchor->kind + anchor->extra + tv->id + (int)m + k;
+                };
+                return one(fidx);
+            };
+            return emit(2);
+        };
+        return build(this_v);
+    }
+};
+
+// #1344's default-capture shapes: an immediately-invoked nested lambda,
+// two and three levels.
+template <class T> int iife2(T x) {
+    return [&] { auto g = [&] { return x + 1; }; return g(); }();
+}
+template <class T> int iife3(T x) {
+    return [=] { return [=] { return [=] { return x + 2; }(); }(); }();
+}
+
+// Non-template twins.
+int eq_eq_nt(int base) {
+    int k = 1;
+    auto outer = [=]() {
+        auto inner = [=]() { return base + k; };
+        return inner() + base + k;
+    };
+    return outer();
+}
+int three_deep_nt(const Node* anchor, Var* this_v, int bump) {
+    auto build = [&](Var* tv) -> int {
+        auto emit = [&](int fidx) -> int {
+            auto one = [&](int k) {
+                return anchor->kind + anchor->extra + tv->id + k + bump;
+            };
+            return one(fidx);
+        };
+        return emit(2);
+    };
+    return build(this_v);
+}
+
+int main() {
+    Node nd{7, 1};
+    Var v1{0.0, 3};
+    if (eq_eq(20) != 42) return 50;
+    if (eq_eq(20L) != 42) return 51;
+    if (only_inner(40) != 42) return 52;
+    if (ref_ref(20) != 53) return 53;            // 20+11, +11, +11
+    if (ref_in_eq(30) != 41) return 54;          // 30 + 6, + 5
+    if (three_deep<int>(&nd, &v1, 5) != 18) return 55;
+    if (three_deep<char>(&nd, &v1, (char)9) != 22) return 56;
+    if (params_levels(20) != 42) return 57;
+    if (explicit_outer(39) != 42) return 58;
+    if (explicit_inner(38) != 42) return 59;
+    S s;
+    if (s.f(30) != 42) return 60;
+    if (s.f('\x1e') != 42) return 61;
+    C<int> ci;
+    if (ci.f(29) != 42) return 62;
+    C<char> cc;
+    cc.m = 9;
+    if (cc.run(&nd, &v1) != 22) return 63;
+    ci.m = 5;
+    if (ci.run(&nd, &v1) != 18) return 64;
+    if (eq_eq_nt(20) != 42) return 65;
+    if (three_deep_nt(&nd, &v1, 5) != 18) return 66;
+    if (iife2(41) != 42) return 67;
+    if (iife3(40) != 42) return 68;
+    return 42;
+}

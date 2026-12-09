@@ -1,0 +1,97 @@
+// #2630 — a LAMBDA whose body is a coroutine: the closure's `operator()`
+// is a member coroutine of the closure class, with a frame and a resume
+// function of its own; the captures are read through the closure object,
+// which outlives every coroutine it starts here (main keeps it, as the
+// language requires). Covered: no capture, by-value and by-reference
+// captures, an init-capture, `[this]` with an implicit and an explicit
+// member access, one lambda running two frames at once, a lambda at
+// namespace scope, and a functor parameter called inside the body. The
+// `#738` comment's `[]() -> Gen { co_yield 4; }` is the first case.
+// Before: the body kept its `co_yield` (Placeholder at run time).
+#include <coroutine>
+
+struct Gen {
+  struct promise_type {
+    long current = -1;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(long v) { current = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  Gen(std::coroutine_handle<promise_type> h) : h(h) {}
+  Gen(Gen&& o) : h(o.h) { o.h = {}; }
+  ~Gen() { if (h) h.destroy(); }
+};
+// The next value, or -100 once the coroutine has finished.
+long step(Gen& g) { g.h.resume(); return g.h.done() ? -100 : g.h.promise().current; }
+
+namespace ns {
+inline auto counter = [](int from, int n) -> Gen {
+  for (int i = 0; i < n; ++i) co_yield from + i;
+};
+}
+
+struct Owner {
+  int base = 100;
+  auto implicit_member() { return [this](int k) -> Gen { co_yield base + k; co_yield base * 2 + k; }; }
+  auto explicit_member() { return [this](int k) -> Gen { co_yield this->base + k; }; }
+  auto init_capture() { return [b = base](int k) -> Gen { co_yield b + k; co_yield b * 2 + k; }; }
+};
+
+struct Twice { int operator()(int v) const { return v + v; } };
+
+int main() {
+  {
+    auto lam = []() -> Gen { co_yield 4; };
+    Gen g = lam();
+    long a = step(g), b = step(g);
+    if (a != 4 || b != -100) return 50;
+  }
+  int scale = 3;
+  int total = 0;
+  // (Parenthesised: `co_yield x * scale;` still folds as a declaration, #732.)
+  auto byval = [scale](int x) -> Gen { co_yield (x * scale); co_yield (x * scale * 2); };
+  auto byref = [&total](int x) -> Gen { total += x; co_yield total; total += x; co_yield total; };
+  {
+    Gen a = byval(2);
+    Gen b = byval(5);   // a second frame of the same lambda
+    long a1 = step(a), b1 = step(b), a2 = step(a), b2 = step(b);
+    if (a1 != 6 || a2 != 12) return 51;
+    if (b1 != 15 || b2 != 30) return 52;
+  }
+  {
+    Gen g = byref(4);
+    long g1 = step(g), g2 = step(g);
+    if (g1 != 4 || g2 != 8 || total != 8) return 53;
+  }
+  {
+    Gen g = ns::counter(7, 2);
+    long g1 = step(g), g2 = step(g), g3 = step(g);
+    if (g1 != 7 || g2 != 8 || g3 != -100) return 54;
+  }
+  {
+    Owner o;
+    auto im = o.implicit_member();
+    auto ex = o.explicit_member();
+    auto ic = o.init_capture();
+    Gen g = im(5);
+    long g1 = step(g), g2 = step(g);
+    if (g1 != 105 || g2 != 205) return 55;
+    Gen h = ex(6);
+    if (step(h) != 106) return 56;
+    o.base = 1;          // the init-capture copied 100 already
+    Gen i = ic(7);
+    long i1 = step(i), i2 = step(i);
+    if (i1 != 107 || i2 != 207) return 57;
+  }
+  {
+    auto apply = [](Twice f, int v) -> Gen { co_yield f(v); co_yield f(v + 1); };
+    Gen g = apply(Twice{}, 10);
+    long g1 = step(g), g2 = step(g);
+    if (g1 != 20 || g2 != 22) return 58;
+  }
+  return 42;
+}

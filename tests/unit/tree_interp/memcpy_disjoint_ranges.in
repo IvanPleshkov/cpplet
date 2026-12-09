@@ -1,0 +1,36 @@
+// #2513 — memcpy traps OVERLAPPING ranges (C 7.24.2.1/2 through
+// [cstring.syn]: only memmove may be given them), so these are the
+// nearby shapes that must still copy: adjacent ranges of one array in
+// both directions, two locals of one frame, two members of one object,
+// a zero count over the same pointer, memmove over an overlap,
+// `__builtin_memcpy`, and the largest count that fits the object.
+#include <cstring>
+#include <cstddef>
+
+struct P { int a[2]; int b[2]; };
+
+int main() {
+    char buf[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    std::memcpy(buf, buf + 4, 4);                     // touching, backward
+    if (buf[0] != 5 || buf[3] != 8 || buf[4] != 5) return 50;
+    std::memcpy(buf + 4, buf, 4);                     // touching, forward
+    if (buf[4] != 5 || buf[7] != 8) return 51;
+    char x[4] = {9, 9, 9, 9};
+    char y[4] = {};
+    std::memcpy(y, x, sizeof x);                      // two locals
+    if (y[0] != 9 || y[3] != 9) return 52;
+    P p = {{1, 2}, {3, 4}};
+    std::memcpy(p.b, p.a, sizeof p.a);                // two members
+    if (p.b[0] != 1 || p.b[1] != 2) return 53;
+    if (std::memcpy(buf, buf, 0) != buf) return 54;   // nothing copied
+    char m[6] = {1, 2, 3, 4, 5, 6};
+    std::memmove(m + 1, m, 4);                        // memmove may overlap
+    if (m[1] != 1 || m[4] != 4 || m[5] != 6) return 55;
+    char z[4] = {};
+    __builtin_memcpy(z, x, 4);
+    if (z[0] != 9 || z[3] != 9) return 56;
+    std::size_t n = sizeof buf;                       // a size_t count
+    std::memset(buf, 7, n);
+    if (buf[0] != 7 || buf[7] != 7) return 57;
+    return 42;
+}

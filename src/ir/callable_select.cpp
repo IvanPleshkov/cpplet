@@ -573,6 +573,135 @@ static bool has_converting_ctor(const ::target::TargetInfo& ti, Class* cls,
     return true;
 }
 
+// #1920 — could a NON-explicit constructor TEMPLATE of `cls` take a
+// single argument of an arbitrary CLASS type? Read from the declared
+// pattern (the specialisation does not exist until something deduces
+// it): the first parameter must BE one of the template's own type
+// parameters (`F`, `F&&`, `const F&`), which [temp.deduct.call]/2-3
+// deduces from any class argument, and every later parameter must be
+// defaulted or a pack. A template-id, pointer or non-dependent first
+// parameter answers "no" — deducing it from an unrelated class needs
+// more than this reader knows, and "no" only keeps the pre-#1920
+// verdict. A requires-clause is NOT read: the emitter's deduce-and-
+// instantiate rescue (`convert_arg_via_ctor`) decides it and refuses
+// the conversion loudly when it does not hold.
+static bool ctor_template_deduces_from_class_arg(const ::target::TargetInfo& ti,
+                                                 const Node& tmpl) {
+    std::vector<std::string_view> type_params;
+    const Node* inner = nullptr;
+    for (const auto& c : tmpl.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::TemplateParamList) {
+            for (const auto& tp : c->children) {
+                if (tp && tp->kind == NodeKind::TemplateTypeParam
+                    && !tp->children.empty() && tp->children[0]
+                    && tp->children[0]->kind == NodeKind::NameRef) {
+                    type_params.push_back(tp->children[0]->text);
+                }
+            }
+            continue;
+        }
+        inner = c.get();
+    }
+    if (!inner) return false;
+    if (inner->kind == NodeKind::DeclModifierList) {
+        // `explicit` (but not `explicit(false)`) takes the template out
+        // of a copy-initialisation's candidate set ([over.match.copy]/1).
+        const Node& dml = *inner;
+        for (std::size_t k = 0; k < dml.children.size(); ++k) {
+            const Node* m = dml.children[k].get();
+            if (!m || m->kind != NodeKind::TokenKw
+                || m->keyword_id != KeywordId::Explicit) {
+                continue;
+            }
+            if (k + 1 < dml.children.size() && dml.children[k + 1]
+                && semantics::explicit_condition_is_false(
+                       *dml.children[k + 1], ti)) {
+                continue;
+            }
+            return false;
+        }
+        inner = dml.children.empty() ? nullptr : dml.children.back().get();
+        if (!inner) return false;
+    }
+    if (inner->kind != NodeKind::CtorDef && inner->kind != NodeKind::CtorDecl) {
+        return false;
+    }
+    if (inner->children.size() < 2 || !inner->children[1]
+        || inner->children[1]->kind != NodeKind::ParamList) {
+        return false;
+    }
+    const Node* first = nullptr;
+    std::size_t k = 0;
+    for (const auto& pd : inner->children[1]->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+        if (k++ == 0) {
+            first = pd.get();
+            continue;
+        }
+        const bool has_default = pd->children.size() >= 3 && pd->children[2];
+        if (!has_default && !pd->is_pack) return false;
+    }
+    if (!first || first->is_pack || first->children.empty()) return false;
+    const Node* t = first->children[0].get();
+    while (t && (t->kind == NodeKind::ReferenceType
+                 || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    if (!t || t->kind != NodeKind::NameRef) return false;
+    for (std::string_view name : type_params) {
+        if (t->text == name) return true;
+    }
+    return false;
+}
+
+// #1920 — [over.ics.user] / [class.conv.ctor]: is an argument of CLASS
+// type `arg_type` converted to the UNRELATED class `cls` by one of
+// `cls`'s own converting constructors? The class-argument twin of
+// `has_converting_ctor` above (which takes only scalar / pointer
+// sources): a concrete non-explicit ctor whose parameter names the
+// argument's class (or a base of it — the exactness rule
+// `convert_arg_via_ctor` enforces, #516), or a non-explicit ctor
+// template whose parameter is deduced from the argument itself
+// (`template<class F> function(F)`). Related classes (same, base,
+// derived) are a copy or a slice, never this conversion.
+static bool class_arg_has_converting_ctor(const ::target::TargetInfo& ti,
+                                          Class* cls,
+                                          const TypePtr& arg_type) {
+    if (!cls || !arg_type || g_udc_probe_depth > 0) return false;
+    TypePtr at = arg_type;
+    if (at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at || at->kind != TypeKind::Struct || !at->class_def) return false;
+    Class* acls = at->class_def;
+    if (acls == cls || class_has_base(acls, cls) || class_has_base(cls, acls)) {
+        return false;
+    }
+    ++g_udc_probe_depth;
+    Function* c = pick_constructor_by_types(ti, cls, {arg_type}, /*allow_udc=*/false,
+                                            /*allow_explicit=*/false);
+    --g_udc_probe_depth;
+    if (c && ctor_has_runtime_body(c) && c->params.size() > 1 && c->params[1]) {
+        TypePtr cp = c->params[1]->type;
+        if (cp && cp->kind == TypeKind::Reference) cp = cp->pointee;
+        if (cp && cp->kind == TypeKind::Struct && cp->class_def
+            && (cp->class_def == acls || class_has_base(acls, cp->class_def))) {
+            return true;
+        }
+    }
+    if (!cls->ast_back) return false;
+    for (const auto& bc : cls->ast_back->children) {
+        if (!bc || bc->kind != NodeKind::ClassBody) continue;
+        for (const auto& mc : bc->children) {
+            if (mc && mc->kind == NodeKind::TemplateDecl
+                && ctor_template_deduces_from_class_arg(ti, *mc)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The parameter's declared type AST, with `const` / `&` / `&&`
 // peeled — the spelling, as opposed to the lowered `Variable::type`.
 // #1314 hoisted it out of `ctor_param_score`'s `!pt` fallback block:
@@ -1688,6 +1817,39 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
         && class_converts_to_class(at->class_def, pt->class_def)) {
         return 0;
     }
+    // #1920 — the other half of [over.ics.user] for a class argument at a
+    // parameter of ANOTHER class: the PARAMETER class's own converting
+    // constructor (`F(std::function<int(int)>)` called with a closure,
+    // through `template<class F> function(F)`; `F1(const Fun&)` with an
+    // `Obj` through `Fun(const Obj&)`). Only scalar / pointer sources had
+    // that leg (#544's `has_converting_ctor` arm above), so no
+    // constructor of `F` matched a class argument it reaches only this
+    // way and the declaration fell into the aggregate route's refusal.
+    // The user-defined tier, `allow_udc` retry only, like #544 / #2421;
+    // the conversion itself is `convert_arg_via_ctor`'s class → class
+    // leg, run by the crowning route's argument loop. A by-value or
+    // `const T&` / `T&&` parameter: a NON-const lvalue reference does not
+    // bind the converted temporary ([dcl.init.ref]/5.3), read off the
+    // spelling since the IR type carries no cv (an unreadable spelling
+    // accepts, the #2631 reading).
+    if (allow_udc && pt->kind == TypeKind::Struct && at->kind == TypeKind::Struct
+        && pt->class_def && at->class_def && pt->class_def != at->class_def) {
+        bool nonconst_lvalue_ref = false;
+        if (pv.type && pv.type->kind == TypeKind::Reference
+            && !pv.type->ref_is_rvalue && pv.ast_back
+            && !pv.ast_back->children.empty() && pv.ast_back->children[0]) {
+            const Node* r = pv.ast_back->children[0].get();
+            nonconst_lvalue_ref = r->kind == NodeKind::ReferenceType
+                && r->punct_id == PunctuatorId::Amp
+                && !r->children.empty() && r->children[0]
+                && !(r->children[0]->kind == NodeKind::QualifiedType
+                     && r->children[0]->keyword_id == KeywordId::Const);
+        }
+        if (!nonconst_lvalue_ref
+            && class_arg_has_converting_ctor(ti, pt->class_def, arg_type)) {
+            return 0;
+        }
+    }
     // Both Struct but DIFFERENT classes — no concrete ctor takes
     // `array<int,4>&` and binds via `const span&` etc. Reject so
     // the template-ctor fallback (`try_instantiate_ctor_template`)
@@ -2144,6 +2306,87 @@ static bool special_ctor_may_be_missing(const Class* cls,
     return !move && copy->implicitly_declared;
 }
 
+// #2941 — the missing implicitly declared copy constructor as a
+// CANDIDATE, not only as a tie-breaker's excuse. A trivial implicit copy
+// / move constructor keeps no `Function` (the synthesis discards a
+// call-free body, #1384), so the scorer never sees it — and a converting
+// constructor that takes the argument through a derived-to-base
+// conversion (`D(const B&)` for a `D` source, `struct D : B`) was then
+// the only candidate and won outright: `D e(d)`, `new D(d)`, `D(d)` ran
+// the converting constructor instead of copying. [over.ics.rank]/3.2.2
+// and [over.best.ics]/6: the implicit `D(const D&)` binds a `D` by
+// identity (Exact Match), which beats the Conversion rank of every
+// derived-to-base binding, and for a source of a class derived from `D`
+// /4.4.4 prefers the nearer base, `D` itself.
+//
+// Returns the sum (the same scale as `pick_constructor_by_types`, with
+// its full-arity point) that missing candidate scores for the one
+// argument, or -1 when there is no such candidate to speak for: more or
+// fewer than one argument, an argument that is not `cls` or a class
+// derived from it, a copy constructor `Function` that is scored itself,
+// a user-declared move constructor (the implicit copy is then DELETED,
+// [class.copy.ctor]/6 — the synthesis keeps no Function for it either,
+// and deferring would copy a class the program may not copy), or a
+// one-argument constructor whose parameter did not lower (the self-
+// referential `const X&` inside X's own definition, which may BE the
+// copy constructor). An rvalue is scored at the copy's binding (90 / 84)
+// even when an implicit move would score higher: a lower bound only
+// defers fewer picks. `arg_cls_out` receives the argument's class.
+static int missing_implicit_copy_sum(const Class* cls,
+                                     const std::vector<TypePtr>& arg_types,
+                                     const Class** arg_cls_out) {
+    if (!cls || arg_types.size() != 1 || !arg_types[0]) return -1;
+    const TypePtr& raw = arg_types[0];
+    const bool arg_is_rref = raw->kind == TypeKind::Reference
+        && raw->ref_is_rvalue;
+    TypePtr at = raw->kind == TypeKind::Reference ? raw->pointee : raw;
+    if (!at || at->kind != TypeKind::Struct || !at->class_def) return -1;
+    const Class* ac = at->class_def;
+    if (ac != cls && !class_has_base(ac, cls)) return -1;
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls) continue;
+        if (m->is_template_instance) continue;   // never a copy/move ctor
+        if (!ctor_accepts_arity(*m, 1) || m->params.size() < 2
+            || !m->params[1]) {
+            continue;
+        }
+        const TypePtr pt = m->params[1]->type;
+        if (!pt || (pt->kind == TypeKind::Reference && !pt->pointee)) {
+            return -1;
+        }
+        if (pt->kind != TypeKind::Reference
+            || pt->pointee->kind != TypeKind::Struct
+            || pt->pointee->class_def != cls) {
+            continue;
+        }
+        if (!pt->ref_is_rvalue) return -1;            // a copy ctor exists
+        if (!m->implicitly_declared) return -1;       // user move ctor
+    }
+    if (arg_cls_out) *arg_cls_out = ac;
+    if (ac == cls) return (arg_is_rref ? 90 : 100) + 1;
+    return (arg_is_rref ? 84 : 85) + 1;
+}
+
+// #2941 — does the missing implicit copy constructor (scored `sum` by
+// `missing_implicit_copy_sum`) beat candidate `fn`, scored `fn_sum`?
+// A higher score is enough; on an equal one, a source of a class
+// DERIVED from `cls` binds `const cls&` through the nearer base than a
+// parameter naming a proper base of `cls` ([over.ics.rank]/4.4.4: `E`
+// → `const D&` over `E` → `const B&` for `E : D : B`).
+static bool missing_implicit_copy_beats(const Class* cls, const Class* arg_cls,
+                                        int sum, const Function& fn,
+                                        int fn_sum) {
+    if (sum > fn_sum) return true;
+    if (sum < fn_sum || arg_cls == cls) return false;
+    if (fn.params.size() < 2 || !fn.params[1] || !fn.params[1]->type) {
+        return false;
+    }
+    TypePtr pt = fn.params[1]->type;
+    if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+    return pt && pt->kind == TypeKind::Struct && pt->class_def
+        && pt->class_def != cls && class_has_base(cls, pt->class_def);
+}
+
 static bool udc_ref_binding_better(const ::target::TargetInfo& ti,
                                    const Function& a, const Function& b,
                                    const std::vector<TypePtr>& arg_types,
@@ -2363,6 +2606,25 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
             ambiguous = false;
         } else if (sum == best_score) {
             ambiguous = true;
+        }
+    }
+    // #2941 — a candidate the missing implicit copy constructor beats
+    // is never the pick: answer null, which every caller already reads
+    // as "the copy route decides" (the trivial copy is the bitwise one).
+    if (!viable.empty()) {
+        const Class* arg_cls = nullptr;
+        const int implicit_sum =
+            missing_implicit_copy_sum(cls, arg_types, &arg_cls);
+        if (implicit_sum >= 0) {
+            bool beats_all = true;
+            for (const Scored& c : viable) {
+                if (!missing_implicit_copy_beats(cls, arg_cls, implicit_sum,
+                                                 *c.fn, c.sum)) {
+                    beats_all = false;
+                    break;
+                }
+            }
+            if (beats_all) return nullptr;
         }
     }
     if (ambiguous) {

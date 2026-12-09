@@ -1,0 +1,68 @@
+// An explicit specialisation of a CONST static data member of a class
+// template is that member of the named instance ([temp.expl.spec]/1):
+// `template<> const int C<char>::n = 4;` makes `C<char>::n` 4 — at run
+// time and in a constant expression — while every other instance keeps
+// the template's out-of-line value.
+template<class T> struct C { static const int n; };
+template<class T> const int C<T>::n = 1;
+template<> const int C<char>::n = 4;
+
+// Defaulted template arguments: `D<char>` IS `D<char, int>`.
+template<class T, class U = int> struct D { static const int n; };
+template<class T, class U> const int D<T, U>::n = 7;
+template<> const int D<char>::n = 8;
+
+// A specialisation of a namespace template, declared outside it.
+namespace N {
+template<class T> struct E { static const long v; };
+template<class T> const long E<T>::v = 10;
+}
+template<> const long N::E<int>::v = 20;
+
+// The non-const twin, unaffected.
+template<class T> struct M { static int n; };
+template<class T> int M<T>::n = 30;
+template<> int M<char>::n = 31;
+
+// The initialiser names a sibling member of the specialised instance.
+template<class T> struct S { static const int base; static const int n; };
+template<class T> const int S<T>::base = 100;
+template<class T> const int S<T>::n = 1;
+template<> const int S<char>::n = S<char>::base + 2;
+
+template<int V> struct Val { static constexpr int v = V; };
+
+template<class T> int read() { return C<T>::n; }
+
+using ch = char;
+
+static_assert(C<char>::n == 4);
+static_assert(C<int>::n == 1);
+static_assert(D<char>::n == 8);
+static_assert(D<char, int>::n == 8);
+static_assert(D<char, long>::n == 7);
+static_assert(N::E<int>::v == 20);
+static_assert(Val<C<char>::n>::v == 4);
+
+int main() {
+    if (C<char>::n != 4) return 50;
+    if (C<int>::n != 1) return 51;
+    if (C<ch>::n != 4) return 52;
+    if (D<char>::n != 8) return 53;
+    if (D<char, int>::n != 8) return 54;
+    if (D<char, long>::n != 7) return 55;
+    if (N::E<int>::v != 20) return 56;
+    if (N::E<char>::v != 10) return 57;
+    if (M<char>::n != 31) return 58;
+    if (M<int>::n != 30) return 59;
+    if (S<char>::n != 102) return 60;
+    if (S<int>::n != 1) return 61;
+    int arr[C<char>::n];
+    if (sizeof(arr) != 4 * sizeof(int)) return 62;
+    if (Val<C<char>::n>::v != 4) return 63;
+    if (read<char>() != 4) return 64;
+    if (read<long>() != 1) return 65;
+    const int* p = &C<char>::n;
+    if (*p != 4) return 66;
+    return 42;
+}

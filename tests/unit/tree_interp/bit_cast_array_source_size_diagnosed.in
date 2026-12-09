@@ -1,0 +1,9 @@
+// #2501 — [bit.cast]/1 measures an ARRAY operand as the array: `int[3]`
+// is 12 bytes on every target, so casting it to an 8-byte `long long` is
+// ill-formed (g++ 13 / clang 18 reject the line). It used to measure the
+// decayed pointer instead: accepted on x86_64 (8 == 8, the pointer's
+// bits read as the value), refused on i386 for the wrong size (4).
+int a3[3] = {1, 2, 3};
+long long v = __builtin_bit_cast(long long, a3);
+unsigned u = __builtin_bit_cast(unsigned, "abcdefg");
+int main() { return 42; }

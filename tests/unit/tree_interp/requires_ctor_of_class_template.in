@@ -1,0 +1,48 @@
+// #1519: a requires-clause on a CONSTRUCTOR (and an operator, and a
+// member function) of a class template is checked against the
+// instance's arguments ([over.match.viable]/3): a satisfied one is
+// viable, an unsatisfied one drops out and the next best constructor
+// runs.
+template <class T> concept yes = true;
+template <class T> concept no_ = false;
+template <class T> concept integral_ = __is_integral(T);
+
+template <class T> struct S {
+    int v;
+    constexpr S(int a) requires yes<T> : v(a) {}
+    constexpr S(long) requires no_<T> : v(-1) {}
+    constexpr bool operator==(const S& o) const requires yes<T> { return v == o.v; }
+    constexpr int m() const requires no_<T> { return 1; }
+    constexpr int m() const { return 2; }
+};
+
+template <class T> struct P {
+    int k;
+    P(T) requires integral_<T> : k(1) {}
+    P(double) : k(2) {}
+};
+
+template <class T> struct Q {
+    int k;
+    template <class U> Q(U) requires integral_<U> : k(1) {}
+    Q(double) : k(2) {}
+};
+
+int take(S<int> s) { return s.v; }
+constexpr S<int> k(7);
+static_assert(k.v == 7);
+static_assert(S<int>(3) == S<int>(3));
+
+int main() {
+    S<int> a(4), b(4);
+    if (!(a == b)) return 50;
+    if (a.m() != 2) return 51;
+    S<int> c(5L);                 // S(long) is constrained out
+    if (c.v != 5) return 52;
+    if (take(a) != 4) return 53;
+    if (P<int>(3).k != 1) return 54;
+    if (P<float>(3.0f).k != 2) return 55;
+    if (Q<int>(3).k != 1) return 56;
+    if (Q<int>(3.5f).k != 2) return 57;
+    return 42;
+}

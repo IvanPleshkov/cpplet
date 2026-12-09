@@ -177,6 +177,23 @@ bool resolve_overloads_in_new_instances(SymbolTable& st,
 // only ever confirms.
 bool same_canonical_type(const Node& a, const Node& b, const target::TargetInfo& ti);
 
+// #2967 — [class.conv.fct]/1: a conversion-function-id names the
+// conversion function to the TYPE its conversion-type-id denotes; the
+// spelled name (`spell_conversion_target`) is only the key the symbol
+// table files it under. `name` is a member-name NameRef; when it carries
+// a conversion target (`d.operator SV()`), answers the `by_name` key of
+// the conversion function to the same type (`same_canonical_type`) in
+// the nearest class of `cls`'s hierarchy — `cls` itself first, then its
+// bases nearest-first — so `operator BSV<char>` finds `operator SV`
+// (`using SV = BSV<char>`) and `operator N::SV<char>` finds `operator
+// N::SV<char, N::tr<char>>` (a defaulted argument written out). A
+// conversion function TEMPLATE is matched by its spelling only. Answers
+// `name.text` itself when it is no conversion-function-id or no class
+// declares a function to that type.
+std::string_view conversion_function_member_key(const Scope* cls,
+                                                const Node& name,
+                                                const target::TargetInfo& ti);
+
 // Structural equality with #1454's declaration-identity veto: unlike
 // types_equal, this refuses identical trees pinned to provably different
 // types. Unresolved/unspellable shapes retain the structural answer.
@@ -354,6 +371,13 @@ bool call_has_excess_explicit_template_args(SymbolTable& st,
 // unknown. #2790: an UNQUALIFIED call too, when `definition_scope` (the
 // scope the requirement is written in — its ordinary lookup context)
 // is given and argument-dependent lookup provably adds nothing more.
+// #2894: a MEMBER call `r.m(args)` / `p->m(args)` on a complete
+// non-template class whose own declarations of `m` (no deleted one) are
+// each provably not viable — the set #2786's
+// `expression_provably_selects_deleted` reads.
+// #2895: or no BEST viable function — the call (free, static or member)
+// is provably AMBIGUOUS by `validate_ambiguous_calls`' own ranking
+// (`arithmetic_call_provably_ambiguous`), equally ill-formed.
 bool call_provably_has_no_viable_candidate(SymbolTable& st,
                                            const Node& call,
                                            Scope* scope,
@@ -710,6 +734,8 @@ struct OperatorCandidates {
     // counts). A caller deciding "no user operator applies" needs
     // `complete && !any_viable`.
     bool any_viable = false;
+    // #2869 — the same proof over the non-member half alone.
+    bool any_non_member_viable = false;
     bool any() const { return !members.empty() || !non_members.empty(); }
 };
 OperatorCandidates operator_candidates(SymbolTable& st,
@@ -721,6 +747,24 @@ std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,
         const InstanceRegistry* registry);
+
+// #2869 — may the operator expression over `args` select a user
+// `operator@` (`name`) whose result is not `bool`? True when the
+// candidate set `operator_candidates` assembles is not known here, or
+// holds a candidate that is not provably non-viable and whose declared
+// return type is not provably (cv) `bool` (`operator_returns_bool`).
+// False proves that whatever overload resolution selects among the
+// written-name candidates, the expression's type is `bool`.
+bool operator_may_select_non_bool(SymbolTable& st,
+                                  const std::vector<const Node*>& args,
+                                  const Scope* scope, std::string_view name,
+                                  const InstanceRegistry* registry);
+
+// #2869 — is the DECLARED return type of the function `d` (a template's
+// wrapped declaration) provably `bool`, cv-qualified or not ([expr.type]/2
+// drops a non-class prvalue's cv)? An `auto` / `decltype` / dependent /
+// alias spelling is not a proof.
+bool operator_returns_bool(const Declaration& d);
 
 // [over.match.oper]/1-3 — how may the operator expression `op` (`@x` /
 // `x @ y`, operands `args`) be read, when none of its operands has class

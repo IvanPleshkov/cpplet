@@ -1,0 +1,53 @@
+// #2968 — a template-id followed by a NAMED grouped declarator in a
+// parameter list: `ti_t<T> (&arr)[N]`, `ti_t<T> (*fp)(int)`. The
+// expression reading `a < b > (&arr)[N]` exists, so the parser used to
+// leave the parameter as loose tokens and the function had no usable
+// parameter at all — std/span's `span(type_identity_t<element_type>
+// (&arr)[N])` had the shape, so `std::span<int> s(raw)` never took it.
+// A default argument in the same position stays a comparison chain.
+template<class T> using ti_t = T;
+template<class T> struct id { using type = T; };
+
+template<class T, unsigned long N> unsigned long h(ti_t<T> (&arr)[N]) {
+    return N * 10 + static_cast<unsigned long>(arr[N - 1]);
+}
+
+template<class T> struct Sr {
+    unsigned long n = 0;
+    int last = 0;
+    template<unsigned long N> Sr(ti_t<T> (&arr)[N]) : n(N), last(arr[N - 1]) {}
+    template<unsigned long N> unsigned long m(ti_t<T> (&arr)[N]) { return N; }
+    int k(ti_t<T> (&arr)[3]) { return arr[0] + arr[1] + arr[2]; }
+    int p(ti_t<T> (*fp)(int)) { return fp(5); }
+    int q(const ti_t<T> (*const pa)[2]) { return (*pa)[0] * (*pa)[1]; }
+    int r(id<T> (&ids)[2]) { return sizeof(ids) == 2 * sizeof(id<T>); }
+};
+
+int twice(int x) { return 2 * x; }
+
+int n1 = 1, m1 = 2, k1 = 0;
+// `n1 < m1 > (&k1)[0]` is `(n1 < m1) > k1`, i.e. `true > 0` — a
+// comparison chain in a default argument, never a parameter.
+bool dflt(bool x = n1 < m1 > (&k1)[0]) { return x; }
+
+int main() {
+    int raw[2] = {4, 5};
+    int three[3] = {1, 2, 3};
+    if (h<int>(raw) != 25) return 50;
+    if (h<int>(three) != 33) return 51;
+    Sr<int> s(raw);
+    if (s.n != 2) return 52;
+    if (s.last != 5) return 53;
+    Sr<int> t(three);
+    if (t.n != 3 || t.last != 3) return 54;
+    if (s.m(three) != 3) return 55;
+    if (s.k(three) != 6) return 56;
+    if (s.p(&twice) != 10) return 57;
+    const int pair[2] = {6, 7};
+    if (s.q(&pair) != 42) return 58;
+    id<int> ids[2];
+    if (s.r(ids) != 1) return 59;
+    if (!dflt()) return 60;
+    if (dflt(false)) return 61;
+    return 42;
+}

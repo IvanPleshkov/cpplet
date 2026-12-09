@@ -1,0 +1,49 @@
+// #1704 — a bare member-TEMPLATE call with explicit template arguments
+// in a lambda that captures `this` — `[this] { return tf<int>(); }` —
+// is `this->tf<int>()` ([expr.prim.id.general]/3, in the context of the
+// lambda-expression). The closure body rewrite routed only the
+// template-id's HEAD through the capture,
+// `TemplateId(this->__this->tf, <int>)`, which no member-call path
+// resolves ("call target unresolved").
+struct C {
+    int base = 40;
+    template<class U> int tf() { return base + (int)sizeof(U); }
+    template<int N> int tn() { return base + N; }
+    template<class U> int td(U u) { return base + (int)u; }
+    template<int N> int tc() const { return base + N; }
+    template<class U> static int st() { return (int)sizeof(U) * 10; }
+    int f() { auto l = [this] { return tf<short>(); }; return l(); }
+    int g() { auto l = [this](auto x) { return tn<2>() + x; }; return l(0); }
+    int h() { auto l = [&] { return tf<char>() + 1; }; return l(); }
+    int i() { auto l = [=] { return td<long>(2); }; return l(); }
+    int j() { auto l = [] { return st<int>() + 2; }; return l(); }
+    int k() { auto l = [this] { return this->tf<short>(); }; return l(); }
+    int n() { auto l = [*this] { return tc<2>(); }; return l(); }
+    template<class V> int m(V v) { auto l = [this, v] { return tn<1>() + (int)v; }; return l(); }
+};
+template<class T> struct D {
+    T base = 40;
+    template<class U> int tf() { return base + (int)sizeof(U); }
+    template<int N> int tn() { return base + N; }
+    int f() { auto l = [this] { return tf<short>(); }; return l(); }
+    int g() { auto l = [this](auto x) { return tn<2>() + x; }; return l(0); }
+    int h() { auto l = [&] { return tf<char>() + 1; }; return l(); }
+    template<class V> int m(V v) { auto l = [this, v] { return tn<1>() + (int)v; }; return l(); }
+};
+int main() {
+    C c;
+    if (c.f() != 42) return 50;
+    if (c.g() != 42) return 51;
+    if (c.h() != 42) return 52;
+    if (c.i() != 42) return 53;
+    if (c.j() != 42) return 54;
+    if (c.k() != 42) return 55;
+    if (c.m(1) != 42) return 56;
+    if (c.n() != 42) return 57;
+    D<int> d;
+    if (d.f() != 42) return 58;
+    if (d.g() != 42) return 59;
+    if (d.h() != 42) return 60;
+    if (d.m(1) != 42) return 61;
+    return 42;
+}

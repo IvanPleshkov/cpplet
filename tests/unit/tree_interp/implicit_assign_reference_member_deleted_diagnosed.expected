@@ -1,0 +1,8 @@
+<unknown>:23:5: error: use of deleted assignment operator of 'N' (implicitly deleted: member 'ref' is of reference type, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))
+<unknown>:24:5: error: use of deleted assignment operator of 'N' (implicitly deleted: member 'ref' is of reference type, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))
+<unknown>:26:5: error: use of deleted assignment operator of 'Dflt' (implicitly deleted: member 'ref' is of reference type, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))
+<unknown>:28:5: error: use of deleted assignment operator of 'Poly' (implicitly deleted: member 'ref' is of reference type, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))
+<unknown>:30:5: error: use of deleted assignment operator of 'CRef' (implicitly deleted: member 'ref' is of reference type, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))
+<unknown>:32:5: error: use of deleted assignment operator of 'RRef' (implicitly deleted: member 'ref' is of reference type, so the implicit copy assignment operator is deleted ([class.copy.assign]/7))
+<unknown>:34:5: error: use of deleted assignment operator of 'Holder' (implicitly deleted: member 'n' of type 'N' has a deleted copy assignment operator)
+<unknown>:36:5: error: use of deleted assignment operator of 'Derived' (implicitly deleted: base class 'N' has a deleted copy assignment operator)

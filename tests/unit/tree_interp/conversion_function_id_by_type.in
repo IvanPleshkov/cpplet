@@ -1,0 +1,65 @@
+// #2967 — a conversion-function-id names the conversion function to the
+// TYPE it denotes ([class.conv.fct]/1), not to its spelling: `d.operator
+// BSV<char>()` finds `operator SV()` (`using SV = BSV<char>`) and vice
+// versa, a defaulted template argument may be written or left implicit,
+// and the function may live in a base. clang/g++: 42.
+template<class C> struct BSV { const C* p; int tag; };
+using SV = BSV<char>;
+struct W1 { operator BSV<char>() const { return {nullptr, 1}; } };   // by template-id
+struct W2 { operator SV() const { return {nullptr, 2}; } };          // by alias
+template<class T> constexpr bool by_id = requires(T& d) { d.operator BSV<char>(); };
+template<class T> constexpr bool by_alias = requires(T& d) { d.operator SV(); };
+template<class T> constexpr bool by_other = requires(T& d) { d.operator BSV<int>(); };
+
+namespace N {
+template<class C> struct tr {};
+template<class C, class T = tr<C>> struct SV {
+  int from = 0;
+  SV(int k) : from(k) {}
+  template<class R>
+    requires (!requires(R& d) { d.operator ::N::SV<C, T>(); })
+  explicit SV(R&) : from(2) {}
+};
+}
+struct X  { operator N::SV<char, N::tr<char>>() const { return N::SV<char>(1); } };
+struct X2 { operator N::SV<char>() const { return N::SV<char>(1); } };   // default left implicit
+
+struct Base { operator SV() const { return {nullptr, 3}; } };
+struct Derived : Base {};
+struct Near : Base { operator BSV<char>() const { return {nullptr, 4}; } };
+
+struct R {
+  BSV<char> v{nullptr, 5};
+  operator const SV&() const { return v; }
+};
+
+int main() {
+  if (!by_id<W1>) return 50;
+  if (!by_alias<W1>) return 51;
+  if (!by_id<W2>) return 52;
+  if (!by_alias<W2>) return 53;
+  if (by_other<W1>) return 54;
+  if (by_other<W2>) return 55;
+  W1 w1;
+  W2 w2;
+  if (w1.operator SV().tag != 1) return 56;
+  if (w2.operator BSV<char>().tag != 2) return 57;
+  auto a = w2.operator BSV<char>();
+  if (a.tag != 2) return 58;
+  X x;
+  N::SV<char> s(x);
+  if (s.from != 1) return 59;
+  X2 x2;
+  N::SV<char> s2(x2);
+  if (s2.from != 1) return 60;
+  if (x2.operator N::SV<char, N::tr<char>>().from != 1) return 61;
+  Derived d;
+  if (d.operator BSV<char>().tag != 3) return 62;
+  if (!by_id<Derived>) return 63;
+  Near n;
+  if (n.operator SV().tag != 4) return 64;
+  R r;
+  const BSV<char>& ref = r.operator const BSV<char>&();
+  if (ref.tag != 5 || &ref != &r.v) return 65;
+  return 42;
+}

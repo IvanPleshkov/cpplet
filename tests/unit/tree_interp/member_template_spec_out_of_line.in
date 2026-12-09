@@ -1,0 +1,120 @@
+// #1250: an explicit specialisation of a MEMBER function template,
+// defined outside its class, replaces the generated specialisation
+// ([temp.expl.spec]/1) — `template<> int S::f<int>(int)` runs for
+// `s.f(1)`, the primary for every other argument; with or without a
+// decl-specifier, for an out-of-line primary, a static or const member,
+// a class nested in a class or a namespace, an explicit class
+// specialisation and one instance of a class template.
+struct S {
+    template <class T> int f(T) { return 1; }
+    int x = 10;
+    template <class T> int g(T v) { return x; }
+};
+template <> int S::f<int>(int) { return 3; }
+template <> int S::g<int>(int v) { return x + v; }   // reads `this`
+
+struct C {
+    template <class T> int m() const { return 1; }
+};
+template <> int C::m<int>() const { return 7; }
+template <> inline int C::m<char>() const { return 8; }
+template <> constexpr int C::m<short>() const { return 9; }
+
+struct O {
+    template <class T> int f(T);               // defined out of line
+    template <class T> static int s(T) { return 4; }
+};
+template <class T> int O::f(T) { return 5; }
+template <> int O::f<int>(int) { return 6; }
+template <> int O::s<int>(int) { return 40; }
+
+struct Outer {
+    struct Inner {
+        template <class T> int f(T) { return 11; }
+    };
+};
+template <> int Outer::Inner::f<int>(int) { return 12; }
+
+namespace ns {
+struct N {
+    template <class T> int f(T) { return 13; }
+};
+}
+template <> int ns::N::f<int>(int) { return 14; }
+
+class P {
+    template <class T> int f(T) { return 15; }
+public:
+    int call();
+};
+template <> int P::f<int>(int) { return 16; }   // a private member
+int P::call() { return f(1) * 100 + f(1.0); }
+
+// Declared before it is defined.
+struct D {
+    template <class T> int f(T) { return 17; }
+};
+template <> int D::f<int>(int);
+template <> int D::f<int>(int) { return 18; }
+
+template <class U> struct K { template <class T> int f(T) { return 19; } };
+template <> struct K<int> { template <class T> int f(T) { return 20; } };
+template <> int K<int>::f<int>(int) { return 21; }
+
+// The specialisation reads names declared after its class.
+struct L {
+    template <class T> int f(T) { return 24; }
+    int y = 2;
+};
+int helper(int v) { return v * 3; }
+namespace q { constexpr int k = 5; }
+template <> int L::f<int>(int v) { return helper(v) + q::k + y; }
+
+template <class U> struct W {
+    template <class T> int f(T) { return 22; }
+};
+template <> template <> int W<int>::f<int>(int) { return 23; }
+
+int main() {
+    S s;
+    if (s.f(1) != 3) return 50;
+    if (s.f(1.0) != 1) return 51;
+    if (s.g(5) != 15) return 52;
+    if (s.g(5L) != 10) return 53;
+    C c;
+    if (c.m<int>() != 7) return 54;
+    if (c.m<char>() != 8) return 55;
+    if (c.m<short>() != 9) return 56;
+    if (c.m<long>() != 1) return 57;
+    O o;
+    if (o.f(1) != 6) return 58;
+    if (o.f('a') != 5) return 59;
+    if (O::s(1) != 40) return 60;
+    if (O::s(1.0) != 4) return 61;
+    Outer::Inner in;
+    if (in.f(1) != 12) return 62;
+    if (in.f(1.0) != 11) return 63;
+    ns::N n;
+    if (n.f(1) != 14) return 64;
+    if (n.f(1.0) != 13) return 65;
+    P p;
+    if (p.call() != 1615) return 66;
+    D d;
+    if (d.f(1) != 18) return 67;
+    if (d.f(1.0) != 17) return 68;
+    K<int> k;
+    K<long> kl;
+    if (k.f(1) != 21) return 69;
+    if (k.f(1.0) != 20) return 70;
+    if (kl.f(1) != 19) return 71;
+    W<int> w;
+    W<long> wl;
+    if (w.f(1) != 23) return 72;
+    if (w.f(1.0) != 22) return 73;
+    if (wl.f(1) != 22) return 74;
+    L l;
+    if (l.f(4) != 19) return 75;
+    if (l.f<int>(2) != 13) return 76;
+    if (l.f(4L) != 24) return 77;
+    return 42;
+}

@@ -1,0 +1,92 @@
+// #1914 — a class initialiser at a SCALAR destination runs its
+// conversion function on every store route, then the implicit
+// arithmetic conversion to the destination ([dcl.init.general]/16.7,
+// [over.match.conv]/1). The namespace-scope route (`double gd = CI();`,
+// an out-of-line or inline static data member, a variable template)
+// stored the raw class object into the scalar cell ("byte store: not a
+// floating value"); the block-scope, NSDMI, default-argument and `new`
+// routes were already converted and are pinned here beside it, with
+// the issue's in-class static initialiser and `char` truncation rows.
+struct CI { operator int() const { return 5; } };
+struct CL { int b; operator long long() const { return 9 + b; } };
+struct CB { int v; operator int() const { return v; } };
+struct CD { operator double() const { return 2.5; } };
+struct EX { explicit operator int() const { return 3; } };
+struct B { int v; };
+struct A { operator B() const { return B{7}; } };
+struct P { int* p; operator int*() const { return p; } };
+
+struct S {
+    static double sd;
+    inline static double si = CI();
+    static constexpr double scd = 5;
+    static constexpr float sf = 0.1;
+};
+double S::sd = CI();
+
+double gd = CI();
+double gd2{CD()};
+long long gl = CL{100};
+bool gb = CB{7};
+bool gb0 = CB{0};
+char gc = CB{300};
+char gc2 = 300;
+int gi = CD();
+float gf = CD();
+int ge{EX{}};
+B gbb = A{};
+int gx = 9;
+int* gp = P{&gx};
+template <class T> double vt = CI();
+template <class T> struct X { static inline double d = CI(); static double e; };
+template <class T> double X<T>::e = CI();
+namespace ns { double nd = CI(); }
+const double cd = CI();
+thread_local double td = CI();
+
+struct H { double d = CI(); long long n = CL{100}; char c = 300; };
+long long dflt(long long x = CL{10}) { return x; }
+
+int main() {
+    if (gd / 2 != 2.5) return 50;
+    if (gd2 != 2.5) return 51;
+    if (gl != 109) return 52;
+    if (!gb) return 53;
+    if (gb0) return 54;
+    if (gc != 44) return 55;
+    if (gc2 != 44) return 56;
+    if (gi != 2) return 57;
+    if (gf != 2.5f) return 58;
+    if (ge != 3) return 59;
+    if (gbb.v != 7) return 60;
+    if (*gp != 9) return 61;
+    if (S::sd / 2 != 2.5) return 62;
+    if (S::si / 2 != 2.5) return 63;
+    if (vt<int> / 2 != 2.5) return 64;
+    if (S::scd / 2 != 2.5) return 65;
+    if (!(S::sf == static_cast<float>(0.1))) return 66;   // FEM-2 safe
+    static double sl = CI();
+    if (sl / 2 != 2.5) return 67;
+    double ld = CI();
+    if (ld / 2 != 2.5) return 68;
+    H h;
+    if (h.d / 2 != 2.5) return 69;
+    if (h.n != 109) return 70;
+    if (h.c != 44) return 71;
+    if (dflt() != 19) return 72;
+    double* pd = new double(CI());
+    if (*pd / 2 != 2.5) { delete pd; return 73; }
+    delete pd;
+    char* pc = new char(300);
+    if (*pc != 44) { delete pc; return 74; }
+    delete pc;
+    long* pl = new long{CL{1}};
+    if (*pl != 10) { delete pl; return 75; }
+    delete pl;
+    if (X<int>::d / 2 != 2.5) return 76;
+    if (X<int>::e / 2 != 2.5) return 77;
+    if (ns::nd / 2 != 2.5) return 78;
+    if (cd / 2 != 2.5) return 79;
+    if (td / 2 != 2.5) return 80;
+    return 42;
+}

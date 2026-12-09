@@ -1,0 +1,115 @@
+// #2512 — [expr.new]/20: a class-scope allocation function with a
+// NON-THROWING exception specification reports failure by returning null
+// ([basic.stc.dynamic.allocation]/2), and the new-expression then yields
+// null: no initialization (its initializer's expressions and temporaries
+// included), no deallocation. cpplet trapped "placement-new: null place
+// pointer" instead. A non-null result is still built in the storage the
+// function returned, and a THROWING allocation function is unchanged.
+// (Shapes: namespace scope, default / argument / temporary-argument /
+// braced initializer_list / copy initialisation, the implicit copy of a
+// class with no user copy constructor, a polymorphic class.)
+// The array form `new X[3]` through a class `operator new[]` is not
+// covered: an array new-expression does not call it yet (#2512 residue).
+#include <cstddef>
+#include <initializer_list>
+
+static int evals = 0;
+static int ctors = 0;
+static int dtors = 0;
+static bool fail_alloc = true;
+static long long arena[8];   // 8-aligned storage for one object
+
+int side() { ++evals; return 7; }
+
+struct Tmp {
+    int k;
+    Tmp(int x) : k(x) { ++ctors; }
+    ~Tmp() { ++dtors; }
+};
+
+struct X {
+    int v = 1;
+    X() { ++ctors; }
+    X(int a) : v(a) { ++ctors; }
+    X(const Tmp& t) : v(t.k) { ++ctors; }
+    X(std::initializer_list<int> il) : v((int)il.size()) { ++ctors; }
+    X(const X& o) : v(o.v + 100) { ++ctors; }
+    static void* operator new(std::size_t) noexcept {
+        return fail_alloc ? nullptr : static_cast<void*>(arena);
+    }
+    static void operator delete(void*) noexcept {}
+};
+
+struct V {
+    int w = 3;
+    virtual int get() { return w; }
+    virtual ~V() {}
+    static void* operator new(std::size_t) noexcept {
+        return fail_alloc ? nullptr : static_cast<void*>(arena);
+    }
+    static void operator delete(void*) noexcept {}
+};
+
+struct T {   // a THROWING allocation function: never null here
+    int z = 9;
+    static void* operator new(std::size_t) { return static_cast<void*>(arena); }
+    static void operator delete(void*) noexcept {}
+};
+
+struct Y {   // no user copy constructor: `new Y(y)` is the implicit copy
+    int a = 1, b = 2;
+    static void* operator new(std::size_t) noexcept {
+        return fail_alloc ? nullptr : static_cast<void*>(arena);
+    }
+    static void operator delete(void*) noexcept {}
+};
+Y mk() { Y y; y.a = 30; return y; }
+
+X* gp = new X;   // namespace scope, null
+
+int main() {
+    if (gp != nullptr) return 50;
+    X* a = new X;
+    if (a != nullptr) return 51;
+    X* b = new X(side());
+    if (b != nullptr) return 52;
+    if (evals != 0) return 53;          // the initializer is not evaluated
+    X* c = new X(Tmp(4));
+    if (c != nullptr) return 54;
+    if (ctors != 0 || dtors != 0) return 55;   // nor its temporaries
+    X* d = new X{1, 2, 3};
+    if (d != nullptr) return 56;
+    V* e = new V;
+    if (e != nullptr) return 57;
+    X src(5);
+    ctors = 0;
+    X* f = new X(src);
+    if (f != nullptr) return 58;
+    if (ctors != 0) return 59;
+    delete a;                            // deleting null: nothing
+    Y y; y.a = 10;
+    Y* l = new Y(y);
+    if (l != nullptr) return 66;
+    Y* m = new Y(mk());
+    if (m != nullptr) return 67;
+    // A non-null result is constructed as before.
+    fail_alloc = false;
+    X* g = new X(side());
+    if (g == nullptr || (void*)g != (void*)arena || g->v != 7 || evals != 1) return 60;
+    X* h = new X;
+    if (h == nullptr || h->v != 1) return 61;
+    X* i = new X{1, 2};
+    if (i == nullptr || i->v != 2) return 62;
+    X* j = new X(src);
+    if (j == nullptr || j->v != 105) return 63;
+    V* k = new V;
+    if (k == nullptr || k->get() != 3) return 64;
+    delete k;
+    T* t = new T;
+    if (t == nullptr || t->z != 9) return 65;
+    Y* u = new Y(y);
+    if (u == nullptr || u->a != 10 || u->b != 2) return 68;
+    Y* w = new Y(mk());
+    if (w == nullptr || w->a != 30) return 69;
+    return 42;
+}

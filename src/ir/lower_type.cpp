@@ -8,6 +8,7 @@
 #include "semantics/ast_layout.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
 #include "semantics/value_category.h"
 
@@ -666,6 +667,10 @@ TypePtr Lowerer::deduced_array_type(const Node& t, const Node* init) {
             elem, static_cast<std::uint32_t>(string_lit_units(module_->target.info, *lit) + 1));
     }
     if (init && init->kind == NodeKind::InitList) {
+        // #2383 — with brace elision into a class element the clauses
+        // are not the elements: `S a[] = {1, 2, 3, 4}` has two.
+        if (std::size_t n = elided_array_extent(*init, elem))
+            return module_->types.array_of(elem, static_cast<std::uint32_t>(n));
         return module_->types.array_of(
             elem, static_cast<std::uint32_t>(init->children.size()));
     }
@@ -3440,8 +3445,13 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
             // INSTANCE's own copy, and preferring the pin there hands
             // back a Declaration with no ir::Class — the
             // `reference(_data + i)` call at std/vector:871 then fails
-            // to lower.
-            && pin_scope_is_trustworthy(name.resolved_decl->owning_scope)
+            // to lower. #1910 — a member class of a CONCRETE class is
+            // no such copy: the pin is the one entity, and the walk's
+            // by-name hit from a use site (`auto r = g.q();` in `main`
+            // typed through `G::Q q();`'s bare `Q`) can be a
+            // namespace-scope `::Q`.
+            && (pin_scope_is_trustworthy(name.resolved_decl->owning_scope)
+                || scope_pred::is_concrete_member_class(name.resolved_decl))
             && name.resolved_decl->ast_node
             && name.resolved_decl->ast_node->kind == NodeKind::ClassDecl) {
             // Re-run the forward-vs-body coalescing inside the pinned

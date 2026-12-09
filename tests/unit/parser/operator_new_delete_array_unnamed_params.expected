@@ -1,0 +1,164 @@
+(Root
+  (NamespaceDecl
+    (NameRef std)
+    (NamespaceBody
+      (UsingAliasDecl
+        (NameRef size_t)
+        (BuiltinType unsigned long int))))
+  (ClassDecl struct
+    (NameRef Y)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDef
+          (BuiltinType void)
+          (OperatorName operator delete[])
+          (ParamList
+            (ParamDecl
+              (PointerType
+                (BuiltinType void)))
+            (ParamDecl
+              (QualifiedName
+                (NameRef std)
+                (NameRef size_t))))
+          (Block)))
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDecl
+          (PointerType
+            (BuiltinType void))
+          (OperatorName operator new[])
+          (ParamList
+            (ParamDecl
+              (QualifiedName
+                (NameRef std)
+                (NameRef size_t)))
+            (ParamDecl
+              (PointerType
+                (BuiltinType void))))))
+      (DeclModifierList
+        (TokenKw static)
+        (FuncDef
+          (BuiltinType void)
+          (OperatorName operator delete)
+          (ParamList
+            (ParamDecl
+              (PointerType
+                (BuiltinType void)))
+            (ParamDecl
+              (QualifiedName
+                (NameRef std)
+                (NameRef size_t))))
+          (Block)))
+      (FuncDecl const
+        (BuiltinType bool)
+        (OperatorName operator==)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (QualifiedType const
+                (NameRef Y))))))))
+  (FuncDef
+    (PointerType
+      (BuiltinType void))
+    (QualifiedName
+      (NameRef Y)
+      (OperatorName operator new[]))
+    (ParamList
+      (ParamDecl
+        (QualifiedName
+          (NameRef std)
+          (NameRef size_t)))
+      (ParamDecl
+        (PointerType
+          (BuiltinType void))))
+    (Block
+      (ReturnStmt
+        (NullPtrLit))))
+  (FuncDef const
+    (BuiltinType bool)
+    (QualifiedName
+      (NameRef Y)
+      (OperatorName operator==))
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (QualifiedType const
+            (NameRef Y)))))
+    (Block
+      (ReturnStmt
+        (BoolLit true))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType void))
+        (NameRef p))
+      (ParamDecl
+        (QualifiedName
+          (NameRef std)
+          (NameRef size_t))
+        (NameRef n))
+      (ParamDecl
+        (NameRef Y)
+        (NameRef a)))
+    (Block
+      (ClassDecl struct
+        (NameRef L)
+        (ClassBody struct
+          (DeclModifierList
+            (TokenKw static)
+            (FuncDef
+              (BuiltinType void)
+              (OperatorName operator delete[])
+              (ParamList
+                (ParamDecl
+                  (PointerType
+                    (BuiltinType void)))
+                (ParamDecl
+                  (QualifiedName
+                    (NameRef std)
+                    (NameRef size_t))))
+              (Block)))))
+      (ExprStmt
+        (CallExpr
+          (NameRef operator delete[] global-qualified)
+          (ArgList
+            (NameRef p)
+            (NameRef n))))
+      (ExprStmt
+        (CallExpr
+          (QualifiedName
+            (NameRef Y)
+            (NameRef operator delete[]))
+          (ArgList
+            (NameRef p)
+            (NameRef n))))
+      (ExprStmt
+        (CallExpr
+          (QualifiedName
+            (NameRef Y)
+            (NameRef operator delete))
+          (ArgList
+            (NameRef p)
+            (NameRef n))))
+      (VarDecl
+        (BuiltinType bool)
+        (NameRef b)
+        (CallExpr
+          (QualifiedName
+            (NameRef Y)
+            (NameRef operator==))
+          (ArgList
+            (NameRef a))))
+      (ExprStmt
+        (CallExpr
+          (MemberAccess .
+            (NameRef a)
+            (QualifiedName
+              (NameRef Y)
+              (NameRef operator==)))
+          (ArgList
+            (NameRef a)))))))

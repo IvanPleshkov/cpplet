@@ -1,0 +1,1 @@
+<unknown>:9:5: error: no viable 'operator=' for assignment to an object of type 'D' from argument type (int); candidates: operator=(const D&) (implicit) [no implicit conversion from 'int' to 'D'], operator=(D&&) (implicit) [no implicit conversion from 'int' to 'D']

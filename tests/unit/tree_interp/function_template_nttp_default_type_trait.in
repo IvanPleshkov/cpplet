@@ -1,0 +1,51 @@
+// #2849 — a FUNCTION template whose non-type parameter defaults to a
+// type-trait intrinsic was never callable: `template<class T, bool E =
+// __is_enum(T)> int g();` made `g<int>()` "call target unresolved" (a
+// default template argument is substituted after the explicit and
+// deduced ones, [temp.deduct.general]/5, so `E = __is_enum(int)` is
+// `false`). The deduced default was substituted but never folded, so the
+// request had no identity and was refused. Fixed by cfc9d8a3 (#2874,
+// `fold_deduced_nttp_default`), whose test covers `__is_enum` with
+// explicit and deduced arguments; this file pins every shape #2849 lists.
+// 42 = ran to the end and passed; 50+ numbers the failing check.
+#include <type_traits>
+
+template<class T, bool E = __is_enum(T)> int g() { return 10 + E; }
+template<class T, bool E = __is_enum(T)> int gd(T) { return 20 + E; }
+template<class T, bool E = __is_same(T, int)> int gs() { return 30 + E; }
+template<class T, bool E = __is_class(T)> int gc() { return 40 + E; }
+template<class T, int N = __is_enum(T) ? 1 : 2> int gt() { return N; }
+template<class T, bool E = std::is_enum<T>::value> int ge() { return 60 + E; }
+template<class T, bool E = std::is_enum_v<T>> int gv() { return 70 + E; }
+
+template<class S> int run() { return g<S>(); }
+template<class U, bool E = __is_enum(U)> int h() { return E ? 5 : 6; }
+template<class S> struct H { int m() { return h<__underlying_type(S)>(); } };
+
+struct M {
+    template<class T, bool E = __is_enum(T)> static int sm() { return E ? 11 : 12; }
+};
+template<class T, bool E = __is_enum(T)> int din(T) { return E ? 13 : 14; }
+template<class T> int caller(T t) { return din(t); }
+
+enum Color { red };
+enum class Sc { a };
+struct K {};
+
+int main() {
+    if (g<int>() != 10) return 50;                     // the issue's program
+    if (g<Color>() != 11) return 51;
+    if (gd(1) != 20 || gd(red) != 21) return 52;       // deduced
+    if (gs<int>() != 31 || gs<long>() != 30) return 53;
+    if (gc<K>() != 41 || gc<int>() != 40) return 54;
+    if (gt<Color>() != 1 || gt<int>() != 2) return 55; // inside ?:
+    if (ge<Color>() != 61 || ge<int>() != 60) return 56;
+    if (gv<Color>() != 71 || gv<int>() != 70) return 57;
+    if (run<Color>() != 11 || run<int>() != 10) return 58;   // in a template body
+    H<Color> hc;
+    if (hc.m() != 6) return 59;                        // __underlying_type argument
+    if (M::sm<Sc>() != 11 || M::sm<double>() != 12) return 60;
+    if (caller(red) != 13 || caller(2.0) != 14) return 61;
+    if (g<int, true>() != 11 || g<Color, false>() != 10) return 62;  // written wins
+    return 42;
+}

@@ -14,6 +14,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/default_args.h"
+#include "semantics/desugar_range_for.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/intrinsics.h"
@@ -3530,6 +3531,7 @@ std::string spell_operator_name(const Node& op) {
     if (op.keyword_id == KeywordId::Delete)
         return op.punct_id == PunctuatorId::LeftBracket ? "operator delete[]"
                                                         : "operator delete";
+    if (op.keyword_id == KeywordId::CoAwait) return "operator co_await";  // #775
     // #1223 r2 — a conversion-function TEMPLATE is named by its target,
     // through THE conversion-name speller: `template<class U> operator
     // U()` and `template<class U> operator U*()` are two templates, and
@@ -4254,6 +4256,33 @@ bool nttp_arg_wants_evaluation(const Node& arg, const Node& params,
     return nttp_arg_needs_value_fold(arg, ti);
 }
 
+// #2874 — see instantiate.h.
+NodePtr fold_deduced_nttp_default(const Node& value, const Node& params,
+                                  std::size_t index,
+                                  const SubstitutionMap& bound,
+                                  SymbolTable& st) {
+    const InstanceRegistry* registry = st.instance_registry();
+    const Node* tu_root = registry ? registry->root_ast() : nullptr;
+    if (!tu_root
+        || !nttp_arg_wants_evaluation(value, params, index,
+                                      st.target_info())) {
+        return nullptr;
+    }
+    // G1's guard (`fold_default_filled_nttp_args`): never next to an
+    // argument that is itself unreduced — the default reads it, and the
+    // fold would freeze a value read from a primary trait.
+    for (const auto& [name, v] : bound) {
+        if (!v) continue;
+        if (arg_has_no_identity(*v, st.target_info())
+            || !args_are_concrete_at(*v, /*unresolved_is_concrete=*/false)) {
+            return nullptr;
+        }
+    }
+    NodePtr slot = deep_copy(value);
+    if (!fold_nttp_slot_to_value(slot, st, tu_root)) return nullptr;
+    return slot;
+}
+
 // w11-r2 — [temp.arg.nontype]/2: the value a non-type parameter stands
 // for in a substituted BODY is a converted constant expression of the
 // PARAMETER's type. An integer-literal argument is filed as written
@@ -4822,6 +4851,112 @@ bool g_alias_tid_depth_cut = false;
 // an evaluated call must bind to — its instance is the picker's to
 // choose and materialise.
 namespace {
+// Same node shape: kind, spelling and children, recursively.
+bool same_shape(const Node& a, const Node& b) {
+    if (a.kind != b.kind || a.text != b.text || a.keyword_id != b.keyword_id
+        || a.punct_id != b.punct_id || a.children.size() != b.children.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        const Node* x = a.children[i].get();
+        const Node* y = b.children[i].get();
+        if (!x || !y) {
+            if (x != y) return false;
+            continue;
+        }
+        if (!same_shape(*x, *y)) return false;
+    }
+    return true;
+}
+
+// #1676 — the call operator of the closure behind the COPY `le` of an
+// immediately-invoked lambda that an alias expansion took out of its
+// definition, looked up by the closure tag from `def_scope` (the
+// alias's own scope, where `lower_lambdas` parked the closure; a use
+// site in another namespace cannot see it). Every specialization of the
+// alias has its own closure type ([temp.alias]); the ONE closure
+// `lower_lambdas` built from the pattern stands in for this copy's only
+// when the copy is that closure's lambda — nothing in it depended on
+// the alias's parameters, so substitution left the copy's parameters
+// and body exactly the operator's (an `auto` parameter excepted: the
+// closure spells it as its invented template parameter). Otherwise the
+// call stays unbound, as before: a closure built from `T{}` with the
+// template's `T` out of reach would bind a different `T` silently.
+const Declaration* iife_operator_at_definition(const Node& le,
+                                               const Scope* def_scope,
+                                               const SymbolTable& st) {
+    if (le.text.empty() || !def_scope || le.children.empty()
+        || !le.children[0] || le.children[0]->kind != NodeKind::CaptureList
+        || !le.children[0]->children.empty() || !le.children.back()) {
+        return nullptr;
+    }
+    LookupRequest req;
+    req.path = {le.text};
+    req.from_scope = const_cast<Scope*>(def_scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
+    const Declaration* cls = res.candidates.front();
+    if (!cls || cls->kind != DeclKind::Type || !cls->ast_node
+        || !is_closure_class_decl(*cls->ast_node) || !cls->introduced_scope) {
+        return nullptr;
+    }
+    const auto* hit =
+        cls->introduced_scope->find_direct(std::string_view("operator()"));
+    if (!hit || hit->size() != 1) return nullptr;
+    const Declaration* op = hit->front();
+    if (!op || op->kind != DeclKind::Function || !op->ast_node
+        || op->ast_node->kind != NodeKind::FuncDef
+        || op->ast_node->children.size() < 4) {
+        return nullptr;
+    }
+    const Node& fd = *op->ast_node;
+    // The lambda's parameter list, written return type and body.
+    const Node* params = nullptr;
+    const Node* written_ret = nullptr;
+    for (std::size_t i = 1; i + 1 < le.children.size(); ++i) {
+        if (le.children[i] && le.children[i]->kind == NodeKind::ParamList) {
+            params = le.children[i].get();
+            if (i + 2 < le.children.size()) {
+                written_ret = le.children[i + 1].get();
+            }
+            break;
+        }
+    }
+    if (!params || !fd.children[2]
+        || fd.children[2]->kind != NodeKind::ParamList
+        || params->children.size() != fd.children[2]->children.size()) {
+        return nullptr;
+    }
+    for (std::size_t i = 0; i < params->children.size(); ++i) {
+        const Node* p = params->children[i].get();
+        const Node* q = fd.children[2]->children[i].get();
+        if (!p || !q || p->kind != q->kind) return nullptr;
+        if (p->kind != NodeKind::ParamDecl || p->children.size() != q->children.size()) {
+            if (!same_shape(*p, *q)) return nullptr;
+            continue;
+        }
+        for (std::size_t k = 0; k < p->children.size(); ++k) {
+            const Node* x = p->children[k].get();
+            const Node* y = q->children[k].get();
+            if (!x || !y) {
+                if (x != y) return nullptr;
+                continue;
+            }
+            if (k == 0 && ast_helpers::is_auto_builtin(*x)) continue;
+            if (!same_shape(*x, *y)) return nullptr;
+        }
+    }
+    if (written_ret && written_ret->kind != NodeKind::RequiresClause
+        && (!fd.children[0] || !same_shape(*written_ret, *fd.children[0]))) {
+        return nullptr;
+    }
+    if (!fd.children.back() || !same_shape(*le.children.back(), *fd.children.back())) {
+        return nullptr;
+    }
+    return op;
+}
+
 void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
                               const SymbolTable& st, bool unevaluated) {
     // #1601 — a `sizeof` operand is unevaluated too ([expr.sizeof]/1).
@@ -4844,6 +4979,19 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // `operator()` (a niebloid, `inline constexpr F f{}`; ADL does not
     // apply to it, [basic.lookup.argdep]/3).
     const bool has_args = !n.children[1]->children.empty();
+    // #1676 — an immediately-invoked LAMBDA, `decltype([] { return
+    // h(0); }())`: no name, so the definition's answer is the closure
+    // the lambda was given (`lower_lambdas` parks it in the alias's
+    // namespace, where the copy's tag is looked up), whatever the
+    // arguments — a closure has one call operator.
+    if (const Node* le = ast_helpers::peel_parens(n.children[0].get());
+        le && le->kind == NodeKind::LambdaExpr) {
+        if (const Declaration* op = iife_operator_at_definition(*le, def_scope,
+                                                                 st)) {
+            n.resolved_decl = const_cast<Declaration*>(op);
+        }
+        return;
+    }
     Node& callee = *n.children[0];
     Node* name = &callee;
     if (callee.kind == NodeKind::TemplateId) {
@@ -6745,6 +6893,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // `by_ref` is unused for it; `star_this` is `[*this]`.
         bool is_this = false;
         bool star_this = false;
+        // #1703 — an init-capture's initializer (`[v = e]`, `[&r = e]`):
+        // the field's type is deduced from it, never looked up by name.
+        const Node* init = nullptr;
     };
     std::vector<CapEntry> entries;
     // Pack-init capture (`[args = vs...]`) shape detector — first
@@ -6804,6 +6955,21 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // on the entry and applied by `capture_field_type` below.
         // Reading the source param's declared type verbatim was
         // #1058.
+        //
+        // #1703 — an init-capture (`[v = e]`: the name, then the
+        // initializer, the shape `bind_capture_types` tests) declares
+        // its own variable; a same-named local or parameter is not the
+        // entity, so the entry carries the initializer instead.
+        if (cap->children.size() >= 2 && cap->children[0]
+            && cap->children[0]->kind == NodeKind::NameRef
+            && cap->children[1]) {
+            const Node& v = *cap->children[0];
+            entries.push_back({v.text,
+                               const_cast<Declaration*>(v.resolved_decl),
+                               cap->is_pack, false, false,
+                               cap->children[1].get()});
+            continue;
+        }
         const Node* nm = nullptr;
         for (const auto& c : cap->children) {
             if (c && c->kind == NodeKind::NameRef) {
@@ -7026,6 +7192,118 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         }
         return false;
     };
+    // #1707 — a capture of an ENCLOSING LAMBDA's own entity: one of its
+    // parameters (`[=](T p) { [=] { return p; }; }`) or one of its
+    // init-captures (`[v = base + 1] { [v] { return v; }; }`). Neither
+    // is a parameter of a FuncDef nor a block VarDecl, so the two
+    // searches above miss it, and the primary closure's field — the
+    // fallback — was typed in the TEMPLATE: `T p` gave the instance's
+    // closure a `T` field and every read of it went untyped. The
+    // instance's own LambdaExpr is the source of truth, as the
+    // enclosing function's ParamList is for its parameters: its
+    // ParamList is substituted (`int p`), and an init-capture is
+    // `auto v = e;` ([expr.prim.lambda.capture]/6), deduced from the
+    // initializer where that lambda was written in this instance.
+    // Walked innermost-first along the path to `le`: a block local
+    // declared before the path (the searches above own it) or the
+    // enclosing FuncDef ends the walk with `None`; a simple capture of
+    // the enclosing lambda (`[p]`, `[&p]`) names an entity further out,
+    // so the walk goes on past it.
+    enum class LambdaEntity { None, Typed, Untyped };
+    auto find_enclosing_lambda_entity =
+        [&](std::string_view nm, NodePtr& out_type,
+            Declaration*& out_decl) -> LambdaEntity {
+        auto decl_over = [&](const Node& lambda,
+                             const Node* ast) -> Declaration* {
+            Scope* ls = st.scope_for(&lambda);
+            if (!ls || ls->ast_node != &lambda) return nullptr;
+            if (const auto* found = ls->find_direct(nm)) {
+                for (Declaration* d : *found) {
+                    if (d && d->ast_node == ast) return d;
+                }
+            }
+            return nullptr;
+        };
+        for (std::size_t i = le_path.size(); i-- > 0;) {
+            const Node& node = *le_path[i];
+            if (&node == &le) continue;
+            if (node.kind == NodeKind::FuncDef
+                || node.kind == NodeKind::CtorDef) {
+                return LambdaEntity::None;
+            }
+            if (node.kind == NodeKind::Block) {
+                for (const auto& vd : node.children) {
+                    if (i + 1 < le_path.size()
+                        && vd.get() == le_path[i + 1]) {
+                        break;
+                    }
+                    if (vd && vd->kind == NodeKind::VarDecl
+                        && vd->children.size() >= 2 && vd->children[1]
+                        && vd->children[1]->kind == NodeKind::NameRef
+                        && vd->children[1]->text == nm) {
+                        return LambdaEntity::None;
+                    }
+                }
+                continue;
+            }
+            if (node.kind != NodeKind::LambdaExpr) continue;
+            for (const auto& c : node.children) {
+                if (!c || c->kind != NodeKind::ParamList) continue;
+                for (const auto& pd : c->children) {
+                    if (!pd || pd->kind != NodeKind::ParamDecl
+                        || pd->children.size() < 2 || !pd->children[0]
+                        || !pd->children[1]
+                        || pd->children[1]->kind != NodeKind::NameRef
+                        || pd->children[1]->text != nm) {
+                        continue;
+                    }
+                    out_decl = decl_over(node, pd.get());
+                    const Node& t = *pd->children[0];
+                    if (is_auto_type_node(t) || type_contains_auto_anchor(t)
+                        || tree_has_dependent_name_ref(t)) {
+                        return LambdaEntity::Untyped;
+                    }
+                    out_type = deep_copy(t);
+                    return LambdaEntity::Typed;
+                }
+                break;
+            }
+            if (node.children.empty() || !node.children[0]
+                || node.children[0]->kind != NodeKind::CaptureList) {
+                continue;
+            }
+            for (const auto& cap : node.children[0]->children) {
+                if (!cap || cap->children.size() < 2 || !cap->children[0]
+                    || !cap->children[1]
+                    || cap->punct_id == PunctuatorId::Ellipsis
+                    || cap->children[0]->kind != NodeKind::NameRef
+                    || cap->children[0]->text != nm) {
+                    continue;
+                }
+                out_decl = decl_over(node, cap.get());
+                NodePtr t = infer_type(*cap->children[1], st,
+                                       instance_enclosing_scope(st, root,
+                                                                node));
+                if (t && t->kind == NodeKind::ReferenceType
+                    && !t->children.empty()) {
+                    NodePtr referent = std::move(t->children[0]);
+                    t = std::move(referent);
+                }
+                if (!t || type_contains_auto_anchor(*t)
+                    || tree_has_dependent_name_ref(*t)) {
+                    return LambdaEntity::Untyped;
+                }
+                // `[&v = e]` is `auto& v`: the entity is e's object
+                // (the field shape is the capturing lambda's to pick);
+                // `[v = e]` is `auto v`, a decayed copy.
+                if (!cap->is_pack) t = decay_auto_inference(std::move(t));
+                if (!t) return LambdaEntity::Untyped;
+                out_type = std::move(t);
+                return LambdaEntity::Typed;
+            }
+        }
+        return LambdaEntity::None;
+    };
     // Type slot of the primary closure class's field for `nm`, or
     // nullptr. `lower_lambdas` emits one field per named capture and
     // `bind_capture_types` splices the captured entity's real type in,
@@ -7152,13 +7430,78 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             body->children.push_back(std::move(vd));
             continue;
         }
+        if (e.init) {
+            // #1703 — `[v = e]` is `auto v = e;`, `[&v = e]` is
+            // `auto& v = e;` ([expr.prim.lambda.capture]/6), the
+            // initializer read where the lambda was WRITTEN — this
+            // instance (`*this` is `C<int>`), the deduction
+            // `sync_for_lambda` gives the primary closure's field. The
+            // primary's own field is no answer here: it was deduced in
+            // the template, and for a name it is still `auto`. An
+            // initializer not typeable yet (a call overload resolution
+            // has not pinned) takes the by-name route below, as every
+            // init-capture did before — `[f = std::move(f)]` still
+            // finds the parameter `f`; so does one beside a pack
+            // init-capture, whose field naming below owns every slot.
+            NodePtr t;
+            if (pack_init_field_name.empty()) {
+                t = infer_type(*e.init, st, class_scope->lambda_enclosing);
+            }
+            if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+                NodePtr referent = std::move(t->children[0]);
+                t = std::move(referent);
+            }
+            if (t && type_contains_auto_anchor(*t)) t.reset();
+            if (t && e.by_ref) {
+                auto rt = std::make_unique<Node>();
+                rt->kind = NodeKind::ReferenceType;
+                rt->punct_id = PunctuatorId::Amp;   // #1227 — `auto&`
+                rt->start_loc = le.start_loc;
+                rt->end_loc = le.end_loc;
+                rt->children.push_back(std::move(t));
+                t = std::move(rt);
+            } else if (t) {
+                t = decay_auto_inference(std::move(t));
+            }
+            if (t) {
+                auto vd = std::make_unique<Node>();
+                vd->kind = NodeKind::VarDecl;
+                vd->start_loc = le.start_loc;
+                vd->end_loc = le.end_loc;
+                vd->children.push_back(std::move(t));
+                auto fn = std::make_unique<Node>();
+                fn->kind = NodeKind::NameRef;
+                fn->text = e.name;
+                fn->start_loc = le.start_loc;
+                fn->end_loc = le.end_loc;
+                vd->children.push_back(std::move(fn));
+                Declaration* fd = st.make_declaration(
+                    e.name, DeclKind::Variable, class_scope, vd.get());
+                field_map[e.name] = fd;
+                if (e.src_decl) source_params.insert(e.src_decl);
+                body->children.push_back(std::move(vd));
+                continue;
+            }
+        }
         const Node* src_type = nullptr;
         Declaration* src_decl_real = nullptr;
         // True while `src_type` is the captured ENTITY's declared type
         // and still needs the /10 transform; the primary-closure
         // fallback below is already a finished FIELD type.
         bool src_is_entity_type = true;
-        if ((!find_param_in_root(e.name, src_type, src_decl_real)
+        NodePtr lambda_entity_type;
+        const LambdaEntity le_hit = find_enclosing_lambda_entity(
+            e.name, lambda_entity_type, src_decl_real);
+        if (le_hit == LambdaEntity::Typed) {
+            src_type = lambda_entity_type.get();
+        } else if (le_hit == LambdaEntity::Untyped) {
+            // An enclosing lambda's entity the instance cannot type
+            // (a generic lambda's `auto` parameter): no other source
+            // names THIS entity, so only the primary's field is left.
+            src_type = primary_field_type(e.name);
+            if (!src_type) return false;
+            src_is_entity_type = false;
+        } else if ((!find_param_in_root(e.name, src_type, src_decl_real)
              || !src_type)
             && (src_type = nullptr,
                 !find_local_in_root(e.name, src_type, src_decl_real)
@@ -9221,6 +9564,10 @@ Instance* materialize_one(const Node& template_decl,
             semantics::materialize_var_template_objects_in(
                 *sub_result.tree, st, registry.root_ast());
         }
+        // …and each `T a[] = {x, y}` / `int a[] = {xs...}` the pattern
+        // could not bound is an array of the instance's own element
+        // count ([dcl.array]/3, #2599).
+        complete_array_bounds_in_instance(st, *sub_result.tree);
     }
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
@@ -9884,8 +10231,24 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
             auto it = cand.find(n.children[0]->text);
             if (it != cand.end() && it->second->ast_node == &n) return;
         }
-        if (n.kind == NodeKind::LambdaExpr && !n.text.empty()) {
-            seen.insert(n.text);
+        if (n.kind == NodeKind::LambdaExpr) {
+            if (!n.text.empty()) seen.insert(n.text);
+            // A lambda-expression lowers to the CONSTRUCTION of its
+            // closure (lower_expr.cpp: one value per capture, the
+            // init-capture initializers evaluated here); its body
+            // runs only as the closure's `operator()`, a copy in the
+            // closure class that this scan reaches on its own (the
+            // class at namespace scope, or the instance of a generic
+            // `operator()`). So the body left in the expression is
+            // not lowered, and a nested lambda in it — the dead
+            // user-code copy `lower_lambdas` leaves behind, still
+            // carrying a tag the per-instance synthesis replaced in
+            // the live copy — must not revive that closure (#1525: a
+            // lambda nested in a generic lambda kept its superseded
+            // closure, whose field is typed by the `auto` parameter,
+            // alive and lowered).
+            if (!n.children.empty() && n.children[0]) scan(*n.children[0]);
+            return;
         }
         for (const auto& c : n.children) {
             if (c) scan(*c);

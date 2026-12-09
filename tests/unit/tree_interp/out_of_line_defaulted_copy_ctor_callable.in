@@ -1,0 +1,46 @@
+// #1141 — a copy constructor defaulted OUT OF LINE (`T2::T2(const T2&)
+// = default;`) is user-provided ([dcl.fct.def.default]/5), so the class
+// is passed by address and every copy calls it; the synthesis filled no
+// body for it when its members are trivial, and a by-value argument, a
+// return and a declared copy refused at run time with "no callable copy
+// constructor". Each copy below is destroyed once (clang: 42).
+int n = 0;
+struct T2 {
+    int v;
+    T2(int x) : v(x) {}
+    T2(const T2&);
+    ~T2();
+};
+T2::T2(const T2& o) = default;
+T2::~T2() { ++n; }
+T2 f2(const T2& r) { return r; }
+void take(T2 p) { (void)p; }
+template <class T> struct Box {
+    T v;
+    Box(T x) : v(x) {}
+    Box(const Box&);
+    ~Box() { ++n; }
+};
+template <class T> Box<T>::Box(const Box&) = default;
+int main() {
+    T2 c(2);
+    take(c);
+    if (n != 1) return 50;
+    {
+        T2 d = f2(c);
+        if (d.v != 2) return 51;
+    }
+    if (n != 2) return 52;
+    {
+        T2 e = c;
+        if (e.v != 2) return 53;
+    }
+    if (n != 3) return 54;
+    {
+        Box<int> b(4);
+        Box<int> b2(b);
+        if (b2.v != 4) return 55;
+    }
+    if (n != 5) return 56;
+    return 42;
+}

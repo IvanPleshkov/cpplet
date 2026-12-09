@@ -1,0 +1,66 @@
+// #2835 — a `= default`ed copy or move constructor whose memberwise body
+// is trivial, beside a USER-PROVIDED opposite one ("default the copy,
+// hand-write the move", and its mirror; also seen with #2911's valid
+// twins). The user-provided member makes the class non-trivial for
+// calls, so it is passed by address and the funnel calls the
+// constructor a source selects; the defaulted one had its trivial body
+// discarded, and every copy refused at run time with "no callable copy
+// constructor" (clang runs every line). Each defaulted member copies
+// the object's bytes.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+int moves = 0;
+struct Tr {
+    int v;
+    Tr(int x) : v(x) {}
+    Tr(const Tr&) = default;
+    Tr(Tr&& o) : v(o.v) { ++moves; o.v = 0; }
+};
+Tr id(Tr t) { return t; }
+Tr gt{7};
+struct Both {
+    int v = 0;
+    Both() = default;
+    Both(Both&&) = default;
+    Both(const Both& o) : v(o.v + 100) {}
+};
+struct Dtor {
+    int v = 0;
+    Dtor() = default;
+    Dtor(Dtor&&) = default;
+    Dtor(const Dtor& o) : v(o.v + 300) {}
+    ~Dtor() {}
+};
+int take(Both b) { return b.v; }
+int main() {
+    Tr a(5);
+    Tr b(a);
+    Tr c = a;
+    if (b.v != 5 || c.v != 5 || a.v != 5) return 50;
+    if (moves != 0) return 51;
+    Tr d = id(a);
+    if (d.v != 5) return 52;
+    Tr* p = new Tr(a);
+    if (p->v != 5) return 53;
+    delete p;
+    Tr f = gt;
+    if (f.v != 7) return 54;
+    const Tr ca(6);
+    Tr g(ca);
+    if (g.v != 6) return 55;
+    Tr h(mv(g));
+    if (h.v != 6 || g.v != 0 || moves == 0) return 56;
+    Both x;
+    x.v = 1;
+    Both z(mv(x));
+    if (z.v != 1) return 57;
+    Both y(x);
+    if (y.v != 101) return 58;
+    if (take(mv(z)) != 1) return 59;
+    Dtor e;
+    e.v = 3;
+    Dtor e2(mv(e));
+    if (e2.v != 3) return 60;
+    Dtor e3 = e2;
+    if (e3.v != 303) return 61;
+    return 42;
+}

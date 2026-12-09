@@ -213,7 +213,7 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
                 // (#2124 r3), which it finds again through the same
                 // pick. A reference-returning `operator const int&()`
                 // is no scalar destination to it: the direct call
-                // below, whose lvalue the caller's `decay` reads.
+                // below, which reads its referent (#2529).
                 expr = peel_lvalue_to_rvalue(std::move(expr));
                 return apply_user_conversion(std::move(expr), rt, src,
                                              ConvInit::Direct, nullptr,
@@ -229,8 +229,16 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
             this_addr->type =
                 module_->types.pointer_to(module_->types.struct_of(cls));
             this_addr->children.push_back(std::move(expr));
-            return make_conversion_call(p.fn, cls, std::move(this_addr),
-                                        src);
+            // #2529 — a reference-returning `operator const bool&()`
+            // yields an LVALUE of its referent ([over.match.conv]/1),
+            // and what is converted to `bool` is that object's value
+            // ([conv.lval]). Returned as the call, the `!` / `&&` /
+            // `||` / condition callers applied the built-in operation
+            // to the bound ADDRESS: `!s` read `false` whatever the
+            // referent held, so the pick of the identity conversion
+            // over `operator int()` ran and was then ignored.
+            return referent_value(to_rvalue(make_conversion_call(
+                p.fn, cls, std::move(this_addr), src)));
         }
         // No ordinary conversion function: the pre-r3 by-name step (a
         // filed specialisation the pick skips), then — #2159 — a
@@ -1300,6 +1308,30 @@ static bool copy_move_pick_trusted(const Class* c, bool const_source) {
     return true;
 }
 
+// #2581 — the slot a class PRVALUE `raw` of type `target` builds its
+// result object in, in the two shapes whose `OwnedValue::as_value`
+// ELIDED form is that slot built and then its one relocating read: a
+// constructor-running `Construct` into the slot, or an `ExprBlock`
+// whose tail names it (the converting-constructor and
+// `initializer_list` routes). Null for anything else — a by-value call
+// (its return object is lent by the executor already), a value image,
+// a static slot (a relocating read moves out of a frame slot only).
+Variable* prvalue_slot_built_in_place(const IrNode& raw, TypePtr target) {
+    if (!target || raw.type != target) return nullptr;
+    Variable* slot = nullptr;
+    if (raw.kind == IrKind::Construct && raw.callee) {
+        slot = raw.var_ref;
+    } else if (raw.kind == IrKind::ExprBlock && !raw.children.empty()
+               && raw.children.back()
+               && raw.children.back()->kind == IrKind::VarRef) {
+        slot = raw.children.back()->var_ref;
+    }
+    if (!slot || slot->type != target || slot->is_static
+        || slot->is_thread_local)
+        return nullptr;
+    return slot;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------
@@ -1461,6 +1493,29 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         // not deleted. `class_needs_destruction` is deliberately not
         // part of this: a class that needs destruction is already by
         // address.
+        //
+        // #2581 — except the one row where "the slot's own object" is
+        // not what the program sees: an aggregate ELEMENT initialised
+        // from a PRVALUE of its class that computes its result object in
+        // a slot of its own (`A x{0, P(5)}`). [dcl.init.general]/16.6.1
+        // makes the element itself that result object, so a constructor
+        // that stores `this` must see the element's address; declining
+        // built `P(5)` in the temp and copied its bits into `x.p`, every
+        // pointer to `this` left naming the dead temp. The by-address
+        // row's elision below is the answer, and its `as_value` form
+        // (the slot built, then its ONE relocating read) is a VALUE,
+        // which a by-value element slot takes: the executor builds the
+        // object at the element (`collect_aggregate_lends`).
+        Variable* slot = nullptr;
+        if (kind == ConsumerKind::AggregateElement
+            && policy == SlotPolicy::ConsumerOwns
+            && classify_arg(*raw) == ArgShape::Prvalue
+            && (slot = prvalue_slot_built_in_place(*raw, target))) {
+            unregister_temp(slot);
+            slot->owned_by_funnel = true;
+            return OwnedValue(std::move(raw), target, slot,
+                              OwnDecision::Elided, policy, kind);
+        }
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }

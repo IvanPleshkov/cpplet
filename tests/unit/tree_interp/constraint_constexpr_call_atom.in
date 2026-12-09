@@ -1,0 +1,44 @@
+// #2946 — [temp.constr.atomic]/3: an atomic constraint that calls a
+// constexpr function is satisfied only when the call, evaluated as a
+// constant expression, is true. A constrained overload whose call atom is
+// false is not viable.
+constexpr bool no() { return false; }
+constexpr bool yes() { return true; }
+template<class T> constexpr bool four() { return sizeof(T) == 4; }
+template<class T, class U> constexpr bool same_size() { return sizeof(T) == sizeof(U); }
+constexpr bool via() { return no(); }
+
+template<class T> requires (no()) int g(T) { return 1; }
+template<class T> int g(T) { return 2; }
+
+template<class T> requires (four<T>()) int h(T) { return 1; }
+template<class T> int h(T) { return 2; }
+
+template<class T> int t(T) requires (no()) { return 1; }   // trailing
+template<class T> int t(T) { return 2; }
+
+template<class T> concept C = no();
+template<class T> concept Four = four<T>();
+template<C T> int c(T) { return 1; }
+template<class T> int c(T) { return 2; }
+template<Four T> int f4(T) { return 1; }
+template<class T> int f4(T) { return 2; }
+
+template<class T> requires (!no() && yes()) int n(T) { return 1; }
+template<class T> requires (same_size<T, int>()) int s(T) { return 1; }
+template<class T> int s(T) { return 2; }
+template<class T> requires (via()) int v(T) { return 1; }
+template<class T> int v(T) { return 2; }
+
+int main() {
+    if (g(1) != 2) return 50;       // no() is false: the constrained g is not viable
+    if (h(1) != 1) return 51;
+    if (h('c') != 2) return 52;     // four<char>() is false
+    if (t(1) != 2) return 53;
+    if (c(1) != 2) return 54;
+    if (f4(1) != 1 || f4(2.0) != 2) return 55;
+    if (n(1) != 1) return 56;
+    if (s(1u) != 1 || s('c') != 2) return 57;
+    if (v(1) != 2) return 58;       // a call through another constexpr call
+    return 42;
+}

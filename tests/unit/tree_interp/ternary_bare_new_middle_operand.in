@@ -1,0 +1,73 @@
+// #2516 -- a bare new-expression (`new T`, no initializer) as the MIDDLE
+// operand of a conditional. new-expr folded a bare `new T` only when a
+// `;`, `,` or `)` followed it, so the `:` left `new T` unfolded and
+// the `?` stranded; for a class-name type the `D : nullptr;` behind it
+// then folded as a LABEL statement and the declaration of `pd` was
+// lost ("use of undeclared identifier 'pd'").
+// The nearby shapes that share the `:` are pinned too: a real labelled
+// statement, `case` / `default` labels, bit-fields, and conditionals
+// whose middle operand is not a new-expression.
+// Success = 42; failures from 50.
+#include <new>
+struct D { int d = 3; };
+template <class T> struct B { T v{}; };
+struct BF { int a : 3; unsigned b : 2; int c; };
+
+template <class T> T* make_if(bool c) { return c ? new T : nullptr; }
+D* make_d(bool c) { return c ? new D : nullptr; }
+int read_d(D* p) { return p ? p->d : -1; }
+
+int main(int argc, char**) {
+    // The issue's shape, the operand on either side.
+    D* pd = argc > 5 ? new D : nullptr;
+    if (pd) return 50;                          // 50: issue shape
+    D* pe = argc < 5 ? new D : nullptr;
+    if (!pe || pe->d != 3) return 51;           // 51: true arm taken
+    D* pf = argc > 5 ? nullptr : new D;
+    if (!pf || pf->d != 3) return 52;           // 52: new as third operand
+    D* pg = (argc < 5) ? new D : new D;
+    if (pg->d != 3) return 53;                  // 53: new in both arms
+
+    // Builtin, pointer, cv-qualified, template-id and placement types.
+    int* pi = argc < 5 ? new int : nullptr;
+    if (!pi) return 54;                         // 54: new int
+    int** pp = argc < 5 ? new int* : nullptr;
+    if (!pp) return 55;                         // 55: new int*
+    const D* pc = argc < 5 ? new const D : nullptr;
+    if (!pc || pc->d != 3) return 56;           // 56: new const D
+    B<int>* pb = argc < 5 ? new B<int> : nullptr;
+    if (!pb || pb->v != 0) return 57;           // 57: new B<int>
+    static char buf[sizeof(D) + 16];
+    D* pl = argc < 5 ? new (static_cast<void*>(buf)) D : nullptr;
+    if (!pl || pl->d != 3) return 58;           // 58: placement new
+    D* pn = argc > 5 ? nullptr : argc > 7 ? new D : new D;
+    if (!pn || pn->d != 3) return 59;           // 59: nested conditional
+
+    // Call argument, return statement, function template body.
+    if (read_d(argc < 5 ? new D : nullptr) != 3) return 60;  // 60: argument
+    if (!make_d(true) || make_d(false)) return 61;           // 61: return
+    if (!make_if<int>(true) || make_if<D>(false)) return 62; // 62: template
+
+    // Nearby valid shapes: a real label, case/default labels, bit-fields,
+    // a conditional with name / member operands.
+    int n = 0;
+again:
+    n++;
+    if (n < 3) goto again;
+    if (n != 3) return 63;                      // 63: labelled statement
+    switch (argc) {
+        case 1: n += 10; break;
+        default: n += 20; break;
+    }
+    if (n != 13) return 64;                     // 64: case label
+    BF bf{};
+    bf.a = 2; bf.b = 3; bf.c = 7;
+    if (bf.a != 2 || bf.b != 3 || bf.c != 7) return 65;     // 65: bit-fields
+    D* q = argc < 5 ? pe : nullptr;
+    int m = argc < 5 ? q->d : n;
+    if (q != pe || m != 3) return 66;           // 66: other operands
+
+    delete pe; delete pf; delete pg; delete pi; delete pp;
+    delete pc; delete pb; delete pn;
+    return 42;
+}

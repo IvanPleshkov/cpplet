@@ -1,0 +1,86 @@
+// Found in wave d08: an assignment EXPRESSION whose right operand is a
+// reference cast (`static_cast<T&>(o)`, `static_cast<T&&>(o)`, `(T&)o`)
+// re-seated a reference MEMBER onto the operand instead of assigning
+// through it ([expr.ass]/2: the value of the right operand replaces the
+// value of the object the left operand refers to). A mem-initializer and
+// an aggregate element still BIND the member.
+struct T { int v; };
+struct S { int& r; T& t; int*& pr; };
+struct M {
+    int& r;
+    T& t;
+    M(int& q, T& u) : r(q), t(u) {}
+};
+template <class U> struct P {
+    U f;
+    void set(P&& o) { f = static_cast<U&&>(o.f); }
+    void copy(const P& o) { f = o.f; }
+};
+int& pick(int& q) { return q; }
+T& pickt(T& q) { return q; }
+
+int main() {
+    int y = 1, a = 9, b = 7, c = 5;
+    T ty{1}, ta{9}, tb{4}, tc{6}, td{8};
+    int* py = &y;
+    int* pa = &a;
+    S s{y, ty, py};
+    // A class referent: the trivial copy assignment through `s.t`.
+    s.t = static_cast<T&>(ta);
+    if (ty.v != 9 || &s.t != &ty) return 50;
+    s.t = static_cast<T&&>(td);
+    if (ty.v != 8 || &s.t != &ty) return 51;
+    s.t = (T&)tb;
+    if (ty.v != 4 || &s.t != &ty) return 52;
+    T& r2 = (s.t = static_cast<T&>(tc));
+    if (&r2 != &ty || ty.v != 6 || &s.t != &ty) return 53;
+    // Scalar and pointer referents.
+    s.r = static_cast<int&>(a);
+    if (y != 9 || &s.r != &y) return 54;
+    s.r = static_cast<int&&>(c);
+    if (y != 5 || &s.r != &y) return 55;
+    s.r = (int&)b;
+    if (y != 7 || &s.r != &y) return 56;
+    s.pr = static_cast<int*&>(pa);
+    if (py != &a || &s.pr != &py) return 57;
+    s.r += static_cast<int&>(a);
+    if (y != 16 || &s.r != &y) return 58;
+    int z = (s.r = static_cast<int&>(b));
+    if (z != 7 || y != 7 || &s.r != &y) return 59;
+    // Nearby shapes that already assigned through.
+    int& la = a;
+    s.r = la;
+    if (y != 9 || &s.r != &y) return 60;
+    s.r = pick(c);
+    if (y != 5 || &s.r != &y) return 61;
+    T& lt = tb;
+    s.t = lt;
+    if (ty.v != 4 || &s.t != &ty) return 62;
+    s.t = pickt(ta);
+    if (ty.v != 9 || &s.t != &ty) return 63;
+    s.t = (ty.v == 9 ? tc : td);
+    if (ty.v != 6 || &s.t != &ty) return 64;
+    int& lr = c;
+    lr = static_cast<int&>(b);
+    if (c != 7 || &lr != &c) return 65;
+    // A reference member in a class template: the move of P<int&>.
+    int p1 = 1, q1 = 9;
+    P<int&> p{p1}, q{q1};
+    p.set(static_cast<P<int&>&&>(q));
+    if (p1 != 9 || &p.f != &p1 || &q.f != &q1) return 66;
+    q1 = 4;
+    p.copy(q);
+    if (p1 != 4 || &p.f != &p1) return 67;
+    P<T&> pt{ty}, qt{ta};
+    pt.set(static_cast<P<T&>&&>(qt));
+    if (ty.v != 9 || &pt.f != &ty || &qt.f != &ta) return 68;
+    // A mem-initializer still binds, from a reference cast too.
+    int m1 = 3;
+    T mt{2};
+    M m(static_cast<int&>(m1), static_cast<T&>(mt));
+    if (&m.r != &m1 || &m.t != &mt) return 69;
+    m.r = static_cast<int&>(a);
+    m.t = static_cast<T&>(tc);
+    if (m1 != 9 || &m.r != &m1 || mt.v != 6 || &m.t != &mt) return 70;
+    return 42;
+}

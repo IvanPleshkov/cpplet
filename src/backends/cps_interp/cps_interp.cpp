@@ -156,6 +156,7 @@ std::string render_type(const Type& t) {
             if (t.member_of)
                 return (t.pointee ? render_type(*t.pointee) : std::string("?"))
                        + " " + std::string(t.member_of->name) + "::*";
+            if (t.is_nullptr_t) return "std::nullptr_t";   // #2511
             return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "*";
         case TypeKind::Reference:
             return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "&";
@@ -285,6 +286,14 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
     // type `T*&` (a reference to a NON-const pointer, `bool_value`)
     // takes no conversion: only the exact type, matched above.
     if (handler.bool_value) return false;
+    // #2511 — [except.handle]/3.4: a handler of type `cv T` or `const T&`,
+    // T a pointer or pointer-to-member type, matches a thrown
+    // `std::nullptr_t` (the exception's own record, `Type::is_nullptr_t`).
+    // A `std::nullptr_t` handler, carrying the same record, matched above
+    // and matches nothing else: no conversion reaches it.
+    if (thrown_type->is_nullptr_t)
+        return handler.type->kind == TypeKind::Pointer || handler.type->member_of;
+    if (handler.type->is_nullptr_t) return false;
     if (handler.type->kind == TypeKind::Pointer && handler.type->pointee
         && handler.type->pointee->kind == TypeKind::Void
         && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
@@ -1175,10 +1184,66 @@ private:
                                   coro_field_at(f, coroutine_frame::kState),
                                   boom_fail()));
     }
-    void set_coro_done(const CoroFrame& f) {
+    void set_coro_state(const CoroFrame& f, std::int64_t v) {
         TypePtr st = f.cls->fields[coroutine_frame::kState].type;
         gmem().store(st, coro_field_at(f, coroutine_frame::kState),
-                     make_int_value(tinfo(), st, Wide::from_i64(-1)), boom_fail());
+                     make_int_value(tinfo(), st, Wide::from_i64(v)), boom_fail());
+    }
+    void set_coro_done(const CoroFrame& f) { set_coro_state(f, -1); }
+    // The frame's resume function and its arguments (`this` from the
+    // frame's `__this` for a member coroutine, then `__frame`); null when
+    // the frame has none.
+    const Function* coro_resume_fn(const CoroFrame& fr, std::vector<Value>& rargs) {
+        // #1037 — a coroutine in a MEMBER function synthesises its
+        // frame class INSIDE the owner (`Counter::__CoroFrame_
+        // Counter_run` since A6 qualified `Class::name`), while
+        // the resume function keeps the flat synth key. Match on
+        // the leaf.
+        std::string_view cls = fr.cls->leaf;
+        const std::string_view pfx = "__CoroFrame_";
+        if (cls.size() < pfx.size() || cls.substr(0, pfx.size()) != pfx)
+            return nullptr;
+        std::string rn = "__"; rn.append(cls.substr(pfx.size()));
+        rn.append("_resume");
+        const Function* rf = nullptr;
+        if (module_)
+            for (auto& f : module_->functions)
+                if (f && f->name == rn) { rf = f.get(); break; }
+        if (!rf || !rf->body) return nullptr;
+        TypePtr pt = rf->params.empty() ? nullptr : rf->params.back()->type;
+        Value arg = gptr_val(pt, fr.at);
+        // A member coroutine's resume fn is a non-static method of
+        // the same class, so it takes `this` ahead of `__frame`.
+        // The ramp stashed the receiver in the frame's `__this`
+        // field precisely so we can hand it back here.
+        if (rf->owning_class && !rf->is_static) {
+            const std::size_t tf = coro_field(fr, coroutine_frame::kThis);
+            if (tf == static_cast<std::size_t>(-1)) return nullptr;
+            rargs.push_back(gmem().load(fr.cls->fields[tf].type,
+                                        coro_field_at(fr, tf), boom_fail()));
+        }
+        rargs.push_back(std::move(arg));
+        return rf;
+    }
+    // #2613 — destroy the frame's alive locals: the resume function's
+    // unwind entry (lower_coroutines.cpp `build_resume_body`), entered
+    // through `state == kStateUnwind`. #2688 — through `kStateDestroy`
+    // the same entry then destroys the promise and the parameter copies
+    // too. The caller sets the state after (done, in both callers).
+    void coro_unwind(const CoroFrame& fr,
+                     long long state = coroutine_frame::kStateUnwind) {
+        std::vector<Value> rargs;
+        const Function* rf = coro_resume_fn(fr, rargs);
+        if (!rf) return;
+        set_coro_state(fr, state);
+        Value fp;
+        fp.payload = fr.at;
+        Machine sub(*this, Nested{});
+        sub.coro_current_frame_ = coro_current_frame_;
+        sub.coro_current_frame_.push_back(fp);
+        Value ignored;
+        (void)sub.run_entry_uncaught(*rf, std::move(rargs), ignored);
+        propagate_nested_throw(sub);
     }
     // A pointer to the frame's field `i` (`this` of its promise).
     Value coro_field_ptr(const CoroFrame& f, std::size_t i) {
@@ -3108,33 +3173,12 @@ private:
         gmem().store(t, g, make_int_value(tinfo(), t, Wide::from_i64(v)), boom_fail());
     }
     // #2300 T7d-2b review r1 B2 — which optional parameters a replaceable
-    // global (de)allocation function declares, past its first: a size
-    // (`std::size_t`), an alignment (`std::align_val_t`, an enumeration the
-    // IR holds as its `size_t` underlying type, so it is told apart by its
-    // declared name) and a `const std::nothrow_t&`.
-    struct AllocFnForm { bool size = false, align = false, nothrow = false; };
+    // global (de)allocation function declares, past its first
+    // (`ir::alloc_fn_form`, which the lowering asks too), cached.
     AllocFnForm alloc_fn_form(const Function& fn) {
         auto it = alloc_fn_forms_.find(&fn);
         if (it != alloc_fn_forms_.end()) return it->second;
-        AllocFnForm f;
-        const auto names = [](const ::Node* n, std::string_view want) {
-            std::vector<const ::Node*> todo{n};
-            while (!todo.empty()) {
-                const ::Node* c = todo.back();
-                todo.pop_back();
-                if (!c) continue;
-                if (c->text == want) return true;
-                for (const auto& ch : c->children) todo.push_back(ch.get());
-            }
-            return false;
-        };
-        for (std::size_t i = 1; i < fn.params.size(); ++i) {
-            const Variable* p = fn.params[i].get();
-            const ::Node* decl = p ? p->ast_back : nullptr;
-            if (p && p->type && p->type->kind == TypeKind::Reference) f.nothrow = true;
-            else if (decl && names(decl, "align_val_t")) f.align = true;
-            else f.size = true;
-        }
+        const AllocFnForm f = ir::alloc_fn_form(fn);
         alloc_fn_forms_[&fn] = f;
         return f;
     }
@@ -3476,8 +3520,18 @@ private:
         }
         if (nm == "__cpplet_coro_destroy") {
             CoroFrame f;
-            if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty())
+            if (!args.empty() && coro_frame_of(args[0], f) && !f.cls->fields.empty()) {
+                // #2613 — [dcl.fct.def.coroutine]/12: destroying the
+                // coroutine state at a suspend point destroys the
+                // automatic objects in scope there (the resume
+                // function's unwind entry); at the final suspend point
+                // (`state == -1`) they are already gone, and the entry
+                // finds no alive flag set. #2688 — /11, /13: then the
+                // promise and the parameter copies, at any suspend
+                // point, final included.
+                coro_unwind(f, coroutine_frame::kStateDestroy);
                 set_coro_done(f);
+            }
             out = Value{}; return true;
         }
         if (nm == "__cpplet_coro_resume") {
@@ -3486,38 +3540,11 @@ private:
             if (args.empty() || !coro_frame_of(args[0], fr) || fr.cls->fields.empty())
                 return true;
             if (coro_state(fr) == -1) return true;
-            // #1037 — a coroutine in a MEMBER function synthesises its
-            // frame class INSIDE the owner (`Counter::__CoroFrame_
-            // Counter_run` since A6 qualified `Class::name`), while
-            // the resume function keeps the flat synth key. Match on
-            // the leaf.
-            std::string_view cls = fr.cls->leaf;
-            const std::string_view pfx = "__CoroFrame_";
-            if (cls.size() < pfx.size() || cls.substr(0, pfx.size()) != pfx)
-                return true;
-            std::string rn = "__"; rn.append(cls.substr(pfx.size()));
-            rn.append("_resume");
-            const Function* rf = nullptr;
-            if (module_)
-                for (auto& f : module_->functions)
-                    if (f && f->name == rn) { rf = f.get(); break; }
-            if (!rf || !rf->body) return true;
-            TypePtr pt = rf->params.empty() ? nullptr : rf->params.back()->type;
-            Value arg = gptr_val(pt, fr.at);
             std::vector<Value> rargs;
-            // A member coroutine's resume fn is a non-static method of
-            // the same class, so it takes `this` ahead of `__frame`.
-            // The ramp stashed the receiver in the frame's `__this`
-            // field precisely so we can hand it back here.
-            if (rf->owning_class && !rf->is_static) {
-                const std::size_t tf = coro_field(fr, coroutine_frame::kThis);
-                if (tf == static_cast<std::size_t>(-1)) return true;
-                rargs.push_back(gmem().load(fr.cls->fields[tf].type,
-                                            coro_field_at(fr, tf), boom_fail()));
-            }
+            const Function* rf = coro_resume_fn(fr, rargs);
+            if (!rf) return true;
             Value fp;   // this frame, as `__cpplet_current_frame` answers it
             fp.payload = fr.at;
-            rargs.push_back(std::move(arg));
             Machine sub(*this, Nested{});
             sub.coro_current_frame_ = coro_current_frame_;
             // #396 — the body we are about to run belongs to `fp`, so
@@ -3559,6 +3586,10 @@ private:
                     : new_exception_object(sub.uw_.value, sub.uw_.thrown_type);
                 sub.uw_ = Unwind{};
                 sub.unwinding_ = false;
+                // #2613 — the exception leaves the body's scopes first:
+                // their spilled locals are destroyed (the unwind entry)
+                // before the handler runs, while it is still uncaught.
+                coro_unwind(fr);
                 exc().active.push_back(o);
                 if (exc().uncaught > 0) --exc().uncaught;
                 const std::size_t pf = coro_field(fr, coroutine_frame::kPromise);
@@ -3585,35 +3616,42 @@ private:
             out = sout;
             return true;
         }
-        // #2300 T7a — memmove / memset over guest memory: bytes, init bits
-        // and provenance (std/cstring).
-        if (nm == "__cpplet_memmove" || nm == "__cpplet_memset") {
+        // #2300 T7a — memcpy / memmove / memset over guest memory: bytes,
+        // init bits and provenance (std/cstring). #2513 — memcpy is an
+        // intrinsic of its own, because only memmove may be handed
+        // overlapping ranges (C 7.24.2.1/2 through [cstring.syn]).
+        if (nm == "__cpplet_memmove" || nm == "__cpplet_memcpy"
+            || nm == "__cpplet_memset") {
             out = Value{};
             out.type = fn.return_type;
-            const bool mv = nm == "__cpplet_memmove";
+            const bool cp = nm == "__cpplet_memcpy";
+            const bool mv = cp || nm == "__cpplet_memmove";
+            const char* what = cp ? "memcpy" : mv ? "memmove" : "memset";
             if (args.size() < 3)
                 boom("internal: " + std::string(nm) + " takes (dest, src / byte, count)");
-            const std::int64_t n = to_int(args[2]);
+            // #2513 — the count is a `size_t`: all of its 64 bits are a
+            // magnitude. Read as signed, `(size_t)-1` was a negative
+            // count and the call did nothing; it is a range far past the
+            // object, which the copy / fill below traps.
+            const std::uint64_t n = static_cast<std::uint64_t>(to_int(args[2]));
             const bool dst_b = is_gptr(args[0]);
             const bool src_b = mv ? is_gptr(args[1]) : true;
-            if (n <= 0) return true;
+            if (n == 0) return true;
             if (!to_bool(args[0]) || (mv && !to_bool(args[1])))
-                boom(std::string(mv ? "memcpy / memmove" : "memset")
-                     + " through a null pointer");
+                boom(std::string(what) + " through a null pointer");
             if (!dst_b || !src_b) {
                 // #2300 T7d-4 — every object is bytes (#2298's host-cell
                 // image of a memcpy operand is gone with the cells).
-                boom(std::string(mv ? "memcpy / memmove" : "memset")
-                     + " through a pointer that names no object");
+                boom(std::string(what) + " through a pointer that names no object");
             }
             if (mv)
                 gmem().copy(ir::get<GuestAddr>(args[0].payload),
                            ir::get<GuestAddr>(args[1].payload),
-                           static_cast<std::uint64_t>(n), boom_fail());
+                           n, boom_fail(), /*overlap_ok=*/!cp);
             else
                 gmem().fill(ir::get<GuestAddr>(args[0].payload),
                            static_cast<std::uint8_t>(to_int(args[1]) & 0xff),
-                           static_cast<std::uint64_t>(n), boom_fail());
+                           n, boom_fail());
             return true;
         }
         if (nm == "__cpplet_static_assert_message") {
@@ -5946,19 +5984,81 @@ private:
     }
     // #2300 T7c-2d — the array cookie of `new T[n]` for element type `t`
     // (`CXXABI::array_cookie`): the facts the ABI reads, stated by the
-    // executor — the element's alignment and whether destroying it calls
-    // a destructor (a class, or an array of one, with a non-trivial one).
-    // `delete[]` of a class-scope `operator delete[]` is never reached
-    // (an array new-expression never calls the class's `operator new[]`),
-    // so no sized deallocation function asks for one.
-    ::target::CXXABI::ArrayCookie array_cookie_of(TypePtr t) const {
+    // executor — the element's alignment, whether destroying it calls
+    // a destructor (a class, or an array of one, with a non-trivial one),
+    // and (#2512) whether the usual deallocation function is the class's
+    // SIZED `operator delete[]` (`class_array_dealloc_fn`).
+    ::target::CXXABI::ArrayCookie array_cookie_of(TypePtr t) {
         ::target::CXXABI::ArrayCookieFacts f;
         f.elem_align = static_cast<std::uint64_t>(type_byte_align(module_->target, t));
         TypePtr e = t;
         while (e && e->kind == TypeKind::Array) e = e->array.elem;
         f.needs_dtor = e && e->kind == TypeKind::Struct
                        && !GuestMemory::class_trivially_destructible(e->class_def);
+        bool sized = false;
+        f.sized_dealloc = class_array_dealloc_fn(t, &sized) && sized;
         return module_->target.cxx_abi().array_cookie(f);
+    }
+    // #2512 — the class-scope allocation / deallocation functions of an
+    // array new / delete of element type `t` ([expr.new]/12, [expr.delete]/9:
+    // looked up in the scope of the class `T` when the element type is `T`
+    // or an array of it). Ordinary member lookup: the class's own
+    // declarations of the name, else the first base declaring it — the
+    // name hides the bases' and the global ones.
+    static const Class* array_elem_class(TypePtr t) {
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+    }
+    // The usual `operator new[](std::size_t)` of a non-placement `new T[n]`
+    // (null: the class declares none — the global one allocates; the
+    // `std::align_val_t` form of an over-aligned type is not selected).
+    static const Function* class_array_new_fn(TypePtr t) {
+        std::vector<const Function*> fs;
+        class_alloc_overloads(array_elem_class(t), "operator new[]", fs);
+        for (const Function* f : fs)
+            if (f->body && f->params.size() == 1) return f;
+        return nullptr;
+    }
+    // The usual `operator delete[]` of `delete[]` / of a new-expression's
+    // cleanup ([expr.delete]/10.4: of class-scope ones, the one without a
+    // `std::size_t` parameter; the sized `(void*, std::size_t)` when it is
+    // the only one). `sized`: the one selected takes the size.
+    const Function* class_array_dealloc_fn(TypePtr t, bool* sized = nullptr) {
+        return find_usual_class_dealloc_fn(array_elem_class(t), "operator delete[]", sized);
+    }
+    // #2512 — the storage of `new T[n]` the class's `operator new[]`
+    // returned (`base`: the cookie's address, `count` elements of `t`)
+    // handed to the matching deallocation function: the class's
+    // `operator delete[]` (with the size the allocation function was
+    // asked for, when it is the sized one, [expr.delete]/11), else the
+    // global `operator delete[]`, which takes only storage the global
+    // `operator new[]` returned.
+    void deallocate_class_array(GuestAddr base, TypePtr t, std::uint64_t count) {
+        bool sized = false;
+        if (const Function* ad = class_array_dealloc_fn(t, &sized)) {
+            const ::target::CXXABI::ArrayCookie ck = array_cookie_of(t);
+            std::vector<Value> args;
+            args.push_back(gptr_val(ad->params[0] ? ad->params[0]->type : nullptr, base));
+            if (sized) {
+                TypePtr st = ad->params[1] && ad->params[1]->type ? ad->params[1]->type
+                                                                 : size_type();
+                const std::uint64_t es = static_cast<std::uint64_t>(
+                    type_byte_size(module_->target, t));
+                args.push_back(make_int_value(tinfo(), st,
+                                              Wide::from_u64(ck.size + es * count)));
+            }
+            Machine sub(*this, Nested{});
+            sub.run_entry(*ad, std::move(args));
+            return;
+        }
+        mem::Block* b = gmem().block_for(base);
+        if (!b || b->base != base.addr
+            || (b->kind != mem::BlockKind::OperatorNewArray
+                && b->kind != mem::BlockKind::HeapArray))
+            boom("`operator delete[]` of storage no `operator new[]` returned: the "
+                 "class's `operator new[]` obtained it elsewhere and the class "
+                 "declares no `operator delete[]` ([expr.delete]/9)");
+        gmem().release(base);
     }
     // An interned static block of code units (a string literal, a
     // typeinfo name, an argv string): the units plus the terminating
@@ -5993,6 +6093,57 @@ private:
             gmem().release(base);
         }
     }
+    // #2104 / #2512 — the elements of the array new-expression `nn` built in
+    // storage it did not allocate itself, `g` the first element's address:
+    // a placement's (`alloc` null — it allocates nothing, and an element
+    // constructor that throws leaves the storage alone), or what the
+    // class's `operator new[]` `alloc` returned, which the matching
+    // deallocation function takes back if one throws ([expr.new]/26). A
+    // scalar element is default-initialised in place (its bytes stay as
+    // they are: indeterminate unless the initializer writes them); a byte
+    // class element is a new object in the storage ([basic.life]/1.5):
+    // indeterminate (zero when value-initialised) but for its default
+    // member initialisers, then its constructor. The leading `skip`
+    // elements a braced initializer covers (#1047) are left to its stores.
+    // An element type with no byte layout is refused (#2300 T7d-4, Q9 a).
+    void build_array_in_storage(const IrNode& nn, GuestAddr g, std::int64_t cnt,
+                                std::int64_t skip, const Function* alloc) {
+        const FailFn& fail = boom_fail();
+        TypePtr pe = nn.type->pointee;
+        const std::int64_t es = type_byte_size(module_->target, pe);
+        if (es <= 0) boom("placement new[]: incomplete element type");
+        refuse_unless_bytes(pe, "placement new[]");
+        const bool scalar = byte_repr(pe) && pe->kind != TypeKind::Struct;
+        const bool bclass = !scalar && byte_repr(pe);
+        const std::uint64_t al =
+            static_cast<std::uint64_t>(type_byte_align(module_->target, pe));
+        for (std::int64_t j = 0; j < cnt; ++j) {
+            GuestAddr e = g;
+            e.addr += static_cast<std::uint64_t>(j * es);
+            if (bclass) {
+                gmem().check_access(e, static_cast<std::uint64_t>(es), al, fail);
+                default_init_bytes(e, pe,
+                                   j < skip ? NsdmiMode::None
+                                   : (nn.callee && nn.callee->body)
+                                       ? NsdmiMode::CtorOwned : NsdmiMode::Eager,
+                                   nn.bool_value);
+            } else {
+                if (nn.bool_value) gmem().zero(pe, e, fail);
+                else gmem().check_access(e, static_cast<std::uint64_t>(es), al, fail);
+            }
+        }
+        if (!scalar && nn.callee && nn.callee->body && cnt > skip) {
+            Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = &nn;
+            k.held = gptr_val(nn.type, g);
+            k.idx = static_cast<std::size_t>(skip);
+            k.base_idx = static_cast<std::size_t>(cnt);
+            k.flag = alloc != nullptr;   // owns the storage (#2512)
+            k.callee = alloc;
+            push(std::move(k));
+            return;
+        }
+        reg_ = gptr_val(nn.type, g);
+    }
     // A braced `new T[n]{…}` (`IrNode::new_array_init_block`) left by an
     // exception after `done` of its statements (the first: the allocation,
     // then one per covered element): the covered elements stored so far and
@@ -6005,11 +6156,36 @@ private:
         if (!is_gptr(pv) || !blk.type || !blk.type->pointee) return;
         TypePtr pe = blk.type->pointee;
         const GuestAddr g = ir::get<GuestAddr>(pv.payload);
+        // #2512 — storage the class's `operator new[]` returned (the
+        // block's allocation, `ExprStmt(Materialize(New))`, is not a
+        // placement) is the program's: the element count is the cookie's
+        // (none: the elements are trivially destructible, so only the
+        // stored ones are counted), and the matching deallocation function
+        // takes it back.
+        const IrNode* nw = !blk.children.empty() ? blk.children[0].get() : nullptr;
+        while (nw && (nw->kind == IrKind::ExprStmt || nw->kind == IrKind::Materialize)
+               && !nw->children.empty())
+            nw = nw->children[0].get();
+        const bool class_storage = nw && nw->kind == IrKind::New && nw->int_value != 6
+                                   && class_array_new_fn(pe);
+        ::target::CXXABI::ArrayCookie ck;
+        std::uint64_t class_count = 0;
+        if (class_storage) {
+            ck = array_cookie_of(pe);
+            if (ck.size != 0) {
+                GuestAddr ca = g;
+                ca.addr = wrap_addr(g.addr - ck.size + ck.count_offset);
+                class_count = static_cast<std::uint64_t>(
+                    to_wide(gmem().load(size_type(), ca, boom_fail())).lo);
+            }
+        }
         if (byte_repr(pe) && (pe->kind == TypeKind::Struct || pe->kind == TypeKind::Array)) {
             const mem::Block* b = gmem().block_for(g);
             const std::uint64_t es = static_cast<std::uint64_t>(
                 type_byte_size(module_->target, pe));
-            const std::uint64_t n = b && es ? (b->base + b->size - g.addr) / es : 0;
+            const std::uint64_t n = class_storage
+                ? (ck.size != 0 ? class_count : 0)
+                : b && es ? (b->base + b->size - g.addr) / es : 0;
             const std::uint64_t covered = blk.children.size() >= 2
                 ? blk.children.size() - 2 : 0;   // the stores
             const std::uint64_t built = done > 1 ? done - 1 : 0;
@@ -6025,6 +6201,12 @@ private:
                 e.addr += (i - 1) * es;
                 destroy_bytes(e, pe);
             }
+        }
+        if (class_storage) {
+            GuestAddr base = g;
+            base.addr = wrap_addr(g.addr - ck.size);
+            deallocate_class_array(base, pe, class_count);
+            return;
         }
         release_array_block(g);
     }
@@ -6638,13 +6820,17 @@ private:
                     // #2300 T7c — `__builtin_bit_cast` to or from a CLASS
                     // (#2347): the object representation, through bytes.
                     // A source operand of reference type (#2575: a `const
-                    // P&` parameter) is the class object it names.
+                    // P&` parameter) is the class object it names; an
+                    // ARRAY source (#2501: the lowering reads it as its
+                    // image, undecayed) is an object representation the
+                    // same way.
                     if (c.flag && c.type) {
                         TypePtr bc_from = c.aux ? c.aux->type : nullptr;
                         while (bc_from && bc_from->kind == TypeKind::Reference)
                             bc_from = bc_from->pointee;
                         if (c.type->kind == TypeKind::Struct
-                            || (bc_from && bc_from->kind == TypeKind::Struct)) {
+                            || (bc_from && (bc_from->kind == TypeKind::Struct
+                                            || bc_from->kind == TypeKind::Array))) {
                             reg_ = bit_cast_object(reg_, c.aux ? c.aux->type : reg_.type,
                                                    c.type);
                             break;
@@ -7106,6 +7292,31 @@ private:
                                      + render_type_or_unknown(pe) + "`, which has no "
                                      "default constructor, reached the executor "
                                      "(the lowering diagnoses it)");
+                            // #2512 — [expr.new]/12: the allocation function
+                            // of `new T[n]` is looked up in T's class scope
+                            // first; the class's `operator new[]` is called
+                            // with the size of the elements plus the array
+                            // cookie (/16), and its result is the storage the
+                            // elements are built in (continued at idx 3).
+                            if (const Function* an = class_array_new_fn(pe)) {
+                                const std::uint64_t es = static_cast<std::uint64_t>(
+                                    type_byte_size(module_->target, pe));
+                                const ::target::CXXABI::ArrayCookie ck = array_cookie_of(pe);
+                                const std::uint64_t ucnt = static_cast<std::uint64_t>(cnt);
+                                if (es != 0 && ucnt > ((~std::uint64_t{0}) - ck.size) / es)
+                                    boom("new[]: the array size overflows the address space");
+                                TypePtr st = an->params[0] && an->params[0]->type
+                                                 ? an->params[0]->type : size_type();
+                                Ctrl k = mk(Ctrl::KNewAlloc);
+                                k.node = c.node; k.idx = 3; k.callee = an;
+                                k.base_idx = static_cast<std::size_t>(cnt);
+                                push(std::move(k));
+                                std::vector<Value> args;
+                                args.push_back(make_int_value(
+                                    tinfo(), st, Wide::from_u64(ck.size + es * ucnt)));
+                                enter_function(*an, args);
+                                break;
+                            }
                             reg_ = alloc_bytes(nn.type, pe,
                                                static_cast<std::uint64_t>(cnt),
                                                /*array=*/true,
@@ -7140,51 +7351,9 @@ private:
                         }
                         if (c.flag && is_gptr(c.held)) {
                             // #2300 T7a — placement array new into byte
-                            // storage: a scalar element is default-
-                            // initialised in place (its bytes stay as they
-                            // are: indeterminate unless the initializer
-                            // writes them). An element type with no byte
-                            // layout is refused (#2300 T7d-4, Q9 a).
-                            const GuestAddr g = ir::get<GuestAddr>(c.held.payload);
-                            const std::int64_t es = type_byte_size(module_->target, pe);
-                            if (es <= 0) boom("placement new[]: incomplete element type");
-                            refuse_unless_bytes(pe, "placement new[]");
-                            const bool scalar = byte_repr(pe)
-                                                && pe->kind != TypeKind::Struct;
-                            // #2300 T7c — a byte class element is a new
-                            // object in the storage ([basic.life]/1.5):
-                            // indeterminate (zero when value-initialised)
-                            // but for its default member initialisers.
-                            const bool bclass = !scalar && byte_repr(pe);
-                            for (std::int64_t j = 0; j < cnt; ++j) {
-                                GuestAddr e = g;
-                                e.addr += static_cast<std::uint64_t>(j * es);
-                                if (bclass) {
-                                    gmem().check_access(e, static_cast<std::uint64_t>(es),
-                                        static_cast<std::uint64_t>(type_byte_align(module_->target, pe)),
-                                        fail);
-                                    default_init_bytes(
-                                        e, pe,
-                                        j < skip ? NsdmiMode::None
-                                        : (nn.callee && nn.callee->body)
-                                            ? NsdmiMode::CtorOwned : NsdmiMode::Eager,
-                                        nn.bool_value);
-                                } else {
-                                    if (nn.bool_value) gmem().zero(pe, e, fail);
-                                    else gmem().check_access(e, static_cast<std::uint64_t>(es),
-                                        static_cast<std::uint64_t>(type_byte_align(module_->target, pe)),
-                                        fail);
-                                }
-                            }
-                            if (!scalar && nn.callee && nn.callee->body && cnt > skip) {
-                                Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = c.node;
-                                k.held = c.held;
-                                k.idx = static_cast<std::size_t>(skip);
-                                k.base_idx = static_cast<std::size_t>(cnt);
-                                push(std::move(k));   // placement: no allocation of its own
-                                break;
-                            }
-                            reg_ = gptr_val(nn.type, g);
+                            // storage: no allocation of its own.
+                            build_array_in_storage(nn, ir::get<GuestAddr>(c.held.payload),
+                                                   cnt, skip, nullptr);
                             break;
                         }
                         // #2300 T7e — a placement into nothing, or an element
@@ -7194,6 +7363,47 @@ private:
                         refuse_unless_bytes(pe, "new[]");
                         boom("internal: an array new-expression of a byte type"
                              " missed its byte path (#2300 T7e)");
+                    } else if (c.idx == 3) {
+                        // #2512 — the class's `operator new[]` (`c.callee`)
+                        // returned the storage of `c.base_idx` elements.
+                        // [expr.new]/20: a NON-THROWING allocation function
+                        // reports failure by returning null
+                        // ([basic.stc.dynamic.allocation]/2), and then the
+                        // new-expression yields null: no initialization (the
+                        // new-initializer's expressions included) and no
+                        // deallocation function. A potentially-throwing one
+                        // reports failure by throwing; its null is undefined.
+                        const GuestAddr* r = ir::get_if<GuestAddr>(&reg_.payload);
+                        if (!r || r->is_null()) {
+                            if (!c.callee->is_noexcept)
+                                boom("new[]: the class's `operator new[]`, which is not "
+                                     "`noexcept`, returned null "
+                                     "([basic.stc.dynamic.allocation]/2: it reports "
+                                     "failure by throwing)");
+                            reg_ = gptr_val(nn.type, GuestAddr{});
+                            break;
+                        }
+                        TypePtr pe = nn.type->pointee;
+                        const std::int64_t cnt = static_cast<std::int64_t>(c.base_idx);
+                        std::int64_t skip =
+                            static_cast<std::int64_t>(nn.new_array_init_count);
+                        if (skip > cnt) skip = cnt;
+                        // The cookie is the storage's first bytes, the count
+                        // at its `count_offset` (#2300 T7c-2d); the elements
+                        // follow it.
+                        GuestAddr g = *r;
+                        const ::target::CXXABI::ArrayCookie ck = array_cookie_of(pe);
+                        if (ck.size != 0) {
+                            GuestAddr ca = g;
+                            ca.addr = wrap_addr(g.addr + ck.count_offset);
+                            TypePtr st = size_type();
+                            gmem().store(st, ca,
+                                         make_int_value(tinfo(), st,
+                                                        Wide::from_u64(c.base_idx)),
+                                         fail);
+                            g.addr = wrap_addr(g.addr + ck.size);
+                        }
+                        build_array_in_storage(nn, g, cnt, skip, c.callee);
                     } else if (byte_repr(nn.type->pointee)) {   // new T(init), #2300 T7a
                         Value iv = std::move(reg_);
                         check_relabel(iv, nn.type->pointee);   // #2065
@@ -7236,8 +7446,29 @@ private:
                     break;   // the braced new[] completed: nothing to undo
                 case Ctrl::KNewInitProgress:
                     if (c.base_idx < ctrl_.size()
-                        && ctrl_[c.base_idx].tag == Ctrl::KNewInitGuard)
+                        && ctrl_[c.base_idx].tag == Ctrl::KNewInitGuard) {
                         ctrl_[c.base_idx].idx = c.idx;
+                        // #2512 — the allocation (the first statement) yielded
+                        // null: a `noexcept` class `operator new[]` failed
+                        // ([expr.new]/20), so the covered elements' stores —
+                        // initialization — are not done. Everything above the
+                        // guard but its final read of the (null) pointer goes.
+                        const IrNode* blk = ctrl_[c.base_idx].node;
+                        Place bp;
+                        if (c.idx == 1 && blk && blk->var_ref && blk->type
+                            && blk->type->kind == TypeKind::Pointer
+                            && class_array_new_fn(blk->type->pointee)
+                            && var_bytes(blk->var_ref, bp) && !bp.bit_width
+                            && c.base_idx + 2 <= ctrl_.size()) {
+                            const Value pv = gmem().load(blk->var_ref->type,
+                                                         bp.gaddr(), fail);
+                            const GuestAddr* pg = ir::get_if<GuestAddr>(&pv.payload);
+                            if (pg && pg->is_null())
+                                ctrl_.erase(ctrl_.begin()
+                                                + static_cast<std::ptrdiff_t>(c.base_idx + 2),
+                                            ctrl_.end());
+                        }
+                    }
                     break;
                 case Ctrl::KNewFinish:
                     // The new-expression yields the object's address.
@@ -7259,6 +7490,7 @@ private:
                         next.node = c.node; next.held = c.held;
                         next.idx = c.idx + 1; next.base_idx = c.base_idx;
                         next.flag = c.flag;
+                        next.callee = c.callee;   // #2512 — the class's storage
                         push(std::move(next));
                         GuestAddr e = g;
                         e.addr += static_cast<std::uint64_t>(
@@ -7368,6 +7600,51 @@ private:
                                 pe = struct_type_of(const_cast<Class*>(r.complete));
                             }
                         }
+                        if (c.flag && pe
+                            && (pe->kind == TypeKind::Struct || pe->kind == TypeKind::Array)
+                            && byte_repr(pe)
+                            && (class_array_new_fn(pe) || class_array_dealloc_fn(pe))) {
+                            // #2512 — `delete[]` of an array of a class with
+                            // its own `operator new[]` / `operator delete[]`
+                            // ([expr.delete]/9: looked up in the class first):
+                            // the storage is the one the new-expression got
+                            // from the class's allocation function (or the
+                            // global one), at the array cookie in front of the
+                            // elements. The elements are destroyed in reverse
+                            // order, as many as the cookie counts (no cookie:
+                            // they are trivially destructible), then the
+                            // storage goes to the deallocation function
+                            // (`deallocate_class_array`) — never released here:
+                            // it may be an arena of the program's.
+                            const ::target::CXXABI::ArrayCookie ck = array_cookie_of(pe);
+                            const std::uint64_t es = static_cast<std::uint64_t>(
+                                type_byte_size(module_->target, pe));
+                            GuestAddr base = g;
+                            base.addr = wrap_addr(g.addr - ck.size);
+                            std::uint64_t n = 0;
+                            if (ck.size != 0) {
+                                GuestAddr ca = base;
+                                ca.addr = wrap_addr(base.addr + ck.count_offset);
+                                n = static_cast<std::uint64_t>(
+                                    to_wide(gmem().load(size_type(), ca, fail)).lo);
+                                if (es != 0 && n > (~std::uint64_t{0}) / es)
+                                    boom("delete[]: the array cookie in front of the "
+                                         "elements is corrupted (it counts "
+                                         + std::to_string(n) + " elements)");
+                                if (n != 0)
+                                    gmem().check_access(g, n * es,
+                                        static_cast<std::uint64_t>(
+                                            type_byte_align(module_->target, pe)), fail);
+                                for (std::uint64_t i = n; i > 0; --i) {
+                                    GuestAddr e = g;
+                                    e.addr += (i - 1) * es;
+                                    destroy_bytes(e, pe);
+                                }
+                            }
+                            deallocate_class_array(base, pe, n);
+                            reg_ = voidv;
+                            break;
+                        }
                         if (pe && pe->kind == TypeKind::Struct && byte_repr(pe)) {
                             // #2300 T7c — an object of a byte class. A
                             // class-scope `operator delete` ([class.free]/4)
@@ -7384,10 +7661,11 @@ private:
                                 && c.node->callee->owning_class)
                                 dealloc = c.node->callee;
                             if (dealloc && dealloc->body) {
+                                // #2512 — a usual one took the branch above.
                                 if (c.flag)
                                     boom("delete[] through a class-scope operator delete[] "
-                                         "(an array new-expression never calls the "
-                                         "class's operator new[])");
+                                         "that is no usual deallocation function "
+                                         "([basic.stc.dynamic.deallocation]/3)");
                                 destroy_bytes(g, pe);
                                 std::vector<Value> args;
                                 args.push_back(gptr_val(pt, g));
@@ -8204,7 +8482,16 @@ private:
                 e.addr += (i - 1) * es;
                 destroy_bytes(e, pe);
             }
-            if (c.flag) release_array_block(g);
+            if (c.flag && c.callee) {
+                // #2512 — the storage the class's `operator new[]`
+                // (`c.callee`) returned goes to the matching deallocation
+                // function, the cookie in front of the elements included.
+                GuestAddr base = g;
+                base.addr = wrap_addr(g.addr - array_cookie_of(pe).size);
+                deallocate_class_array(base, pe, c.base_idx);
+            } else if (c.flag) {
+                release_array_block(g);
+            }
         }
         if (c.tag == Ctrl::KNewInitGuard && c.idx > 0 && c.node && c.node->var_ref)
             unwind_new_init(*c.node, c.idx);
@@ -8368,10 +8655,23 @@ private:
                         TypePtr hp = hc && hc->kind == TypeKind::Pointer ? hc : nullptr;
                         const Class* tpc = pointee_class_of(exc_rec->type);
                         const Class* hpc = hp ? pointee_class_of(hp) : nullptr;
-                        const bool ptr_conv = tpc && hpc && tpc != hpc
-                                              && up_path(tpc, hpc).found;
+                        // #2511 — a thrown `std::nullptr_t` caught as a
+                        // pointer or pointer to member ([except.handle]/3.4):
+                        // the handler's value is that type's null value,
+                        // converted, never the object's bytes read as it (a
+                        // pointer to member is not a null `void*`).
+                        const bool null_conv =
+                            exc_rec->type && exc_rec->type->is_nullptr_t
+                            && !(cc->type && cc->type->is_nullptr_t)
+                            && hc && (hc->kind == TypeKind::Pointer || hc->member_of);
+                        if (null_conv) hp = hc;
+                        const bool ptr_conv = null_conv
+                                              || (tpc && hpc && tpc != hpc
+                                                  && up_path(tpc, hpc).found);
                         Value conv;
-                        if (ptr_conv) {
+                        if (null_conv) {
+                            conv = scalar_default(hp);
+                        } else if (ptr_conv) {
                             conv = load_object(exc_rec->type, a);
                             if (auto* g = ir::get_if<GuestAddr>(&conv.payload)) {
                                 GuestAddr pa = *g;
@@ -8932,6 +9232,10 @@ private:
             ++exc().uncaught;
         } else {
             Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
+            // #2511 — a `std::nullptr_t` operand: the operand reads as its
+            // `void*` carrier, the exception object is a `std::nullptr_t`
+            // (lower_throw stamps the record on the `Throw`).
+            if (n.type && n.type->is_nullptr_t) k.type = n.type;
             // #2300 T7c-2c review r1 F2 — a thrown object of a class in
             // bytes is allocated first and its initializer's producer
             // builds it there: no relocation of an object that must stay

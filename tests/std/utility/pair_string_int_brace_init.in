@@ -1,0 +1,35 @@
+// #831 — `std::pair<std::string,int> p{"kk", 3};` (a FIRST element that
+// needs a converting constructor, const char* -> string) read an
+// indeterminate slot (SIGSEGV recorded). Every construction route of
+// that shape, both element orders, and the `map::insert({k, v})` call
+// the in-code "#797, NOT taken" note in callable_select.cpp ties to it.
+// clang/g++: 42.
+#include <map>
+#include <string>
+#include <utility>
+
+std::pair<std::string, int> gp{"gg", 4};
+struct H { std::pair<std::string, int> p{"hh", 5}; };
+
+int main() {
+    std::pair<std::string, int> p{"kk", 3};
+    if (p.first != "kk") return 50;
+    if (p.second != 3) return 51;
+    if (p.first.size() != 2) return 52;
+    if (gp.first != "gg" || gp.second != 4) return 53;
+    H h;
+    if (h.p.first != "hh" || h.p.second != 5) return 54;
+    auto* np = new std::pair<std::string, int>{"nn", 6};
+    if (np->first != "nn" || np->second != 6) { delete np; return 55; }
+    delete np;
+    std::pair<std::string, int> q("qq", 7);
+    if (q.first != "qq" || q.second != 7) return 56;
+    std::pair<std::string, int> r = {"rr", 8};
+    if (r.first != "rr" || r.second != 8) return 57;
+    std::pair<int, std::string> s{9, "ss"};
+    if (s.first != 9 || s.second != "ss") return 58;
+    std::map<std::string, int> m;
+    m.insert({"kk", 3});
+    if (m.size() != 1 || m["kk"] != 3) return 59;
+    return 42;
+}

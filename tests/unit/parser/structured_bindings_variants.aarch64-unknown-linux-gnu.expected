@@ -14284,7 +14284,7 @@
                     (NameRef p)))))
             (DeclModifierList
               (TokenKw constexpr)
-              (FuncDecl
+              (FuncDef
                 (ReferenceType
                   (NameRef pair))
                 (OperatorName operator=)
@@ -14293,7 +14293,34 @@
                     (ReferenceType
                       (QualifiedType const
                         (NameRef pair)))
-                    (NameRef p)))))
+                    (NameRef p)))
+                (Block
+                  (ExprStmt
+                    (BinaryOp =
+                      (NameRef first)
+                      (MemberAccess .
+                        (NameRef p)
+                        (NameRef first))))
+                  (ExprStmt
+                    (BinaryOp =
+                      (NameRef second)
+                      (MemberAccess .
+                        (NameRef p)
+                        (NameRef second))))
+                  (ReturnStmt
+                    (UnaryOp *
+                      (ThisExpr))))
+                (RequiresClause
+                  (ParenExpr
+                    (BinaryOp &&
+                      (TemplateId
+                        (NameRef is_copy_assignable_v)
+                        (TemplateArgList
+                          (NameRef T1)))
+                      (TemplateId
+                        (NameRef is_copy_assignable_v)
+                        (TemplateArgList
+                          (NameRef T2))))))))
             (DeclModifierList
               (TokenKw constexpr)
               (FuncDecl
@@ -14303,8 +14330,69 @@
                 (ParamList
                   (ParamDecl
                     (ReferenceType
-                      (NameRef pair))
-                    (NameRef p)))))
+                      (QualifiedType const
+                        (NameRef pair)))))
+                (RequiresClause
+                  (ParenExpr
+                    (UnaryOp !
+                      (ParenExpr
+                        (BinaryOp &&
+                          (TemplateId
+                            (NameRef is_copy_assignable_v)
+                            (TemplateArgList
+                              (NameRef T1)))
+                          (TemplateId
+                            (NameRef is_copy_assignable_v)
+                            (TemplateArgList
+                              (NameRef T2))))))))))
+            (DeclModifierList
+              (TokenKw constexpr)
+              (FuncDef
+                (ReferenceType
+                  (NameRef pair))
+                (OperatorName operator=)
+                (ParamList
+                  (ParamDecl
+                    (ReferenceType
+                      (TemplateId
+                        (NameRef pair)
+                        (TemplateArgList
+                          (NameRef T1)
+                          (NameRef T2))))
+                    (NameRef p)))
+                (Block
+                  (ExprStmt
+                    (BinaryOp =
+                      (NameRef first)
+                      (NamedCast static_cast
+                        (ReferenceType
+                          (NameRef T1))
+                        (MemberAccess .
+                          (NameRef p)
+                          (NameRef first)))))
+                  (ExprStmt
+                    (BinaryOp =
+                      (NameRef second)
+                      (NamedCast static_cast
+                        (ReferenceType
+                          (NameRef T2))
+                        (MemberAccess .
+                          (NameRef p)
+                          (NameRef second)))))
+                  (ReturnStmt
+                    (UnaryOp *
+                      (ThisExpr))))
+                (RequiresClause
+                  (ParenExpr
+                    (BinaryOp &&
+                      (TemplateId
+                        (NameRef is_move_assignable_v)
+                        (TemplateArgList
+                          (NameRef T1)))
+                      (TemplateId
+                        (NameRef is_move_assignable_v)
+                        (TemplateArgList
+                          (NameRef T2))))))))
             (TemplateDecl
               (TemplateParamList
                 (TemplateTypeParam class

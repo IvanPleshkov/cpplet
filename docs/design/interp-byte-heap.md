@@ -291,7 +291,8 @@ each missing class element (`build_array_value`; a default-initialised
 `E g[2];` at namespace scope, which never ran its constructors on main
 either, goes through the same builder). Too many clauses is accepted
 silently (#2384, also on main). Brace elision into CLASS aggregates
-(`S a[2] = {1, 2, 3, 4}`, an array member) is #2383 — loud.
+(`S a[2] = {1, 2, 3, 4}`, an array member) was #2383 — loud — until
+`normalize_brace_elision` restored the elided braces in the tree.
 ### 1.7 Class objects (T7c, T7d)
 
 (Since T7d-3 every class with a valid layout is bytes; a member of a

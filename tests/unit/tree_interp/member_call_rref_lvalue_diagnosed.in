@@ -30,7 +30,7 @@ int main() {
     Only<int> o1, o2;
     D d;
     S s, t;
-    a.operator=(b);
+    // `a.operator=(b)` is `a = b` (#2939): named_operator_assign_call_constrained_diagnosed.
     return a.f(b) + p->f(b) + a.f(r) + o1.h(o2) + a.f(d) + s.w.f(t.w)
          + 50;   // never runs
 }

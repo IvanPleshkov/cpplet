@@ -20,6 +20,8 @@ std::string_view spell_member_operator(const Node& n) {
     // as their array-form marker alongside keyword_id — never an
     // `operator[]`. A keyword_id also marks a builtin-target
     // conversion operator. Neither is a member-call spelling.
+    // `a.operator co_await()` is (#775).
+    if (n.keyword_id == KeywordId::CoAwait) return "operator co_await";
     if (n.keyword_id != KeywordId::Invalid) return {};
     if (n.punct_id == PunctuatorId::Invalid) return {};
     return spell_operator_punct(n.punct_id);

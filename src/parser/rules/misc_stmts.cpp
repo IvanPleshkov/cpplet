@@ -27,10 +27,13 @@ public:
 };
 
 // `[NameRef, :, Stmt]` inside a Block → LabelStmt(NameRef, Stmt).
-// Conservative: refuses when `:` could be a ternary's middle or a
-// class-base spec. Inside a Block neither shape competes — `?:` is
+// It does not itself test whether `:` is a ternary's or a class-base
+// spec's. Inside a Block neither shape competes — `?:` is
 // folded into a TernaryExpr long before this fires, and base specs
-// don't live in Block.
+// don't live in Block. That holds only while every middle operand
+// folds before expr-stmt claims the third: a bare `new D` that waited
+// for a `;` / `,` / `)` let `D : nullptr;` fold here (#2516, fixed in
+// new-expr, which now also stops at the `:`).
 //
 // `[NameRef, :, ;]` is the same statement with an EMPTY statement for
 // a body (`e:;`) — a very common way to write a landing pad right

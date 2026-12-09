@@ -2333,6 +2333,8 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             if (name_n.punct_id == PunctuatorId::LeftBracket) {
                 buf += "[]";
             }
+        } else if (name_n.keyword_id == KeywordId::CoAwait) {
+            buf += " co_await";  // #775, as `scope_builder` spells it
         } else switch (name_n.punct_id) {
             case PunctuatorId::Less:         buf += "<";   break;
             case PunctuatorId::LessEqual:    buf += "<=";  break;
@@ -3905,9 +3907,8 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         // readable. NOTE: at namespace scope `mint_temp` parks the
         // temp in `Module::init_temps`, which nothing destroys today
         // (D5 §4) — a leak, not a use-after-free.
-        if (pick.needs_conversion) {                      // #544 / #1873
-            maybe_convert_arg_via_ctor(arg_irs[i], pt, site,
-                                       /*bind_reference=*/true);
+        if (pick.needs_conversion) {                      // #544 / #1873 / #1920
+            convert_arg_for_udc_ctor(arg_irs[i], pt, site, args[i]);
         }
         cn->children.push_back(
             pass_arg(std::move(arg_irs[i]), pt,
@@ -4268,6 +4269,22 @@ void Lowerer::lower_global_initializers() {
         if (IrNodePtr fp = closure_to_fn_ptr_arg(init_ir, gv->type, init_ast)) {
             init_ir = std::move(fp);
         }
+        // #1914 — a CLASS initialiser (`double gd = CI();` with
+        // `operator int()`, `long long g = C{1};`, an out-of-line
+        // `double S::d = CI();`, and a class destination the constructor
+        // route above declined, `B g = A{};` through `operator B()`) runs
+        // its conversion function through the one emitter, exactly as
+        // `lower_var_decl`'s block-scope route does (same Direct / Copy
+        // reading of the initialiser's form, [over.match.conv]/1); the
+        // raw object used to be stored into the cell ("byte store: not a
+        // floating value", "a A value stored into an object of type B").
+        if (init_ir && init_ir->kind != IrKind::Placeholder) {
+            const ConvInit g_ctx = (init_ast.kind == NodeKind::ParenExpr
+                                    || init_ast.kind == NodeKind::InitList)
+                                       ? ConvInit::Direct : ConvInit::Copy;
+            init_ir = apply_user_conversion(std::move(init_ir), gv->type, vd,
+                                            g_ctx, &init_ast, /*dst_decl=*/&vd);
+        }
         // #1834 #1862 — `float g = 0.1;` / `double gd = 3;` / `bool gb
         // = 7;` / an out-of-line static data member (`float S::s =
         // 0.1;`): the variable's implicit arithmetic conversion,
@@ -4600,17 +4617,28 @@ bool implicit_copy_assign_is_deleted(bool user_copy_assign,
 // assignment operator of a class with a non-static data member of
 // `const` non-class type is deleted, and so is one whose `const` member
 // of class type `M` has no assignment operator a `const M` object can
-// call (every `operator=` is a non-const member function). The name of
-// the first such member, or empty. Base slots are never const
-// (`Field::is_const`, which also clears `mutable` members).
-std::string_view const_member_deleting_assign(const Class* c) {
+// call (every `operator=` is a non-const member function).
+// #2912 — and /7.2: one with a non-static data member of REFERENCE type
+// (either form; a reference cannot be re-seated, and assigning through
+// it is not what a defaulted operator does). The first such member, or
+// an empty name; `is_reference` says which rule it trips. Base slots are
+// never const (`Field::is_const`, which also clears `mutable` members)
+// and never references.
+struct AssignDeletingMember {
+    std::string_view name;
+    bool is_reference = false;
+};
+AssignDeletingMember member_deleting_assign(const Class* c) {
     for (std::size_t i = 0; i < c->fields.size(); ++i) {
         const Field& f = c->fields[i];
+        if (f.type && f.type->kind == TypeKind::Reference) {
+            return {f.name, true};
+        }
         if (!f.is_const || f.is_mutable) continue;
         TypePtr ft = f.type;
         while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
         if (!ft) continue;
-        if (ft->kind != TypeKind::Struct) return f.name;
+        if (ft->kind != TypeKind::Struct) return {f.name};
         const Class* m = ft->class_def;
         if (!m) continue;
         bool const_callable = false;
@@ -4619,7 +4647,7 @@ std::string_view const_member_deleting_assign(const Class* c) {
                 const_callable = true;
             }
         }
-        if (!const_callable) return f.name;
+        if (!const_callable) return {f.name};
     }
     return {};
 }
@@ -5112,7 +5140,7 @@ void Lowerer::synthesize_implicit_constructors() {
         // instantiated during body lowering.
         c->implicit_copy_assign_deleted = implicit_copy_assign_is_deleted(
             user_copy_assign, user_move_ctor, user_move_assign)
-            || (!user_copy_assign && !const_member_deleting_assign(c).empty());
+            || (!user_copy_assign && !member_deleting_assign(c).name.empty());
 
         // ---- [class.copy.ctor]/10, [class.copy.assign]/7 (#1337) ---
         // An implicitly-declared — or explicitly `= default`ed
@@ -5165,11 +5193,13 @@ void Lowerer::synthesize_implicit_constructors() {
         };
         auto deleting_subobject = [&](int kind) -> std::string {
             if (kind == kCopyAssign || kind == kMoveAssign) {
-                const std::string_view cm = const_member_deleting_assign(c);
-                if (!cm.empty()) {
+                const AssignDeletingMember dm = member_deleting_assign(c);
+                if (!dm.name.empty()) {
                     std::string why = "member '";
-                    why.append(cm.data(), cm.size());
-                    why += "' is const, so the implicit ";
+                    why.append(dm.name.data(), dm.name.size());
+                    why += dm.is_reference
+                               ? "' is of reference type, so the implicit "
+                               : "' is const, so the implicit ";
                     why += kind == kCopyAssign ? "copy" : "move";
                     why += " assignment operator is deleted"
                            " ([class.copy.assign]/7)";
@@ -5939,6 +5969,18 @@ void Lowerer::synthesize_implicit_constructors() {
         const bool copy_declared = fill_copy || (!has_copy && !has_move);
         const bool keep_trivial_move =
             copy_declared && !del_copy_ctor.empty();
+        // #2835 / #1141 — a `= default`ed copy / move constructor stays a
+        // member of the class's overload set whatever its body, so when
+        // the class is passed by address for a USER-PROVIDED copy / move
+        // constructor (`class_has_nontrivial_copy_or_move`: `C(C&&) { … }`
+        // beside `C(const C&) = default;`, or a copy ctor defaulted OUT
+        // OF LINE, which is itself user-provided) the funnel calls the
+        // one a source selects and refuses a body-less one ("no callable
+        // copy constructor") instead of imaging it. Its trivial body is
+        // the blanket bitwise `Assign` — exactly its effect — so keep it
+        // there. A class trivial for calls keeps discarding it, as before.
+        const bool keep_trivial_defaulted =
+            (fill_copy || fill_move) && class_has_nontrivial_copy_or_move(c);
         // [class.copy.ctor]/10: a user `= default`ed move member the
         // rule deletes stays a Function of the module (its AST is a
         // real CtorDef / FuncDef and the body pass knows the marked
@@ -5952,10 +5994,22 @@ void Lowerer::synthesize_implicit_constructors() {
 
         // ---- copy ctor ---------------------------------------------
         // A user move ctor deletes the implicit copy per
-        // [class.copy.ctor]/6 — don't synthesize one then.
-        // A user move assignment also deletes it (#2288). Preserve a
-        // deleted candidate so enclosing bases/members propagate the
-        // deletion through `deleting_subobject`, not a bitwise copy.
+        // [class.copy.ctor]/6, and so does a user move assignment
+        // (#2288). The copy is still DECLARED — a deleted candidate
+        // that takes part in overload resolution ([dcl.fct.def.delete]
+        // /2), so an lvalue source selects it and is refused, and
+        // enclosing bases/members propagate the deletion through
+        // `deleting_subobject`, never a bitwise copy.
+        // #2911 — the user-move-CONSTRUCTOR half used to synthesize
+        // nothing at all (the arm below is gated on `!has_move`), so
+        // `struct M { M(M&&); }; M b(a);` found no copy candidate and
+        // copied `a` bitwise. Asked of the USER-declared move ctor
+        // (#2075): an earlier run's own implicit move is no reason. A
+        // class with a one-argument constructor template gets it too
+        // (#2179): a template binding an lvalue source better than the
+        // deleted `const C&` (`template<class T> C(T&&)`, `C&`) wins over
+        // it in the pick (`prefer_same_class_ctor_template`).
+        const bool copy_deleted_by_move_ctor = !has_copy && user_move_ctor;
         if (fill_copy) {
             if (!del_copy_ctor.empty()) {
                 mark_deleted(fill_copy, del_copy_ctor);   // #1337
@@ -5963,11 +6017,15 @@ void Lowerer::synthesize_implicit_constructors() {
                 fill_copy->body = build_body(
                     fill_copy, 1, fill_copy->params[0].get(),
                     fill_copy->params[1].get(),
-                    fill_copy->most_derived_local);
+                    fill_copy->most_derived_local, nullptr, nullptr,
+                    keep_trivial_defaulted);
             }
-        } else if (!has_copy && !has_move) {
+        } else if (!has_copy && (!has_move || copy_deleted_by_move_ctor)) {
             Function* fn = new_ctor_fn(true, false);
-            if (user_move_assign) {
+            if (copy_deleted_by_move_ctor) {
+                mark_deleted(fn, "a user-declared move constructor "
+                                 "deletes the implicit copy constructor");
+            } else if (user_move_assign) {
                 mark_deleted(fn, "a user-declared move assignment operator "
                                  "deletes the implicit copy constructor");
             } else if (!del_copy_ctor.empty()) {
@@ -5992,7 +6050,8 @@ void Lowerer::synthesize_implicit_constructors() {
                     fill_move, 2, fill_move->params[0].get(),
                     fill_move->params[1].get(),
                     fill_move->most_derived_local, nullptr, nullptr,
-                    keep_trivial_move);                   // #1384
+                    keep_trivial_move                     // #1384
+                        || keep_trivial_defaulted);
             }
         } else if (!has_move && !has_copy && !has_own_dtor
                    && !user_copy_assign && !user_move_assign) {
@@ -8012,7 +8071,12 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
             // (constexpr-function calls, etc.) resolve correctly.
             Scope* saved = current_scope_;
             current_scope_ = scope;
-            sa.cond = to_rvalue(lower_expr(*n.children[0]));
+            // #2533 — [dcl.pre]/10: the condition is contextually
+            // converted to `bool` (the block-scope site, lower_stmt.cpp,
+            // says the same).
+            sa.cond = to_rvalue(contextual_convert(
+                to_rvalue(lower_expr(*n.children[0])), BuiltinOperand::Bool,
+                "static_assert condition", *n.children[0]));
             // Optional message — second child. C14 / P2741: a StringLit
             // is fast-pathed (text harvested at compile time); any other
             // expression is lowered to IR and decoded on failure.

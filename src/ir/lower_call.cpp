@@ -200,6 +200,30 @@ Function* Lowerer::find_class_alloc_fn(Class* cls,
     return ir::find_class_alloc_fn(cls, want);
 }
 
+// #2618 — [expr.new]/28: the deallocation function matching a class's
+// (non-placement) `operator new` is the one the normal deallocation lookup
+// of a delete-expression of the class finds ([expr.delete]/9-10): the
+// class's usual `operator delete` (unsized preferred, /10.4), else the
+// global one. Of the global ones the unsized `operator delete(void*)` is
+// taken: the executor serves the declared ones alike, and a program that
+// replaces only that one (the common replacement) sees its call.
+const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized) const {
+    *sized = false;
+    if (const Function* f = ir::find_usual_class_dealloc_fn(cls, "operator delete", sized))
+        return f;
+    *sized = false;
+    const Function* found = nullptr;
+    for (const auto& f : module_->functions) {
+        if (!f || f->owning_class || f->name != "operator delete" || f->params.size() != 1
+            || !f->params[0] || !f->params[0]->type
+            || f->params[0]->type->kind != TypeKind::Pointer)
+            continue;
+        if (f->body) return f.get();   // a replacement
+        if (!found) found = f.get();
+    }
+    return found;
+}
+
 // Re-route a heap `New` node through the class's own `operator new`.
 // The built-in allocator stays in place for every class that declares
 // none (`find_class_alloc_fn` returns null and `out` comes back
@@ -240,6 +264,132 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     place->type = ptr_t;
     place->children.push_back(std::move(call));
 
+    // #2512 — [expr.new]/20: an allocation function with a NON-THROWING
+    // exception specification reports failure by returning null
+    // ([basic.stc.dynamic.allocation]/2), and then the new-expression
+    // yields null: the initialization is not done (nor are the
+    // initializer's expressions evaluated — they belong to it) and no
+    // deallocation function is called. The pointer is read once, from a
+    // temporary, and the object is built only through a non-null one:
+    //
+    //    ExprBlock(tmp = (T*)S::operator new(sizeof(T)),
+    //              tmp != nullptr ? <the rewrite below, through tmp>
+    //                             : (T*)nullptr)
+    //
+    // A throwing allocation function may not return null; its null still
+    // traps at the placement ("null place pointer").
+    //
+    // #2618 — [expr.new]/26: if the initialization (the new-initializer's
+    // expressions included, [expr.new]/19 sequences the allocation before
+    // them) exits by an exception, the matching deallocation function is
+    // called with the storage. For a non-placement allocation function
+    // that is the one a delete-expression of T selects ([expr.new]/28,
+    // [expr.delete]/9-10, `new_init_dealloc_fn`): the class's usual
+    // `operator delete` — given `sizeof(T)` when it is the sized one, the
+    // size the allocation function was asked for — else the global one.
+    // Spelled with the existing EH nodes around the initialization, the
+    // #651 static-guard shape:
+    //
+    //    ExprBlock(Try(Block(<the initialization below, through tmp>),
+    //                  Catch(...) { dealloc((void*)tmp[, sizeof(T)]); throw; }),
+    //              tmp)
+    //
+    // (also below the null check of a `noexcept` allocation function).
+    bool dealloc_sized = false;
+    const Function* dealloc = new_init_dealloc_fn(pointee->class_def, &dealloc_sized);
+    Variable* checked = nullptr;
+    IrNodePtr checked_mat;
+    if (opnew->is_noexcept || dealloc) {
+        checked_mat = make_materialize(std::move(place), ptr_t, n);
+        if (checked_mat && checked_mat->kind == IrKind::Materialize
+            && checked_mat->var_ref) {
+            checked = checked_mat->var_ref;
+        } else {
+            // No slot: unchecked and unguarded, as before.
+            place = std::move(checked_mat);
+        }
+    }
+    auto checked_ref = [&]() {
+        auto vr = make_node(IrKind::VarRef, n);
+        vr->var_ref = checked;
+        vr->type = ptr_t;
+        return to_rvalue(std::move(vr));
+    };
+    if (checked) place = checked_ref();
+    auto guarded = [&](IrNodePtr built) -> IrNodePtr {
+        if (!checked || !dealloc) return built;
+        auto body = make_node(IrKind::Block, n);
+        auto init_stmt = make_node(IrKind::ExprStmt, n);
+        init_stmt->children.push_back(std::move(built));
+        body->children.push_back(std::move(init_stmt));
+        auto call = make_node(IrKind::Call, n);
+        call->callee = const_cast<Function*>(dealloc);
+        call->type = dealloc->return_type;
+        auto vp = make_node(IrKind::Convert, n);
+        vp->type = dealloc->params[0] && dealloc->params[0]->type
+                       ? dealloc->params[0]->type
+                       : module_->types.pointer_to(module_->types.void_t());
+        vp->children.push_back(checked_ref());
+        call->children.push_back(std::move(vp));
+        if (dealloc_sized) {
+            auto dsz = make_node(IrKind::IntConst, n);
+            dsz->int_value = sizeof_of_type(pointee);
+            dsz->type = dealloc->params[1] && dealloc->params[1]->type
+                            ? dealloc->params[1]->type
+                            : size_t_ir_type();
+            call->children.push_back(std::move(dsz));
+        }
+        auto call_stmt = make_node(IrKind::ExprStmt, n);
+        call_stmt->children.push_back(std::move(call));
+        auto handler_body = make_node(IrKind::Block, n);
+        handler_body->children.push_back(std::move(call_stmt));
+        handler_body->children.push_back(make_node(IrKind::Throw, n));   // rethrow
+        auto handler = make_node(IrKind::Catch, n);   // catch (...)
+        handler->children.push_back(std::move(handler_body));
+        auto guard = make_node(IrKind::Try, n);
+        guard->children.push_back(std::move(body));
+        guard->children.push_back(std::move(handler));
+        auto eb = make_node(IrKind::ExprBlock, n);
+        eb->type = ptr_t;
+        eb->children.push_back(std::move(guard));
+        eb->children.push_back(checked_ref());
+        return eb;
+    };
+    auto finish = [&](IrNodePtr built) -> IrNodePtr {
+        if (!checked) return built;
+        built = guarded(std::move(built));
+        if (!opnew->is_noexcept) {
+            auto mat_stmt = make_node(IrKind::ExprStmt, n);
+            mat_stmt->children.push_back(std::move(checked_mat));
+            auto eb = make_node(IrKind::ExprBlock, n);
+            eb->type = ptr_t;
+            eb->children.push_back(std::move(mat_stmt));
+            eb->children.push_back(std::move(built));
+            return eb;
+        }
+        auto ne = make_node(IrKind::BinaryOp, n);
+        ne->bin_op = BinOp::Ne;
+        ne->type = module_->types.bool_t();
+        ne->children.push_back(checked_ref());
+        auto null_cmp = make_node(IrKind::NullPtrConst, n);
+        null_cmp->type = ptr_t;
+        ne->children.push_back(std::move(null_cmp));
+        auto null_result = make_node(IrKind::NullPtrConst, n);
+        null_result->type = ptr_t;
+        auto sel = make_node(IrKind::Ternary, n);
+        sel->type = ptr_t;
+        sel->children.push_back(std::move(ne));
+        sel->children.push_back(std::move(built));
+        sel->children.push_back(std::move(null_result));
+        auto mat_stmt = make_node(IrKind::ExprStmt, n);
+        mat_stmt->children.push_back(std::move(checked_mat));
+        auto eb = make_node(IrKind::ExprBlock, n);
+        eb->type = ptr_t;
+        eb->children.push_back(std::move(mat_stmt));
+        eb->children.push_back(std::move(sel));
+        return eb;
+    };
+
     if (mode != 5) {
         // Modes 0 and 3 already carry exactly the ctor args (none for
         // 0) as their children, which is what mode 4 expects after the
@@ -247,7 +397,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
         out->int_value = 4;
         out->class_ref = pointee->class_def;
         out->children.insert(out->children.begin(), std::move(place));
-        return out;
+        return finish(std::move(out));
     }
     // Mode 5 is "allocate a slot and copy this value into it". Split
     // it: a childless mode-4 New morphs the raw storage into a default
@@ -292,7 +442,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     eb->children.push_back(std::move(mat_stmt));
     eb->children.push_back(std::move(asg_stmt));
     eb->children.push_back(tmp_ref());
-    return eb;
+    return finish(std::move(eb));
 }
 
 IrNodePtr Lowerer::zero_init_const(const TypePtr& t, const Node& site) {
@@ -523,6 +673,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             if (ok && ctor && args_holder) {
                 ctor = prefer_forwarding_ctor_template(
                     cls, ctor, arg_types, &arg_asts, *args_holder, n,
+                    /*allow_explicit=*/true);
+            }
+            // #2179 — and the same-class leg `select_init_ctor` runs
+            // (`::new (p) C(a)` beside `template<class T> C(T&&)`).
+            if (ok && ctor && args_holder && arg_irs.size() == 1 && arg_irs[0]
+                && (args_holder->kind == NodeKind::ArgList
+                    || args_holder->kind == NodeKind::InitList)) {
+                ctor = prefer_same_class_ctor_template(
+                    cls, ctor, *args_holder, arg_irs[0].get(), n,
                     /*allow_explicit=*/true);
             }
             // #1106 (route 2) / #1102 — a DECLARED-ONLY ctor (defined in
@@ -870,9 +1029,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     // converting ctor into a temp when that is how
                     // this candidate was crowned; the converted
                     // prvalue still goes through the funnel.
+                    // #1920 — a CLASS argument too (the scorer crowns
+                    // a ctor through the parameter class's converting
+                    // ctor for one).
                     if (needs_conversion) {
-                        maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
-                                                   /*bind_reference=*/true);
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc);
                     }
                     out->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt, asrc));
@@ -1089,6 +1250,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                          && init_n->kind != NodeKind::Block)) {
             return out;
         }
+        // #2383 — a brace-elided list reads as the braced one it means
+        // (`new S[2]{1, 2, 3, 4}`); a count not known here bounds nothing.
+        normalize_brace_elision(
+            *init_n, module_->types.array_of(
+                         elem, count_ir && count_ir->kind == IrKind::IntConst
+                                       && count_ir->int_value > 0
+                                   ? static_cast<std::uint32_t>(count_ir->int_value)
+                                   : 0u));
         std::vector<const Node*> elems;
         for (const auto& c : init_n->children) {
             // The brace list may still be a raw `Block` carrying the
@@ -1246,15 +1415,17 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // #127 — but only for a genuine Reference-typed rvalue;
             // `new int(a)` over a `const int& a` is an lvalue that
             // LValueToRValue already reads through.
-            if (init_ir->type
-                && init_ir->type->kind == TypeKind::Reference
-                && reference_rvalue_needs_deref(*init_ir)) {
-                auto deref = make_node(IrKind::UnaryOp, *init_expr);
-                deref->un_op = UnOp::Deref;
-                deref->type = init_ir->type->pointee;
-                deref->children.push_back(std::move(init_ir));
-                init_ir = to_rvalue(std::move(deref));
-            }
+            // #2409 — and so is a call returning `T&` that `to_rvalue`
+            // wrapped (`new T(std::forward<U>(u))` with `U = D*&`): its
+            // wrap already READ the referent, and the `Deref` that
+            // `reference_rvalue_needs_deref` asked for dereferenced the
+            // pointer VALUE (`D*` read as a `B*` slot's address: a
+            // misaligned read; `int` read as an address: a null deref).
+            // `referent_value` is the one reader that tells the two
+            // apart ([conv.lval]); it also gives the value its referent
+            // type, which the base adjustment of `B* <- D*` and the
+            // arithmetic conversion below then see.
+            init_ir = referent_value(std::move(init_ir));
             // #1834 #1862 — `new float(0.1)` / `new double(3)` / `new
             // bool(7)`: the heap object is initialised as the pointee
             // type, through the implicit arithmetic conversion's one
@@ -1334,6 +1505,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             if (ok && ctor) {
                 ctor = prefer_forwarding_ctor_template(
                     cls, ctor, arg_types, &arg_asts, *args_holder, n,
+                    /*allow_explicit=*/true);
+            }
+            // #2179 — see the placement twin above (`new C(a)`).
+            if (ok && ctor && arg_irs.size() == 1 && arg_irs[0]) {
+                ctor = prefer_same_class_ctor_template(
+                    cls, ctor, *args_holder, arg_irs[0].get(), n,
                     /*allow_explicit=*/true);
             }
             // #1106 (route 2) / #1102 — see the placement twin above.
@@ -1568,10 +1745,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     const Node& asrc =
                         i < arg_asts.size() && arg_asts[i]
                             ? *arg_asts[i] : n;
-                    // #544 / #983 — see the placement twin above.
+                    // #544 / #983 / #1920 — see the placement twin above.
                     if (needs_conversion) {
-                        maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
-                                                   /*bind_reference=*/true);
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc);
                     }
                     out->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt, asrc));
@@ -2038,11 +2214,11 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                     // that is how this candidate was
                     // crowned. The converted temp is a
                     // prvalue this lowering owns, so it
-                    // still goes through the funnel below.
+                    // still goes through the funnel below. #1920 — a
+                    // CLASS argument too, deduced from its own AST.
                     if (needs_conversion) {
-                        maybe_convert_arg_via_ctor(
-                            arg_irs[i], param_type, n,
-                            /*bind_reference=*/true);
+                        convert_arg_for_udc_ctor(arg_irs[i], param_type, n,
+                                                 &asrc);
                     }
                     // D3 (lower_byval.cpp) — the one funnel. The old
                     // `if (ref_type) bind_ref else peel-AddrOf +
@@ -2508,6 +2684,7 @@ void Lowerer::find_qualified_receiver(const Node& callee,
     // first scope along the parent chain that contains
     // a direct match for the first NameRef.
     Scope* cur = nullptr;
+    std::size_t first_component = 0;
     if (!callee.children.empty()
         && callee.children.front()
         && callee.children.front()->kind == NodeKind::NameRef) {
@@ -2523,8 +2700,23 @@ void Lowerer::find_qualified_receiver(const Node& callee,
         if (!cur) {
             cur = const_cast<Scope*>(&st_.root());
         }
+    } else if (callee.children.size() >= 2 && callee.children.front()
+               && callee.children.front()->kind == NodeKind::TemplateId) {
+        // #1888 — a class-template SPECIALIZATION head: `TS<int>::fn()`,
+        // `ns::TS<int>::fn()` (the namespace path sits inside the
+        // TemplateId). A TemplateId has no name to `find_direct`, and
+        // the declaration a by-name walk would reach is the PRIMARY's
+        // member, which owns no storage — each instance files its own
+        // static data members (`collect_static_data_members`). Name the
+        // instance the way every other TemplateId qualifier does
+        // (`class_for_qualifier`, #581 / #926) and walk on from ITS
+        // scope, whose `fn` is the instance's GlobalVar.
+        if (Class* cls = class_for_qualifier(*callee.children.front())) {
+            if (cls->ast_back) cur = st_.scope_for(cls->ast_back);
+        }
+        first_component = 1;
     }
-    for (std::size_t i = 0; i + 1 < callee.children.size(); ++i) {
+    for (std::size_t i = first_component; cur && i + 1 < callee.children.size(); ++i) {
         const Node* c = callee.children[i].get();
         if (!c || c->kind != NodeKind::NameRef) {
             cur = nullptr;
@@ -2537,6 +2729,21 @@ void Lowerer::find_qualified_receiver(const Node& callee,
             if (cand && cand->introduced_scope) {
                 next = cand->introduced_scope;
                 break;
+            }
+        }
+        if (!next) {
+            // #1888 — a component that names a class through an ALIAS
+            // (`using A = TS<int>; A::fn()`): the alias introduces no
+            // scope, the class it denotes does. Lower the component as
+            // a type in the scope the walk stands in — the bootstrap
+            // `lower_qualified_name` uses for the same qualifier.
+            Scope* saved_scope = current_scope_;
+            current_scope_ = cur;
+            TypePtr t = lower_type(*c);
+            current_scope_ = saved_scope;
+            if (t && t->kind == TypeKind::Struct && t->class_def
+                && t->class_def->ast_back) {
+                next = st_.scope_for(t->class_def->ast_back);
             }
         }
         if (!next) { cur = nullptr; break; }
@@ -2564,6 +2771,84 @@ void Lowerer::find_qualified_receiver(const Node& callee,
             }
         }
     }
+}
+
+// Wave d08 (#1452) — declaration comment in lower_internal.h. Every
+// class declares a copy and a move assignment operator, implicitly when
+// the user does not ([class.copy.assign]/2, /4), so `B::operator=(o)`
+// names one even for `struct B { int v; };` — but no resolver ever sees
+// an implicit member, and a trivial pair has no ir::Function at all
+// ([class.copy.assign]/12: a bitwise copy). The same ONE predicate the
+// operator spelling `b = o` asks selects it here: Call → the synthesized
+// memberwise operator, Trivial → the store into the `B` subobject, whose
+// lvalue is the call's value ([class.copy.assign]/14 returns `*this`),
+// Deleted → the refusal.
+IrNodePtr Lowerer::lower_implicit_assign_by_name(const Node& n, IrNodePtr& obj,
+                                                 Class* cls) {
+    if (!obj || !obj->type || !cls || n.children.size() < 2
+        || !n.children[1] || n.children[1]->kind != NodeKind::ArgList
+        || n.children[1]->children.size() != 1
+        || !n.children[1]->children[0]) {
+        return nullptr;
+    }
+    auto struct_class = [](TypePtr t) -> Class* {
+        while (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+        return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+    };
+    auto is_cls_or_derived = [&](Class* c) {
+        if (!c) return false;
+        if (c == cls) return true;
+        std::vector<std::size_t> path;
+        bool ambiguous = false;
+        return path_to_subobject(c, cls, path, ambiguous) && !ambiguous;
+    };
+    if (!is_cls_or_derived(struct_class(obj->type))) return nullptr;
+    const Node& arg_ast = *n.children[1]->children[0];
+    if (arg_ast.kind == NodeKind::InitList
+        || arg_ast.kind == NodeKind::PackExpansion) {
+        return nullptr;
+    }
+    IrNodePtr rhs = lower_expr(arg_ast);
+    if (!rhs || !is_cls_or_derived(struct_class(rhs->type))) return nullptr;
+    const AssignRhsCategory cat = assign_rhs_category(arg_ast);
+    Function* op = nullptr;
+    const AssignVerdict v = class_assign_op(cls, cat, &op);
+    if (v == AssignVerdict::Call
+        && (!op || op->params.size() != 2 || !op->params[1]
+            || !op->params[1]->type)) {
+        return nullptr;
+    }
+    if (v == AssignVerdict::Deleted) {
+        return op ? refuse_deleted_assign(n, *op)
+                  : refuse_deleted_assign(n, *cls,
+                                          cat == AssignRhsCategory::Rvalue,
+                                          /*always_placeholder=*/true);
+    }
+    const TypePtr cls_t = module_->types.struct_of(cls);
+    IrNodePtr lhs = materialize_if_class_prvalue(std::move(obj), n);
+    if (struct_class(lhs->type) != cls) slice_to_base_subobject(lhs, cls_t, n);
+    if (v == AssignVerdict::Call) {
+        auto addr = make_node(IrKind::UnaryOp, n);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(cls_t);
+        addr->children.push_back(std::move(lhs));
+        auto call = make_node(IrKind::Call, n);
+        call->callee = op;
+        call->type = op->return_type;
+        call->children.push_back(std::move(addr));
+        call->children.push_back(pass_arg(std::move(rhs), op->params[1]->type,
+                                          arg_ast, InitCategory::AsWritten,
+                                          op, 1));
+        ++assign_leg_calls_;
+        return call;
+    }
+    if (struct_class(rhs->type) != cls) slice_to_base_subobject(rhs, cls_t, arg_ast);
+    auto out = make_node(IrKind::Assign, n);
+    out->children.push_back(std::move(lhs));
+    out->children.push_back(to_rvalue(std::move(rhs)));
+    out->type = out->children[0]->type;
+    own_assign_trivial(*out, cls, cat);
+    return out;
 }
 
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
@@ -3317,6 +3602,26 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                             "expanding a pack expansion");
                         return placeholder(*arg,
                             "mismatched argument pack lengths");
+                    }
+                }
+            }
+            // Wave d08 (#1452) — `B::operator=(o)` in a member function of
+            // `B` or of a class derived from it, where `B`'s assignment
+            // is the implicitly-declared one: the call on `*this`'s `B`
+            // subobject. (`resolve_call_target_free` keeps such a name
+            // off its by-name rescues.)
+            if (callee.kind == NodeKind::QualifiedName && this_var_
+                && current_class_ && callee.children.size() >= 2
+                && callee.children.back()
+                && callee.children.back()->kind == NodeKind::NameRef
+                && callee.children.back()->text == "operator="
+                && callee.children[callee.children.size() - 2]) {
+                if (Class* qcls = qualifier_class_of_this(
+                        *callee.children[callee.children.size() - 2])) {
+                    IrNodePtr self = synthesize_this_field_access(n, {});
+                    if (IrNodePtr out =
+                            lower_implicit_assign_by_name(n, self, qcls)) {
+                        return out;
                     }
                 }
             }
@@ -4464,6 +4769,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             field_callable_pin = method;
             method = nullptr;
         }
+        // Wave d08 (#1452) — `d.B::operator=(e)` / `this->B::operator=(o)`
+        // with no pin: `B`'s assignment is the implicitly-declared one
+        // (the name-only `find_method` below would take any other
+        // one-parameter `operator=` B or ITS bases declare).
+        if (!method && !field_callable_pin && method_qualifier && !is_dtor_call
+            && method_ast.text == "operator=") {
+            if (IrNodePtr out = lower_implicit_assign_by_name(n, obj_ir, lookup_cls))
+                return out;
+        }
         if (!method && !field_callable_pin) {
             // Pass the call's user-arg count so the picker
             // discriminates among same-name overloads on arity
@@ -5078,35 +5392,44 @@ bool Lowerer::is_nullptr_argument(const IrNode& arg, const Node* ast) {
     bool arg_is_null_constant = arg.kind == IrKind::NullPtrConst;
     if (!arg_is_null_constant && ast && type && type->kind == TypeKind::Pointer
         && type->pointee && type->pointee->kind == TypeKind::Void) {
-        NodePtr t = infer_type(*ast, st_, current_scope_, &reg_);
-        NodePtr denoted;
-        const Node* ty = t.get();
-        for (int hops = 0; ty && hops < 8; ++hops) {
-            if ((ty->kind == NodeKind::ReferenceType
-                 || ty->kind == NodeKind::QualifiedType)
-                && !ty->children.empty()) {
-                ty = ty->children[0].get();
-                continue;
-            }
-            // A variable DECLARED `decltype(nullptr)` (std::nullptr_t's
-            // own alias) answers its declared type: resolve it the way
-            // `lower_type`'s DecltypeExpr arm does.
-            if (ty->kind == NodeKind::DecltypeExpr) {
-                denoted = infer_decltype_type(*ty, st_, current_scope_, &reg_);
-                ty = denoted.get();
-                continue;
-            }
-            // …and one spelled through the alias (`std::nullptr_t`).
-            if (const Node* aliased = value_category::alias_hop_through_pin(ty)) {
-                ty = aliased;
-                continue;
-            }
-            break;
-        }
-        arg_is_null_constant = ty && ty->kind == NodeKind::BuiltinType
-            && ty->keyword_id == KeywordId::Nullptr;
+        arg_is_null_constant = expr_type_is_nullptr_t(*ast);
     }
     return arg_is_null_constant;
+}
+
+// #2511 — the AST half of the proof above: does the expression `ast`
+// have type `std::nullptr_t`? Asked by a site that already knows its
+// operand lowered to the `Pointer(Void)` carrier and must tell the two
+// types apart; a `NullPtrConst` node alone does not answer it, since a
+// null `void*` constant can lower to one too.
+bool Lowerer::expr_type_is_nullptr_t(const Node& ast) {
+    NodePtr t = infer_type(ast, st_, current_scope_, &reg_);
+    NodePtr denoted;
+    const Node* ty = t.get();
+    for (int hops = 0; ty && hops < 8; ++hops) {
+        if ((ty->kind == NodeKind::ReferenceType
+             || ty->kind == NodeKind::QualifiedType)
+            && !ty->children.empty()) {
+            ty = ty->children[0].get();
+            continue;
+        }
+        // A variable DECLARED `decltype(nullptr)` (std::nullptr_t's
+        // own alias) answers its declared type: resolve it the way
+        // `lower_type`'s DecltypeExpr arm does.
+        if (ty->kind == NodeKind::DecltypeExpr) {
+            denoted = infer_decltype_type(*ty, st_, current_scope_, &reg_);
+            ty = denoted.get();
+            continue;
+        }
+        // …and one spelled through the alias (`std::nullptr_t`).
+        if (const Node* aliased = value_category::alias_hop_through_pin(ty)) {
+            ty = aliased;
+            continue;
+        }
+        break;
+    }
+    return ty && ty->kind == NodeKind::BuiltinType
+        && ty->keyword_id == KeywordId::Nullptr;
 }
 
 // #1500 — conservative fallback for a constructor that has no concrete
@@ -5304,6 +5627,31 @@ bool Lowerer::ctor_tmpl_source_denotes(const Node& src, TypePtr t) {
     return lt && lt == t;
 }
 
+void Lowerer::convert_arg_for_udc_ctor(IrNodePtr& arg, TypePtr param_t,
+                                       const Node& site, const Node* arg_ast) {
+    if (maybe_convert_arg_via_ctor(arg, param_t, site, /*bind_reference=*/true,
+                                   /*allow_class_arg=*/true, ConvInit::Copy,
+                                   arg_ast)) {
+        return;
+    }
+    if (!arg || arg->kind == IrKind::Placeholder || !arg->type || !param_t) return;
+    TypePtr at = arg->type;
+    if (at->kind == TypeKind::Reference) at = at->pointee;
+    TypePtr pt = param_t;
+    if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+    if (!at || !pt || at->kind != TypeKind::Struct || pt->kind != TypeKind::Struct
+        || !at->class_def || !pt->class_def || at->class_def == pt->class_def
+        || callable_select::class_is_base_of(at->class_def, pt->class_def)
+        || callable_select::class_is_base_of(pt->class_def, at->class_def)
+        || callable_select::class_converts_to_class(at->class_def, pt->class_def)) {
+        return;
+    }
+    const std::string reason = "no viable converting constructor for '"
+        + std::string(pt->class_def->name) + "'";
+    report_lowering_error(diag_loc(arg_ast ? *arg_ast : site), reason);
+    arg = placeholder(arg_ast ? *arg_ast : site, reason);
+}
+
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                    TypePtr ref_type, const Node& src,
                                    ConvInit init_ctx, const Node* arg_ast,
@@ -5376,16 +5724,12 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                 }
                 break;
             }
-            // #516 — class → class converting ctor. Not for the same
-            // class (a copy) nor for a class DERIVED from the
-            // parameter's: that is a derived-to-base conversion
-            // ([conv.ptr], [dcl.init.ref]/5), which belongs to
-            // `slice_to_base_subobject` / the up-cast paths and must
-            // keep seeing the un-rewritten argument. A BASE of the
-            // parameter's class has no standard conversion to it, so a
-            // converting constructor (`D(const B&)` for a B argument)
-            // is the only route ([over.best.ics]/4, [over.ics.user]);
-            // declining it left the B object where a D belongs.
+            // #516 — class → class converting ctor. Only for a class
+            // UNRELATED to the parameter's or a BASE of it (#2930,
+            // below): same class is a copy, and a class DERIVED from
+            // the parameter's belongs to `slice_to_base_subobject` /
+            // the up-cast paths, which must keep seeing the
+            // un-rewritten argument.
             //
             // A REFERENCE-typed argument is a glvalue of some class — a
             // `T&&`-returning call (`std::move(x)`), the
@@ -5403,6 +5747,16 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             if (!cls_t || cls_t->kind != TypeKind::Struct
                 || !cls_t->class_def) return false;
             if (cls_t->class_def == class_t->class_def) return false;
+            // #2930 — only the DERIVED-to-base direction is a slice. An
+            // argument of a BASE of the parameter's class has no standard
+            // conversion to it at all ([conv], [dcl.init.ref]/5: a
+            // reference to the derived class does not bind a base
+            // object), so a converting constructor `D(const B&)` is its
+            // only route — the same user-defined conversion an unrelated
+            // class takes. Declining it here left the raw `B` in the `D`
+            // slot: `d = b` copied the base slice (or trapped "a B value
+            // stored into an object of type D"), and `f(b)` at an
+            // `f(D)` parameter passed the `B` bits.
             {
                 std::vector<std::size_t> path;
                 bool ambig = false;
@@ -5817,6 +6171,22 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             arg = placeholder(src, reason);
             return true;
         }
+        // #2949 — a class source in COPY-initialisation whose every
+        // converting constructor is refused by [dcl.init.ref]/5 (the
+        // veto, asked with this argument's category): `Box(M&&)` for a
+        // `const M` xvalue or an `M` lvalue. Ill-formed, and every route
+        // here — the declaration, the `return`, the argument — otherwise
+        // leaves the raw `M` in the `Box` slot. The proof is
+        // `report_no_viable_copy_init`'s (a complete, template-free
+        // constructor set; a source with no conversion function).
+        if (!probe && init_ctx == ConvInit::Copy && !type_unusable(*arg)
+            && source && source->kind == TypeKind::Struct
+            && report_no_viable_copy_init(class_t->class_def, *arg,
+                                          deduce_src, cat, src)) {
+            arg = placeholder(src, "no viable conversion in "
+                                   "copy-initialisation");
+            return true;
+        }
         return false;
     }
     const bool cand_deleted = cand->ast_back && cand->ast_back->is_deleted;
@@ -6069,14 +6439,22 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // address; the pre-D3 `bind_ref`/`to_rvalue` split handed the ctor a
     // bitwise image of the caller's live object, which its mem-init
     // then moved out of (#965 review 1, probe u03).
-    // #2800 — a `ConstRvalue` source (`return m;` of a `const` local into
-    // `ByVal(M)`) copy-constructs the by-value parameter: the xvalue of
-    // `const M` cannot bind `M(M&&)` ([dcl.init.ref]/5). Without the
-    // category the funnel read the RETURN statement's site as the
-    // implicit move and moved out of the const object.
-    call->children.push_back(pass_arg(
-        std::move(arg), ctor_param_t, src,
-        cat == InitCategory::ConstRvalue ? cat : InitCategory::AsWritten));
+    //
+    // #2949 — which copy/move constructor builds that parameter object
+    // is the ARGUMENT's category, read off the argument expression or
+    // stated by the caller (`cat`), never off the declaration or the
+    // `return` statement a copy-initialisation route hands in as `src`:
+    // there `Box b = static_cast<const M&&>(m);` and `return
+    // static_cast<const M&&>(m);` read as a plain xvalue, so `Box(M)`'s
+    // parameter was MOVE-constructed out of the const `m` ([dcl.init.ref]
+    // /5: `M&&` does not bind a const rvalue, `M(const M&)` does). A
+    // reference parameter keeps `src`: its binding is not this question.
+    const bool byval_class_param = ctor_param_t
+        && ctor_param_t->kind == TypeKind::Struct && ctor_param_t->class_def;
+    call->children.push_back(pass_arg(std::move(arg), ctor_param_t,
+                                      byval_class_param ? deduce_src : src,
+                                      byval_class_param
+                                          ? cat : InitCategory::AsWritten));
     // `basic_string(const CharT*, const Allocator& = Allocator())` is
     // the shape that motivated this: the picker accepts it for a
     // one-argument conversion, so the allocator slot must be filled.

@@ -1,0 +1,17 @@
+// #2911 — the by-value PARAMETER and RETURN positions of a copy the
+// user-declared move constructor deletes ([class.copy.ctor]/6). clang
+// rejects `take(a)` and `return a;` (a reference parameter is not
+// implicitly movable). The parameter route reports a deleted pick at
+// run time. The return route now diagnoses the
+// deleted constructor during lowering (#2800), so this program is
+// rejected before take(a) can run. cpplet used to copy the object's
+// bits at take(a) and return 42.
+struct M { int v = 0; M() {} M(M&& o) : v(o.v) {} };
+int take(M m) { return m.v + 42; }
+M ret(M& a) { return a; }
+int main() {
+    M a;
+    int t = take(a);
+    M d = ret(a);
+    return t + d.v;
+}

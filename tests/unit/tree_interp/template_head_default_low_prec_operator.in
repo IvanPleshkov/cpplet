@@ -1,0 +1,72 @@
+// #2874 — a template-head whose non-type default is an expression with an
+// operator binding looser than `>` (`&&`, `||`, `==`, `!=`, `&`, `|`, `^`)
+// is a template declaration: the default is evaluated when filled and
+// selects the partial specialisation ([temp.arg.general]/9,
+// [temp.class.spec.match]/2). The `>` after the default closes the
+// template-parameter-list ([temp.param]/15); it is not a comparison.
+template<class T> struct A { static constexpr bool value = true; };
+template<class T> struct is_en { static constexpr bool value = false; };
+template<> struct is_en<int> { static constexpr bool value = true; };
+template<class T> struct is_sc { static constexpr bool value = false; };
+template<> struct is_sc<short> { static constexpr bool value = true; };
+
+// The issue's shape: `A<S>::value && true` selects `nar<D, S, true>`.
+template<class D, class S, bool = A<S>::value && true>
+struct nar { static constexpr int value = 50; };
+template<class D, class S> struct nar<D, S, true> { static constexpr int value = 42; };
+
+// The trait shape, with a primary reading its own parameters.
+template<class D, class S, bool = is_en<S>::value && !is_sc<S>::value>
+struct nar2 { static constexpr bool value = sizeof(D) < sizeof(S); };
+template<class D, class S> struct nar2<D, S, true> { static constexpr bool value = false; };
+template<class D, class S> struct outer { static constexpr bool value = nar2<D, S>::value; };
+
+// `||`, `==`, `!=`, bitwise defaults.
+template<class S, bool = is_en<S>::value || is_sc<S>::value>
+struct either { static constexpr int v = 0; };
+template<class S> struct either<S, true> { static constexpr int v = 1; };
+template<class S, int K = sizeof(S) == 4> struct eq4 { static constexpr int k = K; };
+template<class S, int K = sizeof(S) != 4> struct ne4 { static constexpr int k = K; };
+template<class S, int K = sizeof(S) & 6> struct band { static constexpr int k = K; };
+template<class S, int K = sizeof(S) | 1, int L = K ^ 3> struct bor { static constexpr int k = K + L; };
+
+// A function template and a member template.
+template<class T, bool B = is_en<T>::value && sizeof(T) == 4>
+int fn() { return B ? 7 : 3; }
+// A deduced function template argument, and an `int` default reading it.
+template<class T, bool B = is_en<T>::value && sizeof(T) == 4>
+int fd(T) { return B ? 7 : 3; }
+template<class T, int K = sizeof(T) * 2 + is_en<T>::value>
+int fk(T) { return K; }
+template<class T, bool B = !is_en<T>::value>
+struct W { static int get() { return B ? 1 : 2; } };
+// The same fold for an intrinsic default (the shape of #2849).
+enum Color { red };
+template<class T, bool E = __is_enum(T)> int ge() { return 10 + E; }
+template<class T, int N = __is_enum(T) ? 1 : 2> int gt(T) { return N; }
+struct H {
+    template<class T, bool B = is_sc<T>::value || is_en<T>::value>
+    static int m() { return B ? 5 : 9; }
+};
+
+int main() {
+    if (nar<char, long>::value != 42) return 50;
+    if (!nar2<char, long>::value) return 51;        // primary: 1 < 8
+    if (nar2<char, int>::value) return 52;          // specialisation
+    if (!outer<char, long>::value) return 53;
+    if (outer<short, int>::value) return 54;
+    if (either<int>::v != 1 || either<short>::v != 1 || either<long>::v != 0) return 55;
+    if (eq4<int>::k != 1 || eq4<char>::k != 0) return 56;
+    if (ne4<int>::k != 0 || ne4<short>::k != 1) return 57;
+    if (band<int>::k != 4 || band<char>::k != 0) return 58;
+    if (bor<char>::k != 3 || bor<int>::k != 11) return 59;  // 1+2, 5+6
+    if (fn<int>() != 7 || fn<long>() != 3 || fn<char>() != 3) return 60;
+    if (H::m<short>() != 5 || H::m<long>() != 9) return 61;
+    if (nar<char, long, false>::value != 50) return 62;     // written argument wins
+    if (fd(1) != 7 || fd(1L) != 3) return 63;
+    if (fk(1) != 9 || fk('c') != 2) return 64;
+    if (W<int>::get() != 2 || W<char>::get() != 1) return 65;
+    if (ge<int>() != 10 || ge<Color>() != 11) return 66;
+    if (gt(1) != 2 || gt(red) != 1) return 67;
+    return 42;
+}

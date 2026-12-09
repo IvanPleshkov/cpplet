@@ -609,6 +609,62 @@ public:
                         break;
                 }
             }
+            // #2966 — `Tmpl<R>(*)[]` / `Tmpl<R>(&)[N]` / `Tmpl<R>(*)()`:
+            // a parenthesised ABSTRACT ptr-declarator ([dcl.name]/1)
+            // after the `>`. A group holding nothing but `*` / `&` /
+            // `&&` (and cv after a `*`) has no operand, so it is no
+            // expression and `a < b > (*)` no comparison chain — sound
+            // in every context, expression position included.
+            //
+            // #2968 — the NAMED form `Tmpl<T> (&arr)[N]` / `Tmpl<T>
+            // (*fp)(int)` does have an expression reading (`a < b >
+            // (&arr)[N]`), so it commits only where a parameter is
+            // declared: a declarator param-list (prefold's `is_pack`
+            // silhouette) at a slot that is not a default argument —
+            // [dcl.ambig.res]/1 resolves the rest in favour of the
+            // declaration. std/span's `span(type_identity_t<
+            // element_type> (&arr)[N])` stayed loose tokens without it.
+            if (!unambig_trailing && after->kind == NodeKind::ParenGroup) {
+                bool saw_op = false, only_declarator = true;
+                const Node* declarator_name = nullptr;
+                for (const auto& c : after->children) {
+                    if (!c) continue;
+                    if (declarator_name) {   // nothing follows the name
+                        only_declarator = false;
+                        break;
+                    }
+                    if (c->kind == NodeKind::TokenPunct
+                        && (c->punct_id == PunctuatorId::Star
+                            || c->punct_id == PunctuatorId::Amp
+                            || c->punct_id == PunctuatorId::LogicalAnd)) {
+                        saw_op = true;
+                    } else if (saw_op
+                               && (is_kw(c.get(), KeywordId::Const)
+                                   || is_kw(c.get(), KeywordId::Volatile))) {
+                    } else if (saw_op && c->kind == NodeKind::NameRef) {
+                        declarator_name = c.get();
+                    } else {
+                        only_declarator = false;
+                        break;
+                    }
+                }
+                auto parameter_declaration_slot = [&]() {
+                    if (p.kind != NodeKind::ParenGroup || !p.is_pack) {
+                        return false;
+                    }
+                    for (std::size_t k = i; k-- > 0;) {
+                        const Node* q = p.children[k].get();
+                        if (!q) continue;
+                        if (is_punct(q, PunctuatorId::Comma)) break;
+                        if (is_punct(q, PunctuatorId::Assign)) return false;
+                    }
+                    return true;
+                };
+                if (saw_op && only_declarator
+                    && (!declarator_name || parameter_declaration_slot())) {
+                    unambig_trailing = true;
+                }
+            }
             // #806 — `Tmpl<Args>{init}`. Unlike every other signal in
             // this block it is NOT vetoed by `expr_only`: expression
             // position is exactly where it applies.

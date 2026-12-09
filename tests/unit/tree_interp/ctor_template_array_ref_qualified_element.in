@@ -1,0 +1,54 @@
+// #2968 — `template<unsigned long N> S(typename id<int>::type (&)[N])`
+// deduces N from an `int[2]` lvalue ([temp.deduct.type]/8 `T[i]`: the
+// nested-name-specifier is a non-deduced context for its own T only).
+// The declarator used to be composed on `type` alone, before `id<int>::
+// type` folded, so the whole constructor never parsed and the call fell
+// back to `S(R&&)`, whose requires-clause is false for an array. And
+// that requires-clause itself — `!is_array_v<remove_cvref_t<R>>` — read
+// "satisfied": the trait folded `__is_array(remove_cvref_t<int(&)[2]>)`
+// without reducing the alias template. clang/g++: 42.
+#include <type_traits>
+template<class T> struct id { using type = T; };
+namespace ns { using type = int; }
+struct S {
+  int k = 0;
+  template<unsigned long N> S(typename id<int>::type (&)[N]) : k(1) {}
+  template<class R> requires (!std::is_array_v<std::remove_cvref_t<R>>) S(R&&) : k(2) {}
+};
+struct S2 {
+  int k = 0;
+  template<unsigned long N> S2(int (&)[N]) : k(1) {}
+  template<class R> requires (!std::is_array_v<std::remove_cvref_t<R>>) S2(R&&) : k(2) {}
+};
+struct S3 {
+  int k = 0;
+  template<class R> requires (!std::is_array_v<std::remove_cvref_t<R>>) S3(R&&) : k(2) {}
+  S3(...) : k(1) {}
+};
+template<unsigned long N> int f1(typename id<int>::type (&)[N]) { return static_cast<int>(N); }
+template<unsigned long N> int f2(id<int>::type (*)[N]) { return static_cast<int>(N); }
+template<unsigned long N> int f3(const ns::type (&)[N]) { return static_cast<int>(N); }
+template<class T, unsigned long N> int f4(typename id<T>::type (&)[N]) { return static_cast<int>(N); }
+int f5(typename id<int>::type (*)(int)) { return 5; }
+int twice(int x) { return 2 * x; }
+int main() {
+  int raw[2] = {4, 5};
+  int three[3] = {1, 2, 3};
+  if (!std::is_array_v<std::remove_cvref_t<int(&)[2]>>) return 50;
+  S s(raw);
+  if (s.k != 1) return 51;
+  S2 s2(raw);
+  if (s2.k != 1) return 52;
+  S3 s3(raw);
+  if (s3.k != 1) return 53;
+  S from_int(7);
+  if (from_int.k != 2) return 54;
+  if (f1(raw) != 2) return 55;
+  if (f1(three) != 3) return 56;
+  if (f2(&three) != 3) return 57;
+  if (f3(raw) != 2) return 58;
+  if (f4<int>(three) != 3) return 59;
+  if (f5(twice) != 5) return 60;
+  if (!std::is_same_v<decltype(f5), int(int (*)(int))>) return 61;
+  return 42;
+}

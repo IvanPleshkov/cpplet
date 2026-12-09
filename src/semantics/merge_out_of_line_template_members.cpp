@@ -760,6 +760,145 @@ bool try_merge_member_template(ChildList& decls, std::size_t i,
     return true;
 }
 
+// The definition an explicit specialisation `template <> …` wraps:
+// the FuncDef itself, or the one FuncDef inside the DeclModifierList
+// that `inline` / `constexpr` / `consteval` put around it (#1785).
+const Node* specialization_func_def(const Node& wrapped) {
+    const Node* fn = &wrapped;
+    if (fn->kind == NodeKind::DeclModifierList) {
+        const Node* inner = nullptr;
+        for (auto& c : fn->children) {
+            if (!c || c->kind == NodeKind::TokenKw) continue;
+            if (inner) return nullptr;
+            inner = c.get();
+        }
+        fn = inner;
+    }
+    if (!fn || fn->kind != NodeKind::FuncDef) return nullptr;
+    if (fn->children.size() < 4 || !fn->children[1] || !fn->children[3]
+        || fn->children[3]->kind != NodeKind::Block) {
+        return nullptr;
+    }
+    return fn;
+}
+Node* specialization_func_def(Node& wrapped) {
+    return const_cast<Node*>(
+        specialization_func_def(static_cast<const Node&>(wrapped)));
+}
+
+// The `f<args>` of an out-of-line member template specialisation
+// `Q::f<args>`: the name slot is `TemplateId(QualifiedName(Q…, f),
+// args)`. The member (`f`, or an `OperatorName`) comes back through
+// `member`, the qualifier's components through `comps`.
+bool member_template_spec_name(const Node& fn, const Node*& member,
+                               std::vector<QualComp>& comps) {
+    const Node& tid = *fn.children[1];
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() != 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return false;
+    }
+    const Node& qn = *tid.children[0];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
+        return false;
+    }
+    for (const auto& c : qn.children) {
+        if (!c) return false;
+    }
+    member = qn.children.back().get();
+    if (member->kind != NodeKind::NameRef
+        && member->kind != NodeKind::OperatorName) {
+        return false;
+    }
+    for (std::size_t k = 0; k + 1 < qn.children.size(); ++k) {
+        if (!flatten_qualifier(*qn.children[k], comps)) return false;
+    }
+    return !comps.empty();
+}
+
+// The index in `members` just past the LAST member template declaring
+// `member` — where an in-class explicit specialisation of it goes (in
+// the same access section, after the primary it specialises); SIZE_MAX
+// when the class declares no member template of that name.
+std::size_t member_template_spec_position(const ChildList& members,
+                                          const Node& member) {
+    std::size_t at = SIZE_MAX;
+    for (std::size_t k = 0; k < members.size(); ++k) {
+        const Node* d = members[k].get();
+        if (!d || d->kind != NodeKind::TemplateDecl || d->children.size() < 2
+            || !d->children[0]
+            || d->children[0]->kind != NodeKind::TemplateParamList
+            || d->children[0]->children.empty()) {
+            continue;
+        }
+        const Node* inner = d->children.back().get();
+        if (inner && inner->kind == NodeKind::DeclModifierList) {
+            const Node* found = nullptr;
+            for (const auto& c : inner->children) {
+                if (c && (c->kind == NodeKind::FuncDef
+                          || c->kind == NodeKind::FuncDecl)) {
+                    found = c.get();
+                }
+            }
+            inner = found;
+        }
+        if (!inner || (inner->kind != NodeKind::FuncDef
+                       && inner->kind != NodeKind::FuncDecl)
+            || inner->children.size() < 2 || !inner->children[1]) {
+            continue;
+        }
+        if (same_member_name(*inner->children[1], member)) at = k + 1;
+    }
+    return at;
+}
+
+// `Q::f<args>` → `f<args>`: the in-class spelling of the specialisation.
+void unqualify_member_template_spec(Node& fn) {
+    Node& tid = *fn.children[1];
+    Node& qn = *tid.children[0];
+    NodePtr bare = std::move(qn.children.back());
+    tid.children[0] = std::move(bare);
+}
+
+// #1250 — `template <> int S::f<int>(int) { … }`: an explicit
+// specialisation of a MEMBER TEMPLATE, defined outside the class whose
+// body is in the source (a plain class, one nested in a class or a
+// namespace, or an explicit class specialisation `C<int>`). Nothing
+// registered it — the scope builder files a specialisation only under a
+// bare template-id head (`f<int>`), and its owner is the class — so
+// every `s.f(1)` ran the primary's body. It is moved into that class
+// body, right after the member template it specialises, as the in-class
+// explicit specialisation `template <> int f<int>(int) { … }` (allowed
+// there since CWG 727) — which the scope builder files under the
+// member template like any other, with the member's class scope around
+// its body. A class TEMPLATE's member (`template <> template <> int
+// W<int>::f<int>(int)`) has no ClassBody here: that shape goes to the
+// instantiator through `member_specialization_of`.
+//
+// Returns true when `decls[i]` was consumed and must be erased.
+// Mutation-free until a target is known (#514).
+bool try_merge_member_template_specialization(
+        ChildList& decls, std::size_t i,
+        const std::vector<ChildList*>& scope) {
+    Node& td = *decls[i];
+    if (td.children.size() != 2 || !td.children[1]) return false;
+    Node* fn = specialization_func_def(*td.children[1]);
+    if (!fn) return false;
+    const Node* member = nullptr;
+    std::vector<QualComp> comps;
+    if (!member_template_spec_name(*fn, member, comps)) return false;
+    Owner owner;
+    if (!find_owner_body(scope, comps, nullptr, false, owner)) return false;
+    ChildList& members = owner.body->children;
+    const std::size_t at = member_template_spec_position(members, *member);
+    if (at == SIZE_MAX) return false;
+    unqualify_member_template_spec(*fn);
+    NodePtr moved = std::move(decls[i]);
+    members.insert(members.begin() + static_cast<std::ptrdiff_t>(at),
+                   std::move(moved));
+    return true;
+}
+
 // The bodiless `DtorDecl` in `body`, reported through `out`. A class has
 // at most one destructor, so — unlike a member function — there is no
 // name/arity/type matching to do; the only question is whether the
@@ -1145,6 +1284,9 @@ void process_decl_list(ChildList& decls,
             // instantiator.
             if (try_merge_member_def(scope, d->children[1], nullptr)) {
                 merged.push_back(i);
+            } else if (try_merge_member_template_specialization(decls, i,
+                                                                scope)) {
+                merged.push_back(i);   // #1250
             }
             continue;
         }
@@ -1243,7 +1385,56 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
             return true;
         }
     }
-    const Node& def = *d.children[1];
+    // #1250 — `template <> template <> int W<int>::f<int>(int) { … }`:
+    // a specialisation of a MEMBER TEMPLATE of one class-template
+    // instance. The inner `template <> …` (the definition's own head)
+    // is what the instance receives, unqualified, as the in-class
+    // explicit specialisation `template <> int f<int>(int) { … }`
+    // (`splice_member_specialization`), filed by the scope builder under
+    // the instance's member template.
+    if (multiple_heads && d.children[1]->kind == NodeKind::TemplateDecl
+        && d.children[1]->children.size() == 2
+        && d.children[1]->children[1]
+        && d.children[1]->children[1]->kind != NodeKind::TemplateDecl) {
+        const Node* fn = specialization_func_def(*d.children[1]->children[1]);
+        const Node* member = nullptr;
+        std::vector<QualComp> comps;
+        if (fn && member_template_spec_name(*fn, member, comps)) {
+            const Node& qn = *fn->children[1]->children[0];
+            if (qn.children.size() == 2
+                && qn.children[0]->kind == NodeKind::TemplateId) {
+                out.qualifier = qn.children[0].get();
+                out.def = d.children[1].get();
+                return true;
+            }
+        }
+        return false;
+    }
+    // `inline` / `constexpr` / `consteval` between `template <>` and the
+    // declarator wrap the definition in a DeclModifierList (#1785: the
+    // wrapped form was never collected, so the primary's body ran
+    // silently). Look through it to the one definition it holds, as
+    // `try_merge_member_def` does (#1933): the splice keeps the
+    // instance's in-class declaration and its specifiers, and a
+    // member of a class template specialization must agree with that
+    // declaration on `constexpr` ([dcl.constexpr]/1), so only the
+    // definition moves.
+    const Node* defp = d.children[1].get();
+    if (defp->kind == NodeKind::DeclModifierList) {
+        const Node* inner = nullptr;
+        for (const auto& c : defp->children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::TokenKw) continue;
+            if (inner) return false;
+            inner = c.get();
+        }
+        if (!inner || (inner->kind != NodeKind::FuncDef
+                       && inner->kind != NodeKind::VarDecl)) {
+            return false;
+        }
+        defp = inner;
+    }
+    const Node& def = *defp;
     if (def.kind == NodeKind::ClassDecl && !def.children.empty()
         && def.children[0]) {
         const Node& name = *def.children[0];
@@ -1375,6 +1566,31 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
             vlist.erase(vlist.begin() + static_cast<std::ptrdiff_t>(vt.idx));
         vlist.insert(vpos, std::move(vd));
         return spliced;
+    }
+    if (def.kind == NodeKind::TemplateDecl) {
+        // #1250 — the member template's specialisation, under its own
+        // `template <>` head: copied in unqualified, right after the
+        // instance's member template (see `member_specialization_of`).
+        Node* tbody = class_body_of(class_decl);
+        if (!tbody || def.children.size() != 2 || !def.children[1]) {
+            return nullptr;
+        }
+        const Node* fn = specialization_func_def(*def.children[1]);
+        const Node* member = nullptr;
+        std::vector<QualComp> comps;
+        if (!fn || !member_template_spec_name(*fn, member, comps)) {
+            return nullptr;
+        }
+        const std::size_t at =
+            member_template_spec_position(tbody->children, *member);
+        if (at == SIZE_MAX) return nullptr;
+        NodePtr copy = deep_copy(def);
+        unqualify_member_template_spec(*specialization_func_def(*copy->children[1]));
+        Node* result = copy.get();
+        tbody->children.insert(
+            tbody->children.begin() + static_cast<std::ptrdiff_t>(at),
+            std::move(copy));
+        return result;
     }
     if (def.kind != NodeKind::FuncDef || def.children.size() < 4) return nullptr;
     if (!def.children[1]) return nullptr;

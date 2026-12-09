@@ -760,16 +760,17 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
             }
         }
     }
-    // C++20 explicit template-parameter list on a lambda
-    // (`[]<typename T>(…){}`) — wrap the synth `operator()` in a
-    // TemplateDecl so the existing template machinery handles
-    // deduction at the call site. The original LambdaExpr's
-    // TemplateParamList is deep-copied so the AST stays consistent.
-    NodePtr op_node =
-        wrap_call_operator_template(std::move(fd), parts.tparams, le);
-    // C++23 `static` call operator (P1169): wrap (the possibly-
-    // template-wrapped) operator() in a DeclModifierList carrying
-    // `static` so scope-builder registers it as a static member.
+    // C++23 `static` call operator (P1169): wrap operator() in a
+    // DeclModifierList carrying `static` so scope-builder registers it
+    // as a static member. The modifier list sits INSIDE any template
+    // head — TemplateDecl(DeclModifierList(static, FuncDef)), the shape
+    // the parser gives a spelled-out `template<class T> static R
+    // operator()(T)` and the abbreviation pass gives `(auto) static`:
+    // the scope builder stamps `static` only on the modifier list's
+    // direct child, so the old DeclModifierList(static, TemplateDecl)
+    // order left a generic static call operator with a `this`
+    // parameter (wave d08).
+    NodePtr op_node = std::move(fd);
     if (le.keyword_id == KeywordId::Static) {
         auto mod_list = std::make_unique<Node>();
         mod_list->kind = NodeKind::DeclModifierList;
@@ -782,10 +783,15 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
         kw->end_loc = le.end_loc;
         mod_list->children.push_back(std::move(kw));
         mod_list->children.push_back(std::move(op_node));
-        body->children.push_back(std::move(mod_list));
-    } else {
-        body->children.push_back(std::move(op_node));
+        op_node = std::move(mod_list);
     }
+    // C++20 explicit template-parameter list on a lambda
+    // (`[]<typename T>(…){}`) — wrap the synth `operator()` in a
+    // TemplateDecl so the existing template machinery handles
+    // deduction at the call site. The original LambdaExpr's
+    // TemplateParamList is deep-copied so the AST stays consistent.
+    body->children.push_back(
+        wrap_call_operator_template(std::move(op_node), parts.tparams, le));
 
     // ClassDecl with synthesised name.
     auto cd = std::make_unique<Node>();

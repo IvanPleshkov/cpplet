@@ -1,0 +1,99 @@
+// #2641: [temp.deduct]/8 — `typename Tmpl<args>::m` in a function
+// template's signature is a substitution failure when the class the
+// (concrete) arguments select declares no `m`, whichever class that is:
+// a partial or explicit specialisation lacking a member the primary has,
+// the primary while only an unselected specialisation supplies it, a
+// selection made by a DEFAULTED non-type parameter, or a template-id
+// whose own default template argument fails. Each template below must
+// drop out and the non-template overload (or the built-in operator) run.
+
+// Shape 1: the primary has `type`, the partial specialisation does not.
+template <class T, bool B> struct promote { using type = double; };
+template <class T> struct promote<T, false> {};
+inline double pw(double x) { return x; }
+template <class T>
+inline typename promote<T, false>::type pw(T x) { return pw(double(x)) + 100; }
+
+// Shape 1, explicit specialisation.
+template <class T> struct promote1 { using type = double; };
+template <> struct promote1<float> {};
+inline double pw1(double x) { return x; }
+template <class T>
+inline typename promote1<T>::type pw1(T x) { return pw1(double(x)) + 100; }
+
+// Shape 2: the selector is a defaulted non-type parameter.
+template <class T, class R, bool = __is_integral(T)> struct if_int {};
+template <class T, class R> struct if_int<T, R, true> { using type = R; };
+inline double sq(double x) { return x; }
+template <class T>
+inline typename if_int<T, double>::type sq(T x) { return sq(double(x)) + 100; }
+
+// Shape 3: a member of a class template-id whose defaults fail to form.
+template <class T, bool = __is_integral(T)> struct prom_i {};
+template <> struct prom_i<float, false> { using type = float; };
+template <> struct prom_i<double, false> { using type = double; };
+template <class T> struct prom_i<T, true> { using type = double; };
+template <class T, class U, class T2 = typename prom_i<T>::type,
+          class U2 = typename prom_i<U>::type>
+struct prom2 { using type = decltype(T2() + U2()); };
+inline double pw2(double, double) { return 1; }
+template <class T, class U>
+typename prom2<T, U>::type pw2(T a, U b) { return pw2((double)a, (double)b) + 100; }
+struct S { operator double() const { return 0; } };
+
+// Reverse of shape 1: only an unselected explicit specialisation has it.
+template <class E> struct traits {};
+template <> struct traits<int> { using type = int; };
+template <class E> typename traits<E>::type f(E) { return 5; }
+long f(...) { return 7; }
+template <class E> typename traits<E>::type g(E) { return 50; }
+template <class E> long g(E) { return 8; }
+
+// The same failures in a USED default template argument ([temp.deduct]/5),
+// on a function and on a constructor template.
+template <class T, class = typename promote<T, false>::type> int dp(T) { return 1; }
+int dp(...) { return 0; }
+template <class T, class = typename prom2<T, T>::type> int dp2(T) { return 1; }
+int dp2(...) { return 0; }
+struct C {
+    int v = 0;
+    C() = default;
+    template <class E, class = typename traits<E>::type> C(E) : v(9) {}
+    C(...) : v(4) {}
+};
+
+// The flags-enum idiom.
+enum Mode { MA = 1, MB = 2 };
+enum Plain { p1 = 1, p2 = 2 };
+template <class E> struct flag_traits {};
+template <> struct flag_traits<Mode> { using type = Mode; };
+template <class E> typename flag_traits<E>::type operator|(E, E) { return E(11); }
+template <class E> typename flag_traits<E>::type operator~(E) { return E(11); }
+
+int main() {
+    float fl = 2;
+    if (sizeof(pw(fl)) != 8) return 50;
+    if (pw(fl) != 2) return 51;
+    if (pw1(fl) != 2) return 52;
+    if (pw1(2) != 102) return 53;            // promote1<int> has `type`
+    if (sq(fl) != 2) return 54;
+    if (sq(3) != 103) return 55;             // if_int<int, double, true>
+    S s;
+    if (pw2(s, s) != 1) return 56;
+    if (pw2(1, 2.0f) != 101) return 57;      // prom2<int, float> forms
+    if (f(1L) != 7) return 58;
+    if (f(1) != 5) return 59;                // traits<int> has `type`
+    if (g(1L) != 8) return 60;
+    int a = p1 | p2;
+    if (a != 3) return 61;
+    int b = ~p1;
+    if (b != -2) return 62;
+    Mode m = MA | MB;
+    if (static_cast<int>(m) != 11) return 63;
+    if (dp(1) != 0) return 64;
+    if (dp2(s) != 0) return 65;
+    if (dp2(1) != 1) return 66;
+    if (C(1L).v != 4) return 67;
+    if (C(1).v != 9) return 68;
+    return 42;
+}

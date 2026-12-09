@@ -1,0 +1,62 @@
+// #1882 — a QUALIFIED template name inside a class template's own
+// member names the TEMPLATE, not the injected-class-name
+// ([temp.local]/1 injects only the unqualified name), so `::W(1.5)` is
+// a CTAD context ([dcl.type.class.deduct]/1) and builds a `W<double>`
+// from inside `W<int>`. Three layers kept it the current
+// specialisation: apply_ctad's `names_injected_class` read the
+// `::`-stamped NameRef as the bare injected name, `substitute` rewrote
+// it (and the `V` of `ns::V`) into the instance's own template-id, and
+// a template-id callee inside an instance found the instance's
+// constructors (filed under the bare name), so even a written
+// `W<double>(5.5)` there built a `W<int>`. The unqualified `W(v)` stays
+// the current specialisation (tree_interp/injected_class_name_call_not_ctad).
+template <class T> struct W {
+  T v;
+  W(T a) : v(a) {}
+  static auto other() { return ::W(1.5); }          // CTAD: W<double>
+  auto member() const { return ::W(2.5f); }         // CTAD: W<float>
+  auto lam() const { auto f = [] { return ::W(3.5); }; return f(); }
+  auto var() const { ::W w(4.5); return w; }        // a declaration
+  auto same() const { return W(v); }                // injected: W<T>
+  static auto explicit_other() { return W<double>(5.5); }
+  static auto explicit_same() { return W<T>(6); }
+  static auto qualified_explicit() { return ::W<double>(7.5); }
+  struct In { static auto g() { return ::W(8.5); } };
+};
+namespace ns {
+template <class T> struct V {
+  T v;
+  V(T a) : v(a) {}
+  static auto other() { return ns::V(1.5); }        // qualified: CTAD
+  static auto self() { return V(2); }               // injected: V<T>
+  static ns::V<double> explicit_other() { return ns::V<double>(3.5); }
+};
+}
+int main() {
+  auto a = W<int>::other();
+  if (sizeof(a.v) != sizeof(double) || a.v != 1.5) return 50;
+  W<int> w(3);
+  auto b = w.member();
+  if (sizeof(b.v) != sizeof(float) || b.v != 2.5f) return 51;
+  auto c = w.lam();
+  if (sizeof(c.v) != sizeof(double) || c.v != 3.5) return 52;
+  auto d = w.var();
+  if (sizeof(d.v) != sizeof(double) || d.v != 4.5) return 53;
+  auto e = w.same();
+  if (sizeof(e.v) != sizeof(int) || e.v != 3) return 54;
+  auto f = W<int>::explicit_other();
+  if (sizeof(f.v) != sizeof(double) || f.v != 5.5) return 55;
+  auto g = W<char>::explicit_same();
+  if (sizeof(g.v) != sizeof(char) || g.v != 6) return 56;
+  auto h = W<int>::qualified_explicit();
+  if (sizeof(h.v) != sizeof(double) || h.v != 7.5) return 57;
+  auto i = W<int>::In::g();
+  if (sizeof(i.v) != sizeof(double) || i.v != 8.5) return 58;
+  auto j = ns::V<int>::other();
+  if (sizeof(j.v) != sizeof(double) || j.v != 1.5) return 59;
+  auto k = ns::V<char>::self();
+  if (sizeof(k.v) != sizeof(char) || k.v != 2) return 60;
+  auto l = ns::V<int>::explicit_other();
+  if (sizeof(l.v) != sizeof(double) || l.v != 3.5) return 61;
+  return 42;
+}

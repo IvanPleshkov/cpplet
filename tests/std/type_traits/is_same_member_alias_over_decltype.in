@@ -1,0 +1,20 @@
+// #2755 — std::is_same_v / std::is_same / std::is_const_v over a member
+// alias of a class-template specialisation whose target is a `decltype`
+// of the class's own static member ([dcl.type.decltype]/1.3: `const
+// int` for a `static constexpr int n`).
+#include <type_traits>
+template <class X> struct Id { using type = X; };
+template <int N> struct Arr {
+    static constexpr int n = N;
+    using NT = typename Id<decltype(n)>::type;
+    using NV = Id<decltype(n)>;
+};
+int main() {
+    if (!std::is_same_v<Arr<3>::NT, const int>) return 50;
+    if (!std::is_same<Arr<3>::NT, const int>::value) return 51;
+    if (std::is_same_v<Arr<3>::NT, int>) return 52;
+    if (!std::is_const_v<Arr<3>::NT>) return 53;
+    if (!std::is_same_v<Arr<3>::NV, Id<const int>>) return 54;
+    if (std::is_same_v<Arr<3>::NV, Id<int>>) return 55;
+    return 42;
+}

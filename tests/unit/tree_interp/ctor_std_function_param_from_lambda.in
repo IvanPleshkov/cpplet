@@ -1,0 +1,39 @@
+// #1920 — a lambda passed to a CONSTRUCTOR parameter of type
+// `std::function<int(int)>` (by value or `const&`) is converted through
+// `std::function`'s converting constructor template, captureless or not:
+// `F f1([](int v) { return v + 1; }); f1.k` is 2. No constructor of `F`
+// used to match the closure (the scorer had no class → class converting-
+// constructor leg), so the declaration fell into the aggregate route.
+#include <functional>
+
+struct F { int k; F(std::function<int(int)> f) : k(f(1)) {} };
+struct B { int k; B(int (*)(int)) : k(1) {} B(std::function<int(int)>) : k(2) {} };
+struct R {
+    std::function<int(int)> fn;
+    int base;
+    R(const std::function<int(int)>& f, int b) : fn(f), base(b) {}
+    int run(int x) const { return fn(x) + base; }
+};
+struct Owner {
+    F f;
+    explicit Owner(int c) : f([c](int v) { return v * c; }) {}
+};
+
+int main() {
+    int c = 5;
+    F f1([](int v) { return v + 1; });  if (f1.k != 2) return 50;
+    F f2([c](int v) { return v + c; }); if (f2.k != 6) return 51;
+    B b([c](int v) { return v + c; });  if (b.k != 2) return 52;
+    R r([c](int v) { return v * c; }, 3);
+    if (r.run(2) != 13) return 53;
+    R r2([](int v) { return -v; }, 0);
+    if (r2.run(4) != -4) return 54;
+    Owner o(7);                         if (o.f.k != 7) return 55;
+    F* p = new F([&c](int v) { return v + c; });
+    if (p->k != 6) return 56;
+    delete p;
+    if (F([](int v) { return v * 10; }).k != 10) return 57;
+    std::function<int(int)> named = [](int v) { return v + 41; };
+    F f3(named);                        if (f3.k != 42) return 58;
+    return 42;
+}

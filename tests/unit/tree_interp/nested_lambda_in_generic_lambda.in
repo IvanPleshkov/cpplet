@@ -1,0 +1,77 @@
+// #1525 — a lambda nested in a GENERIC lambda's body. Its live copy sits
+// in the generic closure's member-template `operator()`, whose scope
+// hangs off the template-parameter scope rather than the closure class:
+// the nested lambda's `[&]` / `[=]` must still reach the generic
+// closure's capture fields, and each `operator()<T>` instance builds the
+// nested closure for its own `auto` type. The shared closure of the
+// nested lambda (field typed by the `auto` parameter) is dead once every
+// instance has its own.
+struct Node { int kind; int extra; };
+struct Var { double d; int id; };
+
+// `[&]` nested in `[&](auto)`: the generic lambda's capture and its
+// `auto` parameter.
+int ref_capture() {
+    int a = 5;
+    auto g = [&](auto x) {
+        auto emit = [&](int f) { return a + f + x; };
+        return emit(1);
+    };
+    return g(36) + g(1L);   // 42 + 7
+}
+
+// Only the `auto` parameter.
+int param_only() {
+    auto g = [&](auto x) {
+        auto emit = [&](int f) { return f + x; };
+        return emit(1);
+    };
+    return g(41);
+}
+
+// `[=]` nested in `[=](auto)` inside a function TEMPLATE.
+template <class T> int in_template(T base) {
+    int a = 5;
+    auto g = [=](auto x) {
+        auto emit = [=](int f) { return a + f + x + base; };
+        return emit(1);
+    };
+    return g(16) + g('\x02');   // 42 + 28
+}
+
+// Three `[&]` levels in a generic lambda, two instances.
+int three_deep(const Node* anchor, Var* this_v) {
+    auto run = [&](Var* v, auto bump) {
+        auto build = [&](Var* tv) -> int {
+            auto emit = [&](int fidx) -> int {
+                auto one = [&](int k) {
+                    return anchor->kind + anchor->extra + tv->id + k + (int)bump;
+                };
+                return one(fidx);
+            };
+            return emit(2);
+        };
+        return build(v);
+    };
+    return run(this_v, 5) * 100 + run(this_v, (char)9);
+}
+
+// A generic lambda returning a lambda that captures its `auto`
+// parameter (the non-`this` shape of #2491).
+int returns_lambda() {
+    int v = 42;
+    auto g = [&](auto k) { return [&v, k](auto j) { return v + int(j) - int(k); }; };
+    auto h = [=](auto k) { return [=]() { return v + int(k); }; };
+    return g(1)(1) + g(2L)(2.0) - v + h(3)();   // 42 + 45
+}
+
+int main() {
+    Node nd{7, 1};
+    Var v1{0.0, 3};
+    if (ref_capture() != 49) return 50;
+    if (param_only() != 42) return 51;
+    if (in_template(20) != 70) return 52;
+    if (three_deep(&nd, &v1) != 1822) return 53;
+    if (returns_lambda() != 87) return 54;
+    return 42;
+}

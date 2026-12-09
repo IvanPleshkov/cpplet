@@ -1,0 +1,65 @@
+// #2932 / #1546 companion — the namespace-scope `T f(U);` whose `U`
+// names a TYPE stays a FUNCTION declaration ([dcl.ambig.res]/1), only
+// a value inside the parentheses makes it an object. Every spelling of
+// a type an unnamed parameter can carry (builtin, typedef, alias,
+// class, template-id, qualified, global-qualified, enum), a named
+// parameter, several parameters, and the most vexing parse
+// `Ctor c2(V());` — a function taking a function returning V. A value
+// and a type of DIFFERENT names side by side (`fv(V)` after `int v`)
+// still declare the function. clang/g++: 42.
+struct V { int n; V(int a) : n(a) {} };
+template <class T> struct Box { T v; };
+typedef int TI;
+using UI = long;
+namespace N { struct W { int k; }; typedef int Q; }
+enum Color { Red = 4, Green };
+struct Ctor { int n; Ctor(V v) : n(v.n) {} };
+int v = 1;
+
+int f1(int);
+int f2(TI);
+long f3(UI);
+int f4(V);
+int f5(Box<int>);
+int f6(N::W);
+int f7(N::Q);
+int f8(V x);
+int f9(TI, UI);
+int f10(Color);
+int f11(::V);
+int fv(V);
+Ctor c1(V(3));      // a literal: an object
+Ctor c2(V());       // the most vexing parse: a function
+
+int f1(int a) { return a + 1; }
+int f2(TI a) { return a + 2; }
+long f3(UI a) { return a + 3; }
+int f4(V x) { return x.n + 4; }
+int f5(Box<int> x) { return x.v + 5; }
+int f6(N::W w) { return w.k + 6; }
+int f7(N::Q q) { return q + 7; }
+int f8(V x) { return x.n + 8; }
+int f9(TI a, UI b) { return a + (int)b + 9; }
+int f10(Color c) { return (int)c + 10; }
+int f11(::V x) { return x.n + 11; }
+int fv(V x) { return x.n + v; }
+V mk() { return V(20); }
+Ctor c2(V (*p)()) { return Ctor(p()); }
+
+int main() {
+    if (f1(1) != 2) return 50;
+    if (f2(1) != 3) return 51;
+    if (f3(1) != 4) return 52;
+    if (f4(V(1)) != 5) return 53;
+    if (f5(Box<int>{1}) != 6) return 54;
+    if (f6(N::W{1}) != 7) return 55;
+    if (f7(1) != 8) return 56;
+    if (f8(V(1)) != 9) return 57;
+    if (f9(1, 2) != 12) return 58;
+    if (f10(Green) != 15) return 59;
+    if (f11(V(1)) != 12) return 60;
+    if (fv(V(2)) != 3) return 61;
+    if (c1.n != 3) return 62;
+    if (c2(mk).n != 20) return 63;
+    return 42;
+}

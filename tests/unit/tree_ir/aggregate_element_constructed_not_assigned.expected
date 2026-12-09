@@ -1,7 +1,7 @@
 (Module
   (Class T
     (Field v (Int int))
-    (Methods T T operator= ~T))
+    (Methods T T operator= ~T T))
   (Class Box
     (Field t (Struct T))
     (Field k (Int int))
@@ -85,38 +85,14 @@
             (Call ~Box
               (UnaryOp AddrOf
                 (VarRef x))))))))
-  (Function Box::Box
+  (Function T::T deleted
+    (Returns (Void))
+    (Param this (Pointer (Struct T)))
+    (Param __other (Reference (Struct T))))
+  (Function Box::Box deleted
     (Returns (Void))
     (Param this (Pointer (Struct Box)))
-    (Param __other (Reference (Struct Box)))
-    (Body
-      (Block
-        (ExprStmt
-          (Assign
-            (UnaryOp Deref
-              (VarRef this))
-            (LValueToRValue
-              (VarRef __other))))
-        (ExprStmt
-          (Call T
-            (UnaryOp AddrOf
-              (FieldAccess Box.t
-                (UnaryOp Deref
-                  (VarRef this))))
-            (UnaryOp AddrOf
-              (FieldAccess Box.t
-                (VarRef __other)))))
-        (Try
-          (Block)
-          (Catch
-            (Block
-              (ExprStmt
-                (Call ~T
-                  (UnaryOp AddrOf
-                    (FieldAccess Box.t
-                      (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+    (Param __other (Reference (Struct Box))))
   (Function Box::Box
     (Returns (Void))
     (Param this (Pointer (Struct Box)))

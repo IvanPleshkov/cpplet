@@ -1,0 +1,36 @@
+// #2537 (probe j05): a conversion function whose conversion-type-id
+// holds a FUNCTION TYPE as a template argument (`operator T&()` of
+// `R<W<int(long, const char*)>>`, the shape of `std::reference_wrapper<
+// std::function<int()>>`) is collected and called; it was refused as
+// "cannot be named".
+template <class T> struct W { int v = 0; };
+template <class T> struct R {
+    T* p;
+    operator T&() const { return *p; }
+};
+struct H {
+    W<int()> w;
+    operator W<int()>&() { return w; }
+    operator W<void(int, ...)>*() { return nullptr; }
+    operator W<long(void)>() const { return W<long(void)>{5}; }
+};
+
+using WI0 = W<int()>;
+int take(W<int(long, const char*)>& w) { return w.v; }
+
+int main() {
+    W<int(long, const char*)> w{7};
+    R<W<int(long, const char*)>> r{&w};
+    W<int(long, const char*)>& wr = r;
+    if (&wr != &w) return 50;
+    if (take(r) != 7) return 51;
+    H h;
+    h.w.v = 3;
+    WI0& hw = h;  // `W<int()>& hw = h;` at block scope misparses (pre-existing)
+    if (&hw != &h.w || hw.v != 3) return 52;
+    W<void(int, ...)>* hp = h;
+    if (hp != nullptr) return 53;
+    W<long()> hl = static_cast<const H&>(h);
+    if (hl.v != 5) return 54;
+    return 42;
+}

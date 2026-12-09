@@ -213,6 +213,16 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* base = peek(p, i);
         if (!base || !is_type_kind(base->kind)) return {};
+        // #2968 — `typename id<int>::type (&)[N]`: a name right after
+        // `::` is the LAST component of a nested-name-specifier that
+        // has not folded yet (a template-id qualifier folds after this
+        // composer reaches its tail). Deriving from `type` alone split
+        // the qualified name from its declarator and left the whole
+        // declaration unfolded; `qualified-name` folds first, and the
+        // declarator is composed on the QualifiedName.
+        if (is_punct(peek_prev_alive(p, i), PunctuatorId::ScopeResolution)) {
+            return {};
+        }
         const Node* second = peek(p, i, 1);
         if (!second || (!ptr_op(second) && second->kind != NodeKind::ParenGroup)) return {};
         int group_offset = 1;
@@ -269,13 +279,33 @@ public:
             if (base->kind == NodeKind::NameRef
                 && base->text.size() > 1 && base->text[0] == '_'
                 && base->text[1] == '_') return {};
-            bool type_evidence = false;
+            // An EMPTY `()` is a call's argument list only after a
+            // name. After a ptr-operator (`S*()`, `S&()`: `x * ()` is
+            // no expression) or after a head that is itself a type no
+            // expression can spell as a callee (`int`, `const S`) it
+            // is a niladic parameter list, so `W<int*()>` and
+            // `W<const S*()>& r` fold here (wave d08).
+            const bool head_is_unambiguous_type =
+                base->kind == NodeKind::BuiltinType
+                || base->kind == NodeKind::QualifiedType
+                || base->kind == NodeKind::PointerType
+                || base->kind == NodeKind::ReferenceType
+                || base->kind == NodeKind::MemberPointerType;
+            bool type_evidence = args.empty()
+                && (has_pointer || head_is_unambiguous_type);
             for (const Node* arg : args)
                 if ((is_type_kind(arg->kind) && !is_expr_kind(arg->kind))
                     || arg->kind == NodeKind::ParamList
                     || arg->kind == NodeKind::ParamDecl
                     || is_kw(arg, KeywordId::Const)
                     || is_kw(arg, KeywordId::Volatile)) type_evidence = true;
+            // #1056 — a ptr-operator before an EMPTY parameter list is
+            // a declarator by itself: `a * ()` / `a & ()` / `a && ()`
+            // is no expression (`()` is not an operand), so
+            // `std::function<const char*()>` / `F<int&()>` is the
+            // pointer- / reference-returning function type. Without it
+            // the whole member declaration stayed loose tokens.
+            if (!type_evidence && has_pointer && args.empty()) type_evidence = true;
             if (!type_evidence) return {}; // g(M, K) is also an NTTP call.
         }
         const bool template_parameter = angle::starts_template_parameter(p, i);

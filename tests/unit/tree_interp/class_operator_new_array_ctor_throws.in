@@ -1,0 +1,106 @@
+// #2512 (array form) — [expr.new]/26, [except.ctor]/3: when the
+// initialization of `new T[n]` exits by an exception, the elements
+// already constructed are destroyed in reverse order and the storage the
+// class's `operator new[]` returned goes to the matching deallocation
+// function — the class's `operator delete[]`, with the requested size for
+// a sized one — and is never freed by the implementation itself (it is
+// the program's arena here). Both the default-constructed elements and a
+// braced initializer's are covered. The class-scope counterpart of #2419.
+#include <cstddef>
+
+struct alignas(16) Arena { unsigned char b[512]; };   // (#2386: not `alignas`
+static Arena arena_;                                   // on the variable)
+static std::size_t used = 0;
+static void* take(std::size_t n) {
+    void* p = arena_.b + used;
+    used += (n + 15) & ~std::size_t(15);
+    return p;
+}
+static std::size_t asked = 0, del_size = 0;
+static void* got = nullptr;
+static void* del_ptr = nullptr;
+static int built = 0, destroyed = 0, last = -1, order_ok = 1, deletes = 0;
+static int throw_at = -1;
+
+struct E {   // sized `operator delete[]`: a cookie
+    int id;
+    E() : id(built) {
+        if (built == throw_at) throw 7;
+        ++built;
+    }
+    E(int v) : id(v) {
+        if (v < 0) throw 8;
+        ++built;
+    }
+    ~E() {
+        if (last != -1 && id > last) order_ok = 0;
+        last = id;
+        ++destroyed;
+    }
+    static void* operator new[](std::size_t n) { asked = n; return got = take(n); }
+    static void operator delete[](void* p, std::size_t s) noexcept {
+        ++deletes; del_ptr = p; del_size = s;
+    }
+};
+
+struct T {   // trivially destructible, unsized delete[]: no cookie
+    int v;
+    T() : v(1) { if (++built == throw_at) throw 9; }
+    static void* operator new[](std::size_t n) { asked = n; return got = take(n); }
+    static void operator delete[](void* p) noexcept { ++deletes; del_ptr = p; }
+};
+
+static void reset(int at) {
+    built = 0; destroyed = 0; last = -1; order_ok = 1; throw_at = at;
+    del_ptr = nullptr; del_size = 0;
+}
+
+int main() {
+    const std::size_t zc = sizeof(std::size_t);
+
+    // The fourth default constructor throws: three built, three destroyed.
+    reset(3);
+    try {
+        E* p = new E[5];
+        (void)p;
+        return 50;
+    } catch (int e) {
+        if (e != 7) return 51;
+    }
+    if (built != 3 || destroyed != 3 || !order_ok) return 52;
+    if (deletes != 1 || del_ptr != got) return 53;
+    if (asked != zc + 5 * sizeof(E) || del_size != asked) return 54;
+
+    // A braced initializer whose second element throws: every element
+    // built is destroyed. (Which ones are built first is #2439: cpplet
+    // builds the value-initialised tail before the listed elements.)
+    reset(-1);
+    try {
+        E* p = new E[4]{E(100), E(-1)};
+        (void)p;
+        return 55;
+    } catch (int e) {
+        if (e != 8) return 56;
+    }
+    if (built < 1 || destroyed != built) return 57;
+    if (deletes != 2 || del_ptr != got || del_size != zc + 4 * sizeof(E)) return 58;
+
+    // No cookie: the storage still goes back.
+    reset(2);
+    try {
+        T* q = new T[4];
+        (void)q;
+        return 59;
+    } catch (int e) {
+        if (e != 9) return 60;
+    }
+    if (deletes != 3 || del_ptr != got || asked != 4 * sizeof(T)) return 61;
+
+    // Nothing throws: the elements are there and `delete[]` finds them.
+    reset(-1);
+    E* ok = new E[3];
+    if (ok[2].id != 2 || built != 3) return 62;
+    delete[] ok;
+    if (destroyed != 3 || !order_ok || deletes != 4 || del_ptr != got) return 63;
+    return 42;
+}

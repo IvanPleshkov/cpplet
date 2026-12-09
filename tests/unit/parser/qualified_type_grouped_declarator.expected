@@ -1,0 +1,107 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef f1)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (ArrayType
+              (QualifiedName
+                (TemplateId
+                  (NameRef id)
+                  (TemplateArgList
+                    (BuiltinType int)))
+                (NameRef type))
+              (NameRef N)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef f2)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (ArrayType
+              (QualifiedName
+                (TemplateId
+                  (NameRef id)
+                  (TemplateArgList
+                    (BuiltinType int)))
+                (NameRef type))
+              (NameRef N)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef f3)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (ArrayType
+              (QualifiedName
+                (NameRef ns)
+                (NameRef type))
+              (NameRef N)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType unsigned long int)
+        (NameRef N)))
+    (FuncDecl
+      (BuiltinType int)
+      (NameRef f4)
+      (ParamList
+        (ParamDecl
+          (ReferenceType
+            (ArrayType
+              (QualifiedName
+                (TemplateId
+                  (NameRef id)
+                  (TemplateArgList
+                    (BuiltinType int)))
+                (NameRef type))
+              (NameRef N)))
+          (NameRef a)))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f5)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (QualifiedName
+              (TemplateId
+                (NameRef id)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (NameRef type))
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))))))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f6)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (ArrayType
+            (QualifiedName
+              (TemplateId
+                (QualifiedName
+                  (NameRef a)
+                  (NameRef b))
+                (TemplateArgList
+                  (BuiltinType int)))
+              (NameRef type))
+            (IntegerLit 3)))))))

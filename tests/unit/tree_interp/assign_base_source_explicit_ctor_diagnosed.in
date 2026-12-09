@@ -1,0 +1,18 @@
+// #2930 — `d = b` with a base-class `b` reaches D's implicit
+// `operator=` only through a converting constructor, and an `explicit`
+// one does not take part in that copy-initialisation of the parameter
+// ([over.match.copy]/1, [over.best.ics]/4): the assignment is
+// ill-formed (clang: "no viable overloaded '='"). cpplet stored the raw
+// `B` in the `D` slot and trapped at run time.
+struct B { int m = 0; };
+struct D : B {
+    int k = 0;
+    D() = default;
+    explicit D(const B& b) : B(b) { k = 7; }
+};
+int main() {
+    D d;
+    B b;
+    d = b;
+    return d.k == 7 ? 42 : 50;
+}

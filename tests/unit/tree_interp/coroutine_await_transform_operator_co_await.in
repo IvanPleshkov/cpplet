@@ -1,0 +1,130 @@
+// #775 — [expr.await]/3: the awaiter of `co_await E`.
+//   /3.2 `a` is `p.await_transform(E)` when the promise class declares
+//        `await_transform` (a plain value becomes awaitable through it;
+//        an overload set picks by the operand);
+//   /3.3 `o` is `operator co_await(a)` when one applies — a member, a
+//        non-member found by ordinary lookup, a hidden friend found by
+//        ADL — and `a` otherwise;
+//   /3.4 a glvalue `o` IS the awaiter (a member `operator co_await`
+//        returning a reference: the state it leaves is the object's).
+// Before: `co_await 3` was a member call on `int` and every
+// `operator co_await` failed to parse (Placeholders at run time).
+#include <coroutine>
+
+int got = 0;
+
+struct Ready {
+  int v;
+  bool await_ready() const noexcept { return true; }
+  void await_suspend(std::coroutine_handle<>) const noexcept {}
+  int await_resume() const noexcept { return v; }
+};
+
+struct HasMember {
+  int v;
+  Ready operator co_await() const { return Ready{v + 1}; }
+};
+struct HasFree { int v; };
+Ready operator co_await(HasFree h) { return Ready{h.v + 2}; }
+struct Friendly {
+  int v;
+  friend Ready operator co_await(Friendly f) { return Ready{f.v * 3}; }
+};
+struct Nested {
+  struct Awaiter {
+    int v;
+    bool await_ready() { return true; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return v + 100; }
+  };
+  int v;
+  Awaiter operator co_await() { return Awaiter{v}; }
+};
+struct Holder {
+  struct Aw {
+    int n = 0;
+    bool await_ready() { return false; }
+    bool await_suspend(std::coroutine_handle<>) { ++n; return false; }
+    int await_resume() { return n; }
+  } aw;
+  Aw& operator co_await() { return aw; }
+};
+
+struct Task {
+  struct promise_type {
+    Task get_return_object() { return Task{}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_value(int v) { got = v; }
+    void unhandled_exception() {}
+  };
+};
+
+Holder holder;
+
+Task operators() {
+  HasMember m{10};
+  int a = co_await m;                 // member: 11
+  HasFree f{20};
+  int b = co_await f;                 // non-member: 22
+  int c = co_await Friendly{4};       // hidden friend: 12
+  int d = co_await Nested{5};         // nested awaiter type: 105
+  int e = co_await holder;            // the referenced awaiter: 1
+  int g = co_await holder;            // the same object again: 2
+  co_return a + b + c + d + e + g + holder.aw.n;   // 155
+}
+
+struct Tagged { int v; };
+
+int transforms = 0;
+struct Task2 {
+  struct promise_type {
+    Task2 get_return_object() { return Task2{}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_value(int v) { got = v; }
+    void unhandled_exception() {}
+    Ready await_transform(int x) { ++transforms; return Ready{x * 10}; }
+    Friendly await_transform(Tagged t) { ++transforms; return Friendly{t.v}; }
+  };
+};
+
+Task2 transformed() {
+  int a = co_await 3;                 // await_transform(int): 30
+  int b = co_await Tagged{7};         // await_transform(Tagged), then the
+                                      // hidden friend: 21
+  co_return a + b + 4;                // 55
+}
+
+struct Task3 {
+  struct promise_type {
+    Task3 get_return_object() { return Task3{}; }
+    std::suspend_never initial_suspend() { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_value(int v) { got = v; }
+    void unhandled_exception() {}
+    Ready await_transform(int x) { ++transforms; return Ready{x + 1}; }
+  };
+};
+
+Task3 single_transform() {
+  int a = co_await 41;                // 42, transformed once
+  co_return a;
+}
+
+int main() {
+  operators();
+  if (got != 155) return 50;
+  if (holder.aw.n != 2) return 51;
+  transformed();
+  if (got != 55) return 52;
+  if (transforms != 2) return 53;
+  single_transform();
+  if (got != 42) return 54;
+  if (transforms != 3) return 55;
+  // The operator functions called by name.
+  HasMember m{1};
+  if (m.operator co_await().v != 2) return 56;
+  if (operator co_await(HasFree{1}).v != 3) return 57;
+  return 42;
+}

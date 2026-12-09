@@ -1,0 +1,99 @@
+// #2641 must-keep twin of sfinae_member_missing_in_selected_class: the
+// concrete-pick prune of `typename Tmpl<args>::m` is a POSITIVE proof.
+// Every function template below is viable — the selected class has the
+// member (directly, through a base, as an enumerator / static member /
+// nested class, through an alias argument, through a pattern the pick
+// does not judge) — and must win over the `(...)` fallback. Each family
+// also calls it with an argument that selects a class WITHOUT the member,
+// where the template must drop out (clang/g++ agree on every check).
+template <class T> struct B0 { using type = int; static constexpr bool value = true; };
+
+// The member comes from a BASE of the selected specialisation.
+template <class T> struct tr_base {};
+template <> struct tr_base<int> : B0<int> {};
+template <class T> typename tr_base<T>::type f1(T) { return 1; }
+int f1(...) { return 0; }
+
+// The member comes from a base of the PRIMARY.
+template <class T> struct tr_pbase : B0<T> {};
+template <> struct tr_pbase<char> {};
+template <class T> typename tr_pbase<T>::type f2(T) { return 1; }
+int f2(...) { return 0; }
+
+// Nested class, enum, typedef as the member.
+template <class T> struct tr_kinds {};
+template <> struct tr_kinds<int> { struct type { int v = 3; }; };
+template <> struct tr_kinds<long> { enum type { e0, e1 }; };
+template <> struct tr_kinds<short> { typedef short type; };
+template <class T> int f3(T, typename tr_kinds<T>::type* = nullptr) { return 1; }
+int f3(...) { return 0; }
+
+// A value member read through an enable_if argument.
+template <bool Bv, class R = void> struct en_if {};
+template <class R> struct en_if<true, R> { using type = R; };
+template <class T> struct tr_val {};
+template <> struct tr_val<int> { enum { value = 1 }; };
+template <> struct tr_val<long> { static constexpr bool value = true; };
+template <class T> typename en_if<tr_val<T>::value, int>::type f4(T) { return 1; }
+int f4(...) { return 0; }
+
+// An alias argument selects the specialisation.
+using ulong_alias = unsigned long;
+template <class T> struct tr_alias {};
+template <> struct tr_alias<ulong_alias> { using type = int; };
+template <class T> typename tr_alias<T>::type f5(T) { return 1; }
+int f5(...) { return 0; }
+
+// A partial specialisation on a pointer, and one on a non-type
+// parameter that matches any value.
+template <class T, bool Bv = false> struct tr_ptr {};
+template <class T, bool Bv> struct tr_ptr<T*, Bv> { using type = T; };
+template <class T> typename tr_ptr<T>::type f6(T) { return 1; }
+int f6(...) { return 0; }
+
+// A function-type pattern: not judged by the pick, so the template stays.
+template <class T> struct tr_fn { using type = int; };
+template <class R, class A> struct tr_fn<R(*)(A)> {};
+template <class T> typename tr_fn<T>::type f7(T) { return 1; }
+int f7(...) { return 0; }
+template <class T> struct tr_fn2 {};
+template <class R, class A> struct tr_fn2<R(*)(A)> { using type = R; };
+template <class T> typename tr_fn2<T>::type f7b(T) { return 1; }
+int f7b(...) { return 0; }
+int some_fn(int) { return 0; }
+
+// A default template argument of the class template that forms.
+template <class T, class U = typename B0<T>::type> struct tr_dflt { using type = U; };
+template <class T> typename tr_dflt<T>::type f8(T) { return 1; }
+int f8(...) { return 0; }
+
+// A selector default that picks the specialisation supplying the member.
+template <class T, bool = (sizeof(T) > 1)> struct tr_big {};
+template <class T> struct tr_big<T, true> { using type = T; };
+template <class T> typename tr_big<T>::type f9(T) { return 1; }
+int f9(...) { return 0; }
+
+int main() {
+    if (f1(1) != 1) return 50;
+    if (f1(1L) != 0) return 51;
+    if (f2(1) != 1) return 52;
+    if (f2('c') != 0) return 53;
+    if (f3(1) != 1) return 54;
+    if (f3(1L) != 1) return 55;
+    if (f3(short(1)) != 1) return 56;
+    if (f3('c') != 0) return 57;
+    if (f4(1) != 1) return 58;
+    if (f4(1L) != 1) return 59;
+    if (f4('c') != 0) return 60;
+    if (f5(1UL) != 1) return 61;
+    if (f5(1L) != 0) return 62;
+    int i = 0;
+    if (f6(&i) != 1) return 63;
+    if (f6(1) != 0) return 64;
+    if (f7(1) != 1) return 65;
+    if (f7b(&some_fn) != 1) return 69;
+    if (f8(1) != 1) return 66;
+    if (f9(1) != 1) return 67;
+    if (f9('c') != 0) return 68;
+    return 42;
+}

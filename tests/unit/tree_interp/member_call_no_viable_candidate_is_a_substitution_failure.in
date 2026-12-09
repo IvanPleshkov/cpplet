@@ -1,0 +1,52 @@
+// #2894 — a MEMBER call with no viable candidate is a substitution
+// failure ([temp.deduct.general]/8, [expr.prim.req.simple]/1) in a
+// requires-expression and in a `decltype` in a signature, for every
+// receiver shape: a requires-parameter, `dv<A*>()->`, an lvalue
+// `dv<A&>()`, a prvalue `A()`. A viable candidate — one of an overload
+// set, a member brought in by a using-declaration, a member template, a
+// static member, a class parameter reached through a constructor
+// inherited from a template base — keeps the requirement satisfied.
+struct N {};
+template<class T> struct Box { Box(T) {} };
+struct DB : Box<int> { using Box<int>::Box; };
+struct A {
+    int f(int);
+    static int sf(int);
+    void g(int, N*);
+    template<class T> void t(T);
+    void h(DB);
+};
+struct B : A {
+    using A::f;          // A::f(int) is a candidate of B::f too
+    int f(N*);
+};
+template<class T> T&& dv();
+template<class S> constexpr bool req = requires(A a) { a.f(dv<S>()); };
+template<class S> constexpr bool req_arrow = requires { dv<A*>()->f(dv<S>()); };
+template<class S> constexpr bool req_lv = requires { dv<A&>().f(dv<S>()); };
+template<class S> constexpr bool req_pr = requires { A().f(dv<S>()); };
+template<class S> constexpr bool req_static = requires(A a) { a.sf(dv<S>()); };
+template<class S> constexpr bool req_second = requires(A a) { a.g(1, dv<S>()); };
+template<class S> constexpr bool req_tpl = requires(A a) { a.t(dv<S>()); };
+template<class S> constexpr bool req_using = requires(B b) { b.f(dv<S>()); };
+template<class S> constexpr bool req_inherited = requires(A a) { a.h(dv<S>()); };
+template<class S> auto pick(int) -> decltype(dv<A&>().f(dv<S>()), 50) { return 50; }
+template<class S> int pick(long) { return 42; }
+int main() {
+    if (req<N*>) return 51;
+    if (req_arrow<N*>) return 52;
+    if (req_lv<N*>) return 53;
+    if (req_pr<N*>) return 54;
+    if (req_static<N*>) return 55;
+    if (req_second<long>) return 56;        // long -> N*: no conversion
+    if (req_using<N>) return 57;            // neither f(int) nor f(N*)
+    if (pick<N*>(0) != 42) return 58;
+    // Viable: the requirement stays satisfied.
+    if (!req<long> || !req_arrow<char> || !req_lv<double>) return 60;
+    if (!req_pr<short> || !req_static<long>) return 61;
+    if (!req_second<N*> || !req_tpl<N*>) return 62;
+    if (!req_using<long> || !req_using<N*>) return 63;
+    if (pick<long>(0) != 50) return 64;
+    if (!req_inherited<int>) return 65;     // DB(int), inherited
+    return 42;
+}

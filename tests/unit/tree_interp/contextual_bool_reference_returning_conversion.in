@@ -1,0 +1,48 @@
+// #2529 — a reference-returning conversion function yields an lvalue of
+// its referent ([over.match.conv]/1), ranked by the referent's type: with
+// `operator const bool&()` beside `operator int()` the identity conversion
+// wins ([over.match.best]/2.2), and the contextual conversion to `bool`
+// reads the REFERENT's value — at `!`, `&&`, `||`, `?:` and every
+// condition — never the bound address.
+struct S {
+    bool b = false;
+    operator const bool&() const { return b; }
+    operator int() const { return 1; }
+};
+struct T { bool b = true; operator const bool&() const { return b; } };
+struct Z { int v = 0; operator const int&() const { return v; } };
+struct B { bool b = false; operator const bool&() const { return b; } };
+struct DB : B {};
+
+template <class U> concept C = requires(U u) { !u; };
+
+int main() {
+    S s;
+    T t;
+    Z z;
+    DB db;
+    if (!C<S>) return 50;
+    if (!s != true) return 51;          // !false; via `operator int`: !1
+    bool r = !t;
+    if (r) return 52;
+    if (s) return 53;
+    if (!t) return 54;
+    if (z) return 55;
+    if (!!z) return 56;
+    if (!z != true) return 57;
+    if (db) return 58;
+    if ((!db) != true) return 59;
+    if (s && true) return 60;
+    if (!(t || false)) return 61;
+    if (!(s ? false : true)) return 62;
+    int n = 0;
+    while (s) {
+        if (++n > 2) return 63;
+    }
+    for (; z;) return 64;
+    s.b = true;
+    if (!s) return 65;
+    z.v = 7;
+    if (!z) return 66;
+    return 42;
+}

@@ -1,0 +1,18 @@
+// #2939 / #2906 B2 — `a.operator=(b)` is `a = b`: on an lvalue whose
+// class's copy assignment is constrained out, the `W&&` move assignment
+// cannot bind it and no implicit one is declared, so the call is
+// ill-formed (clang: "no matching member function for call to
+// 'operator='"). Moved here from member_call_rref_lvalue_diagnosed, whose
+// earlier resolve-time errors stop the run before this one is reported.
+template <class T> constexpr bool never = false;
+template <class T> struct W {
+    int moved_from = 0;
+    W() = default;
+    W& operator=(const W& o) requires never<T> { return *this; }
+    W& operator=(W&& o) { o.moved_from = 1; return *this; }
+};
+int main() {
+    W<int> a, b;
+    a.operator=(b);
+    return b.moved_from ? 50 : 51;
+}

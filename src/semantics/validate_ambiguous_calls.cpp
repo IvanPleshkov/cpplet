@@ -456,13 +456,13 @@ bool judgeable_function(const Declaration* d) {
 }
 
 // Ranks `decls` — already gated by the caller as one complete, comparable
-// overload set — against `args` and reports the call at `where` when the
-// set has no single best candidate. One unreadable parameter list
-// disqualifies the whole set: the member this pass cannot rank might have
-// been the one that ordered the call.
-void judge(const Node& where, std::string_view name,
-           const std::vector<Arith>& args,
-           const std::vector<const Declaration*>& decls, Diagnostics& diag, const target::TargetInfo& ti) {
+// overload set — against `args`: true when the set has no single best
+// candidate. One unreadable parameter list disqualifies the whole set
+// (false): the member this pass cannot rank might have been the one that
+// ordered the call.
+bool no_single_best(const std::vector<Arith>& args,
+                    const std::vector<const Declaration*>& decls,
+                    const target::TargetInfo& ti) {
     std::vector<Candidate> cands;
     for (const Declaration* d : decls) {
         const Node* n = d->ast_node;
@@ -473,12 +473,12 @@ void judge(const Node& where, std::string_view name,
                 break;
             }
         }
-        if (!plist) return;
+        if (!plist) return false;
 
         Candidate cand;
         cand.ast_node = n;
         switch (param_types(*plist, args.size(), cand.params)) {
-            case ParamScan::Bail:      return;
+            case ParamScan::Bail:      return false;
             case ParamScan::NotViable: continue;
             case ParamScan::Ok:        break;
         }
@@ -498,7 +498,7 @@ void judge(const Node& where, std::string_view name,
         }
         cands.push_back(std::move(cand));
     }
-    if (cands.size() < 2) return;
+    if (cands.size() < 2) return false;
 
     std::size_t winners = 0;
     for (std::size_t i = 0; i < cands.size(); ++i) {
@@ -511,10 +511,65 @@ void judge(const Node& where, std::string_view name,
         }
         if (beats_all) ++winners;
     }
-    if (winners == 1) return;
+    return winners != 1;
+}
 
+// Reports the call at `where` when `no_single_best` proves it ambiguous.
+void judge(const Node& where, std::string_view name,
+           const std::vector<Arith>& args,
+           const std::vector<const Declaration*>& decls, Diagnostics& diag, const target::TargetInfo& ti) {
+    if (!no_single_best(args, decls, ti)) return;
     diag.error(loc_of(where),
                "call to '" + std::string(name) + "' is ambiguous");
+}
+
+// The gate on the declarations class member lookup found for `obj.g(…)`
+// (see `check_member_call`): every one a judgeable non-static member of
+// one cv-qualification, none ref-qualified or `volatile`. False: not
+// judged.
+bool member_set_judgeable(const std::vector<const Declaration*>& found,
+                          std::vector<const Declaration*>& decls) {
+    if (found.size() < 2) return false;
+    for (const Declaration* d : found) {
+        if (!judgeable_function(d)) return false;
+        // A static member has no implicit object argument, so it does not
+        // rank against the rest of the set on equal terms; a cv-qualifier
+        // mismatch gives the set two different object-argument sequences.
+        if (d->is_static_member) return false;
+        if (d->is_const_method != found[0]->is_const_method) return false;
+        // A ref-qualified (`&` / `&&`, the FuncDef's punct_id) or
+        // `volatile` member makes the implicit object argument's
+        // viability and rank depend on the receiver's value category and
+        // cv, which this pass does not model: `g(int) &&` is not viable
+        // on an lvalue at all. The set is not judged (#2573 review).
+        if (d->ast_node->punct_id == PunctuatorId::Amp
+            || d->ast_node->punct_id == PunctuatorId::LogicalAnd
+            || d->ast_node->is_volatile_method) {
+            return false;
+        }
+        decls.push_back(d);
+    }
+    return true;
+}
+
+// The gate on the visible non-member candidates of `f(…)` (see
+// `check_call`). False: not judged.
+bool free_set_judgeable(const std::vector<const Declaration*>& visible,
+                        std::vector<const Declaration*>& decls) {
+    for (const Declaration* d : visible) {
+        if (!judgeable_function(d)) return false;
+        if (d->is_static_member) return false;
+        // A member function reached by unqualified lookup brings an
+        // implicit object argument and access control into the ranking.
+        if (d->access != Declaration::Access::Unspecified) return false;
+        if (!d->owning_scope
+            || (d->owning_scope->kind != ScopeKind::Namespace
+                && d->owning_scope->kind != ScopeKind::Global)) {
+            return false;
+        }
+        decls.push_back(d);
+    }
+    return true;
 }
 
 // `obj.g(a, b)` / `p->g(a, b)`. The candidate set is the receiver class's
@@ -549,28 +604,11 @@ void check_member_call(const Node& access, const Node& arglist, Scope* s,
     const Scope* body = class_scope_of(*cls);
     if (!body) return;
     const std::vector<Declaration*>* found = body->find_direct(member->text);
-    if (!found || found->size() < 2) return;
+    if (!found) return;
 
+    const std::vector<const Declaration*> set(found->begin(), found->end());
     std::vector<const Declaration*> decls;
-    for (const Declaration* d : *found) {
-        if (!judgeable_function(d)) return;
-        // A static member has no implicit object argument, so it does not
-        // rank against the rest of the set on equal terms; a cv-qualifier
-        // mismatch gives the set two different object-argument sequences.
-        if (d->is_static_member) return;
-        if (d->is_const_method != (*found)[0]->is_const_method) return;
-        // A ref-qualified (`&` / `&&`, the FuncDef's punct_id) or
-        // `volatile` member makes the implicit object argument's
-        // viability and rank depend on the receiver's value category and
-        // cv, which this pass does not model: `g(int) &&` is not viable
-        // on an lvalue at all. The set is not judged (#2573 review).
-        if (d->ast_node->punct_id == PunctuatorId::Amp
-            || d->ast_node->punct_id == PunctuatorId::LogicalAnd
-            || d->ast_node->is_volatile_method) {
-            return;
-        }
-        decls.push_back(d);
-    }
+    if (!member_set_judgeable(set, decls)) return;
     judge(*member, member->text, args, decls, diag, st.target_info());
 }
 
@@ -619,19 +657,7 @@ void check_call(const Node& call, Scope* s, const ClosureHomes& homes,
     drop_declarations_after(visible, *callee);
 
     std::vector<const Declaration*> decls;
-    for (const Declaration* d : visible) {
-        if (!judgeable_function(d)) return;
-        if (d->is_static_member) return;
-        // A member function reached by unqualified lookup brings an
-        // implicit object argument and access control into the ranking.
-        if (d->access != Declaration::Access::Unspecified) return;
-        if (!d->owning_scope
-            || (d->owning_scope->kind != ScopeKind::Namespace
-                && d->owning_scope->kind != ScopeKind::Global)) {
-            return;
-        }
-        decls.push_back(d);
-    }
+    if (!free_set_judgeable(visible, decls)) return;
     judge(*callee, callee->text, args, decls, diag, st.target_info());
 }
 
@@ -760,4 +786,46 @@ void validate_ambiguous_calls(SymbolTable& st, Diagnostics& diag, Node& root) {
     ClosureHomes homes;
     collect_closure_homes(root, nullptr, false, st, homes);
     walk(root, &st.root(), homes, st, diag);
+}
+
+// #2895 — see the header.
+bool arithmetic_call_provably_ambiguous(
+        const std::vector<const Declaration*>& candidates,
+        const Declaration* member_of,
+        const std::vector<const Node*>& arg_types,
+        const target::TargetInfo& ti) {
+    std::vector<Arith> args;
+    for (const Node* t : arg_types) {
+        // An expression has no reference type ([expr.type]/1), and a
+        // by-value parameter ignores the argument's cv and category.
+        if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
+            t = t->children[0].get();
+        }
+        Arith a;
+        if (!t || !classify_arith(peel_cv(t), a)) return false;
+        args.push_back(a);
+    }
+    if (args.empty()) return false;
+    std::vector<const Declaration*> decls;
+    if (member_of) {
+        if (member_of->is_template || has_base(*member_of)) return false;
+        if (!member_set_judgeable(candidates, decls)) return false;
+    } else {
+        // `A::sf(…)` over static members only: no candidate has an
+        // implicit object argument to rank, so the written arguments
+        // alone order the call, as for namespace-scope functions.
+        bool all_static = !candidates.empty();
+        for (const Declaration* d : candidates) {
+            if (!judgeable_function(d) || !d->is_static_member) {
+                all_static = false;
+                break;
+            }
+        }
+        if (all_static) {
+            decls = candidates;
+        } else if (!free_set_judgeable(candidates, decls)) {
+            return false;
+        }
+    }
+    return no_single_best(args, decls, ti);
 }

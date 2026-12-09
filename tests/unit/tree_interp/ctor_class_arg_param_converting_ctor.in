@@ -1,0 +1,68 @@
+// #1920 — a constructor whose class-typed parameter the CLASS argument
+// reaches only through the PARAMETER class's converting constructor
+// ([over.ics.user], [class.conv.ctor]): `F f(closure)` with `F(Fun)` and
+// `template<class G> Fun(G)`, `F1 a(Obj{})` with `F1(const Fun&)` and
+// `Fun(const Obj&)`. The constructor scorer had that leg only for a
+// scalar / pointer source, so no constructor matched and the declaration
+// fell into the aggregate route's refusal (or, earlier, a wrong pick).
+// Every initialisation route is covered: a declaration, a prvalue, a
+// new-expression, a mem-initializer, a namespace-scope object.
+struct Obj { int operator()(int a) const { return a + 10; } };
+struct Fun {
+    int v = 0;
+    Fun(const Obj& o) : v(o(1)) {}
+};
+struct FunT {
+    int v = 0;
+    template<class G> FunT(G g) : v(g(2)) {}
+};
+struct FunE {
+    int v = 0;
+    template<class G> explicit FunE(G g) : v(g(3)) {}
+    FunE(int k) : v(k) {}
+};
+struct F0 { int k; F0(Fun f) : k(f.v) {} };
+struct F1 { int k; F1(const Fun& f) : k(f.v) {} };
+struct F2 { int k; F2(const FunT& f) : k(f.v) {} };
+struct F3 { int k; F3(FunT f, int z) : k(f.v + z) {} };
+struct F4 { int k; F4(FunT&& f) : k(f.v * 2) {} };
+// A capturing closure has no conversion to a function pointer, so only
+// the FunT ctor is viable. (A captureless one is ambiguous here.)
+struct B { int k; B(int (*)(int)) : k(1) {} B(FunT) : k(2) {} };
+// A standard match still beats the converting-constructor route.
+struct P { int k; P(FunT) : k(1) {} P(const Obj&) : k(2) {} };
+// A scalar source keeps #544's leg: `Q q(9)` runs `FunE(int)`; the
+// `explicit` template is no candidate for the parameter's copy-init.
+struct Q { int k; Q(FunE f) : k(f.v) {} };
+struct Holder {
+    F2 m;
+    int extra;
+    Holder(int c) : m([c](int v) { return v * c; }), extra(c) {}
+};
+
+F2 g_f2([](int v) { return v + 100; });
+
+int make_k(F3 f) { return f.k; }
+
+int main() {
+    int c = 5;
+    F0 a0(Obj{});                         if (a0.k != 11) return 50;
+    Obj o;
+    F1 a1(o);                             if (a1.k != 11) return 51;
+    F2 b([](int v) { return v + 1; });    if (b.k != 3) return 52;
+    F2 b2([c](int v) { return v + c; });  if (b2.k != 7) return 53;
+    F3 d([](int v) { return v + 1; }, 4); if (d.k != 7) return 54;
+    F4 e([c](int v) { return v * c; });   if (e.k != 20) return 55;
+    F2 f{[](int v) { return v - 1; }};    if (f.k != 1) return 56;
+    if (F2([c](int v) { return v + c; }).k != 7) return 57;
+    F2* p = new F2([c](int v) { return v - c; });
+    if (p->k != -3) return 58;
+    delete p;
+    Holder h(6);                          if (h.m.k != 12 || h.extra != 6) return 59;
+    if (g_f2.k != 102) return 60;
+    B bb([c](int v) { return v + c; });   if (bb.k != 2) return 61;
+    P pp(o);                              if (pp.k != 2) return 62;
+    Q q(9);                               if (q.k != 9) return 63;
+    if (make_k(F3([](int v) { return v; }, 1)) != 3) return 64;
+    return 42;
+}

@@ -1,0 +1,2 @@
+<unknown>:7:15: error: __builtin_bit_cast: the source type's size (12) is not the destination type's (8)
+<unknown>:8:14: error: __builtin_bit_cast: the source type's size (8) is not the destination type's (4)

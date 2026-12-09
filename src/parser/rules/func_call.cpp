@@ -26,6 +26,80 @@ inline bool is_intrinsic_callee_name(std::string_view s) {
         || s == "__variant_fun_index";
 }
 
+// Wave d08 — the callee of a call written with a QUALIFIED operator-
+// function-id: `B::operator=(o)`, `N::operator+(a, b)`,
+// `Y::operator delete[](p, n)`, `decltype(l)::operator()(40)`, and the
+// member forms `d.B::operator=(4)` / `this->B::operator=(o)`. The
+// qualified-name rule keeps the OperatorName leaf (an out-of-line
+// definition `B& B::operator=(…)` and `using B::operator=;` need it),
+// but in a CALL it is an id-expression, so it gets the NameRef spelling
+// the unqualified (#655), `::`-qualified (#2300 T7d-2b) and
+// member (#622) forms already get — the string key scope-builder files
+// operator functions under, which qualified lookup, the resolver and
+// the IR call paths all key on. Without it the QualifiedName reached
+// them with a text-less leaf and the call resolved to nothing
+// ("call target unresolved: B::<OperatorName>"). A conversion-function-
+// id keeps its OperatorName (`conversion-op-decl` reads an out-of-line
+// `S::operator int()` head through a CallExpr), as does a literal
+// operator.
+void spell_qualified_operator_callee(Node& callee) {
+    Node* qn = &callee;
+    if (qn->kind == NodeKind::MemberAccess && qn->children.size() == 2
+        && qn->children[1]) {
+        qn = qn->children[1].get();
+    }
+    if (qn->kind != NodeKind::QualifiedName || qn->children.size() < 2) return;
+    NodePtr& leaf = qn->children.back();
+    if (!leaf || leaf->kind != NodeKind::OperatorName) return;
+    const std::string_view text = spell_operator_function_id(*leaf);
+    if (text.empty()) return;
+    auto name = fresh(NodeKind::NameRef, *leaf, *leaf);
+    name->text = text;
+    leaf = std::move(name);
+}
+
+// #2939 — `x.operator=(y)` and `this->operator=(y)` with one argument
+// ARE the assignment expression `x = y` / `*this = y`: `operator=` is
+// only ever a non-static member function ([over.ass]/1) and a class
+// type has no built-in assignment candidate ([over.built]), so
+// [over.match.oper]/2-3 make the two spellings one overload resolution
+// over the receiver class's `operator=` set — the implicitly-declared
+// copy and move assignment included, which hide every base `operator=`
+// ([class.copy.assign]/8). The named form used to walk the bases on
+// its own member-call road (`d.operator=(3)` ran a hidden `B::operator=
+// (int)` instead of `D(3)`'s move assignment) and found no
+// implicitly-declared operator at all ("method not found" for a class
+// whose pair is trivial); the operator form answers both (#2935).
+// Another `->` receiver is left alone: a class with an `operator->`
+// would read `*p` as a call of its `operator*`.
+NodePtr assignment_of_named_assign_call(NodePtr& callee, NodePtr& args) {
+    if (!callee || callee->kind != NodeKind::MemberAccess
+        || callee->children.size() != 2 || !callee->children[0]
+        || !callee->children[1]) return nullptr;
+    const Node& member = *callee->children[1];
+    if (member.kind != NodeKind::NameRef || member.text != "operator=")
+        return nullptr;
+    if (!args || args->kind != NodeKind::ArgList || args->children.size() != 1
+        || !args->children[0]
+        || args->children[0]->kind == NodeKind::PackExpansion) return nullptr;
+    NodePtr lhs;
+    if (callee->punct_id == PunctuatorId::Dot) {
+        lhs = std::move(callee->children[0]);
+    } else if (callee->punct_id == PunctuatorId::Arrow
+               && callee->children[0]->kind == NodeKind::ThisExpr) {
+        lhs = fresh(NodeKind::UnaryOp, *callee->children[0], *callee->children[0]);
+        lhs->punct_id = PunctuatorId::Star;
+        lhs->children.push_back(std::move(callee->children[0]));
+    } else {
+        return nullptr;
+    }
+    auto rep = fresh(NodeKind::BinaryOp, *lhs, *args);
+    rep->punct_id = PunctuatorId::Assign;
+    rep->children.push_back(std::move(lhs));
+    rep->children.push_back(std::move(args->children[0]));
+    return rep;
+}
+
 // Kinds that can ONLY be a type — a lone one of these inside `( )` is
 // never an expression, so `paren-expr` never lifts it and `arg-list`
 // never sees a comma to group on. NameRef / QualifiedName / TemplateId
@@ -491,6 +565,7 @@ public:
 
         auto rep = fresh(NodeKind::CallExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));
+        spell_qualified_operator_callee(*rep->children[0]);
         if (type_arg_tail) {
             auto list = fresh(NodeKind::ArgList, *tail, *tail);
             list->children.push_back(
@@ -511,6 +586,10 @@ public:
             rep->children.push_back(fresh(NodeKind::ArgList, *tail, *tail));
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        }
+        if (NodePtr assign = assignment_of_named_assign_call(rep->children[0],
+                                                             rep->children[1])) {
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(assign)};
         }
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }

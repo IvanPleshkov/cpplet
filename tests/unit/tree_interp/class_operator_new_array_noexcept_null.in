@@ -1,0 +1,98 @@
+// #2512 (array form) — [expr.new]/20: a class `operator new[]` with a
+// NON-THROWING exception specification reports failure by returning null
+// ([basic.stc.dynamic.allocation]/2); the array new-expression then yields
+// null, no element is initialised (the new-initializer's expressions are
+// not evaluated) and no deallocation function is called. The class-scope
+// counterpart of #2419; the scalar form is
+// class_operator_new_noexcept_null.
+#include <cstddef>
+
+static bool fail = true;
+struct alignas(16) Arena { unsigned char b[256]; };   // (#2386: not `alignas` on
+static Arena arena_;                                   // the variable)
+static unsigned char* const arena = arena_.b;
+static int allocs = 0, deallocs = 0, ctors = 0, dtors = 0, sides = 0;
+
+static int side() { ++sides; return 7; }
+
+struct X {
+    int v = 1;
+    static void* operator new[](std::size_t) noexcept {
+        ++allocs;
+        return fail ? nullptr : arena;
+    }
+    static void operator delete[](void*) noexcept { ++deallocs; }
+};
+
+struct Y {   // a non-trivial destructor: the array has a cookie
+    int v;
+    Y() : v(2) { ++ctors; }
+    Y(int x) : v(x) { ++ctors; }
+    ~Y() { ++dtors; }
+    static void* operator new[](std::size_t) noexcept {
+        ++allocs;
+        return fail ? nullptr : arena;
+    }
+    // (Named parameters: with two unnamed ones the parser drops the
+    // member, a parser bug reported with #2512.)
+    static void operator delete[](void* p, std::size_t n) noexcept {
+        ++deallocs;
+        (void)p; (void)n;
+    }
+};
+
+struct B {
+    static void* operator new[](std::size_t) noexcept(true) {
+        ++allocs;
+        return nullptr;
+    }
+    static void operator delete[](void*) noexcept { ++deallocs; }
+};
+struct D : B {   // the base's allocation function, found by member lookup
+    int w = 3;
+    D() { ++ctors; }
+};
+
+int main() {
+    X* a = new X[3];
+    if (a != nullptr) return 50;
+    if (allocs != 1) return 51;
+    X* a2 = new X[3]();
+    if (a2 != nullptr) return 52;
+    std::size_t n = 4;
+    X* a3 = new X[n];
+    if (a3 != nullptr) return 53;
+    X* a4 = new X[2]{X{side()}, X{side()}};
+    if (a4 != nullptr) return 54;
+    if (sides != 0) return 55;            // the initializer is not evaluated
+
+    Y* y = new Y[3];
+    if (y != nullptr) return 56;
+    if (ctors != 0) return 57;
+    Y* y2 = new Y[3]{Y(side()), 4};
+    if (y2 != nullptr) return 58;
+    if (sides != 0 || ctors != 0) return 59;
+    D* d = new D[2];
+    if (d != nullptr) return 60;
+    if (ctors != 0) return 61;
+    if (allocs != 7) return 62;
+    if (deallocs != 0 || dtors != 0) return 63;
+
+    // The same allocation functions succeeding: the elements are built in
+    // the storage they return.
+    fail = false;
+    X* b = new X[3];
+    if (b == nullptr) return 64;
+    if (reinterpret_cast<unsigned char*>(b) != arena) return 65;   // no cookie
+    if (b[0].v != 1 || b[2].v != 1) return 66;
+    delete[] b;
+    if (deallocs != 1) return 67;
+    Y* z = new Y[2]{Y(side())};
+    if (z == nullptr) return 68;
+    if (reinterpret_cast<unsigned char*>(z) != arena + sizeof(std::size_t)) return 69;
+    if (sides != 1 || ctors != 2) return 70;
+    if (z[0].v != 7 || z[1].v != 2) return 71;
+    delete[] z;
+    if (dtors != 2 || deallocs != 2) return 72;
+    return 42;
+}

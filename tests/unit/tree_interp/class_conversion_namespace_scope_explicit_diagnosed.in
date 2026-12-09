@@ -1,0 +1,8 @@
+// #1914 — the namespace-scope route now asks the one conversion emitter,
+// so copy-initialisation keeps an `explicit` conversion function out of
+// the candidate set ([over.match.conv]/1) exactly as at block scope:
+// `int ge = EX{};` is rejected (clang: "no viable conversion from 'EX'
+// to 'int'"), where the raw object used to be stored silently.
+struct EX { explicit operator int() const { return 3; } };
+int ge = EX{};
+int main() { return ge == 3 ? 42 : 50; }

@@ -1,11 +1,13 @@
 // #2300 T7e review r1 — a discarded-value id-expression applies no
 // lvalue-to-rvalue conversion ([expr.context]/2; no volatile here), so it
-// reads nothing and has no effect. cpplet runs the uninstantiated primary
-// of an abbreviated constructor template (#1912), whose `auto` parameter
-// is untyped and has no storage since T7e: naming it in a discarded
-// statement must still not trap (the untyped-operand census exempts that
-// position — the executor asks the same predicate). Neither does a
-// discarded uninitialised local.
+// reads nothing and has no effect. cpplet used to run the uninstantiated
+// primary of an abbreviated constructor template (#1912), whose `auto`
+// parameter was untyped and had no storage since T7e: naming it in a
+// discarded statement must still not trap (the untyped-operand census
+// exempts that position — the executor asks the same predicate). Since
+// #2936 `TB(auto f)` is a real constructor template and `f` has the
+// closure type; the discarded read must still read nothing. Neither does
+// a discarded uninitialised local.
 struct TB {
     int k;
     TB(int (*)(int)) : k(1) {}

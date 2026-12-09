@@ -2118,6 +2118,43 @@ private:
     // does brace elision spread it over `elem`'s elements?
     static bool clause_elides_into(const Node& clause, TypePtr elem);
 
+    // #2383 — [dcl.init.aggr]/16 brace elision into a CLASS
+    // subaggregate (`S a[2] = {1, 2, 3, 4};`, `struct H { int a[2]; int
+    // n; } h{1, 2};`). The array walks above elide into array elements
+    // only; every route that decomposes a class (the value builder
+    // `lower_class_construct`, the block builder
+    // `emit_class_aggregate_assigns`, the namespace-scope / NSDMI array
+    // value) consumes ONE clause per member. So the braces are restored
+    // in the tree instead, once, before any route reads it:
+    // `normalize_brace_elision` regroups `list`'s clauses (the very
+    // nodes, moved — never copies) into the fully braced form it means
+    // against `target` (an array or an aggregate class), recursing into
+    // braced sub-lists. It rewrites only when an elision crosses a
+    // class boundary — into a class element, or into an array member of
+    // a class other than the sole-array-member shape the routes already
+    // elide — and changes nothing when any part is undecidable (a
+    // designator, an untyped clause, a subaggregate with bases or a
+    // union, excess clauses), leaving today's lowering in charge.
+    void normalize_brace_elision(const Node& list, TypePtr target);
+    // The extent of `T a[] = {…}` with brace elision: the number of
+    // elements the list's clauses fill (#2383). 0 when undecidable.
+    std::size_t elided_array_extent(const Node& list, TypePtr elem);
+    struct ElisionGroup {
+        std::size_t index = 0;               // a clause of the list
+        bool synth = false;                  // a group elision opened
+        std::vector<ElisionGroup> kids;      // synth: its clauses;
+                                             // braced leaf: its plan
+    };
+    enum class ElideAnswer { Yes, No, Unsupported };
+    ElideAnswer clause_elides_into_class(const Node& clause, TypePtr elem);
+    bool elision_class_elements(Class* c, std::vector<TypePtr>& out);
+    bool plan_brace_elision(const Node& list, std::size_t& pos,
+                            TypePtr target, bool whole_list,
+                            std::vector<ElisionGroup>& out, bool& needed,
+                            int depth);
+    void apply_brace_elision(Node& list,
+                             const std::vector<ElisionGroup>& plan);
+
     // #1205 — the two emitters of the ONE [dcl.init.string] leg.
     // `is_string_lit_array_init` is their shared gate and
     // `string_lit_array_cells` their shared decoder, so the statement
@@ -2910,7 +2947,8 @@ private:
                                   const Node& args_holder,
                                   const Node& loc_src,
                                   ConvInit init_ctx,
-                                  bool forwarding_tiebreak = true);
+                                  bool forwarding_tiebreak = true,
+                                  bool check_access = true);
     // #1128 / #1265 — [over.ics.rank]/3.2.3: an rvalue argument binds
     // an rvalue reference BETTER than an lvalue reference, so a
     // forwarding constructor TEMPLATE outranks a concrete
@@ -2964,6 +3002,20 @@ private:
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit,
         const callable_select::BindingVeto* veto = nullptr);
+    // IR-aware adapter to prefer_self_ctor_template. Requires one
+    // argument whose lowered type is cls; category, cv, implicit special
+    // members and guarded templates use that shared semantic proof.
+    Function* prefer_same_class_ctor_template(
+        Class* cls, Function* crowned, const Node& args_holder,
+        const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
+        InitCategory first_arg_cat = InitCategory::AsWritten);
+    // #2179 — is argument expression `e` known to be CONST? The emitter's
+    // receiver reading (`ast_receiver_is_const`) or the #648 / #793 const
+    // veto's (`is_const_qualified_expr_shape`, alias-reducing so
+    // `std::move(cm)` reads const); an unknown shape reads non-const.
+    bool argument_is_const(const Node& e,
+                           value_category::MemberProof proof
+                               = value_category::MemberProof::Unknown);
     // refbind S5 (#2275) — the veto for one argument list. `irs[k]` is
     // the lowered argument (null when there is none — no veto there),
     // read for the #1506 proof and for its type's shape, which the
@@ -3626,6 +3678,12 @@ private:
     // the class declares none. #689.
     IrNodePtr apply_class_operator_new(IrNodePtr out, const Node& n);
 
+    // #2618 — the deallocation function matching a class `operator new`
+    // of `cls` ([expr.new]/28): the class's usual `operator delete`
+    // (`sized`: it takes the size), else the global `operator delete(void*)`,
+    // else null (none declared: the storage is not freed).
+    const Function* new_init_dealloc_fn(const Class* cls, bool* sized) const;
+
     // `typeid(Type-or-Expr)` → IrKind::TypeId (#626). Static types
     // spell their identity at lowering; a polymorphic-class glvalue
     // operand becomes the runtime form reading the pointee's dynamic
@@ -3900,6 +3958,27 @@ private:
                                            const Node& rhs_ast);
     AssignVerdict class_assign_op(Class* cls, AssignRhsCategory rhs,
                                   Function** op_out = nullptr);
+    // Wave d08 (#1452) — an explicit call of `cls`'s copy / move
+    // assignment by a QUALIFIED name the resolver left unpinned
+    // (`B::operator=(o)` in a member of a class derived from `B`,
+    // `this->B::operator=(o)`, `d.B::operator=(e)`): `B` declares no
+    // `operator=` overload resolution could select, so the implicitly-
+    // declared one is the call, decided by `class_assign_op` exactly as
+    // for `b = o`. `obj` is the object expression's lvalue (its class
+    // `cls` or derived from it; it is narrowed to the `cls` subobject).
+    // Only a single argument of class `cls` or a class derived from it
+    // is taken — the copy / move parameter binds it directly. Anything
+    // else answers null with `obj` untouched, and the caller keeps its
+    // own (loud) route.
+    IrNodePtr lower_implicit_assign_by_name(const Node& n, IrNodePtr& obj,
+                                            Class* cls);
+    // #639 — the class a qualifier names inside a member body (`B` of
+    // `B::f()`): the enclosing class or one of its bases, or null.
+    // A bare name walks the enclosing class's base lattice by leaf
+    // (ordinary lookup of the class name finds the destructor's
+    // Declaration, scope_builder); a template-id goes through
+    // `class_for_qualifier`.
+    Class* qualifier_class_of_this(const Node& qual);
     // The `Trivial` arm's emitter half: stamp `assign` (an `Assign`
     // whose LHS is a `cls` object) as the class's trivial assignment
     // for that category, after asking `class_assign_op` — a non-trivial
@@ -4355,6 +4434,7 @@ private:
     // explicit filter are `apply_user_conversion`'s; `init_ctx` is the
     // site's. On a decline `arg` is handed back unchanged.
     bool is_nullptr_argument(const IrNode& arg, const Node* ast);
+    bool expr_type_is_nullptr_t(const Node& ast);
 
     bool convert_via_source_conversion_fn(IrNodePtr& arg, TypePtr class_t,
                                           const Node& src,
@@ -4418,6 +4498,21 @@ private:
         return convert_arg_via_ctor(arg, class_t, ref_type, src, init_ctx,
                                     arg_ast, cat, nullptr, callee, param_index);
     }
+
+    // #1920 — the argument step of a constructor the picker crowned in
+    // its `allow_udc` retry (`needs_conversion`): run the parameter
+    // class's converting constructor, class sources included
+    // (`maybe_convert_arg_via_ctor` with `allow_class_arg`, deduced from
+    // the argument's own AST). When the source is an UNRELATED class
+    // that is still unconverted afterwards and has no conversion
+    // function to the parameter's class either (#2421's leg, which
+    // `pass_arg` runs), the only arm that can have crowned the ctor is
+    // the parameter class's converting ctor template, read from its
+    // pattern — and deduction / its constraints just refused it. The
+    // program is ill-formed ([over.match.ctor]: no viable constructor),
+    // so say so instead of passing the raw object.
+    void convert_arg_for_udc_ctor(IrNodePtr& arg, TypePtr param_t,
+                                  const Node& site, const Node* arg_ast);
 
     // =========================================================================
     // Helpers
@@ -4538,7 +4633,32 @@ private:
         // referent. Without wrapping in LValueToRValue here, an `int v
         // = a1[0]` where `operator[]` returns `T&` would store the
         // raw `Value*` into `v`'s int-typed slot.
-        if (!to_rvalue_wraps(*expr)) return expr;
+        if (!to_rvalue_wraps(*expr)) {
+            // #2523 / #2615 — the one glvalue form `to_rvalue_wraps` does
+            // not name: a REFERENCE CAST (`static_cast<int&&>(t)`,
+            // `static_cast<S*&>(sp)`, `(int&)t` — lower_expr's NamedCast
+            // arm, `bind_ref`'s `AddrOf` typed as the reference). Its
+            // payload is the bound ADDRESS, yet it is a glvalue of the
+            // referent's type ([expr.static.cast]/1, [expr.type]/1), so
+            // [conv.lval] reads the object. Returned as is, every value
+            // position that asks no further question read the address:
+            // `!static_cast<int&&>(t)` was false for `t == 0`, `-` / `~`
+            // negated it, an `if` / `?:` / loop condition, a switch
+            // subject, a subscript index and an array-new count used it,
+            // and `static_cast<S*&>(sp)->*pm` applied the member offset
+            // to `&sp`. Only a SCALAR referent (arithmetic, pointer,
+            // pointer to member) is read here: a class glvalue keeps its
+            // address, which is what its consumers (member access, the
+            // ownership funnels, `convert_arg_via_ctor`'s #516 arm) take,
+            // and a reference BINDING never calls `to_rvalue` — it goes
+            // through `bind_ref`, which passes the carrier on.
+            if (expr->kind == IrKind::UnaryOp && expr->un_op == UnOp::AddrOf
+                && expr->type && expr->type->kind == TypeKind::Reference
+                && is_scalar_kind(expr->type->pointee)) {
+                return referent_value(std::move(expr));
+            }
+            return expr;
+        }
         // Array-to-pointer decay: an array lvalue used in an
         // rvalue context becomes a pointer to its first element
         // (`T[N]` → `T*` per [conv.array]). We emit `&arr[0]`
@@ -4678,6 +4798,26 @@ private:
         // encodes with that same size, lexer/literal_encoding.h).
         const std::size_t eb = ti.int_rep(expr->type->pointee->int_.kind).size;
         return eb > 0 && expr->text.size() % eb == 0;
+    }
+
+    // The literal's own array type `charT[N]` ([lex.string]/10) for a
+    // string literal still in its decayed `StringConst : Pointer(charT)`
+    // form; null for anything else. Retyping the node to it makes the
+    // interpreter evaluate it as a place, the static array object
+    // holding the literal's cells (#1696's reference binding; #2501's
+    // `__builtin_bit_cast` operand).
+    TypePtr string_literal_array_type(const IrNode* expr) {
+        if (!expr || expr->kind != IrKind::StringConst || !expr->type
+            || expr->type->kind != TypeKind::Pointer
+            || !expr->type->pointee
+            || expr->type->pointee->kind != TypeKind::Int)
+            return nullptr;
+        const TypePtr char_t = expr->type->pointee;
+        const std::size_t unit =
+            module_->target.info.int_rep(char_t->int_.kind).size;
+        if (unit == 0 || expr->text.size() % unit != 0) return nullptr;
+        return module_->types.array_of(
+            char_t, static_cast<std::uint32_t>(expr->text.size() / unit + 1));
     }
 
     // #2175 — [dcl.init.ref]/5.4.2: an ARITHMETIC lvalue whose type is
@@ -5077,12 +5217,7 @@ private:
         // char* const&`) still binds a materialised pointer.
         if (string_literal_binds_as_array(module_->target.info, expr.get(),
                                           ref_type)) {
-            const TypePtr char_t = expr->type->pointee;
-            const std::size_t unit =
-                module_->target.info.int_rep(char_t->int_.kind).size;
-            expr->type = module_->types.array_of(
-                char_t, static_cast<std::uint32_t>(
-                            expr->text.size() / unit + 1));
+            expr->type = string_literal_array_type(expr.get());
             auto addr = make_node(IrKind::UnaryOp, src);
             addr->un_op = UnOp::AddrOf;
             addr->type = ref_type;
@@ -6991,6 +7126,11 @@ private:
     // across the (potentially multiple) lowering passes for the
     // same call-site CallExpr node.
     NodeKeySet deleted_call_reported_;
+    // #2383 — the type `clause_elides_into_class`'s speculative probe
+    // found for a clause, so each clause is lowered for it once: the
+    // planner runs at every route entry, and a class prvalue's probe
+    // leaves a dead slot in the frame each time it runs.
+    NodeKeyMap<TypePtr> elision_clause_type_;
     // c3 — the IR type of `std::meta::info`, the type of every `^^X`
     // prvalue ([expr.reflect]); resolved once by
     // `reflection_info_type` (lower_expr.cpp). `info_type_ref_` is
