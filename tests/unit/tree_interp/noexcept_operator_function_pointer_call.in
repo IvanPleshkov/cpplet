@@ -1,0 +1,38 @@
+// #2891 — [expr.unary.noexcept]/3, [except.spec]/6: a call through a
+// pointer (or reference) to a function is potentially-throwing unless
+// the pointee's TYPE has a non-throwing exception specification. The
+// indirection `(*p)()` calls what `p()` calls.
+void g() {}
+void h() noexcept {}
+void (*p)() = g;
+void (*q)() noexcept = h;
+void (&r)() = g;
+void (&rn)() noexcept = h;
+constexpr bool yes = true;
+void (*pc)() noexcept(yes) = h;
+void (*pf)() noexcept(!yes) = g;
+
+int main() {
+    if (noexcept(p())) return 50;
+    if (!noexcept(q())) return 51;
+    if (noexcept((*p)())) return 52;
+    if (!noexcept((*q)())) return 53;
+    if (noexcept((**p)())) return 54;
+    if (noexcept(r())) return 55;
+    if (!noexcept(rn())) return 56;
+    if (!noexcept(pc())) return 57;
+    if (noexcept(pf())) return 58;
+    if (noexcept((*pf)())) return 59;
+    void (*lp)() = g;
+    void (*lq)() noexcept = h;
+    if (noexcept(lp())) return 60;
+    if (noexcept((*lp)())) return 61;
+    if (!noexcept((*lq)())) return 62;
+    // A function name decays and is dereferenced back to itself.
+    if (noexcept((*g)())) return 63;
+    if (!noexcept((*h)())) return 64;
+    (*p)();
+    (*q)();
+    lp();
+    return 42;
+}

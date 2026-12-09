@@ -2579,7 +2579,23 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     // evaluate, a pointer type naming a template parameter — is no
     // evidence either way: at settle time the call is answered as if
     // the variable were not indexed, never as "may throw".
-    const Node& callee = *call.children[0];
+    // `(*fp)(…)` calls what `fp(…)` calls ([expr.unary.op]/1: the
+    // indirection yields the function the pointer points to; a function
+    // name decays and is dereferenced back), so the indirections and
+    // their parentheses are peeled before the callee is read (#2891).
+    const Node* peeled = call.children[0].get();
+    for (int hop = 0; peeled && hop < 8; ++hop) {
+        if (peeled->kind == NodeKind::ParenExpr && peeled->children.size() == 1) {
+            peeled = peeled->children[0].get();
+        } else if (peeled->kind == NodeKind::UnaryOp && peeled->punct_id == PunctuatorId::Star
+                   && peeled->children.size() == 1) {
+            peeled = peeled->children[0].get();
+        } else {
+            break;
+        }
+    }
+    if (!peeled) return Throws::No;
+    const Node& callee = *peeled;
     if (callee.kind == NodeKind::NameRef && index.names_variable(callee.text)) {
         if (!st) return Throws::Undecided;
         const Declaration* v = callee.resolved_decl;
@@ -2593,7 +2609,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             }
         }
     }
-    const std::string_view name = callee_name(*call.children[0]);
+    const std::string_view name = callee_name(callee);
     if (name.empty()) return Throws::No;
     const auto* decls = index.lookup(name);
     if (!decls) return Throws::No;
