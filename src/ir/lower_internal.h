@@ -3036,6 +3036,11 @@ private:
     // (`selected_conversion_provably_inaccessible`). Returns whether it
     // reported.
     bool report_inaccessible_ctor_pick(const Node& site, const Function& ctor);
+    // Its verdict from an explicit context `from`: the Declaration of the
+    // constructor `ctor` names (an inherited one's base constructor) when
+    // it is provably inaccessible there, else null (#2956).
+    const Declaration* inaccessible_ctor_declaration(const Function& ctor,
+                                                     const Scope* from);
     // The Declaration whose `ast_node` is `n`, a `CtorDecl` / `CtorDef`
     // or a `VarDecl` (null for anything else, or a synthesised node),
     // through `access_decl_by_ast_`, indexed lazily over

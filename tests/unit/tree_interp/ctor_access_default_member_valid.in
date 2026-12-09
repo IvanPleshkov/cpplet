@@ -1,0 +1,38 @@
+// #2956 — the VALID shapes beside ctor_access_default_member_diagnosed:
+// a member whose private default constructor is never used by the
+// enclosing class (a default member initializer, a user constructor),
+// a befriended enclosing class, a protected default constructor of a
+// BASE, arrays and aggregate elements built inside the class itself.
+class D {
+    D() : v(9) {}
+    D(int i) : v(i) {}
+public:
+    int v;
+    static D make(int i) { return D(i); }
+    static int arrays() { D arr[2]; D one[1] = {D(4)}; return arr[0].v + arr[1].v + one[0].v; }
+};
+struct WithInit { D d = D::make(5); };
+struct WithCtor { D d; WithCtor() : d(D::make(6)) {} };
+class DF { DF() : v(9) {} friend struct Fr; public: int v; };
+struct Fr { DF d; };                      // a friend: DF() is accessible
+class P { protected: P() : k(7) {} public: int k; };
+struct Q : P { int extra = 1; };          // base: protected P() is accessible
+struct Pub { int v = 8; };
+struct HasPub { Pub p; Pub ps[2]; };
+struct Agg { D d; int n; };
+int main() {
+    WithInit wi;
+    if (wi.d.v != 5) return 50;
+    WithCtor wc;
+    if (wc.d.v != 6) return 51;
+    Fr f;
+    if (f.d.v != 9) return 52;
+    Q q;
+    if (q.k != 7 || q.extra != 1) return 53;
+    HasPub hp;
+    if (hp.p.v + hp.ps[1].v != 16) return 54;
+    if (D::arrays() != 22) return 55;
+    Agg a{D::make(3), 4};
+    if (a.d.v + a.n != 7) return 56;
+    return 42;
+}

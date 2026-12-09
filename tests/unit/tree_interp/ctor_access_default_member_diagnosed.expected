@@ -1,0 +1,5 @@
+<unknown>:15:5: error: call to deleted constructor 'H' (implicitly deleted: member 'd' of type 'D' has an inaccessible default constructor)
+<unknown>:16:5: error: call to deleted constructor 'HA' (implicitly deleted: member 'ds' of type 'D' has an inaccessible default constructor)
+<unknown>:17:5: error: call to deleted constructor 'HD' (implicitly deleted: member 'd' of type 'D' has an inaccessible default constructor)
+<unknown>:18:11: error: calling a private constructor of class 'D'
+<unknown>:19:5: error: calling a private constructor of class 'D'

@@ -6145,19 +6145,8 @@ bool Lowerer::report_inaccessible_ctor_pick(const Node& site,
             ? access_declaration_of(*cmp_current_global_->ast_back) : nullptr;
         from = var ? var->owning_scope : nullptr;
     }
-    if (!from) return false;
-    const Function* named = &ctor;
-    for (int hop = 0; named->inherited_from && hop < 16; ++hop) {
-        named = named->inherited_from;
-    }
-    if (!named->is_constructor || !named->ast_back
-        || !semantics::is_ctor_node(*named->ast_back)) {
-        return false;
-    }
-    const Declaration* decl = access_declaration_of(*named->ast_back);
-    if (!decl || !selected_conversion_provably_inaccessible(*decl, from)) {
-        return false;
-    }
+    const Declaration* decl = inaccessible_ctor_declaration(ctor, from);
+    if (!decl) return false;
     if (!deleted_call_reported_.insert(NodeKey{&site}).second) return true;
     const Scope* owner = decl->owning_scope;
     while (owner && owner->kind == ScopeKind::TemplateParams) {
@@ -6171,11 +6160,27 @@ bool Lowerer::report_inaccessible_ctor_pick(const Node& site,
         msg.append(owner->owning_decl->name.data(),
                    owner->owning_decl->name.size());
     } else {
-        msg.append(named->name.data(), named->name.size());
+        msg.append(ctor.name.data(), ctor.name.size());
     }
     msg += "'";
     report_lowering_error(diag_loc(site), std::move(msg));
     return true;
+}
+
+const Declaration* Lowerer::inaccessible_ctor_declaration(
+        const Function& ctor, const Scope* from) {
+    if (!from) return nullptr;
+    const Function* named = &ctor;
+    for (int hop = 0; named->inherited_from && hop < 16; ++hop) {
+        named = named->inherited_from;
+    }
+    if (!named->is_constructor || !named->ast_back
+        || !semantics::is_ctor_node(*named->ast_back)) {
+        return nullptr;
+    }
+    const Declaration* decl = access_declaration_of(*named->ast_back);
+    return decl && selected_conversion_provably_inaccessible(*decl, from)
+        ? decl : nullptr;
 }
 
 // C8 / P2573, the non-constructor half: picking a deleted member
@@ -6933,6 +6938,7 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
             TypePtr il_type = module_->types.struct_of(il_cls);
             if (IrNodePtr il_arg = build_il_call_arg_block(init_list,
                                                            il_type)) {
+                report_inaccessible_ctor_pick(init_list, *il_ctor);   // #2956
                 TypePtr obj_t = module_->types.struct_of(member_cls);
                 auto this_addr = make_node(IrKind::UnaryOp, init_list);
                 this_addr->un_op = UnOp::AddrOf;
@@ -6996,6 +7002,10 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
                                               init_list);
     }
     if (!ctor) return false;
+    // #2956 — an aggregate member's brace element (`Agg a{{3}}`) and a
+    // default-initialised array element (`D arr[2];`) select this
+    // constructor like every other route: its access is checked (#2940).
+    report_inaccessible_ctor_pick(init_list, *ctor);
     // Declared-only (`C();`) and body-less defaulted ctors have no
     // executable body — bail so the caller falls back. A `CtorDef`
     // with real source IS callable even though `ctor->body` is still

@@ -6051,17 +6051,52 @@ void Lowerer::synthesize_implicit_constructors() {
         if (!has_any_ctor && callable_select::class_declares_ctor_template(c)) {
             has_any_ctor = true;
         }
+        // #2956 — [class.default.ctor]/2: a defaulted default constructor
+        // is DEFINED AS DELETED when the default constructor of a member
+        // (an array member's element type included) that has no default
+        // member initializer is inaccessible from it — `struct H { D d; };`
+        // with a private `D()`: `H h;` is ill-formed, where the memberwise
+        // body below used to call `D()` from `H`. Judged by the #2940
+        // verdict from this class's own scope, so a member class with
+        // friends, a base, and an anonymous union's or struct's members
+        // are not judged (a union returned above).
+        auto inaccessible_member_default = [&]() -> std::string {
+            const Scope* self = st_.scope_for(anchor);
+            if (!self) return {};
+            for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
+                if (c->fields[i].constructed_by_owner || c->fields[i].anon_anchor) continue;
+                if (i < c->field_init_ast.size() && c->field_init_ast[i]) continue;
+                TypePtr ft = c->fields[i].type;
+                while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+                if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) continue;
+                Function* dc = pick_constructor(ft->class_def, std::size_t{0});
+                if (!dc || !inaccessible_ctor_declaration(*dc, self)) continue;
+                std::string why = "member '";
+                why.append(c->fields[i].name.data(), c->fields[i].name.size());
+                why += "' of type '";
+                why.append(ft->class_def->name.data(), ft->class_def->name.size());
+                why += "' has an inaccessible default constructor";
+                return why;
+            }
+            return {};
+        };
         if (fill_default) {
-            // #2287 — a declared defaulted constructor is still callable
-            // when its memberwise body is empty. Keeping that body lets
-            // enclosing classes select it through the ordinary ctor route;
-            // a body-less declaration instead makes their value-init fail.
-            fill_default->body = build_body(
-                fill_default, 0, fill_default->params[0].get(), nullptr,
-                fill_default->most_derived_local, nullptr, nullptr,
-                /*keep_trivial=*/true);
-            if (fill_default->body) {
-                fill_default->synth_default_ctor_body = true;   // #787
+            if (std::string why = inaccessible_member_default(); !why.empty()) {
+                mark_deleted(fill_default, why);   // #2956
+            } else {
+                // #2287 — a declared defaulted constructor is still
+                // callable when its memberwise body is empty. Keeping that
+                // body lets enclosing classes select it through the
+                // ordinary ctor route; a body-less declaration instead
+                // makes their value-init fail.
+                fill_default->body = build_body(
+                    fill_default, 0, fill_default->params[0].get(), nullptr,
+                    fill_default->most_derived_local, nullptr, nullptr,
+                    /*keep_trivial=*/true);
+                if (fill_default->body) {
+                    fill_default->synth_default_ctor_body = true;   // #787
+                }
             }
         } else if (!has_any_ctor && capturing_closure) {
             // /13 — no default constructor. Before #1147 the closure
@@ -6071,11 +6106,15 @@ void Lowerer::synthesize_implicit_constructors() {
                            "a closure type with captures has no default "
                            "constructor");
         } else if (!has_any_ctor) {
-            Function* fn = new_ctor_fn(false, false);
-            Variable* md = add_most_derived(fn);
-            fn->body = build_body(fn, 0, fn->params[0].get(), nullptr, md);
-            if (!fn->body) discard_last_fn();
-            else fn->synth_default_ctor_body = true;            // #787
+            if (std::string why = inaccessible_member_default(); !why.empty()) {
+                mark_deleted(new_ctor_fn(false, false), why);   // #2956
+            } else {
+                Function* fn = new_ctor_fn(false, false);
+                Variable* md = add_most_derived(fn);
+                fn->body = build_body(fn, 0, fn->params[0].get(), nullptr, md);
+                if (!fn->body) discard_last_fn();
+                else fn->synth_default_ctor_body = true;            // #787
+            }
         }
 
         // The body builder reads the source through the param's

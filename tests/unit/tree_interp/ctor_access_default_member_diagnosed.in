@@ -1,0 +1,21 @@
+// #2956 — [class.access]/1, [class.default.ctor]/2: a constructor that is
+// private to D cannot be used from main or from an implicitly defined
+// constructor of an unrelated class. clang rejects the five marked lines.
+class D {
+    D() : v(9) {}
+    D(int i) : v(i) {}
+public:
+    int v;
+};
+struct H { D d; };                 // H() is deleted: D() is inaccessible from H
+struct HA { D ds[2]; };            // HA() likewise, through the array member
+struct HD { HD() = default; D d; };// a defaulted one likewise
+struct Agg { D d; };
+int main() {
+    H h;                           // [x] use of the deleted H()
+    HA ha;                         // [x] use of the deleted HA()
+    HD hd;                         // [x] use of the deleted HD()
+    Agg a{{3}};                    // [x] D(int) is private
+    D arr[2];                      // [x] D() is private
+    return h.d.v + ha.ds[0].v + hd.d.v + a.d.v + arr[0].v == 39 ? 50 : 51;
+}
