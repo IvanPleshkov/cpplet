@@ -3975,6 +3975,9 @@ static bool ctor_template_first_param_ties_copy(
 // template leg, the pre-#2179 answer).
 static bool class_has_implicit_move_ctor(const Class* cls) {
     if (!cls) return false;
+    // #2964 — declared, but defined as deleted and so ignored by overload
+    // resolution ([over.match.funcs]/8): no tie for a template to lose.
+    if (cls->implicit_move_ctor_deleted) return false;
     for (const Function* m : cls->methods) {
         if (!m || m->owning_class != cls || m->implicitly_declared
             || m->is_template_instance) {

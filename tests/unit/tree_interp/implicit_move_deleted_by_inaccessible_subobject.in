@@ -1,0 +1,83 @@
+// #2964 — [class.copy.ctor]/10.2 and [class.copy.assign]/7.4: a
+// defaulted copy / move member is defined as DELETED when the special
+// member overload resolution selects for a subobject is inaccessible
+// from it, and a defaulted move defined as deleted is ignored by
+// overload resolution ([over.match.funcs]/8). cpplet read only DELETED
+// selections, so `X b(std::move(a))` over a member with a private
+// `M(M&&)` ran X's implicit move (and the private constructor) instead
+// of X's constructor template. clang++ and g++ -std=c++23: 42.
+int tm = 0, mc = 0, mm = 0, bm = 0, ca = 0, ma = 0;
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+
+// A member with a private move: X's implicit move is deleted, the
+// constructor template takes the xvalue.
+class M { M(M&&) { ++mm; } public: M() {} M(const M&) { ++mc; } };
+struct X { M m; X() {} template<class U> X(U&&) { ++tm; } };
+
+// The same member and no template: the deleted move is ignored and the
+// copy constructor (public `M(const M&)`) runs.
+struct X2 { M m; };
+
+// A friend may call the private move: X3's implicit move runs it.
+class MF { MF(MF&&) { ++mm; } friend struct X3; public: MF() {} MF(const MF&) { ++mc; } };
+struct X3 { MF m; X3() {} template<class U> X3(U&&) { ++tm; } };
+
+// A base's PROTECTED move is accessible from the derived class's move.
+class B { protected: B(B&&) { ++bm; } public: B() {} B(const B&) { ++mc; } };
+struct D : B { D() {} template<class U> D(U&&) { ++tm; } };
+
+// A base's PRIVATE move is not.
+class BP { BP(BP&&) { ++bm; } public: BP() {} BP(const BP&) { ++mc; } };
+struct DP : BP { DP() {} template<class U> DP(U&&) { ++tm; } };
+
+// Neither is a member's protected move.
+struct DM { B b; DM() {} template<class U> DM(U&&) { ++tm; } };
+
+// A move constructor `= default`ed on its first declaration is deleted
+// (and ignored) the same way.
+struct XD { M m; XD() {} XD(XD&&) = default; XD(const XD&) = default;
+            template<class U> XD(U&&) { ++tm; } };
+
+// The implicit move ASSIGNMENT over a member's private move assignment
+// is deleted and ignored: the rvalue assigns through the copy.
+class MA { MA& operator=(MA&&) { ++ma; return *this; }
+  public: MA() {} MA(const MA&) {} MA(MA&&) {}
+  MA& operator=(const MA&) { ++ca; return *this; } };
+struct Y { MA m; };
+
+// A public move keeps the implicit move usable: it ties the template
+// and wins as the non-template.
+struct MP { MP() {} MP(MP&&) { ++mm; } MP(const MP&) { ++mc; } };
+struct XP { MP m; XP() {} template<class U> XP(U&&) { ++tm; } };
+
+// A closure declared in a member function shares its access, so copying
+// one that holds a `*this` with a private copy constructor is valid.
+int pc = 0;
+class PC {
+    PC(const PC&) { ++pc; }
+public:
+    int v = 5;
+    PC() {}
+    int f() { auto l = [*this] { return v; }; auto l2 = l; return l2(); }
+};
+
+int main() {
+    { X a; X b(mv(a)); if (tm != 1 || mc != 0 || mm != 0) return 50; }
+    tm = mc = mm = 0;
+    { X2 a; X2 b(mv(a)); if (mc != 1 || mm != 0) return 51; }
+    tm = mc = mm = 0;
+    { X3 a; X3 b(mv(a)); if (tm != 0 || mm != 1 || mc != 0) return 52; }
+    tm = mc = mm = 0;
+    { D a; D b(mv(a)); if (tm != 0 || bm != 1) return 53; }
+    tm = mc = bm = 0;
+    { DP a; DP b(mv(a)); if (tm != 1 || bm != 0 || mc != 0) return 54; }
+    tm = mc = bm = 0;
+    { DM a; DM b(mv(a)); if (tm != 1 || bm != 0 || mc != 0) return 55; }
+    tm = mc = mm = 0;
+    { XD a; XD b(mv(a)); if (tm != 1 || mm != 0 || mc != 0) return 56; }
+    { Y a, b; a = mv(b); if (ca != 1 || ma != 0) return 57; }
+    tm = mc = mm = 0;
+    { XP a; XP b(mv(a)); if (tm != 0 || mm != 1 || mc != 0) return 58; }
+    { PC p; if (p.f() != 5 || pc != 2) return 59; }
+    return 42;
+}

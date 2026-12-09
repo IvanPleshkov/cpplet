@@ -8,6 +8,7 @@
 #include "semantics/fold_constants.h"
 #include "semantics/intrinsics.h"
 #include "semantics/instantiate.h"
+#include "semantics/validate_member_access.h"
 #include "semantics/value_category.h"
 
 #include <algorithm>
@@ -4641,6 +4642,75 @@ AssignDeletingMember member_deleting_assign(const Class* c) {
     return {};
 }
 
+bool subtree_holds(const Node& n, const Node* target, int depth) {
+    if (&n == target) return true;
+    if (depth > 3) return false;
+    for (const auto& c : n.children) {
+        if (c && subtree_holds(*c, target, depth + 1)) return true;
+    }
+    return false;
+}
+
+// #2964 — [class.copy.ctor]/10.2, [class.copy.assign]/7.4: a defaulted
+// copy / move member of `c` is deleted when the special member that
+// overload resolution SELECTS for its subobject of class `sub` (`pick`;
+// access takes no part in selecting it, [over.match.general]/3) is
+// inaccessible from it. One-sided: true only when `pick` is declared in
+// `sub`'s own body under `private:` — or `protected:` for a member
+// subobject of a class not derived from `sub` — `sub` declares no friend
+// of any shape, and `c` is not nested inside `sub` ([class.access.nest]
+// /1). Anything this cannot read (a template instance, an implicitly
+// declared member, an unknown scope) stays accessible, the old answer —
+// and so does a closure: it is hoisted out of the block that declares it,
+// whose access it shares ([class.local] via [expr.prim.lambda.closure]
+// /2), so its scope chain cannot answer.
+bool selected_special_inaccessible(SymbolTable& st, const Class* c,
+                                   const Class* sub, const Function* pick,
+                                   bool is_base) {
+    if (!c || !sub || !pick || !pick->ast_back || !sub->ast_back
+        || !c->ast_back || pick->implicitly_declared
+        || pick->owning_class != sub || class_is_closure(c)) {
+        return false;
+    }
+    KeywordId access = KeywordId::Invalid;
+    for (const auto& body : sub->ast_back->children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        KeywordId current = semantics::default_member_access(*body);
+        for (const auto& m : body->children) {
+            if (!m) continue;
+            if (m->kind == NodeKind::AccessSpec) {
+                current = m->keyword_id;
+                continue;
+            }
+            if (subtree_holds(*m, pick->ast_back, 0)) {
+                access = current;
+                break;
+            }
+        }
+    }
+    if (access != KeywordId::Private
+        && !(access == KeywordId::Protected && !is_base)) {
+        return false;
+    }
+    if (class_has_any_friend(*sub->ast_back)) return false;
+    const Scope* inner = st.scope_for(sub->ast_back);
+    const Scope* from = st.scope_for(c->ast_back);
+    if (!inner || !from) return false;
+    for (const Scope* s = from; s; s = s->parent) {
+        if (s == inner) return false;
+    }
+    if (access == KeywordId::Protected) {
+        std::vector<const Class*> todo(c->bases.begin(), c->bases.end());
+        for (std::size_t i = 0; i < todo.size() && i < 256; ++i) {
+            if (!todo[i]) continue;
+            if (todo[i] == sub) return false;
+            todo.insert(todo.end(), todo[i]->bases.begin(),
+                        todo[i]->bases.end());
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 // #1050 — the assignment leg's ONE predicate (declaration comment in
@@ -5257,11 +5327,17 @@ void Lowerer::synthesize_implicit_constructors() {
                                 && sub->move_assign_constrained_out);
                     }
                 }
-                if (!sub_deleted) {
-                    continue;
-                }
                 const bool is_base = i < c->field_origin.size()
                                      && c->field_origin[i] == sub;
+                // #2964 — or the selected one is inaccessible from here:
+                // `class M { M(M&&); … }` as a member deletes the
+                // implicit move, which overload resolution then ignores.
+                const bool sub_inaccessible = !sub_deleted
+                    && selected_special_inaccessible(st_, c, sub, pick,
+                                                     is_base);
+                if (!sub_deleted && !sub_inaccessible) {
+                    continue;
+                }
                 std::string why;
                 if (is_base) {
                     why += "base class '";
@@ -5273,7 +5349,8 @@ void Lowerer::synthesize_implicit_constructors() {
                     why += "' of type '";
                     why.append(sub->name.data(), sub->name.size());
                 }
-                why += "' has a deleted ";
+                why += sub_inaccessible ? "' has an inaccessible "
+                                        : "' has a deleted ";
                 why += kind == kCopyCtor     ? "copy constructor"
                        : kind == kMoveCtor   ? "move constructor"
                        : kind == kCopyAssign ? "copy assignment operator"
@@ -6045,6 +6122,7 @@ void Lowerer::synthesize_implicit_constructors() {
         } else if (!has_move && !has_copy && !has_own_dtor
                    && !user_copy_assign && !user_move_assign) {
             Function* fn = new_ctor_fn(true, true);
+            c->implicit_move_ctor_deleted = !del_move_ctor.empty();  // #2964
             if (!del_move_ctor.empty()) {
                 // [class.copy.ctor]/10 — a defaulted move constructor
                 // defined as deleted is ignored by overload resolution

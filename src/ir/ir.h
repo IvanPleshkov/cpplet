@@ -1739,6 +1739,15 @@ struct Class {
     // cannot. False for a class the pass never reaches (no `ast_back`,
     // a union) — one-sided like every other rule here.
     bool implicit_copy_assign_deleted = false;
+    // #2964 — the implicitly-declared MOVE constructor is defined as
+    // deleted ([class.copy.ctor]/10: a subobject's selected move is
+    // deleted or inaccessible). Overload resolution ignores it
+    // ([over.match.funcs]/8), so the synthesis keeps no Function and an
+    // rvalue source falls to the copy constructor — or to a constructor
+    // template that binds it better, which a reader of the DECLARED
+    // members alone (`class_has_implicit_move_ctor`) would otherwise
+    // take for a tie with an implicit move that is not there.
+    bool implicit_move_ctor_deleted = false;
     // #2906 — a USER-DECLARED copy / move assignment operator of this
     // class-template instance whose requires-clause is not satisfied.
     // The collector keeps no Function for it (a candidate that is never

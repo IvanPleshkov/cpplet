@@ -154,10 +154,13 @@ bool friend_function_names(const Node& cls,
     return true;
 }
 
+}  // namespace
+
 // #2240 review — does the class declare a friend of ANY shape (function,
 // class, template, or an unfolded `friend …` token)? The constraint
 // evaluator gives no verdict for such a class and the validator keeps
-// judging it; the two must ask the SAME question.
+// judging it; the two must ask the SAME question (declared in the
+// header since #2964: the special-member synthesis asks it too).
 bool class_has_any_friend(const Node& cls) {
     std::vector<std::string_view> friends;
     if (!friend_function_names(cls, friends) || !friends.empty()) return true;
@@ -177,6 +180,8 @@ bool class_has_any_friend(const Node& cls) {
     }
     return false;
 }
+
+namespace {
 
 // The declared name of a namespace-scope function definition, or empty.
 std::string_view function_name(const Node& fn) {

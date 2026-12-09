@@ -1,0 +1,4 @@
+<unknown>:12:5: error: call to deleted constructor 'Q' (implicitly deleted: member 'p' of type 'P' has an inaccessible copy constructor)
+<unknown>:14:5: error: call to deleted constructor 'R' (implicitly deleted: base class 'P' has an inaccessible copy constructor)
+<unknown>:16:5: error: use of deleted assignment operator of 'Q' (implicitly deleted: member 'p' of type 'P' has an inaccessible copy assignment operator)
+<unknown>:18:5: error: use of deleted assignment operator of 'R' (implicitly deleted: base class 'P' has an inaccessible copy assignment operator)

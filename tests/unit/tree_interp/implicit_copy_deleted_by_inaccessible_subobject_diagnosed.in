@@ -1,0 +1,20 @@
+// #2964 — [class.copy.ctor]/10.2, [class.copy.assign]/7.4: the implicit
+// copy constructor and copy assignment of a class whose member's (or
+// base's) selected copy member is PRIVATE are defined as deleted. cpplet
+// synthesized them and called the private member. clang++ rejects each
+// of the four uses below ("call to implicitly-deleted copy constructor"
+// / "copy assignment operator is implicitly deleted").
+class P { P(const P&) {} P& operator=(const P&) { return *this; } public: P() {} };
+struct Q { P p; };
+struct R : P {};
+int main() {
+    Q a;
+    Q b(a);
+    R c;
+    R d = c;
+    Q e;
+    e = a;
+    R f;
+    f = c;
+    return 42;
+}

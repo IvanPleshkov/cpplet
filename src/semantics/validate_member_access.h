@@ -69,3 +69,9 @@ bool base_access_provably_invalid(const Declaration* derived,
     const Declaration* base, const Scope* from);
 
 bool selected_conversion_provably_inaccessible(const Declaration& member, const Scope* from);
+
+// #2240 review — does class declaration `cls` declare a friend of ANY
+// shape (function, class, template, or an unfolded `friend …` token)?
+// Such a class grants access to contexts the access readers cannot
+// always name, so every one-sided access proof declines it.
+bool class_has_any_friend(const Node& cls);
