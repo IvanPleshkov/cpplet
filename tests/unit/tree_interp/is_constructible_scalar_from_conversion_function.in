@@ -1,0 +1,45 @@
+// #2889 — `__is_constructible(int, S)` is `int t(declval<S>());`
+// ([meta.unary.prop]/9): direct-initialisation of a scalar from a class
+// goes through S's conversion functions ([dcl.init.general]/16.7,
+// [over.match.conv]), explicit ones included. The scalar arm of the
+// probe ranked standard conversions only, so a class source was never
+// convertible; the nothrow form follows the selected function.
+struct S { operator int() const { return 1; } };
+struct SN { operator int() const noexcept { return 1; } };
+struct SX { explicit operator int() const { return 1; } };
+struct SM { operator int() && { return 1; } };
+struct SL { operator int() & { return 1; } };
+struct SP { operator int*() const { return nullptr; } };
+struct SD { operator double() const { return 1.5; } };
+struct SNone { int v; };
+
+int main() {
+    if (!__is_convertible(S, int)) return 50;
+    if (!__is_constructible(int, S)) return 51;
+    if (!__is_constructible(long, S)) return 52;     // int -> long after the UDC
+    if (!__is_constructible(int, const S&)) return 53;
+    if (__is_nothrow_constructible(int, S)) return 54;
+    if (!__is_nothrow_constructible(int, SN)) return 55;
+    if (__is_trivially_constructible(int, S)) return 56;
+    // Direct-initialisation admits an explicit conversion function.
+    if (!__is_constructible(int, SX)) return 57;
+    if (__is_convertible(SX, int)) return 58;
+    if (__is_constructible(long, SX)) return 72;   // not via a further conversion
+    // The conversion function is called on the source expression.
+    if (!__is_constructible(int, SM)) return 59;
+    if (__is_constructible(int, SM&)) return 60;
+    if (!__is_constructible(int, SL&)) return 61;
+    if (__is_constructible(int, SL)) return 62;
+    if (!__is_constructible(int*, SP)) return 63;
+    if (!__is_constructible(bool, SP)) return 64;
+    if (!__is_constructible(int, SD)) return 65;
+    if (__is_constructible(int*, S)) return 66;
+    if (__is_constructible(int, SNone)) return 67;
+    if (__is_constructible(int, S, int)) return 68;
+    // A reference to a scalar binds a temporary the conversion makes;
+    // a non-const one cannot ([dcl.init.ref]/5.2, #2924).
+    if (!__is_constructible(const int&, S)) return 69;
+    if (!__is_constructible(long&&, S)) return 70;
+    if (__is_constructible(int&, S)) return 71;
+    return 42;
+}

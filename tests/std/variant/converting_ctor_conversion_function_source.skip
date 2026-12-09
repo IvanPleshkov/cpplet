@@ -1,1 +1,1 @@
-#2889 — is_constructible is false for a target reached only through a conversion function (scalar and class targets), so the converting constructor's /15 constraint rejects these sources (a compile-time "no matching constructor").
+#2889 — is_constructible is false for a CLASS target reached only through a conversion function (`D t(declval<X>())` with `X::operator D()`: the target's copy / move constructor taking the argument through it), so checks 51 and 55 fail; the scalar rows (50, 52-54) pass since the scalar arm of the probe reads conversion functions.

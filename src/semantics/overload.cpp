@@ -19913,6 +19913,41 @@ bool probe_construct(const Node& target_type,
         if (arg_types.size() != 1) return false;
         const Node* src = unwrap_type_for_probe(arg_types[0]);
         if (!src) return false;
+        // #2889 — a CLASS source initialises a scalar through its
+        // conversion functions ([dcl.init.general]/16.7,
+        // [over.match.conv]), called on the source expression (its value
+        // category and constness), an explicit one too unless this is a
+        // copy-initialisation; the standard conversion after it is the
+        // picker's. The ranking below reads standard conversions only,
+        // so `int t(declval<S>())` with `S::operator int()` was false.
+        // Through a conversion function the initialisation is never
+        // trivial, and nothrow exactly when the selected function is.
+        if (src->kind == NodeKind::NameRef
+            || src->kind == NodeKind::QualifiedName
+            || src->kind == NodeKind::TemplateId) {
+            const Declaration* src_cls = probe_resolve_class_decl(*src, st, scope);
+            if (src_cls && src_cls->ast_node
+                && src_cls->ast_node->kind == NodeKind::ClassDecl) {
+                const ProbeRefShape shape = probe_ref_shape(*arg_types[0]);
+                const Declaration* conversion = nullptr;
+                bool conversion_undecided = false;
+                const bool ok = user_conversion_exists(*src, src_cls, *t,
+                    nullptr, st, scope ? scope : &st.root(),
+                    shape.is_ref && !shape.is_rvalue_ref, shape.is_const,
+                    /*to_lvalue_ref=*/false, /*allow_explicit=*/!copy_init,
+                    &conversion, false, nullptr, nullptr, nullptr,
+                    &conversion_undecided);
+                if (conversion_undecided) {
+                    if (undecided) *undecided = true;
+                    return false;
+                }
+                if (!ok || require_trivial) return false;
+                return !require_nothrow
+                    || (conversion && conversion->ast_node
+                        && function_is_nothrow(*conversion->ast_node, st,
+                               conversion->owning_scope, undecided));
+            }
+        }
         int r = conversion_rank(*src, *t, st, scope, scope,
                                   /*allow_udc=*/false,
                                   refbind::Category::Unknown);   // probe types
@@ -22717,7 +22752,21 @@ bool user_conversion_exists(const Node& from_type,
                     const Node* tt = unwrap_type_for_probe(&to_type);
                     const Declaration* rc = rt ? probe_resolve_class_decl(*rt, st, &cs) : nullptr;
                     const Declaration* tc = tt ? probe_resolve_class_decl(*tt, st, scope) : nullptr;
-                    if (!rc || rc != tc) continue;
+                    if (rc || tc) {
+                        if (!rc || rc != tc) continue;
+                    } else {
+                        // #2889 — [over.match.conv]/1: for a non-class
+                        // target, a direct-initialisation also takes an
+                        // explicit conversion function yielding the
+                        // target type or one a qualification conversion
+                        // turns into it (`explicit operator int()` for
+                        // `int t(s)`), never one a further promotion or
+                        // conversion would need.
+                        if (!rt || !tt) continue;
+                        const int q = conversion_rank(*rt, *tt, st, from_scope,
+                            &cs, /*allow_udc=*/false, refbind::Category::Unknown);
+                        if (q == kRankIncompat || q > kRankCvAdjust) continue;
+                    }
                 }
                 int r;
                 if (to_lvalue_ref) {
