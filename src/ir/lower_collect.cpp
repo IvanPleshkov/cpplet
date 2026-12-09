@@ -2536,6 +2536,12 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     // already, and a function collected outside the namespace walk
     // (a template instance, a synthesised member) leaves it null too,
     // which every consumer reads as "not known".
+    // #2887 — set when this node has no Declaration of its own in its
+    // home namespace: a BLOCK-scope declaration (`int f(int = 42);` in
+    // a body, filed in the block's scope) or a qualified out-of-line
+    // definition. Either redeclares a prior declaration of that
+    // namespace and takes its language linkage (below).
+    bool declared_elsewhere = false;
     if (!owning) {
         fn->home_scope = out_of_line_namespace_fn ? qualified_ns_scope
                                                   : collect_ns_scope_;
@@ -2544,11 +2550,13 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         // The Declaration is the one scope_builder filed for this very
         // node in the home scope (an unmatched node stays C++: the
         // pre-#1734 identity).
+        declared_elsewhere = true;
         if (const Scope* home = fn->home_scope) {
             if (const auto* same = home->find_direct(fn_name)) {
                 for (const Declaration* d : *same) {
                     if (d && d->ast_node == &fn_ast) {
                         fn->c_language_linkage = external_c_function(d);
+                        declared_elsewhere = false;
                         break;
                     }
                 }
@@ -2659,8 +2667,15 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     // matched it. [dcl.link]/5: it redeclares the earlier declaration
     // of its namespace with the same signature and takes that
     // declaration's language linkage.
-    if (!owning && out_of_line_namespace_fn && !fn->c_language_linkage
-        && fn->home_scope) {
+    // #2887 — so does a BLOCK-scope declaration (`int main() { int
+    // f(int x = 42); … }` after `extern "C" int f(int);`): it declares
+    // the entity of the prior declaration of its innermost enclosing
+    // namespace ([basic.link]/6) and keeps that declaration's C
+    // linkage ([dcl.link]/5), so a definition of `f` in another
+    // namespace is its body. Only a declaration collected BEFORE it
+    // (`fn_ast_to_ir_`) is a candidate, i.e. a prior one.
+    if (!owning && (out_of_line_namespace_fn || declared_elsewhere)
+        && !fn->c_language_linkage && fn->home_scope) {
         if (const auto* same = fn->home_scope->find_direct(fn_name)) {
             for (const Declaration* d : *same) {
                 if (!d || !d->ast_node || !external_c_function(d)) continue;

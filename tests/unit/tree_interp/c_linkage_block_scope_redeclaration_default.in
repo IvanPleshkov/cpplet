@@ -1,0 +1,25 @@
+// #2887 — a block-scope redeclaration of an `extern "C"` function
+// declares the entity of the prior declaration of its namespace
+// ([basic.link]/6) with its C language linkage ([dcl.link]/5), so the
+// definition in namespace `a` is its body ([dcl.link]/7). Its default
+// argument belongs to its own block ([dcl.fct.default]/4).
+namespace a { extern "C" int f(int x = 1) { return x; } }
+extern "C" int f(int x);
+
+int g() { int f(int x = 42); return f(); }
+int h() { return a::f(); }
+int k() { return f(5); }
+
+int main() {
+    if (g() != 42) return 50;
+    if (h() != 1) return 51;
+    if (k() != 5) return 52;
+    {
+        int f(int x = 7);
+        if (f() != 7) return 53;
+        if (f(8) != 8) return 54;
+    }
+    int f(int x = 9);
+    if (f() != 9) return 55;
+    return 42;
+}

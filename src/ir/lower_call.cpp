@@ -7058,6 +7058,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     // namespace than the declaration the call NAMED; the defaults are
     // still that declaration's scope's ([dcl.fct.default]/4).
     const Scope* defaults_scope = nullptr;
+    const Function* defaults_fn = callee;
     if (callee->c_language_linkage && !call_ast.children.empty()
         && call_ast.children[0]) {
         const Node& named = *call_ast.children[0];
@@ -7068,6 +7069,20 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         }
         if (d && d->kind == DeclKind::Function) {
             defaults_scope = function_namespace_owner(d);
+            // #2887 — a BLOCK-scope declaration (`int f(int x = 42);`
+            // in a body) has no namespace owner; its defaults are its
+            // OWN ([dcl.fct.default]/4), read off its IR twin, never
+            // the definition's namespace's.
+            if (!defaults_scope && d->ast_node) {
+                auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
+                if (it != fn_ast_to_ir_.end() && it->second
+                    && it->second != callee
+                    && callable_select::same_signature(*it->second,
+                                                       *callee)) {
+                    defaults_fn = it->second;
+                    defaults_scope = it->second->home_scope;
+                }
+            }
         }
     }
     std::vector<const Node*> param_decls;
@@ -7100,7 +7115,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // may be the bare one. Left unhandled the argument was silently
         // dropped and the callee frame read an uninitialised slot.
         const Node* init = callable_select::default_arg_for_param(
-            *module_, *callee, k, defaults_scope);
+            *module_, *defaults_fn, k, defaults_scope);
         if (!init) {
             if (!callee->is_intrinsic_stub && !has_pack
                 && param_base + k < callee->params.size()) {
