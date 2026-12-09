@@ -1451,6 +1451,130 @@ std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, c
     return eligible;
 }
 
+// #2892 — [meta.unary.prop] `is_nothrow_destructible<T>`:
+// is_destructible_v<T> and `noexcept(declval<T&>().~T())`. A reference
+// is destructible and calls nothing; `void`, a function type and an
+// array of unknown bound are not destructible; an array of known bound
+// is its element. A class answers by its destructor: deleted or not
+// public ([meta.unary.prop]/9 checks access as from a context unrelated
+// to T) is not destructible; a noexcept-specifier decides by itself
+// (`function_is_nothrow`, undecided = no answer yet); a destructor
+// declared WITHOUT one, like the implicit one, is potentially-throwing
+// iff some potentially constructed subobject's destructor is
+// ([except.spec]/8) — a deleted or private base destructor, or a
+// deleted or non-public member one, deletes it ([class.dtor]/7). A
+// subobject whose type this cannot see keeps the historical answer
+// (non-throwing): only a destructor in hand that can throw, or cannot
+// be called, moves the answer to false — the rule fold_constants.cpp's
+// `noexcept` operator follows for unknown callees.
+std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
+                                              const Scope* scope, int depth,
+                                              bool subobject);
+
+// `accessible_from`: the weakest access the caller can use — Public for
+// the trait itself and a member subobject, Protected for a base.
+std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTable& st,
+                                               int depth, KeywordId accessible_from) {
+    const Node* body = class_body_of(cls);
+    if (!body || depth > 32) return std::nullopt;
+    const Scope* scope = cls->introduced_scope;
+    if (scope && scope->kind == ScopeKind::TemplateParams) {
+        for (const Scope* child : scope->children)
+            if (child && child->kind == ScopeKind::Class) { scope = child; break; }
+    }
+    KeywordId access = default_member_access(*body);
+    for (const auto& child : body->children) {
+        if (!child) continue;
+        if (child->kind == NodeKind::AccessSpec) { access = child->keyword_id; continue; }
+        const Node* fn = peel_member(child.get());
+        if (!fn || !is_dtor_node(*fn)) continue;
+        if (fn->is_deleted) return false;
+        if (access == KeywordId::Private
+            || (access == KeywordId::Protected && accessible_from == KeywordId::Public)) {
+            return false;
+        }
+        if (exception_spec_of(*fn) || fn->is_noexcept) {
+            bool undecided = false;
+            const bool value = function_is_nothrow(*fn, st, scope, &undecided);
+            if (undecided) return std::nullopt;
+            return value;
+        }
+        break;
+    }
+    for (const Declaration* base : concrete_member_bases(cls, st, st.instance_registry())) {
+        if (!base || base == cls || !class_body_of(base)) continue;
+        const auto answer = class_nothrow_destructible(base, st, depth + 1,
+                                                       KeywordId::Protected);
+        if (!answer) return std::nullopt;
+        if (!*answer) return false;
+    }
+    std::vector<DataMember> members;
+    collect_data_members(*body, members);
+    for (const DataMember& member : members) {
+        if (!member.decl || member.decl->children.empty()
+            || !member.decl->children[0]) {
+            continue;
+        }
+        const auto answer = type_nothrow_destructible(*member.decl->children[0], st,
+                                                      scope, depth + 1, true);
+        if (!answer) return std::nullopt;
+        if (!*answer) return false;
+    }
+    return true;
+}
+
+std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
+                                              const Scope* scope, int depth,
+                                              bool subobject) {
+    if (depth > 32) return std::nullopt;
+    // A type this cannot see: a subobject keeps the historical answer,
+    // and so does the trait's own argument once the pipeline's LAST
+    // fold has come (an instance not materialised by then never is);
+    // before it, the question waits for a later fold.
+    const auto unknown = [subobject]() -> std::optional<bool> {
+        if (subobject || t_final_fold) return true;
+        return std::nullopt;
+    };
+    const Node* t = &type;
+    for (int hops = 0; t && hops < 32; ++hops) {
+        t = peel_type_alias_chain(t, st, scope, st.instance_registry());
+        if (t) t = peel_type_alias_global(t);
+        if (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+        } else {
+            break;
+        }
+    }
+    if (!t) return unknown();
+    switch (t->kind) {
+        case NodeKind::ReferenceType:
+        case NodeKind::PointerType:
+        case NodeKind::MemberPointerType:
+            return true;
+        case NodeKind::FunctionType:
+            return false;
+        case NodeKind::ArrayType:
+            if (t->children.size() < 2 || !t->children[0]) return false;
+            return type_nothrow_destructible(*t->children[0], st, scope, depth + 1,
+                                             subobject);
+        case NodeKind::BuiltinType:
+            if (t->keyword_id == KeywordId::Auto) {
+                return unknown();
+            }
+            return t->keyword_id != KeywordId::Void;
+        default:
+            break;
+    }
+    if (classify(*t, st, const_cast<Scope*>(scope)).kind == ClassFlavour::Enum) return true;
+    const Declaration* cls = class_instance_for_type(*t, st, scope, st.instance_registry());
+    if (!cls) cls = class_decl_for_type(*t, st, scope, st.instance_registry());
+    if (!cls || cls->is_dependent || cls->is_template
+        || (cls->ast_node && cls->ast_node->kind != NodeKind::ClassDecl)) {
+        return unknown();
+    }
+    return class_nothrow_destructible(cls, st, depth, KeywordId::Public);
+}
+
 // Collect the whole transitive base list (with repeats) so
 // [class.prop]/3.5 — "at most one base class subobject of any given
 // type" — can reject a non-virtual diamond.
@@ -4514,6 +4638,21 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // declared ctors/dtors is trivial.
         return make_bool_lit(
             !any_in_hierarchy(cf.decl, body_blocks_trivial), call);
+    }
+    if (name == "__is_nothrow_destructible") {
+        // #2892 — see `type_nothrow_destructible`.
+        if (args.children.empty() || !args.children[0]) {
+            return make_bool_lit(false, call);
+        }
+        const NodePtr target = denoted_type(*args.children[0]);
+        if (!target) return nullptr;
+        // `T[N]` spelled directly in the argument parses as a subscript.
+        if (const Node* element = subscript_array_element(target.get())) {
+            const auto answer = type_nothrow_destructible(*element, st, scope, 0, false);
+            return answer ? make_bool_lit(*answer, call) : nullptr;
+        }
+        const auto answer = type_nothrow_destructible(*target, st, scope, 0, false);
+        return answer ? make_bool_lit(*answer, call) : nullptr;
     }
     if (name == "__has_virtual_destructor") {
         ClassFlavour cf = classify_arg0();

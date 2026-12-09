@@ -1,0 +1,63 @@
+// #2892 — [meta.unary.prop]: is_nothrow_destructible<T> is
+// is_destructible_v<T> and `noexcept(declval<T&>().~T())`. It was
+// true_type for every T, so a `noexcept(false)` destructor read nothrow.
+// [except.spec]/8: a destructor without a noexcept-specifier (implicit,
+// defaulted or user-provided) is potentially-throwing iff a destructor
+// of a potentially constructed subobject is.
+
+#include <type_traits>
+
+struct D { ~D() noexcept(false) {} };                 // explicitly throwing
+struct N { ~N() noexcept {} };
+struct U { ~U() {} };                                  // no specifier: nothrow
+struct Plain { int x; };
+struct HasD { D d; };                                  // implicit, member throws
+struct FromD : D {};                                   // implicit, base throws
+struct UserHasD { D d; ~UserHasD() {} };               // no specifier, member throws
+struct ForcedN { D d; ~ForcedN() noexcept {} };        // the specifier wins
+struct ArrD { D arr[2]; };
+struct PtrD { D* p; D& r; };                           // no D subobject
+struct Del { ~Del() = delete; };
+struct Priv { private: ~Priv() {} };
+struct VB { virtual ~VB() = default; };
+struct VD : VB { };
+template<bool B> struct Cond { ~Cond() noexcept(B) {} };
+template<class T> struct Box { T t; };
+enum class E { a };
+using NU = int[];   // (`N[]` as an alias or a template argument does not parse yet)
+
+int main() {
+    if (std::is_nothrow_destructible_v<D>) return 50;
+    if (!std::is_nothrow_destructible_v<N>) return 51;
+    if (!std::is_nothrow_destructible_v<U>) return 52;
+    if (!std::is_nothrow_destructible_v<Plain>) return 53;
+    if (std::is_nothrow_destructible_v<HasD>) return 54;
+    if (std::is_nothrow_destructible_v<FromD>) return 55;
+    if (std::is_nothrow_destructible_v<UserHasD>) return 56;
+    if (!std::is_nothrow_destructible_v<ForcedN>) return 57;
+    if (std::is_nothrow_destructible_v<ArrD>) return 58;
+    if (!std::is_nothrow_destructible_v<PtrD>) return 59;
+    if (std::is_nothrow_destructible_v<Del>) return 60;
+    if (std::is_nothrow_destructible_v<Priv>) return 61;
+    if (!std::is_nothrow_destructible_v<VD>) return 62;
+    if (std::is_nothrow_destructible_v<Cond<false>>) return 63;
+    if (!std::is_nothrow_destructible_v<Cond<true>>) return 64;
+    if (std::is_nothrow_destructible_v<Box<D>>) return 65;
+    if (!std::is_nothrow_destructible_v<Box<int>>) return 66;
+
+    // Arrays, references, scalars, void and functions.
+    if (std::is_nothrow_destructible_v<D[2]>) return 67;
+    if (!std::is_nothrow_destructible_v<N[2]>) return 68;
+    if (std::is_nothrow_destructible_v<NU>) return 69;
+    if (std::is_nothrow_destructible_v<int[]>) return 79;
+    if (!std::is_nothrow_destructible_v<D&>) return 70;
+    if (!std::is_nothrow_destructible_v<D&&>) return 71;
+    if (!std::is_nothrow_destructible_v<D*>) return 72;
+    if (!std::is_nothrow_destructible_v<int>) return 73;
+    if (!std::is_nothrow_destructible_v<const int>) return 74;
+    if (!std::is_nothrow_destructible_v<E>) return 75;
+    if (std::is_nothrow_destructible_v<void>) return 76;
+    if (std::is_nothrow_destructible_v<int()>) return 77;
+    if (std::is_nothrow_destructible_v<const D>) return 78;
+    return 42;
+}

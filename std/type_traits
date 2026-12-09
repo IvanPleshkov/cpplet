@@ -181,7 +181,9 @@ template<class T> struct is_nothrow_move_constructible : bool_constant<__is_noth
 template<class T, class U> struct is_nothrow_assignable : bool_constant<__is_nothrow_assignable(T, U)> {};
 template<class T> struct is_nothrow_copy_assignable : is_nothrow_assignable<T&, const T&> {};
 template<class T> struct is_nothrow_move_assignable : is_nothrow_assignable<T&, T&&> {};
-template<class T> struct is_nothrow_destructible : true_type {};
+// [meta.unary.prop]: is_destructible_v<T> and `noexcept(declval<T&>().~T())`
+// (#2892: it was true_type for every T).
+template<class T> struct is_nothrow_destructible : bool_constant<__is_nothrow_destructible(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/has_virtual_destructor
 template<class T> struct has_virtual_destructor : bool_constant<__has_virtual_destructor(T)> {};
