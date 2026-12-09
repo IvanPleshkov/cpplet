@@ -1288,6 +1288,11 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // with the lvalue probe — and the COPY constructor is selected for
     // whatever node reaches it: the bare name, a derived-to-base slice
     // `FieldAccess`, the read through a `const D&&` parameter.
+    // #2938 — the fold loses the one fact the cv-less pick cannot read
+    // off the node: the source is an XVALUE of a const type, which a
+    // declared `T(const T&&)` binds better than the copy constructor.
+    // Kept beside the folded category for the pick alone.
+    const bool const_xvalue_cat = cat == InitCategory::ConstRvalue;
     if (cat == InitCategory::ConstRvalue) cat = InitCategory::Lvalue;
     const OwnTraits tr = traits_for(kind);
     // #2962 — whether this consumer COPY-initialises (explicit
@@ -1577,7 +1582,8 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
             Function* pick = pick_copy_or_move_ctor(*raw, target, src,
                                                     static_cast<int>(shape),
                                                     peeled_ref_t, cat,
-                                                    copy_init);
+                                                    copy_init,
+                                                    const_xvalue_cat);
             if (callable_select::is_deleted_function(pick)) {
                 if (tr.report_deleted_pick) {
                     report_deleted_ctor_pick(
@@ -1699,7 +1705,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     IrNodePtr built = copy_or_move_into_slot(
         raw, target, src, static_cast<int>(shape),
         /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t, cat,
-        into, tr.report_deleted_pick, copy_init);
+        into, tr.report_deleted_pick, copy_init, const_xvalue_cat);
     if (!built || built->kind == IrKind::Placeholder) {
         return OwnedValue(std::move(built), target, nullptr,
                           OwnDecision::Refused, policy, kind);
@@ -1831,7 +1837,8 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
 Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                                           const Node& src, int shape_i,
                                           TypePtr peeled_ref_t,
-                                          InitCategory cat, bool copy_init) {
+                                          InitCategory cat, bool copy_init,
+                                          bool const_xvalue_cat) {
     Class* cls = param_t->class_def;
     const ArgShape shape = static_cast<ArgShape>(shape_i);
     const bool force_copy = shape == ArgShape::AliasImage;
@@ -1928,11 +1935,27 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
             holder.end_loc = src.end_loc;
             holder.children.push_back(deep_copy(src));
             if (Function* tf = copy_init_ctor_template_only(
-                    cls, holder, &arg, src, cat)) {
+                    cls, holder, &arg, src,
+                    const_xvalue_cat ? InitCategory::ConstRvalue : cat)) {
                 picked = tf;
                 explicit_excluded = true;
             }
         }
+    }
+    // #2938 — an XVALUE of `const T` binds a declared `T(const T&&)`
+    // better than the copy constructor ([over.ics.rank]/3.2.3), but the
+    // cv-less probe above spells it as an lvalue (#648, so `T(T&&)`
+    // never binds it). Asked of the source here: the implicit-move
+    // category of a const entity (`const_xvalue_cat`, which `own_into`
+    // folded to `Lvalue` before this stage), or an expression that is
+    // an xvalue and const (`static_cast<const T&&>(a)`, `std::move(ca)`).
+    if (!force_copy && !explicit_excluded
+        && (const_xvalue_cat
+            || (cat == InitCategory::AsWritten
+                && !value_category::is_lvalue_expr_shape(src, mproof)
+                && argument_is_const(src, mproof)))) {
+        picked = prefer_const_rvalue_ctor(cls, picked,
+                                          /*allow_explicit=*/!copy_init);
     }
     // #2179 — a constructor TEMPLATE binding the source better than the
     // copy / move constructor wins here exactly as at a declared object
@@ -1973,7 +1996,8 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                           TypePtr peeled_ref_t,
                                           InitCategory cat, Variable* into,
                                           bool report_deleted_pick,
-                                          bool copy_init) {
+                                          bool copy_init,
+                                          bool const_xvalue_cat) {
     Class* cls = param_t->class_def;
     const ArgShape shape = static_cast<ArgShape>(shape_i);
     // An image is copied from whatever it is an image of: a mixed
@@ -1989,7 +2013,8 @@ IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
     // reference member vs an ordinary one). See `member_proof_of`.
     const value_category::MemberProof mproof = member_proof_of(arg.get());
     Function* ctor = pick_copy_or_move_ctor(*arg, param_t, src, shape_i,
-                                            peeled_ref_t, cat, copy_init);
+                                            peeled_ref_t, cat, copy_init,
+                                            const_xvalue_cat);
     // #1050 B5 — the declared object keeps the C8 / P2573 diagnostic the
     // ctor-call route used to emit for it: a DELETED copy/move ctor is
     // reported at the declaration. The report is one-sided by

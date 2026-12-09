@@ -1597,7 +1597,20 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
             && arg_type->kind == TypeKind::Reference
             && arg_type->ref_is_rvalue;
         if (is_rvalue_ref) {
-            return arg_is_rref ? 110 : 80;
+            // #2938 — [over.ics.rank]/3.2.6: `C&&` and `const C&&`
+            // binding the same rvalue differ only in the referent's cv,
+            // and the less qualified one is better, so `C(const C&&)`
+            // ranks below `C(C&&)` (they tied, and the tie picked no
+            // constructor at all) and still above every `const C&`
+            // binding of an rvalue (/3.2.3).
+            if (arg_is_rref) {
+                const Node* pta = pv.ast_back && !pv.ast_back->children.empty()
+                    ? pv.ast_back->children[0].get() : nullptr;
+                return pta && value_category::is_cv_qualified_type(
+                                  pta, KeywordId::Const, {})
+                    ? 105 : 110;
+            }
+            return 80;
         }
         return arg_is_rref ? 90 : 100;
     }

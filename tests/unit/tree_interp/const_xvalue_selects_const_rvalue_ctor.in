@@ -1,0 +1,80 @@
+// #2938 — an xvalue of `const M` selects `M(const M&&)` over
+// `M(const M&)` ([over.ics.rank]/3.2.3: both bind directly with the same
+// cv, and the rvalue reference wins for an rvalue), in direct-
+// initialisation, copy-initialisation and at a by-value parameter; with
+// the copy constructor deleted it is still the one selected. `M(M&&)`
+// cannot bind a const rvalue, so beside it a const xvalue keeps the
+// `const&&` / copy constructor, and a non-const xvalue takes `T(T&&)`
+// over `T(const T&&)` ([over.ics.rank]/3.2.6, the less cv-qualified
+// referent) instead of the two tying into no constructor at all.
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v + 100) {}
+    M(const M&& o) : v(o.v) {}
+};
+int g(M m) { return m.v; }
+
+struct D {
+    int v;
+    D(int x) : v(x) {}
+    D(const D&) = delete;
+    D(const D&& o) : v(o.v + 1) {}
+};
+int gd(D d) { return d.v; }
+
+struct T {
+    int v;
+    T(int x) : v(x) {}
+    T(const T& o) : v(o.v + 100) {}
+    T(T&& o) : v(o.v + 1000) {}
+    T(const T&& o) : v(o.v + 10) {}
+};
+int gt(T t) { return t.v; }
+
+struct C {     // no `const&&` constructor: a const xvalue copies
+    int v;
+    C(int x) : v(x) {}
+    C(const C& o) : v(o.v + 100) {}
+    C(C&& o) : v(o.v + 1000) {}
+};
+
+int main() {
+    const M a(42);
+    M b(static_cast<const M&&>(a));
+    if (b.v != 42) return 50;
+    M c = static_cast<const M&&>(a);
+    if (c.v != 42) return 51;
+    if (g(static_cast<const M&&>(a)) != 42) return 52;
+    M d(a);
+    if (d.v != 142) return 53;
+    M e{static_cast<const M&&>(a)};
+    if (e.v != 42) return 54;
+
+    const D cd(5);
+    D d1(static_cast<const D&&>(cd));
+    if (d1.v != 6) return 60;
+    D d2 = static_cast<const D&&>(cd);
+    if (d2.v != 6) return 61;
+    if (gd(static_cast<const D&&>(cd)) != 6) return 62;
+
+    const T ct(1);
+    T t0(1);
+    T t1(static_cast<const T&&>(ct));
+    if (t1.v != 11) return 70;
+    T t2 = static_cast<T&&>(t0);
+    if (t2.v != 1001) return 71;
+    T t3 = ct;
+    if (t3.v != 101) return 72;
+    if (gt(static_cast<const T&&>(ct)) != 11) return 73;
+    T* p = new T(static_cast<const T&&>(ct));
+    if (p->v != 11) return 74;
+    delete p;
+
+    const C cc(2);
+    C c1(static_cast<const C&&>(cc));
+    if (c1.v != 102) return 80;
+    C c2 = static_cast<const C&&>(cc);
+    if (c2.v != 102) return 81;
+    return 42;
+}

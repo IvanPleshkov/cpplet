@@ -2966,10 +2966,26 @@ private:
     // success must mean viability). Asked by `select_init_ctor` and by
     // the copy / move funnel (`pick_copy_or_move_ctor`), so a declared
     // object, a copy-initialisation and a by-value argument agree.
+    //
+    // #2938 — it also owns the non-template half of the same question
+    // for an XVALUE of `const C` (an rvalue-reference-typed argument
+    // that is const, or `first_arg_cat == ConstRvalue`): see
+    // `prefer_const_rvalue_ctor`.
     Function* prefer_same_class_ctor_template(
         Class* cls, Function* crowned, const Node& args_holder,
         const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
         InitCategory first_arg_cat = InitCategory::AsWritten);
+    // #2938 — [over.ics.rank]/3.2.3 for an xvalue of `const C`: a
+    // declared `C(const C&&)` binds it directly with the same cv as the
+    // copy constructor's `const C&` and binds an rvalue to an rvalue
+    // reference, so it is the better candidate. The callers' cv-less
+    // probe spells such an argument as an LVALUE (#648 — `C(C&&)` must
+    // not bind it), which crowns the copy constructor; this replaces a
+    // `crowned` that is the `const C&` binding (or null) by the class's
+    // own `C(const C&&)`, deleted or not — a deleted best match is the
+    // caller's diagnosis. `allow_explicit` false skips an explicit one.
+    Function* prefer_const_rvalue_ctor(Class* cls, Function* crowned,
+                                       bool allow_explicit);
     // #2962 — in a COPY-initialisation of `cls` from one argument of
     // `cls` whose only non-template candidate was `explicit` (and so is
     // none, [over.match.copy]/1), the constructor TEMPLATE the argument
@@ -4051,11 +4067,14 @@ private:
     // constructor is not DELETED ([class.prop]/1).
     // #2962 — `copy_init`: the consumer COPY-initialises (see
     // `consumer_copy_initialises`, lower_byval.cpp), so an `explicit`
-    // constructor is no candidate.
+    // constructor is no candidate. #2938 — `const_xvalue_cat`: the
+    // consumer stated `InitCategory::ConstRvalue`, which `own_into`
+    // folds to `Lvalue` before this stage.
     Function* pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
                                      const Node& src, int shape_i,
                                      TypePtr peeled_ref_t,
-                                     InitCategory cat, bool copy_init = false);
+                                     InitCategory cat, bool copy_init = false,
+                                     bool const_xvalue_cat = false);
     IrNodePtr copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
                                      const char* what,
@@ -4063,7 +4082,8 @@ private:
                                      InitCategory cat = InitCategory::AsWritten,
                                      Variable* into = nullptr,
                                      bool report_deleted_pick = false,
-                                     bool copy_init = false);
+                                     bool copy_init = false,
+                                     bool const_xvalue_cat = false);
     // `static_cast<T&&>(x)` from a forwarding pack lowers to
     // `AddrOf(VarRef x)` typed Reference; at a non-reference parameter
     // the lvalue inside is what is wanted (CB-183 / CB-175). The peel

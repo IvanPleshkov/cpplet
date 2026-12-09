@@ -5178,6 +5178,32 @@ int compare_same_class_ref(SameClassRefParam a, SameClassRefParam b,
 
 }  // namespace
 
+// #2938 — contract in lower_internal.h.
+Function* Lowerer::prefer_const_rvalue_ctor(Class* cls, Function* crowned,
+                                            bool allow_explicit) {
+    if (!cls) return crowned;
+    if (crowned) {
+        SameClassRefParam c;
+        if (!same_class_ref_param(*crowned, cls, c) || c.rvalue_ref
+            || !c.const_referent) {
+            return crowned;
+        }
+    }
+    for (Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->owning_class != cls
+            || m->is_template_instance || m->implicitly_declared
+            || (!allow_explicit && m->is_explicit)) {
+            continue;
+        }
+        SameClassRefParam p;
+        if (same_class_ref_param(*m, cls, p) && p.rvalue_ref
+            && p.const_referent) {
+            return m;
+        }
+    }
+    return crowned;
+}
+
 // #2962 — contract in lower_internal.h.
 Function* Lowerer::copy_init_ctor_template_only(
         Class* cls, const Node& args_holder, const IrNode* arg_ir,
@@ -5244,8 +5270,7 @@ Function* Lowerer::prefer_same_class_ctor_template(
         Class* cls, Function* crowned, const Node& args_holder,
         const IrNode* arg_ir, const Node& loc_src, bool allow_explicit,
         InitCategory first_arg_cat) {
-    if (!cls || !cls->ast_back || (crowned && crowned->is_template_instance)
-        || !callable_select::class_declares_ctor_template(cls)) {
+    if (!cls || !cls->ast_back || (crowned && crowned->is_template_instance)) {
         return crowned;
     }
     const Node* arg = nullptr;
@@ -5262,6 +5287,19 @@ Function* Lowerer::prefer_same_class_ctor_template(
         return crowned;
     }
     const value_category::MemberProof proof = member_proof_of(arg_ir);
+    // #2938 — an XVALUE of `const C` (`static_cast<const C&&>(a)`,
+    // `std::move(ca)`, or a caller's `ConstRvalue`): every caller's
+    // cv-less probe spells it as an lvalue (#648), which crowns the
+    // copy constructor over a declared `C(const C&&)`.
+    if (first_arg_cat == InitCategory::ConstRvalue
+        || (first_arg_cat == InitCategory::AsWritten && arg_ir->type
+            && arg_ir->type->kind == TypeKind::Reference
+            && arg_ir->type->ref_is_rvalue
+            && !value_category::is_lvalue_expr_shape(*arg, proof)
+            && argument_is_const(*arg, proof))) {
+        crowned = prefer_const_rvalue_ctor(cls, crowned, allow_explicit);
+    }
+    if (!callable_select::class_declares_ctor_template(cls)) return crowned;
     const bool arg_rvalue = init_category_is_xvalue(first_arg_cat)
         || (first_arg_cat != InitCategory::Lvalue
             && !value_category::is_lvalue_expr_shape(*arg, proof));
