@@ -214,9 +214,15 @@ public:
     const void* __active_;
 
     constexpr variant() noexcept : __active_(&__store_.head_) {}
-    constexpr variant(const variant& o) : __store_(o.__store_), __active_(nullptr) {
+    // [variant.ctor]/8 — the copy constructor is defined as deleted
+    // unless every alternative is copy-constructible: the defined one is
+    // constrained on that, and its complement is the deleted definition
+    // (#2917).
+    constexpr variant(const variant& o) requires (is_copy_constructible_v<Types> && ...)
+        : __store_(o.__store_), __active_(nullptr) {
         __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
     }
+    constexpr variant(const variant&) requires (!(is_copy_constructible_v<Types> && ...)) = delete;
     // [variant.ctor]/9 — the move constructor moves the alternative
     // (#2115: without it an rvalue variant bound the copy constructor).
     // The resident layout moves every slot, as the copy copies every

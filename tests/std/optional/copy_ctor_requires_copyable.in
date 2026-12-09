@@ -1,0 +1,57 @@
+// #2917 — [optional.ctor]/8: the copy constructor of optional<T> is
+// defined as deleted unless is_copy_constructible_v<T>; [optional.ctor]/23
+// constrains the converting constructor (and so the concrete
+// `optional(const T&)` / `optional(T&&)` pair std/ keeps in its place)
+// on is_constructible_v<T, U>. A move-only T used to give a
+// copy-constructible optional<T> and an optional<T> constructible from
+// a `const T&`. (The lvalue shapes a T&& parameter must refuse are
+// pinned separately: copy_from_lvalue_move_only, #2957.)
+
+#include <optional>
+#include <type_traits>
+#include <utility>
+
+struct MO { MO() = default; MO(MO&&) = default; MO& operator=(MO&&) = default; };
+struct CC { int v = 0; CC() = default; CC(int x) : v(x) {} };
+enum class K { a, b };
+
+int main() {
+    // Move-only T.
+    if (std::is_copy_constructible_v<std::optional<MO>>) return 50;
+    if (!std::is_move_constructible_v<std::optional<MO>>) return 51;
+    if (std::is_constructible_v<std::optional<MO>, const MO&>) return 52;
+    if (!std::is_constructible_v<std::optional<MO>, MO>) return 54;
+    if (!std::is_assignable_v<std::optional<MO>&, MO>) return 56;
+    if (std::is_copy_assignable_v<std::optional<MO>>) return 57;
+    if (!std::is_move_assignable_v<std::optional<MO>>) return 58;
+
+    // The move-only shapes still run.
+    std::optional<MO> a{MO{}};
+    std::optional<MO> b(std::move(a));
+    if (!b.has_value()) return 59;
+    std::optional<MO> c;
+    c = MO{};
+    if (!c.has_value()) return 60;
+
+    // A copyable T keeps every copy.
+    if (!std::is_copy_constructible_v<std::optional<CC>>) return 61;
+    if (!std::is_constructible_v<std::optional<CC>, const CC&>) return 62;
+    if (!std::is_assignable_v<std::optional<CC>&, const CC&>) return 63;
+    if (!std::is_copy_constructible_v<std::optional<int>>) return 64;
+    if (!std::is_constructible_v<std::optional<int>, const int&>) return 65;
+    const CC src(7);
+    std::optional<CC> d(src);
+    std::optional<CC> e(d);
+    if (!e || e->v != 7) return 66;
+    std::optional<CC> f;
+    f = src;
+    if (!f || f->v != 7) return 67;
+
+    // An enumeration T (the shape the concrete pair is kept for).
+    std::optional<K> k = K::b;
+    std::optional<K> k2(k);
+    if (!k2 || *k2 != K::b) return 68;
+    k2 = K::a;
+    if (*k2 != K::a) return 69;
+    return 42;
+}

@@ -1,0 +1,1 @@
+#2957 — the constructible / assignable trait probes let an lvalue bind a `T&&` parameter (`__is_assignable(P&, const MO&)` with `P::operator=(MO&&)` is true), so `optional(T&&)` / `operator=(T&&)` answer the lvalue shapes here (check 50).

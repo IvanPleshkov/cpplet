@@ -1,0 +1,19 @@
+// #2917 — with a move-only T, an lvalue T reaches neither the
+// constrained `optional(const T&)` (is_constructible_v<T, const T&> is
+// false) nor `optional(T&&)` / `operator=(T&&)` (an lvalue does not bind
+// an rvalue reference, [dcl.init.ref]/5.4.4), so optional<T> is not
+// constructible from `MO&`, and an `optional<MO>&` is not assignable
+// from a `const MO&` ([optional.assign]/18).
+
+#include <optional>
+#include <type_traits>
+
+struct MO { MO() = default; MO(MO&&) = default; MO& operator=(MO&&) = default; };
+
+int main() {
+    if (std::is_constructible_v<std::optional<MO>, MO&>) return 50;
+    if (std::is_assignable_v<std::optional<MO>&, const MO&>) return 51;
+    if (std::is_assignable_v<std::optional<MO>&, MO&>) return 52;
+    if (!std::is_assignable_v<std::optional<MO>&, MO>) return 53;
+    return 42;
+}

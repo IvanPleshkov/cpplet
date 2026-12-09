@@ -3,9 +3,9 @@
 // an explicit constructor cannot perform, so FUN(X) is not considered;
 // FUN(std::string) has no conversion from int. No FUN is viable and the
 // converting constructor does not take part ([variant.ctor]/14): the
-// program is ill-formed (clang and gcc reject it). cpplet refuses the
-// initialisation loudly when it is reached (#1977 is the compile-time
-// diagnostic).
+// program is ill-formed (clang and gcc reject it). cpplet rejects it at
+// compile time: no constructor is viable, and the constrained copy
+// constructor pair (#2917) names the constraint failure.
 #include <string>
 #include <variant>
 struct X { X() = default; explicit X(int) {} };

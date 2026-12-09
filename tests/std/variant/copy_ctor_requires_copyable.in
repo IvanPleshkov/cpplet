@@ -1,0 +1,37 @@
+// #2917 — [variant.ctor]/8: the copy constructor of variant<Types...> is
+// defined as deleted unless is_copy_constructible_v<T_i> holds for every
+// alternative. A move-only alternative used to give a copy-constructible
+// variant whose copy ran.
+
+#include <variant>
+#include <type_traits>
+#include <utility>
+
+struct MO { MO() = default; MO(MO&&) = default; MO& operator=(MO&&) = default; };
+struct CC { int v = 0; CC() = default; CC(int x) : v(x) {} };
+
+int main() {
+    if (std::is_copy_constructible_v<std::variant<int, MO>>) return 50;
+    if (std::is_copy_constructible_v<std::variant<MO, int>>) return 51;
+    if (!std::is_move_constructible_v<std::variant<int, MO>>) return 52;
+    if (std::is_copy_assignable_v<std::variant<int, MO>>) return 53;
+    if (!std::is_move_assignable_v<std::variant<int, MO>>) return 54;
+
+    // A copyable alternative set keeps its copy.
+    if (!std::is_copy_constructible_v<std::variant<int, CC>>) return 55;
+    if (!std::is_copy_assignable_v<std::variant<int, CC>>) return 56;
+
+    // The move-only shapes run.
+    std::variant<int, MO> a(MO{});
+    std::variant<int, MO> b(std::move(a));
+    if (b.index() != 1) return 57;
+
+    // The copy runs and keeps the active alternative.
+    std::variant<int, CC> c(CC(5));
+    std::variant<int, CC> d(c);
+    if (d.index() != 1 || std::get<1>(d).v != 5) return 58;
+    std::variant<int, CC> e(3);
+    std::variant<int, CC> f(e);
+    if (f.index() != 0 || std::get<0>(f) != 3) return 59;
+    return 42;
+}

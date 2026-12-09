@@ -54,7 +54,12 @@ public:
 
     constexpr optional() noexcept : has_value_(false), storage_() {}
     constexpr optional(nullopt_t) noexcept : has_value_(false), storage_() {}
-    constexpr optional(const optional& other) : has_value_(other.has_value_), storage_(other.storage_) {}
+    // [optional.ctor]/8 — the copy constructor is defined as deleted
+    // unless T is copy-constructible: the defined one is constrained on
+    // that, and its complement is the deleted definition (#2917).
+    constexpr optional(const optional& other) requires (is_copy_constructible_v<T>)
+        : has_value_(other.has_value_), storage_(other.storage_) {}
+    constexpr optional(const optional&) requires (!is_copy_constructible_v<T>) = delete;
     constexpr optional(optional&& other) noexcept : has_value_(other.has_value_), storage_(static_cast<T&&>(other.storage_)) {}
     // [optional.ctor]/23-25: direct-non-list-initialises the contained
     // value from std::forward<U>(v); explicit iff U does not convert to
@@ -72,9 +77,15 @@ public:
     // `optional<K>` from a K fails the constraint (#2546;
     // tests/unit/tree_interp/template_condition_declaration,
     // tests/unit/program/auto_optional_enum_merged). Drop the pair and the
-    // `!is_same_v<…, T>` clause when both close.
-    constexpr optional(const T& v) : has_value_(true), storage_(v) {}
-    constexpr optional(T&& v) : has_value_(true), storage_(static_cast<T&&>(v)) {}
+    // `!is_same_v<…, T>` clause when both close. The pair carries the
+    // template's own constraint, is_constructible_v<T, U> for U = const T&
+    // and U = T ([optional.ctor]/23): unconstrained, a move-only T made
+    // optional<T> constructible from a `const T&` (#2917). The `T&& v`
+    // clause is unparenthesised (#2901).
+    constexpr optional(const T& v) requires (is_constructible_v<T, const T&>)
+        : has_value_(true), storage_(v) {}
+    constexpr optional(T&& v) requires is_constructible_v<T, T>
+        : has_value_(true), storage_(static_cast<T&&>(v)) {}
     template<class U = T>
         requires (is_constructible_v<T, U>
                   && !is_same_v<remove_cvref_t<U>, T>
