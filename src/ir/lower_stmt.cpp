@@ -5444,6 +5444,29 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                                          /*dst_decl=*/&n);
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
+            // #2934 — a reference to a SCALAR initialised from a class
+            // object binds to what the class's conversion function
+            // yields ([dcl.init.ref]/5.1.2: the lvalue `operator const
+            // int&()` returns; /5.3.2: the materialised result of
+            // `operator int()`), never to the object itself — the
+            // argument funnel's #2160 step (`pass_arg`), here at a
+            // declaration. Before it `const int& r = c;` aliased `c`
+            // read as an `int`, so a volatile or const source with no
+            // viable function was never refused either.
+            if (is_ref && init && init->type && v_ptr->type->pointee
+                && is_scalar_kind(v_ptr->type->pointee)) {
+                TypePtr it = init->type;
+                if (it->kind == TypeKind::Reference && it->pointee) {
+                    it = it->pointee;
+                }
+                if (it->kind == TypeKind::Struct && it->class_def) {
+                    init = apply_user_conversion(std::move(init),
+                                                 v_ptr->type->pointee, n,
+                                                 vd_ctx,
+                                                 n.children[2].get(),
+                                                 /*dst_decl=*/nullptr);
+                }
+            }
             // #649 — copy-init from a class PRVALUE of an unrelated
             // class (`B b = A(41);`). `apply_user_conversion` above
             // only covers the source-side direction (a conversion

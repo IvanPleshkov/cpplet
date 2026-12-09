@@ -5493,7 +5493,8 @@ private:
     // `convert_class_operands_for_builtin` documents it.
     static TypePtr pick_builtin_operand_conversion(
             Class* cls, TypePtr other, bool allow_explicit = true,
-            Function** blocked = nullptr, bool src_const = false) {
+            Function** blocked = nullptr, bool src_const = false,
+            bool src_volatile = false, Function** cv_blocked = nullptr) {
         if (!cls) return nullptr;
         // #1685 — the rule is `builtin_operand_conversion::pick`, the
         // ONE implementation the type side (`infer_type`'s built-in
@@ -5509,6 +5510,18 @@ private:
             if (!m) return nullptr;
             if (!is_conversion_op(m)) return nullptr;
             if (!viable_on_object(m, src_const)) return nullptr;
+            // #2934 — a volatile source binds no implicit object
+            // parameter of a function that is not volatile-qualified
+            // ([over.match.funcs]/4-5); the first one skipped for it
+            // is what the caller reports.
+            if (src_volatile
+                && !(m->ast_back && m->ast_back->is_volatile_method)) {
+                if (cv_blocked && !*cv_blocked
+                    && is_scalar_kind(m->return_type)) {
+                    *cv_blocked = m;
+                }
+                return nullptr;
+            }
             return is_scalar_kind(m->return_type) ? m->return_type
                                                   : nullptr;
         };
@@ -5592,15 +5605,22 @@ private:
     // That program is ill-formed ([over.match.funcs]/5); returning the
     // operand unchanged would leave a bitwise image of the source in a
     // `what` slot (or bind the reference to the source itself).
+    // `qual` names the qualifier the source carries and `blocked`
+    // lacks: "const", or "volatile" (#2934).
     void report_cv_blocked_conversion(const Node& src, const Class* cls,
-                                      const Function* blocked) {
+                                      const Function* blocked,
+                                      const char* qual = "const") {
         if (!blocked || deleted_call_reported_.count(NodeKey{&src})) return;
         deleted_call_reported_.insert(NodeKey{&src});
-        std::string msg = "no viable conversion from a const '";
+        std::string msg = "no viable conversion from a ";
+        msg += qual;
+        msg += " '";
         msg.append(cls->name.data(), cls->name.size());
         msg += "': conversion function '";
         msg.append(blocked->name.data(), blocked->name.size());
-        msg += "' is not const-qualified";
+        msg += "' is not ";
+        msg += qual;
+        msg += "-qualified";
         report_lowering_error(diag_loc(src), std::move(msg));
     }
 
@@ -5747,18 +5767,28 @@ private:
     // TEMPLATE of the class or a base deduced for `dst` ([temp.deduct.
     // conv]), instantiated only when no non-template function yields
     // `dst` exactly (the one shape where a template can still win).
+    // #2934 — is the source expression `e` a VOLATILE glvalue (its
+    // inferred type is `volatile`-qualified)? Unknown reads false, so a
+    // miss keeps the accepting behaviour, never rejects.
+    bool source_is_volatile(const Node& e) {
+        NodePtr t = infer_type(e, st_, current_scope_, &reg_);
+        return t && value_category::is_cv_qualified_type(
+            t.get(), KeywordId::Volatile, {});
+    }
     callable_select::ScalarConversionPick pick_class_scalar_conversion(
             Class* cls, const TypePtr& dst, bool allow_explicit,
             bool src_const, int src_category, const Node* dst_decl,
-            const Node& src) {
+            const Node& src, const Node* operand = nullptr,
+            bool ignore_volatile = false) {
         callable_select::ScalarConversionQuery q(module_->target.info);
         q.cls = cls;
         q.dst = dst;
         q.allow_explicit = allow_explicit;
         q.src_const = src_const;
-        NodePtr source_type = infer_type(src, st_, current_scope_, &reg_);
-        q.src_volatile = source_type && value_category::is_cv_qualified_type(
-            source_type.get(), KeywordId::Volatile, {});
+        // #2934 — the volatility is the SOURCE expression's: `operand`
+        // when `src` is not it (a VarDecl's declarator, `int i = vc;`).
+        q.src_volatile = !ignore_volatile
+            && source_is_volatile(operand ? *operand : src);
         q.src_category = src_category;
         const Node* dst_bt = declared_scalar_builtin(dst_decl, dst);
         if (dst_bt) {
@@ -5975,7 +6005,7 @@ private:
             const callable_select::ScalarConversionPick p =
                 pick_class_scalar_conversion(cls, dst, allow_explicit,
                                              src_const, src_category,
-                                             dst_decl, src);
+                                             dst_decl, src, operand);
             if (p.fn) {
                 op_fn = p.fn;
             } else if (p.unproven) {
@@ -6013,9 +6043,30 @@ private:
                                                      allow_explicit,
                                                      /*src_const=*/false,
                                                      src_category,
-                                                     dst_decl, src);
+                                                     dst_decl, src, operand);
                     if (Function* cvb = pc.fn ? pc.fn : pc.first) {
                         report_cv_blocked_conversion(src, cls, cvb);
+                        return expr;
+                    }
+                }
+                // #2934 — likewise a VOLATILE source whose only fitting
+                // conversion functions are not volatile-qualified: the
+                // implicit object parameter `const C&` cannot bind a
+                // `volatile C` lvalue ([over.match.funcs]/4-5,
+                // [dcl.init.ref]/5).
+                {
+                    const callable_select::ScalarConversionPick pv =
+                        pick_class_scalar_conversion(cls, dst,
+                                                     allow_explicit,
+                                                     src_const,
+                                                     src_category,
+                                                     dst_decl, src, operand,
+                                                     /*ignore_volatile=*/true);
+                    Function* vb = pv.fn ? pv.fn : pv.first;
+                    if (vb && !(vb->ast_back && vb->ast_back->is_volatile_method)
+                        && source_is_volatile(operand ? *operand : src)) {
+                        report_cv_blocked_conversion(src, cls, vb,
+                                                     "volatile");
                         return expr;
                     }
                 }
@@ -6028,7 +6079,7 @@ private:
                                                      allow_explicit,
                                                      src_const,
                                                      3 - src_category,
-                                                     dst_decl, src);
+                                                     dst_decl, src, operand);
                     Function* rb = pr.fn ? pr.fn : pr.first;
                     if (rb && rb->ref_qualifier != Function::RefQualifier::None
                         && !deleted_call_reported_.count(NodeKey{&src})) {
@@ -6050,7 +6101,7 @@ private:
                         pick_class_scalar_conversion(cls, dst,
                                                      /*allow_explicit=*/true,
                                                      src_const, src_category,
-                                                     dst_decl, src);
+                                                     dst_decl, src, operand);
                     Function* blocked = pe.fn ? pe.fn : pe.first;
                     if (blocked && blocked->is_explicit
                         && !deleted_call_reported_.count(NodeKey{&src})) {
@@ -6360,10 +6411,21 @@ private:
             }
             const bool allow_explicit = contextual || !is_arithmetic_kind(other);
             Function* blocked = nullptr;
+            // #2934 — the operand's volatility, read against its own AST.
+            const bool src_volatile =
+                idx < src.children.size() && src.children[idx]
+                && source_is_volatile(*src.children[idx]);
+            Function* volatile_blocked = nullptr;
             TypePtr dst = pick_builtin_operand_conversion(
-                self->class_def, other, allow_explicit, &blocked);
+                self->class_def, other, allow_explicit, &blocked,
+                /*src_const=*/false, src_volatile, &volatile_blocked);
             if (!dst) {
-                if (blocked) {
+                if (volatile_blocked && !blocked) {
+                    report_cv_blocked_conversion(*src.children[idx],
+                                                 self->class_def,
+                                                 volatile_blocked,
+                                                 "volatile");
+                } else if (blocked) {
                     std::string msg = "no implicit conversion from '";
                     msg.append(self->class_def->name.data(),
                                self->class_def->name.size());

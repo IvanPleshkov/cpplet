@@ -1,0 +1,4 @@
+<unknown>:11:5: error: no viable conversion from a volatile 'C': conversion function 'operator const int&' is not volatile-qualified
+<unknown>:12:15: error: no viable conversion from a volatile 'C': conversion function 'operator const int&' is not volatile-qualified
+<unknown>:13:5: error: no viable conversion from a volatile 'C': conversion function 'operator const int&' is not volatile-qualified
+<unknown>:14:13: error: no viable conversion from a volatile 'V': conversion function 'operator int' is not volatile-qualified

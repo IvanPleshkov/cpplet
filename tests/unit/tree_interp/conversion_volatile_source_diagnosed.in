@@ -1,0 +1,16 @@
+// #2934 — [over.match.funcs]/4-5, [dcl.init.ref]/5: the implicit object
+// parameter of `operator T() const` is `const C&`, which cannot bind a
+// `volatile C` lvalue, so with no other candidate each conversion below
+// is ill-formed (clang: "no viable conversion from 'volatile C'").
+struct C { int v = 7; operator const int&() const { return v; } };
+struct V { int v = 5; operator int() const { return v; } };
+int f(const int& x) { return x; }
+int main() {
+    volatile C vc;
+    volatile V vv;
+    const int& r = vc;             // [x] reference binding
+    int a = f(vc);                 // [x] argument
+    int i = vc;                    // [x] copy-initialisation
+    int s = vv + 1;                // [x] built-in operand
+    return r + a + i + s == 33 ? 50 : 51;
+}

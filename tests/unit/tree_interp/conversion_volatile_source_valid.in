@@ -1,0 +1,31 @@
+// #2934 — the VALID shapes beside conversion_volatile_source_diagnosed:
+// a `volatile`-qualified conversion function converts a volatile source
+// at every route, a non-volatile source uses a const one, and a
+// reference to a scalar binds to what the conversion function yields —
+// not to the class object (`const int& r = c;` read `c.pad` before).
+struct C { int pad = 1; int v = 7; operator const int&() const { return v; } };
+struct P { int pad = 2; int v = 9; operator int() const { return v; } };
+struct V { int pad = 3; int v = 5; operator int() const volatile { return v; } };
+int f(const int& x) { return x; }
+int main() {
+    C c;
+    const int& rc = c;
+    if (rc != 7) return 50;
+    P p;
+    const int& rp = p;
+    if (rp != 9) return 51;
+    if (f(c) != 7 || f(p) != 9) return 52;
+    int ic = c;
+    if (ic != 7) return 53;
+    volatile V vv;
+    const int& rv = vv;
+    if (rv != 5) return 54;
+    if (f(vv) != 5) return 55;
+    int iv = vv;
+    if (iv != 5) return 56;
+    if (vv + 1 != 6) return 57;
+    const volatile V cvv;
+    int icv = cvv;
+    if (icv != 5) return 58;
+    return 42;
+}
