@@ -112,9 +112,9 @@ public:
         requires (!(is_copy_constructible_v<T> && is_copy_assignable_v<T>)) = delete;
     // [optional.assign]/13 — the move assignment takes part in overload
     // resolution only when T is move-constructible and move-assignable.
-    // Spelled `optional<T>&&`: a bare `optional&& other` before a
-    // parenthesised requires-clause drops the whole member (#2901).
-    constexpr optional& operator=(optional<T>&& other) noexcept
+    // Its exception specification is unconditional here; the standard's is
+    // is_nothrow_move_assignable_v<T> && is_nothrow_move_constructible_v<T>.
+    constexpr optional& operator=(optional&& other) noexcept
         requires (is_move_constructible_v<T> && is_move_assignable_v<T>)
     {
         has_value_ = other.has_value_;
@@ -131,10 +131,10 @@ public:
         storage_ = v;
         return *this;
     }
-    // The clause is unparenthesised: `T&& v` before a parenthesised one
-    // drops the whole member (#2901).
+    // U = T moves v into the storage, which is always alive here (T is
+    // default-constructible in this implementation, see the header note).
     constexpr optional& operator=(T&& v)
-        requires is_constructible_v<T, T> && is_assignable_v<T&, T>
+        requires (is_constructible_v<T, T> && is_assignable_v<T&, T>)
     {
         has_value_ = true;
         storage_ = static_cast<T&&>(v);

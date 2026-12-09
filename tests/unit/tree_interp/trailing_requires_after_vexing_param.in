@@ -1,0 +1,68 @@
+// #2901 — a member function whose ONE parameter is spelled `Name&& p` /
+// `Name& p` / `Name* p`, or whose exception specification is
+// `noexcept(expr)`, followed by a PARENTHESISED trailing requires-clause,
+// used to fold as a requires-expression: `(constraint) { body }` read as
+// a requirement-parameter-list plus a requirement body, and the member
+// was silently dropped. A dropped constrained move assignment made an
+// rvalue assignment run the copy assignment instead.
+template <class T> struct O {
+    int f(O&& a) requires (sizeof(T) > 0) { return 1; }
+    int g(T&& a) requires (sizeof(T) > 0) { return a; }
+    int h(O& a) requires (sizeof(T) > 0) { return 3; }
+    int m(O* a) requires (sizeof(T) > 0) { return a ? 4 : 0; }
+    int k(int a) noexcept(true) requires (sizeof(T) > 0) { return a; }
+    int n(int a) noexcept(sizeof(T) > 0) requires (sizeof(T) > 0) { return a + 1; }
+    // Constrained out: never a candidate, the unconstrained one is picked.
+    int pick(O&& a) requires (sizeof(T) > 100) { return 60; }
+    int pick(const O& a) { return 5; }
+    // The spellings that already folded stay as they were.
+    int u(O&& a) requires true { return 7; }
+    int w(int&& a) requires (sizeof(T) > 0) { return a; }
+    int x(const O& a) requires (sizeof(T) > 0) { return 8; }
+    // A requires-expression in the clause is still one.
+    int r(O&& a) requires requires (T t) { t + 1; } { return 9; }
+};
+
+template <class T> struct W {
+    int via = 0;
+    W() = default;
+    W(const W&) = default;
+    W& operator=(const W&) { via = 1; return *this; }
+    W& operator=(W&& o) requires (sizeof(T) > 0) { via = 2; return *this; }
+};
+
+template <class T> struct V {
+    int via = 0;
+    V() = default;
+    V& operator=(const V&) { via = 1; return *this; }
+    V& operator=(V&& o) noexcept requires (sizeof(T) > 0) { via = 3; return *this; }
+};
+
+template <class T> int free_g(T v) noexcept(true) requires (sizeof(T) > 0) {
+    return static_cast<int>(v) + 1;
+}
+
+int main() {
+    O<int> o, p;
+    if (o.f(static_cast<O<int>&&>(p)) != 1) return 50;
+    if (o.g(10) != 10) return 51;
+    if (o.h(p) != 3) return 52;
+    if (o.m(&p) != 4) return 53;
+    if (o.k(11) != 11) return 54;
+    if (o.n(11) != 12) return 55;
+    if (o.pick(static_cast<O<int>&&>(p)) != 5) return 56;
+    if (o.u(static_cast<O<int>&&>(p)) != 7) return 57;
+    if (o.w(13) != 13) return 58;
+    if (o.x(p) != 8) return 59;
+    if (o.r(static_cast<O<int>&&>(p)) != 9) return 60;
+    W<int> a, b;
+    a = static_cast<W<int>&&>(b);
+    if (a.via != 2) return 61;
+    a = b;
+    if (a.via != 1) return 62;
+    V<int> c, d;
+    c = static_cast<V<int>&&>(d);
+    if (c.via != 3) return 63;
+    if (free_g(41) != 42) return 64;
+    return 42;
+}

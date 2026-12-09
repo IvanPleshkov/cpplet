@@ -13795,11 +13795,7 @@
                 (ParamList
                   (ParamDecl
                     (ReferenceType
-                      (TemplateId
-                        (NameRef pair)
-                        (TemplateArgList
-                          (NameRef T1)
-                          (NameRef T2))))
+                      (NameRef pair))
                     (NameRef p)))
                 (Block
                   (ExprStmt

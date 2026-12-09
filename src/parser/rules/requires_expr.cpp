@@ -38,10 +38,37 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 trailing_clause_context = true;
                 break;
             }
+            // #2901 — a ONE-parameter list spelled `Name&& p` /
+            // `Name& p` / `Name* p` is still `ParenExpr(BinaryOp(&&|&|*,
+            // Name, p))` here: `reference-type` / `pointer-type` cannot
+            // tell it from an operator without a comma to its right,
+            // and the declaration rules decode it only when they fold
+            // the whole member — after this rule, which outranks them.
+            // Right after a declarator-id it is that parameter list: no
+            // expression puts a parenthesised operand between a name
+            // and `requires`. Read as a noexcept argument instead, the
+            // walk went on to the name and stopped, and
+            // `int f(O&& a) requires (C) { … }` became a
+            // requires-expression swallowing the function body.
+            if (is_vexing_param_paren_expr(b)) {
+                const Node* id = peek(p, i, back - 1);
+                if (id
+                    && (id->kind == NodeKind::NameRef
+                         || id->kind == NodeKind::QualifiedName
+                         || id->kind == NodeKind::OperatorName
+                         || id->kind == NodeKind::TemplateId)) {
+                    trailing_clause_context = true;
+                    break;
+                }
+            }
             const bool tail_piece =
                 is_kw(b, KeywordId::Const)
                 || is_kw(b, KeywordId::Volatile)
                 || is_kw(b, KeywordId::Noexcept)
+                // `noexcept(e)` the noexcept-operator rule folded
+                // before the declarator rules claimed it as an
+                // exception specification (#2901).
+                || b->kind == NodeKind::NoexceptExpr
                 || is_punct(b, PunctuatorId::Amp)
                 || is_punct(b, PunctuatorId::LogicalAnd)
                 || is_punct(b, PunctuatorId::Arrow)

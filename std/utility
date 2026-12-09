@@ -192,8 +192,8 @@ struct pair {
     // copy assignment is "defined as deleted unless" both members are
     // copy-assignable (the constrained one plus its deleted complement,
     // as std/optional spells it); the move assignment takes part only
-    // when both are move-assignable. `pair<T1, T2>&&`, not `pair&&`:
-    // #2901 drops a bare `pair&& p` before a parenthesised requires-clause.
+    // when both are move-assignable; `pair` in their parameters is the
+    // injected-class-name, `pair<T1, T2>` ([temp.local]/1).
     constexpr pair& operator=(const pair& p)
         requires (is_copy_assignable_v<T1> && is_copy_assignable_v<T2>)
     {
@@ -203,7 +203,7 @@ struct pair {
     }
     constexpr pair& operator=(const pair&)
         requires (!(is_copy_assignable_v<T1> && is_copy_assignable_v<T2>)) = delete;
-    constexpr pair& operator=(pair<T1, T2>&& p)
+    constexpr pair& operator=(pair&& p)
         requires (is_move_assignable_v<T1> && is_move_assignable_v<T2>)
     {
         first = static_cast<T1&&>(p.first);
