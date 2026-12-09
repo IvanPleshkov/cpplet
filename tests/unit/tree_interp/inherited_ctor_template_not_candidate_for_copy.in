@@ -1,0 +1,51 @@
+// #2953 — [over.match.funcs]/9: a constructor inherited through
+// `using CB::CB;` whose first parameter is a reference to a class
+// reference-related to D — here `template<class T> CB(T&&)` deduced for
+// a D argument — is no candidate when a D is initialised from one D, so
+// D's own copy / move constructor runs and the template's body is never
+// instantiated for D ([temp.inst]/11; the static_asserts would fire).
+// Covered for the issue's two declarations and for copy-init, braces,
+// new, a by-value argument, a functional cast, and a D2 whose copy and
+// move constructors are user-declared; `D g(5)` still inherits the
+// template.
+struct D;
+struct D2;
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T; };
+int tm = 0, cp = 0, mv = 0;
+struct CB { int m = 0; CB() = default;
+    template<class T> CB(T&&) {
+        static_assert(!__is_same(typename rr<T>::type, D), "CB(T&&) instantiated for D");
+        static_assert(!__is_same(typename rr<T>::type, D2), "CB(T&&) instantiated for D2");
+        ++tm; } };
+struct D : CB { int k = 0; using CB::CB; D() = default; };
+struct D2 : CB { int k = 0; using CB::CB; D2() = default;
+    D2(const D2& o) : CB(static_cast<const CB&>(o)), k(o.k) { ++cp; }
+    D2(D2&& o) : CB(static_cast<CB&&>(o)), k(o.k) { ++mv; } };
+int take(D x) { return x.k; }
+int take2(D2 x) { return x.k; }
+int main() {
+    D d; d.m = 5; d.k = 9;
+    D e0(d);                        // D's implicit copy constructor
+    D f0(static_cast<D&&>(d));      // D's implicit move constructor
+    if (tm != 0) return 50;
+    if (e0.m != 5 || e0.k != 9 || f0.k != 9) return 51;
+    D e = d;
+    if (tm != 0 || e.k != 9 || e.m != 5) return 52;
+    D f{d};
+    if (tm != 0 || f.k != 9) return 53;
+    D* p = new D(d);
+    if (tm != 0 || p->k != 9) return 54;
+    delete p;
+    if (take(d) != 9 || tm != 0) return 55;
+    if (D(d).k != 9 || tm != 0) return 56;
+    D2 a; a.k = 7;
+    D2 b(a);
+    if (tm != 0 || cp != 1 || b.k != 7) return 57;
+    D2 c(static_cast<D2&&>(a));
+    if (tm != 0 || mv != 1 || c.k != 7) return 58;
+    if (take2(a) != 7 || cp != 2 || tm != 0) return 59;
+    D g(5);
+    if (tm != 1) return 60;
+    return 42;
+}
