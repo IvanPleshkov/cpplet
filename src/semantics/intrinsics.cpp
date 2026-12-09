@@ -213,6 +213,11 @@ const Declaration* resolve_type_name(const Node& name,
                                       Scope* from_scope) {
     if (name.resolved_decl) return name.resolved_decl;
     if (name.is_dependent) return nullptr;
+    // #2898 — `G<long>::E`: ordinary lookup cannot walk a template-id
+    // component; the member is the materialised instance's.
+    if (qualified_name_has_template_id(name)) {
+        return qualified_member_type_decl(name, st, from_scope);
+    }
 
     std::vector<std::string_view> path;
     if (name.kind == NodeKind::NameRef) {
@@ -5210,6 +5215,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // in this pipeline pass yet. Its absent constructor set is unknown.
         if ((from->kind == NodeKind::TemplateId && !fd)
             || (to->kind == NodeKind::TemplateId && !td)) return nullptr;
+        // #2898 — likewise a member of a specialisation (`G<long>::E`),
+        // which only the materialised instance holds.
+        if (qualified_name_head_unmaterialized(*from, st, scope)
+            || qualified_name_head_unmaterialized(*to, st, scope)) {
+            return nullptr;
+        }
         auto user_conversion = [&]() -> NodePtr {
             bool undecided = false;
             const Declaration* selected = nullptr;

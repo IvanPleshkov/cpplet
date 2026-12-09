@@ -3079,6 +3079,34 @@ constexpr int kSubRefBindInvalid = 100;
 
 }  // namespace
 
+// #2898 — overload.h: the TemplateId-headed member-type lookup for the
+// trait readers outside this file.
+bool qualified_name_has_template_id(const Node& name) {
+    if (name.kind != NodeKind::QualifiedName) return false;
+    for (const auto& c : name.children) {
+        if (c && c->kind == NodeKind::TemplateId) return true;
+    }
+    return false;
+}
+
+const Declaration* qualified_member_type_decl(const Node& qname,
+                                              SymbolTable& st,
+                                              const Scope* scope) {
+    return resolve_qname_member(qname, st, scope);
+}
+
+bool qualified_name_head_unmaterialized(const Node& name, SymbolTable& st,
+                                        const Scope* scope) {
+    if (name.kind != NodeKind::QualifiedName || name.is_dependent
+        || name.children.size() < 2) {
+        return false;
+    }
+    const Node* head = name.children[name.children.size() - 2].get();
+    return head && head->kind == NodeKind::TemplateId && !head->is_dependent
+        && !class_decl_for_type(*head, st, scope ? scope : &st.root(),
+                                st.instance_registry());
+}
+
 namespace refbind {
 
 namespace {
@@ -14651,6 +14679,14 @@ static const Declaration* enum_decl_of_type_node(const Node* probe,
         const Declaration* found = nullptr;
         if (probe->resolved_decl && probe->resolved_decl->ast_node) {
             found = probe->resolved_decl;
+        } else if (qualified_name_has_template_id(*probe)) {
+            // #2898 — `G<long>::E`: a member of a specialisation is
+            // looked up in the materialised instance, whose copy of the
+            // enumeration carries the substituted underlying type
+            // (`enum E : T` of `H<long>`); ordinary lookup cannot walk a
+            // template-id component.
+            found = resolve_qname_member(*probe, st, scope);
+            if (!found || !found->ast_node) return nullptr;
         } else {
             std::vector<std::string_view> path;
             if (probe->kind == NodeKind::NameRef) {
@@ -19799,6 +19835,11 @@ const Declaration* probe_resolve_class_decl(const Node& name_node,
         && target->resolved_decl->kind == DeclKind::Type) {
         return target->resolved_decl;
     }
+    // #2898 — `G<int>::E`: the member of the materialised instance.
+    if (qualified_name_has_template_id(*target)) {
+        const Declaration* d = resolve_qname_member(*target, st, scope);
+        return d && d->kind == DeclKind::Type ? d : nullptr;
+    }
     std::vector<std::string_view> path;
     if (target->kind == NodeKind::NameRef) {
         path.push_back(target->text);
@@ -23369,6 +23410,13 @@ bool can_construct_type(const Node& target_type,
     if (undecided) {
         auto unmaterialized = [&](const Node* type) {
             type = unwrap_type_for_probe(type);
+            // #2898 — a member of a specialisation (`G<int>::E`) is read
+            // from the materialised instance; before it exists the name
+            // resolves to nothing, or to the primary's member, which
+            // two specialisations share.
+            if (type && qualified_name_head_unmaterialized(*type, st, scope)) {
+                return true;
+            }
             return type && type->kind == NodeKind::TemplateId
                 && !class_decl_for_type(*type, st, scope ? scope : &st.root(), st.instance_registry());
         };

@@ -559,6 +559,21 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
 std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
         SymbolTable& st, const InstanceRegistry* registry);
 
+// The member a `Cls<args>::member` (or `ns::Cls::member`) type name
+// names, looked up in the head's MATERIALISED instance: a nested class,
+// enumeration or member alias. Null when the instance is not
+// materialised or holds no such type member. `qualified_name_has_
+// template_id` says when ordinary lookup cannot walk the name (#2898);
+// `qualified_name_head_unmaterialized`, when the name's head is a
+// concrete template-id whose instance does not exist YET (a trait fold
+// before instantiate_all must wait for it, not answer).
+const Declaration* qualified_member_type_decl(const Node& qname,
+                                              SymbolTable& st,
+                                              const Scope* scope);
+bool qualified_name_has_template_id(const Node& name);
+bool qualified_name_head_unmaterialized(const Node& name, SymbolTable& st,
+                                        const Scope* scope);
+
 // `class_decl_for_type`, and when that answers nothing or a class
 // template's primary, the same question over the type with its
 // alias-template ids and instance member aliases reduced

@@ -1,0 +1,32 @@
+// #2898 — an enumeration declared in a class template specialisation
+// (`G<long>::E`) is an enumeration to the trait probes: an unscoped one
+// converts to every arithmetic type ([conv.prom]/3-4, [conv.integral]/1)
+// and `E t(e);` is a copy. The type name's head is a template-id, which
+// the enumeration reader could not walk, so the conversion was
+// incompatible and the copy was not a copy.
+template<class T> struct G { enum E { ea, eb }; };
+template<class T> struct H { enum E : T { ea, eb }; };
+template<class T> struct S { enum class E { ea }; };
+struct K { enum E { ea, eb }; };
+
+int main() {
+    if (!__is_convertible(K::E, long)) return 50;              // control
+    if (!__is_convertible(G<long>::E, long)) return 51;
+    if (!__is_convertible(H<long>::E, long)) return 52;
+    if (!__is_convertible(G<int>::E, double)) return 53;
+    if (!__is_convertible(H<unsigned char>::E, int)) return 54;
+    if (!__is_constructible(G<int>::E, G<int>::E)) return 55;
+    if (__is_constructible(G<int>::E, G<long>::E)) return 56;   // two enumerations
+    if (!__is_constructible(long, G<int>::E)) return 57;
+    if (!__is_constructible(G<int>::E)) return 58;
+    if (__is_constructible(G<int>::E, int)) return 59;          // no int -> enum
+    if (__is_convertible(int, G<int>::E)) return 60;
+    // A scoped enumeration converts to nothing.
+    if (__is_convertible(S<int>::E, int)) return 61;
+    if (__is_constructible(int, S<int>::E)) return 62;
+    if (!__is_constructible(S<int>::E, S<int>::E)) return 63;
+    // Ordinary calls were already right.
+    G<long>::E e = G<long>::eb;
+    long l = e;
+    return l == 1 ? 42 : 64;
+}
