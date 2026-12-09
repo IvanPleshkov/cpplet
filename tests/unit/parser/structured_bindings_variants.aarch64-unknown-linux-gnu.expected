@@ -1948,9 +1948,9 @@
             (TemplateId
               (NameRef bool_constant)
               (TemplateArgList
-                (TemplateId
-                  (NameRef is_convertible_v)
-                  (TemplateArgList
+                (CallExpr
+                  (NameRef __is_nothrow_convertible)
+                  (ArgList
                     (NameRef From)
                     (NameRef To))))))
           (ClassBody struct)))

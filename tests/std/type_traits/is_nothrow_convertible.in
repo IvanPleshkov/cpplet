@@ -1,0 +1,55 @@
+// #2923 — [meta.rel]: is_nothrow_convertible<From, To> is
+// is_convertible<From, To> AND the conversion is known not to throw. It
+// read is_convertible alone, so a conversion through a potentially-
+// throwing converting constructor or conversion function was "nothrow".
+
+#include <type_traits>
+
+struct T { T(int) {} };                                   // throwing converting ctor
+struct N { N(int) noexcept {} };                          // non-throwing one
+struct C { operator int() const { return 1; } };          // throwing conversion function
+struct CN { operator int() const noexcept { return 1; } };
+struct E { explicit E(int) noexcept {} };                 // not convertible at all
+struct Cp { Cp() = default; Cp(const Cp&) {} };           // throwing copy constructor
+struct Cn { Cn() = default; Cn(const Cn&) noexcept {} };
+struct B {};
+struct D : B {};
+struct Tgt {};
+struct SrcT { operator Tgt() const { return Tgt{}; } };
+struct SrcN { operator Tgt() const noexcept { return Tgt{}; } };
+struct L { int x = 0; operator int&() { return x; } };
+struct LN { int x = 0; operator int&() noexcept { return x; } };
+
+int main() {
+    // Converting constructors.
+    if (std::is_nothrow_convertible_v<int, T>) return 50;
+    if (!std::is_nothrow_convertible_v<int, N>) return 51;
+    if (!std::is_convertible_v<int, T>) return 52;
+    if (std::is_nothrow_convertible_v<int, E>) return 53;
+
+    // Conversion functions, to a scalar and to a class.
+    if (std::is_nothrow_convertible_v<C, int>) return 54;
+    if (!std::is_nothrow_convertible_v<CN, int>) return 55;
+    if (std::is_nothrow_convertible_v<SrcT, Tgt>) return 56;
+    if (!std::is_nothrow_convertible_v<SrcN, Tgt>) return 57;
+    // ... and one returning an lvalue reference bound to `int&`.
+    if (std::is_nothrow_convertible_v<L, int&>) return 58;
+    if (!std::is_nothrow_convertible_v<LN, int&>) return 59;
+
+    // The copy / move constructor of a by-value class conversion.
+    if (std::is_nothrow_convertible_v<const Cp&, Cp>) return 60;
+    if (!std::is_nothrow_convertible_v<const Cn&, Cn>) return 61;
+    if (!std::is_nothrow_convertible_v<D, B>) return 62;
+
+    // Built-in conversions and reference bindings call nothing.
+    if (!std::is_nothrow_convertible_v<int, long>) return 63;
+    if (!std::is_nothrow_convertible_v<double, int>) return 64;
+    if (!std::is_nothrow_convertible_v<D*, B*>) return 65;
+    if (!std::is_nothrow_convertible_v<D&, const B&>) return 66;
+    if (!std::is_nothrow_convertible_v<Cp&, const Cp&>) return 67;
+    if (!std::is_nothrow_convertible_v<void, void>) return 68;
+    if (std::is_nothrow_convertible_v<int, void>) return 69;
+    if (std::is_nothrow_convertible_v<B, D>) return 70;
+    if (std::is_nothrow_convertible_v<int*, long*>) return 71;
+    return 42;
+}

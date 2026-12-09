@@ -1,0 +1,14 @@
+// #2923 — is_nothrow_convertible through a converting constructor
+// TEMPLATE whose exception specification depends on its own parameter:
+// the selected specialization's `noexcept(sizeof(T) == 4)` decides it.
+
+#include <type_traits>
+
+struct X { template<class T> X(T) noexcept(sizeof(T) == 4) {} };
+
+int main() {
+    if (!std::is_nothrow_convertible_v<int, X>) return 50;
+    if (std::is_nothrow_convertible_v<char, X>) return 51;
+    if (!std::is_convertible_v<char, X>) return 52;
+    return 42;
+}

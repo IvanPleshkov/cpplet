@@ -4704,8 +4704,28 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         return make_bool_lit(false, call);
     }
-    if ((name == "__is_convertible_to" || name == "__is_convertible")
+    if ((name == "__is_convertible_to" || name == "__is_convertible"
+         || name == "__is_nothrow_convertible")
         && args.children.size() >= 2) {
+        // #2923 — [meta.rel] `is_nothrow_convertible`: convertible AND
+        // the conversion is known not to throw. Every built-in leg below
+        // (arithmetic, pointer, a reference bound directly) calls no
+        // function; the three legs that call one — a class copy /
+        // move constructor, a converting constructor, a conversion
+        // function — ask that function's exception specification.
+        const bool nothrow = name == "__is_nothrow_convertible";
+        // The function a user-defined leg selected: its exception
+        // specification decides the nothrow question. Undecided (a
+        // condition still dependent) leaves the call unfolded.
+        auto selected_nothrow = [&](bool value,
+                                    const Declaration* selected) -> NodePtr {
+            if (!value || !nothrow) return make_bool_lit(value, call);
+            if (!selected || !selected->ast_node) return nullptr;
+            bool undecided = false;
+            const bool ok = function_is_nothrow(*selected->ast_node, st,
+                selected->owning_scope, &undecided);
+            return undecided ? nullptr : make_bool_lit(ok, call);
+        };
         // v1 simplification: same-type or derived→base. Conversion
         // ranks (`is_convertible` in full) plug in via the overload
         // engine; for the type_traits caller's purposes this covers
@@ -4794,15 +4814,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             const Node* tq = t_ref && !t_ref->children.empty()
                 ? t_ref->children[0].get() : nullptr;
             const Node* fu = f ? peel_type_alias_global(unwrap_type(peel_type_alias_global(f))) : nullptr;
-            if (!tq || !fu) return false;
+            if (!tq || !fu) return make_bool_lit(false, call);
             const Declaration* fcls = resolve_type_name(*fu, st, nullptr);
             if (!fcls || fcls->kind != DeclKind::Type || !fcls->ast_node
                 || fcls->ast_node->kind != NodeKind::ClassDecl) {
-                return false;
+                return make_bool_lit(false, call);
             }
-            return user_conversion_exists(*fu, fcls, *tq, nullptr, st, scope,
+            const Declaration* selected = nullptr;
+            const bool value = user_conversion_exists(*fu, fcls, *tq, nullptr, st, scope,
                                           src_lvalue, src_const,
-                                          /*to_lvalue_ref=*/true);
+                                          /*to_lvalue_ref=*/true,
+                                          /*allow_explicit=*/false, &selected);
+            return selected_nothrow(value, selected);
         };
         if (from && to) {
             auto is_void = [](const Node* t) {
@@ -4824,7 +4847,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     to->punct_id == PunctuatorId::LogicalAnd;
                 const Node* tq = to->children[0].get();
                 if (!to_rvalue && cv_mask(tq) != kCvConst) {
-                    return make_bool_lit(class_lvalue_ref_bind(from, to), call);
+                    return class_lvalue_ref_bind(from, to);
                 }
                 to = peel_type_alias_global(unwrap_type(peel_type_alias_global(tq)));
                 to_ref_single = true;
@@ -4992,9 +5015,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // A subobject not materialised yet waits for a later fold
             // (#2902), bounded by the last one.
             bool undecided = false;
+            // `__is_nothrow_convertible` asks the same pick whether the
+            // selected copy / move constructor is non-throwing.
             const bool value = can_construct_type(*to_written, one, st, nullptr,
                                       /*require_trivial=*/false,
-                                      /*require_nothrow=*/false,
+                                      /*require_nothrow=*/nothrow,
                                       /*copy_init=*/true,
                                       t_final_fold ? nullptr : &undecided);
             return undecided ? std::optional<bool>() : std::optional<bool>(value);
@@ -5034,10 +5059,11 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             || (to->kind == NodeKind::TemplateId && !td)) return nullptr;
         auto user_conversion = [&]() -> NodePtr {
             bool undecided = false;
+            const Declaration* selected = nullptr;
             const bool value = user_conversion_exists(*from, fd, *to, td, st, scope,
-                src_lvalue, src_const, false, false, nullptr, false, nullptr, nullptr, nullptr,
+                src_lvalue, src_const, false, false, &selected, false, nullptr, nullptr, nullptr,
                 &undecided);
-            return undecided ? nullptr : make_bool_lit(value, call);
+            return undecided ? nullptr : selected_nothrow(value, selected);
         };
         if (!fd || !td) {
             // CB-150 — built-in arithmetic conversions are mutually
@@ -5100,8 +5126,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
             if (ptr_peeled) return make_bool_lit(false, call);
             if (ref_peeled && !ref_temp_ok) {
-                return make_bool_lit(class_lvalue_ref_bind(from, to_written),
-                                     call);
+                return class_lvalue_ref_bind(from, to_written);
             }
             // #1939 — [conv.bool]: a pointer converts to `bool`.
             if (from->kind == NodeKind::PointerType
@@ -5163,7 +5188,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // only a destination that binds a temporary accepts one.
         if (ptr_peeled) return make_bool_lit(false, call);
         if (ref_peeled && !ref_temp_ok) {
-            return make_bool_lit(class_lvalue_ref_bind(from, to_written), call);
+            return class_lvalue_ref_bind(from, to_written);
         }
         return user_conversion();
     }

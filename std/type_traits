@@ -245,7 +245,9 @@ template<class T> struct is_implicit_lifetime : bool_constant<__is_trivially_cop
 template<class T> constexpr bool is_implicit_lifetime_v = is_implicit_lifetime<T>::value;
 
 // https://en.cppreference.com/w/cpp/types/is_nothrow_convertible
-template<class From, class To> struct is_nothrow_convertible : bool_constant<is_convertible_v<From, To>> {};
+// [meta.rel]: convertible, and the conversion is known not to throw
+// (#2923: it read `is_convertible` alone).
+template<class From, class To> struct is_nothrow_convertible : bool_constant<__is_nothrow_convertible(From, To)> {};
 template<class From, class To> constexpr bool is_nothrow_convertible_v = is_nothrow_convertible<From, To>::value;
 
 // https://en.cppreference.com/w/cpp/types/type_identity

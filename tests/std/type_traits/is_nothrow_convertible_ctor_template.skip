@@ -1,0 +1,1 @@
+#2899 — a constructor template whose noexcept depends on its own parameter leaves its exception specification undecided, so __is_nothrow_convertible stays unfolded (a Placeholder at check 50) instead of reading the selected specialization.
