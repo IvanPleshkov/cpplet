@@ -7078,6 +7078,19 @@ private:
     // holding the `block_locals_` depth at its start; see
     // `operand_scope_ends_in_innermost_try`.
     std::vector<std::size_t> try_body_frames_;
+    // #2937 — every handler's parameter (`catch (M m)`), with the
+    // `block_locals_` depth of the handler's scope and the
+    // exception-declaration it was built from (so a freed and re-used
+    // `Variable` address never answers). Read by the implicit-move
+    // predicate: such a parameter is an automatic object no frame of
+    // `block_locals_` holds (the runtime destroys it).
+    std::unordered_map<const Variable*, std::pair<std::size_t, const Node*>>
+        handler_var_depth_;
+    bool is_handler_var(const Variable* v) const {
+        auto it = handler_var_depth_.find(v);
+        return it != handler_var_depth_.end() && v
+            && v->ast_back == it->second.second;
+    }
 
     // (#696) Slots a constructor-call statement was actually emitted
     // for, keyed by the owning local and its flat element index.

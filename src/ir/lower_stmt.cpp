@@ -1898,6 +1898,10 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
             Variable* v_ptr = v.get();
             out->var_ref = v_ptr;
             param_decl_map_.emplace(NodeKey{&pd}, v_ptr);
+            // #2937 — the handler's scope, as a `block_locals_` depth:
+            // its body's frame is pushed at the depth the try-statement
+            // was lowered at, after the try body's frame was popped.
+            handler_var_depth_[v_ptr] = {block_locals_.size(), &pd};
             current_fn_->locals.push_back(std::move(v));
             // Register in var_map_ so NameRefs inside the handler
             // body resolve to this Variable. The scope-builder
@@ -2087,6 +2091,11 @@ static bool variable_is_automatic_local_of(const Function& fn,
 bool Lowerer::operand_scope_ends_in_innermost_try(const Variable* v) const {
     if (try_body_frames_.empty()) return true;   // no try — vacuously true
     const std::size_t depth = try_body_frames_.back();
+    // #2937 — a handler's parameter is in no `block_locals_` frame (the
+    // runtime owns its object), but its scope is the handler's: inside
+    // an enclosing try's body when the handler is, outside a try nested
+    // in the handler's own body.
+    if (is_handler_var(v)) return handler_var_depth_.at(v).first >= depth;
     for (std::size_t i = 0; i < block_locals_.size(); ++i) {
         for (const Variable* w : block_locals_[i]) {
             if (w == v) return i >= depth;
@@ -2141,8 +2150,16 @@ InitCategory Lowerer::implicit_move_category(const IrNode& expr,
         // #621 — a by-value parameter or a registered block-local of
         // the class itself. #1381's const veto lived here; it is the
         // `ConstRvalue` answer below now.
+        // #2937 — or a handler's by-value parameter: an object of
+        // automatic storage duration too ([basic.stc.auto]/1, the
+        // handler is a block scope), so `catch (M m) { throw m; }` and
+        // `return m;` move. Not a registered block-local (the runtime
+        // destroys it at the handler's exit), so it never reaches the
+        // NRVO arm, which [class.copy.elision]/1.1 denies it anyway.
         movable = variable_is_param_of(*current_fn_, v)
-               || is_registered_block_local(v);
+               || is_registered_block_local(v)
+               || (is_handler_var(v)
+                   && variable_is_automatic_local_of(*current_fn_, v));
     } else if (v->type->kind == TypeKind::Int
                || v->type->kind == TypeKind::Bool
                || v->type->kind == TypeKind::Float

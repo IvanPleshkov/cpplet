@@ -1,0 +1,45 @@
+// #2937 — a handler's by-value parameter is an implicitly movable entity
+// ([class.copy.elision]/3): `throw m;` in its handler moves it into the
+// new exception object when no try-block inside the handler encloses the
+// throw (the handler is not part of its own try-block's compound-
+// statement, and an outer try's compound-statement lies outside the
+// handler's scope), and `return m;` moves it into the return object. A
+// throw inside a try-block nested in the handler, a `const` parameter
+// and a reference parameter still copy.
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v + 100) {}
+    M(M&& o) : v(o.v + 1000) { o.v = -1; }
+};
+int g() { try { throw M(0); } catch (M m) { throw m; } }
+int h() { M m(0); throw m; }
+int g_paren() { try { throw M(0); } catch (M m) { throw (m); } }
+int g_const() { try { throw M(0); } catch (const M m) { throw m; } }
+int g_ref() { try { throw M(0); } catch (M& m) { throw m; } }
+M r() { try { throw M(0); } catch (M m) { return m; } }
+int nested_outer() {
+    try {
+        try { throw M(0); } catch (M m) { throw m; }
+    } catch (M& e) {
+        return e.v;
+    }
+    return 0;
+}
+int nested_inner() {
+    try { throw M(0); } catch (M m) {
+        try { throw m; } catch (M& e) { return e.v + (m.v == 100 ? 0 : 5000); }
+    }
+    return 0;
+}
+int main() {
+    try { h(); } catch (M& e) { if (e.v != 1000) return 50; }
+    try { g(); } catch (M& e) { if (e.v != 1100) return 51; }   // copy into m, then move
+    try { g_paren(); } catch (M& e) { if (e.v != 1100) return 52; }
+    try { g_const(); } catch (M& e) { if (e.v != 200) return 53; }
+    try { g_ref(); } catch (M& e) { if (e.v != 100) return 54; }
+    if (r().v != 1100) return 55;
+    if (nested_outer() != 1100) return 56;
+    if (nested_inner() != 200) return 57;
+    return 42;
+}
