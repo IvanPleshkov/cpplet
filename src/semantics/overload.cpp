@@ -19906,6 +19906,19 @@ bool ctor_looks_trivial(const Declaration& decl) {
 // the real tiebreak would use).
 constexpr int kProbeNoMatch = 1 << 30;
 
+// #2959 — the traits' test definition / expression is checked "in a
+// context unrelated to" the types ([meta.unary.prop]/9, [meta.rel]/5,
+// `is_assignable`'s `declval<T>() = declval<U>()`): there a private or
+// protected constructor or `operator=` — an inherited constructor
+// carrying its base constructor's access ([namespace.udecl]/19, #2927) —
+// is selected and then refused ([over.match]/3), exactly as a deleted
+// one is. So the probes below rank such a candidate with the deleted
+// ones: it decides the answer (false) only when it is the best match.
+bool probe_inaccessible(const Declaration& d) {
+    return d.access == Declaration::Access::Private
+        || d.access == Declaration::Access::Protected;
+}
+
 struct ProbeCandidates {
     int best_usable = kProbeNoMatch;
     int best_deleted = kProbeNoMatch;
@@ -20173,6 +20186,8 @@ bool probe_construct(const Node& target_type,
                         if (f.known && special_move && f.defaulted_move_deleted) continue;
                         if (f.known && !special_move && f.defaulted_copy_deleted) deleted = true;
                     }
+                    // #2959 — a non-public one is selected, then refused.
+                    if (probe_inaccessible(*ctor)) deleted = true;
                     const Node* pt = ctor_param_type_at(*ctor, 0);
                     const Node* dst = pt ? unwrap_type_for_probe(pt)
                                          : nullptr;
@@ -20529,7 +20544,7 @@ bool probe_construct(const Node& target_type,
         if (all_ok) {
             // [over.match.ctor]/1 — see the same-class pick above.
             if (!(copy_init && ctor->is_explicit)) {
-                cands.add(score, ctor->is_deleted);
+                cands.add(score, ctor->is_deleted || probe_inaccessible(*ctor));
             }
         }
     }
@@ -20841,7 +20856,7 @@ bool probe_assign(const Node& target_type,
                         ? user_op_state(*op, probe_ref_shape(*pt))
                         : (op->is_deleted ? 1 : 0);
                     if (state < 0) continue;
-                    const bool deleted = state == 1;
+                    const bool deleted = state == 1 || probe_inaccessible(*op);
                     same_cls.add(cr + b, deleted);
                     if (deleted) continue;
                     found_user_assign = true;
@@ -20909,13 +20924,15 @@ bool probe_assign(const Node& target_type,
                     score = kRankUserConversion + (ps.is_rvalue_ref ? 0 : 1);
                 }
                 if (score < 0) continue;
-                cands.add(score, state == 1);
+                cands.add(score, state == 1 || probe_inaccessible(*op));
                 continue;
             }
             int r = conversion_rank(*u, *dst, st, scope, op->owning_scope,
                                       /*allow_udc=*/false,
                                       refbind::Category::Unknown);
-            if (r != kRankIncompat) cands.add(r, op->is_deleted);
+            if (r != kRankIncompat) {
+                cands.add(r, op->is_deleted || probe_inaccessible(*op));
+            }
         }
     }
     // No user-declared copy assignment: the implicit ones

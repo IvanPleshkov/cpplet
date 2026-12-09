@@ -5224,9 +5224,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         auto user_conversion = [&]() -> NodePtr {
             bool undecided = false;
             const Declaration* selected = nullptr;
-            const bool value = user_conversion_exists(*from, fd, *to, td, st, scope,
+            bool value = user_conversion_exists(*from, fd, *to, td, st, scope,
                 src_lvalue, src_const, false, false, &selected, false, nullptr, nullptr, nullptr,
                 &undecided);
+            // #2959 — [meta.rel]/5: `To test() { return declval<From>(); }`
+            // is checked in a context unrelated to both types, so a
+            // selected non-public converting constructor (an inherited one
+            // carries its base constructor's access, #2927) is refused.
+            if (value && selected
+                && (selected->access == Declaration::Access::Private
+                    || selected->access == Declaration::Access::Protected)) {
+                value = false;
+            }
             return undecided ? nullptr : selected_nothrow(value, selected);
         };
         if (!fd || !td) {

@@ -1,0 +1,33 @@
+// #2959 / #2927 — [meta.unary.prop]/9, [meta.rel]/5: the traits' test
+// definition / expression is checked in a context unrelated to the
+// types, so a private or protected constructor or operator= — or an
+// inherited constructor whose base constructor is protected
+// ([namespace.udecl]/19) — makes the trait false.
+class D { D(int) {} public: D() = default; int k = 1; };
+class S { S& operator=(int) { return *this; } public: S() = default; };
+struct B0 { protected: B0(int) {} public: B0() = default; };
+struct In : B0 { using B0::B0; };
+class Cp { Cp(const Cp&) = default; public: Cp() = default; };
+class Pub { public: Pub(int) {} private: Pub(double) {} };
+class Ap { public: Ap& operator=(int) { return *this; } };
+template<class T> int f() {
+    if constexpr (__is_constructible(T, int)) { T t(3); return 70; }
+    else return 42;
+}
+int main() {
+    if (__is_constructible(D, int)) return 50;
+    if (__is_convertible(int, D)) return 51;
+    if (__is_assignable(S&, int)) return 52;
+    if (__is_constructible(In, int)) return 53;
+    if (__is_convertible(int, In)) return 54;
+    if (__is_constructible(Cp, const Cp&)) return 55;
+    // public constructors / operators stay usable
+    if (!__is_constructible(D)) return 56;
+    if (!__is_constructible(Pub, int)) return 57;
+    if (!__is_convertible(int, Pub)) return 58;
+    if (!__is_assignable(Ap&, int)) return 59;
+    if (!__is_constructible(In)) return 60;
+    if (!__is_constructible(B0)) return 61;
+    if (__is_constructible(Pub, double)) return 62;
+    return f<D>();
+}
