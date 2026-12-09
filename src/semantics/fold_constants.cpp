@@ -10,6 +10,7 @@
 #include "semantics/builtin_kinds.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
@@ -2016,6 +2017,9 @@ struct IndexedDecl {
     const Node* fn = nullptr;
     const Scope* scope = nullptr;
     const Node* template_params = nullptr;
+    // The TemplateDecl whose parameter list `template_params` is: what
+    // deduction from a call's arguments reads (#2943).
+    const Node* template_decl = nullptr;
     // A member of a class template: the class's parameter list and name.
     const Node* class_params = nullptr;
     std::string_view class_name;
@@ -2093,16 +2097,17 @@ private:
         return {};
     }
 
-    void scan(const Node& n, const Scope* scope, const Node* template_params,
+    void scan(const Node& n, const Scope* scope, const Node* template_decl,
               const Node* class_params, std::string_view class_name) {
         if (st_) {
             if (const Scope* s = st_->scope_for(&n)) scope = s;
         }
+        const Node* template_params = template_decl ? template_decl->children[0].get() : nullptr;
         if (is_named_function_decl(n.kind)) {
             std::string_view name = declared_name(n);
             if (!name.empty()) {
                 by_name_[std::string(name)].push_back(
-                    {&n, scope, template_params, class_params, class_name});
+                    {&n, scope, template_params, template_decl, class_params, class_name});
             }
         }
         // `auto l = [...](...) noexcept(c) {...};` — a call `l()` runs
@@ -2125,10 +2130,10 @@ private:
             && n.children[0]->children[0]->kind == NodeKind::FunctionType) {
             add_variable(n, n.children[0]->children[0].get(), scope);
         }
-        const Node* params_for_children = nullptr;
+        const Node* template_for_children = nullptr;
         if (n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children[0]
             && n.children[0]->kind == NodeKind::TemplateParamList) {
-            params_for_children = n.children[0].get();
+            template_for_children = &n;
         }
         // `template<class T> struct C { … }`: its members' conditions
         // are decided per specialisation named at a call.
@@ -2141,7 +2146,7 @@ private:
             }
         }
         for (const auto& c : n.children) {
-            if (c) scan(*c, scope, params_for_children, class_params, class_name);
+            if (c) scan(*c, scope, template_for_children, class_params, class_name);
         }
     }
 
@@ -2150,7 +2155,7 @@ private:
     // pointee, while `x.get()` or `N::get()` never does, whatever
     // variable named `get` sits elsewhere in the TU.
     void add_variable(const Node& var, const Node* fn, const Scope* scope) {
-        by_variable_[&var] = {fn, scope, nullptr, nullptr, {}};
+        by_variable_[&var] = {fn, scope, nullptr, nullptr, nullptr, {}};
         variable_names_.insert(std::string(var.children[1]->text));
     }
 
@@ -2200,32 +2205,20 @@ const Node* callee_template_args(const Node& callee) {
     return nullptr;
 }
 
-// A function template's condition that names its template parameters,
-// decided for ONE call that spells every template argument
-// (`t<double>()`): the condition with those arguments substituted,
-// evaluated in the template's scope — never the primary's condition.
-// nullopt for anything else (deduced arguments, packs, defaults).
-std::optional<bool> decide_with_args(const IndexedDecl& d, const Node* template_params,
-                                     const Node& args, SymbolTable& st) {
-    const Node* spec = exception_spec_of(*d.fn);
-    if (!spec || spec->children.empty() || !spec->children[0]
-        || !template_params) return std::nullopt;
-    const Node& params = *template_params;
-    if (params.children.size() != args.children.size()) return std::nullopt;
-    SubstitutionMap mapping;
+// Bind each parameter of `params` (a TemplateParamList) to the argument
+// written in the same position of `args`. False for anything but one
+// plain argument per parameter (packs, defaults).
+bool bind_written_args(const Node& params, const Node& args, SubstitutionMap& mapping) {
+    if (params.children.size() != args.children.size()) return false;
     for (std::size_t k = 0; k < params.children.size(); ++k) {
         const Node* p = params.children[k].get();
         const Node* a = args.children[k].get();
-        if (!p || !a || p->is_pack || a->kind == NodeKind::PackExpansion) {
-            return std::nullopt;
-        }
+        if (!p || !a || p->is_pack || a->kind == NodeKind::PackExpansion) return false;
         const std::string_view nm = ast_helpers::template_param_name(*p);
-        if (nm.empty()) return std::nullopt;
+        if (nm.empty()) return false;
         mapping[nm] = a;
     }
-    SubstitutionResult sub = substitute(*spec->children[0], mapping, st.target_info());
-    if (!sub.ok || !sub.tree) return std::nullopt;
-    return evaluate_exception_condition(*sub.tree, st, d.scope);
+    return true;
 }
 
 // `obj.m(…)` where `obj` is a variable declared as the class template
@@ -2255,6 +2248,58 @@ const Node* object_template_args(const Node& callee, std::string_view class_name
         || type->children[0]->text != class_name || !type->children[1]
         || type->children[1]->kind != NodeKind::TemplateArgList) return nullptr;
     return type->children[1].get();
+}
+
+// The condition of the specialisation ONE call selects, with every
+// template parameter it names bound ([except.spec]/13 instantiates it
+// for that specialisation), evaluated in the template's scope — never
+// the primary's condition:
+//  - a member of a class template binds the CLASS's parameters to the
+//    arguments the call names it by: the callee `C<A…>(…)` of a
+//    constructor call, or the object of `obj.m(…)`;
+//  - a function template binds its OWN parameters to the arguments
+//    written on a non-constructor callee (`t<double>()`), or else
+//    deduces them from the call's arguments ([temp.deduct.call]),
+//    looked up from `call_scope`. A constructor callee's written
+//    arguments are the class's, never the constructor template's
+//    (#2943: `B<int>('c')` is `B<int>::B<char>`).
+// nullopt for anything else (packs, defaults, a deduction that fails).
+std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
+                                    const Scope* call_scope, SymbolTable& st) {
+    const Node* spec = exception_spec_of(*d.fn);
+    if (!spec || spec->children.empty() || !spec->children[0]) return std::nullopt;
+    if (!d.class_params && !d.template_params) return std::nullopt;
+    const Node& callee = *call.children[0];
+    const bool is_ctor = d.fn->kind == NodeKind::CtorDecl || d.fn->kind == NodeKind::CtorDef;
+    const Node* written = callee_template_args(callee);
+    SubstitutionMap mapping;
+    std::vector<NodePtr> owned;
+    if (d.class_params) {
+        const Node* class_args = is_ctor ? written : object_template_args(callee, d.class_name);
+        if (!class_args || !bind_written_args(*d.class_params, *class_args, mapping)) {
+            return std::nullopt;
+        }
+    }
+    if (d.template_params) {
+        if (written && !is_ctor) {
+            if (!bind_written_args(*d.template_params, *written, mapping)) return std::nullopt;
+        } else {
+            if (!d.template_decl || call.children.size() < 2 || !call.children[1]
+                || call.children[1]->kind != NodeKind::ArgList) return std::nullopt;
+            // [temp.deduct.call]/4: a parameter that names no deducible
+            // parameter of THIS template (a class template's `T` in
+            // `template<class U> D(T, U)`) takes no part in deduction.
+            SubstitutionPackMap packs;
+            if (!deduce_template_args(*d.template_decl, *call.children[1], st,
+                                      call_scope ? call_scope : &st.root(), mapping, packs,
+                                      owned, /*ignore_non_deduced_params=*/true)) {
+                return std::nullopt;
+            }
+        }
+    }
+    SubstitutionResult sub = substitute(*spec->children[0], mapping, st.target_info());
+    if (!sub.ok || !sub.tree) return std::nullopt;
+    return evaluate_exception_condition(*sub.tree, st, d.scope);
 }
 
 // What evaluating an operand may do, as far as the index can tell.
@@ -2312,7 +2357,7 @@ bool arity_admits(const Node& fn, std::size_t nargs) {
 // exist; with it, a function template's dependent condition is decided
 // for explicitly-specified template arguments.
 Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable* st,
-                      bool settle) {
+                      const Scope* scope, bool settle) {
     if (call.children.empty() || !call.children[0]) return Throws::No;
     // `l(…)` / `fp(…)`: a lambda or function-pointer variable answers
     // only an unqualified call that name lookup tied to it. Before
@@ -2340,7 +2385,6 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     if (name.empty()) return Throws::No;
     const auto* decls = index.lookup(name);
     if (!decls) return Throws::No;
-    const Node* explicit_args = callee_template_args(*call.children[0]);
     const std::optional<std::size_t> nargs = call_arg_count(call);
     Throws out = Throws::No;
     for (const IndexedDecl& d : *decls) {
@@ -2352,14 +2396,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                 return Throws::Yes;
             case SpecState::Undecided: {
                 std::optional<bool> v;
-                if (st && explicit_args) {
-                    v = decide_with_args(d, d.template_params, *explicit_args, *st);
-                }
-                if (!v && st && d.class_params) {
-                    if (const Node* args = object_template_args(*call.children[0], d.class_name)) {
-                        v = decide_with_args(d, d.class_params, *args, *st);
-                    }
-                }
+                if (st) v = decide_for_call(d, call, scope, *st);
                 if (!v) {
                     out = Throws::Undecided;
                 } else if (!*v) {
@@ -2375,7 +2412,10 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
 // Does evaluating `n` have a potentially-throwing step we can prove?
 // One-sided by construction: only evidence answers Yes.
 Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable* st,
-                         bool settle) {
+                         const Scope* scope, bool settle) {
+    if (st) {
+        if (const Scope* s = st->scope_for(&n)) scope = s;
+    }
     switch (n.kind) {
         case NodeKind::ThrowExpr:
             // `noexcept(throw 1)` is false even though the throw is
@@ -2392,11 +2432,12 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
         default:
             break;
     }
-    Throws out = n.kind == NodeKind::CallExpr ? call_may_throw(n, index, st, settle) : Throws::No;
+    Throws out = n.kind == NodeKind::CallExpr ? call_may_throw(n, index, st, scope, settle)
+                                              : Throws::No;
     if (out == Throws::Yes) return out;
     for (const auto& c : n.children) {
         if (!c) continue;
-        out = merge(out, operand_may_throw(*c, index, st, settle));
+        out = merge(out, operand_may_throw(*c, index, st, scope, settle));
         if (out == Throws::Yes) return out;
     }
     return out;
@@ -2409,9 +2450,9 @@ Throws operand_may_throw(const Node& n, const NoexceptIndex& index, SymbolTable*
 // friends).
 std::optional<bool> noexcept_value(const Node& noexcept_expr,
                                    const NoexceptIndex& index,
-                                   SymbolTable* st, bool settle) {
+                                   SymbolTable* st, const Scope* scope, bool settle) {
     if (noexcept_expr.children.empty() || !noexcept_expr.children[0]) return true;
-    const Throws t = operand_may_throw(*noexcept_expr.children[0], index, st, settle);
+    const Throws t = operand_may_throw(*noexcept_expr.children[0], index, st, scope, settle);
     if (t == Throws::Undecided) {
         if (!settle) return std::nullopt;
         return false;
@@ -2432,18 +2473,21 @@ NodePtr make_bool_for(const Node& at, bool value) {
 // Replace each decidable NoexceptExpr under `n` with its BoolLit.
 // Returns true when anything changed.
 bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index,
-                                SymbolTable* st, bool settle) {
+                                SymbolTable* st, const Scope* scope, bool settle) {
+    if (st) {
+        if (const Scope* s = st->scope_for(&n)) scope = s;
+    }
     bool changed = false;
     for (auto& slot : n.children) {
         if (!slot) continue;
         if (slot->kind == NodeKind::NoexceptExpr) {
-            if (const auto v = noexcept_value(*slot, index, st, settle)) {
+            if (const auto v = noexcept_value(*slot, index, st, scope, settle)) {
                 slot = make_bool_for(*slot, *v);
                 changed = true;
                 continue;
             }
         }
-        if (fold_noexcept_operator_rec(*slot, index, st, settle)) changed = true;
+        if (fold_noexcept_operator_rec(*slot, index, st, scope, settle)) changed = true;
     }
     return changed;
 }
@@ -2519,12 +2563,14 @@ void run_noexcept_folds(Node& root, const target::TargetInfo& ti,
     for (int round = 0; round < 64; ++round) {
         bool changed = decide_specs(specs, ti, st);
         const NoexceptIndex index(root, st);
-        if (fold_noexcept_operator_rec(root, index, st, false)) changed = true;
+        if (fold_noexcept_operator_rec(root, index, st, st ? &st->root() : nullptr, false)) {
+            changed = true;
+        }
         if (!changed) break;
     }
     if (!settle) return;
     const NoexceptIndex index(root, st);
-    fold_noexcept_operator_rec(root, index, st, true);
+    fold_noexcept_operator_rec(root, index, st, st ? &st->root() : nullptr, true);
     // A condition that waited on one of those operators.
     decide_specs(specs, ti, st);
     // A function TYPE whose condition is still open (it names a template

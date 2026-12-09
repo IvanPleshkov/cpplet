@@ -1,0 +1,67 @@
+// #2943 — [expr.unary.noexcept]/3, [except.spec]/13: the noexcept
+// operator over a call of a function or constructor TEMPLATE reads the
+// exception specification of the specialisation the call selects, with
+// the template arguments DEDUCED from the call. A member of a class
+// template binds the class's parameters to the class's arguments, kept
+// apart from a constructor template's own: `B<int>('c')` is
+// `B<int>::B<char>`, never `B<int>::B<int>`.
+template<class T> void g(T) noexcept(sizeof(T) == 4) {}
+struct X { template<class T> X(T) noexcept(sizeof(T) == 4) {} };
+template<class T> struct B {
+    template<class U> B(U) noexcept(sizeof(U) == 4) {}
+};
+template<class T> struct C {
+    C(int) noexcept(sizeof(T) == 4) {}
+};
+template<class T> struct D {
+    template<class U> D(T, U) noexcept(sizeof(T) == 1 && sizeof(U) == 4) {}
+};
+struct Y { template<class T> void m(T) noexcept(sizeof(T) == 4) {} };
+template<class T> struct Z {
+    template<class U> void n(U) noexcept(sizeof(T) == 1 && sizeof(U) == 4) {}
+};
+template<class T> void pair2(T, T) noexcept(sizeof(T) == 8) {}
+
+int main() {
+    if (!noexcept(g(1))) return 50;          // g<int>: noexcept(true)
+    if (noexcept(g('c'))) return 51;         // g<char>: noexcept(false)
+    if (!noexcept(X(1))) return 52;
+    if (noexcept(X('c'))) return 53;
+    if (noexcept(B<int>('c'))) return 54;    // B<int>::B<char>
+    if (!noexcept(B<int>(1))) return 55;
+    if (!noexcept(B<char>(1))) return 56;    // B<char>::B<int>
+    if (noexcept(B<char>('c'))) return 57;
+    if (!noexcept(C<int>(1))) return 58;     // a non-template member
+    if (noexcept(C<char>(1))) return 59;
+    if (!noexcept(D<char>('a', 1))) return 60;
+    if (noexcept(D<char>('a', 'b'))) return 61;
+    if (noexcept(D<int>(1, 1))) return 62;
+    // Written template arguments still win over the call's arguments.
+    if (noexcept(g<char>(1))) return 63;
+    if (!noexcept(g<int>('c'))) return 64;
+    // Deduced from named operands.
+    int i = 0;
+    short s = 0;
+    long l = 0;
+    if (!noexcept(g(i))) return 65;
+    if (noexcept(g(s))) return 66;
+    if (!noexcept(pair2(l, l))) return 67;
+    if (noexcept(pair2(i, i))) return 68;
+    // Member templates, through an object (distinct names: the operator
+    // still conflates same-named members of unrelated classes, #2701).
+    Y y;
+    if (!noexcept(y.m(1))) return 69;
+    if (noexcept(y.m('c'))) return 70;
+    Z<char> zc;
+    Z<int> zi;
+    if (!noexcept(zc.n(1))) return 71;
+    if (noexcept(zc.n('c'))) return 72;
+    if (noexcept(zi.n(1))) return 73;
+    // The calls themselves still run.
+    g(1);
+    g('c');
+    X x1(1);
+    B<int> b('c');
+    (void)x1; (void)b;
+    return 42;
+}
