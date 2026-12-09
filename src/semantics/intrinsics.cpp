@@ -3976,28 +3976,42 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         return t;
     };
+    // #2965 — the top-level cv-qualifiers of a type are a SET
+    // ([basic.type.qualifier]/1): `const volatile int` and `volatile
+    // const int` are one type, which the tree spells as TWO nested
+    // QualifiedType layers in written order, and an alias may supply
+    // either layer (`volatile CI` with `using CI = const int;`). So the
+    // whole chain is read — every layer alias-peeled and, for an array,
+    // descended to its element (#252) — never just the outermost layer,
+    // which made `__is_volatile(const volatile int)` false. A chain
+    // that bottoms out in a reference names that reference: cv applied
+    // to a reference through an alias is ignored ([dcl.ref]/1), and a
+    // reference is never `const` / `volatile`.
+    const auto top_level_cv_has = [&peel_type_alias, &peel_array_levels](
+                                      const Node* t, KeywordId kw) {
+        bool found = false;
+        for (int depth = 0; t && depth < 16; ++depth) {
+            t = peel_array_levels(peel_type_alias(t));
+            if (!t || t->kind != NodeKind::QualifiedType
+                || t->children.empty()) {
+                break;
+            }
+            if (t->keyword_id == kw) found = true;
+            t = t->children[0].get();
+        }
+        return found && !(t && t->kind == NodeKind::ReferenceType);
+    };
     if (name == "__is_const") {
         // [meta.unary.cat] / [meta.unary.prop]: const at top level
         // (after stripping a leading reference per the standard's
         // `is_const<T&>` is false rule — top-level `const` only).
-        const Node* a0 = peeled_arg(args);
-        if (a0 && a0->kind == NodeKind::ReferenceType) {
-            return make_bool_lit(false, call);
-        }
-        a0 = peel_array_levels(a0);
-        bool is_c = a0 && a0->kind == NodeKind::QualifiedType
-                    && a0->keyword_id == KeywordId::Const;
-        return make_bool_lit(is_c, call);
+        return make_bool_lit(
+            top_level_cv_has(args.children[0].get(), KeywordId::Const), call);
     }
     if (name == "__is_volatile") {
-        const Node* a0 = peeled_arg(args);
-        if (a0 && a0->kind == NodeKind::ReferenceType) {
-            return make_bool_lit(false, call);
-        }
-        a0 = peel_array_levels(a0);
-        bool is_v = a0 && a0->kind == NodeKind::QualifiedType
-                    && a0->keyword_id == KeywordId::Volatile;
-        return make_bool_lit(is_v, call);
+        return make_bool_lit(
+            top_level_cv_has(args.children[0].get(), KeywordId::Volatile),
+            call);
     }
     if (name == "__is_pointer") {
         const Node* t = strip_cv(args.children[0].get());

@@ -1,0 +1,37 @@
+// #2965 — `__is_const` / `__is_volatile` read the top-level cv-qualifiers
+// as a SET ([basic.type.qualifier]/1): `const volatile int` and
+// `volatile const int` are one type, nested as two QualifiedType
+// layers in written order, and an alias may supply either layer. Only
+// the outermost layer was read, so `__is_volatile(const volatile int)`
+// was false. A reference is never cv-qualified, even through an alias.
+using CV = const volatile int;
+using CI = const int;
+using VI = volatile int;
+using RI = int&;
+using CArr = const int[3];
+struct S { int v; };
+
+int main() {
+    if (!__is_volatile(volatile int)) return 50;
+    if (!__is_volatile(const volatile int)) return 51;
+    if (!__is_volatile(volatile const int)) return 52;
+    if (!__is_const(const volatile int)) return 53;
+    if (!__is_const(volatile const int)) return 54;
+    if (!__is_volatile(CV)) return 55;
+    if (!__is_const(CV)) return 56;
+    if (!__is_const(volatile CI)) return 57;      // const from the alias
+    if (!__is_volatile(const VI)) return 58;      // volatile from the alias
+    if (!__is_volatile(const volatile S)) return 59;
+    if (!__is_volatile(const volatile int[2])) return 60;
+    if (!__is_const(volatile CArr)) return 61;    // const on the element
+    // Negative shapes.
+    if (__is_volatile(const int)) return 62;
+    if (__is_const(volatile int)) return 63;
+    if (__is_volatile(CI)) return 64;
+    if (__is_const(VI)) return 65;
+    if (__is_volatile(const volatile int&)) return 66;
+    if (__is_const(const RI)) return 67;          // cv on a reference is ignored
+    if (__is_volatile(const volatile int*)) return 68;  // pointee, not top level
+    if (!__is_volatile(int* const volatile)) return 69;
+    return 42;
+}
