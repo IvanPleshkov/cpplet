@@ -4875,6 +4875,13 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
     if (qual->kind == NodeKind::TemplateId) {
         if (qual->children.empty() || !qual->children[0]) return nullptr;
         qual_name = qual->children[0].get();
+        // #2952 — `using n::TB<int>::TB;`: the template-name of a
+        // namespace-qualified template-id is the head's LAST component.
+        if (qual_name->kind == NodeKind::QualifiedName) {
+            if (qual_name->children.empty() || !qual_name->children.back())
+                return nullptr;
+            qual_name = qual_name->children.back().get();
+        }
     }
     if (qual_name->kind != NodeKind::NameRef) return nullptr;
     // `using A::A;` — the last two components spell the same
@@ -4921,6 +4928,37 @@ Class* Lowerer::inherited_ctor_base(Class* c, const Node& ud) {
             if (!b || !base_named(b->leaf, nm->text)) continue;
             if (base) return nullptr;  // two candidates → none
             base = b;
+        }
+    }
+    if (!base && qual->kind == NodeKind::NameRef) {
+        // #2952 — the qualifier names the base through an ALIAS (`using
+        // AB::AB;` with `using AB = B;`, `using AT::AT;` with `using AT =
+        // n::TB<long>;`): no spelling above can match, but the qualifier
+        // still denotes the base class ([class.qual]/2.2 — the last
+        // component names the constructors of the class it denotes).
+        // Resolve it as a TYPE and compare classes. Asked only after
+        // every spelling route failed, so the forms those already
+        // answer keep their answers. A longer path (`using m::MB::MB;`)
+        // is resolved WHOLE: its components carry no binding of their
+        // own, so the qualifier alone would be looked up unqualified.
+        TypePtr qt = nullptr;
+        if (tgt.children.size() > 2) {
+            Node prefix;
+            prefix.kind = NodeKind::QualifiedName;
+            prefix.start_loc = tgt.start_loc;
+            prefix.end_loc = tgt.end_loc;
+            for (std::size_t i = 0; i + 1 < tgt.children.size(); ++i) {
+                if (!tgt.children[i]) return nullptr;
+                prefix.children.push_back(deep_copy(*tgt.children[i]));
+            }
+            qt = lower_type(prefix);
+        } else {
+            qt = lower_type(*qual);
+        }
+        if (qt && qt->kind == TypeKind::Struct && qt->class_def) {
+            for (Class* b : c->bases) {
+                if (b == qt->class_def) { base = b; break; }
+            }
         }
     }
     return base;

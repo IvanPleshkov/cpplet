@@ -1,0 +1,42 @@
+// #2952 — a constructor-inheriting using-declaration finds the base's
+// constructors however its nested-name-specifier names the base: a
+// namespace-qualified template-id, an alias of a class, an alias of a
+// template-id, and the forms that already worked (an unqualified
+// template-id, a namespace-qualified class) — [namespace.udecl]/3,
+// [class.qual]/2.2.
+namespace n {
+template<class X> struct TB { X v = 0; TB() = default; TB(int a, int b) : v(a + b) {} };
+struct NB { int v = 0; NB() = default; NB(int a, int b) : v(a - b) {} };
+}
+struct B { int v = 0; B() = default; B(int a, int b) : v(a * b) {} explicit B(int a) : v(a + 100) {} };
+using AB = B;
+using AT = n::TB<long>;
+namespace m { using MB = B; }
+struct V1 : n::TB<int> { using n::TB<int>::TB; };   // qualified template-id
+struct V2 : AB { using AB::AB; };                   // alias of a class
+struct V3 : AT { using AT::AT; };                   // alias of a template-id
+struct V4 : m::MB { using m::MB::MB; };             // qualified alias
+struct V5 : n::TB<short> { using TB<short>::TB; };  // unqualified template-id
+struct V6 : n::NB { using n::NB::NB; };             // qualified class
+struct V7 : B { int k = 5; using AB::AB; };         // alias of a base the base-specifier names directly
+int main() {
+    V1 a(3, 7);
+    if (a.v != 10) return 50;
+    V2 b(3, 7);
+    if (b.v != 21) return 51;
+    V3 c(3, 8);
+    if (c.v != 11) return 52;
+    V4 d(4, 5);
+    if (d.v != 20) return 53;
+    V5 e(1, 2);
+    if (e.v != 3) return 54;
+    V6 f(9, 2);
+    if (f.v != 7) return 55;
+    V7 g(2, 3);
+    if (g.v != 6 || g.k != 5) return 56;
+    V2 h(4);
+    if (h.v != 104) return 57;
+    V2 i;
+    if (i.v != 0) return 58;
+    return 42;
+}
