@@ -1525,14 +1525,20 @@ std::optional<bool> type_trivially_copyable(const Node& type, SymbolTable& st, c
 // (non-throwing): only a destructor in hand that can throw, or cannot
 // be called, moves the answer to false — the rule fold_constants.cpp's
 // `noexcept` operator follows for unknown callees.
+// #3012 — `nothrow` false asks `is_destructible<T>` alone: the same walk
+// without the exception specifications. A user-provided destructor that
+// is neither deleted nor inaccessible is callable whatever its subobjects
+// (a subobject it cannot destroy makes its DEFINITION ill-formed); a
+// defaulted or implicit one is deleted by such a subobject ([class.dtor]/7).
 std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
                                               const Scope* scope, int depth,
-                                              bool subobject);
+                                              bool subobject, bool nothrow = true);
 
 // `accessible_from`: the weakest access the caller can use — Public for
 // the trait itself and a member subobject, Protected for a base.
 std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTable& st,
-                                               int depth, KeywordId accessible_from) {
+                                               int depth, KeywordId accessible_from,
+                                               bool nothrow = true) {
     const Node* body = class_body_of(cls);
     if (!body || depth > 32) return std::nullopt;
     const Scope* scope = cls->introduced_scope;
@@ -1551,6 +1557,8 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
             || (access == KeywordId::Protected && accessible_from == KeywordId::Public)) {
             return false;
         }
+        if (!nothrow && !fn->is_defaulted) return true;   // #3012
+        if (!nothrow) break;
         if (exception_spec_of(*fn) || fn->is_noexcept) {
             bool undecided = false;
             const bool value = function_is_nothrow(*fn, st, scope, &undecided);
@@ -1562,7 +1570,7 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
     for (const Declaration* base : concrete_member_bases(cls, st, st.instance_registry())) {
         if (!base || base == cls || !class_body_of(base)) continue;
         const auto answer = class_nothrow_destructible(base, st, depth + 1,
-                                                       KeywordId::Protected);
+                                                       KeywordId::Protected, nothrow);
         if (!answer) return std::nullopt;
         if (!*answer) return false;
     }
@@ -1574,7 +1582,7 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
             continue;
         }
         const auto answer = type_nothrow_destructible(*member.decl->children[0], st,
-                                                      scope, depth + 1, true);
+                                                      scope, depth + 1, true, nothrow);
         if (!answer) return std::nullopt;
         if (!*answer) return false;
     }
@@ -1583,7 +1591,7 @@ std::optional<bool> class_nothrow_destructible(const Declaration* cls, SymbolTab
 
 std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
                                               const Scope* scope, int depth,
-                                              bool subobject) {
+                                              bool subobject, bool nothrow) {
     if (depth > 32) return std::nullopt;
     // A type this cannot see: a subobject keeps the historical answer,
     // and so does the trait's own argument once the pipeline's LAST
@@ -1614,7 +1622,7 @@ std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
         case NodeKind::ArrayType:
             if (t->children.size() < 2 || !t->children[0]) return false;
             return type_nothrow_destructible(*t->children[0], st, scope, depth + 1,
-                                             subobject);
+                                             subobject, nothrow);
         case NodeKind::BuiltinType:
             if (t->keyword_id == KeywordId::Auto) {
                 return unknown();
@@ -1630,7 +1638,7 @@ std::optional<bool> type_nothrow_destructible(const Node& type, SymbolTable& st,
         || (cls->ast_node && cls->ast_node->kind != NodeKind::ClassDecl)) {
         return unknown();
     }
-    return class_nothrow_destructible(cls, st, depth, KeywordId::Public);
+    return class_nothrow_destructible(cls, st, depth, KeywordId::Public, nothrow);
 }
 
 // Collect the whole transitive base list (with repeats) so
@@ -4877,8 +4885,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return make_bool_lit(
             !any_in_hierarchy(cf.decl, body_blocks_trivial), call);
     }
-    if (name == "__is_nothrow_destructible") {
-        // #2892 — see `type_nothrow_destructible`.
+    if (name == "__is_nothrow_destructible" || name == "__is_destructible") {
+        // #2892 — see `type_nothrow_destructible`; #3012 — and
+        // `__is_destructible`, the same walk without the noexcept part.
+        const bool nothrow = name == "__is_nothrow_destructible";
         if (args.children.empty() || !args.children[0]) {
             return make_bool_lit(false, call);
         }
@@ -4886,10 +4896,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (!target) return nullptr;
         // `T[N]` spelled directly in the argument parses as a subscript.
         if (const Node* element = subscript_array_element(target.get())) {
-            const auto answer = type_nothrow_destructible(*element, st, scope, 0, false);
+            const auto answer = type_nothrow_destructible(*element, st, scope, 0, false,
+                                                          nothrow);
             return answer ? make_bool_lit(*answer, call) : nullptr;
         }
-        const auto answer = type_nothrow_destructible(*target, st, scope, 0, false);
+        const auto answer = type_nothrow_destructible(*target, st, scope, 0, false,
+                                                      nothrow);
         return answer ? make_bool_lit(*answer, call) : nullptr;
     }
     if (name == "__has_virtual_destructor") {

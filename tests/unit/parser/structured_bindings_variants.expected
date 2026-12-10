@@ -1177,7 +1177,13 @@
         (ClassDecl struct
           (NameRef is_destructible)
           (BaseSpec
-            (NameRef true_type))
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (CallExpr
+                  (NameRef __is_destructible)
+                  (ArgList
+                    (NameRef T))))))
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList

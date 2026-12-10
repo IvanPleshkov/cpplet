@@ -1,0 +1,66 @@
+// #3012 — [meta.unary.prop]: is_destructible<T> is true for a reference
+// type and for a complete object type whose `declval<U&>().~U()` is
+// well-formed in an unevaluated context (U = T with its array extents
+// removed): false for `void`, a function type, an array of unknown bound
+// and a class whose destructor is deleted (explicitly, or implicitly by a
+// subobject — [class.dtor]/7) or not public. It was true_type for every T,
+// so it disagreed with is_nothrow_destructible (#2892), which reads the
+// destructor through the same walk.
+
+#include <type_traits>
+
+struct D { ~D() noexcept(false) {} };                 // throwing, destructible
+struct Plain { int x; };
+struct Del { ~Del() = delete; };
+struct Priv { private: ~Priv() {} };
+struct Prot { protected: ~Prot() {} };
+struct HasDel { Del d; };                             // implicitly deleted
+struct FromPriv : Priv {};                            // implicitly deleted
+struct FromProt : Prot {};                            // a base may call it
+struct HasDelDefaulted { Del d; ~HasDelDefaulted() = default; };
+struct HasD { D d; };
+struct VB { virtual ~VB() = default; };
+struct VD : VB {};
+struct Abs { virtual void f() = 0; };                 // abstract: still destructible
+template<class T> struct Box { T t; };
+enum class E { a };
+using NU = int[];
+
+int main() {
+    if (!std::is_destructible_v<D>) return 50;
+    if (std::is_nothrow_destructible_v<D>) return 51;  // destructible, not nothrow
+    if (!std::is_destructible_v<Plain>) return 52;
+    if (std::is_destructible_v<Del>) return 53;
+    if (std::is_destructible_v<Priv>) return 54;
+    if (std::is_destructible_v<Prot>) return 55;
+    if (std::is_destructible_v<HasDel>) return 56;
+    if (std::is_destructible_v<FromPriv>) return 57;
+    if (!std::is_destructible_v<FromProt>) return 58;
+    if (std::is_destructible_v<HasDelDefaulted>) return 59;
+    if (!std::is_destructible_v<HasD>) return 60;
+    if (!std::is_destructible_v<VD>) return 61;
+    if (!std::is_destructible_v<Abs>) return 62;
+    if (std::is_destructible_v<Box<Del>>) return 63;
+    if (!std::is_destructible_v<Box<D>>) return 64;
+
+    // Arrays, references, scalars, void and functions.
+    if (!std::is_destructible_v<D[2]>) return 65;
+    if (std::is_destructible_v<Del[2]>) return 66;
+    if (std::is_destructible_v<NU>) return 67;
+    if (std::is_destructible_v<int[]>) return 68;
+    if (!std::is_destructible_v<Del&>) return 69;
+    if (!std::is_destructible_v<Del&&>) return 70;
+    if (!std::is_destructible_v<Del*>) return 71;
+    if (!std::is_destructible_v<int>) return 72;
+    if (!std::is_destructible_v<const int>) return 73;
+    if (!std::is_destructible_v<E>) return 74;
+    if (std::is_destructible_v<void>) return 75;
+    if (std::is_destructible_v<int()>) return 76;
+    if (!std::is_destructible_v<const D>) return 77;
+    if (std::is_destructible<Del>::value || !std::is_destructible<int>::value) return 78;
+
+    // Agreement with is_nothrow_destructible: never nothrow when not destructible.
+    if (std::is_nothrow_destructible_v<HasDel>) return 79;
+    if (std::is_nothrow_destructible_v<FromPriv>) return 80;
+    return 42;
+}

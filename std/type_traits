@@ -156,7 +156,11 @@ template<class T, class U> struct is_swappable_with;
 template<class T> struct is_swappable;
 
 // https://en.cppreference.com/w/cpp/types/is_destructible
-template<class T> struct is_destructible : true_type {};
+// [meta.unary.prop]: a reference type, or a complete object type whose
+// `declval<U&>().~U()` is well-formed in an unevaluated context (#3012:
+// it was true_type for every T, and disagreed with
+// is_nothrow_destructible).
+template<class T> struct is_destructible : bool_constant<__is_destructible(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_constructible
 template<class T, class... Args> struct is_trivially_constructible : bool_constant<__is_trivially_constructible(T, Args...)> {};
