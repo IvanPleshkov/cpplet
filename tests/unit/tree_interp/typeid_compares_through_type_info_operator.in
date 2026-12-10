@@ -1,0 +1,32 @@
+// #2886 — a `typeid` expression is an lvalue of type `const
+// std::type_info` ([expr.typeid]/1), so `typeid(S) == r` with `r` a
+// `const std::type_info&` selects `type_info::operator==`
+// ([type.info]). Untyped, the comparison fell to a built-in `==`
+// between the `typeid` object and the bytes `r` refers to: always false.
+#include <typeinfo>
+struct S { int v; };
+struct T { long w; };
+const std::type_info& ti_S() { return typeid(S); }
+const std::type_info& ti_int() { return typeid(int); }
+
+int main() {
+  const std::type_info& r = typeid(S);
+  if (!(typeid(S) == ti_S())) return 50;
+  if (!(typeid(int) == ti_int())) return 51;
+  if (!(ti_S() == typeid(S))) return 52;
+  if (typeid(S) != r) return 53;
+  if (typeid(T) == r) return 54;
+  if (!(typeid(T) != ti_S())) return 55;
+  if (typeid(S) != typeid(S)) return 56;
+  if (typeid(S) == typeid(T)) return 57;
+  S s{1};
+  if (!(typeid(s) == typeid(S))) return 58;
+  if (&typeid(S) != &r) return 59;
+  if (typeid(S).hash_code() != r.hash_code()) return 60;
+  auto same = [](const std::type_info& a, const std::type_info& b) {
+    return a == b;
+  };
+  if (!same(typeid(S), ti_S())) return 61;
+  if (same(typeid(S), typeid(T))) return 62;
+  return 42;
+}

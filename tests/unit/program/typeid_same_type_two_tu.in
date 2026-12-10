@@ -1,0 +1,27 @@
+// #2886 — `typeid` of one type in two translation units refers to
+// `type_info` objects that compare equal ([expr.typeid],
+// [type.info]): `typeid(S) == ti_S()` with `ti_S()` returning TU 2's
+// `typeid(S)` is true, as is `typeid(int) == ti_int()`. The comparison
+// used to fall to a built-in `==` between the `typeid` object and the
+// bytes `ti_S()` refers to, because the `typeid` expression had no type
+// and no `type_info::operator==` was selected.
+#include <typeinfo>
+struct S { int v; };
+struct T { long w; };
+const std::type_info& ti_S();
+const std::type_info& ti_int();
+const std::type_info& ti_T();
+
+int main() {
+  if (!(typeid(S) == ti_S())) return 50;
+  if (!(typeid(int) == ti_int())) return 51;
+  if (!(ti_S() == typeid(S))) return 52;
+  if (typeid(S) != ti_S()) return 53;
+  if (typeid(S) == ti_T()) return 54;
+  if (typeid(int) == ti_S()) return 55;
+  if (!(typeid(S) != ti_T())) return 56;
+  if (&typeid(S) != &ti_S()) return 57;
+  if (typeid(S).hash_code() != ti_S().hash_code()) return 58;
+  if (typeid(T) == typeid(S)) return 59;
+  return 42;
+}

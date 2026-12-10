@@ -2741,11 +2741,12 @@ NodePtr rewrite_reversed_builtin_spaceship(const Node& expr, SymbolTable& st,
     return rewritten;
 }
 
-NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
-                                     const Node& loc_src) {
-    const std::string_view cat =
-        partial ? std::string_view("partial_ordering")
-                : std::string_view("strong_ordering");
+namespace {
+// A fresh `std::<cat>` QualifiedName for the class the program's own
+// header declares, pinned as `std_comparison_category_type` documents
+// (deduce.h); null when that header was not included.
+NodePtr std_class_type(SymbolTable& st, std::string_view cat,
+                       const Node& loc_src) {
     LookupRequest req;
     req.path = {std::string_view("std"), cat};
     req.from_scope = &st.root();
@@ -2782,6 +2783,15 @@ NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
     q->children.push_back(name("std", ns));
     q->children.push_back(name(cat, cls));
     return q;
+}
+}  // namespace
+
+NodePtr std_comparison_category_type(SymbolTable& st, bool partial,
+                                     const Node& loc_src) {
+    return std_class_type(st,
+                          partial ? std::string_view("partial_ordering")
+                                  : std::string_view("strong_ordering"),
+                          loc_src);
 }
 
 namespace {
@@ -4880,6 +4890,26 @@ NodePtr infer_type(const Node& expr,
             // `decltype(sizeof …)` leg and specialize.cpp all answer
             // `unsigned long`.
             return make_size_t_builtin(expr, st.target_info());
+        case NodeKind::TypeidExpr: {
+            // #2886 — [expr.typeid]/1: an lvalue of type `const
+            // std::type_info`, whatever the operand. Without this case
+            // the operand type was NULL, `resolve_operator` found no
+            // `type_info::operator==` for `typeid(S) == ti()`, and the
+            // comparison fell to a built-in `==` between the TypeId
+            // cell's address and the bytes of the object `ti()` refers
+            // to — always false. (`typeid(a) == typeid(b)` compared two
+            // addresses, right only by luck.) Null without <typeinfo>:
+            // [expr.typeid] makes that program ill-formed.
+            NodePtr ti = std_class_type(st, "type_info", expr);
+            if (!ti) return nullptr;
+            auto cv = std::make_unique<Node>();
+            cv->kind = NodeKind::QualifiedType;
+            cv->keyword_id = KeywordId::Const;
+            cv->start_loc = expr.start_loc;
+            cv->end_loc = expr.end_loc;
+            cv->children.push_back(std::move(ti));
+            return cv;
+        }
         case NodeKind::FloatLit: {
             // [lex.fcon]/1 — the ONE floating-literal rule
             // (`floating_literal_kind_of`): `3.14` double, `3.14f`

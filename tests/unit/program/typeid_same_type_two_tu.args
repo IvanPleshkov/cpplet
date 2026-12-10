@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_2886_typeid_tu.cpp
+-I
+std
