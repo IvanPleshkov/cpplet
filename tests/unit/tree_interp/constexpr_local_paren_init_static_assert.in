@@ -1,0 +1,44 @@
+// #2998 — a block-scope `constexpr` class object direct-initialised with
+// parentheses (`constexpr S3 k3(7);`) is a constant a block-scope
+// static_assert reads: the condition folds `k3` to the functional-notation
+// construction `S3(7)` ([expr.type.conv]/2 — the same direct-
+// initialisation). Before, the fold spliced the parenthesised initializer
+// itself, so `k3.v` read a member of the int `7` and the static_assert
+// "could not be evaluated: member-access on non-class type".
+struct S3 { int v; constexpr S3(int x) : v(x) {} };
+struct P2 {
+  int a, b;
+  constexpr P2(int x, int y) : a(x), b(y) {}
+  constexpr int sum() const { return a + b; }
+};
+struct W { S3 s; constexpr W(S3 t) : s(t) {} };
+template <class T> struct Box {
+  T t;
+  constexpr Box(T x, T y) : t(x * y) {}
+};
+int main() {
+  constexpr S3 k3(7);
+  static_assert(k3.v == 7);
+  constexpr P2 p(3, 4);                 // several arguments
+  static_assert(p.a == 3 && p.b == 4);
+  static_assert(p.sum() == 7);
+  constexpr S3 c(k3);                   // a copy of another constexpr local
+  static_assert(c.v == 7);
+  constexpr W w(S3(5));
+  static_assert(w.s.v == 5);
+  constexpr Box<int> bx(6, 7);          // a class template instance
+  static_assert(bx.t == 42);
+  constexpr int q(9);                   // a scalar keeps its value
+  static_assert(q == 9);
+  constexpr S3 b{8};                    // the braced and `=` forms as before
+  static_assert(b.v == 8);
+  constexpr S3 e = S3(6);
+  static_assert(e.v == 6);
+  if (k3.v != 7) return 50;
+  if (p.sum() != 7) return 51;
+  if (c.v != 7) return 52;
+  if (w.s.v != 5) return 53;
+  if (bx.t != 42) return 54;
+  if (q != 9 || b.v != 8 || e.v != 6) return 55;
+  return 42;
+}

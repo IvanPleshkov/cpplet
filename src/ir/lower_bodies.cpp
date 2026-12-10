@@ -2519,6 +2519,37 @@ void Lowerer::substitute_constexpr_locals_impl(
             replacement->children.push_back(deep_copy(*vd->children[0]));
             replacement->children.push_back(deep_copy(*init));
         }
+    } else if ((init->kind == NodeKind::ParenGroup
+                || init->kind == NodeKind::ParenExpr)
+               && !vd->children.empty() && vd->children[0]
+               && !init->children.empty() && init->children[0]
+               && [&] {
+                      TypePtr vt = lower_type(*vd->children[0]);
+                      return vt && vt->kind == TypeKind::Struct;
+                  }()) {
+        // #2998 — direct-initialisation with parentheses of a CLASS
+        // object (`constexpr S k(7);`, `constexpr P p(3, 4);`) — the
+        // parenthesised list is the constructor's arguments, not the
+        // value, so the fold is the functional-notation construction
+        // `S(7)` ([expr.type.conv]/2: the same direct-initialisation).
+        // Spliced as it stood, `k.v` read a member of the int `7`.
+        replacement = std::make_unique<Node>();
+        replacement->kind = NodeKind::CallExpr;
+        replacement->start_loc = init->start_loc;
+        replacement->end_loc = init->end_loc;
+        replacement->children.push_back(deep_copy(*vd->children[0]));
+        if (init->kind == NodeKind::ParenGroup
+            && init->children[0]->kind == NodeKind::ArgList) {
+            replacement->children.push_back(deep_copy(*init->children[0]));
+        } else {
+            auto args = std::make_unique<Node>();
+            args->kind = NodeKind::ArgList;
+            args->start_loc = init->start_loc;
+            args->end_loc = init->end_loc;
+            for (const auto& ch : init->children)
+                if (ch) args->children.push_back(deep_copy(*ch));
+            replacement->children.push_back(std::move(args));
+        }
     } else {
         replacement = deep_copy(*init);
     }
