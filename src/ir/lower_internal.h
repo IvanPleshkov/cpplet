@@ -1554,6 +1554,14 @@ private:
     IrNodePtr build_class_init_prvalue(const Node& n, const Node& args,
                                         TypePtr cls_type,
                                         bool allow_il_ctor = true);
+    // The constructor-call tail of `build_class_init_prvalue`: `ctor`
+    // (crowned, with a body) builds a `cls_type` object in a
+    // full-expression temporary from the already-lowered `arg_irs`.
+    IrNodePtr emit_ctor_prvalue(const Node& n, TypePtr cls_type,
+                                Function* ctor,
+                                std::vector<IrNodePtr>& arg_irs,
+                                const std::vector<const Node*>& arg_asts,
+                                bool needs_conversion);
 
     // #1290 / #1285 — the ONE brace-list-at-a-PARAMETER route:
     // `f({1, 2, 3})` and `x.operator=({1, 2, 3})` are the same

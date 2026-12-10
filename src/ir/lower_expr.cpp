@@ -974,13 +974,17 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             //     `mks().arr[1]` ([expr.sub]/2) — the copy-constructor
             //     pick refused them for a move-only T. `s.d`, `ps->d`,
             //     `s.arr[1]` and `p[0]` stay proven.
-            //   * A derived RVALUE still takes the restamp: that builder
-            //     picks the deleted copy constructor over a defaulted
-            //     `T(T&&)` for a derived xvalue (`B(static_cast<D&&>(d))`
-            //     is rejected on its own), so routing it there would
-            //     reject valid programs the restamp runs. LEDGER #3008:
-            //     the slice-MOVE (`static_cast<B>(mk())` running
-            //     `B(B&&)`) waits on that pick.
+            //   * A derived RVALUE (wave-d10): T's constructors are ranked
+            //     against it the same way, by the one selector
+            //     (`select_init_ctor`), over the operand ALREADY lowered —
+            //     lowering an rvalue twice would register its temporaries
+            //     twice. An rvalue `D` binds `T(T&&)` better than
+            //     `const T&` ([over.ics.rank]/3.2.3), so the slice MOVES
+            //     (`static_cast<B>(mk())`, `static_cast<B>(std::move(d))`
+            //     run `B(B&&)`). A crowned constructor with a body is
+            //     called (`emit_ctor_prvalue`, the builder's own tail); a
+            //     deleted one is ill-formed; a trivial copy/move has no
+            //     body and IS the bitwise slice the restamp below does.
             if (inner && inner->type && target_type
                 && target_type->kind == TypeKind::Struct
                 && target_type->class_def && n.int_value != 1
@@ -996,20 +1000,67 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 }
                 if (src_t->kind == TypeKind::Struct && src_t->class_def
                     && callable_select::class_is_base_of(
-                           target_type->class_def, src_t->class_def)
-                    && cast_operand_proven_lvalue(*n.children[1])) {
+                           target_type->class_def, src_t->class_def)) {
                     auto holder = std::make_unique<Node>();
                     holder->kind = NodeKind::ArgList;
                     holder->start_loc = n.children[1]->start_loc;
                     holder->end_loc = n.children[1]->end_loc;
                     holder->children.push_back(deep_copy(*n.children[1]));
                     const Node& args = own_synth_node(std::move(holder));
-                    if (IrNodePtr built = build_class_init_prvalue(
-                            n, args, target_type, /*allow_il_ctor=*/false)) {
-                        return built;
+                    if (cast_operand_proven_lvalue(*n.children[1])) {
+                        if (IrNodePtr built = build_class_init_prvalue(
+                                n, args, target_type,
+                                /*allow_il_ctor=*/false)) {
+                            return built;
+                        }
+                        return placeholder(n, "cast to a base class: no "
+                                              "viable constructor for the "
+                                              "operand");
                     }
-                    return placeholder(n, "cast to a base class: no viable "
-                                          "constructor for the operand");
+                    // An unproven BUILT-IN ELEMENT (`std::move(s).arr[0]`,
+                    // `mks().arr[1]`, a 2-D `[1][k]`) keeps the restamp:
+                    // `ctor_pick_arg_type` reads every built-in subscript
+                    // as an lvalue (value_category.h, #2913's arm), so the
+                    // pick would crown the copy of an xvalue element and
+                    // refuse a move-only T the restamp runs.
+                    const Node* op = n.children[1].get();
+                    while (op && op->kind == NodeKind::ParenExpr
+                           && op->children.size() == 1) {
+                        op = op->children[0].get();
+                    }
+                    const bool element_operand =
+                        op && op->kind == NodeKind::SubscriptExpr
+                        && value_category::operator_call_result_category(*op)
+                               == value_category::OpCallCategory::Builtin;
+                    if (!element_operand) {
+                        std::vector<IrNodePtr> arg_irs;
+                        arg_irs.push_back(std::move(inner));
+                        // [expr.ref]/6.2: `std::move(s).d` / `mks().d` are
+                        // xvalues, which only the lowered value can prove.
+                        std::vector<TypePtr> arg_types{ctor_pick_arg_type(
+                            *n.children[1], arg_irs[0]->type,
+                            member_proof_of(arg_irs[0].get()))};
+                        InitCtorPick pick = select_init_ctor(
+                            target_type->class_def, arg_types, arg_irs, args,
+                            n, ConvInit::Direct);
+                        if (callable_select::is_deleted_function(pick.ctor)) {
+                            report_deleted_ctor_pick(n, *pick.ctor);
+                            return placeholder(n, "cast to a base class: the "
+                                                  "selected constructor is "
+                                                  "deleted");
+                        }
+                        if (pick.ctor && current_fn_
+                            && callable_select::ctor_has_runtime_body(
+                                   pick.ctor)) {
+                            std::vector<const Node*> arg_asts{
+                                n.children[1].get()};
+                            return emit_ctor_prvalue(n, target_type,
+                                                     pick.ctor, arg_irs,
+                                                     arg_asts,
+                                                     pick.needs_conversion);
+                        }
+                        inner = std::move(arg_irs[0]);
+                    }
                 }
             }
             // #2501 — `__builtin_bit_cast` reads its operand's OBJECT

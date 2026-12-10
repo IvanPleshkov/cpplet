@@ -1928,6 +1928,83 @@ void Lowerer::build_deferred_brace_args(
     }
 }
 
+// The `T(args)` prvalue's constructor CALL, once `ctor` is crowned and
+// will have a body: the class object is built in a full-expression
+// temporary, each argument through `pass_arg`. Split out of
+// `build_class_init_prvalue` so the cast arm of `lower_expr` (wave-d10:
+// a cast to a base class from a derived RVALUE) emits the same call over
+// an operand it has already lowered, instead of lowering it twice.
+IrNodePtr Lowerer::emit_ctor_prvalue(const Node& n, TypePtr cls_type,
+                                     Function* ctor,
+                                     std::vector<IrNodePtr>& arg_irs,
+                                     const std::vector<const Node*>& arg_asts,
+                                     bool needs_conversion) {
+    report_inaccessible_ctor_pick(n, *ctor, cls_type->class_def);   // #2940
+    build_deferred_brace_args(arg_irs, arg_asts, *ctor);
+    // #630 — this slot backs a materialised temporary
+    // (`f(T(41))`), not a named local: `is_temp` is what
+    // tells lower_stmt's VarDecl full-expression frame to
+    // destroy it at the end of the declaration statement
+    // instead of at block exit. Without it the dtor was
+    // emitted on the enclosing Block, i.e. after the
+    // function's `return` expression had already been
+    // evaluated — every such temporary leaked.
+    Variable* tmp = mint_temp(cls_type, n,
+                              SlotPolicy::FullExpr);
+    auto cn = make_node(IrKind::Construct, n);
+    cn->class_ref = cls_type->class_def;
+    cn->callee = ctor;
+    cn->var_ref = tmp;
+    cn->type = cls_type;
+    for (std::size_t i = 0;
+          i < arg_irs.size(); ++i) {
+        TypePtr param_type = nullptr;
+        const std::size_t pidx = i + 1;
+        if (pidx < ctor->params.size()) {
+            const Variable* pv =
+                ctor->params[pidx].get();
+            if (pv && pv->type) {
+                param_type = pv->type;
+            }
+        }
+        const Node& asrc =
+            i < arg_asts.size() && arg_asts[i]
+                ? *arg_asts[i] : n;
+        // #544 — run the parameter class's
+        // converting ctor into a temp when
+        // that is how this candidate was
+        // crowned. The converted temp is a
+        // prvalue this lowering owns, so it
+        // still goes through the funnel below. #1920 — a
+        // CLASS argument too, deduced from its own AST.
+        if (needs_conversion) {
+            convert_arg_for_udc_ctor(arg_irs[i], param_type, n,
+                                     &asrc);
+        }
+        // D3 (lower_byval.cpp) — the one funnel. The old
+        // `if (ref_type) bind_ref else peel-AddrOf +
+        // to_rvalue` tail lived here; `pass_arg` does all
+        // three, and a by-value CLASS parameter now also
+        // gets its D2 caller-owned temp instead of a raw
+        // aliasing `Value` copy.
+        cn->children.push_back(
+            pass_arg(std::move(arg_irs[i]),
+                     param_type, asrc));
+    }
+    // #544 — a prvalue `T(args)` is a hand-built ctor
+    // invocation just like the VarDecl `T v(args)`
+    // path, so it needs the same trailing-default
+    // fill. `pick_constructor` happily matches a ctor
+    // with MORE params than args when the extras carry
+    // defaults; without this the ctor body read an
+    // unwritten slot — `std::string("x")` as a
+    // temporary trapped on `const Allocator& a =
+    // Allocator()` with "use of uninitialised
+    // reference" while `std::string s("x")` ran.
+    append_ctor_default_args(*cn, *ctor, arg_irs.size());
+    return cn;
+}
+
 // `T{args}` / `T(args)` class-init prvalue builder. Shared by the
 // functional-cast form in `lower_call_expr` (`f(P{2, 3})`) and by
 // the call-argument site in `lower_args` (`f({2, 3})`, #112) —
@@ -2179,70 +2256,8 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 ctor = nullptr;
             }
             if (ctor && current_fn_) {
-                report_inaccessible_ctor_pick(n, *ctor, cls_type->class_def);   // #2940
-                build_deferred_brace_args(arg_irs, arg_asts, *ctor);
-                // #630 — this slot backs a materialised temporary
-                // (`f(T(41))`), not a named local: `is_temp` is what
-                // tells lower_stmt's VarDecl full-expression frame to
-                // destroy it at the end of the declaration statement
-                // instead of at block exit. Without it the dtor was
-                // emitted on the enclosing Block, i.e. after the
-                // function's `return` expression had already been
-                // evaluated — every such temporary leaked.
-                Variable* tmp = mint_temp(cls_type, n,
-                                          SlotPolicy::FullExpr);
-                auto cn = make_node(IrKind::Construct, n);
-                cn->class_ref = cls_type->class_def;
-                cn->callee = ctor;
-                cn->var_ref = tmp;
-                cn->type = cls_type;
-                for (std::size_t i = 0;
-                      i < arg_irs.size(); ++i) {
-                    TypePtr param_type = nullptr;
-                    const std::size_t pidx = i + 1;
-                    if (pidx < ctor->params.size()) {
-                        const Variable* pv =
-                            ctor->params[pidx].get();
-                        if (pv && pv->type) {
-                            param_type = pv->type;
-                        }
-                    }
-                    const Node& asrc =
-                        i < arg_asts.size() && arg_asts[i]
-                            ? *arg_asts[i] : n;
-                    // #544 — run the parameter class's
-                    // converting ctor into a temp when
-                    // that is how this candidate was
-                    // crowned. The converted temp is a
-                    // prvalue this lowering owns, so it
-                    // still goes through the funnel below. #1920 — a
-                    // CLASS argument too, deduced from its own AST.
-                    if (needs_conversion) {
-                        convert_arg_for_udc_ctor(arg_irs[i], param_type, n,
-                                                 &asrc);
-                    }
-                    // D3 (lower_byval.cpp) — the one funnel. The old
-                    // `if (ref_type) bind_ref else peel-AddrOf +
-                    // to_rvalue` tail lived here; `pass_arg` does all
-                    // three, and a by-value CLASS parameter now also
-                    // gets its D2 caller-owned temp instead of a raw
-                    // aliasing `Value` copy.
-                    cn->children.push_back(
-                        pass_arg(std::move(arg_irs[i]),
-                                 param_type, asrc));
-                }
-                // #544 — a prvalue `T(args)` is a hand-built ctor
-                // invocation just like the VarDecl `T v(args)`
-                // path, so it needs the same trailing-default
-                // fill. `pick_constructor` happily matches a ctor
-                // with MORE params than args when the extras carry
-                // defaults; without this the ctor body read an
-                // unwritten slot — `std::string("x")` as a
-                // temporary trapped on `const Allocator& a =
-                // Allocator()` with "use of uninitialised
-                // reference" while `std::string s("x")` ran.
-                append_ctor_default_args(*cn, *ctor, arg_irs.size());
-                return cn;
+                return emit_ctor_prvalue(n, cls_type, ctor, arg_irs, arg_asts,
+                                         needs_conversion);
             }
         }
     }

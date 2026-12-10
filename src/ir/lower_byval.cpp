@@ -1019,6 +1019,50 @@ ArgShape classify_arg(const IrNode& n) {
     }
 }
 
+// wave-d10 — is `e`, as WRITTEN, an explicit type conversion to a
+// class by value: `static_cast<C>(x)`, `(C)x`, `C(x)` or `C{x}`
+// ([expr.static.cast]/4, [expr.cast]/4, [expr.type.conv]/2)? Its result
+// is a PRVALUE of `C` whose own lowering selected the constructor that
+// built it. One-sided: a target type this cannot prove a non-reference
+// class (an alias, a template-id, anything dependent) answers false.
+bool spelled_class_prvalue_conversion(const Node& e) {
+    const Node* x = &e;
+    for (int guard = 0; x && x->kind == NodeKind::ParenExpr && guard < 8;
+         ++guard) {
+        x = x->children.size() == 1 ? x->children[0].get() : nullptr;
+    }
+    if (!x) return false;
+    const Node* type = nullptr;
+    switch (x->kind) {
+        case NodeKind::NamedCast:
+            if (x->keyword_id != KeywordId::StaticCast) return false;
+            [[fallthrough]];
+        case NodeKind::CastExpr:
+            type = x->children.empty() ? nullptr : x->children[0].get();
+            if (!type || value_category::return_type_category(type)
+                             != value_category::OpCallCategory::PRValue) {
+                return false;
+            }
+            while (type->kind == NodeKind::QualifiedType
+                   && !type->children.empty() && type->children[0]) {
+                type = type->children[0].get();
+            }
+            break;
+        case NodeKind::CallExpr:   // `C(x)` / `C{x}`: the callee is the type
+            type = x;
+            break;
+        default:
+            return false;
+    }
+    const Declaration* d = type->resolved_decl;
+    if (!d && type->kind == NodeKind::QualifiedName && !type->children.empty()
+        && type->children.back()) {
+        d = type->children.back()->resolved_decl;
+    }
+    return d && d->kind == DeclKind::Type && !d->is_dependent && d->ast_node
+        && d->ast_node->kind == NodeKind::ClassDecl;
+}
+
 // #1050 B2 — everything the D2 table used to say three times, said
 // once per consumer. `slice_to_base` and `peel_early` are the only
 // two places the three entry points genuinely disagreed on the ORDER
@@ -1714,6 +1758,24 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     const bool derived_prvalue =
         derived_unsliced && shape == ArgShape::Prvalue;
     if (derived_prvalue) shape = ArgShape::Glvalue;
+    // wave-d10 — an initializer that is a class PRVALUE of `cls` by its
+    // spelling (`spelled_class_prvalue_conversion`): [dcl.init.general]
+    // /16.6.1 makes this slot its result object, so no constructor is
+    // selected HERE — the conversion's own lowering selected (and ran,
+    // or for a trivial one had nothing to run) the one that built it.
+    // For a class whose copy and move are both trivial that value is a
+    // bitwise image of whatever it was built from, which `classify_arg`
+    // cannot tell from a live object's image, so it was copied a second
+    // time: `M b = static_cast<M>(static_cast<M&&>(a));` and `B s =
+    // B(static_cast<D&&>(d));` with a deleted copy constructor were
+    // refused "call to deleted constructor". A class with a non-trivial
+    // copy or move never reaches here as an image of a conversion: its
+    // conversion builds a `Construct`.
+    if (shape == ArgShape::AliasImage && !derived_unsliced
+        && !class_has_nontrivial_copy_or_move(cls)
+        && spelled_class_prvalue_conversion(src)) {
+        shape = ArgShape::Prvalue;
+    }
     // #1370 — the whole of what a BY-VALUE class (one this funnel does
     // not pass by address) is doing past the shortcut: it has a DELETED
     // copy or move constructor, so the shortcut's bitwise store may be
