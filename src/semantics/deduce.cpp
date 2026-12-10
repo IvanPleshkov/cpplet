@@ -3830,7 +3830,18 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     // (tests/unit/tree_interp/chained_user_assignment_uses_implicit_
     // copy), because arguments that used to reach `rank_args_vec`
     // untyped suddenly ranked.
-    if (!ty && scope) ty = infer_type(*inner, st, nullptr, registry);
+    if (!ty && scope) {
+        // Residue 289 — and the unevaluated operand's scope with it: the
+        // operand's own lexical scope where it has one outside a pattern
+        // (the scope the operator selection above asks), never the
+        // instance scope it was substituted into, from which the inner
+        // re-typings (`enum_operands_reading`'s operands) see nothing.
+        const Scope* own = decltype_expr.decltype_definition_scope
+                && !scope_inside_template(decltype_expr.decltype_definition_scope)
+            ? decltype_expr.decltype_definition_scope : scope;
+        UnevaluatedOperandScope relexed(own);
+        ty = infer_type(*inner, st, nullptr, registry);
+    }
     // A bare name whose declaration `infer_type` could not reach (no
     // scope, no usable type slot) still has its declared type hanging
     // off the pin `mark_dependent_names` left.
@@ -4824,7 +4835,9 @@ static NodePtr class_assignment_result_type(const Node& expr, const NodePtr& l) 
 static EnumOperatorReading enum_operands_reading(
         const Node& expr, const std::vector<const Node*>& operands,
         const std::vector<const Node*>& types, SymbolTable& st,
-        const Scope* scope, const InstanceRegistry* registry) {
+        const Scope* scope, const InstanceRegistry* registry,
+        const Declaration** selected = nullptr) {
+    if (selected) *selected = nullptr;
     std::string name = "operator";
     name += punct_spelling(expr.punct_id);
     // No non-member `operator@` of this arity anywhere in the TU (hidden
@@ -4841,23 +4854,69 @@ static EnumOperatorReading enum_operands_reading(
             peel_arith_operand_type(own, expr, st.target_info());
             t = own.get();
         }
+        // Residue 289 — an alias-template spelling hides the enumeration
+        // (`add_rvalue_reference_t<const E&>`, the type of
+        // `std::declval<const E&>()` called through the primary): read it
+        // reduced, as `operands_are_enum_only` does.
+        if (t && t->kind == NodeKind::TemplateId) {
+            if (!own || own.get() != t) own = deep_copy(*t);
+            reduce_arith_operand_aliases(own, st, expr);
+            t = own.get();
+        }
         if (unscoped_enum_of_operand(t, *operands[i])) any_enum = true;
     }
     if (!any_enum) return EnumOperatorReading::NotEnumOnly;
     const Scope* sc = scope ? scope
         : (t_unevaluated_operand ? t_unevaluated_operand->scope() : nullptr);
     const EnumOperatorReading rd =
-        enum_operator_reading(st, expr, operands, sc, name, registry);
+        enum_operator_reading(st, expr, operands, sc, name, registry, selected);
     // Once the resolver is done, an expression reaching here carries no
     // pin (a pinned one is typed by its function above), so the resolver
     // selected the built-in operator: a User reading left untyped would
     // stay untyped for good. It is read as the operands' prvalue
     // promotion then, the reading an Undecided answer gets.
+    // Residue 289 — except where the caller asked for the selection (an
+    // operand of `decltype`, which the resolver never pins: the premise
+    // does not hold there) and the user candidate is proven selected.
     if (rd == EnumOperatorReading::User) {
-        if (st.operator_pins_final()) return EnumOperatorReading::Undecided;
+        if (st.operator_pins_final()) {
+            if (selected && *selected) return rd;
+            return EnumOperatorReading::Undecided;
+        }
         st.note_operator_typing_deferred();
     }
     return rd;
+}
+
+// Residue 289 — the type of an UNPINNED operator expression over
+// enumeration operands inside an unevaluated operand, whose user
+// candidate `enum_operator_reading` proved selected (`sel`): that
+// function's declared return type. Nothing pins an operand of `decltype`
+// (it is a type, never resolved as a call), so without this a copy of
+// `decltype(a <=> b)` in an instance stayed untyped, and once the
+// resolver was done read as the built-in operator — `std::strong_ordering`
+// for an `E` whose `operator<=>(E, E)` returns `std::weak_ordering`.
+// Only a non-template whose declared return type is written out (no
+// placeholder, no `decltype`); anything else stays the pin's question.
+static NodePtr selected_enum_operator_return_type(const Declaration* sel) {
+    if (!sel || sel->is_template || !sel->ast_node) return nullptr;
+    const Node& fn = *sel->ast_node;
+    if ((fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl)
+        || fn.children.empty() || !fn.children[0])
+        return nullptr;
+    const Node& ret = *fn.children[0];
+    std::vector<const Node*> work{&ret};
+    while (!work.empty()) {
+        const Node* n = work.back();
+        work.pop_back();
+        if (n->kind == NodeKind::DecltypeExpr
+            || (n->kind == NodeKind::BuiltinType
+                && n->keyword_id == KeywordId::Auto))
+            return nullptr;
+        for (const auto& c : n->children)
+            if (c) work.push_back(c.get());
+    }
+    return resolved_return_type(*sel, fn);
 }
 
 // #2869 — [over.match.oper]/2 and [expr.call]/14: a comparison `x @ y`
@@ -7317,10 +7376,13 @@ NodePtr infer_type(const Node& expr,
                     NodePtr pr = r ? deep_copy(*r) : nullptr;
                     peel_arith_operand_type(pl, expr, st.target_info());
                     peel_arith_operand_type(pr, expr, st.target_info());
+                    const Declaration* sel = nullptr;
                     const EnumOperatorReading rd = enum_operands_reading(
                         expr, {expr.children[0].get(), expr.children[1].get()},
-                        {pl.get(), pr.get()}, st, scope, registry);
-                    if (rd == EnumOperatorReading::User) return nullptr;
+                        {pl.get(), pr.get()}, st, scope, registry,
+                        t_unevaluated_operand ? &sel : nullptr);
+                    if (rd == EnumOperatorReading::User)
+                        return selected_enum_operator_return_type(sel);
                     if (rd == EnumOperatorReading::Builtin) {
                         l = std::move(pl);
                         r = std::move(pr);

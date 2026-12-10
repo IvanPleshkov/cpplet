@@ -801,8 +801,15 @@ bool operator_returns_bool(const Declaration& d);
 //                signature computes its type through `decltype` / `auto`);
 //   `NotEnumOnly` an operand of class or unknown type, or no enumeration
 //                operand: not this rule's question.
+//
+// `selected` (optional, residue 289): on a `User` answer, the ONE user
+// candidate that answer rests on, when it is the only candidate that is
+// provably viable and every other one is provably not — the function
+// overload resolution selects, which an unevaluated operand (nothing
+// pins it) may read its type from. Null when that is not proven.
 enum class EnumOperatorReading { NotEnumOnly, Builtin, User, Undecided };
 EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
                                           const std::vector<const Node*>& args,
                                           const Scope* scope, std::string_view name,
-                                          const InstanceRegistry* registry);
+                                          const InstanceRegistry* registry,
+                                          const Declaration** selected = nullptr);

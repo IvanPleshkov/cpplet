@@ -16238,7 +16238,11 @@ static bool operator_args_fully_read(SymbolTable& st,
                                      const std::vector<const Node*>& args,
                                      const Scope* scope) {
     for (const Node* a : args) {
-        NodePtr at = a ? infer_type(*a, st, scope) : nullptr;
+        // Residue 289 — the type the rankers read (`rank_args_vec` types
+        // an argument through `infer_operand_type`, an alias-template
+        // spelling reduced), not the raw spelling: `add_rvalue_reference_t<
+        // const E&>` is `const E&`, fully read.
+        NodePtr at = a ? infer_operand_type(*a, st, scope) : nullptr;
         if (!type_fully_read(at.get())) return false;
     }
     return true;
@@ -16282,7 +16286,11 @@ OperatorCandidates operator_candidates(SymbolTable& st,
         NodePtr t = infer_type(*a, st, scope, registry);
         if (!t || tree_has_dependent_name_ref(*t)) { out.complete = false; return out; }
     }
-    NodePtr t0 = infer_type(*args[0], st, scope, registry);
+    // Residue 289 — the first operand's type as the rankers read it
+    // (`infer_operand_type`, an alias-template spelling reduced): an
+    // enumeration spelled `add_rvalue_reference_t<const E&>` has no
+    // members to look up, and is not an unknown class.
+    NodePtr t0 = infer_operand_type(*args[0], st, scope, registry);
     const Node* v = t0.get();
     while (v && (v->kind == NodeKind::ReferenceType
                  || v->kind == NodeKind::QualifiedType)
@@ -16412,7 +16420,11 @@ static bool operands_are_enum_only(const std::vector<const Node*>& args,
                                    std::vector<const Declaration*>& operand_enums) {
     bool enum_only = true;
     for (const Node* arg : args) {
-        NodePtr type = arg ? infer_type(*arg, st, scope, registry) : nullptr;
+        // Residue 289 — the OPERAND's type, as the rankers read it
+        // (`infer_operand_type`): through an alias-template spelling, so
+        // `std::declval<const E&>()` called through the primary — typed
+        // `add_rvalue_reference_t<const E&>` — is an enumeration operand.
+        NodePtr type = arg ? infer_operand_type(*arg, st, scope, registry) : nullptr;
         const Node* core = type ? list_type_core(type.get(), st, scope, registry) : nullptr;
         const Declaration* ed = core ? enum_decl_of_type_node(core, true, st, scope) : nullptr;
         operand_enums.push_back(ed);
@@ -16480,7 +16492,9 @@ static bool operator_signature_spells_deduced_type(const Declaration& d) {
 EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
                                           const std::vector<const Node*>& args,
                                           const Scope* scope, std::string_view name,
-                                          const InstanceRegistry* registry) {
+                                          const InstanceRegistry* registry,
+                                          const Declaration** selected) {
+    if (selected) *selected = nullptr;
     std::vector<const Declaration*> operand_enums;
     if (!operands_are_enum_only(args, st, scope, registry, operand_enums))
         return EnumOperatorReading::NotEnumOnly;
@@ -16536,6 +16550,9 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
     // expression the template spells). Anything else that may still be
     // viable leaves the reading Undecided.
     bool maybe = false;
+    // `selected`: the provably viable candidates, counted to the end.
+    const Declaration* viable_one = nullptr;
+    bool viable_several = false;
     for (const Declaration* d : functions) {
         if (!d) { maybe = true; continue; }
         if (enum_only_operator_excludes(d, args, operand_enums, st, registry))
@@ -16594,6 +16611,12 @@ EnumOperatorReading enum_operator_reading(SymbolTable& st, const Node& op,
         // same-enumeration comparison to the built-in `operator@(T, T)`.
         if (same_enum_comparison && !all_exact(ranks, args.size())) continue;
         if (!read) { maybe = true; continue; }
+        if (!selected) return EnumOperatorReading::User;
+        if (viable_one && viable_one != d) viable_several = true;
+        viable_one = d;
+    }
+    if (viable_one) {
+        if (!maybe && !viable_several) *selected = viable_one;
         return EnumOperatorReading::User;
     }
     if (maybe) return EnumOperatorReading::Undecided;

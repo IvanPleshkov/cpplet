@@ -1,0 +1,84 @@
+// Wave d10 residue 289 — an enumeration with a user `operator<=>`
+// returning `std::weak_ordering`: `decltype(a <=> b)` is that operator's
+// return type wherever the `decltype` is written — inside a trait's or an
+// alias template's argument (`std::is_same<std::common_comparison_category_t<
+// decltype(a <=> a), std::strong_ordering>, …>`), over `std::declval<const
+// E&>()` operands (typed through `add_rvalue_reference_t`), in a member's
+// declared return type, and in the return type a defaulted `auto <=>`
+// computes for a class holding an `E`. The built-in reading (the promoted
+// `int <=> int`, `std::strong_ordering`) was answered for those copies of
+// the operand, which the resolver never pins.
+#include <compare>
+#include <type_traits>
+#include <utility>
+enum E { A, B, C };
+constexpr std::weak_ordering operator<=>(E x, E y) { return int(y) <=> int(x); }
+// Declared, then defined: one function.
+enum G { G0, G1 };
+constexpr std::partial_ordering operator<=>(G x, G y);
+constexpr std::partial_ordering operator<=>(G x, G y) { return int(x) <=> int(y); }
+// No user operator: the built-in.
+enum P { P0, P1 };
+enum class S { S0, S1 };
+// A user operator of another kind over an enumeration.
+struct Bits { int v; };
+enum F { F1 = 1, F2 = 2 };
+constexpr Bits operator|(F x, F y) { return Bits{int(x) | int(y)}; }
+struct Q { E e; int k; auto operator<=>(const Q&) const = default; };
+struct Q2 {
+    E e;
+    std::common_comparison_category_t<decltype(std::declval<const E&>() <=> std::declval<const E&>()),
+                                      std::strong_ordering> f() const { return std::weak_ordering::less; }
+};
+struct Q3 {
+    E e;
+    decltype(std::declval<const E&>() <=> std::declval<const E&>()) f() const { return std::weak_ordering::less; }
+};
+template<class T> struct id { using type = T; };
+E ga = A;
+id<decltype(ga <=> ga)>::type gf() { return std::weak_ordering::equivalent; }
+template<class T> struct Box { T v; auto operator<=>(const Box&) const = default; };
+int main() {
+    E a = A;
+    const E& ra = a;
+    if (!std::is_same<decltype(a <=> a), std::weak_ordering>::value) return 50;
+    if (!std::is_same_v<decltype(ra <=> ra), std::weak_ordering>) return 51;
+    if (!std::is_same_v<decltype(std::declval<E>() <=> std::declval<E>()), std::weak_ordering>) return 52;
+    if (!std::is_same_v<decltype(std::declval<const E&>() <=> std::declval<const E&>()), std::weak_ordering>) return 53;
+    if (!std::is_same<std::common_comparison_category_t<decltype(a <=> a), std::strong_ordering>,
+                      std::weak_ordering>::value) return 54;
+    if (!std::is_same_v<std::common_comparison_category_t<decltype(a <=> a), std::strong_ordering>,
+                        std::weak_ordering>) return 55;
+    using T1 = decltype(std::declval<const E&>() <=> std::declval<const E&>());
+    if (!std::is_same_v<std::common_comparison_category_t<T1, std::strong_ordering>, std::weak_ordering>) return 56;
+    if (!std::is_same_v<decltype(Q{} <=> Q{}), std::weak_ordering>) return 57;
+    Q x{A, 0}, y{B, 0};
+    if (!(x > y)) return 58;                     // the user operator reverses the order
+    if ((x <=> y) != std::weak_ordering::greater) return 59;
+    if (!std::is_same_v<decltype(Q2{}.f()), std::weak_ordering>) return 60;
+    if (!std::is_same_v<decltype(Q3{}.f()), std::weak_ordering>) return 61;
+    if (!std::is_same_v<decltype(gf()), std::weak_ordering>) return 62;
+    if (gf() != std::weak_ordering::equivalent) return 63;
+    if ((a <=> E(B)) != std::weak_ordering::greater) return 64;
+    G g = G0;
+    if (!std::is_same_v<decltype(g <=> g), std::partial_ordering>) return 65;
+    if (!std::is_same_v<std::common_comparison_category_t<decltype(g <=> g), std::strong_ordering>,
+                        std::partial_ordering>) return 66;
+    if ((g <=> G1) != std::partial_ordering::less) return 67;
+    P p = P0;
+    if (!std::is_same_v<decltype(p <=> p), std::strong_ordering>) return 68;
+    if (!std::is_same_v<std::common_comparison_category_t<decltype(p <=> p), std::partial_ordering>,
+                        std::partial_ordering>) return 69;
+    if ((p <=> P1) != std::strong_ordering::less) return 70;
+    if (!std::is_same_v<decltype(S::S0 <=> S::S1), std::strong_ordering>) return 71;
+    if (!std::is_same_v<decltype(F1 | F2), Bits>) return 72;
+    if (!std::is_same_v<decltype(F1 & F2), int>) return 73;
+    if ((F1 | F2).v != 3) return 74;
+    Box<E> b1{A}, b2{C};
+    if (!std::is_same_v<decltype(b1 <=> b2), std::weak_ordering>) return 75;
+    if (!(b1 > b2)) return 76;
+    Box<P> c1{P0}, c2{P1};
+    if (!std::is_same_v<decltype(c1 <=> c2), std::strong_ordering>) return 77;
+    if (!(c1 < c2)) return 78;
+    return 42;
+}
