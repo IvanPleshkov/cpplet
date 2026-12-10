@@ -1,0 +1,45 @@
+// wave-d10 residue (typeid pointee cv): [expr.typeid]/5 strips only the
+// TOP-LEVEL cv-qualifiers, so `P*` and `const P*` are distinct types
+// with distinct `type_info` objects. The IR type carries no cv, and the
+// identity spelled from it merged them: `typeid(P*) == typeid(const P*)`
+// was true and both named one object.
+#include <typeinfo>
+#include <cstring>
+struct P { int x; };
+using CPI = const int*;
+using CI = const int;
+typedef volatile P VP;
+template <class T> const std::type_info& ptr_to() { return typeid(T*); }
+int main() {
+    if (typeid(P*) == typeid(const P*)) return 50;
+    if (typeid(int*) == typeid(const int*)) return 51;
+    if (typeid(int*) == typeid(volatile int*)) return 52;
+    if (typeid(const int*) == typeid(volatile int*)) return 53;
+    if (typeid(int**) == typeid(const int**)) return 54;
+    if (typeid(int**) == typeid(int* const*)) return 55;
+    if (typeid(const int**) == typeid(int* const*)) return 56;
+    if (&typeid(P*) == &typeid(const P*)) return 57;
+    if (std::strcmp(typeid(int*).name(), typeid(const int*).name()) == 0) return 58;
+    // Top-level cv is stripped, at every spelling.
+    if (typeid(int* const) != typeid(int*)) return 59;
+    if (typeid(const int* const) != typeid(const int*)) return 60;
+    if (&typeid(const P*) != &typeid(const P*)) return 61;
+    if (typeid(const P) != typeid(P)) return 62;
+    if (typeid(CPI) != typeid(const int*)) return 63;
+    // The expression form reads the operand's static type.
+    const int* cp = nullptr;
+    int* p = nullptr;
+    if (typeid(cp) != typeid(const int*)) return 64;
+    if (typeid(cp) == typeid(p)) return 65;
+    if (typeid(p) != typeid(int*)) return 66;
+    // Arrays of different extent stay distinct.
+    if (typeid(int[3]) == typeid(int[4])) return 67;
+    if (ptr_to<const int>() != typeid(const int*)) return 68;
+    if (ptr_to<int>() == typeid(const int*)) return 69;
+    // A pointee cv spelled through an alias.
+    if (typeid(CI*) != typeid(const int*)) return 70;
+    if (typeid(CI*) == typeid(int*)) return 71;
+    if (typeid(VP*) != typeid(volatile P*)) return 72;
+    if (typeid(VP*) == typeid(P*)) return 73;
+    return 42;
+}

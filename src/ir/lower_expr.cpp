@@ -4745,7 +4745,14 @@ namespace {
 // requires. The agreement rule above is what makes that automatic: the
 // static leg spells `class_def->name` and nothing else, so both legs
 // moved together.
-void spell_runtime_type(TypePtr t, std::string& out) {
+// wave-d10 — `pointee_cv` (optional): the cv of each pointee level of
+// the spelled type (`Lowerer::declared_pointer_cv`), outermost first.
+// The IR type carries no cv, so without it `int*` and `const int*`
+// spelled alike and shared one `type_info` cell ([expr.typeid]/5 strips
+// only the TOP-LEVEL cv).
+void spell_runtime_type(TypePtr t, std::string& out,
+                        const std::vector<unsigned>* pointee_cv = nullptr,
+                        std::size_t level = 0) {
     if (!t) { out += "<null>"; return; }
     switch (t->kind) {
         case TypeKind::Void:  out += "void"; return;
@@ -4767,12 +4774,17 @@ void spell_runtime_type(TypePtr t, std::string& out) {
             out += scalar_kind_spelling(t);
             return;
         case TypeKind::Pointer:
-            spell_runtime_type(t->pointee, out);
             if (t->member_of) {
+                spell_runtime_type(t->pointee, out);
                 out += ' ';
                 out.append(t->member_of->name.data(), t->member_of->name.size());
                 out += "::*";
                 return;
+            }
+            spell_runtime_type(t->pointee, out, pointee_cv, level + 1);
+            if (pointee_cv && level < pointee_cv->size()) {
+                if ((*pointee_cv)[level] & 1u) out += " const";
+                if ((*pointee_cv)[level] & 2u) out += " volatile";
             }
             out += '*';
             return;
@@ -4830,11 +4842,19 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         ? module_->types.reference_to(module_->types.struct_of(ti_cls),
                                       RefKind::LValue)
         : nullptr;
-    const auto finish_static = [&](TypePtr t) -> IrNodePtr {
+    // `spelled_type`: the operand's type as an AST, read only for the
+    // pointee cv the IR type cannot carry (`typeid(const P*)` is not
+    // `typeid(P*)`); null keeps the IR spelling alone.
+    const auto finish_static = [&](TypePtr t,
+                                   const Node* spelled_type = nullptr) -> IrNodePtr {
         // [expr.typeid]/5 — references and top-level cv are stripped.
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        std::vector<unsigned> pointee_cv;
+        const bool has_cv = t && t->kind == TypeKind::Pointer
+            && !t->member_of && spelled_type
+            && declared_pointer_cv(spelled_type, pointee_cv);
         std::string spelled;
-        spell_runtime_type(t, spelled);
+        spell_runtime_type(t, spelled, has_cv ? &pointee_cv : nullptr);
         auto out = make_node(IrKind::TypeId, n);
         out->type = result_t;
         out->class_ref = ti_cls;
@@ -4858,7 +4878,7 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
     if (op_is_type) {
         TypePtr t = lower_type(op);
         if (!t) return placeholder(n, "typeid: type didn't lower");
-        return finish_static(t);
+        return finish_static(t, &op);
     }
     // #2201: a scalar operand is unevaluated; reading its type must not
     // create storage for a constexpr member used only by typeid.
@@ -4867,7 +4887,7 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
         if (t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
                   || t->kind == TypeKind::Float || t->kind == TypeKind::Pointer))
-            return finish_static(t);
+            return finish_static(t, inferred.get());
     }
     // Expression operand.
     IrNodePtr e = lower_expr(op);
