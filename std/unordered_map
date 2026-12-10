@@ -233,22 +233,41 @@ public:
     unordered_map()
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {}
-    template<class InputIt> unordered_map(InputIt first, InputIt last)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
-          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
-        while (first != last) { insert(*first); ++first; }
-    }
     // #925: the initializer_list constructor was missing entirely
     // while `unordered_set` and `map` both had one. Deliberately an
     // index loop over `il.begin()` rather than a delegation to the
-    // `(first, last)` range ctor above — that route is #827, which
+    // `(first, last)` range ctor below — that route is #827, which
     // silently builds an EMPTY map.
-    unordered_map(initializer_list<pair<Key, T>> il)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
+    // [unord.map.cnstr]: the bucket-count constructor and the range /
+    // initializer_list forms take a bucket count, a hasher and a
+    // key-equality predicate, declared as the standard does — one
+    // constructor each with defaulted trailing parameters. `n` is a
+    // lower bound on `bucket_count()` (0, the default, keeps the lazy
+    // table of `_ensure()`); the hasher and the predicate are copied
+    // in, so a stateful one hashes and compares from the first
+    // insertion on. No allocator forms: these containers take no
+    // allocator parameter.
+    unordered_map(initializer_list<pair<Key, T>> il, size_type n = 0,
+          const hasher& hf = hasher(), const key_equal& eql = key_equal())
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        if (n != 0) _rehash_to(n);
         const pair<Key, T>* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
+        size_t sz = il.size();
+        for (size_t i = 0; i < sz; ++i) insert(src[i]);
+    }
+    explicit unordered_map(size_type n, const hasher& hf = hasher(), const key_equal& eql = key_equal())
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        if (n != 0) _rehash_to(n);
+    }
+    template<class InputIt>
+    unordered_map(InputIt first, InputIt last, size_type n = 0,
+          const hasher& hf = hasher(), const key_equal& eql = key_equal())
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        if (n != 0) _rehash_to(n);
+        while (first != last) { insert(*first); ++first; }
     }
     // #338: buckets/nodes are owned through raw pointers with a
     // deleting dtor — without user copy/move the synthesized shallow
@@ -686,12 +705,36 @@ public:
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {}
     // #925, same omission as unordered_map above.
-    unordered_multimap(initializer_list<pair<Key, T>> il)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
+    // [unord.multimap.cnstr]: the bucket-count constructor and the range /
+    // initializer_list forms take a bucket count, a hasher and a
+    // key-equality predicate, declared as the standard does — one
+    // constructor each with defaulted trailing parameters. `n` is a
+    // lower bound on `bucket_count()` (0, the default, keeps the lazy
+    // table of `_ensure()`); the hasher and the predicate are copied
+    // in, so a stateful one hashes and compares from the first
+    // insertion on. No allocator forms: these containers take no
+    // allocator parameter.
+    unordered_multimap(initializer_list<pair<Key, T>> il, size_type n = 0,
+          const hasher& hf = hasher(), const key_equal& eql = key_equal())
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        if (n != 0) _rehash_to(n);
         const pair<Key, T>* src = il.begin();
-        size_t n = il.size();
-        for (size_t i = 0; i < n; ++i) insert(src[i]);
+        size_t sz = il.size();
+        for (size_t i = 0; i < sz; ++i) insert(src[i]);
+    }
+    explicit unordered_multimap(size_type n, const hasher& hf = hasher(), const key_equal& eql = key_equal())
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        if (n != 0) _rehash_to(n);
+    }
+    template<class InputIt>
+    unordered_multimap(InputIt first, InputIt last, size_type n = 0,
+          const hasher& hf = hasher(), const key_equal& eql = key_equal())
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(hf), _eq(eql),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        if (n != 0) _rehash_to(n);
+        while (first != last) { insert(*first); ++first; }
     }
     // #338: same raw-owning shape as unordered_map — user copy/move
     // required, the synthesized shallow copy double-frees.

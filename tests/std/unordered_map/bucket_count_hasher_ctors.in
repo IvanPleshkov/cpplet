@@ -1,0 +1,96 @@
+// [unord.map.cnstr] / [unord.multimap.cnstr] / [unord.set.cnstr] /
+// [unord.multiset.cnstr]: the bucket-count constructors `(n)`,
+// `(n, hf)`, `(n, hf, eql)` and the range / initializer_list forms
+// that take `n, hf, eql` too. The hasher and the predicate are
+// stateful, so a default-constructed one would bucket and compare
+// differently: `Eq{1}` treats keys equal modulo 10. Residue 299 of
+// bug-fix wave d10. The last two checks pin copy-list-initialisation
+// next to the new forms (two initializer_list-first constructors broke
+// it, so the forms are declared as the standard does: one constructor
+// with defaulted trailing parameters).
+#include <cstddef>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+struct H {
+    int salt = 0;
+    std::size_t operator()(int k) const { return (std::size_t)(k % 10 + salt); }
+};
+struct Eq {
+    int mode = 0;
+    bool operator()(int a, int b) const { return mode ? (a % 10) == (b % 10) : a == b; }
+};
+int main() {
+    // unordered_map
+    std::unordered_map<int, int, H, Eq> m(8, H{5}, Eq{1});
+    m[3] = 1;
+    if (m.hash_function().salt != 5) return 50;
+    if (m.key_eq().mode != 1) return 51;
+    if (m.count(13) != 1) return 52;
+    if (m.bucket_count() < 8) return 53;
+    std::unordered_map<int, int> m1(20);
+    if (m1.bucket_count() < 20 || !m1.empty()) return 54;
+    m1[7] = 8;
+    if (m1.at(7) != 8) return 55;
+    std::unordered_map<int, int, H, Eq> m2(4, H{2});
+    if (m2.hash_function().salt != 2 || m2.key_eq().mode != 0) return 56;
+    std::vector<std::pair<int, int>> src{{1, 10}, {11, 20}, {2, 30}};
+    std::unordered_map<int, int, H, Eq> m3(src.begin(), src.end(), 16, H{1}, Eq{1});
+    if (m3.size() != 2 || m3.at(21) != 10) return 57;
+    if (m3.hash_function().salt != 1) return 58;
+    std::unordered_map<int, int, H, Eq> m4({{4, 1}, {14, 2}, {5, 3}}, 0, H{3}, Eq{1});
+    if (m4.size() != 2 || m4.at(24) != 1) return 59;
+    if (m4.hash_function().salt != 3 || m4.key_eq().mode != 1) return 60;
+    std::unordered_map<int, int> m5({{1, 2}, {3, 4}}, 32);
+    if (m5.at(1) != 2 || m5.bucket_count() < 32) return 61;
+    // unordered_multimap
+    std::unordered_multimap<int, int, H, Eq> mm(8, H{4}, Eq{1});
+    mm.insert({3, 1});
+    mm.insert({13, 2});
+    if (mm.count(23) != 2) return 62;
+    if (mm.hash_function().salt != 4 || mm.key_eq().mode != 1) return 63;
+    std::unordered_multimap<int, int, H, Eq> mm2(src.begin(), src.end(), 8, H{}, Eq{1});
+    if (mm2.size() != 3 || mm2.count(1) != 2) return 64;
+    std::unordered_multimap<int, int> mm3(src.begin(), src.end());
+    if (mm3.size() != 3 || mm3.count(11) != 1) return 65;
+    std::unordered_multimap<int, int, H, Eq> mm4({{1, 1}, {11, 1}}, 4, H{6});
+    if (mm4.count(1) != 1 || mm4.hash_function().salt != 6) return 66;
+    std::unordered_multimap<int, int> mm5(10);
+    if (mm5.bucket_count() < 10 || !mm5.empty()) return 67;
+    // unordered_set
+    std::unordered_set<int, H, Eq> s(8, H{5}, Eq{1});
+    s.insert(3);
+    if (s.insert(13).second) return 68;
+    if (s.size() != 1 || s.count(23) != 1) return 69;
+    if (s.hash_function().salt != 5 || s.key_eq().mode != 1) return 70;
+    std::vector<int> keys{1, 11, 2, 12, 3};
+    std::unordered_set<int, H, Eq> s2(keys.begin(), keys.end(), 4, H{1}, Eq{1});
+    if (s2.size() != 3 || s2.count(21) != 1) return 71;
+    std::unordered_set<int, H, Eq> s3({5, 15, 6}, 0, H{}, Eq{1});
+    if (s3.size() != 2) return 72;
+    std::unordered_set<int> s4(30);
+    if (s4.bucket_count() < 30 || !s4.empty()) return 73;
+    std::unordered_set<int, H> s5(4, H{9});
+    if (s5.hash_function().salt != 9) return 74;
+    // unordered_multiset
+    std::unordered_multiset<int, H, Eq> ms(8, H{5}, Eq{1});
+    ms.insert(3);
+    ms.insert(13);
+    if (ms.count(33) != 2) return 75;
+    if (ms.hash_function().salt != 5 || ms.key_eq().mode != 1) return 76;
+    std::unordered_multiset<int, H, Eq> ms2(keys.begin(), keys.end(), 4, H{}, Eq{1});
+    if (ms2.size() != 5 || ms2.count(1) != 2) return 77;
+    std::unordered_multiset<int> ms3(keys.begin(), keys.end());
+    if (ms3.size() != 5 || ms3.count(12) != 1) return 78;
+    std::unordered_multiset<int, H, Eq> ms4({7, 17, 8}, 2, H{1}, Eq{1});
+    if (ms4.count(27) != 2 || ms4.hash_function().salt != 1) return 79;
+    std::unordered_multiset<int> ms5(12);
+    if (ms5.bucket_count() < 12 || !ms5.empty()) return 80;
+    // copy-list-initialisation still takes the initializer_list form
+    std::unordered_map<int, int, H, Eq> cl = {{1, 2}, {3, 4}};
+    if (cl.size() != 2 || cl.at(3) != 4) return 81;
+    std::unordered_set<int, H, Eq> cs{1, 2, 3};
+    if (cs.size() != 3 || cs.count(2) != 1) return 82;
+    return 42;
+}
