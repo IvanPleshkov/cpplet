@@ -293,7 +293,8 @@ const Node* extract_value_expr(
 // If `class_decl` has a `using type = X;` (or `typedef T type;`) member
 // directly in its body, return X. Used by the `Cls<args>::type` fold
 // path (sibling of `extract_value_expr`).
-const Node* extract_type_alias_target(const Node& class_decl) {
+const Node* extract_type_alias_target(const Node& class_decl,
+                                      std::string_view alias_name = "type") {
     for (const auto& c : class_decl.children) {
         if (!c || c->kind != NodeKind::ClassBody) continue;
         for (const auto& member : c->children) {
@@ -307,7 +308,7 @@ const Node* extract_type_alias_target(const Node& class_decl) {
             if (probe->kind == NodeKind::UsingAliasDecl
                 && probe->children.size() >= 2) {
                 const Node& name = *probe->children[0];
-                if (name.kind == NodeKind::NameRef && name.text == "type") {
+                if (name.kind == NodeKind::NameRef && name.text == alias_name) {
                     return probe->children[1].get();
                 }
             }
@@ -2735,7 +2736,8 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
 // `using` alias (e.g. `using two_t = integral_constant<int, 2>`).
 // On match, returns the EXPR with template parameters substituted
 // by the call args.
-NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps);
+NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps,
+                              bool any_member = false);
 
 NodePtr try_inline_value_alias(
     const Node& qname,
@@ -3624,7 +3626,8 @@ bool mentions_pending_ctad_decltype(const Node& n) {
 }
 
 NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
-                                  const TargetMaps& maps) {
+                                  const TargetMaps& maps,
+                                  std::string_view member = "type") {
     // Bail out if any requested arg still references a dependent
     // template param — see `any_dependent_name_ref` rationale above.
     if (head.children.size() >= 2 && head.children[1]) {
@@ -3683,7 +3686,7 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     }
     const Node* cd = class_decl_from_spec_or_template(*body_tdecl);
     if (!cd) return nullptr;
-    const Node* target = extract_type_alias_target(*cd);
+    const Node* target = extract_type_alias_target(*cd, member);
     if (!target) return nullptr;
     SubstitutionMap mapping;
     // #736 — a VARIADIC partial specialisation (`Id<L<Ts...>>`) binds
@@ -3706,6 +3709,16 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     }
     SubstitutionResult sub = substitute(*target, mapping, pack_mapping, *maps.ti);
     if (!sub.ok || !sub.tree) return nullptr;
+    // #2876 — a member alias other than `type` (only ever reached for a
+    // `sizeof` / `alignof` operand) may name its class's own members
+    // (`using V = U;`): lifted out of the class they are requalified
+    // `Head<args>::U`, exactly as a lifted static member's initializer
+    // is, so the slot's next round folds them too.
+    if (member != "type") {
+        sub.tree = requalify_lifted_initializer(std::move(sub.tree), *cd,
+                                                target, head, mapping,
+                                                pack_mapping, *maps.ti);
+    }
     // Expanding a primary's pack can expose a concrete decltype call before
     // its callable/return type is ready. Keep the member alias until the
     // shared type authority can answer it, as for trait arguments above.
@@ -3950,11 +3963,13 @@ NodePtr try_inline_alias_template(const Node& tid, const TargetMaps& maps) {
 // = X;` member. On match, returns X with template parameters
 // substituted by the call args (and partial-spec mapping merged in
 // when a more-specialised spec matched).
-NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps) {
+NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps,
+                              bool any_member) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
     const Node& leaf = *qname.children.back();
-    if (leaf.kind != NodeKind::NameRef || leaf.text != "type") {
+    if (leaf.kind != NodeKind::NameRef
+        || (leaf.text != "type" && (!any_member || leaf.text.empty()))) {
         return nullptr;
     }
     const Node* head =
@@ -3965,7 +3980,7 @@ NodePtr try_inline_type_alias(const Node& qname, const TargetMaps& maps) {
     if (!head) {
         return nullptr;
     }
-    NodePtr res = inline_type_alias_target(*head, qname, maps);
+    NodePtr res = inline_type_alias_target(*head, qname, maps, leaf.text);
     return res;
 }
 
@@ -4806,8 +4821,19 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             // 2b) `Cls<args>::type` inlining for class templates with
             // a `using type = X;` member. Same shape as path (2) but
             // produces a type tree from the spec body's alias target.
+            // #2876 — the OPERAND of `sizeof` / `alignof` takes any
+            // member alias (`sizeof(typename types<S>::U)`): the type
+            // is consumed there for its size alone. Without it a static
+            // member's initialiser inlined into a template argument at
+            // instantiation (`bb<nar<int, true>::value>`, `nar<S, true>`
+            // a partial specialisation) could not fold, so the argument
+            // kept its name and selected bb's primary.
             if (child->kind == NodeKind::QualifiedName) {
-                if (auto inlined = try_inline_type_alias(*child, maps)) {
+                const bool size_operand =
+                    i == 0 && (n.kind == NodeKind::SizeofType
+                               || n.kind == NodeKind::SizeofExpr);
+                if (auto inlined =
+                        try_inline_type_alias(*child, maps, size_operand)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
                     slot_inlined = true;

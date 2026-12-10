@@ -1,0 +1,63 @@
+// #2876 — in a function template, a class template's static member used
+// as a template argument folds when it comes from a PARTIAL
+// specialisation whose initializer takes `sizeof` / `alignof` of a
+// member typedef of another class template, whatever the typedef is
+// named. Only `X<args>::type` was inlined there, so
+// `sizeof(typename types<S>::U)` never folded, the argument kept its
+// name and the outer template's PRIMARY was used.
+template<class S> struct types {
+  using U = long;
+  using underlying = S;
+  using P = S*;
+  using V = U;     // names a sibling alias
+  using W = P;
+};
+template<class S> struct types<S*> { using U = char; };
+
+template<class S, bool> struct nar { static constexpr bool value = false; };
+template<class S> struct nar<S, true> {
+  static constexpr bool value = sizeof(typename types<S>::U) == sizeof(long);
+};
+template<bool B> struct bb {};
+template<> struct bb<true> { static constexpr int v = 42; };
+template<> struct bb<false> { static constexpr int v = 50; };
+template<class S> int probe() { return bb<nar<S, true>::value>::v; }
+
+template<int N, int M> struct eq { static constexpr int v = 0; };
+template<int N> struct eq<N, N> { static constexpr int v = 1; };
+template<class S, int> struct a1 { static constexpr int value = 0; };
+template<class S> struct a1<S, 1> {
+  static constexpr int value = sizeof(typename types<S>::underlying);
+};
+template<class S, int> struct a2 { static constexpr int value = 0; };
+template<class S> struct a2<S, 1> {
+  static constexpr int value = sizeof(typename types<S>::P);
+};
+template<class S, int> struct a3 { static constexpr int value = 0; };
+template<class S> struct a3<S, 1> {
+  static constexpr int value = sizeof(typename types<S>::V);
+};
+template<class S, int> struct a4 { static constexpr int value = 0; };
+template<class S> struct a4<S, 1> {
+  static constexpr int value = alignof(typename types<S>::W);
+};
+template<class S, int> struct a5 { static constexpr int value = 0; };
+template<class S> struct a5<S, 1> {
+  static constexpr int value = sizeof(typename types<S*>::U);
+};
+template<class S> int p1() { return eq<a1<S, 1>::value, sizeof(S)>::v; }
+template<class S> int p2() { return eq<a2<S, 1>::value, sizeof(S*)>::v; }
+template<class S> int p3() { return eq<a3<S, 1>::value, sizeof(long)>::v; }
+template<class S> int p4() { return eq<a4<S, 1>::value, alignof(S*)>::v; }
+template<class S> int p5() { return eq<a5<S, 1>::value, 1>::v; }
+
+int main() {
+  if (probe<int>() != 42) return 50;
+  if (p1<short>() != 1) return 51;
+  if (p2<short>() != 1) return 52;
+  if (p3<int>() != 1) return 53;
+  if (p4<int>() != 1) return 54;
+  if (p5<int>() != 1) return 55;
+  if (bb<nar<char, true>::value>::v != 42) return 56;
+  return 42;
+}
