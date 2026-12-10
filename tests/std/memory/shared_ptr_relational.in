@@ -1,0 +1,50 @@
+// #3032 — [util.smartptr.shared.cmp]: shared_ptr orders by the managed
+// pointer (operator<=> through compare_three_way, and the nullptr_t
+// form), so `<` and friends are its rewritten candidates and an ordered
+// set / map of shared_ptr keeps distinct pointers apart.
+#include <compare>
+#include <memory>
+#include <set>
+#include <map>
+#include <type_traits>
+struct B { int b = 1; };
+struct D : B { int d = 2; };
+int main() {
+    std::shared_ptr<int> s1 = std::make_shared<int>(1), s3 = std::make_shared<int>(2);
+    if (!(s1 < s3 || s3 < s1)) return 50;              // distinct pointers are ordered
+    if ((s1 < s3) == (s3 < s1)) return 51;
+    if ((s1 < s3) != (s1.get() < s3.get())) return 52;
+    if ((s1 > s3) != (s3 < s1)) return 53;
+    if ((s1 <= s3) != !(s3 < s1)) return 54;
+    if ((s1 >= s3) != !(s1 < s3)) return 55;
+    std::shared_ptr<int> s2 = s1;
+    if (s1 < s2 || s2 < s1) return 56;                 // same object: equivalent
+    if (!(s1 <= s2) || !(s1 >= s2)) return 57;
+    if ((s1 <=> s2) != 0) return 58;
+    if (((s1 <=> s3) < 0) != (s1.get() < s3.get())) return 59;
+    static_assert(std::is_same_v<decltype(s1 <=> s3), std::strong_ordering>);
+    std::shared_ptr<int> e;
+    if ((e <=> nullptr) != 0) return 60;
+    if (!((s1 <=> nullptr) > 0)) return 61;
+    if (!(e < s1)) return 62;                          // null orders first
+    if (s1 < nullptr) return 63;
+    if (!(nullptr < s1)) return 64;
+    if (!(e <= nullptr) || !(nullptr >= e)) return 65;
+    static_assert(std::is_same_v<decltype(s1 <=> nullptr), std::strong_ordering>);
+    std::set<std::shared_ptr<int>> st;
+    st.insert(s1); st.insert(s3); st.insert(std::make_shared<int>(3));
+    if (st.size() != 3) return 66;
+    st.insert(s2);                                     // same object as s1
+    if (st.size() != 3) return 67;
+    if (st.count(s1) != 1) return 68;
+    std::map<std::shared_ptr<int>, int> m;
+    m[s1] = 1; m[s3] = 2; m[s2] += 10;
+    if (m.size() != 2 || m[s1] != 11) return 69;
+    // Different element types: compared through the composite pointer.
+    auto d = std::make_shared<D>();
+    std::shared_ptr<B> b = d;
+    if ((b <=> d) != 0) return 70;
+    if (b < d || d < b) return 71;
+    if (!(b == d)) return 72;
+    return 42;
+}

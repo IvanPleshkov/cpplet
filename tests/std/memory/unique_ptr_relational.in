@@ -1,0 +1,36 @@
+// #3032 — [unique.ptr.special]: unique_ptr's relational operators, the
+// unique_ptr pair and the nullptr_t forms, and an ordered set of them.
+#include <compare>
+#include <memory>
+#include <set>
+#include <type_traits>
+int main() {
+    std::unique_ptr<int> u1 = std::make_unique<int>(1), u2 = std::make_unique<int>(2);
+    bool lt = u1.get() < u2.get();
+    if ((u1 < u2) != lt) return 50;
+    if ((u2 < u1) == lt) return 51;
+    if ((u1 > u2) != !lt) return 52;
+    if ((u1 <= u2) != lt) return 53;
+    if ((u1 >= u2) != !lt) return 54;
+    if (((u1 <=> u2) < 0) != lt) return 55;
+    if ((u1 <=> u1) != 0) return 56;
+    static_assert(std::is_same_v<decltype(u1 <=> u2), std::strong_ordering>);
+    std::unique_ptr<int> e;
+    if (u1 < nullptr) return 57;
+    if (!(nullptr < u1)) return 58;
+    if (!(u1 > nullptr)) return 59;
+    if (nullptr > u1) return 60;
+    if (!(e <= nullptr) || !(e >= nullptr)) return 61;
+    if (!(nullptr <= e) || !(nullptr >= e)) return 62;
+    if (u1 <= nullptr) return 63;
+    if (!((u1 <=> nullptr) > 0)) return 64;
+    if ((e <=> nullptr) != 0) return 65;
+    static_assert(std::is_same_v<decltype(u1 <=> nullptr), std::strong_ordering>);
+    if (!(e == nullptr) || u1 == nullptr) return 66;
+    std::set<std::unique_ptr<int>> st;
+    st.insert(std::make_unique<int>(1));
+    st.insert(std::make_unique<int>(2));
+    st.insert(std::make_unique<int>(3));
+    if (st.size() != 3) return 67;
+    return 42;
+}
