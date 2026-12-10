@@ -21146,6 +21146,38 @@ bool probe_construct(const Node& target_type,
             if (conversion_rank(*arg_types[a], ft, st, scope,
                                 fields[i]->owning_scope, true, category)
                     == kRankIncompat) return false;
+            // #2991 — [dcl.init.aggr]/4.2: the element is COPY-initialised
+            // from its initialiser. From a source of the element's own
+            // class, or of a class derived from it, that selects the
+            // element's copy / move constructor ([dcl.init.general]
+            // /16.6.2), which the conversion rank above never asks: a
+            // move-only `D tag` cannot be initialised from an lvalue `D&`
+            // (its copy constructor is deleted). That one case is asked of
+            // the constructor pick, as a base element above is. Any other
+            // source reaches the element through a converting constructor
+            // or the SOURCE's conversion function (`operator
+            // std::string()` into a `std::string` element), which the rank
+            // already decides and `probe_construct` does not model for
+            // copy-initialisation, so it keeps the rank's answer; a
+            // reference element keeps it too.
+            if (!probe_ref_shape(ft).is_ref) {
+                const Node* fu = unwrap_type_for_probe(&ft);
+                const Declaration* fcls =
+                    fu ? probe_resolve_class_decl(*fu, st, fields[i]->owning_scope)
+                       : nullptr;
+                const Node* su = unwrap_type_for_probe(arg_types[a]);
+                const Declaration* scls =
+                    su ? probe_resolve_class_decl(*su, st, scope) : nullptr;
+                if (fcls && fcls->introduced_scope
+                    && !(fcls->ast_node
+                         && fcls->ast_node->kind == NodeKind::EnumDecl)
+                    && scls && (scls == fcls || is_derived_from(scls, fcls))
+                    && !probe_construct(ft, {arg_types[a]}, st,
+                                        fields[i]->owning_scope,
+                                        require_trivial, require_nothrow,
+                                        /*copy_init=*/true, nullptr, undecided))
+                    return false;
+            }
         }
         return true;
     }

@@ -1,0 +1,89 @@
+// #2991 — parenthesised aggregate initialisation copy-initialises each
+// element from its initialiser ([dcl.init.aggr]/4.2). From a source of the
+// element's own class (or a class derived from it) that selects the
+// element's copy / move constructor, so `struct P { D tag; }` with a
+// move-only `D` is not constructible from an lvalue `D&` (D's copy
+// constructor is deleted), only from an rvalue. Before, the element was
+// judged by its conversion rank alone and `__is_constructible(P, D&)` was
+// true — a coroutine ramp then built its promise from the parameter copy.
+// A source of ANOTHER class still reaches the element through its own
+// conversion function (`operator std::string()`), as the rank says.
+#include <concepts>
+#include <memory>
+#include <string>
+struct D {
+  int v;
+  D(int x) : v(x) {}
+  D(D&&) = default;
+  D(const D&) = delete;
+};
+struct T {  // a throwing move
+  T(int) {}
+  T(T&&) noexcept(false) {}
+  T(const T&) = default;
+};
+struct Pr {
+  int v;
+  Pr(int x) : v(x) {}
+private:
+  Pr(const Pr&);
+};
+struct P { D tag; };
+struct Q { int a; D d; };
+struct C { int a; long b; };
+struct HT { T t; };
+struct HP { Pr p; };
+// sources that convert through their own conversion function
+struct Cp { int v; Cp(int x) : v(x) {} };
+struct Pod { int v; };
+struct ConvC { operator Cp() const { return Cp(2); } };
+struct ToPod { operator Pod() const { return Pod{1}; } };
+struct ToStr { operator std::string() const { return "s"; } };
+struct ToD { operator D() const { return D(1); } };
+struct DerCp : Cp { DerCp() : Cp(3) {} };
+struct A1 { Cp c; };
+struct A2 { Cp c; int k; };
+struct APod { Pod p; };
+struct AStr { std::string s; };
+struct Ex { int v; explicit Ex(int x) : v(x) {} Ex(const Ex&) = default; };
+struct AEx { Ex e; };
+struct ExCopy { int v; ExCopy(int x) : v(x) {} explicit ExCopy(const ExCopy&) = default; };
+struct AExCopy { ExCopy x; };
+struct AUp { std::unique_ptr<int> p; };
+template <class U, class A> int make(A&&) requires std::constructible_from<U, A> { return 1; }
+template <class U, class A> int make(A&&) { return 0; }
+int main() {
+  if (__is_constructible(P, D&)) return 50;
+  if (__is_constructible(P, const D&)) return 51;
+  if (!__is_constructible(P, D&&)) return 52;
+  if (!__is_constructible(P, D)) return 53;
+  if (!__is_constructible(P, int)) return 54;       // D(int) converts
+  if (__is_constructible(Q, int, D&)) return 55;
+  if (!__is_constructible(Q, int, D)) return 56;
+  if (__is_constructible(Q, int)) return 57;         // D has no default ctor
+  if (!__is_constructible(C, int, int&)) return 58;  // scalars as before
+  if (!__is_constructible(HT, T&)) return 59;
+  if (__is_nothrow_constructible(HT, T&&)) return 60;
+  if (!__is_nothrow_constructible(HT, T&)) return 61;
+  if (__is_constructible(HP, Pr&)) return 62;        // a private copy
+  if (!__is_constructible(HP, int)) return 63;
+  // the source's conversion function, and a derived source
+  if (!__is_constructible(A1, ConvC)) return 64;
+  if (!__is_constructible(A1, ConvC&)) return 65;
+  if (!__is_constructible(A2, const ConvC&, int)) return 66;
+  if (!__is_constructible(APod, ToPod)) return 67;
+  if (!__is_constructible(AStr, ToStr)) return 68;
+  if (!__is_constructible(P, ToD)) return 69;        // operator D() into a move-only D
+  if (!__is_constructible(A1, DerCp)) return 70;     // slicing copy
+  if (!__is_constructible(A1, DerCp&)) return 71;
+  if (make<AStr>(ToStr{}) != 1) return 72;
+  // explicit constructors are not copy-initialisation's
+  if (__is_constructible(AEx, int)) return 73;
+  if (!__is_constructible(AEx, Ex&)) return 74;
+  if (__is_constructible(AExCopy, ExCopy&)) return 75;
+  if (!__is_constructible(AExCopy, int)) return 76;
+  // a library move-only element
+  if (__is_constructible(AUp, std::unique_ptr<int>&)) return 77;
+  if (!__is_constructible(AUp, std::unique_ptr<int>)) return 78;
+  return 42;
+}

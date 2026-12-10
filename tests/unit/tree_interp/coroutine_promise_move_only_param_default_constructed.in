@@ -1,0 +1,37 @@
+// #2991 — [dcl.fct.def.coroutine]/5: the promise is constructed from
+// lvalues naming the parameter copies only when that is well-formed. An
+// aggregate promise `{ D tag; }` with a move-only `D` cannot copy-
+// initialise `tag` from the lvalue copy of a `D` parameter, so the promise
+// is default-constructed (`D()`: 46). Before, `__is_constructible(P, D&)`
+// read the element by its conversion rank alone, the ramp built the
+// promise from the copy and hit "aggregate element of D: no callable copy
+// constructor".
+#include <coroutine>
+struct D {
+  int v;
+  D() : v(46) {}
+  D(int x) : v(x) {}
+  D(D&&) = default;
+  D(const D&) = delete;
+};
+struct Task {
+  struct promise_type {
+    D tag;
+    Task get_return_object() {
+      return {std::coroutine_handle<promise_type>::from_promise(*this)};
+    }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+Task f(D d) { co_return; }
+int main() {
+  Task t = f(D(7));
+  const int r = t.h.promise().tag.v;
+  t.h.destroy();
+  if (r != 46) return 50;
+  return 42;
+}
