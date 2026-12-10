@@ -1,0 +1,77 @@
+// A new-expression direct-initialises its object ([expr.new]/22 →
+// [dcl.init]/16), so an initialiser of another class reaches it through
+// that class's conversion function, as `T t(e);` and `T(e)` do:
+//   - a SCALAR `::new (p) int(c)` with `C::operator int()` stored the raw
+//     `C` into the `int` slot (the heap `new int(c)` already converted);
+//   - a CLASS `new D(x)` / `::new (p) D(x)` with `X::operator D()` and no
+//     constructor accepting `x` lowered to "no matching constructor".
+// variant's converting constructor builds its alternative this way.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+#include <new>
+#include <utility>
+
+int conversions = 0, copies = 0, moves = 0;
+
+struct C { operator int() const { ++conversions; return 7; } };
+struct B { int k = 1; };
+struct D : B {
+    D() { k = 2; }
+    D(const D& o) : B(o) { ++copies; }
+    D(D&& o) : B(o) { ++moves; }
+};
+struct X { int base = 3; operator D() const { ++conversions; D d; d.k = base; return d; } };
+struct A { int a; int b; };
+struct Y { operator A() const { ++conversions; return A{5, 6}; } };
+struct XE { explicit operator D() const { ++conversions; D d; d.k = 9; return d; } };
+
+template<class T, class U> T* put(T* p, U&& u) { return ::new ((void*)p) T(std::forward<U>(u)); }
+
+int main() {
+    // Scalar placement from a class with a conversion function.
+    { int slot = 0; conversions = 0;
+      int* r = ::new ((void*)&slot) int(C{});
+      if (slot != 7 || r != &slot || conversions != 1) return 50; }
+    { int slot = 0; C c; conversions = 0;
+      ::new ((void*)&slot) int(c);
+      if (slot != 7 || conversions != 1) return 51; }
+    { long slot = 0; conversions = 0;
+      ::new ((void*)&slot) long(C{});
+      if (slot != 7 || conversions != 1) return 52; }
+    { int slot = 0; conversions = 0;
+      put(&slot, C{});
+      if (slot != 7 || conversions != 1) return 53; }
+
+    // Class placement through the source's conversion function: the
+    // converted prvalue IS the object, no copy or move constructor runs.
+    { D slot; slot.k = 0; X x; conversions = copies = moves = 0;
+      ::new ((void*)&slot) D(x);
+      if (slot.k != 3 || conversions != 1 || copies + moves != 0) return 54; }
+    { D slot; slot.k = 0; conversions = copies = moves = 0;
+      put(&slot, X{});
+      if (slot.k != 3 || conversions != 1 || copies + moves != 0) return 55; }
+    { A slot{0, 0}; conversions = 0;
+      ::new ((void*)&slot) A(Y{});
+      if (slot.a != 5 || slot.b != 6 || conversions != 1) return 56; }
+    { D slot; slot.k = 0; conversions = 0;
+      ::new ((void*)&slot) D(XE{});
+      if (slot.k != 9 || conversions != 1) return 57; }
+
+    // The heap spelling.
+    { X x; conversions = copies = moves = 0;
+      D* h = new D(x);
+      if (h->k != 3 || conversions != 1 || copies + moves != 0) return 58;
+      delete h; }
+    { conversions = 0;
+      A* h = new A(Y{});
+      if (h->a != 5 || h->b != 6 || conversions != 1) return 59;
+      delete h; }
+
+    // A same-class source keeps its copy constructor.
+    { D src; src.k = 4; D slot; copies = moves = 0;
+      ::new ((void*)&slot) D(src);
+      if (slot.k != 4 || copies != 1 || moves != 0) return 60; }
+
+    return 42;
+}

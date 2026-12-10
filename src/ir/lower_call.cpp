@@ -983,6 +983,41 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                                        &arg_asts);
                 needs_conversion = ctor != nullptr;
             }
+            // #1488's direct-init leg, which `T(e)` / `T t(e)` already
+            // take: when no constructor accepts the one operand, the
+            // operand's own conversion function makes the object
+            // ([dcl.init]/17.6.2 through the copy/move constructor's
+            // reference parameter) — `::new (p) D(x)` with `X::operator
+            // D()`, as variant's converting constructor builds
+            // `variant<B, D>(X{})`. The converted prvalue IS the object
+            // at `p` (the funnel elides it, as the implicit-copy route
+            // above does for a same-class prvalue).
+            if (ok && !ctor && arg_irs.size() == 1 && args_holder
+                && direct_init_reaches_conversion_fn(cls, *args_holder)
+                && convert_via_source_conversion_fn(
+                       arg_irs[0], pointee, n, ConvInit::Direct,
+                       arg_asts.size() == 1 ? arg_asts[0] : nullptr)) {
+                auto init_rv = own_new_init(
+                    std::move(arg_irs[0]), pointee,
+                    !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n);
+                auto deref = make_node(IrKind::UnaryOp, n);
+                deref->un_op = UnOp::Deref;
+                deref->type = pointee;
+                deref->children.push_back(std::move(place_ir));
+                auto assign = make_node(IrKind::Assign, n);
+                assign->type = pointee;
+                assign->children.push_back(std::move(deref));
+                assign->children.push_back(std::move(init_rv));
+                assign->trivial_bitwise = 3;   // a construction (#1050)
+                IrNodePtr place_ret = place_again();
+                auto wrap = make_node(IrKind::ExprStmt, n);
+                wrap->children.push_back(std::move(assign));
+                auto eb = make_node(IrKind::ExprBlock, n);
+                eb->type = ptr_t;
+                eb->children.push_back(std::move(wrap));
+                eb->children.push_back(std::move(place_ret));
+                return eb;
+            }
             if (ok && ctor) {
                 // #2940 — the selected constructor's access.
                 report_inaccessible_ctor_pick(n, *ctor, cls);
@@ -1121,7 +1156,18 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 // here as a single-element InitList.
                 init_expr = place_init->children[0].get();
             }
-            IrNodePtr init_ir = to_rvalue(lower_expr(*init_expr));
+            // `::new (p) int(c)` direct-initialises the scalar as `new
+            // int(c)` does below (#1914 / #2160, [expr.new]/22 →
+            // [dcl.init]/16): a CLASS initialiser runs its conversion
+            // function — the raw object used to be stored into the
+            // slot (variant's converting constructor, which builds its
+            // alternative this way, held a `C` in its `int` slot).
+            IrNodePtr init_lv = lower_expr(*init_expr);
+            if (is_scalar_kind(pointee)) {
+                init_lv = apply_user_conversion(std::move(init_lv), pointee,
+                                                *init_expr, ConvInit::Direct);
+            }
+            IrNodePtr init_ir = to_rvalue(std::move(init_lv));
             if (!init_ir) return placeholder(n, "placement-new: init didn't lower");
             // `*place = init`
             auto deref = make_node(IrKind::UnaryOp, n);
@@ -1647,6 +1693,24 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n));
                     return apply_class_operator_new(std::move(out), n);
                 }
+            }
+            // #1488's direct-init leg (see the placement twin above):
+            // `new D(x)` with `X::operator D()` and no constructor that
+            // accepts `x` — ahead of P0960's parenthesised aggregate
+            // reading below, which applies only when no constructor is
+            // viable ([dcl.init]/17.6.2.2), and D's copy/move is, through
+            // the conversion function.
+            if (!ctor && ok && arg_irs.size() == 1
+                && direct_init_reaches_conversion_fn(cls, *args_holder)
+                && convert_via_source_conversion_fn(
+                       arg_irs[0], pointee, n, ConvInit::Direct,
+                       arg_asts.size() == 1 ? arg_asts[0] : nullptr)) {
+                out->int_value = 5;   // class-implicit-copy marker
+                out->class_ref = cls;
+                out->children.push_back(own_new_init(
+                    std::move(arg_irs[0]), pointee,
+                    !arg_asts.empty() && arg_asts[0] ? *arg_asts[0] : n));
+                return apply_class_operator_new(std::move(out), n);
             }
             // #118 — aggregate brace-init `new T{1, 2}` with no
             // matching ctor. Build the aggregate prvalue and reuse
