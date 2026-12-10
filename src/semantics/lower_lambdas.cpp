@@ -994,17 +994,88 @@ void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
     }
 }
 
-// #2983 — every LambdaExpr in `n` whose subtree names one of `params`.
+// #2983 — true when `t` holds an `auto` placeholder or a `decltype`
+// operand: a type the call cannot be typed from without the closure
+// (deduce.cpp `type_needs_closure`, the reader of what is withdrawn here).
+bool lambda_type_needs_closure(const Node& t) {
+    if (ast_helpers::is_auto_builtin(t) || t.kind == NodeKind::DecltypeExpr) {
+        return true;
+    }
+    for (const auto& c : t.children) {
+        if (c && lambda_type_needs_closure(*c)) return true;
+    }
+    return false;
+}
+
+// #2983 — the WRITTEN trailing return type of lambda `lam` when an
+// immediate call of it is typed by that type alone: no parameter type
+// and no return type that needs the closure. Mirrors deduce.cpp
+// `closureless_iife_written_return`, which types such a call once the
+// closure is withdrawn. Null for a deduced return.
+const Node* lambda_written_return(const Node& lam) {
+    if (lam.children.size() < 4 || !lam.children[1]
+        || lam.children[1]->kind != NodeKind::ParamList) {
+        return nullptr;
+    }
+    for (const auto& p : lam.children[1]->children) {
+        if (p && p->kind == NodeKind::ParamDecl && !p->children.empty()
+            && p->children[0] && lambda_type_needs_closure(*p->children[0])) {
+            return nullptr;
+        }
+    }
+    const Node* ret = nullptr;
+    for (std::size_t i = 2; i + 1 < lam.children.size(); ++i) {
+        const Node* k = lam.children[i].get();
+        if (!k || k->kind == NodeKind::RequiresClause
+            || k->kind == NodeKind::NoexceptSpec) {
+            continue;
+        }
+        if (ret) return nullptr;
+        ret = k;
+    }
+    if (!ret || lambda_type_needs_closure(*ret)) return nullptr;
+    return ret;
+}
+
+// #2983 — every LambdaExpr in `n` that is IMMEDIATELY CALLED and whose
+// written trailing return type names one of `params` (`[]() -> T { … }()`),
+// together with every lambda nested in one (its body is never lowered
+// once its closure is gone). Only there does the shared closure give
+// the call a WRONG type that the written return can replace. A deduced
+// return (`[] { return sizeof(T); }()`), a return that does not name a
+// parameter, or a lambda that is not called (`decltype([] { … })`, a
+// closure type) keeps its shared closure, as before.
 void collect_lambdas_naming(Node& n,
                             const std::vector<std::string_view>& params,
                             std::vector<Node*>& out) {
-    if (n.kind == NodeKind::LambdaExpr) {
-        std::vector<std::string_view> refs;
-        collect_name_refs(n, refs);
-        for (std::string_view r : refs) {
-            if (has_name(params, r)) {
-                out.push_back(&n);
-                break;
+    if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]) {
+        const Node* callee = ast_helpers::peel_parens(n.children[0].get());
+        if (callee && callee->kind == NodeKind::LambdaExpr) {
+            if (const Node* ret = lambda_written_return(*callee)) {
+                std::vector<std::string_view> refs;
+                collect_name_refs(*ret, refs);
+                bool names_param = false;
+                for (std::string_view r : refs) {
+                    if (has_name(params, r)) { names_param = true; break; }
+                }
+                if (names_param) {
+                    Node& lam = const_cast<Node&>(*callee);
+                    std::vector<Node*> stack{&lam};
+                    while (!stack.empty()) {
+                        Node* x = stack.back();
+                        stack.pop_back();
+                        if (x->kind == NodeKind::LambdaExpr) out.push_back(x);
+                        for (auto& c : x->children) {
+                            if (c) stack.push_back(c.get());
+                        }
+                    }
+                    for (std::size_t i = 1; i < n.children.size(); ++i) {
+                        if (n.children[i]) {
+                            collect_lambdas_naming(*n.children[i], params, out);
+                        }
+                    }
+                    return;
+                }
             }
         }
     }
@@ -1023,9 +1094,12 @@ void collect_lambdas_naming(Node& n,
 // where the alias's `T` is out of reach, so its `T` names whatever
 // namespace entity is spelled that way (a `struct T` beside the
 // template) or nothing; every use of `L<long>` then read that closure's
-// call operator — the struct, silently. Such a lambda gets no shared
-// closure at all: its type, and an immediate call's, are left to what
-// the substituted copy itself says (deduce.cpp `infer_type`).
+// call operator — the struct, silently. An immediately-called lambda
+// whose WRITTEN return type names a parameter gets no shared closure
+// (`collect_lambdas_naming`): the call's type is what the substituted
+// copy's return type says (deduce.cpp `infer_type`). A DEDUCED return
+// still reads the shared closure (#2983's open half: it needs a closure
+// per specialization).
 void collect_alias_dependent_lambdas(Node& n, std::vector<Node*>& out) {
     if (n.kind == NodeKind::TemplateDecl) {
         const Node* params = nullptr;

@@ -1,0 +1,27 @@
+// #2983 — only an immediately-called lambda whose WRITTEN return type
+// names the alias's parameter loses its shared closure; a deduced
+// return whose type does not depend on the parameter (`sizeof(T)`, a
+// trait), and a lambda that is not called (a closure TYPE used as a
+// tag), keep typing exactly as before (checked against clang++).
+using size_type = decltype(sizeof(0));
+template<class T> using A = decltype([] { return sizeof(T); }());
+template<class T> using B = decltype([] { return __is_integral(T); }());
+template<class T> using Tag = decltype([] { return T{}; });
+template<class T> using R = decltype([]() -> T { return T{}; }());
+template<class U> int g() { A<U> n = sizeof(U); return (int)n; }
+int main() {
+    A<double> x = 9;
+    if (sizeof(x) != sizeof(size_type)) return 50;
+    if (x != 9) return 51;
+    B<long> b = true;
+    if (sizeof(b) != sizeof(bool)) return 52;
+    if (!b) return 53;
+    Tag<int> t;
+    (void)t;
+    if (sizeof(Tag<int>) != 1) return 54;
+    if (g<double>() != 8) return 55;
+    R<char> c = 'a';
+    if (sizeof(c) != 1) return 56;
+    if (c != 'a') return 57;
+    return 42;
+}
