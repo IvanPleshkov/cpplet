@@ -1698,11 +1698,22 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                           policy, kind);
     }
     ArgShape shape = classify_arg(*raw);
-    // A derived PRVALUE at a base slot is copied from, never elided
-    // (its result object is a `D`, the slot wants a `B`).
-    if (derived_unsliced && shape == ArgShape::Prvalue) {
-        shape = ArgShape::AliasImage;
-    }
+    // A derived PRVALUE at a base slot is never elided: its result
+    // object is a `D`, the slot wants a `B`. [conv.rval] materialises
+    // it, and that temporary is an XVALUE ([basic.lval]/1.2), so the
+    // slot is constructed from it by whichever constructor of `cls`
+    // overload resolution picks for an rvalue `D` ([over.match.ctor],
+    // [over.ics.rank]/3.2.3) — `B(B&&)` binding its base subobject when
+    // `B` has one, the copy constructor otherwise — and the temporary
+    // is destroyed with the full-expression. It used to be an
+    // `AliasImage`, which always COPIES: a move-only `B` was refused
+    // "no callable copy constructor" (`take(mk())`, `B b{mk()}`,
+    // `B b = mk();`) and a `B` with both ran the copy. The category is
+    // read off the source as written (`pick_copy_or_move_ctor`'s bare-
+    // `Struct` row: `mk()` is an rvalue, a const one keeps the copy).
+    const bool derived_prvalue =
+        derived_unsliced && shape == ArgShape::Prvalue;
+    if (derived_prvalue) shape = ArgShape::Glvalue;
     // #1370 — the whole of what a BY-VALUE class (one this funnel does
     // not pass by address) is doing past the shortcut: it has a DELETED
     // copy or move constructor, so the shortcut's bitwise store may be
@@ -1847,6 +1858,9 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }
+    // The derived prvalue's temporary: a registered slot of its own
+    // class, so `~D` runs for it.
+    if (derived_prvalue) raw = make_materialize(std::move(raw), vt, src);
     IrNodePtr built = copy_or_move_into_slot(
         raw, target, src, static_cast<int>(shape),
         /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t, cat,

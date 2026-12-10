@@ -1,0 +1,38 @@
+// wave-d10 residue: a derived-class PRVALUE initialising a base-class
+// object is materialised, and the temporary is an XVALUE, so the base
+// is MOVE-constructed from it when it has a move constructor
+// ([conv.rval], [over.match.ctor], [over.ics.rank]/3.2.3). It used to be
+// copied from: a move-only base was refused "no callable copy
+// constructor" (`take(mk())`, `B b{mk()}`, `B b = mk();`, `B b(mk())`)
+// and a base with both ran the copy.
+int bm = 0, bc = 0, dd = 0;
+struct B { int v = 4; B() {} B(const B&) = delete; B(B&&) = default; };
+struct D : B { int extra = 1; };
+struct B2 { int v = 4; B2() {} B2(const B2& o) : v(o.v) { ++bc; }
+            B2(B2&& o) : v(o.v) { ++bm; } };
+struct D2 : B2 { int extra = 1; ~D2() { ++dd; } };
+D mk() { return D{}; }
+D2 mk2() { return D2{}; }
+const D2 mkc() { return D2{}; }
+int take(B b) { return b.v; }
+int take2(B2 b) { return b.v; }
+int main() {
+    if (take(mk()) != 4) return 50;
+    { B x{mk()}; if (x.v != 4) return 51; }
+    { B z = mk(); if (z.v != 4) return 52; }
+    { B w(mk()); if (w.v != 4) return 53; }
+    { B u = B(mk()); if (u.v != 4) return 54; }
+    // Counting: each one moves, never copies, and the D2 temporary is
+    // destroyed once.
+    if (take2(mk2()) != 4) return 55;
+    if (bm != 1 || bc != 0 || dd != 1) return 62;
+    { B2 x{mk2()}; if (bm != 2 || bc != 0 || dd != 2) return 56; }
+    { B2 z = mk2(); if (bm != 3 || bc != 0 || dd != 3) return 57; }
+    { B2 w(mk2()); if (bm != 4 || bc != 0 || dd != 4) return 58; }
+    // A CONST derived prvalue binds `const B2&` only: copied.
+    { B2 c = mkc(); if (bm != 4 || bc != 1 || dd != 5) return 59; }
+    // An lvalue still copies.
+    { D2 l; B2 y = l; if (bc != 2 || bm != 4) return 60; }
+    if (dd != 6) return 61;
+    return 42;
+}
