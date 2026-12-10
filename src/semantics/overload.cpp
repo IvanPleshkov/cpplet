@@ -17254,12 +17254,11 @@ void resolve_operator(SymbolTable& st,
         // Without it no zero comparison was recorded, and the lowerer
         // read a `partial_ordering`'s `value` alone: an unordered
         // result compared `<=` / `>=` TRUE.
-        NodePtr denoted;
         if (!cat && (ret->kind == NodeKind::DecltypeExpr
                      || ret->kind == NodeKind::TemplateId
                      || ret->kind == NodeKind::QualifiedName
                      || ret->kind == NodeKind::NameRef)) {
-            denoted = deep_copy(*ret);
+            NodePtr denoted = deep_copy(*ret);
             for (int i = 0; denoted && !cat && i < 4; ++i) {
                 if (denoted->kind == NodeKind::DecltypeExpr) {
                     if (spaceship.is_template) break;
@@ -17273,7 +17272,6 @@ void resolve_operator(SymbolTable& st,
                                               &registry);
                 }
             }
-            if (!cat) denoted.reset();
         }
         if (!cat || !cat->owning_scope) return nullptr;
         const std::string_view zname = op_name_for_punct(op_node.punct_id);
