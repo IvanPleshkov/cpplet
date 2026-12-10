@@ -51,6 +51,12 @@ public:
         KeywordId class_kw = KeywordId::Invalid;
         std::size_t alive_walked = 0;
         constexpr std::size_t kMaxAliveLookback = 16;
+        // #2920 — a `::template` skipped below must sit in a BASE clause:
+        // the scan has to meet that clause (its `:`, or a folded
+        // BaseSpec / BaseSpecList) before the class key. Without one it
+        // is an elaborated type (`struct Outer<int>::template In<int>
+        // gv{};`), whose braces are an initializer or a body.
+        bool template_kw_pending = false;
         for (std::size_t scan = i; scan > 0 && alive_walked < kMaxAliveLookback;) {
             --scan;
             // Skip over tombstones (left behind by prior firings that
@@ -71,6 +77,11 @@ public:
                 if (x->keyword_id == KeywordId::Class
                     || x->keyword_id == KeywordId::Struct
                     || x->keyword_id == KeywordId::Union) {
+                    if (template_kw_pending) {
+                        is_class_body = false;
+                        class_kw = KeywordId::Invalid;
+                        break;
+                    }
                     is_class_body = true;
                     class_kw = x->keyword_id;
                     continue;  // keep scanning — `enum class …` overrides.
@@ -88,15 +99,23 @@ public:
                     // class, `: Outer<T>::template AI<T>`
                     // ([temp.names]/5). Transparent only right after a
                     // raw `::`, so a template HEAD (`template<…>
-                    // struct S {`) still ends the scan as before.
+                    // struct S {`) still ends the scan as before, and
+                    // only if a base clause follows
+                    // (`template_kw_pending`).
                     const std::size_t before = index_alive_offset(p, scan, -1);
                     if (before != static_cast<std::size_t>(-1)
                         && is_punct(peek(p, before),
                                     PunctuatorId::ScopeResolution)) {
+                        template_kw_pending = true;
                         continue;
                     }
                 }
                 break;
+            }
+            if (x->kind == NodeKind::BaseSpec
+                || x->kind == NodeKind::BaseSpecList
+                || is_punct(x, PunctuatorId::Colon)) {
+                template_kw_pending = false;
             }
             if (x->kind == NodeKind::NameRef
                 || x->kind == NodeKind::QualifiedName

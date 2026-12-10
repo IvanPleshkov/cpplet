@@ -5,9 +5,13 @@
 // `B4` was never declared) and the base is `NC<int>`. Also through a
 // namespace-qualified owner, in a non-template class, beside other
 // bases and with an access specifier; a template head before a class
-// head is unchanged.
+// head, and an elaborated `struct Outer<int>::template In<int>` variable
+// or return type, are unchanged.
 template <class T> struct NC { int k = 7; int get() const { return k; } };
-template <class T> struct Outer { template <class U> using AI = NC<U>; };
+template <class T> struct Outer {
+    template <class U> using AI = NC<U>;
+    template <class U> struct In { int k = 7; };
+};
 namespace ns {
 template <class T> struct Out2 { template <class U> using AI = NC<U>; };
 }
@@ -23,6 +27,10 @@ public:
 };
 struct B8 : Outer<int>::template AI<char> { int n = 6; };
 template <class T> struct Plain { T v{}; };
+// An elaborated type spelled with `::template` is not a class head: its
+// braces are an initializer / a function body (review of #2920).
+struct Outer<int>::template In<int> gv{};
+struct Outer<int>::template In<int> mk3() { return {}; }
 int main() {
     B4<int> b;
     if (b.k != 7) return 50;
@@ -42,5 +50,7 @@ int main() {
     if (f.k != 7 || f.n != 6) return 58;
     NC<char>& rf = f;
     if (rf.get() != 7) return 59;
+    if (gv.k != 7) return 60;
+    if (mk3().k != 7) return 61;
     return 42;
 }

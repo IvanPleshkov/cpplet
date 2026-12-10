@@ -74,6 +74,11 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
     std::size_t kw_index = 0;
     std::size_t walked = 0;
     constexpr std::size_t kMaxLookback = 32;
+    // #2920 — a `::template` skipped below must sit in a BASE clause: the
+    // walk has to meet that clause's `:` before the class key. Without
+    // one it is an elaborated type (`struct Outer<int>::template In<int>
+    // gv{};`), and its braces are an initializer or a body, not a class.
+    bool template_kw_pending = false;
     for (std::size_t scan = siblings.size(); scan > 0 && walked < kMaxLookback;) {
         --scan;
         const Node* x = siblings[scan].get();
@@ -86,6 +91,7 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
             if (x->keyword_id == KeywordId::Class
                 || x->keyword_id == KeywordId::Struct
                 || x->keyword_id == KeywordId::Union) {
+                if (template_kw_pending) return false;
                 if (!found_class) kw_index = scan;
                 found_class = true;
                 class_kw = x->keyword_id;
@@ -101,12 +107,14 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
             // #2920 — the `template` disambiguator of a base named
             // through a member template, `: Outer<T>::template AI<T>`
             // ([temp.names]/5): transparent only right after a `::`,
-            // so a template head still ends the walk.
+            // so a template head still ends the walk, and only if a
+            // base clause's `:` follows (`template_kw_pending`).
             if (x->keyword_id == KeywordId::Template && scan > 0
                 && siblings[scan - 1]
                 && siblings[scan - 1]->kind == NodeKind::TokenPunct
                 && siblings[scan - 1]->punct_id
                        == PunctuatorId::ScopeResolution) {
+                template_kw_pending = true;
                 continue;
             }
             break;
@@ -122,6 +130,7 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
         }
         if (x->kind == NodeKind::TokenPunct) {
             const PunctuatorId pid = x->punct_id;
+            if (pid == PunctuatorId::Colon) template_kw_pending = false;
             if (pid == PunctuatorId::Colon
                 || pid == PunctuatorId::ScopeResolution
                 || pid == PunctuatorId::Comma
