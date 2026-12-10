@@ -1,0 +1,36 @@
+// #2863 — `sizeof(Cls<args>::member)` of a class-template `static
+// constexpr` data member is the size of the member's declared type
+// ([expr.sizeof]/1). The parenthesised operand is parsed as a type-id
+// and resolved later; the member fold replaced it with the member's
+// initializer, which that arm could not type ("sizeof: type
+// unresolved").
+template<class T> struct L {
+  static constexpr long long n = 3;
+  static constexpr unsigned char uc = 300;
+  static constexpr short s = 1;
+  using type = long long;
+};
+template<int N> struct box { static constexpr int v = N; };
+using Q = L<int>;
+
+template<class T> int in_template() { return sizeof(L<T>::n); }
+
+static_assert(sizeof(L<int>::n) == sizeof(long long));
+
+int main() {
+  if (sizeof(L<int>::n) != sizeof(long long)) return 50;
+  if (sizeof(L<int>::uc) != 1) return 51;
+  if (sizeof(L<int>::s) != sizeof(short)) return 52;
+  if (sizeof(L<int>::type) != sizeof(long long)) return 53;
+  if (sizeof(Q::n) != sizeof(long long)) return 54;
+  if (in_template<int>() != sizeof(long long)) return 55;
+  constexpr auto z = sizeof(L<char>::n);
+  if (z != sizeof(long long)) return 56;
+  if (box<sizeof(L<int>::n)>::v != sizeof(long long)) return 57;
+  // The type-id arms around the member stay folded.
+  if (sizeof(int[L<int>::uc]) != 44 * sizeof(int)) return 58;
+  if (sizeof(box<L<int>::uc>) != sizeof(box<44>)) return 59;
+  // The unparenthesised expression form.
+  if (sizeof L<int>::n != sizeof(long long)) return 60;
+  return 42;
+}

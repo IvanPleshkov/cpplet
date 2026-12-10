@@ -4586,6 +4586,11 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         || n.kind == NodeKind::ArrayType) preserve_objects = false;
     if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp)
         preserve_objects = true;
+    // #2863: `sizeof(L<int>::n)` is parsed as a type-id that names, once
+    // resolved, the static member — an expression whose TYPE is the
+    // answer ([expr.sizeof]/1). Folding it to its initializer left
+    // `SizeofType` holding a value it cannot type.
+    if (n.kind == NodeKind::SizeofType) preserve_objects = true;
     if (n.kind == NodeKind::BinaryOp && n.punct_id != PunctuatorId::Comma)
         preserve_objects = false;
     if ((n.kind == NodeKind::NamedCast || n.kind == NodeKind::CastExpr)
