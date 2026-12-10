@@ -1606,8 +1606,44 @@ ConstraintResult eval_requires_expr(const Node& re,
                     auto decided_false = [](const ConstraintResult& r) {
                         return !r.satisfied && !r.undecided;
                     };
-                    if (decided_false(evaluate_associated_constraints(
-                            c.associated_constraints(), mapping, {}, st, cs))) {
+                    // Only `E` is mapped. A condition that also names
+                    // ANOTHER template parameter of the constructor
+                    // template (defaulted or not, type or non-type: `class
+                    // V = long` decided by its default, or deduced from a
+                    // later parameter) would read that name unsubstituted —
+                    // found by ordinary lookup as whatever else it names
+                    // (a namespace-scope `struct V`, RV-H r5e) — so such a
+                    // condition is not evaluated and keeps the permissive
+                    // answer. A name collected that is not a parameter
+                    // only widens that.
+                    std::vector<std::string_view> other_tparams;
+                    for (const auto& tp : td->children[0]->children) {
+                        if (!tp) continue;
+                        for (const auto& ch : tp->children) {
+                            if (ch && ch->kind == NodeKind::NameRef
+                                && ch->text != p0->text) {
+                                other_tparams.push_back(ch->text);
+                            }
+                            if (tp->kind == NodeKind::TemplateTypeParam) break;
+                        }
+                    }
+                    auto names_other_tparam = [&](const Node* n, auto& self) -> bool {
+                        if (!n) return false;
+                        if (n->kind == NodeKind::NameRef) {
+                            for (std::string_view nm : other_tparams) {
+                                if (n->text == nm) return true;
+                            }
+                        }
+                        for (const auto& ch : n->children) {
+                            if (self(ch.get(), self)) return true;
+                        }
+                        return false;
+                    };
+                    const AssociatedConstraints ac = c.associated_constraints();
+                    if (!names_other_tparam(ac.head, names_other_tparam)
+                        && !names_other_tparam(ac.trailing, names_other_tparam)
+                        && decided_false(evaluate_associated_constraints(
+                               ac, mapping, {}, st, cs))) {
                         return true;
                     }
                     // An unnamed defaulted `class = enable_if_t<COND>`,
@@ -1657,7 +1693,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                             continue;
                         }
                         const Node* cond = enable_if_cond(tp->children.back().get());
-                        if (cond && decided_false(evaluate_constraint(
+                        if (cond && !names_other_tparam(cond, names_other_tparam)
+                            && decided_false(evaluate_constraint(
                                         *cond, mapping, {}, st, cs))) {
                             return true;
                         }

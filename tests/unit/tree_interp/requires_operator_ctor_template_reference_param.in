@@ -75,6 +75,29 @@ struct EV {
 bool operator>=(const EV& a, const EV& b) { return a.v >= b.v; }
 template<class T> concept GeViaEVVolatile = requires(const volatile T& a) { a >= a; };
 
+// RV-H r5e — a condition naming ANOTHER template parameter (`V`, decided
+// by its default `long`) holds; a namespace-scope `struct V` must not be
+// read in its place.
+struct LR { int v; };
+struct V { int v; };
+struct ER2 {
+    template<class U, class V = long>
+        requires (sizeof(V) == sizeof(long) && std::is_same_v<U, LR>)
+    ER2(const U&) {}
+};
+int operator+(const ER2&, const ER2&) { return 1; }
+struct ER5 {
+    template<class U, class V = long,
+             class = std::enable_if_t<sizeof(V) == sizeof(long)
+                                      && std::is_same_v<U, LR>>>
+    ER5(U) {}
+};
+int operator-(const ER5&, const ER5&) { return 1; }
+template<class T> concept PlusR = requires(const T& a) { a + a; };
+template<class T> concept MinusR = requires(const T& a) { a - a; };
+template<class T> int pick_r(const T&) requires PlusR<T> { return 1; }
+template<class T> int pick_r(const T&) { return 2; }
+
 int main() {
     if (!EqViaEA<L>) return 50;
     const L x{3};
@@ -90,5 +113,8 @@ int main() {
     if (LeViaEH<LH>) return 58;
     if (!LeViaEH<MH>) return 59;
     if (!GeViaEVVolatile<LV>) return 60;
+    if (!PlusR<LR>) return 61;
+    if (!MinusR<LR>) return 62;
+    if (pick_r(LR{1}) != 1) return 63;
     return 42;
 }
