@@ -1,0 +1,52 @@
+// wave-d10 F6 — `t ? d : other` with a `D` lvalue and a `B` lvalue is a
+// `B` lvalue ([expr.cond]/4.1: `d` binds to `B&` directly), so a `B`
+// initialised from it is copied by `B(const B&)`, never built by a
+// constructor taking the derived class (`B(const D&)`, `B(D&&)`) — the
+// lowered conditional is typed `D`, which is not its static type. In
+// copy-initialisation, at a by-value parameter and in a return; a
+// conditional of two `D` lvalues is a `D` and selects `B(const D&)`.
+struct D;
+struct B {
+    int v;
+    B(int x) : v(x) {}
+    B(const B& o) : v(o.v) {}
+    B(const D&);
+    B(D&&);
+};
+struct D : B { int w = 9; D() : B(1) {} };
+B::B(const D& d) : v(100 + d.w) {}
+B::B(D&& d) : v(200 + d.w) {}
+int take(B b) { return b.v; }
+B ret(bool t, D& d, B& o) { return t ? d : o; }
+
+struct TD;
+struct TB {
+    int v;
+    TB(int x) : v(x) {}
+    TB(const TD&);
+};
+struct TD : TB { TD() : TB(1) {} };
+TB::TB(const TD&) : v(300) {}
+
+int main() {
+    D d;
+    B other(5);
+    bool t = true, f = false;
+    if (take(t ? d : other) != 1) return 50;
+    if (take(f ? d : other) != 5) return 51;
+    B x = t ? d : other;
+    if (x.v != 1) return 52;
+    B y = t ? other : d;
+    if (y.v != 5) return 53;
+    B& br = other;
+    if (take(t ? br : d) != 5) return 54;
+    if (ret(t, d, other).v != 1) return 55;
+    D d2;
+    B z = t ? d : d2;            // both `D`: a `D` lvalue
+    if (z.v != 109) return 56;
+    TD td;
+    TB tother(7);
+    TB tz = t ? td : tother;
+    if (tz.v != 1) return 57;
+    return 42;
+}

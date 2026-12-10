@@ -1459,6 +1459,37 @@ static bool ctor_is_own_copy_or_move(const Function* pick, const Class* cls) {
     return !q || q->kind != TypeKind::Struct || q->class_def == cls;
 }
 
+// wave-d10 — is `n` (through a value read or a materialisation) a
+// conditional whose arms are objects of DIFFERENT classes? Its static
+// type is then the common one the other arm converts to ([expr.cond]
+// /4.1: `t ? d : other` with a `D` and a `B` lvalue is a `B` lvalue),
+// whatever class the lowered node is typed with — never the derived
+// arm's.
+static bool conditional_of_mixed_classes(const IrNode& n) {
+    const IrNode* x = &n;
+    for (int hop = 0; x && hop < 8; ++hop) {
+        if ((x->kind == IrKind::LValueToRValue
+             || x->kind == IrKind::Materialize)
+            && x->children.size() == 1 && x->children[0]) {
+            x = x->children[0].get();
+            continue;
+        }
+        break;
+    }
+    if (!x || x->kind != IrKind::Ternary || x->children.size() != 3
+        || !x->children[1] || !x->children[2]) {
+        return false;
+    }
+    const auto class_of = [](const IrNode& a) -> const Class* {
+        TypePtr t = a.type;
+        if (t && t->kind == TypeKind::Reference) t = t->pointee;
+        return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
+    };
+    const Class* a = class_of(*x->children[1]);
+    const Class* b = class_of(*x->children[2]);
+    return a && b && a != b;
+}
+
 // wave-d10 r2 — contract in lower_internal.h.
 static const Node* cast_target_type_node(const Node& e) {
     if ((e.kind == NodeKind::NamedCast || e.kind == NodeKind::CastExpr)
@@ -2372,6 +2403,8 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
         TypePtr cast_t = nullptr;
         if (source_cast_class(src, cast_t, 0)) {
             dc = cast_t && cast_t->class_def != cls ? cast_t : nullptr;
+        } else if (dc && conditional_of_mixed_classes(arg)) {
+            dc = nullptr;
         } else if (dc && peeled_ref_t
                    && peeled_ref_t->kind == TypeKind::Reference
                    && peeled_ref_t->pointee
