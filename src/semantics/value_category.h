@@ -744,9 +744,36 @@ inline OpCallCategory return_type_category(const Node* rt) {
             // unknown.
             return type_provably_non_reference(rt) ? OpCallCategory::PRValue
                                                    : OpCallCategory::Builtin;
+        case NodeKind::DecltypeExpr: {
+            // wave-d11 — `decltype(e)` ([dcl.type.decltype]/1.3): an
+            // unparenthesised id-expression naming a variable or
+            // parameter is its DECLARED type, so a provably
+            // non-reference one is a prvalue's — `decltype(s)(s)` with
+            // `S s` is a prvalue ([expr.type.conv]/2), and `h(const
+            // T&&)` beats `h(const T&)` for it. A dependent, `auto` or
+            // reference declared type and every other operand (the
+            // lvalue half has its own reader, `decltype_names_lvalue_
+            // ref`) stay unknown, so the caller keeps its historical
+            // answer.
+            const Node* op = rt->children.size() == 1
+                ? rt->children[0].get() : nullptr;
+            if (!op || op->kind != NodeKind::NameRef) {
+                return OpCallCategory::Builtin;
+            }
+            const Declaration* d = op->resolved_decl;
+            const Node* decl = d ? d->ast_node : nullptr;
+            if (decl
+                && (decl->kind == NodeKind::VarDecl
+                    || decl->kind == NodeKind::ParamDecl)
+                && !decl->children.empty()
+                && type_provably_non_reference(decl->children[0].get())) {
+                return OpCallCategory::PRValue;
+            }
+            return OpCallCategory::Builtin;
+        }
         default:
-            // `DeclType`, a still-dependent spelling: not provable here,
-            // so the caller keeps its historical answer.
+            // A still-dependent spelling: not provable here, so the
+            // caller keeps its historical answer.
             return OpCallCategory::Builtin;
     }
 }
@@ -1097,6 +1124,9 @@ inline const Node* functional_cast_target(const Node& e) {
     };
     switch (c->kind) {
         case NodeKind::BuiltinType:
+        // wave-d11 — `decltype(s)(s)`: a decltype-specifier is always a
+        // type (`return_type_category` reads its category).
+        case NodeKind::DecltypeExpr:
             return c;
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:

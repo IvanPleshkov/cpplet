@@ -1,0 +1,43 @@
+// A functional cast whose type is a decltype-specifier has that type's
+// value category ([expr.type.conv]/2, [dcl.type.decltype]/1):
+// `decltype(s)(s)` with `S s` names `S`, so it is a PRVALUE and binds
+// `h(const T&&)` over `h(const T&)` ([over.ics.rank]/3.2.3), while
+// `decltype((s))(s)` names `S&` and stays an lvalue. cpplet never
+// proved the first an rvalue: the decltype callee was not recognised as
+// a cast target at all.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+template<class T> int h(const T&) { return 2; }
+template<class T> int h(const T&&) { return 4; }
+
+int k(int&) { return 1; }
+int k(int&&) { return 3; }
+
+struct S { int v; };
+
+int main() {
+    S s{1};
+    int i = 5;
+    int& ri = i;
+    const S cs{2};
+
+    // Prvalues: the declared type of the named variable / parameter.
+    if (h(decltype(s)(s)) != 4) return 50;
+    if (h(decltype(i)(i)) != 4) return 51;
+    if (h(decltype(cs)(cs)) != 4) return 52;
+    if (k(decltype(i)(i)) != 3) return 53;
+    if (h(decltype(s){s}) != 4) return 54;
+    if (h(decltype(s)()) != 4) return 55;
+
+    // Lvalues: the operand names `T&` (unchanged).
+    if (h(decltype((s))(s)) != 2) return 56;
+    if (h(decltype(ri)(i)) != 2) return 57;
+
+    // The lvalue cast names `i` itself; the prvalue one is a copy.
+    (decltype((i))(i)) = 9;
+    if (i != 9) return 58;
+    if (decltype(s)(s).v != 1) return 59;
+
+    return 42;
+}
