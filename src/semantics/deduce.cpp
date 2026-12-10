@@ -950,9 +950,14 @@ const Declaration* lookup_single_decl(std::string_view name,
 const Declaration* resolve_class_decl_for_type(
         const Node* t, SymbolTable& st, const Scope* scope,
         const InstanceRegistry* registry);
+// `cv_out` (optional): the const / volatile peeled BELOW the last
+// reference on the way down — the cv of the object an array result
+// designates ([basic.type.qualifier]/3: an array's cv is its elements').
+struct StrippedCv { bool is_const = false; bool is_volatile = false; };
 const Node* strip_wrappers_and_aliases(const Node* t, SymbolTable& st,
                                        const Scope* scope,
-                                       const InstanceRegistry* registry);
+                                       const InstanceRegistry* registry,
+                                       StrippedCv* cv_out = nullptr);
 const Scope* class_scope_of(const Declaration& d);
 const Node* tid_head_leaf(const Node& head);
 const Declaration* peel_alias_decl_to_class(
@@ -1217,10 +1222,22 @@ const Scope* class_scope_of(const Declaration& d) {
 // the way (#938).
 const Node* strip_wrappers_and_aliases(const Node* t, SymbolTable& st,
                                        const Scope* scope,
-                                       const InstanceRegistry* registry) {
+                                       const InstanceRegistry* registry,
+                                       StrippedCv* cv_out) {
     for (int i = 0; t && i < 8; ++i) {
         if (t->kind == NodeKind::ReferenceType
             || t->kind == NodeKind::QualifiedType) {
+            if (cv_out) {
+                // A cv applied to a reference is ignored ([dcl.ref]/1):
+                // only what lies below the last reference counts.
+                if (t->kind == NodeKind::ReferenceType) {
+                    *cv_out = StrippedCv{};
+                } else if (t->keyword_id == KeywordId::Const) {
+                    cv_out->is_const = true;
+                } else if (t->keyword_id == KeywordId::Volatile) {
+                    cv_out->is_volatile = true;
+                }
+            }
             t = t->children.empty() ? nullptr : t->children[0].get();
             continue;
         }
@@ -2645,69 +2662,17 @@ static bool arg_is_lvalue_for_deduction(const Node& arg,
              || e->kind == NodeKind::SubscriptExpr)
             && value_category::operator_call_result_category(*e)
                    == value_category::OpCallCategory::Builtin) {
-            // Review of #2913: `inferred` drops the const a member of a
-            // const object takes ([expr.ref]/6.2 combines the cv of E1
-            // and E2), so deducing `T = C` from `std::move(cs).c` would
-            // forward a `C&&` and MOVE out of the const object. Only an
-            // access whose every OBJECT link (each operand below a `.` /
-            // `[]`, down to the root) has a type provably not const is
-            // read as an xvalue here; any other keeps the historical
-            // reading (the member's own `const` stays in `inferred`).
-            const auto type_provably_non_const = [](const Node* t) {
-                for (int k = 0; t && k < 16; ++k) {
-                    if (t->kind == NodeKind::ReferenceType
-                        || t->kind == NodeKind::ArrayType) {
-                        t = t->children.empty() ? nullptr
-                                                : t->children[0].get();
-                        continue;
-                    }
-                    break;
-                }
-                if (!t || t->kind == NodeKind::QualifiedType) return false;
-                if (t->kind == NodeKind::NameRef
-                    || t->kind == NodeKind::QualifiedName) {
-                    // A name must be the class itself, not an alias
-                    // that may carry a `const`.
-                    const Declaration* d = t->resolved_decl;
-                    if (!d && t->kind == NodeKind::QualifiedName
-                        && !t->children.empty() && t->children.back()) {
-                        d = t->children.back()->resolved_decl;
-                    }
-                    return d && d->kind == DeclKind::Type && d->ast_node
-                        && d->ast_node->kind == NodeKind::ClassDecl;
-                }
-                return t->kind == NodeKind::TemplateId
-                    || t->kind == NodeKind::BuiltinType;
-            };
-            const auto root_provably_non_const = [&]() {
-                const Node* link = e;
-                for (int k = 0; link && k < 32; ++k) {
-                    while (link->kind == NodeKind::ParenExpr
-                           && !link->children.empty() && link->children[0]) {
-                        link = link->children[0].get();
-                    }
-                    const bool hop =
-                        (link->kind == NodeKind::MemberAccess
-                         && link->punct_id == PunctuatorId::Dot)
-                        || link->kind == NodeKind::SubscriptExpr;
-                    if (link != e) {
-                        NodePtr lt = infer_operand_type(*link, st, scope);
-                        if (!type_provably_non_const(lt.get())) return false;
-                    }
-                    if (!hop || link->children.empty() || !link->children[0]) {
-                        return link != e;
-                    }
-                    link = link->children[0].get();
-                }
+            // `inferred` carries the const a member of a const object
+            // takes ([expr.ref]/6.2 combines the cv of E1 and E2, and an
+            // array's cv is its elements', [basic.type.qualifier]/3), so
+            // `k(std::move(cs).c)` deduces `T = const C` and a forwarding
+            // sink copies (wave-d10: this replaces the review's
+            // "every object link provably non-const" fallback).
+            const refbind::Category c =
+                argument_value_category(arg, &inferred, st, scope);
+            if (c == refbind::Category::XValue
+                || c == refbind::Category::PRValue) {
                 return false;
-            };
-            if (root_provably_non_const()) {
-                const refbind::Category c =
-                    argument_value_category(arg, &inferred, st, scope);
-                if (c == refbind::Category::XValue
-                    || c == refbind::Category::PRValue) {
-                    return false;
-                }
             }
         }
     }
@@ -6600,6 +6565,36 @@ NodePtr infer_type(const Node& expr,
             // `auto` element-type deduction off raw arrays.
             if (expr.kind == NodeKind::SubscriptExpr
                 && expr.children.size() == 2) {
+                // wave-d10 — the element of an ARRAY operand carries the
+                // array object's cv ([basic.type.qualifier]/3): a member
+                // array of a const object (`cs.arr`, `std::move(cs).arr`
+                // — [expr.ref]/6.2, the cv `qualify_member_expression_type`
+                // adds onto the elements), a reference to a const array,
+                // a const array spelled through an alias. A POINTER
+                // operand's own cv is not its pointee's. Typed `C`, the
+                // element of `cs.arr` bound `f(C&)`, a non-const
+                // reference to a const object, and `std::move(cs).arr[0]`
+                // picked `f(C&&)` / `C(C&&)` over the const overloads.
+                const DecltypeCategoryContext cv_ctx{&st, scope, registry};
+                auto element_of = [&](NodePtr owner,
+                                      const Node& operand) -> NodePtr {
+                    owner = qualify_member_expression_type(
+                        std::move(owner), operand, cv_ctx);
+                    if (!owner) return nullptr;
+                    StrippedCv cv;
+                    const Node* b = strip_wrappers_and_aliases(
+                        owner.get(), st, scope, registry, &cv);
+                    if (!b || b->children.empty() || !b->children[0]) {
+                        return nullptr;
+                    }
+                    if (b->kind == NodeKind::PointerType) {
+                        return deep_copy(*b->children[0]);
+                    }
+                    if (b->kind != NodeKind::ArrayType) return nullptr;
+                    NodePtr elem = deep_copy(*b->children[0]);
+                    add_object_cv(elem, cv.is_const, cv.is_volatile);
+                    return elem;
+                };
                 NodePtr base_owner = infer_type(*expr.children[0], st, scope, registry);
                 if (!base_owner) return nullptr;
                 // Peel ReferenceType / QualifiedType wrappers before
@@ -6619,7 +6614,8 @@ NodePtr infer_type(const Node& expr,
                 if ((base->kind == NodeKind::ArrayType
                      || base->kind == NodeKind::PointerType)
                     && !base->children.empty()) {
-                    return deep_copy(*base->children[0]);
+                    return element_of(std::move(base_owner),
+                                      *expr.children[0]);
                 }
                 // #2761 — [expr.sub]/2: `E1[E2]` is `*((E1)+(E2))`, so
                 // either operand may be the array / pointer and the
@@ -6637,15 +6633,7 @@ NodePtr infer_type(const Node& expr,
                 }
                 NodePtr rhs_owner = infer_type(*expr.children[1], st, scope, registry);
                 if (!rhs_owner) return nullptr;
-                const Node* rbase = strip_wrappers_and_aliases(
-                    rhs_owner.get(), st, scope, registry);
-                if (rbase
-                    && (rbase->kind == NodeKind::ArrayType
-                        || rbase->kind == NodeKind::PointerType)
-                    && !rbase->children.empty()) {
-                    return deep_copy(*rbase->children[0]);
-                }
-                return nullptr;
+                return element_of(std::move(rhs_owner), *expr.children[1]);
             }
             // No resolved overload — apply the [expr.arith.conv]
             // usual-arithmetic-conversions ladder to BinaryOp /

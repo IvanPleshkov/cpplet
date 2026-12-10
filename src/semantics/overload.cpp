@@ -8451,7 +8451,32 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         std::vector<char> rvalue_arg(args.size(), 0);
         bool any_rvalue = false;
         for (std::size_t i = 0; i < args.size(); ++i) {
-            if (args[i] && value_category::is_rvalue_expr_shape_proven(*args[i])) {
+            if (!args[i]) continue;
+            bool rvalue = value_category::is_rvalue_expr_shape_proven(*args[i]);
+            // wave-d10 — a member of an xvalue object and an element of
+            // its array member are xvalues ([expr.ref]/6.2, [expr.sub]/2)
+            // the AST shape cannot prove; the ranker's own reading
+            // (`member_access_category`, the one that refuses `C&` for
+            // them) can. Without it `f(const C&)` / `f(const C&&)` tied
+            // for `std::move(cs).c` and the call was left unresolved.
+            if (!rvalue) {
+                const Node* e = args[i];
+                while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+                       && e->children[0]) {
+                    e = e->children[0].get();
+                }
+                if (e->kind == NodeKind::MemberAccess
+                    || e->kind == NodeKind::SubscriptExpr) {
+                    const refbind::Category cat = arg_category(
+                        *args[i],
+                        i < cached_arg_types.size() ? cached_arg_types[i].get()
+                                                    : nullptr,
+                        st, scope);
+                    rvalue = cat == refbind::Category::XValue
+                        || cat == refbind::Category::PRValue;
+                }
+            }
+            if (rvalue) {
                 rvalue_arg[i] = 1;
                 any_rvalue = true;
             }

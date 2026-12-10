@@ -584,11 +584,27 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
                 object = qualify_member_expression_type(
                     infer_type(obj, *ctx.st, ctx.scope, ctx.registry), obj,
                     ctx);
+                // wave-d10 — an object typed through an ALIAS TEMPLATE
+                // (`std::move(cs)` answers its declared return,
+                // `remove_reference_t<const S&>&&`) is the type it
+                // names ([temp.alias]/2); the name-alias peel below
+                // cannot see through the template-id, so the object's
+                // const was lost and `std::move(cs).c` typed `C`, not
+                // `const C` — `h(std::move(cs).c)` picked `h(C&&)`.
+                // Reduced by the operand-type funnel `infer_operand_type`
+                // applies to every operand.
+                if (object && operand_type_spells_alias_template(*object)) {
+                    reduce_inferred_operand_type(object, *ctx.st);
+                }
             }
             const Node* type = object.get();
             type = peel_type_alias_chain(type, *ctx.st, ctx.scope, ctx.registry);
-            if (type && type->kind == NodeKind::ReferenceType && !type->children.empty())
+            if (type && type->kind == NodeKind::ReferenceType && !type->children.empty()) {
                 type = type->children[0].get();
+                // A reference to an alias of a const class (`using CS =
+                // const S; CS&&`) is that class's cv too.
+                type = peel_type_alias_chain(type, *ctx.st, ctx.scope, ctx.registry);
+            }
             if (implicit || inner->punct_id == PunctuatorId::Arrow) {
                 type = ast_helpers::peel_cv(type);
                 if (type && type->kind == NodeKind::PointerType && !type->children.empty())

@@ -1,0 +1,110 @@
+// wave-d10 residue (const member type): the type of `E1.m` carries the
+// cv of E1 ([expr.ref]/6.2) and the element of an array carries the
+// array object's cv ([basic.type.qualifier]/3, [expr.sub]/2) — also when
+// E1 is a const XVALUE reached through `std::move` (whose return type is
+// spelled through the alias template `remove_reference_t`) or a cast,
+// and when the array is a member of a const object. Overload resolution,
+// template deduction and `decltype` all read that type.
+#include <utility>
+#include <type_traits>
+
+int copies = 0, moves = 0;
+struct C {
+    int v = 0;
+    C() {}
+    C(const C& o) : v(o.v) { ++copies; }
+    C(C&& o) : v(o.v) { ++moves; }
+};
+int f(C&) { return 1; }
+int f(C&&) { return 2; }
+int f(const C&) { return 3; }
+int f(const C&&) { return 4; }
+int h(C&&) { return 2; }
+int h(const C&) { return 3; }
+
+template <class T> struct Q { static constexpr int v = 0; };
+template <class T> struct Q<const T> { static constexpr int v = 10; };
+template <class T> struct Q<T&> { static constexpr int v = 1; };
+template <class T> struct Q<const T&> { static constexpr int v = 11; };
+template <class T> int k(T&&) { return Q<T>::v; }
+template <class T> void sink(T&& x) { C d(std::forward<T>(x)); }
+
+struct S {
+    C c;
+    C arr[2];
+    C grid[2][2];
+    C* ptr;
+    int i;
+    mutable C m;
+    mutable C marr[2];
+};
+using A2 = C[2];
+using CS = const S;
+
+int main() {
+    C extra;
+    S s{};
+    s.ptr = &extra;
+    const S cs{};
+    const S& cr = s;
+    CS acs{};
+    // Overload resolution on an lvalue / xvalue of a const object.
+    if (f(cs.c) != 3) return 50;
+    if (f(std::move(cs).c) != 4) return 51;
+    if (f(static_cast<const S&&>(s).c) != 4) return 52;
+    if (f(std::move(cr).c) != 4) return 53;
+    if (f(std::move(acs).c) != 4) return 54;
+    if (f(cs.arr[0]) != 3) return 55;
+    if (f(std::move(cs).arr[1]) != 4) return 56;
+    if (f(cs.grid[1][0]) != 3) return 57;
+    if (f(1[cs.arr]) != 3) return 58;
+    // A mutable member is not const; a pointer member's pointee keeps
+    // its own cv.
+    if (f(std::move(cs).m) != 2) return 59;
+    if (f(cs.marr[0]) != 1) return 60;
+    const S cps = s;
+    if (f(cps.ptr[0]) != 1) return 61;
+    // Non-const controls.
+    if (f(s.arr[0]) != 1) return 62;
+    if (f(std::move(s).c) != 2) return 63;
+    // A reference to a const array, a const array named by an alias.
+    const A2& ra = s.arr;
+    if (f(ra[1]) != 3) return 64;
+    const A2 ca{};
+    if (f(ca[0]) != 3) return 65;
+    // Two-candidate set: the const lvalue reference is the only viable.
+    if (h(std::move(cs).c) != 3) return 66;
+    if (h(cs.arr[0]) != 3) return 67;
+    // Deduction of a forwarding reference.
+    if (k(std::move(cs).c) != 10) return 68;
+    if (k(std::move(cs).i) != 10) return 69;
+    if (k(static_cast<const S&&>(s).c) != 10) return 70;
+    if (k(std::move(cr).c) != 10) return 71;
+    if (k(cs.c) != 11) return 72;
+    if (k(cs.arr[1]) != 11) return 73;
+    if (k(std::move(cs).arr[1]) != 10) return 74;
+    if (k(std::move(s).c) != 0) return 75;
+    if (k(std::move(cs).m) != 0) return 76;
+    // A forwarding sink copies a const xvalue, moves a non-const one.
+    copies = moves = 0;
+    sink(std::move(cs).c);
+    if (copies != 1 || moves != 0) return 77;
+    copies = moves = 0;
+    sink(std::move(cs).arr[0]);
+    if (copies != 1 || moves != 0) return 78;
+    copies = moves = 0;
+    sink(std::move(s).c);
+    if (copies != 0 || moves != 1) return 79;
+    // decltype and auto.
+    if (!std::is_same_v<decltype((cs.arr[0])), const C&>) return 80;
+    if (!std::is_same_v<decltype((std::move(cs).c)), const C&&>) return 81;
+    if (!std::is_same_v<decltype((ra[0])), const C&>) return 82;
+    auto& er = cs.arr[1];
+    if (!std::is_same_v<decltype(er), const C&>) return 83;
+    auto ev = cs.arr[1];
+    if (!std::is_same_v<decltype(ev), C>) return 84;
+    int seen = 0;
+    for (auto& e : cs.arr) seen += f(e);
+    if (seen != 6) return 85;
+    return 42;
+}
