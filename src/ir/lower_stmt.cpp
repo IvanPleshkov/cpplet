@@ -1947,6 +1947,74 @@ static bool handler_is_ref_to_nonconst_pointer(const Node* t) {
                  || r->kind == NodeKind::MemberPointerType) && !is_const;
 }
 
+// wave-d10 residue — the pointee cv chain of a POINTER type-id
+// (`Type::exc_cv`: two bits per pointee level, level 0 the outermost
+// pointee), aliases resolved: `const P*` → const at level 0,
+// `const int* const*` → const at 0 and 1. A top-level reference and the
+// pointer's own cv are not part of it ([except.handle]/3 ignores them),
+// and an array decays to a pointer to its element ([except.throw]/3).
+// False when `t` is no object pointer or a level cannot be read (a
+// dependent name, an alias template): the caller then checks nothing.
+static bool pointer_cv_chain(const Node* t, std::uint32_t& out) {
+    auto peel = [](const Node* n) -> const Node* {
+        for (int hop = 0; n && hop < 32; ++hop) {
+            if (n->kind != NodeKind::NameRef && n->kind != NodeKind::QualifiedName)
+                return n;
+            if (n->is_dependent) return nullptr;
+            const Declaration* d = n->resolved_decl;
+            if (!d && n->kind == NodeKind::QualifiedName && !n->children.empty()
+                && n->children.back())
+                d = n->children.back()->resolved_decl;
+            if (!d || !d->ast_node) return nullptr;
+            if (d->kind != DeclKind::TypeAlias) return n;   // a class, an enum
+            n = ast_helpers::alias_target_of(*d->ast_node);
+        }
+        return nullptr;
+    };
+    // The object type: no reference, no top-level cv.
+    auto qual_bits = [](const Node* q) -> std::uint32_t {
+        return q->keyword_id == KeywordId::Const ? 1u
+             : q->keyword_id == KeywordId::Volatile ? 2u : 0u;
+    };
+    // A cv written outside an array (`const A` with `using A = int[2]`)
+    // is its element's ([basic.type.qualifier]/3): the decayed pointer
+    // points to it.
+    std::uint32_t outer = 0;
+    for (int hop = 0; hop < 64; ++hop) {
+        t = peel(t);
+        if (!t) return false;
+        if (t->kind == NodeKind::ReferenceType) outer = 0;
+        else if (t->kind == NodeKind::QualifiedType) outer |= qual_bits(t);
+        else break;
+        t = t->children.empty() ? nullptr : t->children[0].get();
+    }
+    if (!t || (t->kind != NodeKind::PointerType && t->kind != NodeKind::ArrayType)
+        || t->children.empty())
+        return false;
+    std::uint32_t cv = t->kind == NodeKind::ArrayType ? outer : 0;
+    const Node* level = t->children[0].get();
+    for (unsigned k = 0; level && k < 16; ++k) {
+        // A level's cv-qualifiers, also an array's, which are its
+        // element's: `const int (*)[3]` points to a const level.
+        for (int hop = 0; hop < 64; ++hop) {
+            level = peel(level);
+            if (!level) return false;
+            if (level->kind == NodeKind::ArrayType) {
+                level = level->children.empty() ? nullptr : level->children[0].get();
+                continue;
+            }
+            if (level->kind != NodeKind::QualifiedType) break;
+            cv |= qual_bits(level) << (2 * k);
+            level = level->children.empty() ? nullptr : level->children[0].get();
+        }
+        if (!level) return false;
+        if (level->kind != NodeKind::PointerType) break;
+        level = level->children.empty() ? nullptr : level->children[0].get();
+    }
+    out = cv;
+    return true;
+}
+
 // #2511 — does a handler's declared type name `std::nullptr_t` (`cv
 // std::nullptr_t`, a reference to it, `decltype(nullptr)`, an alias of
 // any of them)? Its lowered type is the `void*` carrier (#1314), so the
@@ -2009,6 +2077,16 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
             && !pd.children.empty() && pd.children[0]
             && handler_names_nullptr_t(pd.children[0].get()))
             out->type = module_->types.exception_nullptr_t();
+        // wave-d10 residue — the handler's pointee cv, which the match
+        // checks against the thrown pointer's (`Type::exc_cv`).
+        if (out->type && out->type->kind == TypeKind::Pointer
+            && !out->type->member_of && !out->type->is_nullptr_t) {
+            std::uint32_t cv = 0;
+            if (pd.children.empty() || !pd.children[0]
+                || !pointer_cv_chain(pd.children[0].get(), cv))
+                cv = kExcCvUnknown;
+            out->type = module_->types.exception_cv_pointer(out->type, cv);
+        }
         if (pd.children.size() >= 2 && pd.children[1]
             && pd.children[1]->kind == NodeKind::NameRef) {
             auto v = std::make_unique<Variable>();
@@ -4132,6 +4210,24 @@ IrNodePtr Lowerer::lower_throw(const Node& n) {
             && out->type->pointee->kind == TypeKind::Void
             && expr_type_is_nullptr_t(*n.children[0]))
             out->type = module_->types.exception_nullptr_t();
+        // wave-d10 residue — [except.handle]/3.3: a thrown `const P*`
+        // reaches a `const P*` handler, never a `P*` one, and the IR
+        // type cannot tell the two apart. The exception object's type
+        // carries the operand's pointee cv (`Type::exc_cv`), read off its
+        // static type; unread, the handlers match as before. An array
+        // operand throws the pointer it decays to ([except.throw]/3),
+        // which is the operand's type here.
+        TypePtr thrown_ptr = out->type;
+        if (thrown_ptr && thrown_ptr->kind == TypeKind::Array && operand
+            && operand->type && operand->type->kind == TypeKind::Pointer)
+            thrown_ptr = operand->type;
+        if (thrown_ptr && thrown_ptr->kind == TypeKind::Pointer
+            && !thrown_ptr->member_of && !thrown_ptr->is_nullptr_t) {
+            std::uint32_t cv = 0;
+            NodePtr static_t = infer_type(*n.children[0], st_, current_scope_, &reg_);
+            if (!static_t || !pointer_cv_chain(static_t.get(), cv)) cv = kExcCvUnknown;
+            if (cv) out->type = module_->types.exception_cv_pointer(thrown_ptr, cv);
+        }
         out->children.push_back(std::move(operand));
     }
     return out;

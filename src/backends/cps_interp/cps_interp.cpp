@@ -276,10 +276,53 @@ bool is_placement_store(const IrNode& assign) {
 }
 // catch-handler match: `catch(...)` (null type) always; exact canonical
 // type; or base-of-derived (incl. pointer-to-base).
+// wave-d10 residue — may a thrown pointer whose pointee levels carry the
+// cv bits `t` (`Type::exc_cv`) reach a handler whose pointee levels carry
+// `h`? Through a qualification conversion ([conv.qual]/3) when `deep`:
+// no level loses a qualifier, and a level that gains one has const at
+// every level before it (`int**` reaches `const int* const*`, never
+// `const int**`); only level 0 when the pointer conversion to a base or
+// to `void*` replaced the pointee. An unread chain checks nothing.
+bool pointee_cv_reaches(std::uint32_t t, std::uint32_t h, bool deep) {
+    if (t == kExcCvUnknown || h == kExcCvUnknown) return true;
+    for (unsigned k = 0; k < 16; ++k) {
+        const std::uint32_t tk = (t >> (2 * k)) & 3u, hk = (h >> (2 * k)) & 3u;
+        if (tk & ~hk) return false;
+        if (!deep) return true;
+        if (tk != hk) {
+            for (unsigned j = 0; j < k; ++j)
+                if (!((h >> (2 * j)) & 1u)) return false;
+        }
+    }
+    return true;
+}
+
+bool catch_matches_carrier(TypePtr thrown_type, const IrNode& handler,
+                           std::uint32_t tcv, std::uint32_t hcv);
+
 bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
     if (!handler.type) return true;
     if (!thrown_type) return false;
-    if (handler.type == thrown_type) return true;
+    // The cv records (`Type::exc_cv_of`) match as their carriers, with
+    // the pointee cv checked on the way.
+    std::uint32_t tcv = 0, hcv = 0;
+    if (thrown_type->exc_cv_of) {
+        tcv = thrown_type->exc_cv;
+        thrown_type = thrown_type->exc_cv_of;
+    }
+    if (handler.type->exc_cv_of) hcv = handler.type->exc_cv;
+    return catch_matches_carrier(thrown_type, handler, tcv, hcv);
+}
+
+bool catch_matches_carrier(TypePtr thrown_type, const IrNode& handler,
+                           std::uint32_t tcv, std::uint32_t hcv) {
+    TypePtr handler_type = handler.type->exc_cv_of ? handler.type->exc_cv_of
+                                                   : handler.type;
+    // A `T*&` handler (`bool_value`) takes the exact type, cv included.
+    if (handler_type == thrown_type)
+        return handler.bool_value
+            ? (tcv == hcv || tcv == kExcCvUnknown || hcv == kExcCvUnknown)
+            : pointee_cv_reaches(tcv, hcv, /*deep=*/true);
     // [except.handle]/3.3: a pointer handler `cv T` / `const T&` matches
     // a thrown pointer convertible to it — to a public unambiguous base
     // (below), or to `void*` from a pointer to an object. A handler of
@@ -292,28 +335,28 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
     // A `std::nullptr_t` handler, carrying the same record, matched above
     // and matches nothing else: no conversion reaches it.
     if (thrown_type->is_nullptr_t)
-        return handler.type->kind == TypeKind::Pointer || handler.type->member_of;
-    if (handler.type->is_nullptr_t) return false;
-    if (handler.type->kind == TypeKind::Pointer && handler.type->pointee
-        && handler.type->pointee->kind == TypeKind::Void
+        return handler_type->kind == TypeKind::Pointer || handler_type->member_of;
+    if (handler_type->is_nullptr_t) return false;
+    if (handler_type->kind == TypeKind::Pointer && handler_type->pointee
+        && handler_type->pointee->kind == TypeKind::Void
         && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
         && thrown_type->pointee->kind != TypeKind::Function
         && !thrown_type->member_of)
-        return true;
+        return pointee_cv_reaches(tcv, hcv, /*deep=*/false);
     if (handler.class_ref) {
         // `handler.class_ref` is the class BEHIND the handler type, with
         // any pointer already peeled by `class_of_catch_type` — so the
         // handler's own kind decides which arm may fire. Without the
         // Struct gate here `catch (const B*)` matched a thrown B VALUE
         // (#568 stage A).
-        if (handler.type->kind == TypeKind::Struct
+        if (handler_type->kind == TypeKind::Struct
             && thrown_type->kind == TypeKind::Struct
             && is_public_base_of(handler.class_ref, thrown_type->class_def)) return true;
-        if (handler.type->kind == TypeKind::Pointer
+        if (handler_type->kind == TypeKind::Pointer
             && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
             && thrown_type->pointee->kind == TypeKind::Struct
             && is_public_base_of(handler.class_ref, thrown_type->pointee->class_def))
-            return true;
+            return pointee_cv_reaches(tcv, hcv, /*deep=*/false);
     }
     return false;
 }
@@ -6377,6 +6420,9 @@ private:
         ExcObject* o = exc().objects[idx].get();
         o->type = dyn_t;
         o->refs = 1;
+        // A pointer to cv-qualified (`Type::exc_cv_of`) keeps its record
+        // for the handler match and is stored as its carrier.
+        if (dyn_t && dyn_t->exc_cv_of) dyn_t = dyn_t->exc_cv_of;
         // #2300 T7d-4 — an exception object of a scalar type (an
         // arithmetic, enumeration, pointer or pointer-to-member type:
         // [except.throw]/3 decays an array or function operand) is bytes
@@ -9275,8 +9321,9 @@ private:
             Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
             // #2511 — a `std::nullptr_t` operand: the operand reads as its
             // `void*` carrier, the exception object is a `std::nullptr_t`
-            // (lower_throw stamps the record on the `Throw`).
-            if (n.type && n.type->is_nullptr_t) k.type = n.type;
+            // (lower_throw stamps the record on the `Throw`). Likewise a
+            // pointer to cv-qualified (`Type::exc_cv_of`, wave-d10).
+            if (n.type && (n.type->is_nullptr_t || n.type->exc_cv_of)) k.type = n.type;
             // #2300 T7c-2c review r1 F2 — a thrown object of a class in
             // bytes is allocated first and its initializer's producer
             // builds it there: no relocation of an object that must stay

@@ -91,6 +91,10 @@ inline constexpr std::uint8_t kFnQualLRef = 2;
 inline constexpr std::uint8_t kFnQualRRef = 4;
 inline constexpr std::uint8_t kFnQualNoexcept = 8;
 
+// `Type::exc_cv` — the pointee cv of an exception object's or a
+// handler's pointer type could not be read: no cv check.
+inline constexpr std::uint32_t kExcCvUnknown = 0xFFFFFFFFu;
+
 // Single canonical Type record. Built and owned by `TypeArena`.
 // Per-kind payload lives in the union plus the two trailing vectors
 // (used by Function only).
@@ -125,6 +129,22 @@ struct alignas(32) Type {
     // (/3.3). The record's kind, pointee and size are the carrier's, so
     // the object is stored as a null `void*`; only its identity differs.
     bool is_nullptr_t = false;
+
+    // wave-d10 residue — [except.handle]/3.3: a pointer handler matches a
+    // thrown pointer only through a pointer conversion, a function
+    // pointer conversion or a QUALIFICATION conversion, and none of them
+    // drops a cv-qualifier: `catch (P*)` does not catch a thrown
+    // `const P*`. The IR carries no cv-qualification, so a pointer as the
+    // type of an EXCEPTION OBJECT or of a HANDLER whose pointee levels are
+    // cv-qualified is a record of its own
+    // (`TypeArena::exception_cv_pointer`): its kind, pointee and size are
+    // its carrier's (`exc_cv_of`), and `exc_cv` holds two bits per pointee
+    // level — bit 2k const, bit 2k+1 volatile, level 0 the outermost
+    // pointee — or `kExcCvUnknown` when lowering could not read them
+    // (matched as before, without the cv check). Every other position
+    // spells the carrier; the exception object is stored as one.
+    TypePtr exc_cv_of = nullptr;
+    std::uint32_t exc_cv = 0;
 
     // #2300 T3 (docs/design/target-abi.md §5) — an integer or floating
     // type is identified by its KIND, never by a width: `long` and `long
@@ -261,6 +281,11 @@ public:
     // the handler that names it (`Type::is_nullptr_t`): a `Pointer(Void)`
     // record of its own, never the one `pointer_to(void_t())` returns.
     TypePtr exception_nullptr_t();
+    // The pointer `carrier` as the type of an exception object or a
+    // handler whose pointee levels carry the cv bits `cv`
+    // (`Type::exc_cv`): a record of its own per (carrier, cv), never the
+    // carrier. `cv == 0` answers the carrier itself.
+    TypePtr exception_cv_pointer(TypePtr carrier, std::uint32_t cv);
 
     // C2 census (docs/design/consolidation/untyped.md): how many
     // REQUESTS for a HALF-type — a Pointer / Reference / Array whose

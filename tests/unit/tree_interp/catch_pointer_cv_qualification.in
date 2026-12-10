@@ -1,0 +1,60 @@
+// [except.handle]/3.3: a pointer handler catches a thrown pointer only
+// through a pointer conversion or a qualification conversion, and
+// neither drops a cv-qualifier: `catch (P*)` does not catch a thrown
+// `const P*`, `catch (const int**)` does not catch a thrown `int**`
+// ([conv.qual]/3), while `catch (const int* const*)` does.
+struct P { int x = 5; };
+struct D : P {};
+using CP = const P*;
+template <class T> void thr(const T* p) { throw p; }
+
+int main() {
+  P p;
+  int r = 0;
+  try { throw &p; } catch (const P* q) { r = q->x; } catch (...) { return 50; }
+  if (r != 5) return 51;
+  try { throw (P*)&p; } catch (P*) { r = 6; } catch (const P*) { return 52; }
+  if (r != 6) return 53;
+  try { throw (const P*)&p; } catch (P*) { return 54; } catch (const P* q) { r = q->x + 2; }
+  if (r != 7) return 55;
+  int i = 3;
+  try { throw &i; } catch (const volatile int* q) { r = *q; } catch (...) { return 56; }
+  if (r != 3) return 57;
+  D d;
+  try { throw &d; } catch (const P*) { r = 8; } catch (...) { return 58; }
+  if (r != 8) return 59;
+  int* ip = &i;
+  try { throw &ip; } catch (const int**) { return 60; } catch (const int* const* q) { r = **q; }
+  if (r != 3) return 61;
+  const D cd;
+  try { throw &cd; } catch (P*) { return 62; } catch (D*) { return 63; } catch (CP q) { r = q->x + 4; }
+  if (r != 9) return 64;
+  try { throw (const int*)&i; } catch (void*) { return 65; } catch (const void*) { r = 10; }
+  if (r != 10) return 66;
+  volatile int vi = 11;
+  try { throw &vi; } catch (int*) { return 67; } catch (const volatile int* q) { r = *q; }
+  if (r != 11) return 68;
+  try { throw (const P*)&p; } catch (P* const&) { return 69; } catch (const P* const& q) { r = q->x + 7; }
+  if (r != 12) return 70;
+  try {
+    try { throw (const P*)&p; } catch (const P*) { throw; }
+  } catch (P*) { return 71; } catch (const P* q) { r = q->x + 8; }
+  if (r != 13) return 72;
+  const int arr[2] = {14, 15};
+  try { throw arr; } catch (int*) { return 73; } catch (const int* q) { r = q[0]; }
+  if (r != 14) return 74;
+  try { thr(&p); } catch (P*) { return 75; } catch (const P* q) { r = q->x + 10; }
+  if (r != 15) return 76;
+  try { throw &ip; } catch (int**) { r = 16; } catch (...) { return 77; }
+  if (r != 16) return 78;
+  const int a2[2][3] = {{1, 2, 3}, {4, 5, 6}};
+  try { throw a2; } catch (int (*)[3]) { return 79; } catch (const int (*q)[3]) { r = q[1][2] + 11; }
+  if (r != 17) return 80;
+  const P* cp = &p;
+  try { throw cp; } catch (P*) { return 81; } catch (const P* q) { r = q->x + 13; }
+  if (r != 18) return 82;
+  P* const pc = &p;
+  try { throw pc; } catch (P*) { r = 19; } catch (...) { return 83; }
+  if (r != 19) return 84;
+  return 42;
+}

@@ -277,6 +277,23 @@ TypePtr TypeArena::exception_nullptr_t() {
     return t;
 }
 
+TypePtr TypeArena::exception_cv_pointer(TypePtr carrier, std::uint32_t cv) {
+    if (!carrier || cv == 0) return carrier;
+    if (carrier->exc_cv_of) carrier = carrier->exc_cv_of;
+    // Rare (a thrown or caught pointer to cv-qualified), so a linear
+    // search over the arena keeps `pointer_to` and its index untouched.
+    for (const auto& t : owned_) {
+        if (t->exc_cv_of == carrier && t->exc_cv == cv) return t.get();
+    }
+    Type* t = fresh_type(owned_, TypeKind::Pointer);
+    t->pointee = carrier->pointee;
+    t->member_of = carrier->member_of;
+    t->member_type = carrier->member_type;
+    t->exc_cv_of = carrier;
+    t->exc_cv = cv;
+    return t;
+}
+
 TypePtr TypeArena::struct_of(Class* cls) {
     if (auto it = struct_index_.find(cls); it != struct_index_.end()) {
         return it->second;
