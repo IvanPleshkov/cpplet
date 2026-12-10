@@ -2,10 +2,21 @@
 // TOP-LEVEL cv-qualifiers, so `P*` and `const P*` are distinct types
 // with distinct `type_info` objects. The IR type carries no cv, and the
 // identity spelled from it merged them: `typeid(P*) == typeid(const P*)`
-// was true and both named one object.
+// was true and both named one object. An operand whose pointee cv
+// comes from its TYPE rather than a spelling — a decayed const array or
+// string literal, `decltype`, `this` in a const member function, an
+// alias-template return type — reads it from there.
 #include <typeinfo>
 #include <cstring>
+#include <utility>
 struct P { int x; };
+struct S {
+    const int arr[2] = {1, 2};
+    bool c() const { return typeid(this) == typeid(const S*); }
+    bool m() { return typeid(this) == typeid(S*); }
+};
+template <class T> struct W { T* p; T* get() const { return p; } };
+template <class T> bool tp(T t) { return typeid(t) == typeid(const int*); }
 using CPI = const int*;
 using CI = const int;
 typedef volatile P VP;
@@ -41,5 +52,28 @@ int main() {
     if (typeid(CI*) == typeid(int*)) return 71;
     if (typeid(VP*) != typeid(volatile P*)) return 72;
     if (typeid(VP*) == typeid(P*)) return 73;
+    // The cv of an operand's TYPE.
+    const int ci = 3;
+    decltype(&ci) q = &ci;
+    if (typeid(q) != typeid(const int*)) return 74;
+    if (typeid(q) == typeid(int*)) return 75;
+    const int arr[2] = {1, 2};
+    if (typeid(+arr) != typeid(const int*)) return 76;
+    S s;
+    if (typeid(+s.arr) != typeid(const int*)) return 77;
+    if (typeid(+"lit") != typeid(const char*)) return 78;
+    if (typeid(arr + 0) != typeid(const int*)) return 79;
+    if (typeid(decltype(q)) != typeid(const int*)) return 80;
+    if (typeid(decltype(ci)) != typeid(int)) return 81;
+    if (!s.c()) return 82;
+    if (!s.m()) return 83;
+    if (typeid(std::as_const(q)) != typeid(const int*)) return 84;
+    W<const int> w{&ci};
+    if (typeid(w.get()) != typeid(const int*)) return 85;
+    if (!tp(&ci)) return 86;
+    if (typeid(new const int(1)) != typeid(const int*)) return 87;
+    const void* cvp = nullptr;
+    void* vp = nullptr;
+    if (typeid(cvp) == typeid(vp)) return 88;
     return 42;
 }

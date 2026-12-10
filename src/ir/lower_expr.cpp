@@ -4844,15 +4844,25 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         : nullptr;
     // `spelled_type`: the operand's type as an AST, read only for the
     // pointee cv the IR type cannot carry (`typeid(const P*)` is not
-    // `typeid(P*)`); null keeps the IR spelling alone.
+    // `typeid(P*)`, `operand_pointer_cv`).
     const auto finish_static = [&](TypePtr t,
-                                   const Node* spelled_type = nullptr) -> IrNodePtr {
+                                   const Node* spelled_type) -> IrNodePtr {
         // [expr.typeid]/5 — references and top-level cv are stripped.
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
         std::vector<unsigned> pointee_cv;
         const bool has_cv = t && t->kind == TypeKind::Pointer
             && !t->member_of && spelled_type
-            && declared_pointer_cv(spelled_type, pointee_cv);
+            && operand_pointer_cv(*spelled_type, pointee_cv);
+        // wave-d10 r2 — a pointer whose pointee cv a READABLE spelling
+        // would write (`pointer_identity_carries_cv`) but whose own cv
+        // is unknown here: the IR text is the identity of the
+        // NON-qualified pointer, so spelling it would make an unread
+        // `const int*` equal `typeid(int*)` and unequal `typeid(const
+        // int*)` — silently. Refused instead.
+        if (!has_cv && pointer_identity_carries_cv(t)) {
+            return placeholder(n, "typeid: the cv-qualification of the "
+                                  "pointer operand's pointee is unknown");
+        }
         std::string spelled;
         spell_runtime_type(t, spelled, has_cv ? &pointee_cv : nullptr);
         auto out = make_node(IrKind::TypeId, n);
@@ -4869,6 +4879,7 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         || op.kind == NodeKind::ArrayType
         || op.kind == NodeKind::QualifiedType
         || op.kind == NodeKind::FunctionType
+        || op.kind == NodeKind::DecltypeExpr   // wave-d10 r2
         || ((op.kind == NodeKind::NameRef
               || op.kind == NodeKind::QualifiedName
               || op.kind == NodeKind::TemplateId)
@@ -4882,7 +4893,8 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
     }
     // #2201: a scalar operand is unevaluated; reading its type must not
     // create storage for a constexpr member used only by typeid.
-    if (NodePtr inferred = infer_type(op, st_, current_scope_, &reg_)) {
+    NodePtr inferred = infer_type(op, st_, current_scope_, &reg_);
+    if (inferred) {
         TypePtr t = lower_type(*inferred);
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
         if (t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
@@ -4940,8 +4952,110 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
     }
     // Non-polymorphic expression: unevaluated, identity is the
     // STATIC type ([expr.typeid]/4). The lowered operand is
-    // discarded — its side effects must not run.
-    return finish_static(et);
+    // discarded — its side effects must not run. A pointer reads its
+    // pointee cv from the operand's inferred type: `+arr` of a `const
+    // int[2]` is the array decayed, `const int*` (`infer_type` has no
+    // answer for a unary `+` on an array or a function; its operand's
+    // type is the one that decays, [expr.unary.op]/7).
+    if (!inferred && et && et->kind == TypeKind::Pointer) {
+        const Node* inner = &op;
+        while (inner->kind == NodeKind::ParenExpr && inner->children.size() == 1
+               && inner->children[0]) {
+            inner = inner->children[0].get();
+        }
+        if (inner->kind == NodeKind::UnaryOp
+            && inner->punct_id == PunctuatorId::Plus
+            && inner->children.size() == 1 && inner->children[0]) {
+            inferred = infer_type(*inner->children[0], st_, current_scope_,
+                                  &reg_);
+        }
+    }
+    return finish_static(et, inferred.get());
+}
+
+// wave-d10 r2 — the pointee cv of the POINTER an operand's type `t`
+// (an AST, `infer_type`'s answer or a type-id) denotes, outermost level
+// first; false when it cannot be read. Beyond `declared_pointer_cv`'s
+// spellings: an alias-template id stands for its reduction, a
+// `decltype` specifier for the type it denotes (`decltype(&ci) q`), and
+// an ARRAY for the pointer it decays to — the
+// caller asks only when the operand's IR type is a pointer, which for
+// an array type means the operand is the decayed array (`+arr`, `+s.arr`,
+// `+"lit"`): its element's cv, including a cv applied to the array as a
+// whole ([basic.type.qualifier]/3), is the first level's.
+bool Lowerer::operand_pointer_cv(const Node& t, std::vector<unsigned>& out) {
+    NodePtr owned;
+    const Node* cur = &t;
+    unsigned array_cv = 0;
+    bool reduced = false;
+    for (int hop = 0; cur && hop < 16; ++hop) {
+        // An alias-template spelling (`add_const_t<T>&`, std::as_const's
+        // return type) read through the operand reducer, once.
+        if (!reduced && operand_type_spells_alias_template(*cur)) {
+            reduced = true;
+            NodePtr copy = deep_copy(*cur);
+            reduce_inferred_operand_type(copy, st_);
+            owned = std::move(copy);
+            cur = owned.get();
+            continue;
+        }
+        if (cur->kind == NodeKind::DecltypeExpr) {
+            NodePtr next = infer_decltype_type(*cur, st_, current_scope_, &reg_);
+            owned = std::move(next);
+            cur = owned.get();
+            continue;
+        }
+        if (cur->kind == NodeKind::ReferenceType
+            || cur->kind == NodeKind::ParenExpr) {
+            cur = cur->children.empty() ? nullptr : cur->children[0].get();
+            continue;
+        }
+        if (cur->kind == NodeKind::QualifiedType) {
+            if (cur->keyword_id == KeywordId::Const) array_cv |= 1u;
+            if (cur->keyword_id == KeywordId::Volatile) array_cv |= 2u;
+            cur = cur->children.empty() ? nullptr : cur->children.back().get();
+            continue;
+        }
+        if (cur->kind == NodeKind::ArrayType) {
+            if (cur->children.empty() || !cur->children[0]) return false;
+            // `T[N]` decays to `T*`: one pointer level over the element,
+            // the array's own cv folded into the element's.
+            Node ptr;
+            ptr.kind = NodeKind::PointerType;
+            NodePtr elem = deep_copy(*cur->children[0]);
+            for (unsigned bit : {1u, 2u}) {
+                if (!(array_cv & bit)) continue;
+                auto q = std::make_unique<Node>();
+                q->kind = NodeKind::QualifiedType;
+                q->keyword_id = bit == 1u ? KeywordId::Const
+                                          : KeywordId::Volatile;
+                q->children.push_back(std::move(elem));
+                elem = std::move(q);
+            }
+            ptr.children.push_back(std::move(elem));
+            return declared_pointer_cv(&ptr, out);
+        }
+        // A top-level cv on anything else qualifies the pointer itself,
+        // which [expr.typeid]/5 strips.
+        return declared_pointer_cv(cur, out);
+    }
+    return false;
+}
+
+// wave-d10 r2 — would a readable spelling of pointer type `t` write a
+// pointee cv into its `typeid` identity? Yes down to a scalar, `void`
+// or class leaf; a pointer to an array or a function, and a member
+// pointer, are never read (`declared_pointer_cv`), so their identity
+// stays the IR text for every operand alike.
+bool Lowerer::pointer_identity_carries_cv(TypePtr t) {
+    if (!t || t->kind != TypeKind::Pointer || t->member_of) return false;
+    for (int depth = 0; t && depth < 16; ++depth) {
+        if (t->kind != TypeKind::Pointer) break;
+        if (t->member_of) return false;
+        t = t->pointee;
+    }
+    return t && t->kind != TypeKind::Array && t->kind != TypeKind::Function
+        && t->kind != TypeKind::Reference && t->kind != TypeKind::Pointer;
 }
 
 }  // namespace detail
