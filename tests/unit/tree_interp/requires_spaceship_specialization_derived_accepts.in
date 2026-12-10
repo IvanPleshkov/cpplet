@@ -25,6 +25,13 @@ std::strong_ordering operator<=>(const Plain&, const Plain&) { return std::stron
 struct DPlain : Plain {};
 template<class T> struct TPlainD : Plain {};
 template<class T> concept Sp = requires(const T& t) { t <=> t; };
+// The operator template's template template parameter `TT` hides the
+// namespace-scope `TT` above: `KW<int>` deduces TT = KW.
+template<class T> struct KW { T v; };
+template<template<class> class TT, class T> bool operator<(const TT<T>&, const TT<T>&) { return true; }
+template<class T> concept Lt = requires(const T& t) { t < t; };
+template<class T> int pick(const T&) requires Lt<T> { return 1; }
+template<class T> int pick(const T&) { return 2; }
 template<class T> auto f(const T& t, int) -> decltype((void)(t <=> t), 1) { return 1; }
 template<class T> int f(const T&, long) { return 2; }
 int main() {
@@ -51,5 +58,7 @@ int main() {
     if (f(DF{}, 0) != 1) return 70;
     if (!Sp<DPlain>) return 71;
     if (!Sp<TPlainD<int>>) return 72;
+    if (!Lt<KW<int>>) return 73;
+    if (pick(KW<long>{1}) != 1) return 74;
     return 42;
 }

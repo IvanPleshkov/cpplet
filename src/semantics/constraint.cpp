@@ -2211,13 +2211,17 @@ ConstraintResult eval_requires_expr(const Node& re,
                             || td->children[0]->kind != NodeKind::TemplateParamList) {
                             return false;
                         }
-                        std::vector<std::string_view> tparams;
+                        // `tparams`: the type parameters, which deduction
+                        // reads from an argument; `own`: every template
+                        // parameter's name, whatever its kind.
+                        std::vector<std::string_view> tparams, own;
                         for (const auto& tp : td->children[0]->children) {
-                            if (!tp || tp->kind != NodeKind::TemplateTypeParam)
-                                continue;
+                            if (!tp) continue;
                             for (const auto& c : tp->children) {
                                 if (c && c->kind == NodeKind::NameRef) {
-                                    tparams.push_back(c->text);
+                                    own.push_back(c->text);
+                                    if (tp->kind == NodeKind::TemplateTypeParam)
+                                        tparams.push_back(c->text);
                                     break;
                                 }
                             }
@@ -2244,6 +2248,17 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 || p->children.size() < 2 || !p->children[0]
                                 || !p->children[1]
                                 || p->children[0]->kind != NodeKind::NameRef) {
+                                continue;
+                            }
+                            // A head naming the template's OWN parameter
+                            // (`template<template<class> class TT, class
+                            // T> … const TT<T>&`) is deduced, not looked up:
+                            // resolved from the owning scope it would find
+                            // a namespace-scope `TT` it hides, and refuse
+                            // every operand that is no specialization of
+                            // that one.
+                            if (std::find(own.begin(), own.end(),
+                                          p->children[0]->text) != own.end()) {
                                 continue;
                             }
                             const Declaration* x = resolve_class_decl_for_concept(
