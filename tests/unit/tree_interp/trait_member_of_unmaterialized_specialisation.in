@@ -1,0 +1,37 @@
+// #3016 — a type trait whose argument names a member of a class-template
+// specialisation (`G<long>::E`) waits until the specialisation exists
+// instead of folding `false` early: classification, cv / reference
+// shapes, a namespace-qualified head, and the #2898 convertible and
+// constructible rows (checked against clang++).
+template<class T> struct G {
+    enum E { ea, eb };
+    enum class F { x };
+    using U = T;
+    struct C { virtual ~C() {} };
+    union N { int a; };
+};
+namespace ns { template<class T> struct H { enum E { k }; struct S {}; }; }
+int main() {
+    G<long>::E e = G<long>::eb;
+    (void)e;
+    if (!__is_enum(G<long>::E)) return 50;
+    if (!__is_convertible(G<long>::E, long)) return 51;
+    if (!__is_constructible(G<long>::E, G<long>::E)) return 52;
+    if (!__is_constructible(long, G<long>::E)) return 53;
+    if (!__is_enum(G<int>::E)) return 54;
+    if (!__is_scoped_enum(G<int>::F)) return 55;
+    if (__is_scoped_enum(G<int>::E)) return 56;
+    if (!__is_integral(G<short>::U)) return 57;
+    if (!__is_class(G<char>::C)) return 58;
+    if (!__is_polymorphic(G<char>::C)) return 59;
+    if (!__is_union(G<char>::N)) return 60;
+    if (__is_class(G<char>::E)) return 61;
+    if (!__is_enum(const G<unsigned>::E)) return 62;
+    if (__is_enum(G<unsigned>::E&)) return 63;
+    if (!__is_same(G<double>::E, G<double>::E)) return 64;
+    if (__is_same(G<double>::E, G<float>::E)) return 65;
+    if (!__is_enum(ns::H<int>::E)) return 66;
+    if (!__is_class(ns::H<int>::S)) return 67;
+    if (!__is_empty(ns::H<int>::S)) return 68;
+    return 42;
+}

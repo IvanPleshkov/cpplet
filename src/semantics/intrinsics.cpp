@@ -3840,6 +3840,28 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // `decltype` rewrites are still uncommitted at this point.
         if (contains_dependent(arg_at(ai))) return nullptr;
     }
+    // #3016 — a member of a class-template specialisation whose instance
+    // does not exist yet (`G<long>::E` before instantiate_all) names
+    // nothing any reader below can see: `classify` resolved it to no
+    // declaration and `__is_enum(G<long>::E)` folded `false` for good.
+    // Wait, as #2898 made the convertible and constructible folds wait
+    // (`qualified_name_head_unmaterialized`); the post-instantiate folds
+    // answer once the head is materialised, so a member the instance
+    // does not hold cannot defer forever.
+    std::function<bool(const Node&)> names_unmaterialized_member =
+        [&](const Node& t) -> bool {
+        if (t.kind == NodeKind::QualifiedName) {
+            return qualified_name_head_unmaterialized(t, st, scope);
+        }
+        for (const auto& c : t.children) {
+            if (c && names_unmaterialized_member(*c)) return true;
+        }
+        return false;
+    };
+    for (std::size_t ai = 0; ai < args.children.size(); ++ai) {
+        const Node* a = arg_at(ai);
+        if (a && names_unmaterialized_member(*a)) return nullptr;
+    }
 
     // Past every early bail — commit the staged `decltype` rewrites
     // to the caller's AST. const_cast because the caller owns the
@@ -5375,12 +5397,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // in this pipeline pass yet. Its absent constructor set is unknown.
         if ((from->kind == NodeKind::TemplateId && !fd)
             || (to->kind == NodeKind::TemplateId && !td)) return nullptr;
-        // #2898 — likewise a member of a specialisation (`G<long>::E`),
-        // which only the materialised instance holds.
-        if (qualified_name_head_unmaterialized(*from, st, scope)
-            || qualified_name_head_unmaterialized(*to, st, scope)) {
-            return nullptr;
-        }
+        // (#2898's wait for a member of a specialisation, `G<long>::E`,
+        // is the general #3016 bail above.)
         auto user_conversion = [&]() -> NodePtr {
             bool undecided = false;
             const Declaration* selected = nullptr;
