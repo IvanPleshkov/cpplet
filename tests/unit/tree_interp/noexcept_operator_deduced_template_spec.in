@@ -42,7 +42,7 @@ int main() {
     // Deduced from named operands.
     int i = 0;
     short s = 0;
-    long l = 0;
+    long long l = 0;   // 8 bytes on every target (`long` is 4 on i386)
     if (!noexcept(g(i))) return 65;
     if (noexcept(g(s))) return 66;
     if (!noexcept(pair2(l, l))) return 67;
