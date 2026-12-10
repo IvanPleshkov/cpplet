@@ -1,0 +1,37 @@
+// #2883 — [temp.explicit]/8: an explicit instantiation of a function
+// template may name the specialisation by the bare template-name when
+// every template argument is deduced — `template int tw(int);` is
+// `template int tw<>(int);`. It was read as a NEW non-template
+// declaration `int tw(int)` with no body, which won the call and
+// trapped "function 'tw' has no body".
+template<class T> int tw(T x) { return x + 41; }
+template int tw(int);
+
+template<class T> T twice(T x);
+template<class T> T twice(T x) { return x + x; }
+template long twice(long);
+
+namespace ns {
+template<class T> int nf(T x) { return x * 2; }
+template int nf(short);
+}
+template int ns::nf(char);
+
+extern template int tw(long);
+template int tw(long);
+
+template<class T> int sp(T) { return 1; }
+template<> int sp(char) { return 42; }   // an explicit specialisation stays one
+template int sp(int);
+
+int main() {
+  if (tw(1) != 42) return 50;
+  if (twice(21L) != 42) return 51;
+  if (ns::nf(short(21)) != 42) return 52;
+  if (ns::nf(char(21)) != 42) return 53;
+  if (tw(1L) != 42) return 54;
+  if (sp('c') != 42) return 55;
+  if (sp(0) != 1) return 56;
+  if (tw<int>(1) != 42) return 57;
+  return 42;
+}

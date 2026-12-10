@@ -738,6 +738,53 @@ void mark_explicit_class_instantiations(Node& node) {
     }
 }
 
+// #2883 — [temp.explicit]/3,/8: in an explicit instantiation of a
+// function template the declarator names the specialisation by a
+// template-id OR, when every template argument is deduced, by the bare
+// template-name: `template int tw(int);` is `template int tw<>(int);`.
+// The parser keeps both as a FuncDecl behind a loose `template` keyword
+// (`extern template` alike), and only the template-id spelling stays out
+// of the scope builder's hands — the bare name was registered as a NEW
+// non-template function `int tw(int)` that won every call over the
+// template and had no body. A namespace-scope FuncDecl directly behind
+// that keyword with an unqualified plain-name declarator can only be
+// such an instantiation (a non-template function is never explicitly
+// instantiated, an explicit specialisation keeps its `template<>` list,
+// and a member function needs a qualified declarator), so it is spelled
+// as the `tw<>` it is. A qualified declarator (`template void
+// A<int>::f();` — possibly a non-template member of a class template) is
+// left as written: it registers no declaration of its own.
+void mark_deduced_function_instantiations(Node& node) {
+    if (node.kind == NodeKind::Root || node.kind == NodeKind::NamespaceBody) {
+        for (std::size_t i = 1; i < node.children.size(); ++i) {
+            Node* c = node.children[i].get();
+            const Node* head = node.children[i - 1].get();
+            if (!c || c->kind != NodeKind::FuncDecl
+                || c->children.size() < 2 || !c->children[1]
+                || c->children[1]->kind != NodeKind::NameRef
+                || !head || head->kind != NodeKind::TokenKw
+                || head->keyword_id != KeywordId::Template) continue;
+            NodePtr name = std::move(c->children[1]);
+            auto tid = make_node(NodeKind::TemplateId, *name);
+            tid->tu_order = name->tu_order;
+            tid->tu_index = name->tu_index;
+            auto args = make_node(NodeKind::TemplateArgList, *name);
+            args->tu_order = name->tu_order;
+            args->tu_index = name->tu_index;
+            tid->children.push_back(std::move(name));
+            tid->children.push_back(std::move(args));
+            c->children[1] = std::move(tid);
+            c->children.refresh_kind(1);
+        }
+    }
+    if (node.kind == NodeKind::Root || node.kind == NodeKind::NamespaceBody
+        || node.kind == NodeKind::NamespaceDecl) {
+        for (auto& child : node.children) {
+            if (child) mark_deduced_function_instantiations(*child);
+        }
+    }
+}
+
 void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
                      const TypeNames& types) {
     // A function's name belongs to the ENCLOSING scope, so it is
@@ -796,6 +843,7 @@ void walk_decl_stmts(Node& node, NodeKind parent, ValueScopes& scopes,
 void parser_rescue(Node& root) {
     walk(root);
     mark_explicit_class_instantiations(root);
+    mark_deduced_function_instantiations(root);
     TypeNames types;
     collect_type_names(root, types);
     ValueScopes scopes;
