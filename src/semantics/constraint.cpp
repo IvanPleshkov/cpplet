@@ -736,6 +736,12 @@ Scope* synthesise_req_param_scope(const Node& re,
         if (name_n.kind != NodeKind::NameRef) return;
         SubstitutionResult sub = substitute(type_n, mapping, pack_mapping, st.target_info());
         if (!sub.ok || !sub.tree) return;
+        // c1_d — an alias in the substituted type names the aliased type
+        // ([dcl.typedef]/2): `const remove_reference_t<T>& t` with `T = S`
+        // is `const S& t`. Left as written, every operand check over `t`
+        // took its permissive exit (`equality_comparable<S>` true for an
+        // `S` with no `==`). Same reduction as the concept arguments'.
+        reduce_alias_types_deep(sub.tree, st);
         Declaration* pd = st.make_declaration(name_n.text, DeclKind::Variable,
                                                 get_synth(), ast_node);
         pd->synthesized_type = std::move(sub.tree);

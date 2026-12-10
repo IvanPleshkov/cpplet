@@ -23567,6 +23567,50 @@ bool expression_provably_selects_deleted(const Node& e, SymbolTable& st,
     return winner && decl_is_deleted(winner) && !probe.ambiguous && !probe.undecided;
 }
 
+// c1_d — a call through a CLOSURE object whose every `operator()` is a
+// non-template the arguments provably cannot call: `lam(L{})` for
+// `[](int x) { … }`. [over.call.object]/1-2: the candidates are the
+// closure's function call operators and, for a captureless lambda, the
+// surrogate of its conversion to a pointer to function — which has the
+// SAME parameter types ([expr.prim.lambda.closure]/8), so the same
+// per-candidate proof (`candidate_refused_by_proof`, the one used for a
+// call by name) refuses both. A generic lambda (an `operator()`
+// template), an untyped argument or a pack argument → no proof.
+static bool closure_call_provably_not_viable(SymbolTable& st,
+                                             const Declaration* cls,
+                                             const Node& call,
+                                             const Scope* scope) {
+    if (!cls || !verdict_is_closure_class(cls) || call.children.size() != 2
+        || !call.children[1] || call.children[1]->kind != NodeKind::ArgList) {
+        return false;
+    }
+    const Scope* cs = class_scope_of(*cls);
+    const std::vector<Declaration*>* ops = cs ? cs->find_direct("operator()")
+                                              : nullptr;
+    if (!ops || ops->empty()) return false;
+    std::vector<const Node*> args;
+    std::vector<NodePtr> types;
+    const InstanceRegistry* registry = st.instance_registry();
+    for (const NodePtr& a : call.children[1]->children) {
+        if (!a || a->kind == NodeKind::PackExpansion) return false;
+        NodePtr t = infer_type(*a, st, scope, registry);
+        if (!t || tree_has_dependent_name_ref(*t)) return false;
+        args.push_back(a.get());
+        types.push_back(std::move(t));
+    }
+    const std::vector<const Declaration*> raw(ops->begin(), ops->end());
+    for (const Declaration* d : raw) {
+        if (!d || d->kind != DeclKind::Function || d->is_template
+            || d->template_decl_node || decl_is_deleted(d)) {
+            return false;
+        }
+        if (!candidate_refused_by_proof(st, d, args, types, raw, scope)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // #2790 — see overload.h. The callee's TYPE alone decides: no argument
 // list makes a non-callable object callable. A callee that is a NAME
 // counts only when it names a variable (a function name or an overload
@@ -23717,9 +23761,12 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
         return !v->children.empty() && names_object_type(peel(v->children[0].get()));
     case NodeKind::NameRef:
     case NodeKind::QualifiedName:
-    case NodeKind::TemplateId:
+    case NodeKind::TemplateId: {
         if (names_enum(v)) return true;
-        return class_has_nothing_to_call(class_decl_for_type(*v, st, scope, registry));
+        const Declaration* cls = class_decl_for_type(*v, st, scope, registry);
+        if (closure_call_provably_not_viable(st, cls, call, scope)) return true;
+        return class_has_nothing_to_call(cls);
+    }
     default:
         return false;
     }

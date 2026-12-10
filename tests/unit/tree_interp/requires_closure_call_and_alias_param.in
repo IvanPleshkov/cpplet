@@ -1,0 +1,55 @@
+// Two requires-expression verdicts over class arguments:
+// - a call through a non-generic closure the arguments cannot call is
+//   ill-formed ([over.call.object]: its `operator()` and the surrogate of
+//   its conversion to a function pointer take the same `int`), so
+//   `Inv<decltype(lam), L>` is false for `[](int x) { … }`, while an
+//   `int` / `char` argument and a generic lambda stay invocable;
+// - a requires-parameter declared through an alias names the aliased
+//   type ([dcl.typedef]/2): `requires(const rr_t<T>& t) { t == t; }` is
+//   false for an `S` with no `==`, as `requires(const T& t)` already was.
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T; };
+template<class T> struct rr<T&&> { using type = T; };
+template<class T> using rr_t = typename rr<T>::type;
+
+template<class F, class... Args>
+concept Inv = requires(F&& f, Args&&... args) {
+    static_cast<F&&>(f)(static_cast<Args&&>(args)...);
+};
+template<class F, class A> concept Call1 = requires(F f, A a) { f(a); };
+
+template<class T, class U>
+concept WEq = requires(const rr_t<T>& t, const rr_t<U>& u) { t == u; t != u; };
+template<class T> concept Eq = WEq<T, T>;
+template<class T> concept EqM = requires(const typename rr<T>::type& t) { t == t; };
+
+struct L {};
+struct S { int m; L l; };
+struct E { int m; bool operator==(const E&) const = default; };
+struct ToInt { operator int() const { return 1; } };
+
+int main() {
+    auto lam = [](int x) { return x; };
+    auto two = [](int x, int y) { return x + y; };
+    auto gen = [](auto x) { return x; };
+    int k = 0;
+    auto cap = [&k](int x) { return x + k; };
+    if (!Inv<decltype(lam), int>) return 50;
+    if (!Inv<decltype(lam), char>) return 51;
+    if (Inv<decltype(lam), L>) return 52;
+    if (Call1<decltype(lam), L>) return 53;
+    if (!Call1<decltype(lam), ToInt>) return 54;
+    if (Inv<decltype(two), int>) return 55;
+    if (!Inv<decltype(two), int, int>) return 56;
+    if (Inv<decltype(two), int, L>) return 57;
+    if (!Inv<decltype(gen), L>) return 58;
+    if (Inv<decltype(cap), L>) return 59;
+    if (!Inv<decltype(cap), int>) return 60;
+    if (Eq<S>) return 61;
+    if (!Eq<E>) return 62;
+    if (!Eq<int>) return 63;
+    if (Eq<S&>) return 64;
+    if (EqM<S>) return 65;
+    if (!EqM<E>) return 66;
+    return 42;
+}
