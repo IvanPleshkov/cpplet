@@ -640,6 +640,8 @@ inline bool is_overloaded_comma(const Node& e) {
 
 inline OpCallCategory return_type_category(const Node* rt);
 inline bool type_provably_non_reference(const Node* t);
+// #1613 — defined below `is_lvalue_expr_shape`, which it recurses into.
+inline bool decltype_names_lvalue_ref(const Node* slot);
 
 inline OpCallCategory operator_call_result_category(const Node& e) {
     switch (e.kind) {
@@ -666,8 +668,9 @@ inline OpCallCategory operator_call_result_category(const Node& e) {
 // the type node `rt` ([expr.call]/14): `T&` → LValue, `T&&` → XValue, a
 // provably non-reference type → PRValue, and anything not provable (a
 // still-dependent spelling, a `TemplateId` that may be an alias template,
-// `decltype`, `auto`, an unstamped reference) → `Builtin`, read by every
-// caller as UNKNOWN. The one reader of a return type's category: the
+// a `decltype` it cannot read, `auto`, an unstamped reference) →
+// `Builtin`, read by every caller as UNKNOWN. The one reader of a return
+// type's category: the
 // operator arm above and a member call's RECEIVER (overload.cpp
 // `receiver_value_category`) both ask it.
 inline OpCallCategory return_type_category(const Node* rt) {
@@ -755,21 +758,52 @@ inline OpCallCategory return_type_category(const Node* rt) {
             // lvalue half has its own reader, `decltype_names_lvalue_
             // ref`) stay unknown, so the caller keeps its historical
             // answer.
+            //
+            // #3036 — and a REFERENCE declared type is that reference's
+            // category: `decltype(t)(t)` with `S& t` is an lvalue and with
+            // `S&& t` an xvalue ([expr.type.conv]/2 → [expr.static.cast]
+            // /1), so the forwarding idiom `h(decltype(t)(t))` binds
+            // `h(S&)` for an lvalue instead of MOVING out of it. The
+            // declared type is read exactly as a return type is (a pinned
+            // alias for `S&` included; an undeduced `auto&&` stays
+            // unknown); a non-reference answer it is not proven for (an
+            // `auto` / `decltype(auto)` spelling) stays unknown. Any other
+            // operand that is an lvalue is `T&` ([dcl.type.decltype]
+            // /1.5), the question `decltype_names_lvalue_ref` answers —
+            // `decltype((s))(s)` is an lvalue. A dependent decltype (a
+            // primary template's body, where `T&& t` may still collapse to
+            // `S&`) is never read.
+            if (rt->is_dependent) return OpCallCategory::Builtin;
             const Node* op = rt->children.size() == 1
                 ? rt->children[0].get() : nullptr;
-            if (!op || op->kind != NodeKind::NameRef) {
-                return OpCallCategory::Builtin;
+            if (!op) return OpCallCategory::Builtin;
+            if (op->kind != NodeKind::NameRef) {
+                return decltype_names_lvalue_ref(rt) ? OpCallCategory::LValue
+                                                     : OpCallCategory::Builtin;
             }
             const Declaration* d = op->resolved_decl;
             const Node* decl = d ? d->ast_node : nullptr;
-            if (decl
-                && (decl->kind == NodeKind::VarDecl
-                    || decl->kind == NodeKind::ParamDecl)
-                && !decl->children.empty()
-                && type_provably_non_reference(decl->children[0].get())) {
+            if (!decl
+                || (decl->kind != NodeKind::VarDecl
+                    && decl->kind != NodeKind::ParamDecl)
+                || decl->children.empty() || !decl->children[0]) {
+                return OpCallCategory::Builtin;
+            }
+            const Node* declared = decl->children[0].get();
+            if (type_provably_non_reference(declared)) {
                 return OpCallCategory::PRValue;
             }
-            return OpCallCategory::Builtin;
+            // `T&& t` over a still-dependent `T` (a pin that reached a
+            // primary's parameter) may collapse to `U&`: not provable.
+            if (declared->kind == NodeKind::ReferenceType
+                && declared->punct_id == PunctuatorId::LogicalAnd
+                && !declared->children.empty() && declared->children[0]
+                && declared->children[0]->is_dependent) {
+                return OpCallCategory::Builtin;
+            }
+            const OpCallCategory c = return_type_category(declared);
+            return c == OpCallCategory::LValue || c == OpCallCategory::XValue
+                ? c : OpCallCategory::Builtin;
         }
         default:
             // A still-dependent spelling: not provable here, so the
@@ -777,9 +811,6 @@ inline OpCallCategory return_type_category(const Node* rt) {
             return OpCallCategory::Builtin;
     }
 }
-
-// #1613 — defined below `is_lvalue_expr_shape`, which it recurses into.
-inline bool decltype_names_lvalue_ref(const Node* slot);
 
 // True iff the expression `e` is an lvalue, judged syntactically.
 //

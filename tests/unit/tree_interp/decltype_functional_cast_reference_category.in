@@ -1,0 +1,134 @@
+// #3036 — a functional cast whose type is a decltype-specifier naming a
+// REFERENCE type has that reference's category ([expr.type.conv]/2 →
+// [expr.static.cast]/1): `decltype(t)(t)` with `S& t` is an LVALUE and
+// with `S&& t` an XVALUE, and `decltype((s))(s)` names `S&`. cpplet read
+// every such cast as a prvalue, so the forwarding idiom
+// `h(decltype(t)(t))` picked `h(S&&)` for an lvalue and MOVED out of it.
+// The same cast through an alias (`using R = S&; h(R(s))`) was already
+// right; it is pinned here next to the decltype spellings.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+struct S { int v = 1; };
+int h(S&) { return 1; }
+int h(const S&) { return 2; }
+int h(S&&) { return 3; }
+
+int hi(int&) { return 1; }
+int hi(int&&) { return 3; }
+
+int h2(S&, S&&) { return 4; }
+int h2(S&&, S&) { return 5; }
+int h2(S&, S&) { return 6; }
+int h2(S&&, S&&) { return 7; }
+
+struct M {
+    int copies = 0, moves = 0;
+    M() = default;
+    M(const M& o) : copies(o.copies + 1), moves(o.moves) {}
+    M(M&& o) : copies(o.copies), moves(o.moves + 1) { o.moves = -100; }
+};
+
+using R = S&;
+using RR = S&&;
+
+template <class T> int fw(T&& t) { return h(decltype(t)(t)); }
+template <class T> int fwc(const T& t) { return h(decltype(t)(t)); }
+template <class... T> int fp(T&&... t) { return h2(decltype(t)(t)...); }
+template <class T> M pass(T&& t) { return M(decltype(t)(t)); }
+template <class T> void set9(T&& t) { (decltype(t)(t)).v = 9; }
+
+struct W {
+    S& m;
+    S n;
+    int via_ref_member() { return h(decltype(m)(m)); }
+    int via_member() { return h(decltype(n)(n)); }
+};
+
+S gs;
+S& grs = gs;
+S&& gxs = static_cast<S&&>(gs);
+auto retl() -> decltype(grs) { return grs; }
+auto retx() -> decltype(gxs) { return static_cast<S&&>(gs); }
+auto retp() -> decltype(gs) { return gs; }
+
+int main() {
+    S s; S& rs = s; const S& crs = s; S&& rrs = static_cast<S&&>(s);
+    int i = 0; int& ri = i;
+
+    // The issue's forwarding idiom: an lvalue stays an lvalue.
+    if (fw(s) != 1) return 50;
+    if (fw(S{}) != 3) return 51;
+    const S cs{};
+    if (fw(cs) != 2) return 52;
+    if (fwc(s) != 2) return 53;
+
+    // Reference declared types, written and deduced.
+    if (h(decltype(rs)(rs)) != 1) return 54;
+    if (h(decltype(crs)(crs)) != 2) return 55;
+    if (h(decltype(rrs)(s)) != 3) return 56;
+    if (hi(decltype(ri)(ri)) != 1) return 57;
+    R r = s;
+    if (h(decltype(r)(r)) != 1) return 58;
+    auto& ar = s;
+    if (h(decltype(ar)(ar)) != 1) return 59;
+    auto&& fr = s;
+    if (h(decltype(fr)(fr)) != 1) return 60;
+    auto&& fr2 = S{};
+    if (h(decltype(fr2)(fr2)) != 3) return 61;
+
+    // A parenthesised operand names `T&` for an lvalue.
+    if (h(decltype((s))(s)) != 1) return 62;
+    if (hi(decltype((i))(i)) != 1) return 63;
+    if (h(decltype((cs))(cs)) != 2) return 64;
+
+    // The alias spelling agrees.
+    if (h(R(s)) != 1) return 65;
+    if (h(RR(s)) != 3) return 66;
+
+    // Generic lambdas and packs forward the same way.
+    auto lam = [](auto&& x) { return h(decltype(x)(x)); };
+    if (lam(s) != 1) return 67;
+    if (lam(S{}) != 3) return 68;
+    if (lam(cs) != 2) return 69;
+    if (fp(s, S{}) != 4) return 70;
+    if (fp(S{}, s) != 5) return 71;
+    if (fp(s, s) != 6) return 72;
+
+    // A data member's declared type, named bare in a member function.
+    W w{s, S{}};
+    if (w.via_ref_member() != 1) return 73;
+    if (w.via_member() != 3) return 74;
+
+    // A call whose return type is spelled `decltype(id)`.
+    if (h(retl()) != 1) return 75;
+    if (h(retx()) != 3) return 76;
+    if (h(retp()) != 3) return 77;
+
+    // The lvalue cast BINDS: writes reach the object, no copy is made.
+    (decltype(rs)(rs)).v = 5;
+    if (s.v != 5) return 78;
+    S& r2 = decltype(rs)(rs);
+    r2.v = 7;
+    if (s.v != 7) return 79;
+    set9(s);
+    if (s.v != 9) return 80;
+    (decltype(ri)(ri)) = 7;
+    if (i != 7) return 81;
+    M m;
+    M a = pass(m);
+    if (a.copies != 1 || a.moves != 0 || m.moves != 0) return 82;
+    M b = pass(static_cast<M&&>(m));
+    if (b.moves != 1 || m.moves != -100) return 83;
+
+    // Non-reference declared types stay prvalues.
+    auto x = s;
+    if (h(decltype(x)(x)) != 3) return 84;
+    if (hi(decltype(i)(i)) != 3) return 85;
+
+    static_assert(__is_same(decltype(decltype(rs)(rs)), S&));
+    static_assert(__is_same(decltype(decltype((s))(s)), S&));
+    static_assert(__is_same(decltype(decltype(rrs)(s)), S&&));
+    static_assert(__is_same(decltype(decltype(s)(s)), S));
+    return 42;
+}
