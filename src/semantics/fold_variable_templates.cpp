@@ -4644,6 +4644,20 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     }
     replacement->start_loc = tid.start_loc;
     replacement->end_loc = tid.end_loc;
+    // [temp.pre]/1, [dcl.init.general]/16.9 — `vt<3>` names a variable
+    // of the DECLARED type, whose value is the initializer converted to
+    // it: `template<int N> constexpr unsigned char cv = N * 100;` makes
+    // `cv<3>` the `unsigned char` 44, never the `int` 300 the bare
+    // initializer is. The same rule the static-member read fold keeps
+    // (`keep_member_value_type`, which also owns the template-argument
+    // and array-bound contexts); a value it cannot type stays as it was.
+    if (body_vd->children.size() >= 1 && body_vd->children[0]) {
+        NodePtr kept = deep_copy(*replacement);
+        NodePtr typed = keep_member_value_type(
+            std::move(replacement), body_vd->children[0].get(), mapping,
+            pack_map, maps);
+        replacement = typed ? std::move(typed) : std::move(kept);
+    }
     return replacement;
 }
 
