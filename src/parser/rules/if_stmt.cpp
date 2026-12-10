@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/rules/cond_decl.h"
 
 using namespace rules;
 
@@ -74,9 +75,17 @@ public:
         const Node* init_stmt = nullptr;
         const Node* cond_expr = nullptr;
         bool cond_is_var_decl = false;
+        // `if (init-stmt; T name = expr)` — both forms at once (#2833,
+        // cond_decl.h). Ahead of the expression-condition branch, which
+        // would read the declaration's `BinaryOp(=)` as the condition
+        // and give up on the bare type before it.
+        InitThenCondDecl init_decl;
+        bool init_then_cond_decl = false;
         if (cond->kind == NodeKind::ParenExpr
             && cond->children.size() == 1) {
             cond_expr = cond->children[0].get();
+        } else if (match_init_then_cond_decl(*cond, init_decl)) {
+            init_then_cond_decl = true;
         } else if (cond->kind == NodeKind::ParenGroup
                     && cond->children.size() >= 2
                     && is_expr_kind(cond->children.back()->kind)) {
@@ -147,6 +156,17 @@ public:
         // ParenExpr → single child = cond_expr at index 0.
         // ParenGroup init form → child 0 = init-stmt, child 1 = cond.
         const std::size_t cond_idx = index_alive_offset(p, i, cond_off);
+        if (init_then_cond_decl) {
+            // [stmt.if]/4: `{ init-statement if (condition) … }`.
+            Node& group = *p.children[cond_idx];
+            rep->children.push_back(take_init_then_cond_decl(group, init_decl));
+            rep->children.push_back(take_substatement(std::move(p.children[then_idx])));
+            if (else_idx != SIZE_MAX) {
+                rep->children.push_back(take_substatement(std::move(p.children[else_idx])));
+            }
+            return {end_idx + 1 - i,
+                    wrap_init_then_cond_decl(group, init_decl, std::move(rep))};
+        }
         if (cond_is_var_decl) {
             // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl
             // and stand it in the cond slot.

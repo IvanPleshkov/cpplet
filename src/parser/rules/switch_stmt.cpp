@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/rules/cond_decl.h"
 
 using namespace rules;
 
@@ -48,7 +49,13 @@ public:
             && cond->children[0]->children.size() == 1
             && cond->children[0]->children[0]
             && cond->children[0]->children[0]->kind == NodeKind::ParamDecl);
-        if (!init_form && !plain_form && !decl_form) return {};
+        // `switch (init-stmt; T name = expr)` — both forms at once
+        // (#2833, cond_decl.h).
+        InitThenCondDecl init_decl;
+        const bool init_then_decl_form = !init_form && !plain_form
+            && !decl_form && match_init_then_cond_decl(*cond, init_decl);
+        if (!init_form && !plain_form && !decl_form && !init_then_decl_form)
+            return {};
 
         // Optional `[[…]]` attribute between the condition and the
         // body (C++20 attributed-statement). Absorbed silently.
@@ -89,7 +96,12 @@ public:
         }
 
         auto rep = fresh(NodeKind::SwitchStmt, *k, *peek(p, body_end));
-        if (init_form) {
+        Node* init_decl_group = nullptr;
+        if (init_then_decl_form) {
+            init_decl_group = p.children[index_alive_offset(p, i, 1)].get();
+            rep->children.push_back(
+                take_init_then_cond_decl(*init_decl_group, init_decl));
+        } else if (init_form) {
             rep->children.push_back(take_init_statement(std::move(p.children[index_alive_offset(p, i, 1)]->children[0])));
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[1]));
         } else if (decl_form) {
@@ -114,6 +126,12 @@ public:
                 if (p.children[s]) blk->children.push_back(std::move(p.children[s]));
             }
             rep->children.push_back(std::move(blk));
+        }
+        if (init_decl_group) {
+            // [stmt.switch]/3: `{ init-statement switch (condition) … }`.
+            return {body_end + 1 - i,
+                    wrap_init_then_cond_decl(*init_decl_group, init_decl,
+                                             std::move(rep))};
         }
         return {body_end + 1 - i, std::move(rep)};
     }
