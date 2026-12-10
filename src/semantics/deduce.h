@@ -249,6 +249,20 @@ const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
                                   const Scope* scope,
                                   const InstanceRegistry* registry);
 
+// #3031 — [dcl.constexpr]/10: "A constexpr specifier used in an object
+// declaration declares the object as const." The `const` is carried on
+// the declaration (`Declaration::is_constexpr`), not in its type slot
+// (nor in a deduced `auto` slot), so every reader of a NAMED variable's
+// type — `infer_type`'s NameRef / QualifiedName arms (overload ranking,
+// template deduction, `&v`, a conditional's arms) and `decltype(v)` —
+// passes the slot through here: `ty` gains a top-level `const` when `d`
+// is a constexpr variable whose type is not a reference (a reference is
+// not an object, and its referent does not become const) and is not
+// const already. Anything else is left as it is.
+void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
+                              SymbolTable& st, const Scope* scope,
+                              const InstanceRegistry* registry);
+
 // Substitute an alias-template-id's written arguments into its target.
 // An owned result; null when the argument shape cannot be expanded.
 NodePtr expand_alias_template_pattern(const Node& pattern,

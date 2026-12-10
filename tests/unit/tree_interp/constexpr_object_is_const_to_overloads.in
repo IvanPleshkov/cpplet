@@ -1,0 +1,113 @@
+// #3031 — [dcl.constexpr]/10: a constexpr specifier used in an object
+// declaration declares the object as const, although its declared type
+// spells no `const`. Overload ranking, template deduction, `&v`,
+// `decltype`, a lambda capture and a conditional's arm all read the
+// object as const: `f(lce)` picks `f(const B&)` and never writes it.
+struct B { int v; constexpr B(int x) : v(x) {} };
+struct D : B { constexpr D() : B(1) {} };
+int f(B& b) { b.v = 99; return 1; }
+int f(const B&) { return 2; }
+int g(int& x) { x = 77; return 1; }
+int g(const int&) { return 2; }
+int h(int (&a)[3]) { a[0] = 55; return 1; }
+int h(const int (&)[3]) { return 2; }
+int p(B* b) { b->v = 66; return 1; }
+int p(const B*) { return 2; }
+int sum(const int* q, int n) { int t = 0; for (int i = 0; i < n; ++i) t += q[i]; return t; }
+template<class T, class U> struct same { static constexpr bool value = false; };
+template<class T> struct same<T, T> { static constexpr bool value = true; };
+template<class T> struct is_c { static constexpr bool value = false; };
+template<class T> struct is_c<const T> { static constexpr bool value = true; };
+template<class T> int t(T&) { return is_c<T>::value ? 2 : 1; }
+struct S {
+    static constexpr int m = 5;
+    static constexpr B sb{4};
+    int self() const { return g(m) * 10 + f(sb); }
+};
+namespace ns { constexpr B nb(3); constexpr int nk = 6; }
+constexpr B gce(8);
+template<class T> int tf() { constexpr T x = 1; return g(x); }
+constexpr int gk = 7;
+constexpr int garr[3] = {1, 2, 3};
+constexpr int gm[2][2] = {{1, 2}, {3, 4}};
+using A3 = int[3];
+constexpr A3 ga3 = {4, 5, 6};
+constexpr const char* gs = "hi";
+static_assert(same<decltype(gce), const B>::value);
+static_assert(same<decltype((gce)), const B&>::value);
+static_assert(same<decltype(&gce), const B*>::value);
+static_assert(same<decltype(gk), const int>::value);
+static_assert(same<decltype(garr), const int[3]>::value);
+static_assert(same<decltype(&garr), const int (*)[3]>::value);
+static_assert(same<decltype(gm), const int[2][2]>::value);
+static_assert(same<decltype(ga3), const int[3]>::value);
+static_assert(same<decltype(gs), const char* const>::value);
+static_assert(same<decltype(S::m), const int>::value);
+int main() {
+    constexpr B lce(9);
+    constexpr int k = 3;
+    constexpr int arr[3] = {1, 2, 3};
+    constexpr auto ab = B(12);
+    bool c = false;
+    D d;
+    if (f(lce) != 2) return 50;
+    if (lce.v != 9) return 51;
+    if (f(gce) != 2) return 52;
+    if (gce.v != 8) return 53;
+    if (g(k) != 2) return 54;
+    if (g(gk) != 2) return 55;
+    if (h(arr) != 2) return 56;
+    if (h(garr) != 2) return 57;
+    if (g(arr[1]) != 2) return 58;
+    if (p(&lce) != 2) return 59;
+    if (p(&gce) != 2) return 60;
+    if (t(lce) != 2) return 61;
+    if (t(k) != 2) return 62;
+    if (g(S::m) != 2) return 63;
+    if (f(S::sb) != 2) return 64;
+    if (S{}.self() != 22) return 65;
+    if (f(ns::nb) != 2) return 66;
+    if (g(ns::nk) != 2) return 67;
+    if (f(ab) != 2) return 68;
+    if (ab.v != 12) return 69;
+    // the conditional of a derived and a constexpr base arm is a const
+    // lvalue: it must not alias the constexpr object as a modifiable `B`
+    // (which overload a cv-qualified arm picks is left open, as for an
+    // explicitly `const` arm — bd43b0b5)
+    f(c ? d : lce);
+    if (lce.v != 9) return 70;
+    f(c ? d : gce);
+    if (gce.v != 8) return 71;
+    f(!c ? lce : d);
+    if (lce.v != 9) return 72;
+    S s;
+    if (g(s.m) != 2) return 73;
+    if ([=] { return g(k); }() != 2) return 74;
+    if ([&] { return f(lce); }() != 2) return 75;
+    if (tf<int>() != 2) return 76;
+    if ([&] { return f(ab); }() != 2) return 77;
+    if (ab.v != 12) return 78;
+    if ([&lce] { return f(lce); }() != 2) return 79;
+    if ([lce]() mutable { return f(lce); }() != 2) return 80;
+    // the elements of a constexpr array still read and decay normally
+    if (sum(garr, 3) != 6 || sum(ga3, 3) != 15) return 81;
+    int tot = 0;
+    for (int x : arr) tot += x;
+    for (auto& r : gm) tot += r[0] + r[1];
+    if (tot != 16) return 82;
+    auto copy = lce;
+    copy.v = 7;
+    if (copy.v != 7 || lce.v != 9) return 83;
+    // a non-constexpr object stays modifiable
+    B nb(1);
+    int nk = 1;
+    if (f(nb) != 1 || nb.v != 99) return 84;
+    if (g(nk) != 1 || nk != 77) return 85;
+    if (f(c ? d : nb) != 1) return 86;
+    if (t(nb) != 1) return 87;
+    // a constexpr reference does not make its referent const
+    static int sk = 1;
+    constexpr int& rk = sk;
+    if (g(rk) != 1 || sk != 77) return 88;
+    return 42;
+}

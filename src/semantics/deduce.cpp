@@ -3677,6 +3677,32 @@ const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
     return peel_alias_by_name(t, st, scope, registry);
 }
 
+// #3031 — see deduce.h.
+void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
+                              SymbolTable& st, const Scope* scope,
+                              const InstanceRegistry* registry) {
+    if (!ty || d.kind != DeclKind::Variable || !d.is_constexpr) return;
+    const Node* bare = ast_helpers::peel_cv(ty.get());
+    bare = ast_helpers::peel_cv(peel_type_alias_chain(bare, st, scope, registry));
+    if (!bare || bare->kind == NodeKind::ReferenceType) return;
+    // A const array is an array of const elements ([basic.type.qualifier]
+    // /3), spelled the way `const int a[3]` parses: the `const` wraps the
+    // innermost element, not the `ArrayType`.
+    NodePtr* slot = &ty;
+    while ((*slot)->kind == NodeKind::ArrayType && !(*slot)->children.empty()
+           && (*slot)->children[0]) {
+        slot = &(*slot)->children[0];
+    }
+    if (value_category::is_const_qualified_type(slot->get())) return;
+    auto qualified = std::make_unique<Node>();
+    qualified->kind = NodeKind::QualifiedType;
+    qualified->keyword_id = KeywordId::Const;
+    qualified->start_loc = (*slot)->start_loc;
+    qualified->end_loc = (*slot)->end_loc;
+    qualified->children.push_back(std::move(*slot));
+    *slot = std::move(qualified);
+}
+
 bool is_std_initializer_list_template(const Declaration* decl,
                                       const SymbolTable& st) {
     if (!decl || decl->kind != DeclKind::Type
@@ -3900,25 +3926,10 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
         reduce_inferred_alias_ids(ty, st);
         --t_reducing_answer;
     }
-    // [dcl.constexpr]/9: constexpr qualifies the object itself. It is
-    // carried on the declaration, outside its type slot (including a
-    // deduced auto slot), and must be present before decltype applies
-    // the entity-vs-parenthesized-expression category rule. References
-    // are not objects and do not acquire const on their referents.
-    if (entity && entity->kind == DeclKind::Variable && entity->is_constexpr) {
-        const Node* bare = ast_helpers::peel_cv(ty.get());
-        bare = ast_helpers::peel_cv(peel_type_alias_chain(bare, st, scope, registry));
-        if (bare && bare->kind != NodeKind::ReferenceType
-            && !value_category::is_const_qualified_type(ty.get())) {
-            auto qualified = std::make_unique<Node>();
-            qualified->kind = NodeKind::QualifiedType;
-            qualified->keyword_id = KeywordId::Const;
-            qualified->start_loc = ty->start_loc;
-            qualified->end_loc = ty->end_loc;
-            qualified->children.push_back(std::move(ty));
-            ty = std::move(qualified);
-        }
-    }
+    // [dcl.constexpr]/10: constexpr qualifies the object itself, and it
+    // must be present before decltype applies the entity-vs-
+    // parenthesized-expression category rule.
+    if (entity) qualify_constexpr_object(ty, *entity, st, scope, registry);
     // w118 r5 — with the context, so an operator over a class / enum
     // operand reads as the CALL it is (`operator_expr_category`).
     return apply_decltype_category(
@@ -5214,11 +5225,11 @@ NodePtr infer_type(const Node& expr,
                     // The slot may still be an unresolved `auto`
                     // placeholder when we run ahead of
                     // `resolve_auto_types` (#667).
-                    if (NodePtr through_init =
-                            infer_through_auto_init(*d, st, scope)) {
-                        return through_init;
-                    }
-                    return deep_copy(*t);
+                    NodePtr ty = infer_through_auto_init(*d, st, scope);
+                    if (!ty) ty = deep_copy(*t);
+                    // #3031 — a constexpr variable is const.
+                    qualify_constexpr_object(ty, *d, st, scope, registry);
+                    return ty;
                 }
                 // #2586 — a structured binding `resolve_auto_types` has
                 // not typed yet: its type is known as soon as its
@@ -5263,7 +5274,12 @@ NodePtr infer_type(const Node& expr,
                 d = expr.children.back()->resolved_decl;
             }
             if (d) {
-                if (const Node* t = type_slot_of(*d)) return deep_copy(*t);
+                if (const Node* t = type_slot_of(*d)) {
+                    NodePtr ty = deep_copy(*t);
+                    // #3031 — a constexpr variable is const.
+                    qualify_constexpr_object(ty, *d, st, scope, registry);
+                    return ty;
+                }
                 if (const Node* et = type_slot_of_enumerator(
                         *const_cast<Declaration*>(d))) {
                     return deep_copy(*et);
@@ -9331,7 +9347,10 @@ NodePtr infer_type(const Node& expr,
                         }
                     }
                 }
-                return qualify_for_caller(std::move(ret));
+                ret = qualify_for_caller(std::move(ret));
+                // #3031 — `s.m` of a `static constexpr` member is const.
+                qualify_constexpr_object(ret, *fd, st, scope, registry);
+                return ret;
             }
             return nullptr;
         }

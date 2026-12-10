@@ -1,1 +1,1 @@
-<unknown>:4:17: error: cannot modify constexpr variable 'A<int>::z'
+<unknown>:4:17: error: cannot modify const variable 'z'

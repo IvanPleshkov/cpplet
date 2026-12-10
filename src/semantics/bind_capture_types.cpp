@@ -34,8 +34,10 @@ const Declaration* find_outer_local(std::string_view name, Scope* start,
 // declared AFTER it is not in scope there ([basic.scope.pdecl]/1), so
 // the capture's type comes from the declaration `find_outer_local`
 // reaches past it (`int q; { auto g = [=]{ return q; }; NC q; }`).
+// `found`, when given, receives the variable whose type is returned.
 const Node* outer_type_for_name(std::string_view name, Scope* from,
-                                  SymbolTable& st, std::uint32_t at) {
+                                  SymbolTable& st, std::uint32_t at,
+                                  const Declaration** found = nullptr) {
     LookupRequest req;
     req.path = {name};
     req.from_scope = from;
@@ -50,6 +52,7 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
             if (!e) break;
             d = e;
         }
+        if (found) *found = d;
         if (d->synthesized_type) return d->synthesized_type.get();
         if (d->ast_node
             && (d->ast_node->kind == NodeKind::VarDecl
@@ -58,6 +61,7 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
             && !d->ast_node->children.empty()) {
             return d->ast_node->children[0].get();
         }
+        if (found) *found = nullptr;
     }
     return nullptr;
 }
@@ -1765,8 +1769,9 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         // scope and splice its type into the field.
         const Node& cap_name = *cap.children[0];
         if (cap_name.kind != NodeKind::NameRef) continue;
+        const Declaration* outer_d = nullptr;
         const Node* outer_t = outer_type_for_name(
-            cap_name.text, enclosing, st, cap_name.tu_order);
+            cap_name.text, enclosing, st, cap_name.tu_order, &outer_d);
         if (!outer_t) continue;
         // A capture names the ENTITY, not the reference that denotes
         // it: for a captured variable of reference type the closure
@@ -1782,6 +1787,15 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (outer_t->kind == NodeKind::ReferenceType
             && !outer_t->children.empty() && outer_t->children[0]) {
             outer_t = outer_t->children[0].get();
+        }
+        // #3031 — the entity's type: a constexpr variable is const, so
+        // `[&]` over it is a `const T&` member, never a writable alias.
+        NodePtr constexpr_t;
+        if (outer_d && outer_d->is_constexpr && !is_auto_builtin(*outer_t)) {
+            constexpr_t = deep_copy(*outer_t);
+            qualify_constexpr_object(constexpr_t, *outer_d, st, enclosing,
+                                     nullptr);
+            outer_t = constexpr_t.get();
         }
         Node& field_type = *field.children[0];
         if (is_auto_builtin(field_type)) {
@@ -2229,9 +2243,10 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (!type_carries_placeholder(*field.children[0])) {
             continue;  // already bound by `bind_capture_types`
         }
+        const Declaration* outer_d = nullptr;
         const Node* outer_t =
             outer_type_for_name(cap_name.text, enclosing, st,
-                                cap_name.tu_order);
+                                cap_name.tu_order, &outer_d);
         if (!outer_t) continue;
         // [expr.prim.lambda.capture]/10, same peel as
         // `bind_capture_types` (#395): a capture names the ENTITY, so
@@ -2243,6 +2258,15 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         // Still undeduced upstream — leave the anchor alone rather
         // than swapping one placeholder for another.
         if (is_capture_placeholder(*outer_t)) continue;
+        // #3031 — same as `bind_capture_types`: a constexpr entity is
+        // const (`constexpr auto v = …;` reaches here once deduced).
+        NodePtr constexpr_t;
+        if (outer_d && outer_d->is_constexpr) {
+            constexpr_t = deep_copy(*outer_t);
+            qualify_constexpr_object(constexpr_t, *outer_d, st, enclosing,
+                                     nullptr);
+            outer_t = constexpr_t.get();
+        }
         // A by-REFERENCE capture wears a `ReferenceType` the peeled
         // outer type no longer has: that node is the CAPTURE's, not
         // the entity's, so step past it before the parallel walk.

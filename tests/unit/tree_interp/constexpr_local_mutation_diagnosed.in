@@ -1,0 +1,7 @@
+// #3031 — a constexpr local is const ([dcl.constexpr]/10): assigning to
+// it is ill-formed. cpplet accepted `k = 4;` and returned 4.
+int main() {
+    constexpr int k = 3;
+    k = 4;
+    return k;
+}
