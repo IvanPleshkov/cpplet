@@ -1,0 +1,48 @@
+// wave-d10 residue (operator int* const&) — a cv-qualifier inside the
+// conversion-declarator of a conversion-function-id ([class.conv.fct]/1,
+// `ptr-operator: * cv-qualifier-seq(opt)`) is part of the
+// conversion-type-id: `operator int* const&()` converts to a reference
+// to a CONST POINTER. Before, the name stopped at `int*`, the member
+// never folded, the class had no conversion function, and
+// `int* q = b;` read garbage.
+int arr[4] = {10, 20, 30, 40};
+struct P1 { int* p = arr; operator int*&() { return p; } };
+struct P2 { int* p = arr; operator int* const&() { return p; } };
+struct P3 { int* p = arr; operator int* const&() const { return p; } };
+struct P4 { int* p = arr + 1; operator int* const() const { return p; } };
+struct P5 { int* p = arr + 2; operator int const*() const { return p; } };
+struct P6 { int* p = arr; operator int* volatile&(); };
+P6::operator int* volatile&() { static int* volatile s = arr + 3; return s; }
+struct P7 {
+    int* p = arr + 1;
+    operator int* const&() const;
+};
+P7::operator int* const&() const { return p; }
+
+int main() {
+    P1 a;
+    int* qa = a;
+    if (*(qa + 2) != 30) return 50;
+    P2 b;
+    int* q = b;
+    if (*(q + 2) != 30) return 51;
+    int* const& rb = b;
+    if (rb != arr) return 52;
+    const P3 c{};
+    int* const& rc = c;
+    if (rc[2] != 30) return 53;
+    P4 d;
+    int* qd = d;
+    if (*qd != 20) return 54;
+    P5 e;
+    const int* qe = e;
+    if (*qe != 30) return 55;
+    P6 f;
+    int* qf = f;
+    if (*qf != 40) return 56;
+    P7 g;
+    int* qg = g;
+    if (*qg != 20) return 57;
+    if (*b.operator int* const&() != 10) return 58;
+    return 42;
+}

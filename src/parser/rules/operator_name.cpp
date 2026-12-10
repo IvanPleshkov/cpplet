@@ -381,6 +381,13 @@ public:
         }
         // The conversion declarator belongs to the name at both a
         // declaration and an explicit member call (`s.operator T&()`).
+        // A cv-qualifier in it is part of the conversion-type-id too
+        // ([class.conv.fct]/1, `ptr-operator: * cv-qualifier-seq(opt)`):
+        // `operator int* const&()` converts to a reference to a CONST
+        // POINTER, `operator int const*()` to a pointer to const int.
+        // Before, the loop stopped at the `const`, the member never
+        // folded, and the class silently had no conversion function
+        // (wave-d10 residue: `int* q = b;` read garbage).
         if (!rep->children.empty()) {
             while (const Node* tail = peek(p, i, alive)) {
                 NodeKind kind;
@@ -388,9 +395,15 @@ public:
                 else if (is_punct(tail, PunctuatorId::Amp)
                          || is_punct(tail, PunctuatorId::LogicalAnd))
                     kind = NodeKind::ReferenceType;
+                else if (is_kw(tail, KeywordId::Const)
+                         || is_kw(tail, KeywordId::Volatile))
+                    kind = NodeKind::QualifiedType;
                 else break;
                 auto wrapped = fresh(kind, *rep->children[0], *tail);
-                wrapped->punct_id = tail->punct_id;
+                if (kind == NodeKind::QualifiedType)
+                    wrapped->keyword_id = tail->keyword_id;
+                else
+                    wrapped->punct_id = tail->punct_id;
                 wrapped->children.push_back(std::move(rep->children[0]));
                 rep->children[0] = std::move(wrapped);
                 rep->end_loc = tail->end_loc;

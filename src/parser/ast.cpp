@@ -858,6 +858,25 @@ bool same_operator_name(const Node& a, const Node& b) {
 
 bool spell_conversion_target(const Node& target, std::string& out) {
     const Node* t = &target;
+    // A cv-qualified POINTER (`operator int* const&`, the ptr-operator's
+    // own cv-qualifier-seq): the qualifier follows the `*`. Spelled in
+    // front it would read `const int*`, the name of `operator const
+    // int*` — a different conversion function (wave-d10 residue).
+    {
+        const Node* base = t;
+        while (base->kind == NodeKind::QualifiedType
+               && base->children.size() == 1 && base->children[0])
+            base = base->children[0].get();
+        if (base != t && base->kind == NodeKind::PointerType) {
+            if (!spell_conversion_target(*base, out)) return false;
+            for (const Node* q = t; q != base; q = q->children[0].get()) {
+                if (q->keyword_id == KeywordId::Const) out += " const";
+                else if (q->keyword_id == KeywordId::Volatile) out += " volatile";
+                else return false;
+            }
+            return true;
+        }
+    }
     // cv-qualifiers, outermost first — `const volatile int` reaches
     // here as QualifiedType(const, QualifiedType(volatile, int)).
     while (t->kind == NodeKind::QualifiedType) {
