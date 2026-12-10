@@ -2488,11 +2488,67 @@ NodePtr substitute_member_ret(const Declaration& member,
     // #987 — re-pin any nested-class name the substitution left alone
     // to the receiver instance's own nested class (see the comment on
     // `rebind_nested_class_names`).
-    if (const Scope* inst_scope = class_member_scope(
-            resolve_class_decl_for_type(base_t, st, scope, registry))) {
-        if (inst_scope != member.owning_scope) {
-            rebind_nested_class_names(*sr.tree, *member.owning_scope,
-                                      *inst_scope);
+    const Scope* inst_scope = class_member_scope(
+        resolve_class_decl_for_type(base_t, st, scope, registry));
+    if (inst_scope && inst_scope != member.owning_scope) {
+        rebind_nested_class_names(*sr.tree, *member.owning_scope,
+                                  *inst_scope);
+    }
+    // A declared return type `decltype(e)` ([dcl.type.decltype]/1)
+    // denotes the type of `e`. The substitution above only re-spelled
+    // `e` in the receiver's arguments, and a copy across the template
+    // boundary keeps none of `e`'s function pins (C-2, substitute.cpp):
+    // handed back as is, it is an opaque `decltype` node no caller can
+    // read a class from — `(t <=> u) < 0` over `decltype(declval<const
+    // B<T>&>() <=> …) operator<=>(…)` found no `operator<` for the
+    // category, and the built-in `<` compared a struct. The receiver's
+    // INSTANCE holds the same declaration re-resolved in its own scopes
+    // (the instantiator's one re-resolution), so its written slot is
+    // answered as `infer_type` answers a non-template callee's
+    // `decltype` return. The instance's member is the one declared at
+    // the same source position; with no single such member, or a
+    // result that still has an open slot, the `decltype` spelling stays.
+    if (sr.tree->kind == NodeKind::DecltypeExpr && inst_scope
+        && inst_scope != member.owning_scope && member.ast_node) {
+        const Node* slot = nullptr;
+        int matches = 0;
+        if (const auto* cands = inst_scope->find_direct(member.name)) {
+            const SourceLocation& at = member.ast_node->start_loc;
+            for (const Declaration* d : *cands) {
+                const Node* fn = d ? d->ast_node : nullptr;
+                if (!fn || d->is_template
+                    || (fn->kind != NodeKind::FuncDef
+                        && fn->kind != NodeKind::FuncDecl)
+                    || fn->start_loc.offset != at.offset
+                    || fn->start_loc.line != at.line
+                    || fn->start_loc.column != at.column
+                    || fn->children.empty() || !fn->children[0]) {
+                    continue;
+                }
+                ++matches;
+                slot = fn->children[0].get();
+            }
+        }
+        if (matches == 1 && slot->kind == NodeKind::DecltypeExpr) {
+            if (NodePtr denoted =
+                    infer_decltype_type(*slot, st, nullptr, registry)) {
+                std::function<bool(const Node&)> open_slot =
+                    [&](const Node& t) -> bool {
+                        if (t.is_dependent
+                            || t.kind == NodeKind::DecltypeExpr) {
+                            return true;
+                        }
+                        if (t.kind == NodeKind::BuiltinType
+                            && t.keyword_id == KeywordId::Auto) {
+                            return true;
+                        }
+                        for (const auto& c : t.children) {
+                            if (c && open_slot(*c)) return true;
+                        }
+                        return false;
+                    };
+                if (!open_slot(*denoted)) return denoted;
+            }
         }
     }
     return std::move(sr.tree);

@@ -1,0 +1,67 @@
+// A member of a class TEMPLATE whose declared return type is a
+// dependent `decltype(...)` types its call at the call site: an
+// operator call is pinned to the primary's member, and the receiver's
+// instance answers the `decltype`.
+#include <compare>
+#include <type_traits>
+#include <utility>
+
+template<class T> struct TB {
+    T t;
+    auto operator<=>(const TB&) const = default;
+};
+template<class T> struct TD : TB<T> {
+    int k;
+    decltype(std::declval<const TB<T>&>() <=> std::declval<const TB<T>&>())
+    operator<=>(const TD& r) const {
+        return static_cast<const TB<T>&>(*this) <=> static_cast<const TB<T>&>(r);
+    }
+};
+
+// No std/: a user "category" with a free `operator<(Ord, int)`.
+struct Ord { int v; };
+bool operator<(Ord o, int z) { return o.v < z; }
+bool operator>(Ord o, int z) { return o.v > z; }
+template<class T> T&& dv();
+template<class T> struct UB {
+    T t;
+    Ord operator<=>(const UB& r) const { return Ord{int(t - r.t)}; }
+    Ord cmp(const UB& r) const { return Ord{int(t - r.t)}; }
+};
+template<class T> struct UD : UB<T> {
+    decltype(dv<const UB<T>&>() <=> dv<const UB<T>&>())
+    operator<=>(const UD& r) const {
+        return static_cast<const UB<T>&>(*this) <=> static_cast<const UB<T>&>(r);
+    }
+    decltype(dv<const UB<T>&>().cmp(dv<const UB<T>&>()))
+    operator-(const UD& r) const { return this->cmp(r); }
+    // a trailing return naming the function's own parameter
+    auto operator+(const UB<T>& r) const -> decltype(r.cmp(r)) { return r.cmp(*this); }
+};
+// The member is inherited: the receiver is a DERIVED class template.
+template<class T> struct UE : UD<T> {};
+
+int main() {
+    TD<int> t, u;
+    t.t = 1; t.k = 2; u.t = 2; u.k = 1;
+    if (!((t <=> u) < 0)) return 50;
+    auto r = t <=> u;
+    if (!(r < 0)) return 51;
+    if (!std::is_same_v<decltype(t <=> u), std::strong_ordering>) return 52;
+    if ((u <=> t) <= 0) return 53;
+
+    UD<int> a, b;
+    a.t = 1; b.t = 2;
+    if (!((a <=> b) < 0)) return 54;
+    auto q = a <=> b;
+    if (q.v != -1) return 55;
+    if (!((a - b) < 0)) return 56;
+    if (!((a + b) > 0)) return 57;
+    if (!std::is_same_v<decltype(a <=> b), Ord>) return 58;
+
+    UE<long> e, f;
+    e.t = 5; f.t = 3;
+    if (!((e <=> f) > 0)) return 59;
+    if ((e <=> f).v != 2) return 60;
+    return 42;
+}
