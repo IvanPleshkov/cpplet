@@ -5,6 +5,27 @@ using namespace rules;
 
 namespace {
 
+// True when `right`, the node right of `x` in the class-head scan, is a
+// declarator-id: a name following a name or a template-id's closing
+// `>`. Only the contextual `final` ([class.pre]/1) or a GNU / MS
+// attribute may follow a class-head-name.
+bool elaborated_declarator_follows(const Node& x, const Node& right) {
+    const bool right_is_name = right.kind == NodeKind::TokenId
+        || right.kind == NodeKind::NameRef
+        || right.kind == NodeKind::QualifiedName
+        || right.kind == NodeKind::TemplateId;
+    if (!right_is_name || right.text == "final"
+        || right.text == "__attribute__" || right.text == "__attribute"
+        || right.text == "__declspec") {
+        return false;
+    }
+    return x.kind == NodeKind::TokenId || x.kind == NodeKind::NameRef
+        || x.kind == NodeKind::QualifiedName
+        || x.kind == NodeKind::TemplateId
+        || is_punct(&x, PunctuatorId::Greater)
+        || is_punct(&x, PunctuatorId::RightShift);
+}
+
 // `{ … }` → `Block` (general case) or `ClassBody` (when the brace
 // block is preceded by a `class/struct NameRef [optional inheritance]`
 // header). The class-body classification is done here rather than via
@@ -57,6 +78,8 @@ public:
         // is an elaborated type (`struct Outer<int>::template In<int>
         // gv{};`), whose braces are an initializer or a body.
         bool template_kw_pending = false;
+        // The node visited just before `x`, i.e. `x`'s right neighbour.
+        const Node* right = nullptr;
         for (std::size_t scan = i; scan > 0 && alive_walked < kMaxAliveLookback;) {
             --scan;
             // Skip over tombstones (left behind by prior firings that
@@ -66,6 +89,19 @@ public:
             const Node* x = peek(p, scan);
             if (!x) break;
             ++alive_walked;
+            const Node* right_of_x = right;
+            right = x;
+            // A name right after a name (or a template-id's `>`) is a
+            // DECLARATOR-id: a class-head-name and a base-specifier are
+            // never followed by one ([class.pre]/1 — only `final` may), so
+            // the class key ahead is an elaborated type specifier
+            // (`struct ns::B gv{};`, `struct B mk() { … }`) and the braces
+            // are an initializer or a function body (parser.cpp
+            // `detect_class_head_raw` asks the same of raw tokens).
+            if (!is_class_body && right_of_x
+                && elaborated_declarator_follows(*x, *right_of_x)) {
+                break;
+            }
             if (x->kind == NodeKind::TokenKw) {
                 if (x->keyword_id == KeywordId::Enum) {
                     // `enum class Name { … }` and `enum Name { … }` —

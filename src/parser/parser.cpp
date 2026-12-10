@@ -64,6 +64,22 @@ struct PrefoldFrame {
 // tokens (the class name, base-spec puncts, raw template-arg span).
 // `enum` overrides class — `enum class Foo { … }` is an enum body,
 // not a class body.
+// True when `right`, the raw token right of `x` in a class-head walk, is
+// a declarator-id: an identifier following a name or a template-id's
+// closing `>`. Only the contextual `final` ([class.pre]/1) or a GNU /
+// MS attribute may follow a class-head-name.
+static bool elaborated_declarator_follows(const Node& x, const Node& right) {
+    if (right.kind != NodeKind::TokenId || right.text == "final"
+        || right.text == "__attribute__" || right.text == "__attribute"
+        || right.text == "__declspec") {
+        return false;
+    }
+    return x.kind == NodeKind::TokenId
+        || (x.kind == NodeKind::TokenPunct
+            && (x.punct_id == PunctuatorId::Greater
+                || x.punct_id == PunctuatorId::RightShift));
+}
+
 bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
                            KeywordId& out_class_kw,
                            std::string_view* out_class_name = nullptr) {
@@ -79,11 +95,25 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
     // one it is an elaborated type (`struct Outer<int>::template In<int>
     // gv{};`), and its braces are an initializer or a body, not a class.
     bool template_kw_pending = false;
+    // The token visited just before `x`, i.e. `x`'s right neighbour.
+    const Node* right = nullptr;
     for (std::size_t scan = siblings.size(); scan > 0 && walked < kMaxLookback;) {
         --scan;
         const Node* x = siblings[scan].get();
         if (!x) continue;
         ++walked;
+        const Node* right_of_x = right;
+        right = x;
+        // An identifier right after a name (or a template-id's `>`) is a
+        // DECLARATOR-id: a class-head-name and a base-specifier are never
+        // followed by one ([class.pre]/1 — only `final` may), so the class
+        // key ahead is an elaborated type specifier (`struct ns::B gv{};`,
+        // `struct B mk() { … }`) and the braces are an initializer or a
+        // function body.
+        if (!found_class && right_of_x
+            && elaborated_declarator_follows(*x, *right_of_x)) {
+            return false;
+        }
         if (x->kind == NodeKind::TokenKw) {
             if (x->keyword_id == KeywordId::Enum) {
                 return false;  // enum body — not a class body

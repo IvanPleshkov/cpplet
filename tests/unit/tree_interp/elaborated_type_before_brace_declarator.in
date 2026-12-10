@@ -1,0 +1,56 @@
+// An elaborated type specifier before a declarator whose braces are an
+// initializer or a function body is not a class head: the declaration
+// is kept. The class heads around it still define classes.
+namespace ns { struct B { int k = 7; }; }
+struct B { int k = 3; };
+union U { int i; float f; };
+template <class T> struct Outer {
+    template <class U2> struct In { int k = 5; };
+};
+
+struct B gv{};
+struct B gw{}, gx{};
+struct ns::B gq{};
+union U gu{9};
+struct B mk() { return {}; }
+struct ns::B mk2() { return {}; }
+struct Outer<int>::In<int> mk3() { return {}; }
+
+struct C { struct B get() const; int n = 4; };
+struct B C::get() const { return B{n}; }
+
+// Class definitions that must stay definitions.
+struct F final { int v = 11; };
+struct G final : ns::B { int w = 12; };
+struct alignas(8) H { int v = 13; };
+struct [[maybe_unused]] I { int v = 14; };
+template <class T> struct X { int v = 1; };
+template <class T> struct X<T*> final { int v = 2; };
+template <> struct X<int> : B { int v = 15; };
+struct V { int u = 19; };
+struct D : public ns::B, virtual V { int v = 16; };
+struct E2 : Outer<int>::template In<int> { int v = 17; };
+struct N { int x; } nv{18};
+
+int main() {
+    if (gv.k != 3 || gw.k != 3 || gx.k != 3) return 50;
+    if (gq.k != 7) return 51;
+    if (gu.i != 9) return 52;
+    if (mk().k != 3) return 53;
+    if (mk2().k != 7) return 54;
+    if (mk3().k != 5) return 55;
+    C c;
+    if (c.get().k != 4) return 56;
+    struct B lb{};
+    struct ns::B lq{};
+    if (lb.k != 3 || lq.k != 7) return 57;
+    F f; G g; H h; I i;
+    if (f.v != 11 || g.w != 12 || g.k != 7 || h.v != 13 || i.v != 14) return 58;
+    if (alignof(H) != 8) return 59;
+    X<char> xc; X<char*> xp; X<int> xi;
+    if (xc.v != 1 || xp.v != 2 || xi.v != 15 || xi.k != 3) return 60;
+    D d; E2 e;
+    if (d.v != 16 || d.k != 7 || d.u != 19 || e.v != 17 || e.k != 5) return 61;
+    if (nv.x != 18) return 62;
+    return 42;
+}
