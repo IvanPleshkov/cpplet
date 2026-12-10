@@ -21,6 +21,21 @@ template<int N> int box<N>::cnt = 0;
 template<auto V> struct AV { static constexpr int s = sizeof(V); };
 template<auto V> int fs() { return sizeof(V); }
 template<class T> int via_function_template() { return box<L<T>::uc>::v; }
+// Read only as template arguments, so no use instantiates `M<int>`
+// before the function-template bodies below name it.
+template<class T> struct M {
+  static constexpr short s3 = 3;
+  static constexpr long long n = 3;
+  static constexpr bool b = 2;
+  static constexpr unsigned char uc = 300;
+};
+template<auto V> struct ctr { static int bump() { static int c = 0; return ++c; } };
+template<int N> struct ictr { static int bump() { static int c = 0; return ++c; } };
+template<class T> int dep_s3() { return ctr<M<T>::s3>::bump(); }
+template<class T> int dep_n() { return ctr<M<T>::n>::bump(); }
+template<class T> int dep_b() { return ctr<M<T>::b>::bump(); }
+template<class T> int dep_uc() { return ctr<M<T>::uc>::bump(); }
+template<class T> int dep_typed() { return ictr<M<T>::uc>::bump(); }
 
 enum E { e = L<int>::e260 };
 struct BF { unsigned v : L<int>::w259; };
@@ -78,5 +93,24 @@ int main() {
   if (AV<L<int>::s3>::s != 2) return 74;
   if (fs<L<int>::s3>() != 2) return 75;
   if (AV<L<int>::b>::s != 1) return 76;
+
+  // 5. ONE instance, named inside a function template's body or not
+  // ([temp.type]/1): one static counter each.
+  if (dep_s3<int>() != 1) return 77;
+  if (ctr<M<int>::s3>::bump() != 2) return 78;
+  if (ctr<(short)3>::bump() != 3) return 79;
+  if (dep_n<int>() != 1) return 80;
+  if (ctr<M<int>::n>::bump() != 2) return 81;
+  if (ctr<3LL>::bump() != 3) return 82;
+  if (dep_b<int>() != 1) return 83;
+  if (ctr<M<int>::b>::bump() != 2) return 84;
+  if (ctr<true>::bump() != 3) return 85;
+  if (dep_uc<int>() != 1) return 86;
+  if (ctr<M<int>::uc>::bump() != 2) return 87;
+  if (ctr<(unsigned char)44>::bump() != 3) return 88;
+  if (ctr<3>::bump() != 1) return 89;     // an `int` 3 is another instance
+  if (dep_typed<int>() != 1) return 90;
+  if (ictr<M<int>::uc>::bump() != 2) return 91;
+  if (ictr<44>::bump() != 3) return 92;
   return 42;
 }

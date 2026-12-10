@@ -3901,7 +3901,9 @@ void structural_signature(const Node& n, std::string& out) {
 // fold below produces a BARE literal whose type is the folded
 // expression's, not the argument's (`Br<T,T>::value` declared `long`
 // folds to an `int` 5), so for such a parameter the slot is left as
-// written — the pre-#2033 behaviour — instead of guessing a type.
+// written — the pre-#2033 behaviour — instead of guessing a type. The
+// one exception, a member read folded with its template-id so that the
+// member's type is kept, is `placeholder_slot_wants_member_value`.
 bool nttp_param_type_is_placeholder(const Node& t) {
     if ((t.kind == NodeKind::BuiltinType && t.keyword_id == KeywordId::Auto)
         || t.kind == NodeKind::ConstrainedAutoType) {
@@ -3976,6 +3978,86 @@ bool fold_nttp_slot_to_value(NodePtr& a, SymbolTable& st,
     return false;
 }
 
+// #2862 — the one PLACEHOLDER-slot argument the note above no longer
+// has to leave as written: `Cls<args>::member` for a `template<auto V>`
+// parameter. `fold_variable_templates` types that read by the MEMBER's
+// declared type when it knows the slot is deduced
+// (`keep_member_value_type`), so the written `AV<L<int>::s>` with
+// `static constexpr short s = 3;` is `AV<(short)3>`. The same argument
+// substituted into an instance body (`AV<L<T>::s>` in `f<int>`) must
+// name that same instance; left as written it was filed as a second
+// one, `AV<L<int>::s>`, and the lowering fold then bound the call to
+// a third, `AV<(int)3>`. Only an id-expression whose identity is its
+// typed value (`nttp_identity_of_argument`: not a `decltype(auto)`
+// glvalue), never an operand expression, whose fold would type the
+// result by the promoted operation instead.
+bool placeholder_slot_wants_member_value(const Node& arg, const Node& params,
+                                         std::size_t index,
+                                         const target::TargetInfo& ti) {
+    if (arg.kind != NodeKind::QualifiedName
+        || params.kind != NodeKind::TemplateParamList
+        || params.children.empty()) {
+        return false;
+    }
+    const std::size_t pi = std::min(index, params.children.size() - 1);
+    const Node* p = params.children[pi].get();
+    if (!p || p->kind != NodeKind::TemplateNonTypeParam
+        || p->children.empty() || !p->children[0]) {
+        return false;
+    }
+    if (index >= params.children.size() && !p->is_pack) return false;
+    if (!nttp_param_type_is_placeholder(*p->children[0])) return false;
+    if (semantics::nttp_param_binds_object(params, index)) return false;
+    if (semantics::nttp_identity_of_argument(*p, arg)
+        != semantics::NttpIdentity::TypedValue) {
+        return false;
+    }
+    return nttp_arg_needs_value_fold(arg, ti);
+}
+
+// Slot `index` of `tid` folded to its value WITH its template-id, so
+// the fold binds it to its parameter exactly as it does in the written
+// tree (`fold_nttp_slot_to_value` folds an argument alone, where the
+// parameter is unknown). Replaced only by a literal. Returns true when
+// it was replaced.
+bool fold_placeholder_slot_to_value(Node& tid, std::size_t index,
+                                    SymbolTable& st, const Node* tu_root) {
+    const std::vector<const Node*> sources{tu_root};
+    Node wrapper;
+    wrapper.kind = NodeKind::Block;   // a neutral context: no argument nesting
+    wrapper.start_loc = tid.start_loc;
+    wrapper.end_loc = tid.end_loc;
+    wrapper.children.push_back(deep_copy(tid));
+    const std::size_t arity = tid.children[1]->children.size();
+    auto slot = [&]() -> NodePtr* {
+        Node* t = wrapper.children.size() == 1 ? wrapper.children[0].get()
+                                               : nullptr;
+        if (!t || t->kind != NodeKind::TemplateId || t->children.size() < 2
+            || !t->children[1]
+            || t->children[1]->kind != NodeKind::TemplateArgList
+            || t->children[1]->children.size() != arity) {
+            return nullptr;
+        }
+        return &t->children[1]->children[index];
+    };
+    std::string before;
+    for (;;) {
+        semantics::fold_intrinsics(wrapper, st);
+        semantics::fold_variable_templates_in(wrapper, sources, &st);
+        semantics::fold_template_arg_constants(wrapper, st);
+        NodePtr* s = slot();
+        if (!s || !*s || semantics::is_template_arg_literal(**s)) break;
+        std::string after;
+        structural_signature(**s, after);
+        if (after == before) break;
+        before = std::move(after);
+    }
+    NodePtr* s = slot();
+    if (!s || !*s || !semantics::is_template_arg_literal(**s)) return false;
+    tid.children[1]->children[index] = std::move(*s);
+    return true;
+}
+
 void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
                                      const Node* tu_root) {
     for (auto& c : n.children) {
@@ -3991,8 +4073,15 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
     Node& args = *n.children[1];
     for (std::size_t i = 0; i < args.children.size(); ++i) {
         NodePtr& a = args.children[i];
+        if (!a) continue;
+        // #2862 — a deduced slot's member read, typed by the member.
+        if (placeholder_slot_wants_member_value(*a, *params, i,
+                                                st.target_info())) {
+            (void)fold_placeholder_slot_to_value(n, i, st, tu_root);
+            continue;
+        }
         // #2171 — the one slot / argument test (instantiate.h).
-        if (!a || !nttp_arg_wants_evaluation(*a, *params, i, st.target_info())) continue;
+        if (!nttp_arg_wants_evaluation(*a, *params, i, st.target_info())) continue;
         (void)fold_nttp_slot_to_value(a, st, tu_root);
     }
 }
