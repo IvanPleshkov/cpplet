@@ -1,0 +1,19 @@
+// std types: g++/clang 42
+#include <compare>
+#include <utility>
+#include <string>
+#include <vector>
+#include <optional>
+template<class T> concept Sp = requires(const T& t) { t <=> t; };
+struct L { int v; bool operator<(const L& o) const { return v < o.v; } };
+template<class T> struct W { T v; friend bool operator<(const W& a, const W& b) { return a.v < b.v; } };
+int main() {
+    if (!Sp<std::pair<int,int>>) return 50;
+    if (!Sp<std::string>) return 51;
+    if (!Sp<std::vector<int>>) return 52;
+    if (!Sp<std::optional<int>>) return 53;
+    if (!Sp<std::pair<int,double>>) return 54;
+    if (Sp<L>) return 55;
+    if (Sp<W<int>>) return 56;
+    return 42;
+}

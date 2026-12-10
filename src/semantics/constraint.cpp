@@ -1708,8 +1708,20 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // conversion). No for builtins, pointers and arrays —
                 // `cls` has no conversion function (checked by the
                 // caller), so nothing of its could reach them.
+                // #3027 — `closure`, when given, is `cls` and every base
+                // of it (`resolution_proves_none` below): a parameter of
+                // any of those classes takes `cls` (derived-to-base), as
+                // does a constructor from one.
                 auto param_may_take = [&](const Node* pt,
-                                          const Declaration* cls) -> bool {
+                                          const Declaration* cls,
+                                          const std::vector<const Declaration*>*
+                                              closure = nullptr) -> bool {
+                    auto is_cls = [&](const Declaration* x) {
+                        return x == cls
+                            || (closure
+                                && std::find(closure->begin(), closure->end(), x)
+                                       != closure->end());
+                    };
                     const Node* b = peel_ref_cv(pt);
                     if (!b) return true;
                     switch (b->kind) {
@@ -1727,7 +1739,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                     }
                     const Declaration* other =
                         resolve_class_decl_for_concept(*b, st, eval_scope);
-                    if (!other || other == cls) return true;
+                    if (!other || is_cls(other)) return true;
                     if (other->kind != DeclKind::Type || other->is_template
                         || !other->introduced_scope
                         || other->introduced_scope->kind != ScopeKind::Class
@@ -1765,7 +1777,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                             const Declaration* fd =
                                 resolve_class_decl_for_concept(*fb, st,
                                                                eval_scope);
-                            if (!fd || fd == cls) return true;
+                            if (!fd || is_cls(fd)) return true;
                             continue;   // a ctor from another class
                         }
                         if (fb->kind == NodeKind::BuiltinType
@@ -2067,6 +2079,350 @@ ConstraintResult eval_requires_expr(const Node& re,
                         }
                     }
                 }
+                // #3027 — the walk below proves "no candidate" for a
+                // concrete class with no base only. A class-template
+                // specialization, a class with bases and one nested in a
+                // template are decided here instead, by the operator
+                // resolution's OWN candidate assembly
+                // (`operator_candidates`: the members of the first
+                // operand's class and of its bases, unqualified lookup
+                // from the requirement, and ADL — the hidden friends of
+                // every associated class, a base's included), asked for
+                // every name the expression may call and, for a
+                // comparison, in both operand orders (the rewritten and
+                // synthesized reversed candidates, [over.match.oper]/3.4
+                // — a superset, which can only keep "may accept"). The
+                // requirement is unsatisfied only when every set is
+                // complete and no candidate in it may be viable: a
+                // non-template one by the resolver's own argument
+                // ranking, a member template never, a non-member template
+                // only when deducing one of its parameters `X<…, T, …>`
+                // from its operand provably fails — no class among the
+                // operand's class and its bases is `X` or a
+                // specialization of it ([temp.deduct.call]/4.3), see
+                // `template_param_refuses` — and when no built-in
+                // candidate can take the operands: no operand is an
+                // enumeration or of a class that has a conversion
+                // function, itself or in a base ([over.match.oper]/3.3,
+                // [over.built]). Any part it cannot read keeps the
+                // permissive answer.
+                int resolution_verdict = -1;        // -1 not asked yet
+                auto resolution_proves_none = [&]() -> bool {
+                    if (resolution_verdict >= 0) return resolution_verdict == 1;
+                    resolution_verdict = 0;
+                    // The class `c` and every base of it, transitively;
+                    // false when one cannot be read (unresolved, or a
+                    // template-id base the scope builder recorded as the
+                    // primary template, CB-211).
+                    auto class_closure = [&](const Declaration* c,
+                                             std::vector<const Declaration*>& out) {
+                        std::vector<const Declaration*> work{c};
+                        while (!work.empty()) {
+                            const Declaration* x = work.back();
+                            work.pop_back();
+                            if (!x || x->is_template || !x->ast_node
+                                || x->ast_node->kind != NodeKind::ClassDecl
+                                || !x->introduced_scope
+                                || x->introduced_scope->kind != ScopeKind::Class
+                                || out.size() > 64) {
+                                return false;
+                            }
+                            if (std::find(out.begin(), out.end(), x) != out.end())
+                                continue;
+                            out.push_back(x);
+                            for (const Declaration* b : x->bases) work.push_back(b);
+                        }
+                        return true;
+                    };
+                    std::vector<const Declaration*> closure[2];
+                    bool any_class = false;
+                    for (int side = 0; side < 2; ++side) {
+                        const Node* b = op_base[side];
+                        if (!op_ty[side] || !b) return false;
+                        if (b->kind == NodeKind::PointerType) continue;
+                        if (b->kind == NodeKind::BuiltinType) {
+                            if (b->keyword_id == KeywordId::Auto) return false;
+                            continue;
+                        }
+                        if (b->kind != NodeKind::NameRef
+                            && b->kind != NodeKind::QualifiedName
+                            && b->kind != NodeKind::TemplateId) {
+                            return false;
+                        }
+                        const Declaration* c = class_decl_for_type(
+                            *b, st, eval_scope, st.instance_registry());
+                        if (!class_closure(c, closure[side])) return false;
+                        for (const Declaration* x : closure[side]) {
+                            if (has_conversion_function(*x->introduced_scope))
+                                return false;
+                        }
+                        any_class = true;
+                    }
+                    if (!any_class) return false;
+                    // Is `c` the class template `x`, or a specialization
+                    // of it? Generous: an instance that names no primary,
+                    // or one whose name is `x`'s, counts as one.
+                    auto is_of_template = [&](const Declaration* c,
+                                              const Declaration* x) {
+                        if (c == x) return true;
+                        if (c->is_specialization && !c->specialization_of)
+                            return true;
+                        for (const Declaration* p = c->specialization_of;
+                             p; p = p->specialization_of) {
+                            if (p == x || canonical_class_decl(p) == x
+                                || p->name == x->name) {
+                                return true;
+                            }
+                            if (p == p->specialization_of) break;
+                        }
+                        std::string_view n = c->name;
+                        if (auto lt = n.find('<'); lt != std::string_view::npos)
+                            n = n.substr(0, lt);
+                        return n == x->name;
+                    };
+                    // Does deduction of the non-member operator template
+                    // `d` from the operands `args` provably fail?
+                    auto deduction_refuses = [&](const Declaration& d,
+                                                 const std::vector<const Node*>& args) {
+                        const Node* td = d.template_decl_node;
+                        if (!d.ast_node || !td || td->kind != NodeKind::TemplateDecl
+                            || td->children.empty() || !td->children[0]
+                            || td->children[0]->kind != NodeKind::TemplateParamList) {
+                            return false;
+                        }
+                        std::vector<std::string_view> tparams;
+                        for (const auto& tp : td->children[0]->children) {
+                            if (!tp || tp->kind != NodeKind::TemplateTypeParam)
+                                continue;
+                            for (const auto& c : tp->children) {
+                                if (c && c->kind == NodeKind::NameRef) {
+                                    tparams.push_back(c->text);
+                                    break;
+                                }
+                            }
+                        }
+                        if (tparams.empty()) return false;
+                        const Node* pl = nullptr;
+                        for (const auto& ch : d.ast_node->children) {
+                            if (ch && ch->kind == NodeKind::ParamList) {
+                                pl = ch.get();
+                                break;
+                            }
+                        }
+                        if (!pl || pl->children.size() != args.size()) return false;
+                        for (std::size_t i = 0; i < args.size(); ++i) {
+                            const Node* pd = pl->children[i].get();
+                            if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack)
+                                return false;
+                        }
+                        for (std::size_t i = 0; i < args.size(); ++i) {
+                            const Node* pd = pl->children[i].get();
+                            if (pd->children.empty() || !pd->children[0]) continue;
+                            const Node* p = peel_ref_cv(pd->children[0].get());
+                            if (!p || p->kind != NodeKind::TemplateId
+                                || p->children.size() < 2 || !p->children[0]
+                                || !p->children[1]
+                                || p->children[0]->kind != NodeKind::NameRef) {
+                                continue;
+                            }
+                            const Declaration* x = resolve_class_decl_for_concept(
+                                *p, st, d.owning_scope);
+                            if (!x || x->kind != DeclKind::Type || !x->is_template
+                                || !x->ast_node
+                                || x->ast_node->kind != NodeKind::ClassDecl) {
+                                continue;
+                            }
+                            // A template parameter in a deduced context of
+                            // an argument: the argument itself, or inside a
+                            // function type (`function<R(Args...)>`), a
+                            // pointer, reference, cv or pack-expansion form
+                            // or a nested template-id's arguments
+                            // ([temp.deduct.type]/8). Any other form — a
+                            // nested-name-specifier, a decltype — is not
+                            // looked into.
+                            std::function<bool(const Node*)> deducible =
+                                [&](const Node* a) -> bool {
+                                if (!a) return false;
+                                switch (a->kind) {
+                                case NodeKind::NameRef:
+                                    for (std::string_view n : tparams)
+                                        if (a->text == n) return true;
+                                    return false;
+                                case NodeKind::TemplateId:
+                                    return a->children.size() >= 2
+                                        && deducible(a->children[1].get());
+                                case NodeKind::PackExpansion:
+                                case NodeKind::PointerType:
+                                case NodeKind::ReferenceType:
+                                case NodeKind::QualifiedType:
+                                case NodeKind::FunctionType:
+                                case NodeKind::ParamList:
+                                case NodeKind::ParamDecl:
+                                case NodeKind::TemplateArgList:
+                                    for (const auto& c : a->children)
+                                        if (deducible(c.get())) return true;
+                                    return false;
+                                default:
+                                    return false;
+                                }
+                            };
+                            bool deduced = false;
+                            for (const auto& arg : p->children[1]->children)
+                                deduced = deduced || deducible(arg.get());
+                            if (!deduced) continue;
+                            const int side = args[i] == e.children[0].get() ? 0 : 1;
+                            if (closure[side].empty()) continue;   // not a class
+                            bool matches = false;
+                            for (const Declaration* c : closure[side])
+                                matches = matches || is_of_template(c, x);
+                            if (!matches) return true;
+                        }
+                        return false;
+                    };
+                    // Can no implicit conversion sequence take an operand
+                    // of class type to its parameter of the non-template
+                    // candidate `d` (`param_may_take` over the operand's
+                    // class and bases: none of them has a conversion
+                    // function, checked above)? `first` skips the
+                    // operands a member's object parameter takes. Only
+                    // parameter types the resolver pinned are read: a
+                    // name looked up again from here could find another
+                    // class.
+                    auto params_refuse = [&](const Declaration& d,
+                                             const std::vector<const Node*>& args,
+                                             std::size_t first) {
+                        if (!d.ast_node) return false;
+                        const Node* pl = nullptr;
+                        for (const auto& ch : d.ast_node->children) {
+                            if (ch && ch->kind == NodeKind::ParamList) {
+                                pl = ch.get();
+                                break;
+                            }
+                        }
+                        if (!pl || pl->children.size() + first != args.size())
+                            return false;
+                        for (std::size_t i = first; i < args.size(); ++i) {
+                            const Node* pd = pl->children[i - first].get();
+                            if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack
+                                || pd->children.empty() || !pd->children[0]) {
+                                return false;
+                            }
+                        }
+                        for (std::size_t i = first; i < args.size(); ++i) {
+                            const int side = args[i] == e.children[0].get() ? 0 : 1;
+                            if (closure[side].empty()) continue;   // not a class
+                            const Node* pt =
+                                pl->children[i - first]->children[0].get();
+                            const Node* pb = peel_ref_cv(pt);
+                            if (!pb) continue;
+                            if (pb->kind == NodeKind::NameRef
+                                || pb->kind == NodeKind::QualifiedName) {
+                                const Declaration* pin = pb->resolved_decl;
+                                if (!pin && pb->kind == NodeKind::QualifiedName
+                                    && !pb->children.empty() && pb->children.back())
+                                    pin = pb->children.back()->resolved_decl;
+                                if (!pin) continue;
+                            }
+                            if (!param_may_take(pt, closure[side].front(),
+                                                &closure[side])) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                    const std::vector<const Node*> ab{e.children[0].get(),
+                                                      e.children[1].get()};
+                    const std::vector<const Node*> ba{ab[1], ab[0]};
+                    auto non_member_refused = [&](const Declaration* d,
+                                                  const std::vector<const Node*>& args) {
+                        if (!d) return false;
+                        const bool refused = d->is_template
+                            ? deduction_refuses(*d, args)
+                            : params_refuse(*d, args, 0)
+                                  || !operator_candidate_may_be_viable(
+                                         st, d, false, args, eval_scope);
+                        if (!refused && std::getenv("CPPLET_DBG_SFINAE")) {
+                            std::fprintf(stderr, "requires-op: %s keeps a "
+                                         "candidate: %s%s%s%s%s at %u:%u\n",
+                                         std::string(d->name).c_str(),
+                                         d->is_template ? "template " : "",
+                                         d->is_specialization ? "spec " : "",
+                                         d->specialization_of ? "of-primary " : "",
+                                         d->template_decl_node ? "" : "no-tdecl ",
+                                         d->ast_node ? "" : "(no ast)",
+                                         d->ast_node ? (unsigned)d->ast_node->start_loc.line : 0u,
+                                         d->ast_node ? (unsigned)d->ast_node->start_loc.column : 0u);
+                        }
+                        return refused;
+                    };
+                    for (const std::string& k : keys) {
+                        // The non-member candidates are found by unqualified
+                        // lookup from the requires-expression's DEFINITION
+                        // context, not from `eval_scope` (a concept in
+                        // namespace `cc` sees `cc::operator<`), and through
+                        // inline namespaces beside a direct declaration, which
+                        // `operator_candidates` misses (wave d11 RV-H g12d,
+                        // g12f, g12g). So "none" is proved over a superset:
+                        // every non-member `k` the TU declares, the bound
+                        // `operator_candidates` itself uses when it has no
+                        // scope (w118 r7). The scoped set stays in for the
+                        // hidden friends ADL finds.
+                        // A friend defined in its class is no part of it:
+                        // ordinary lookup never finds it, and ADL finds
+                        // only those of associated classes, which the
+                        // scoped set holds ([basic.lookup.argdep]/4).
+                        std::vector<const Declaration*> tu_wide, friends;
+                        for (const auto& up : st.all_decls()) {
+                            const Declaration* d = up.get();
+                            if (!d) continue;
+                            for (const Declaration* f : d->hidden_friends)
+                                if (f && f->name == k) friends.push_back(f);
+                        }
+                        for (const auto& up : st.all_decls()) {
+                            const Declaration* d = up.get();
+                            if (!d || d->name != k || d->kind != DeclKind::Function)
+                                continue;
+                            if (d->owning_scope
+                                && d->owning_scope->kind == ScopeKind::Class)
+                                continue;
+                            if (std::find(friends.begin(), friends.end(), d)
+                                != friends.end())
+                                continue;
+                            tu_wide.push_back(d);
+                        }
+                        for (int order = 0; order < (is_cmp ? 2 : 1); ++order) {
+                            const std::vector<const Node*>& args = order ? ba : ab;
+                            const OperatorCandidates cands = operator_candidates(
+                                st, args, eval_scope, k, st.instance_registry());
+                            if (!cands.complete) return false;
+                            for (const Declaration* d : cands.members) {
+                                if (!d || d->is_template) return false;
+                                if (params_refuse(*d, args, 1)) continue;
+                                if (operator_candidate_may_be_viable(
+                                        st, d, true, args, eval_scope)) {
+                                    return false;
+                                }
+                            }
+                            for (const Declaration* d : cands.non_members)
+                                if (!non_member_refused(d, args)) return false;
+                            for (const Declaration* d : tu_wide)
+                                if (!non_member_refused(d, args)) return false;
+                        }
+                    }
+                    resolution_verdict = 1;
+                    return true;
+                };
+                auto proves_none_fallback = [&]() {
+                    if (!resolution_proves_none()) return false;
+                    if (std::getenv("CPPLET_DBG_SFINAE")) {
+                        std::fprintf(stderr, "requires-op: REJECT %s by the "
+                                     "candidate assembly at %u:%u\n",
+                                     std::string(punct_spelling(e.punct_id)).c_str(),
+                                     (unsigned)e.start_loc.line,
+                                     (unsigned)e.start_loc.column);
+                    }
+                    return true;
+                };
                 for (int side = 0; side < 2; ++side) {
                     if (!op_ty[side]) {                      // can't type — permissive
                         req_undecided = true;
@@ -2075,7 +2431,12 @@ ConstraintResult eval_requires_expr(const Node& re,
                     const Node* base = op_base[side];
                     if (!base || (base->kind != NodeKind::NameRef
                                   && base->kind != NodeKind::QualifiedName)) {
-                        continue;                            // builtin / template / unknown
+                        // builtin / template / unknown
+                        if (base && base->kind == NodeKind::TemplateId
+                            && proves_none_fallback()) {
+                            return false;
+                        }
+                        continue;
                     }
                     const Declaration* cls = op_cls[side];
                     if (!cls || cls->kind != DeclKind::Type || cls->is_template
@@ -2087,6 +2448,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                         // see; an enum / class template is a shape it
                         // deliberately does not model — both pass, only
                         // the first is unknown.
+                        if (proves_none_fallback()) return false;
                         if (!cls || cls->kind == DeclKind::TypeAlias) {
                             req_undecided = true;
                         }
@@ -2100,7 +2462,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                         continue;
                     }
                     const Scope* cs = cls->introduced_scope;
-                    if (bases_may_hide_member(cs)) continue;
+                    if (bases_may_hide_member(cs)) {
+                        if (proves_none_fallback()) return false;
+                        continue;
+                    }
                     if (has_conversion_function(*cs)) continue;
                     // H2 — a member of the OTHER operand's class is a
                     // candidate too: the LEFT one's always (`a + b` with
@@ -2118,7 +2483,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                             other_unproven = true;
                         }
                     }
-                    if (other_unproven) continue;
+                    if (other_unproven) {
+                        if (proves_none_fallback()) return false;
+                        continue;
+                    }
                     bool none_for_any_key = true;
                     for (const std::string& k : keys) {
                     key = k;

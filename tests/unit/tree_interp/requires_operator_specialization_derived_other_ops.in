@@ -1,0 +1,47 @@
+// accepting shapes for other operators over specializations / derived classes: g++/clang 42
+template<class T> struct W { T v; friend bool operator<(const W& a, const W& b) { return a.v < b.v; } };
+template<class T> struct W2 { T v; friend bool operator<(const W2<T>& a, const W2<T>& b) { return a.v < b.v; } };
+template<class T> struct M { T v; bool operator<(M o) const { return v < o.v; } bool operator==(const M&) const = default; };
+template<class T> struct G { T v; template<class U> friend bool operator<(const G&, const U&) { return true; } };
+template<class T> struct P { T v; };
+bool operator<(const P<int>&, const P<int>&) { return true; }
+struct Base { int tag = 0; friend bool operator<(const Base&, const Base&) { return false; } };
+struct D : Base { int v; };
+struct Base2 { int tag = 0; };
+bool operator==(const Base2&, const Base2&) { return true; }
+struct D2 : Base2 {};
+struct Wrapper { Wrapper(const W<long>&) {} friend bool operator<(const Wrapper&, const Wrapper&) { return true; } };
+bool operator<(const Wrapper&, const Wrapper&);
+struct Conv2 { Conv2(const Base&) {} };
+bool operator+(Conv2, Conv2) { return true; }
+template<class T> struct Add { T v; Add operator+(const Add& o) const { return {v + o.v}; } };
+struct DAdd : Add<int> {};
+template<class T> struct Outer { struct In { int v; bool operator==(const In&) const = default; }; };
+template<class T> struct OuterF { struct In { int v; friend bool operator<(In, In) { return true; } }; };
+template<class T> struct Eq { T v; friend bool operator==(const Eq&, const Eq&) = default; };
+struct DEq : Eq<int> {};
+template<class T> concept Lt = requires(const T& t) { t < t; };
+template<class T> concept EqC = requires(const T& t) { t == t; t != t; };
+template<class T> concept PlusC = requires(const T& t) { t + t; };
+int main() {
+    if (!Lt<W<int>>) return 50;
+    if (!Lt<W2<int>>) return 51;
+    if (!Lt<M<int>>) return 52;
+    if (!EqC<M<int>>) return 53;
+    if (!Lt<G<int>>) return 54;
+    if (!Lt<P<int>>) return 55;
+    if (!Lt<D>) return 56;
+    if (!EqC<D2>) return 57;
+    if (!Lt<W<long>>) return 58;
+    if (!PlusC<D>) return 59;
+    if (!PlusC<Add<int>>) return 60;
+    if (!PlusC<DAdd>) return 61;
+    if (!EqC<Outer<int>::In>) return 62;
+    if (!Lt<OuterF<int>::In>) return 63;
+    if (!EqC<Eq<int>>) return 64;
+    if (!EqC<DEq>) return 65;
+    // refusing
+    if (PlusC<W<int>>) return 67;
+    if (EqC<W<int>>) return 68;
+    return 42;
+}

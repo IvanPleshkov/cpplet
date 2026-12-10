@@ -762,6 +762,16 @@ std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,
         const InstanceRegistry* registry);
+// #3027 — the per-candidate half of `operator_candidates`' `any_viable`:
+// false only when the resolver's own argument ranking PROVES the
+// user-declared candidate `d` (a member of the first operand's class when
+// `member`) not viable for the operands `args`. A template, a declaration
+// without an AST, or an operand / parameter type the ranker does not read
+// fully answers true.
+bool operator_candidate_may_be_viable(SymbolTable& st, const Declaration* d,
+                                      bool member,
+                                      const std::vector<const Node*>& args,
+                                      const Scope* scope);
 
 // #2869 — may the operator expression over `args` select a user
 // `operator@` (`name`) whose result is not `bool`? True when the

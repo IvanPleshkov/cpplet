@@ -1,0 +1,55 @@
+// accepting shapes: g++/clang 42
+#include <compare>
+struct FB { int v; friend auto operator<=>(const FB&, const FB&) = default; };
+struct DF : FB {};                                  // friend <=> in a base (ADL via base)
+struct MB { int v; auto operator<=>(const MB&) const = default; };
+struct DM : MB {};                                  // member <=> in a base
+template<class T> struct TD { T v; auto operator<=>(const TD&) const = default; };
+template<class T> struct TF { T v; friend auto operator<=>(const TF& a, const TF& b) { return a.v <=> b.v; } };
+template<class T> struct TT { T v; };
+template<class T> auto operator<=>(const TT<T>& a, const TT<T>& b) { return a.v <=> b.v; }
+template<class T> struct DTT : TT<T> {};
+struct DTT2 : TT<int> {};
+struct Conv { int v; operator int() const { return v; } };
+template<class T> struct TConv { T v; operator T() const { return v; } };
+struct DConv : Conv {};
+template<class T> struct Outer { struct In { int v; auto operator<=>(const In&) const = default; }; };
+template<class T> struct OuterF { struct In { int v; friend auto operator<=>(const In&, const In&) = default; }; };
+namespace ns { struct A { int v; }; std::strong_ordering operator<=>(const A& a, const A& b) { return a.v <=> b.v; } struct DA : A {}; }
+template<class T> struct Wrap { T v; };
+template<class T> std::strong_ordering operator<=>(const Wrap<T>&, const Wrap<T>&) { return std::strong_ordering::equal; }
+struct GenericMem { int v; template<class U> auto operator<=>(const U&) const { return 0 <=> 0; } };
+template<class T> struct DD : DM {};
+struct Plain { int v; };
+std::strong_ordering operator<=>(const Plain&, const Plain&) { return std::strong_ordering::equal; }
+struct DPlain : Plain {};
+template<class T> struct TPlainD : Plain {};
+template<class T> concept Sp = requires(const T& t) { t <=> t; };
+template<class T> auto f(const T& t, int) -> decltype((void)(t <=> t), 1) { return 1; }
+template<class T> int f(const T&, long) { return 2; }
+int main() {
+    if (!Sp<FB>) return 50;
+    if (!Sp<DF>) return 51;
+    if (!Sp<MB>) return 52;
+    if (!Sp<DM>) return 53;
+    if (!Sp<TD<int>>) return 54;
+    if (!Sp<TF<int>>) return 55;
+    if (!Sp<TT<int>>) return 56;
+    if (!Sp<DTT2>) return 57;
+    if (!Sp<DTT<int>>) return 58;
+    if (!Sp<Conv>) return 59;
+    if (!Sp<TConv<int>>) return 60;
+    if (!Sp<DConv>) return 61;
+    if (!Sp<Outer<int>::In>) return 62;
+    if (!Sp<OuterF<int>::In>) return 63;
+    if (!Sp<ns::DA>) return 64;
+    if (!Sp<Wrap<int>>) return 65;
+    if (!Sp<GenericMem>) return 66;
+    if (!Sp<DD<int>>) return 67;
+    if (f(TD<int>{1}, 0) != 1) return 68;
+    if (f(DM{}, 0) != 1) return 69;
+    if (f(DF{}, 0) != 1) return 70;
+    if (!Sp<DPlain>) return 71;
+    if (!Sp<TPlainD<int>>) return 72;
+    return 42;
+}

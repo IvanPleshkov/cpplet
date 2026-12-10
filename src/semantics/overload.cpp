@@ -16266,6 +16266,15 @@ static bool operator_candidate_may_be_viable(SymbolTable& st,
     return rank_args_vec(*d, ranked, st, rs) != kRankIncompat;
 }
 
+// #3027 — overload.h.
+bool operator_candidate_may_be_viable(SymbolTable& st, const Declaration* d,
+                                      bool member,
+                                      const std::vector<const Node*>& args,
+                                      const Scope* scope) {
+    return operator_candidate_may_be_viable(
+        st, d, member, args, operator_args_fully_read(st, args, scope), scope);
+}
+
 // #2509 — every user-declared candidate of `@x` / `x @ y`
 // ([over.match.oper]/3.1-3.2): the members named `operator@` of the first
 // operand's class and its bases, and `operator_non_member_candidates`.

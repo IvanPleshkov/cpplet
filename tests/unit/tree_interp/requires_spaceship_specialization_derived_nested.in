@@ -1,0 +1,26 @@
+// refusing shapes: g++/clang 42
+template<class T> struct W { T v; friend bool operator<(const W& a, const W& b) { return a.v < b.v; } };
+template<class T> struct F { T v; };
+template<class T> bool operator<(const F<T>& a, const F<T>& b) { return a.v < b.v; }
+template<class T> struct N { T v; bool operator<(const N& o) const { return v < o.v; } };
+struct Base { int tag = 0; friend bool operator<(const Base&, const Base&) { return false; } };
+struct D : Base { int v; bool operator<(const D& o) const { return v < o.v; } };
+struct D2 : D {};
+template<class T> struct Outer { struct In { int v; bool operator<(const In&) const { return false; } }; };
+struct S { int v; };
+template<class T> concept Sp = requires(const T& t) { t <=> t; };
+template<class T> auto f(const T& t, int) -> decltype((void)(t <=> t), 1) { return 1; }
+template<class T> int f(const T&, long) { return 2; }
+int main() {
+    if (Sp<W<int>>) return 50;
+    if (Sp<F<int>>) return 51;
+    if (Sp<N<int>>) return 52;
+    if (Sp<W<double>>) return 53;
+    if (Sp<D>) return 54;
+    if (Sp<D2>) return 55;
+    if (Sp<Outer<int>::In>) return 56;
+    if (Sp<S>) return 57;
+    if (f(W<int>{1}, 0) != 2) return 58;
+    if (f(D{}, 0) != 2) return 59;
+    return 42;
+}
