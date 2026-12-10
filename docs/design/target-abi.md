@@ -425,7 +425,9 @@ report-only otherwise. The target corpus
 (`tests/unit/tree_interp/target_t*.in`, §7) is compiled by
 `tools/target-corpus-oracle.sh` with both oracles for both triples —
 with cpplet's OWN std/ (`-nostdinc++ -I std`, plus cpplet's macros the
-oracle lacks `-include`d behind `#ifndef`) and with the real libstdc++ /
+oracle lacks `-include`d behind `#ifndef` — all but the
+`__STDCPP_{B,}FLOAT*_T__` "this type exists" flags, which only the
+oracle can answer: clang 18 has no `_Float32` in C++) and with the real libstdc++ /
 glibc: x86_64 always, i386 when its libc is installed (since T6 S1 the
 i686 cross toolchain, `g++-i686-linux-gnu libc6-dev-i386-cross`, which
 CI installs — tools/target-oracles.txt; in CI its absence is a FAIL,

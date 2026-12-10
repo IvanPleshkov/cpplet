@@ -24,7 +24,9 @@
 #            design §3.2, and the other compiler's spellings, e.g. clang's
 #            `__INT64_FMTd__` under g++) is taken from `cpplet --target=<t>
 #            --dump-predefined-macros` and `-include`d behind `#ifndef`, so
-#            std/ sees the oracle's own value wherever it has one;
+#            std/ sees the oracle's own value wherever it has one — all
+#            but `__STDCPP_{B,}FLOAT*_T__`, which say whether the oracle
+#            HAS a type, so only the oracle may define them (below);
 #   hosted   the oracle's own library (libstdc++ / glibc): the
 #            expectations themselves agree with the real toolchain, for
 #            every triple whose g++ finds its C library (the packages
@@ -62,6 +64,9 @@ target_t5_constant_ub_diagnosed|*|*|*|ill-formed by design: seven static_asserts
 target_t5_issue2319_const_overflow_diagnosed|*|*|*|ill-formed by design: six static_asserts whose conditions overflow a signed type, which both oracles reject as non-constant (#2319); it pins the cpplet diagnostics
 target_t7b_static_thread_zero_init|*|*|std/|std/thread includes std/type_traits, written over the cpplet intrinsics (`__is_void(T)`, …), which neither oracle defines — the hosted configuration (libstdc++) checks this file
 target_t7b_host_handle_index|*|*|std/|std/fstream and std/filesystem are written over the cpplet `__cpplet_fs_*` intrinsics and std/type_traits over `__is_void(T)` & co., which neither oracle defines — the hosted configuration (libstdc++) checks the std:: legs of this file
+target_t6s5_lrint_out_of_range|gcc|*|std/|std/cmath constrains its [cmath.syn]/3 promoted overloads with the cpplet intrinsic `__is_integral(T)` (#2572; std/type_traits uses it too), which clang has and g++ 13 does not — clang checks the std/ configuration of this file, and the hosted one (libstdc++) checks it under g++
+target_t6s5_nan_payload|gcc|*|std/|std/cmath constrains its [cmath.syn]/3 promoted overloads with the cpplet intrinsic `__is_integral(T)` (#2572; std/type_traits uses it too), which clang has and g++ 13 does not — clang checks the std/ configuration of this file, and the hosted one (libstdc++) checks it under g++
+target_t6s6_ilogb_sentinels|gcc|*|std/|std/cmath constrains its [cmath.syn]/3 promoted overloads with the cpplet intrinsic `__is_integral(T)` (#2572; std/type_traits uses it too), which clang has and g++ 13 does not — clang checks the std/ configuration of this file, and the hosted one (libstdc++) checks it under g++
 '
 
 tmp=$(mktemp -d)
@@ -107,8 +112,19 @@ for triple in $triples; do
         echo "  FAIL cpplet --target=$triple --dump-predefined-macros: $(cat "$tmp/err")"
         exit 1
     fi
-    # (not `__cpplet__`: it means "compiled BY cpplet", which this is not)
-    grep -v '^#define __cpplet__ ' "$tmp/all-$triple.h" \
+    # (not `__cpplet__`: it means "compiled BY cpplet", which this is not;
+    # nor `__STDCPP_FLOAT{16,32,64,128}_T__` / `__STDCPP_BFLOAT16_T__`:
+    # each says "the COMPILER has this type", a fact no header can supply
+    # — std/limits and std/cmath declare `_Float32` & co. behind them, so
+    # lending one to an oracle without the type (clang 18 defines none of
+    # the five: in C++ it has no `_Float32` / `_Float64` / `_Float128` and
+    # no `BF16` literal suffix) fails on the oracle's missing keyword, not
+    # on a target fact.
+    # An oracle that has the type defines the macro itself (g++ 13: all
+    # five where cpplet does, as tools/target-macro-oracle.py checks) and
+    # compiles those declarations; one that lacks it compiles them out,
+    # as its own library would, and still checks the rest of the file.)
+    grep -v -E '^#define (__cpplet__|__STDCPP_B?FLOAT[0-9]+_T__) ' "$tmp/all-$triple.h" \
         | sed -E 's/^#define ([A-Za-z_][A-Za-z0-9_]*)(.*)$/#ifndef \1\n#define \1\2\n#endif/' \
         >"$tmp/cpplet-$triple.h"
 done
