@@ -1,0 +1,63 @@
+// #2913 — [expr.ref]/6.2: a non-static, non-reference data member of an
+// xvalue or prvalue object is an XVALUE; [expr.sub]/2: a subscript of an
+// array operand has that operand's category. So an element of an array
+// member of `std::move(s)` is moved from (direct-, copy-, by-value-,
+// return-, mem- and new-initialisation, through nested subscripts too),
+// and a forwarding reference deduces `T = int` (not `int&`) for
+// `static_cast<R&&>(r).i`, `R{}.i` and `std::move(r).arr[0]` — the
+// first two had NO viable candidate ("call target unresolved").
+// A const object, a pointer member, a reference / static member, `->`
+// and a named object keep the lvalue (a copy / `T = int&`).
+#include <utility>
+#include <vector>
+int copies = 0, moves = 0;
+struct C { C() {} C(const C&) { ++copies; } C(C&&) { ++moves; } };
+struct S { C arr[2]; C arr2[2][2]; C* p = nullptr; C one; };
+struct CS { const C carr[2]; CS() {} };
+struct R { int i = 1; int arr[2] = {3, 4}; int g[2][2] = {}; static int st; int& r = st; int* ip = &st; };
+int R::st = 9;
+template <class T> struct IsRef { static constexpr int v = 2; };
+template <class T> struct IsRef<T&> { static constexpr int v = 1; };
+template <class T> int fwd(T&&) { return IsRef<T>::v; }
+bool reset(int c, int m) { bool ok = copies == c && moves == m; copies = moves = 0; return ok; }
+void take(C) {}
+C give(S& s) { return std::move(s).arr[1]; }
+struct G { C c; G(S&& q) : c(std::move(q).arr[0]) {} };
+int main() {
+    S s;
+    { C d(std::move(s).arr[0]); if (!reset(0, 1)) return 50; }
+    { C d(s.arr[0]); if (!reset(1, 0)) return 51; }
+    { C d(S{}.arr[1]); if (!reset(0, 1)) return 52; }
+    { const S cs{}; C d(std::move(cs).arr[0]); if (!reset(1, 0)) return 53; }
+    { C c0; s.p = &c0; C d(std::move(s).p[0]); if (!reset(1, 0)) return 54; }
+    { C d((std::move(s).arr)[1]); if (!reset(0, 1)) return 55; }
+    { C d(std::move(s).one); if (!reset(0, 1)) return 56; }
+    { CS cs; C d(std::move(cs).carr[0]); if (!reset(1, 0)) return 57; }
+    { C d = std::move(s).arr[1]; if (!reset(0, 1)) return 58; }
+    { C d(std::move(s).arr2[1][0]); if (!reset(0, 1)) return 59; }
+    { C d(s.arr2[1][0]); if (!reset(1, 0)) return 60; }
+    { C d(static_cast<const S&&>(s).arr2[0][1]); if (!reset(1, 0)) return 61; }
+    take(std::move(s).arr[0]); if (!reset(0, 1)) return 62;
+    { C d = give(s); if (!reset(0, 1)) return 63; }
+    { G g(std::move(s)); if (!reset(0, 1)) return 64; }
+    { C* q = new C(std::move(s).arr[1]); delete q; if (!reset(0, 1)) return 65; }
+    R r;
+    if (fwd(static_cast<R&&>(r).i) != 2) return 66;
+    if (fwd(R{}.i) != 2) return 67;
+    if (fwd(r.i) != 1) return 68;
+    if (fwd(std::move(r).arr[0]) != 2) return 69;
+    if (fwd(r.arr[0]) != 1) return 70;
+    if (fwd(std::move(r).r) != 1) return 71;
+    if (fwd(std::move(r).st) != 1) return 72;
+    if (fwd(std::move(r).ip[0]) != 1) return 73;
+    R* pr = &r;
+    if (fwd(pr->i) != 1) return 74;
+    if (fwd(std::move(*pr).i) != 2) return 75;
+    std::vector<int> v{1, 2};
+    if (fwd(v[0]) != 1) return 76;
+    if (fwd(std::move(v)[0]) != 1) return 77;
+    if (fwd((std::move(r).i)) != 2) return 78;
+    if (fwd(std::move(r).g[1][0]) != 2) return 79;
+    if (fwd(r.g[1][0]) != 1) return 80;
+    return 42;
+}

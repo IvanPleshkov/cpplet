@@ -2622,7 +2622,37 @@ const Declaration* addressed_member_decl(const Node& operand) {
 // `T = int` instead of `int&` once the call was pinned (the unpinned
 // arm splices the alias chain and answered `int&`).
 static bool arg_is_lvalue_for_deduction(const Node& arg,
-                                        const Node& inferred) {
+                                        const Node& inferred,
+                                        SymbolTable& st,
+                                        const Scope* scope) {
+    // #2913 — a data member of an xvalue / prvalue object, or an element
+    // of such an array member, is an XVALUE ([expr.ref]/6.2,
+    // [expr.sub]/2), which the shape rule below reads as an lvalue (it
+    // cannot see the member's declaration). The overload ranker's
+    // category (`argument_value_category`, overload.cpp's
+    // `member_access_category`) proves it, and its reference-binding
+    // check then refuses the `U&` this deduced — so `fwd(S{}.i)` with
+    // `fwd(T&&)` had NO viable candidate. Deduce from the same answer —
+    // for the BUILT-IN shapes only (a user-defined `operator[]` / `->`
+    // answers below by its return type, as before).
+    {
+        const Node* e = &arg;
+        while (e->kind == NodeKind::ParenExpr && !e->children.empty()
+               && e->children[0]) {
+            e = e->children[0].get();
+        }
+        if ((e->kind == NodeKind::MemberAccess
+             || e->kind == NodeKind::SubscriptExpr)
+            && value_category::operator_call_result_category(*e)
+                   == value_category::OpCallCategory::Builtin) {
+            const refbind::Category c =
+                argument_value_category(arg, &inferred, st, scope);
+            if (c == refbind::Category::XValue
+                || c == refbind::Category::PRValue) {
+                return false;
+            }
+        }
+    }
     if (value_category::is_lvalue_expr_shape(arg)) return true;
     return arg.kind == NodeKind::CallExpr
         && value_category::return_type_category(&inferred)
@@ -6433,7 +6463,8 @@ NodePtr infer_type(const Node& expr,
                             break;
                         }
                         memo_key += '|';
-                        memo_key += arg_is_lvalue_for_deduction(*c, *at)
+                        memo_key += arg_is_lvalue_for_deduction(
+                                        *c, *at, st, scope)
                                         ? 'L' : 'R';
                         memo_key += std::to_string(static_cast<int>(c->kind));
                         c6f4b_append_shape(*at, memo_key);
@@ -11666,7 +11697,8 @@ bool deduce_template_args(const Node& template_decl,
             }
             NodePtr inferred = infer_operand_type(*arg, st, scope);
             if (!inferred || arg_type_is_void(inferred.get())) return false;
-            const bool lvalue = arg_is_lvalue_for_deduction(*arg, *inferred);
+            const bool lvalue =
+                arg_is_lvalue_for_deduction(*arg, *inferred, st, scope);
             inferred = adjust_arg_for_param(*arg, std::move(inferred), element,
                                             st, scope);
             remember_names(remember_names, *element, other_deduction_names);
@@ -11719,7 +11751,8 @@ bool deduce_template_args(const Node& template_decl,
         if (!inferred) return false;
         if (arg_type_is_void(inferred.get())) return false;
         const bool arg_is_lvalue =
-            arg_is_lvalue_for_deduction(*call_args.children[i], *inferred);
+            arg_is_lvalue_for_deduction(*call_args.children[i], *inferred,
+                                        st, scope);
         inferred = adjust_arg_for_param(
             *call_args.children[i], std::move(inferred), &param_type,
             st, scope);
@@ -11850,7 +11883,7 @@ bool deduce_template_args(const Node& template_decl,
             if (!inferred) return false;
             if (arg_type_is_void(inferred.get())) return false;
             const bool elem_is_lvalue =
-                arg_is_lvalue_for_deduction(call_arg, *inferred);
+                arg_is_lvalue_for_deduction(call_arg, *inferred, st, scope);
             // `pd.children[0]` is the pack's written parameter type —
             // `Args...` / `Args&&...` / `const Args&...`. Its referent
             // is always the pack's template NameRef, never an array

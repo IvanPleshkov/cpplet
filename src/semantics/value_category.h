@@ -552,6 +552,24 @@ inline bool is_const_qualified_expr_shape(
             if (e.children.size() < 2 || !e.children[0]) return false;
             return is_const_qualified_expr_shape(*e.children[0], reduce,
                                                  proof.nested());
+        case NodeKind::SubscriptExpr:
+            // #2913 — the const half of the subscript arm of
+            // `is_lvalue_expr_shape`, in lockstep with it: an element of
+            // a const object's array member is const, so
+            // `std::move(cs).arr[0]` copies.
+            if (proof == MemberProof::PlainDataMember
+                && !e.children.empty() && e.children[0]) {
+                const Node* base = e.children[0].get();
+                while (base->kind == NodeKind::ParenExpr
+                       && !base->children.empty() && base->children[0]) {
+                    base = base->children[0].get();
+                }
+                if (base->kind == NodeKind::MemberAccess
+                    || base->kind == NodeKind::SubscriptExpr) {
+                    return is_const_qualified_expr_shape(*base, reduce, proof);
+                }
+            }
+            return false;
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
             // Both node kinds keep the target type in `children[0]`.
@@ -765,6 +783,25 @@ inline bool is_lvalue_expr_shape(const Node& e,
             return true;
         }
         case NodeKind::SubscriptExpr:
+            // #2913 — [expr.sub]/2: a subscript of an ARRAY has that
+            // array operand's category, so an element of an xvalue array
+            // member (`std::move(s).arr[0]`, `std::move(s).grid[0][1]`)
+            // is an xvalue. Only under the IR's `PlainDataMember` proof,
+            // which `member_proof_of` gives a subscript chain down to the
+            // ARRAY data member written as each first operand (a pointer,
+            // `0[a]`, anything unproven keeps the historical lvalue).
+            if (proof == MemberProof::PlainDataMember
+                && !e.children.empty() && e.children[0]) {
+                const Node* base = e.children[0].get();
+                while (base->kind == NodeKind::ParenExpr
+                       && !base->children.empty() && base->children[0]) {
+                    base = base->children[0].get();
+                }
+                if (base->kind == NodeKind::MemberAccess
+                    || base->kind == NodeKind::SubscriptExpr) {
+                    return is_lvalue_expr_shape(*base, proof);
+                }
+            }
             return true;
         case NodeKind::ThisExpr:
             // #1052 — `this` is a PRVALUE ([expr.prim.this]/2): it names

@@ -185,6 +185,40 @@ value_category::MemberProof Lowerer::member_proof_of(const IrNode* v) const {
            && !v->children.empty() && v->children.back() && ++hops < 8) {
         v = v->children.back().get();
     }
+    // #2913 — an ELEMENT of an array data member (`std::move(s).arr[0]`,
+    // `std::move(s).grid[0][1]`; [expr.sub]/2: a subscript of an array
+    // operand has that operand's category): the proof is the array
+    // member's, and the classifier's SubscriptExpr arm hands it to the
+    // subscript's first operand. Every link must subscript an ARRAY (a
+    // pointer's element is always an lvalue) written as the subscript's
+    // FIRST operand (not `0[a]`, whose first operand is the index), down
+    // to the `FieldAccess` of the member itself; anything else is
+    // `Unknown`, the historical lvalue.
+    if (v && v->kind == IrKind::Subscript) {
+        for (int links = 0; v && v->kind == IrKind::Subscript; ++links) {
+            const IrNode* arr =
+                v->children.empty() ? nullptr : v->children[0].get();
+            const Node* sub = v->ast_back;
+            if (links >= 16 || !arr || !arr->type
+                || arr->type->kind != TypeKind::Array || !sub
+                || sub->kind != NodeKind::SubscriptExpr
+                || sub->children.empty() || !sub->children[0]) {
+                return value_category::MemberProof::Unknown;
+            }
+            const Node* base = sub->children[0].get();
+            while (base->kind == NodeKind::ParenExpr
+                   && !base->children.empty() && base->children[0]) {
+                base = base->children[0].get();
+            }
+            if (base != arr->ast_back) {
+                return value_category::MemberProof::Unknown;
+            }
+            v = arr;
+        }
+        if (!v || v->kind != IrKind::FieldAccess) {
+            return value_category::MemberProof::Unknown;
+        }
+    }
     if (!v || v->kind != IrKind::FieldAccess) {
         return value_category::MemberProof::Unknown;
     }
