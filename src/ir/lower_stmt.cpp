@@ -4855,6 +4855,44 @@ const std::string* Lowerer::undefined_template_member_head(const Node& type_node
     return &slot;
 }
 
+// wave-d10 — contract in lower_internal.h.
+IrNodePtr Lowerer::convert_for_class_reference(IrNodePtr init, TypePtr ref_t,
+                                               const Node& decl,
+                                               ConvInit init_ctx,
+                                               const Node* init_ast) {
+    if (!init || init->kind == IrKind::Placeholder || !init->type || !ref_t
+        || ref_t->kind != TypeKind::Reference || !ref_t->pointee
+        || ref_t->pointee->kind != TypeKind::Struct
+        || !ref_t->pointee->class_def) {
+        return init;
+    }
+    if (!ref_t->ref_is_rvalue
+        && declared_reference_constness(spelled_decl_type(&decl))
+               != RefConst::Const) {
+        return init;
+    }
+    TypePtr it = init->type;
+    if (it->kind == TypeKind::Reference && it->pointee) it = it->pointee;
+    Class* to_cls = ref_t->pointee->class_def;
+    if (it->kind != TypeKind::Struct || !it->class_def
+        || it->class_def == to_cls
+        || callable_select::class_is_base_of(to_cls, it->class_def)
+        || callable_select::class_is_base_of(it->class_def, to_cls)) {
+        return init;
+    }
+    Function* conv = nullptr;
+    init = apply_user_conversion(std::move(init), ref_t->pointee, decl,
+                                 init_ctx, init_ast, /*dst_decl=*/nullptr,
+                                 &conv);
+    if (!conv && init) {
+        maybe_convert_arg_via_ctor(init, ref_t->pointee, decl,
+                                   /*bind_reference=*/false,
+                                   /*allow_class_arg=*/true, ConvInit::Copy,
+                                   init_ast);
+    }
+    return init;
+}
+
 IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // The final semantic root pass cannot diagnose eagerly materialized
     // template members. Use its same proof under the existing on-use owner.
@@ -5739,6 +5777,12 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                         /*dst_decl=*/v_ptr->type->pointee->kind
                                 == TypeKind::Pointer ? &n : nullptr);
                 }
+            }
+            // wave-d10 — and a reference to an unrelated CLASS.
+            if (is_ref) {
+                init = convert_for_class_reference(std::move(init),
+                                                   v_ptr->type, n, vd_ctx,
+                                                   n.children[2].get());
             }
             // #649 — copy-init from a class PRVALUE of an unrelated
             // class (`B b = A(41);`). `apply_user_conversion` above

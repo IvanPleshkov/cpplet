@@ -2296,6 +2296,26 @@ private:
                                const std::vector<const Node*>& arg_asts,
                                const std::vector<IrNodePtr>& arg_irs,
                                bool* ambiguous = nullptr);
+    // wave-d10 — a declared reference to a CLASS `T1` (`ref_t`, the
+    // variable's type) initialised from an object of a class `T2` that is
+    // not reference-related to it (neither `T1` nor a base or a derived
+    // class of it) binds the materialised RESULT of a user-defined
+    // conversion, never the source object: [dcl.init.ref]/5.3.2 first — a
+    // conversion function of `T2` yielding an rvalue of `T1` (`operator
+    // S() const`; the lvalue-yielding /5.1.2 one is the caller's
+    // `apply_user_conversion` to the reference type) — then /5.4.1, a
+    // converting constructor of `T1` under copy-initialisation rules.
+    // Only an rvalue reference or a reference to `const` (the SPELLED
+    // declarator, `declared_reference_constness`) binds that result;
+    // anything else is handed back unchanged. Before it `S&& g =
+    // Cv{13};` and `const T& t = tc;` aliased the source object as a `T1`
+    // and no conversion ran (a parameter converts in `pass_arg`). The
+    // block-scope and namespace-scope declaration routes call it before
+    // `bind_ref`, which materialises the prvalue it returns.
+    IrNodePtr convert_for_class_reference(IrNodePtr init, TypePtr ref_t,
+                                          const Node& decl,
+                                          ConvInit init_ctx,
+                                          const Node* init_ast);
     // wave-d10 — the #1944 leg (`prefer_better_ctor_template`) for a
     // route that picked through the four-argument `pick_constructor`
     // above, with the same [dcl.init.ref]/5 veto: `new C(ch)` and

@@ -4451,6 +4451,14 @@ void Lowerer::lower_global_initializers() {
                 bound = apply_user_conversion(std::move(bound), gv->type,
                                               vd, ConvInit::Copy,
                                               &init_ast, /*dst_decl=*/&vd);
+                // wave-d10 — `S&& g = Cv{13};`: a reference to an
+                // unrelated class binds the conversion's result.
+                bound = convert_for_class_reference(
+                    std::move(bound), gv->type, vd,
+                    init_ast.kind == NodeKind::ParenExpr
+                            || init_ast.kind == NodeKind::InitList
+                        ? ConvInit::Direct : ConvInit::Copy,
+                    &init_ast);
                 bound = bind_ref(std::move(bound), gv->type, init_ast,
                                  RefBind::Initialise, spelled_decl_type(&vd));
             }

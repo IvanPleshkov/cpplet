@@ -1,0 +1,85 @@
+// wave-d10 F6 — [dcl.init.ref]/5.3.2 and /5.4.1: a reference to a class
+// `T1` (an rvalue reference, or a reference to const) initialised from
+// an object of a class `T2` that is not reference-related to `T1` binds
+// the materialised RESULT of a user-defined conversion — `T2`'s
+// conversion function to `T1`, else `T1`'s converting constructor —
+// whose lifetime is the reference's. At namespace and block scope, and
+// as a parameter (which already converted). A reference-returning
+// conversion still binds the object it returns, and a reference-related
+// source (the class itself, a derived class) binds directly.
+int made, gone;
+struct S {
+    int v;
+    S(int x) : v(x) { ++made; }
+    ~S() { ++gone; }
+};
+struct Cv {
+    int x;
+    operator S() const { return S(x); }
+};
+S gs{100};
+struct Lr {
+    int x;
+    operator S&() const { return gs; }
+};
+struct Tc { int y; };
+struct T2 {
+    int v;
+    T2(const Tc& c) : v(c.y + 1) { ++made; }
+    ~T2() { ++gone; }
+};
+struct DS : S { DS() : S(7) {} };
+int takeR(S&& s) { return s.v; }
+int takeC(const S& s) { return s.v; }
+
+S&& g = Cv{13};
+const S& gc = Cv{12};
+const T2& gt = Tc{20};
+int made_at_start = made;
+
+int main() {
+    if (made_at_start != 4) return 50;      // gs, g, gc, gt
+    if (g.v != 13 || gc.v != 12 || gt.v != 21) return 51;
+    made = 0;
+    gone = 0;
+    {
+        S&& r = Cv{14};
+        if (made != 1 || r.v != 14) return 52;
+        const S& rc = Cv{15};
+        if (made != 2 || rc.v != 15) return 53;
+        Cv cv{16};
+        const S& rl = cv;
+        if (made != 3 || rl.v != 16) return 54;
+        S&& rr(cv);
+        if (made != 4 || rr.v != 16) return 55;
+        Tc tc{5};
+        const T2& t2 = tc;
+        if (made != 5 || t2.v != 6) return 56;
+        T2&& t3 = tc;
+        if (made != 6 || t3.v != 6) return 57;
+        if (gone != 0) return 58;           // every temporary lives on
+        // a reference-returning conversion binds its referent
+        S& lr = Lr{1};
+        if (&lr != &gs) return 59;
+        const S& lr2 = Lr{2};
+        if (&lr2 != &gs) return 60;
+        // reference-related sources bind directly
+        S s0(1);
+        const S& same = s0;
+        if (&same != &s0) return 61;
+        DS ds;
+        const S& base = ds;
+        if (&base != static_cast<S*>(&ds)) return 62;
+        if (made != 8) return 63;           // s0 and ds (its base S)
+    }
+    if (gone != 8) return 64;
+    // parameters
+    made = 0;
+    gone = 0;
+    if (takeR(Cv{17}) != 17) return 65;
+    if (takeC(Cv{18}) != 18) return 66;
+    Cv cv2{19};
+    if (takeR(cv2) != 19 || takeC(cv2) != 19) return 67;
+    if (made != 4 || gone != 4) return 68;
+    return 42;
+}
