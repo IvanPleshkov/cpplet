@@ -1,0 +1,31 @@
+// #3027 follow-up: an `explicit` conversion function gives no built-in
+// comparison / arithmetic candidate; a non-explicit one does. g++/clang: 42.
+#include <compare>
+struct C { int v; explicit operator bool() const { return v != 0; } bool operator<(const C& o) const { return v < o.v; } };
+struct E { int v; explicit operator int() const { return v; } };
+struct I { int v; operator int() const { return v; } };
+struct DE : E {};
+template<class T> struct TE { T v; explicit operator T() const { return v; } };
+template<class T> struct TI { T v; operator T() const { return v; } };
+struct Both { int v; explicit operator bool() const { return true; } operator int() const { return v; } };
+template<class T> concept Sp = requires(const T& t) { t <=> t; };
+template<class T> concept Lt = requires(const T& t) { t < t; };
+template<class T> concept Eq = requires(const T& t) { t == t; };
+template<class T> concept Plus = requires(const T& t) { t + t; };
+int main() {
+    if (Sp<C>) return 50;
+    if (!Lt<C>) return 51;
+    if (Eq<C>) return 52;
+    if (Sp<E>) return 53;
+    if (Plus<E>) return 54;
+    if (!Sp<I>) return 55;
+    if (!Plus<I>) return 56;
+    if (!Eq<I>) return 57;
+    if (Sp<DE>) return 58;
+    if (Sp<TE<int>>) return 59;
+    if (!Sp<TI<int>>) return 60;
+    if (!Sp<Both>) return 61;
+    if (!Eq<Both>) return 62;
+    if (bool(C{1}) != true) return 63;
+    return 42;
+}

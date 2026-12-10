@@ -1956,6 +1956,25 @@ ConstraintResult eval_requires_expr(const Node& re,
                     }
                     return false;
                 };
+                // #3027 — the conversion functions a BUILT-IN candidate's
+                // parameter may be initialized through: its parameters are
+                // copy-initialized ([over.match.oper]/7, [over.best.ics]),
+                // and an `explicit` conversion function is no candidate
+                // there ([over.match.copy]/1.2, [over.match.conv]/1.1) —
+                // `explicit operator bool()` gives `c <=> c` / `c < c` no
+                // built-in reading. One not stamped `explicit` counts.
+                auto has_implicit_conversion_function = [](const Scope& cs) {
+                    for (const auto& kv : cs.by_name) {
+                        if (kv.first.size() <= 9
+                            || kv.first.substr(0, 9) != "operator ") {
+                            continue;
+                        }
+                        for (const Declaration* d : kv.second) {
+                            if (!d || !d->is_explicit) return true;
+                        }
+                    }
+                    return false;
+                };
                 // #1152 — both operands BUILTIN: the built-in operator
                 // is the only candidate ([over.match.oper]/1 — no
                 // class or enum operand, no user operator considered),
@@ -2153,8 +2172,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                             *b, st, eval_scope, st.instance_registry());
                         if (!class_closure(c, closure[side])) return false;
                         for (const Declaration* x : closure[side]) {
-                            if (has_conversion_function(*x->introduced_scope))
+                            if (has_implicit_conversion_function(
+                                    *x->introduced_scope)) {
                                 return false;
+                            }
                         }
                         any_class = true;
                     }
@@ -2466,7 +2487,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                         if (proves_none_fallback()) return false;
                         continue;
                     }
-                    if (has_conversion_function(*cs)) continue;
+                    if (has_conversion_function(*cs)) {
+                        if (proves_none_fallback()) return false;
+                        continue;
+                    }
                     // H2 — a member of the OTHER operand's class is a
                     // candidate too: the LEFT one's always (`a + b` with
                     // only `A::operator+(B)` read ill-formed on b's side
