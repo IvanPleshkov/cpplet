@@ -2912,6 +2912,18 @@ private:
                                         const Node& args_holder,
                                         const Node& loc_src,
                                         bool allow_explicit);
+    // wave-d10 — the derived-class twin of the above for a class whose
+    // only copy / move constructors are the implicit ones (no
+    // `Function`, so `prefer_better_ctor_template` has nothing to weigh
+    // against): ONE argument of a class `derived` from `cls` (`B b =
+    // mk();` for `D mk()`). A constructor template whose deduced
+    // parameter is `derived` itself (`template<class T> B(T&&)`, T = D)
+    // binds it by identity and beats the implicit copy / move's
+    // derived-to-base Conversion ([over.ics.rank]/4.4). Same guards as
+    // above (S5 R1). Null when no such instance is provably selected.
+    Function* derived_ctor_template_over_implicit(
+        Class* cls, const Class* derived, const Node& args_holder,
+        const Node& loc_src, InitCategory cat, bool allow_explicit);
     // #2067 round 2 — THE candidate set of the own-ctor-template
     // selector for a call of `call_arity` arguments: the TemplateDecl
     // nodes of `cls`'s OWN constructor templates whose arity window
@@ -4274,6 +4286,30 @@ private:
                                      TypePtr peeled_ref_t,
                                      InitCategory cat, bool copy_init = false,
                                      bool const_xvalue_cat = false);
+    // wave-d10 — `raw` is a GLVALUE of a class derived from `target`'s
+    // and the constructor its initialisation selects takes it as what it
+    // is (`B(const D&)`, `template<class T> B(T&&)` with T = D&) rather
+    // than `target`'s own copy / move: `slice_to_base_subobject` must
+    // not narrow it first, or only the copy constructor can bind the
+    // `B` it leaves (`B a = d;`, `take(d)`). Asked by `own_into` and by
+    // the declaration route's own slice before it.
+    // wave-d10 r2 — the static CLASS of the source expression `src` as
+    // an explicit cast at its top decides it, which the lowered operand's
+    // IR type does not carry: an upcast to a base reference lowers to the
+    // derived object itself (`static_cast<B&>(d)` is `(VarRef d)` typed
+    // `D`). Looks through parentheses, a one-element brace list, a comma's
+    // last operand, a `return` / `co_return` / `throw` operand and `*` of
+    // a cast pointer; a named cast, a C-style cast or a functional cast
+    // names the type (one reference peeled). True when a cast decided it:
+    // `out` is then the class type, or null when the cast names no class
+    // or a conditional's arms do not agree (unknown). False when no cast
+    // is there — the IR type is the static type then.
+    bool source_cast_class(const Node& src, TypePtr& out, int depth);
+    bool derived_glvalue_selects_other_ctor(const IrNode& raw,
+                                            TypePtr target, const Node& src,
+                                            TypePtr peeled_ref_t,
+                                            InitCategory cat, bool copy_init,
+                                            bool const_xvalue_cat);
     IrNodePtr copy_or_move_into_slot(IrNodePtr& arg, TypePtr param_t,
                                      const Node& src, int shape_i, bool reg,
                                      const char* what,

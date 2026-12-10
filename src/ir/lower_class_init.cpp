@@ -4354,6 +4354,32 @@ Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
     return tf;
 }
 
+// wave-d10 — contract in lower_internal.h.
+Function* Lowerer::derived_ctor_template_over_implicit(
+        Class* cls, const Class* derived, const Node& args_holder,
+        const Node& loc_src, InitCategory cat, bool allow_explicit) {
+    if (!cls || !derived || !cls->ast_back
+        || !callable_select::class_declares_ctor_template(cls)
+        || !callable_select::ctor_templates_provably_unguarded(cls)
+        || class_declares_constrained_ctor(st_, *cls)) {
+        return nullptr;
+    }
+    Function* tf = try_instantiate_own_ctor_template(
+        cls, args_holder, loc_src, CtorTemplateConstraints::RequireSatisfied,
+        cat);
+    if (!tf || !tf->is_template_instance || tf->owning_class != cls
+        || (!allow_explicit && tf->is_explicit) || tf->params.size() < 2
+        || !tf->params[1] || !tf->params[1]->type) {
+        return nullptr;
+    }
+    TypePtr q = tf->params[1]->type;
+    if (q->kind == TypeKind::Reference) q = q->pointee;
+    if (!q || q->kind != TypeKind::Struct || q->class_def != derived) {
+        return nullptr;
+    }
+    return tf;
+}
+
 // wave-d10 — [temp.deduct]/8 for a constructor template, the check
 // `rank_template_candidate` makes of every function template: a
 // NON-type template parameter whose substituted TYPE is provably

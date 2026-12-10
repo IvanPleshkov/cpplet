@@ -1446,6 +1446,119 @@ Variable* prvalue_slot_built_in_place(const IrNode& raw, TypePtr target) {
 // the SHAPE the consumer needs, which is why the address-vs-value
 // split (#1004) is an accessor and not a fourth code path.
 // ---------------------------------------------------------------------
+// wave-d10 — is `pick` one of `cls`'s own copy / move constructors (a
+// non-template whose first parameter is `cls`, through one reference)?
+// A template instance, or a constructor taking another class (`B(const
+// D&)`), is not.
+static bool ctor_is_own_copy_or_move(const Function* pick, const Class* cls) {
+    if (!pick || pick->is_template_instance) return false;
+    TypePtr q = pick->params.size() > 1 && pick->params[1]
+                    ? pick->params[1]->type
+                    : TypePtr{};
+    if (q && q->kind == TypeKind::Reference) q = q->pointee;
+    return !q || q->kind != TypeKind::Struct || q->class_def == cls;
+}
+
+// wave-d10 r2 — contract in lower_internal.h.
+static const Node* cast_target_type_node(const Node& e) {
+    if ((e.kind == NodeKind::NamedCast || e.kind == NodeKind::CastExpr)
+        && e.children.size() >= 2 && e.children[0]) {
+        return e.children[0].get();
+    }
+    if (e.kind == NodeKind::CallExpr) {
+        return value_category::functional_cast_target(e);
+    }
+    return nullptr;
+}
+
+bool Lowerer::source_cast_class(const Node& src, TypePtr& out, int depth) {
+    out = nullptr;
+    // Past any reasonable nesting: decided, and unknown.
+    if (depth > 16) return true;
+    const auto one = [](const Node& n) -> const Node* {
+        return n.children.size() == 1 ? n.children[0].get() : nullptr;
+    };
+    switch (src.kind) {
+        case NodeKind::ParenExpr:
+        case NodeKind::ReturnStmt:
+        case NodeKind::CoReturnStmt:
+        case NodeKind::ThrowExpr:
+        case NodeKind::InitList: {
+            const Node* c = one(src);
+            return c && source_cast_class(*c, out, depth + 1);
+        }
+        case NodeKind::CommaExpr:
+            return !src.children.empty() && src.children.back()
+                   && source_cast_class(*src.children.back(), out,
+                                        depth + 1);
+        case NodeKind::TernaryExpr: {
+            if (src.children.size() != 3 || !src.children[1]
+                || !src.children[2]) {
+                return false;
+            }
+            TypePtr a = nullptr, b = nullptr;
+            const bool da = source_cast_class(*src.children[1], a, depth + 1);
+            const bool db = source_cast_class(*src.children[2], b, depth + 1);
+            if (!da && !db) return false;
+            // One arm cast, or the arms disagree: the conditional's type
+            // is not read here, so it is decided as unknown.
+            out = da && db && a && b && a->class_def == b->class_def ? a
+                                                                     : nullptr;
+            return true;
+        }
+        case NodeKind::UnaryOp: {
+            // `*static_cast<B*>(&d)` — the pointee of a cast pointer.
+            if (src.punct_id != PunctuatorId::Star) return false;
+            const Node* op = one(src);
+            while (op && op->kind == NodeKind::ParenExpr) op = one(*op);
+            const Node* t = op ? cast_target_type_node(*op) : nullptr;
+            if (!t) return false;
+            TypePtr pt = lower_type(*t);
+            if (pt && pt->kind == TypeKind::Pointer && pt->pointee
+                && pt->pointee->kind == TypeKind::Struct
+                && pt->pointee->class_def) {
+                out = pt->pointee;
+            }
+            return true;
+        }
+        default:
+            break;
+    }
+    const Node* t = cast_target_type_node(src);
+    if (!t) return false;
+    TypePtr ct = lower_type(*t);
+    if (ct && ct->kind == TypeKind::Reference) ct = ct->pointee;
+    if (ct && ct->kind == TypeKind::Struct && ct->class_def) out = ct;
+    return true;
+}
+
+// wave-d10 — contract in lower_internal.h.
+bool Lowerer::derived_glvalue_selects_other_ctor(const IrNode& raw,
+                                                 TypePtr target,
+                                                 const Node& src,
+                                                 TypePtr peeled_ref_t,
+                                                 InitCategory cat,
+                                                 bool copy_init,
+                                                 bool const_xvalue_cat) {
+    if (raw.kind == IrKind::Placeholder || !target
+        || target->kind != TypeKind::Struct || !target->class_def) {
+        return false;
+    }
+    const Class* cls = target->class_def;
+    TypePtr rt = raw.type;
+    if (rt && rt->kind == TypeKind::Reference) rt = rt->pointee;
+    if (!rt || rt->kind != TypeKind::Struct || !rt->class_def
+        || rt->class_def == cls || classify_arg(raw) != ArgShape::Glvalue
+        || !callable_select::class_is_base_of(cls, rt->class_def)) {
+        return false;
+    }
+    Function* pick = pick_copy_or_move_ctor(
+        raw, target, src, static_cast<int>(ArgShape::Glvalue), peeled_ref_t,
+        cat, copy_init, const_xvalue_cat);
+    return pick && !callable_select::is_deleted_function(pick)
+           && !ctor_is_own_copy_or_move(pick, cls);
+}
+
 OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                              ConsumerKind kind, SlotPolicy policy,
                              InitCategory cat, Variable* into) {
@@ -1509,7 +1622,21 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // #475 at a by-value parameter, #1013 at an aggregate element: a
     // DERIVED argument at a base-class slot narrows to its base
     // subobject FIRST, so the copy below sees a real `cls` object.
-    if (tr.slice_to_base) slice_to_base_subobject(raw, target, src);
+    // wave-d10 — unless the derived GLVALUE selects a constructor that
+    // takes it as what it is (`B(const D&)`, `template<class T> B(T&&)`
+    // with T = D&, [over.ics.rank]/4.4): the slice would hand the pick
+    // a `B` and only the copy constructor could bind it (`B a = d;`,
+    // `take(d)`). The rows below construct from the unsliced glvalue
+    // (the by-address row's derived glvalue, the shortcut's derived
+    // source) with that same pick.
+    const bool keep_derived =
+        tr.slice_to_base
+        && derived_glvalue_selects_other_ctor(*raw, target, src,
+                                              peeled_ref_t, cat, copy_init,
+                                              const_xvalue_cat);
+    if (tr.slice_to_base && !keep_derived) {
+        slice_to_base_subobject(raw, target, src);
+    }
     // #1050 B5 — `ElidedInto` with a NAMED slot: the prvalue's result
     // object IS `into`'s object ([dcl.init]/16.6.1, #662). Retarget the
     // slot the prvalue computes in — a `Construct`, a `Materialize`, an
@@ -1633,20 +1760,47 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         // of a by-value class holds (#1370: `Declined`, the node is the
         // value). A prvalue (elided) and an alias image (always the
         // copy) keep the shortcut.
-        if (callable_select::class_declares_ctor_template(cls)) {
+        //
+        // wave-d10 — and from an object of a DERIVED class (`B b =
+        // mk();` for `D mk()`, a glvalue the slice above could not
+        // narrow): the pick is asked with the derived argument
+        // (`pick_copy_or_move_ctor`'s derived leg), so `template<class
+        // T> B(T&&)` (T = D) or a `B(D&&)` beats the copy / move
+        // constructor's derived-to-base Conversion; a derived PRVALUE is
+        // materialised first ([conv.rval]), as the by-address row below
+        // does. A pick that is the class's own copy / move keeps the
+        // shortcut.
+        {
             TypePtr rt = raw->type;
             if (rt && rt->kind == TypeKind::Reference) rt = rt->pointee;
             const ArgShape shape0 = classify_arg(*raw);
-            if (rt && rt->kind == TypeKind::Struct && rt->class_def == cls
-                && shape0 == ArgShape::Glvalue) {
-                Function* pick = pick_copy_or_move_ctor(
-                    *raw, target, src, static_cast<int>(shape0),
+            const bool own_glvalue =
+                rt && rt->kind == TypeKind::Struct && rt->class_def == cls
+                && shape0 == ArgShape::Glvalue
+                && callable_select::class_declares_ctor_template(cls);
+            const bool derived_src =
+                rt && rt->kind == TypeKind::Struct && rt->class_def
+                && rt->class_def != cls
+                && (shape0 == ArgShape::Glvalue
+                    || shape0 == ArgShape::Prvalue)
+                && callable_select::class_is_base_of(cls, rt->class_def);
+            Function* pick = nullptr;
+            if (own_glvalue || derived_src) {
+                pick = pick_copy_or_move_ctor(
+                    *raw, target, src,
+                    static_cast<int>(ArgShape::Glvalue),
                     /*peeled_ref_t=*/nullptr, cat, copy_init,
                     const_xvalue_cat);
-                if (pick && pick->is_template_instance
-                    && !callable_select::is_deleted_function(pick)) {
+            }
+            if (pick && !ctor_is_own_copy_or_move(pick, cls)
+                && !callable_select::is_deleted_function(pick)) {
+                if (shape0 == ArgShape::Prvalue) {
+                    raw = make_materialize(std::move(raw), rt, src);
+                }
+                {
                     IrNodePtr built = copy_or_move_into_slot(
-                        raw, target, src, static_cast<int>(shape0),
+                        raw, target, src,
+                        static_cast<int>(ArgShape::Glvalue),
                         /*reg=*/false, tr.what, /*peeled_ref_t=*/nullptr,
                         cat, /*into=*/nullptr, report_deleted, copy_init,
                         const_xvalue_cat);
@@ -2189,6 +2343,54 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
             src, module_->types.reference_to(param_t, RefKind::RValue),
             mproof);
     }
+    // wave-d10 — the source as the DERIVED class it is (`mk()` for `D
+    // mk()`, a derived glvalue the slice could not narrow), category
+    // kept: what the full overload resolution below is asked with.
+    TypePtr derived_probe = nullptr;
+    if (probe && !force_copy) {
+        TypePtr pc = probe->kind == TypeKind::Reference ? probe->pointee
+                                                         : probe;
+        TypePtr ac = arg.type && arg.type->kind == TypeKind::Reference
+                         ? arg.type->pointee
+                         : arg.type;
+        TypePtr dc = nullptr;
+        if (pc && pc->kind == TypeKind::Struct && pc->class_def
+            && pc->class_def != cls) {
+            dc = pc;
+        } else if (ac && ac->kind == TypeKind::Struct && ac->class_def
+                   && ac->class_def != cls) {
+            dc = ac;
+        }
+        // wave-d10 r2 — "derived" is the source's STATIC type, which the
+        // IR type above is not where a cast decided it: an upcast to a
+        // base reference lowers to the derived object itself
+        // (`static_cast<B&>(d)` is `(VarRef d)` typed `D`), and a
+        // source whose static type is `B` selects `B`'s own copy / move
+        // constructor whatever object it names. An explicit cast at the
+        // top of the source (`source_cast_class`) is the static type;
+        // so is a forwarded reference the funnel peeled off the node.
+        TypePtr cast_t = nullptr;
+        if (source_cast_class(src, cast_t, 0)) {
+            dc = cast_t && cast_t->class_def != cls ? cast_t : nullptr;
+        } else if (dc && peeled_ref_t
+                   && peeled_ref_t->kind == TypeKind::Reference
+                   && peeled_ref_t->pointee
+                   && peeled_ref_t->pointee->kind == TypeKind::Struct
+                   && peeled_ref_t->pointee->class_def
+                   && peeled_ref_t->pointee->class_def != dc->class_def) {
+            dc = peeled_ref_t->pointee->class_def != cls
+                     ? peeled_ref_t->pointee
+                     : nullptr;
+        }
+        if (dc && callable_select::class_is_base_of(cls, dc->class_def)) {
+            derived_probe =
+                probe->kind == TypeKind::Reference
+                    ? module_->types.reference_to(
+                          dc, probe->ref_is_rvalue ? RefKind::RValue
+                                                   : RefKind::LValue)
+                    : dc;
+        }
+    }
     // #1050 B4 (round 3) — the probe may still spell a DERIVED class
     // (a derived glvalue the slice could not narrow): re-express it
     // over the slot's own class, category kept, so `cls`'s copy/move
@@ -2267,6 +2469,55 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
         holder.children.push_back(deep_copy(src));
         ctor = prefer_self_ctor_template(cls, ctor, src, cat, holder, src,
                                          /*allow_explicit=*/false);
+    }
+    // wave-d10 — and from an object of a DERIVED class it is overload
+    // resolution with that argument, not with its base subobject
+    // ([dcl.init.general]/16.6.2 names both; [over.ics.rank]/4.4): a
+    // constructor taking the derived class itself (`B(D&&)`, `B(const
+    // D&)`) binds it by identity and beats the copy / move constructor's
+    // derived-to-base Conversion, and so does a constructor template
+    // deducing it (`template<class T> B(T&&)`, T = D). Only the copy /
+    // move pick above was ever asked, re-expressed over `cls`, so `B b =
+    // mk();` ran `B(B&&)` where `B b{mk()}` ran the better one. Taken
+    // only when the answer is a constructor of a class between the two
+    // (or the derived class) or a template instance: anything else
+    // stays the copy / move pick.
+    if (derived_probe && !explicit_excluded) {
+        TypePtr dc = derived_probe->kind == TypeKind::Reference
+                         ? derived_probe->pointee
+                         : derived_probe;
+        Function* dp =
+            pick_constructor(cls, std::vector<TypePtr>{derived_probe});
+        if (dp && dp != ctor && !dp->is_template_instance
+            && !(copy_init && dp->is_explicit) && dp->params.size() > 1
+            && dp->params[1] && dp->params[1]->type) {
+            TypePtr q = dp->params[1]->type;
+            if (q->kind == TypeKind::Reference) q = q->pointee;
+            if (q && q->kind == TypeKind::Struct && q->class_def
+                && q->class_def != cls
+                && (q->class_def == dc->class_def
+                    || callable_select::class_is_base_of(q->class_def,
+                                                         dc->class_def))) {
+                ctor = dp;
+            }
+        }
+        if (callable_select::class_declares_ctor_template(cls)) {
+            Node holder;
+            holder.kind = NodeKind::ArgList;
+            holder.start_loc = src.start_loc;
+            holder.end_loc = src.end_loc;
+            holder.children.push_back(deep_copy(src));
+            if (ctor) {
+                ctor = prefer_better_ctor_template(
+                    cls, ctor, std::vector<TypePtr>{derived_probe},
+                    /*arg_is_null=*/nullptr, holder, src,
+                    /*allow_explicit=*/!copy_init);
+            } else {
+                ctor = derived_ctor_template_over_implicit(
+                    cls, dc->class_def, holder, src, cat,
+                    /*allow_explicit=*/!copy_init);
+            }
+        }
     }
     return ctor;
 }

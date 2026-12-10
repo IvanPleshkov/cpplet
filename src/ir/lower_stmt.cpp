@@ -6080,7 +6080,16 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // subobject so the local holds a real `B`, not a `D`
             // Value relabelled `B`. Reference locals bind the whole
             // object and are remapped at access time instead.
-            if (!is_ref) {
+            // wave-d10 — unless the derived glvalue selects a constructor
+            // taking it as what it is (`B(const D&)`, a template): the
+            // funnel below constructs from it unsliced.
+            if (!is_ref
+                && !(init
+                     && derived_glvalue_selects_other_ctor(
+                         *init, v_ptr->type, *n.children[2],
+                         /*peeled_ref_t=*/nullptr, InitCategory::AsWritten,
+                         /*copy_init=*/vd_ctx == ConvInit::Copy,
+                         /*const_xvalue_cat=*/false))) {
                 slice_to_base_subobject(init, v_ptr->type, n);
             }
             // #1050 B5 — the declared object goes through THE funnel.

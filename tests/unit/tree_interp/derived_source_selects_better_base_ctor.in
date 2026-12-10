@@ -1,0 +1,201 @@
+// wave-d10 F6 — initialising a base-class object from an object of a
+// derived class is overload resolution over the base's constructors with
+// the DERIVED argument ([dcl.init.general]/16.6.2, [over.match.ctor]):
+// a constructor taking the derived class itself (`B(const D&)`,
+// `B(D&&)`) or a constructor template deducing it (`template<class T>
+// B(T&&)`, T = D / D&) binds it by identity and beats the copy / move
+// constructor's derived-to-base Conversion ([over.ics.rank]/4.4) — in
+// copy-initialisation, at a by-value parameter and in a return, from a
+// prvalue and from an lvalue, whether the base is passed by address or
+// trivially copyable. A guarded template, an explicit converting
+// constructor under copy-initialisation and a class with only its copy
+// constructor keep the copy. So does every source whose STATIC type is
+// the base, whatever object it names: an upcast to a base reference
+// (`static_cast<B&>(d)`, `(B&)d`, `static_cast<B&&>(d)`) — which the IR
+// lowers to the derived object itself — in each route, a base reference
+// variable, a base-returning call, `*` of a base pointer; a cast to an
+// intermediate class selects that class's constructor.
+#include <type_traits>
+#include <utility>
+struct D;
+struct B {
+    int v = 0, how = 0;
+    B() = default;
+    B(const B& o) : v(o.v), how(1) {}
+    B(B&& o) : v(o.v), how(2) {}
+    B(const D&);
+    B(D&&);
+};
+struct D : B { int w = 9; };
+B::B(const D& d) : v(d.w), how(3) {}
+B::B(D&& d) : v(d.w), how(4) {}
+D mk() { D d; d.w = 11; return d; }
+int take(B b) { return b.how; }
+bool t1() { return true; }
+B retd() { D d; return d; }
+
+struct BT {                      // passed by address, a forwarding template
+    int how = 0;
+    BT() = default;
+    BT(const BT&) : how(1) {}
+    BT(BT&&) : how(2) {}
+    template <class T> BT(T&&) : how(5) {}
+};
+struct DT : BT {};
+DT mkt() { return DT(); }
+int taket(BT b) { return b.how; }
+
+struct BV {                      // trivially copyable, a forwarding template
+    int v, how = 0;
+    BV(int x) : v(x) {}
+    template <class T> BV(T&& t) : v(t.v + 100), how(5) {}
+};
+struct DV : BV { DV(int x) : BV(x) {} };
+DV mkv(int x) { return DV(x); }
+int takev(BV b) { return b.v; }
+
+struct G {                       // the template refuses a derived source
+    int how = 0;
+    G() = default;
+    G(const G&) : how(1) {}
+    template <class T,
+              std::enable_if_t<!std::is_base_of_v<G, std::decay_t<T>>, int> = 0>
+    G(T&&) : how(5) {}
+};
+struct GD : G {};
+struct C { int how = 0; C() = default; C(const C&) : how(1) {} };
+struct CD : C {};
+struct E;
+struct EB {
+    int how = 0;
+    EB() = default;
+    EB(const EB&) : how(1) {}
+    explicit EB(const E&);
+};
+struct E : EB {};
+EB::EB(const E&) : how(3) {}
+struct P { int v = 1; };
+struct PD : P { int w = 2; };
+
+struct Agg { B b; int k; };
+B ret_up(D& x) { return static_cast<B&>(x); }
+B& as_base(D& x) { return x; }
+struct TD;
+struct TB {                      // trivially copyable, `TB(const TD&)`
+    int v, how = 0;
+    TB(int x) : v(x) {}
+    TB(const TD&);
+};
+struct TD : TB { TD() : TB(7) {} };
+TB::TB(const TD&) : v(0), how(3) {}
+struct MD;
+struct MB {
+    int how = 0;
+    MB() = default;
+    MB(const MB&) : how(1) {}
+    MB(const MD&) : how(3) {}
+};
+struct MM : MB {};
+struct MD : MM {};
+
+int main() {
+    D d;
+    d.w = 10;
+    B a = d;
+    if (a.how != 3 || a.v != 10) return 50;
+    B b = mk();
+    if (b.how != 4 || b.v != 11) return 51;
+    B c{mk()};
+    if (c.how != 4) return 52;
+    if (take(d) != 3) return 53;
+    if (take(mk()) != 4) return 54;
+    const D cd;
+    B f = cd;
+    if (f.how != 3) return 55;
+    if (retd().how != 4) return 56;
+    B g = static_cast<B>(mk());
+    if (g.how != 4) return 57;
+
+    DT dt;
+    BT ta = dt;
+    if (ta.how != 5) return 58;
+    BT tb = mkt();
+    if (tb.how != 5) return 59;
+    if (taket(dt) != 5 || taket(mkt()) != 5) return 60;
+
+    DV dv(1);
+    BV va = dv;
+    if (va.how != 5 || va.v != 101) return 61;
+    BV vb = mkv(2);
+    if (vb.how != 5 || vb.v != 102) return 62;
+    if (takev(mkv(3)) != 103 || takev(dv) != 101) return 63;
+    BV vc = static_cast<BV>(mkv(4));
+    if (vc.v != 104) return 64;
+    const DV cdv(5);
+    BV vf = cdv;
+    if (vf.how != 5) return 65;
+
+    GD gd;
+    G g1 = gd;                   // the guard removes the template
+    if (g1.how != 1) return 66;
+    CD ccd;
+    C c1 = ccd;                  // only the copy constructor
+    if (c1.how != 1) return 67;
+    E e;
+    EB e1 = e;                   // explicit: no candidate in copy-init
+    if (e1.how != 1) return 68;
+    EB e2(e);                    // a candidate in direct-init
+    if (e2.how != 3) return 69;
+    PD pd;
+    P p1 = pd;                   // the plain slice
+    if (p1.v != 1) return 70;
+
+    // the static type is the base: its own copy / move constructor
+    B u1 = static_cast<B&>(d);
+    if (u1.how != 1) return 71;
+    B u2 = (B&)d;
+    if (u2.how != 1) return 72;
+    B u3 = static_cast<B&&>(d);
+    if (u3.how != 2) return 73;
+    B u4 = static_cast<const B&>(d);
+    if (u4.how != 1) return 74;
+    if (take(static_cast<B&>(d)) != 1) return 75;
+    auto lam = [b = static_cast<B&>(d)] { return b.how; };
+    if (lam() != 1) return 76;
+    try {
+        throw static_cast<B&>(d);
+    } catch (B caught) {
+        if (caught.how != 1) return 77;
+    }
+    Agg agg{static_cast<B&>(d), 1};
+    if (agg.b.how != 1) return 78;
+    B arr[1] = {static_cast<B&>(d)};
+    if (arr[0].how != 1) return 79;
+    if (ret_up(d).how != 1) return 80;
+    B u5 = t1() ? static_cast<B&>(d) : a;
+    if (u5.how != 1) return 81;
+    B u6 = (0, static_cast<B&>(d));
+    if (u6.how != 1) return 82;
+    B u7 = *static_cast<B*>(&d);
+    if (u7.how != 1) return 83;
+    B u8 = std::move(static_cast<B&>(d));
+    if (u8.how != 2) return 84;
+    B& rb = d;
+    B u9 = rb;
+    if (u9.how != 1) return 85;
+    B u10 = as_base(d);
+    if (u10.how != 1) return 86;
+    B u11{static_cast<B&>(d)};
+    if (u11.how != 1) return 87;
+    TD td;
+    TB tb1 = static_cast<TB&>(td);   // the implicit copy
+    if (tb1.how != 0 || tb1.v != 7) return 88;
+    TB tb2 = td;                     // `TB(const TD&)`
+    if (tb2.how != 3) return 89;
+    MD md;
+    MB mb1 = static_cast<MM&>(md);   // an `MM`: the copy
+    if (mb1.how != 1) return 90;
+    MB mb2 = static_cast<MD&>(static_cast<MM&>(md));
+    if (mb2.how != 3) return 91;
+    return 42;
+}
