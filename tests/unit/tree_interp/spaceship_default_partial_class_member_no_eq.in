@@ -1,0 +1,39 @@
+// #1678 rework — a defaulted `<=>` whose category is partial (a floating
+// member) over a CLASS member that has `<=>` but no `==`: the class
+// member is compared through its own `<=>` only. The NaN test (`!=`) is
+// for floating builtin members alone; spelled for every member it was a
+// built-in `!=` on a struct and trapped "integer operation on an operand
+// with no integer type" whenever the two class members were equivalent.
+#include <compare>
+struct M { int x; int junk; std::strong_ordering operator<=>(const M& o) const { return x <=> o.x; } };
+struct E { double d; M m; int k; auto operator<=>(const E&) const = default; };
+struct N { int x; auto operator<=>(const N& o) const { return x <=> o.x; } };
+struct F { float f; N n; auto operator<=>(const F&) const = default; };
+struct G { N n; double d; auto operator<=>(const G&) const = default; };
+
+int main() {
+  E a{1.0, {1, 5}, 1}, b{1.0, {1, 6}, 2};
+  if (!(a <= b)) return 50;
+  if (!(a < b)) return 51;
+  if (a >= b) return 52;
+  if (!((a <=> b) < 0)) return 53;
+  E c{1.0, {1, 5}, 2}, d{1.0, {1, 6}, 2};
+  if (!(c <= d)) return 54;
+  if (!(c >= d)) return 55;
+  if (!((c <=> d) == 0)) return 56;
+
+  F p{1.0f, {1}}, q{1.0f, {1}};
+  if (!(p <= q)) return 57;
+  if ((p <=> q) != 0) return 58;
+
+  double nan = __builtin_nan("");
+  F r{static_cast<float>(nan), {1}}, s{1.0f, {1}};
+  if (r <= s) return 59;
+  if ((r <=> s) != std::partial_ordering::unordered) return 60;
+  G u{{1}, nan}, v{{1}, 1.0};
+  if (u >= v) return 61;
+  if ((u <=> v) != std::partial_ordering::unordered) return 62;
+  G w{{1}, 2.0}, x{{2}, nan};
+  if (!(w < x)) return 63;
+  return 42;
+}
