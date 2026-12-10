@@ -21300,6 +21300,22 @@ bool probe_construct(const Node& target_type,
             const Node* src = unwrap_type_for_probe(arg_types[i]);
             const Node* dst = unwrap_type_for_probe(pt);
             if (!src || !dst) { all_ok = false; break; }
+            // #3014 — the rank below reads both sides unwrapped (`B&` as
+            // `B`), so it cannot see [dcl.init.ref]/5.2: a parameter of
+            // non-const lvalue reference type (`B&`, written so) binds
+            // only a non-const lvalue — never the `const B&` or the
+            // rvalue `B` a probe argument denotes. `N(B&)` was viable for
+            // `is_constructible_v<N, const B&>`.
+            {
+                const ProbeRefShape p = probe_ref_shape(*pt);
+                if (p.is_ref && !p.is_rvalue_ref && !p.is_const) {
+                    const ProbeRefShape a = probe_ref_shape(*arg_types[i]);
+                    if (!a.is_ref || a.is_rvalue_ref || a.is_const) {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
             int r = conversion_rank(*src, *dst, st, scope,
                                      ctor->owning_scope,
                                      /*allow_udc=*/false,

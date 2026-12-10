@@ -1,0 +1,53 @@
+// #3014 — a constructor whose parameter is a non-const lvalue reference
+// (`N(B&)`) binds only a non-const lvalue ([dcl.init.ref]/5.2), so it
+// is no candidate for a `const B&` or an rvalue `B`; and [dcl.ref]/1: a
+// cv-qualifier applied to a reference type through a template type
+// argument is ignored, so `const T&` with T = `B&` is `B&` — a
+// constructor `W(const T&)` of `W<B&>` takes a `B&` and refuses a
+// `const B`, and `id<int&>(i) = 4` assigns `i` through its `const T&`
+// parameter.
+struct B { int v; };
+struct D : B {};
+struct N { N(B&) {} };
+struct V { V(volatile B&) {} };
+template <class T> struct T2 { T2(T&) {} };
+template <class T> struct W {
+  T r;
+  W(const T& x) : r(x) {}
+};
+template <class... Ts> struct P {
+  P(const Ts&...) {}
+};
+template <class T> T& id(const T& x) { return x; }
+template <class T> struct Holder { using type = const T; };
+
+int main() {
+  if (__is_constructible(N, const B&)) return 50;
+  if (__is_constructible(N, B)) return 51;
+  if (__is_constructible(N, B&&)) return 52;
+  if (!__is_constructible(N, B&)) return 53;
+  if (!__is_constructible(N, D&)) return 54;
+  if (__is_constructible(V, const B&)) return 55;
+  if (!__is_constructible(V, B&)) return 56;
+  if (__is_constructible(T2<B>, const B&)) return 57;
+  if (!__is_constructible(T2<const B>, const B&)) return 58;
+  if (__is_constructible(W<B&>, const B&)) return 59;
+  if (!__is_constructible(W<B&>, B&)) return 60;
+  if (__is_constructible(P<B&>, const B&)) return 61;
+  if (!__is_constructible(P<B&>, B&)) return 62;
+  if (!__is_constructible(W<const B&>, const B&)) return 63;
+  if (!__is_constructible(W<B>, const B&)) return 64;
+  B b{1};
+  W<B&> w(b);
+  w.r.v = 7;
+  if (b.v != 7) return 65;
+  N n(b);
+  (void)n;
+  int i = 3;
+  id<int&>(i) = 4;
+  if (i != 4) return 66;
+  typename Holder<int&>::type ri = i;
+  ri = 9;
+  if (i != 9) return 67;
+  return 42;
+}

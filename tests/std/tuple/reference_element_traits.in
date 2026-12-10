@@ -1,0 +1,20 @@
+// #3014 — a tuple of a reference element is constructible exactly from
+// what the reference binds ([tuple.cnstr], [dcl.ref]/1): `const Types&`
+// with an element `B&` is `B&`, so `tuple<B&>` takes a `B&` and refuses a
+// `const B&`.
+#include <tuple>
+#include <type_traits>
+struct B { int v; };
+int main() {
+  if (std::is_constructible_v<std::tuple<B&>, const B&>) return 50;
+  if (!std::is_constructible_v<std::tuple<B&>, B&>) return 51;
+  if (!std::is_constructible_v<std::tuple<const B&>, const B&>) return 52;
+  if (!std::is_constructible_v<std::tuple<const B&>, B&>) return 53;
+  if (std::is_constructible_v<std::tuple<B&, int>, const B&, int>) return 54;
+  if (!std::is_constructible_v<std::tuple<B&, int>, B&, int>) return 55;
+  B b{1};
+  std::tuple<B&> t(b);
+  std::get<0>(t).v = 42;
+  if (b.v != 42) return 56;
+  return 42;
+}
