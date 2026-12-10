@@ -1,0 +1,98 @@
+// The converting constructor of variant direct-non-list-initialises the
+// alternative it selects from std::forward<T>(t) ([variant.ctor]/15):
+// `std::variant<int, B> v(b);` runs `B(const B&)`, never `B::operator=`.
+// cpplet's variant keeps every alternative resident, and its converting
+// constructor used to ASSIGN into the selected slot — from a source of
+// another type it even built a temporary T_j and move-assigned it.
+// Constructing over the resident default T_j must END it first, or one C
+// is never destroyed: `live` (constructions minus destructions) is
+// checked from 64 on, as is a construction that throws.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+#include <variant>
+#include <utility>
+
+int copies = 0, moves = 0, copy_assigns = 0, move_assigns = 0, from_src = 0;
+int live = 0;
+bool boom = false;
+
+struct Src { int v; };
+
+struct C {
+    int v;
+    C() : v(-1) { ++live; }
+    C(int x) : v(x) { ++live; }
+    C(Src s) : v(s.v * 2) { ++from_src; ++live; }
+    C(const C& o) : v(o.v) { if (boom) throw 1; ++copies; ++live; }
+    C(C&& o) : v(o.v + 1) { ++moves; ++live; }
+    ~C() { --live; }
+    C& operator=(const C& o) { v = o.v; ++copy_assigns; return *this; }
+    C& operator=(C&& o) { v = o.v + 10; ++move_assigns; return *this; }
+};
+
+void zero() { copies = moves = copy_assigns = move_assigns = from_src = 0; }
+bool counts(int c, int m, int ca, int ma, int fs) {
+    return copies == c && moves == m && copy_assigns == ca
+        && move_assigns == ma && from_src == fs;
+}
+
+int main() {
+    C c(5);
+
+    // From an lvalue of the alternative: copy-constructed.
+    { zero(); std::variant<long, C> v(c);
+      if (!counts(1, 0, 0, 0, 0)) return 50;
+      if (v.index() != 1 || std::get<1>(v).v != 5) return 51; }
+
+    // From an xvalue: move-constructed.
+    { zero(); std::variant<long, C> v(std::move(c));
+      if (!counts(0, 1, 0, 0, 0)) return 52;
+      if (std::get<C>(v).v != 6) return 53; }
+
+    // From a const lvalue: copy-constructed.
+    { const C cc(9); zero(); std::variant<long, C> v(cc);
+      if (!counts(1, 0, 0, 0, 0)) return 54;
+      if (std::get<C>(v).v != 9) return 55; }
+
+    // From another type: T_j built directly from it, no temporary moved.
+    { zero(); std::variant<long, C> v(Src{4});
+      if (!counts(0, 0, 0, 0, 1)) return 56;
+      if (v.index() != 1 || std::get<C>(v).v != 8) return 57; }
+
+    // A scalar alternative is selected and holds the value.
+    { zero(); std::variant<long, C> v(7L);
+      if (!counts(0, 0, 0, 0, 0)) return 58;
+      if (v.index() != 0 || std::get<0>(v) != 7) return 59; }
+
+    // Copy-initialisation takes the same constructor.
+    { zero(); std::variant<long, C> v = c;
+      if (!counts(1, 0, 0, 0, 0)) return 60;
+      if (std::get<C>(v).v != 5) return 61; }
+
+    // Assigning the held alternative still assigns.
+    { std::variant<long, C> v(c); zero(); v = c;
+      if (!counts(0, 0, 1, 0, 0)) return 62;
+      if (std::get<C>(v).v != 5) return 63; }
+
+    // Every C built is destroyed exactly once; `c` is the one alive here.
+    if (live != 1) return 64;
+    { std::variant<long, C> v(c); }
+    if (live != 1) return 65;
+    { std::variant<long, C> v(C(3)); }
+    if (live != 1) return 66;
+    { std::variant<long, C> v(Src{2}); }
+    if (live != 1) return 67;
+    { std::variant<long, C> v(7L); }
+    if (live != 1) return 68;
+
+    // A construction that throws propagates, and destroys nothing twice.
+    { boom = true;
+      bool caught = false;
+      try { std::variant<long, C> v(c); } catch (int) { caught = true; }
+      boom = false;
+      if (!caught) return 69; }
+    if (live != 1) return 70;
+
+    return 42;
+}

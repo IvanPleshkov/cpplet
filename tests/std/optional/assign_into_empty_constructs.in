@@ -1,0 +1,130 @@
+// Assigning a value to an EMPTY optional constructs it in place
+// ([optional.assign]/19, and the table of /4 for optional-to-optional
+// assignment): `std::optional<B> o; o = b;` runs `B(const B&)`, never
+// `B::operator=` on the resident slot. cpplet's optional keeps `T
+// storage_` alive while disengaged, and its assignments used to assign
+// into it unconditionally — the copy/move assignment of an optional even
+// assigned a DISENGAGED source's resident value. Constructing over that
+// resident T must END it first, or one C is never destroyed: `live`
+// (constructions minus destructions) is checked from 79 on, as is a
+// construction that throws (*this stays disengaged, nothing is
+// destroyed twice).
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+#include <optional>
+#include <utility>
+
+int copies = 0, moves = 0, copy_assigns = 0, move_assigns = 0;
+int live = 0;
+bool boom = false;
+
+struct C {
+    int v;
+    C() : v(-1) { ++live; }
+    C(int x) : v(x) { ++live; }
+    C(const C& o) : v(o.v) { if (boom) throw 1; ++copies; ++live; }
+    C(C&& o) : v(o.v + 1) { ++moves; ++live; }
+    ~C() { --live; }
+    C& operator=(const C& o) { v = o.v; ++copy_assigns; return *this; }
+    C& operator=(C&& o) { v = o.v + 10; ++move_assigns; return *this; }
+};
+
+void zero() { copies = moves = copy_assigns = move_assigns = 0; }
+bool counts(int c, int m, int ca, int ma) {
+    return copies == c && moves == m && copy_assigns == ca && move_assigns == ma;
+}
+
+int main() {
+    C c(5);
+
+    // empty = lvalue: copy-constructed.
+    { std::optional<C> o; zero(); o = c;
+      if (!counts(1, 0, 0, 0)) return 50;
+      if (!o.has_value() || o->v != 5) return 51; }
+
+    // empty = xvalue: move-constructed.
+    { std::optional<C> o; zero(); o = std::move(c);
+      if (!counts(0, 1, 0, 0)) return 52;
+      if (o->v != 6) return 53; }
+
+    // engaged = lvalue / xvalue: assigned.
+    { std::optional<C> o(C(1)); zero(); o = c;
+      if (!counts(0, 0, 1, 0)) return 54;
+      if (o->v != 5) return 55;
+      o = std::move(c);
+      if (!counts(0, 0, 1, 1)) return 56;
+      if (o->v != 15) return 57; }
+
+    // empty = engaged optional: copy- / move-constructed.
+    { std::optional<C> src(C(7)); std::optional<C> o; zero(); o = src;
+      if (!counts(1, 0, 0, 0)) return 58;
+      if (!o.has_value() || o->v != 8) return 59;
+      std::optional<C> p; p = std::move(src);
+      if (!counts(1, 1, 0, 0)) return 60;
+      if (!p.has_value() || p->v != 9) return 61; }
+
+    // engaged = engaged optional: assigned.
+    { std::optional<C> src(C(7)); std::optional<C> o(C(1)); zero(); o = src;
+      if (!counts(0, 0, 1, 0)) return 62;
+      if (o->v != 8) return 63;
+      o = std::move(src);
+      if (!counts(0, 0, 1, 1)) return 64;
+      if (o->v != 18) return 65; }
+
+    // engaged = empty optional: disengages, nothing is assigned or built.
+    { std::optional<C> src; std::optional<C> o(C(1)); zero(); o = src;
+      if (!counts(0, 0, 0, 0)) return 66;
+      if (o.has_value()) return 67;
+      std::optional<C> p(C(2)); zero(); p = std::move(src);
+      if (!counts(0, 0, 0, 0)) return 68;
+      if (p.has_value()) return 69; }
+
+    // empty = empty optional: nothing happens.
+    { std::optional<C> src; std::optional<C> o; zero(); o = src;
+      if (!counts(0, 0, 0, 0)) return 70;
+      if (o.has_value()) return 71; }
+
+    // reset, then assign: constructed again, and reads back.
+    { std::optional<C> o(C(1)); o.reset(); zero(); o = c;
+      if (!counts(1, 0, 0, 0)) return 72;
+      if (o->v != 5) return 73;
+      o = std::nullopt; zero(); o = C(30);
+      if (!counts(0, 1, 0, 0)) return 74;
+      if (o->v != 31) return 75; }
+
+    // scalar payload still works both ways.
+    { std::optional<int> n; n = 3; if (*n != 3) return 76;
+      n = 4; if (*n != 4) return 77;
+      std::optional<int> m; m = n; if (!m || *m != 4) return 78; }
+
+    // Every C built is destroyed exactly once; `c` is the one alive here.
+    if (live != 1) return 79;
+    { std::optional<C> o; o = c; }
+    if (live != 1) return 80;
+    { std::optional<C> o; o = std::move(c); }
+    if (live != 1) return 81;
+    { std::optional<C> o(c); o.reset(); o = c; }
+    if (live != 1) return 82;
+    { std::optional<C> o(c); o = std::nullopt; o = C(3); }
+    if (live != 1) return 83;
+    { std::optional<C> a(c); std::optional<C> o; o = a; }
+    if (live != 1) return 84;
+    { std::optional<C> a(c); std::optional<C> o; o = std::move(a); }
+    if (live != 1) return 85;
+    { std::optional<C> a; std::optional<C> o(c); o = a; o = a; }
+    if (live != 1) return 86;
+
+    // A construction that throws leaves *this disengaged and usable.
+    { std::optional<C> o; boom = true;
+      bool caught = false;
+      try { o = c; } catch (int) { caught = true; }
+      boom = false;
+      if (!caught) return 87;
+      if (o.has_value()) return 88;
+      o = c;
+      if (!o.has_value() || o->v != c.v) return 89; }
+    if (live != 1) return 90;
+
+    return 42;
+}

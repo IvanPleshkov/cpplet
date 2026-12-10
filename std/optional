@@ -113,11 +113,19 @@ public:
     // is constrained on that, and its complement is the deleted
     // definition, so `o = p` with a non-copyable T selects a deleted
     // function rather than no copy assignment at all.
+    // [optional.assign]/4 (table): a held value is assigned only when both
+    // hold one; into a disengaged *this it is CONSTRUCTED, by
+    // __reconstruct() below (which first ends the resident T); from a
+    // disengaged `other` *this disengages, the held value's destructor
+    // deferred as reset() defers it.
     constexpr optional& operator=(const optional& other)
         requires (is_copy_constructible_v<T> && is_copy_assignable_v<T>)
     {
+        if (other.has_value_) {
+            if (has_value_) storage_ = other.storage_;
+            else __reconstruct(other.storage_);
+        }
         has_value_ = other.has_value_;
-        storage_ = other.storage_;
         return *this;
     }
     constexpr optional& operator=(const optional&)
@@ -130,27 +138,34 @@ public:
         noexcept(is_nothrow_move_assignable_v<T> && is_nothrow_move_constructible_v<T>)
         requires (is_move_constructible_v<T> && is_move_assignable_v<T>)
     {
+        if (other.has_value_) {
+            if (has_value_) storage_ = static_cast<T&&>(other.storage_);
+            else __reconstruct(static_cast<T&&>(other.storage_));
+        }
         has_value_ = other.has_value_;
-        storage_ = static_cast<T&&>(other.storage_);
         return *this;
     }
     // [optional.assign]/18 — `operator=(U&&)` for U = const T& and U = T
     // (the concrete pair the constructors above keep, same workaround):
-    // constrained on T being constructible and assignable from U.
+    // constrained on T being constructible and assignable from U. /19:
+    // an engaged *this assigns v to its value; a disengaged one
+    // direct-initialises it from v — `o = b` into an empty `optional<B>`
+    // runs `B(const B&)`, never `B::operator=` on the resident slot.
     constexpr optional& operator=(const T& v)
         requires (is_constructible_v<T, const T&> && is_assignable_v<T&, const T&>)
     {
+        if (has_value_) storage_ = v;
+        else __reconstruct(v);
         has_value_ = true;
-        storage_ = v;
         return *this;
     }
-    // U = T moves v into the storage, which is always alive here (T is
-    // default-constructible in this implementation, see the header note).
+    // U = T moves v into the storage.
     constexpr optional& operator=(T&& v)
         requires (is_constructible_v<T, T> && is_assignable_v<T&, T>)
     {
+        if (has_value_) storage_ = static_cast<T&&>(v);
+        else __reconstruct(static_cast<T&&>(v));
         has_value_ = true;
-        storage_ = static_cast<T&&>(v);
         return *this;
     }
 
@@ -260,6 +275,34 @@ public:
     }
 
 private:
+    // The slot is alive whether or not *this is engaged (header note): it
+    // holds the default-constructed T, or the value reset() / `= nullopt`
+    // / a disengaging assignment left behind with its destructor
+    // deferred. Constructing a value into a disengaged *this therefore
+    // ENDS that resident T first, so every T this optional constructs is
+    // destroyed exactly once — a placement new over it alone loses that
+    // destructor (`std::optional<B> o; o = b;` left one B never
+    // destroyed). If the construction throws, a default T is put back,
+    // so the member destruction that ends *this still meets a live
+    // object, and *this stays disengaged. A T without a default
+    // constructor cannot be put back: that path terminates rather than
+    // let ~optional destroy a dead slot.
+    template<class... Args> constexpr void __reconstruct(Args&&... args) {
+        has_value_ = false;
+        storage_.~T();
+        try {
+            ::new ((void*)__builtin_addressof(storage_)) T(static_cast<Args&&>(args)...);
+        } catch (...) {
+            if constexpr (is_default_constructible_v<T>) {
+                ::new ((void*)__builtin_addressof(storage_)) T();
+                throw;
+            } else {
+                terminate();
+            }
+        }
+        has_value_ = true;
+    }
+
     bool has_value_;
     T storage_;
 };
