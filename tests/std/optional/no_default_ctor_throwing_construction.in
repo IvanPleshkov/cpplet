@@ -1,0 +1,96 @@
+// An optional whose T has no default constructor, when the construction
+// of its value throws, propagates the exception and is left disengaged
+// ([optional.assign]/19 for an assignment, [optional.assign] emplace).
+// cpplet's optional keeps `T storage_` alive while disengaged and ends
+// that resident T before constructing over it; with a default
+// constructor a throw puts a default T back, but without one there is
+// nothing to put back, and the first cut called terminate() on a valid
+// program. Such a T is now built first and moved in, so a throw leaves
+// the resident T untouched. A T that cannot be moved either still
+// constructs in place.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+#include <optional>
+#include <utility>
+
+int live = 0;
+bool boom = false;
+
+// No default constructor; copyable.
+struct ND {
+    int v;
+    explicit ND(int x) : v(x) { if (x < 0) throw 1; ++live; }
+    ND(const ND& o) : v(o.v) { if (boom) throw 2; ++live; }
+    ND& operator=(const ND& o) { v = o.v; return *this; }
+    ~ND() { --live; }
+};
+
+// No default constructor, and neither copyable nor movable.
+struct IM {
+    int v;
+    explicit IM(int x) : v(x) { ++live; }
+    IM(const IM&) = delete;
+    ~IM() { --live; }
+};
+
+int main() {
+    // Assigning into a reset optional whose copy throws.
+    {
+        ND n(1);
+        std::optional<ND> o(n);
+        o.reset();
+        int c = 0;
+        boom = true;
+        try { o = n; } catch (int e) { c = e; }
+        boom = false;
+        if (c != 2) return 50;
+        if (o.has_value()) return 51;
+        o = n;
+        if (!o.has_value() || o->v != 1) return 52;
+    }
+    if (live != 0) return 53;
+
+    // An engaged emplace whose construction throws.
+    {
+        std::optional<ND> o(ND(2));
+        int c = 0;
+        try { o.emplace(-1); } catch (int e) { c = e; }
+        if (c != 1) return 54;
+        if (o.has_value()) return 55;
+        o.emplace(4);
+        if (!o.has_value() || o->v != 4) return 56;
+    }
+    if (live != 0) return 57;
+
+    // Assignments that do not throw: values and the ctor/dtor balance.
+    {
+        ND n(5);
+        std::optional<ND> o(n);
+        o.reset();
+        o = n;
+        if (o->v != 5) return 58;
+        o = std::nullopt;
+        o = ND(6);
+        if (o->v != 6) return 59;
+        std::optional<ND> p(ND(7));
+        p.reset();
+        p = o;
+        if (!p.has_value() || p->v != 6) return 60;
+    }
+    if (live != 0) return 61;
+
+    // A T that cannot be moved: emplace constructs in place.
+    {
+        std::optional<IM> o(std::in_place, 8);
+        o.emplace(9);
+        if (o->v != 9) return 62;
+        o.reset();
+        o.emplace(10);
+        if (o->v != 10) return 63;
+        if (live != 1) return 64;
+    }
+    if (live != 0) return 65;
+
+    return 42;
+}

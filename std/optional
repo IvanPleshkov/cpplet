@@ -279,21 +279,42 @@ private:
     // first, so every T this optional constructs is destroyed exactly
     // once — a placement new over it alone loses that destructor
     // (`std::optional<B> o; o = b;` left one B never destroyed, wave d11
-    // RV-I). If the construction throws, a default T is put back,
-    // so the member destruction that ends *this still meets a live
-    // object, and *this stays disengaged. A T without a default
-    // constructor cannot be put back: that path terminates rather than
-    // let ~optional destroy a dead slot.
+    // RV-I). *this is disengaged first, so a construction that throws
+    // leaves it disengaged. What the slot holds after that throw:
+    //   - T has a default constructor: the resident T is ended before the
+    //     construction, and a default T is put back if it throws, so the
+    //     member destruction that ends *this still meets a live object.
+    //   - no default constructor, but a move constructor: nothing can be
+    //     put back, so the value is built FIRST, in a local; a throw there
+    //     leaves the resident T untouched (its destructor deferred, as
+    //     reset() defers it). Only then is the resident T ended and the
+    //     value moved in — one move g++ does not make, for this kind of T
+    //     only. A move that throws terminates.
+    //   - neither: constructed in place, and a throw terminates rather
+    //     than let ~optional destroy a dead slot.
     template<class... Args> constexpr void __reconstruct(Args&&... args) {
         has_value_ = false;
-        storage_.~T();
-        try {
-            ::new ((void*)__builtin_addressof(storage_)) T(static_cast<Args&&>(args)...);
-        } catch (...) {
-            if constexpr (is_default_constructible_v<T>) {
+        if constexpr (is_default_constructible_v<T>) {
+            storage_.~T();
+            try {
+                ::new ((void*)__builtin_addressof(storage_)) T(static_cast<Args&&>(args)...);
+            } catch (...) {
                 ::new ((void*)__builtin_addressof(storage_)) T();
                 throw;
-            } else {
+            }
+        } else if constexpr (is_move_constructible_v<T>) {
+            T __built(static_cast<Args&&>(args)...);
+            storage_.~T();
+            try {
+                ::new ((void*)__builtin_addressof(storage_)) T(static_cast<T&&>(__built));
+            } catch (...) {
+                terminate();
+            }
+        } else {
+            storage_.~T();
+            try {
+                ::new ((void*)__builtin_addressof(storage_)) T(static_cast<Args&&>(args)...);
+            } catch (...) {
                 terminate();
             }
         }
