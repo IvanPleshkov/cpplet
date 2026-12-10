@@ -728,8 +728,18 @@ IrNodePtr Lowerer::convert_argument_via_user_function(
         if (at && at->kind == TypeKind::Struct && at->class_def
             && (is_scalar_kind(dst)
                 || (class_conversion && at->class_def != dst->class_def))) {
+            // wave-d10 — a POINTER parameter's declared pointee cv picks
+            // between `operator const int*&()` and `operator int*&()`,
+            // one IR type (`pick_class_scalar_conversion`).
+            const Node* pointer_decl = nullptr;
+            if (dst->kind == TypeKind::Pointer && callee
+                && param_index < callee->params.size()
+                && callee->params[param_index]) {
+                pointer_decl = conversion_binding.parameter_type(
+                    *callee, *callee->params[param_index]);
+            }
             arg = apply_user_conversion(std::move(arg), dst, src,
-                                        ConvInit::Copy, nullptr, nullptr,
+                                        ConvInit::Copy, nullptr, pointer_decl,
                                         &converted_by);
             if (!arg) return arg;
         }

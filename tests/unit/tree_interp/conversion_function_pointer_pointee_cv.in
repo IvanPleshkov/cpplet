@@ -1,0 +1,75 @@
+// wave-d10 residue (conversion pointee cv): a conversion function's
+// declared POINTEE cv decides which one initialises a pointer or a
+// reference to a pointer. The IR type carries no cv, so
+// `operator const int*&()` and `operator int*&()` used to tie and the
+// first declared won: `int*& hp = h;` bound the `const int*` member
+// ([dcl.init.ref]/5.1.2 — `int*` is not reference-compatible with
+// `const int*`; [over.match.best]/2.2 — identity beats a qualification
+// conversion for `const int* p = v;`).
+int arr[4] = {10, 20, 30, 40};
+struct P { int x; };
+P pa{1}, pb{2};
+struct H {
+    int* p = arr + 3;
+    const int* cp = arr;
+    operator const int*&() { return cp; }
+    operator int*&() { return p; }
+};
+struct V {
+    operator const int*() { return arr; }
+    operator int*() { return arr + 2; }
+};
+struct K {
+    P* p = &pa;
+    const P* cp = &pb;
+    operator const P*&() { return cp; }
+    operator P*&() { return p; }
+};
+struct W {
+    int* q = arr + 1;
+    int** pp = &q;
+    const int** cpp = nullptr;
+    operator const int**&() { return cpp; }
+    operator int**&() { return pp; }
+};
+struct F {
+    int* p = arr + 3;
+    const int* cp = arr;
+    operator int*&() { return p; }
+    operator const int*&() { return cp; }
+};
+int pick_ref(int*& r) { return *r; }
+int pick_cref(const int*& r) { return *r; }
+int main() {
+    H h;
+    int*& hp = h;
+    if (*hp != 40) return 50;
+    const int*& hc = h;
+    if (*hc != 10) return 51;
+    int*& hp2(h);
+    if (*hp2 != 40) return 52;
+    V v;
+    int* vp = v;
+    if (*vp != 30) return 53;
+    const int* vc = v;
+    if (*vc != 10) return 54;
+    K k;
+    P*& kp = k;
+    if (kp->x != 1) return 55;
+    const P*& kc = k;
+    if (kc->x != 2) return 56;
+    W w;
+    int**& wp = w;
+    if (**wp != 20) return 57;
+    // Declaration order does not decide.
+    F f;
+    const int*& fc = f;
+    if (*fc != 10) return 58;
+    int*& fp = f;
+    if (*fp != 40) return 59;
+    // A reference parameter.
+    if (pick_ref(h) != 40) return 60;
+    if (pick_cref(h) != 10) return 61;
+    if (pick_ref(f) != 40) return 62;
+    return 42;
+}

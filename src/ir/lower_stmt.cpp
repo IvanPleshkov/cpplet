@@ -5609,11 +5609,15 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     it = it->pointee;
                 }
                 if (it->kind == TypeKind::Struct && it->class_def) {
-                    init = apply_user_conversion(std::move(init),
-                                                 v_ptr->type->pointee, n,
-                                                 vd_ctx,
-                                                 n.children[2].get(),
-                                                 /*dst_decl=*/nullptr);
+                    // wave-d10 — a POINTER referent's declared pointee
+                    // cv picks between `operator const int*&()` and
+                    // `operator int*&()`, one IR type
+                    // (`pick_class_scalar_conversion`).
+                    init = apply_user_conversion(
+                        std::move(init), v_ptr->type->pointee, n, vd_ctx,
+                        n.children[2].get(),
+                        /*dst_decl=*/v_ptr->type->pointee->kind
+                                == TypeKind::Pointer ? &n : nullptr);
                 }
             }
             // #649 — copy-init from a class PRVALUE of an unrelated

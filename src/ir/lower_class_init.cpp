@@ -3527,6 +3527,108 @@ bool Lowerer::same_declared_scalar(const Node& a, const Node& b) {
     return ea && ea == enum_named_by(b);
 }
 
+bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out) {
+    out.clear();
+    // The declared type down to the pointer: a declaration's type child,
+    // a reference, the pointer's OWN cv (top-level: no part of what it
+    // points to), parentheses and pinned alias names.
+    for (int hop = 0; n && n->kind != NodeKind::PointerType; ++hop) {
+        if (hop >= 16) return false;
+        switch (n->kind) {
+            case NodeKind::VarDecl:
+            case NodeKind::ParamDecl:
+            case NodeKind::ReferenceType:
+            case NodeKind::ParenExpr:
+                n = n->children.empty() ? nullptr : n->children[0].get();
+                continue;
+            case NodeKind::QualifiedType:
+                n = n->children.empty() ? nullptr : n->children.back().get();
+                continue;
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName: {
+                const Declaration* d = n->resolved_decl;
+                if (!d && n->kind == NodeKind::QualifiedName
+                    && !n->children.empty() && n->children.back()) {
+                    d = n->children.back()->resolved_decl;
+                }
+                const Node* ad = d ? d->ast_node : nullptr;
+                if (ad && ad->children.size() >= 2
+                    && ad->kind == NodeKind::UsingAliasDecl) {
+                    n = ad->children[1].get();
+                    continue;
+                }
+                if (ad && ad->children.size() >= 2
+                    && ad->kind == NodeKind::TypedefDecl) {
+                    n = ad->children[0].get();
+                    continue;
+                }
+                return false;
+            }
+            default:
+                return false;
+        }
+    }
+    if (!n) return false;
+    // A resolver-pinned alias name's target, or null.
+    auto alias_target = [](const Node* t) -> const Node* {
+        if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName) {
+            return nullptr;
+        }
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+            && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        const Node* ad = d ? d->ast_node : nullptr;
+        if (ad && ad->children.size() >= 2
+            && ad->kind == NodeKind::UsingAliasDecl) {
+            return ad->children[1].get();
+        }
+        if (ad && ad->children.size() >= 2
+            && ad->kind == NodeKind::TypedefDecl) {
+            return ad->children[0].get();
+        }
+        return nullptr;
+    };
+    // Each level's pointee cv, outermost first, through pinned aliases
+    // (`using CI = const int; CI*` is `const int*`); the leaf must name
+    // its type directly (a fundamental type, or a class / enum by a
+    // pinned name) — anything else could carry cv this walk cannot see.
+    for (int depth = 0; n && n->kind == NodeKind::PointerType; ++depth) {
+        if (depth >= 16 || n->children.empty()) return false;
+        const Node* p = n->children[0].get();
+        unsigned cv = 0;
+        for (int hop = 0; p && hop < 16; ++hop) {
+            if (p->kind == NodeKind::QualifiedType) {
+                if (p->keyword_id == KeywordId::Const) cv |= 1u;
+                if (p->keyword_id == KeywordId::Volatile) cv |= 2u;
+                p = p->children.empty() ? nullptr : p->children.back().get();
+                continue;
+            }
+            if (const Node* a = alias_target(p)) {
+                p = a;
+                continue;
+            }
+            break;
+        }
+        if (!p) return false;
+        out.push_back(cv);
+        n = p;
+    }
+    if (n->kind == NodeKind::BuiltinType) return true;
+    if (n->kind != NodeKind::NameRef && n->kind != NodeKind::QualifiedName) {
+        return false;
+    }
+    const Declaration* d = n->resolved_decl;
+    if (!d && n->kind == NodeKind::QualifiedName && !n->children.empty()
+        && n->children.back()) {
+        d = n->children.back()->resolved_decl;
+    }
+    const Node* ad = d ? d->ast_node : nullptr;
+    return ad && (ad->kind == NodeKind::ClassDecl
+                  || ad->kind == NodeKind::EnumDecl);
+}
+
 bool Lowerer::conversion_yields_exactly(const Function* m,
                                         const TypePtr& dst,
                                         const Node* dst_bt) {

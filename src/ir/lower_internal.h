@@ -2919,6 +2919,14 @@ private:
     // Two `declared_scalar_builtin` answers name the same type: one
     // fundamental type, or one enum.
     static bool same_declared_scalar(const Node& a, const Node& b);
+    // wave-d10 — the cv of every pointee level of the POINTER type that
+    // `n` declares (a type node, or a VarDecl / ParamDecl; a reference,
+    // the pointer's own top-level cv and resolver-pinned alias names are
+    // peeled), outermost level first: `const int* volatile*` is
+    // {volatile, const}. False when `n` spells no pointer or a level
+    // cannot be read (an alias inside the chain, an unpinned name): IR
+    // types carry no cv, so this AST spelling is the only witness of it.
+    static bool declared_pointer_cv(const Node* n, std::vector<unsigned>& out);
     // #2124 r4 — the ParamDecl of parameter `arg_index` of the function
     // TYPE an indirect callee expression has (`fp(s)`, `(*fp)(s)`,
     // `(x.*pm)(s)`, a deduced `F f; f(s)`, `std::invoke`'s forwarded
@@ -5148,9 +5156,14 @@ private:
                 && !callable_select::class_is_base_of(referent->class_def, from)
                 && !callable_select::class_is_base_of(from, referent->class_def);
             if (scalar || unrelated_class) {
+                // wave-d10 — the spelled destination decides between
+                // conversion functions to pointers that differ only in
+                // pointee cv (`pick_class_scalar_conversion`).
                 IrNodePtr converted = apply_user_conversion(
                     std::move(expr), scalar ? referent : ref_type, src,
-                    init_ctx, operand ? operand : &src);
+                    init_ctx, operand ? operand : &src,
+                    scalar && referent->kind == TypeKind::Pointer
+                        ? dest_type_ast : nullptr);
                 if (!converted || !converted->type
                     || converted->kind == IrKind::Placeholder) {
                     return converted;
@@ -5972,6 +5985,34 @@ private:
             && source_is_volatile(operand ? *operand : src);
         q.src_category = src_category;
         const Node* dst_bt = declared_scalar_builtin(dst_decl, dst);
+        // wave-d10 — a POINTER destination: `operator const int*&()` and
+        // `operator int*&()` lower to ONE IR type, so a function whose
+        // declared pointee cv differs from the destination's was ranked
+        // exact too and the tie went to the first declared — `int*& hp
+        // = h;` bound the `const int*` one. It needs a qualification
+        // conversion at best ([conv.qual]; for a reference to a
+        // non-const pointer none at all, [dcl.init.ref]/5.1.2), never an
+        // identity: ranked as a conversion, so the exact spelling wins.
+        std::vector<unsigned> dst_cv;
+        if (dst && dst->kind == TypeKind::Pointer
+            && declared_pointer_cv(dst_decl, dst_cv)) {
+            for (Function* m :
+                 callable_select::conversion_functions_in_hierarchy(cls)) {
+                TypePtr yt = m->return_type;
+                if (yt && yt->kind == TypeKind::Reference) yt = yt->pointee;
+                if (!yt
+                    || callable_select::second_standard_conversion_rank(
+                           module_->target.info, yt, dst)
+                           != callable_select::kScalarConvExact) {
+                    continue;
+                }
+                std::vector<unsigned> m_cv;
+                if (declared_pointer_cv(m->ret_type_ast, m_cv)
+                    && m_cv != dst_cv) {
+                    q.not_exact.push_back(m);
+                }
+            }
+        }
         if (dst_bt) {
             for (Function* m :
                  callable_select::conversion_functions_in_hierarchy(cls)) {
