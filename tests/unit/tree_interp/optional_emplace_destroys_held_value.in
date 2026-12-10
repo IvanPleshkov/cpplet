@@ -5,33 +5,37 @@
 //
 // cpplet stores `T storage_` as a direct member rather than in an
 // aligned buffer, so the slot is alive whether or not the optional is
-// engaged. `emplace` therefore destroys CONDITIONALLY: `~T()` when
-// engaged (that value is one the standard destroys here too), and
-// nothing when disengaged (the slot holds a default-constructed T the
-// standard never created). Over the whole lifetime each emplaced value
-// is then destroyed exactly once, matching g++.
+// engaged. `emplace` therefore ends the resident T UNCONDITIONALLY:
+// engaged, it is the value the standard destroys here too; disengaged,
+// it is the default-constructed T (or a value reset() left behind with
+// its destructor deferred). The first fix of #358 skipped the
+// disengaged case, which left one T never destroyed per emplace into an
+// empty optional. What matches g++ is the BALANCE, `live` (constructions
+// minus destructions): cpplet's resident default T adds one construction
+// and one destruction g++ never runs, so a raw destructor count can not
+// match it.
 //
 // Assert-chain: exit code names the failing check, 0 = all good.
 
 #include <optional>
 
-int dtors = 0;
+int dtors = 0, live = 0;
 
 struct Tracked {
     int v;
-    Tracked() : v(0) {}
-    Tracked(int x) : v(x) {}
-    Tracked(const Tracked& o) : v(o.v) {}
-    ~Tracked() { ++dtors; }
+    Tracked() : v(0) { ++live; }
+    Tracked(int x) : v(x) { if (x < 0) throw 1; ++live; }
+    Tracked(const Tracked& o) : v(o.v) { ++live; }
+    ~Tracked() { ++dtors; --live; }
 };
 
 int main() {
-    // 1/2 — emplace into a DISENGAGED optional destroys nothing.
+    // 1/2 — emplace into a DISENGAGED optional leaves exactly the
+    // emplaced value alive.
     {
         std::optional<Tracked> o;
-        dtors = 0;
         o.emplace(1);
-        if (dtors != 0) return 1;
+        if (live != 1) return 1;
         if (o->v != 1) return 2;
     }
 
@@ -46,14 +50,13 @@ int main() {
         if (o->v != 2) return 4;
     }
 
-    // 5 — lifetime balance: two emplaced values, two destructions.
-    dtors = 0;
+    // 5 — lifetime balance: every Tracked built is destroyed once.
     {
         std::optional<Tracked> o;
         o.emplace(1);
         o.emplace(2);
     }
-    if (dtors != 2) return 5;
+    if (live != 0) return 5;
 
     // 6 — a trivially destructible T still emplaces: the destroy step
     // is a pseudo-destructor call and must be a no-op.
@@ -71,6 +74,28 @@ int main() {
         r.v = 6;
         if (o->v != 6) return 7;
     }
+
+    // 8/9 — emplace after reset(): the value reset() left behind is
+    // ended (by reset() in g++, by emplace here), and nothing leaks.
+    {
+        std::optional<Tracked> o;
+        o.emplace(1);
+        o.reset();
+        o.emplace(2);
+        if (live != 1) return 8;
+    }
+    if (live != 0) return 9;
+
+    // 10/11 — an emplace whose construction throws leaves the optional
+    // empty, and destroys nothing twice.
+    {
+        std::optional<Tracked> o;
+        o.emplace(1);
+        bool caught = false;
+        try { o.emplace(-1); } catch (int) { caught = true; }
+        if (!caught || o.has_value()) return 10;
+    }
+    if (live != 0) return 11;
 
     return 0;
 }
