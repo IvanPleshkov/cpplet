@@ -2146,6 +2146,57 @@ const Declaration* iife_call_operator_decl(const Node& callee,
     return only;
 }
 
+// True when `t` holds an `auto` placeholder or a `decltype` operand
+// anywhere: a lambda's return type the call cannot be typed from
+// without the closure (deduction, or names of the lambda's own
+// parameters).
+bool type_needs_closure(const Node& t) {
+    if (ast_helpers::is_auto_builtin(t) || t.kind == NodeKind::DecltypeExpr) {
+        return true;
+    }
+    for (const auto& c : t.children) {
+        if (c && type_needs_closure(*c)) return true;
+    }
+    return false;
+}
+
+// #2983 — the WRITTEN return type of an immediately-invoked lambda that
+// has no closure: one in an alias template's type-id that names the
+// alias's parameters (`template<class T> using L = decltype([]() -> T
+// { return T{}; }());`), whose shared closure `lower_lambdas` withdraws
+// because each specialization has a closure type of its own. The
+// substituted copy's trailing return type IS the call's type
+// ([expr.prim.lambda.closure]/1: the call operator's return type is
+// the trailing-return-type) as long as the lambda is not generic and
+// the type needs no deduction (`auto`, `decltype(auto)`) nor the
+// lambda's own parameters (`decltype(x)`). Anything else stays untyped.
+const Node* closureless_iife_written_return(const Node& callee) {
+    const Node* c = ast_helpers::peel_parens(&callee);
+    if (!c || c->kind != NodeKind::LambdaExpr || !c->text.empty()
+        || c->children.size() < 4 || !c->children[1]
+        || c->children[1]->kind != NodeKind::ParamList) {
+        return nullptr;
+    }
+    for (const auto& p : c->children[1]->children) {
+        if (p && p->kind == NodeKind::ParamDecl && !p->children.empty()
+            && p->children[0] && type_needs_closure(*p->children[0])) {
+            return nullptr;
+        }
+    }
+    const Node* ret = nullptr;
+    for (std::size_t i = 2; i + 1 < c->children.size(); ++i) {
+        const Node* k = c->children[i].get();
+        if (!k || k->kind == NodeKind::RequiresClause
+            || k->kind == NodeKind::NoexceptSpec) {
+            continue;
+        }
+        if (ret) return nullptr;
+        ret = k;
+    }
+    if (!ret || type_needs_closure(*ret)) return nullptr;
+    return ret;
+}
+
 // #1283 gap 4d — the bare leaf of a TemplateId's head (`TB` for
 // `TB<int>` and for `ns::TB<int>`), which is what a class
 // Declaration's `name` holds. Empty when the head is neither a
@@ -5474,6 +5525,12 @@ NodePtr infer_type(const Node& expr,
                 && !expr.children.empty() && expr.children[0]) {
                 callee_decl =
                     iife_call_operator_decl(*expr.children[0], st, scope);
+                if (!callee_decl) {
+                    if (const Node* r = closureless_iife_written_return(
+                            *expr.children[0])) {
+                        return deep_copy(*r);
+                    }
+                }
             }
             if (callee_decl && callee_decl->ast_node) {
                 const Node& fn = *callee_decl->ast_node;

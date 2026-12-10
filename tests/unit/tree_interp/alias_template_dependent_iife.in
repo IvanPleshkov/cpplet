@@ -1,0 +1,39 @@
+// #2983 — a lambda in an alias template's type-id that names the alias's
+// parameters has no shared closure: a `struct T` beside `template<class T>`
+// is never what `A<long>` means. Non-generic lambdas with a written
+// trailing return type are typed from the substituted copy (checked
+// against g++).
+struct T { int x = 7; };
+char h(int) { return 0; }
+template<class T> using A = decltype([]() -> T { return T{}; }());
+template<class T> using B = decltype([](T v) noexcept -> T { return v; }(T{}));
+template<class T> using C = decltype([](auto v) { return v; }(T{}));
+template<class T> using D = decltype([] { return h(0); }());
+template<class T> using E = decltype([]() -> const T& { static T t{}; return t; }());
+namespace n {
+struct T { long y; };
+template<class T> using F = decltype([]() -> T* { return nullptr; }());
+}
+template<class U> struct S { using G = decltype([]() -> U { return U{}; }()); };
+int main() {
+    A<long> a = 5;
+    if (sizeof(a) != sizeof(long) || a + 37 != 42) return 50;
+    B<short> b = 3;
+    if (sizeof(b) != sizeof(short)) return 51;
+    C<double> c = 1.5;
+    if (sizeof(c) != sizeof(double)) return 52;
+    D<long> d = 0;
+    if (sizeof(d) != 1) return 53;
+    int i = 4;
+    E<int> e = i;
+    if (&e != &i) return 54;
+    n::F<char> f = nullptr;
+    char ch = 9;
+    f = &ch;
+    if (*f != 9) return 55;
+    S<int>::G g = 6;
+    if (sizeof(g) != sizeof(int)) return 56;
+    A<T> t;
+    if (t.x != 7) return 57;
+    return 42;
+}

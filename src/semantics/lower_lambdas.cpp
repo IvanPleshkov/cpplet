@@ -994,6 +994,63 @@ void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
     }
 }
 
+// #2983 — every LambdaExpr in `n` whose subtree names one of `params`.
+void collect_lambdas_naming(Node& n,
+                            const std::vector<std::string_view>& params,
+                            std::vector<Node*>& out) {
+    if (n.kind == NodeKind::LambdaExpr) {
+        std::vector<std::string_view> refs;
+        collect_name_refs(n, refs);
+        for (std::string_view r : refs) {
+            if (has_name(params, r)) {
+                out.push_back(&n);
+                break;
+            }
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) collect_lambdas_naming(*c, params, out);
+    }
+}
+
+// #2983 — the lambdas of an ALIAS TEMPLATE's type-id that name the
+// alias's own template parameters (`template<class T> using L =
+// decltype([] { return T{}; }());`). Every specialization of the alias
+// has its own closure type ([temp.alias]/2-3), and nothing re-lowers an
+// alias expansion's copy of the lambda — unlike a function or class
+// template, whose instance body gets closures of its own. The one
+// closure `walk` builds from the PATTERN is parked at namespace scope,
+// where the alias's `T` is out of reach, so its `T` names whatever
+// namespace entity is spelled that way (a `struct T` beside the
+// template) or nothing; every use of `L<long>` then read that closure's
+// call operator — the struct, silently. Such a lambda gets no shared
+// closure at all: its type, and an immediate call's, are left to what
+// the substituted copy itself says (deduce.cpp `infer_type`).
+void collect_alias_dependent_lambdas(Node& n, std::vector<Node*>& out) {
+    if (n.kind == NodeKind::TemplateDecl) {
+        const Node* params = nullptr;
+        Node* alias = nullptr;
+        for (auto& c : n.children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::TemplateParamList) params = c.get();
+            else if (c->kind == NodeKind::UsingAliasDecl) alias = c.get();
+        }
+        if (params && alias && alias->children.size() >= 2
+            && alias->children[1]) {
+            std::vector<std::string_view> names;
+            for (const auto& p : params->children) {
+                if (p) add_name(names, declared_name(*p));
+            }
+            if (!names.empty()) {
+                collect_lambdas_naming(*alias->children[1], names, out);
+            }
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) collect_alias_dependent_lambdas(*c, out);
+    }
+}
+
 }  // namespace
 
 void lower_lambdas(SymbolTable& st, Node& root) {
@@ -1003,6 +1060,23 @@ void lower_lambdas(SymbolTable& st, Node& root) {
     std::vector<std::string_view> escaped;
     walk(root, st, next_id, /*current_ns=*/nullptr, block_stack, escaped,
          /*opaque_scope=*/false, synth_classes);
+    // #2983 — withdraw the shared closure of an alias template's
+    // dependent lambda (see `collect_alias_dependent_lambdas`).
+    std::vector<Node*> alias_dependent;
+    collect_alias_dependent_lambdas(root, alias_dependent);
+    for (Node* le : alias_dependent) {
+        if (le->text.empty()) continue;
+        for (auto it = synth_classes.begin(); it != synth_classes.end();
+             ++it) {
+            const Node* cd = it->second.get();
+            if (cd && !cd->children.empty() && cd->children[0]
+                && cd->children[0]->text == le->text) {
+                synth_classes.erase(it);
+                break;
+            }
+        }
+        le->text = {};
+    }
     // Hoist each synth'd closure class to the front of its innermost
     // enclosing namespace (Root when there is none) so it dominates
     // every later use while keeping the namespace's names visible
