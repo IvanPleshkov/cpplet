@@ -2161,7 +2161,11 @@ bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo&
             // to nothing. Uses the SAME width table the IR uses for
             // `sizeof` so key and runtime value agree — and `alignof` is
             // its own question (#2300 T4: it was spelled as the size).
-            const std::int64_t sz = semantics::builtin_sizeof_or_alignof(n, ti);
+            // #2893 — an enumeration's is its underlying type's, as the
+            // folder (fold_constants.cpp) answers it: the key of
+            // `X<sizeof(E)>` is the key of `X<4>` in every frame.
+            std::int64_t sz = semantics::builtin_sizeof_or_alignof(n, ti);
+            if (sz < 0) sz = semantics::enum_sizeof_or_alignof(n, ti);
             if (sz < 0) return false;
             out = sz;
             return true;

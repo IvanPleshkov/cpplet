@@ -157,6 +157,9 @@ struct EvalCtx {
     const std::vector<const Node*>* siblings = nullptr;
     const std::vector<FoldedValue>* sibling_vals = nullptr;
     std::size_t declared = 0;
+    // #2893 — the EnumDecl whose list `siblings` is (fixed or not decides
+    // an enumerator's type before the closing brace, [dcl.enum]/5).
+    const Node* enum_decl = nullptr;
     // #1683 — the global scope, where `std::strong_ordering` is looked
     // up for a built-in `<=>`. Known only below a comparison the
     // resolver PINNED to an operator function (the category's friend
@@ -490,7 +493,8 @@ std::vector<const Node*> enumerators_of(const Node& ed) {
 // so only the entries that did not fold are evaluated again.
 std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti, 
     const std::vector<const Node*>& es, std::size_t count, int depth,
-    EnumLeg leg, bool unfixed, const std::vector<FoldedValue>* prior = nullptr) {
+    EnumLeg leg, bool unfixed, const std::vector<FoldedValue>* prior = nullptr,
+    const Node* decl = nullptr) {
     std::vector<FoldedValue> vals;
     vals.reserve(count);
     for (std::size_t k = 0; k < count && k < es.size(); ++k) {
@@ -504,6 +508,7 @@ std::vector<FoldedValue> fold_enumerator_list(const target::TargetInfo& ti,
             ctx.siblings = &es;
             ctx.sibling_vals = &vals;
             ctx.declared = k;
+            ctx.enum_decl = decl;
             v = eval(*init, depth + 1, ctx);
             if (v.kind == FoldedValue::Bool) v = bool_as_int(v.bool_val);
         } else if (k == 0) {
@@ -638,7 +643,7 @@ std::vector<FoldedValue> folded_enumerator_list(const target::TargetInfo& ti,
             && decl.keyword_id != KeywordId::Class
             && decl.keyword_id != KeywordId::Struct;
         vals = fold_enumerator_list(ti, es, es.size(), 0, leg, unfixed,
-                                    prior.empty() ? nullptr : &prior);
+                                    prior.empty() ? nullptr : &prior, &decl);
     }
     bool complete = true;
     for (const FoldedValue& v : vals) {
@@ -1045,6 +1050,125 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
     return {};
 }
 
+// #2893 — the operand of `sizeof` / `alignof` without its parentheses.
+const Node* peel_sizeof_parens(const Node* n) {
+    while (n && n->kind == NodeKind::ParenExpr && n->children.size() == 1)
+        n = n->children[0].get();
+    return n;
+}
+
+// #2893 — an enum-base as written (`enum_underlying_type` returns it
+// so): through the aliases its pins name (`enum E : u8` with `typedef
+// unsigned char u8;`) to the type itself — bounded, an alias chain is
+// data. An unpinned name stays, and the caller's size question refuses.
+const Node* through_pinned_aliases(const Node* t) {
+    for (int hop = 0; t && hop < kArgReductionBackstop; ++hop) {
+        t = ast_helpers::peel_cv(t);
+        if (!t || t->kind == NodeKind::BuiltinType) return t;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+            && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        const Node* tgt = (d && d->ast_node)
+            ? ast_helpers::alias_target_of(*d->ast_node) : nullptr;
+        if (!tgt) return t;
+        t = tgt;
+    }
+    return t;
+}
+
+// #2893 — the operand of `+e` / `-e` / `~e` (an operand these promote,
+// [expr.unary.op]/7-10), or null.
+const Node* promoting_unary_operand(const Node& n) {
+    if (n.kind != NodeKind::UnaryOp || n.children.size() != 1 || !n.children[0])
+        return nullptr;
+    if (n.punct_id != PunctuatorId::Plus && n.punct_id != PunctuatorId::Minus
+        && n.punct_id != PunctuatorId::Tilde) {
+        return nullptr;
+    }
+    return peel_sizeof_parens(n.children[0].get());
+}
+
+// #2893 — [dcl.enum]/5: prior to the closing brace an enumerator of an
+// enumeration with a fixed underlying type has that type; of one with
+// none, the type of its initializing value. `sizeof` / `alignof` (`n`)
+// of such an enumerator of the list being folded (`ctx.siblings`), or
+// of `+e` / `-e` / `~e` of it; `in_list` is set for any operand naming
+// one. The unfixed type is read only where the folder knows it exactly:
+// an integer literal initializer (an integer literal's type, which no
+// promotion changes) and the first enumerator with none (`int`). Any
+// other answers -1, and so does a sibling not declared yet
+// ([basic.scope.pdecl]/3): the fold then refuses, loud.
+std::int64_t listed_enumerator_sizeof(const Node& n, const EvalCtx& ctx,
+                                      bool& in_list) {
+    in_list = false;
+    if (!ctx.siblings || !ctx.sibling_vals || n.children.size() != 1
+        || !n.children[0]) {
+        return -1;
+    }
+    const Node* op = peel_sizeof_parens(n.children[0].get());
+    if (!op) return -1;
+    const Node* from = promoting_unary_operand(*op);
+    if (from) op = from;
+    // The sibling the operand names: as the value arm of `eval` reads
+    // one — an unqualified name spelled like a declared sibling (the
+    // resolver leaves one in a scoped enumeration's own list unpinned)
+    // — or through its pin, which may also reach a LATER sibling.
+    const std::vector<const Node*>& sibs = *ctx.siblings;
+    std::size_t k = sibs.size();
+    if (op->kind == NodeKind::NameRef && !op->text.empty()) {
+        for (std::size_t j = std::min(ctx.declared, sibs.size()); j-- > 0;) {
+            const Node* sib = sibs[j];
+            if (sib && !sib->children.empty() && sib->children[0]
+                && sib->children[0]->kind == NodeKind::NameRef
+                && sib->children[0]->text == op->text) {
+                k = j;
+                break;
+            }
+        }
+    }
+    if (k == sibs.size()) {
+        const Declaration* d = op->resolved_decl;
+        if (!d && op->kind == NodeKind::QualifiedName && !op->children.empty()
+            && op->children.back()) {
+            d = op->children.back()->resolved_decl;
+        }
+        if (!d || d->kind != DeclKind::Enumerator || !d->ast_node) return -1;
+        k = 0;
+        while (k < sibs.size() && sibs[k] != d->ast_node) ++k;
+        if (k == sibs.size()) return -1;
+    }
+    in_list = true;
+    if (k >= ctx.declared || k >= ctx.sibling_vals->size()) return -1;
+    const target::TargetInfo& ti = *ctx.ti;
+    std::optional<IntKind> kind;
+    const Node* ed = ctx.enum_decl;
+    if (ed && (ast_helpers::enum_decl_parts(*ed).base
+               || ed->keyword_id == KeywordId::Class
+               || ed->keyword_id == KeywordId::Struct)) {
+        // Fixed: the enum-base, or `int` for a scoped enumeration.
+        NodePtr storage;
+        const Node* base =
+            through_pinned_aliases(enum_underlying_type(*ed, storage, ti));
+        kind = base ? int_kind_of(*base) : std::nullopt;
+    } else if (ed) {
+        const Node* init = peel_sizeof_parens(enumerator_init(*sibs[k]));
+        const FoldedValue& v = (*ctx.sibling_vals)[k];
+        if (init && init->kind == NodeKind::IntegerLit
+            && init->ud_suffix.empty() && v.kind == FoldedValue::Int) {
+            kind = v.ity;
+        } else if (!init && k == 0) {
+            kind = IntKind::Int;
+        }
+    }
+    if (!kind) return -1;
+    if (from) kind = promoted_int_kind(*kind, ti);
+    const target::ScalarRep r = ti.int_rep(*kind);
+    if (!r.size) return -1;
+    return n.keyword_id == KeywordId::Alignof ? r.align : r.size;
+}
+
 FoldedValue read_integral_constant(const Node& type, const Node& init,
                                   int depth, const EvalCtx& ctx) {
     if (depth > kMaxNameFoldDepth) return {};
@@ -1323,6 +1447,15 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             std::int64_t sz = builtin_sizeof_or_alignof(expr, ti);
             if (sz < 0 && ctx.sizeof_query && *ctx.sizeof_query) {
                 if (const auto answer = (*ctx.sizeof_query)(expr)) sz = *answer;
+            }
+            // #2893 — an enumeration type, an enumerator and a prvalue of
+            // an enumeration: its underlying type's size ([expr.sizeof]/1)
+            // — except an enumerator of the list being folded, whose type
+            // is not the enumeration's yet ([dcl.enum]/5).
+            if (sz < 0) {
+                bool in_list = false;
+                sz = listed_enumerator_sizeof(expr, ctx, in_list);
+                if (sz < 0 && !in_list) sz = enum_sizeof_or_alignof(expr, ti);
             }
             if (sz < 0) return {};
             // [expr.sizeof]/6, [expr.alignof]/2
@@ -2151,7 +2284,7 @@ const Node* underlying_type_intrinsic_arg(const Node& n) {
     return args->children[0].get();
 }
 
-NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti) {
+const Node* enumeration_named(const Node& type) {
     // The enumeration the node names: `const E` / `volatile E` peel to
     // E (cv is not part of the underlying type), and a pinned alias of
     // an enum (`using XA = XE;`, `typedef BigE BA;`) to its target —
@@ -2178,13 +2311,71 @@ NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti) {
         || d->ast_node->kind != NodeKind::EnumDecl) {
         return nullptr;
     }
+    return d->ast_node;
+}
+
+NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti) {
+    const Node* ed = enumeration_named(type);
+    if (!ed) return nullptr;
     NodePtr storage;
-    const Node* u = enum_underlying_type(*d->ast_node, storage, ti);
+    const Node* u = enum_underlying_type(*ed, storage, ti);
     if (!u) return nullptr;
     NodePtr out = storage ? std::move(storage) : deep_copy(*u);
     out->start_loc = type.start_loc;
     out->end_loc = type.end_loc;
     return out;
+}
+
+const Node* enumeration_of_sizeof_operand(const Node& operand) {
+    const Node* o = peel_sizeof_parens(&operand);
+    if (!o) return nullptr;
+    // An enumerator read after its enumeration's closing brace has the
+    // enumeration's type ([dcl.enum]/5).
+    const Declaration* d = o->resolved_decl;
+    if (!d && o->kind == NodeKind::QualifiedName && !o->children.empty()
+        && o->children.back()) {
+        d = o->children.back()->resolved_decl;
+    }
+    if (d && d->kind == DeclKind::Enumerator) return d->enum_decl_node;
+    // `E{}`, `E()`, `E(x)` and a cast to E are prvalues of type E.
+    if ((o->kind == NodeKind::CallExpr || o->kind == NodeKind::CastExpr
+         || (o->kind == NodeKind::NamedCast
+             && o->keyword_id == KeywordId::StaticCast))
+        && o->children.size() == 2 && o->children[0]) {
+        return enumeration_named(*o->children[0]);
+    }
+    return enumeration_named(*o);
+}
+
+std::int64_t enum_sizeof_or_alignof(const Node& n, const target::TargetInfo& ti) {
+    if ((n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType)
+        || n.children.size() != 1 || !n.children[0]) {
+        return -1;
+    }
+    const Node* op = peel_sizeof_parens(n.children[0].get());
+    if (!op) return -1;
+    NodePtr storage;
+    if (const Node* from = promoting_unary_operand(*op)) {
+        // [conv.prom]/3-4: an unscoped enumeration promotes (a scoped one
+        // does not, and `+e` of it is ill-formed: no answer).
+        const Node* ed = enumeration_of_sizeof_operand(*from);
+        const Node* type = ed ? through_pinned_aliases(
+                                    enum_promotion_type(*ed, storage, ti))
+                              : nullptr;
+        const std::optional<IntKind> k =
+            type ? int_kind_of(*type) : std::nullopt;
+        if (!k) return -1;
+        const target::ScalarRep r = ti.int_rep(promoted_int_kind(*k, ti));
+        if (!r.size) return -1;
+        return n.keyword_id == KeywordId::Alignof ? r.align : r.size;
+    }
+    const Node* ed = enumeration_of_sizeof_operand(*op);
+    const Node* type = ed ? through_pinned_aliases(
+                                enum_underlying_type(*ed, storage, ti))
+                          : nullptr;
+    if (!type) return -1;
+    return n.keyword_id == KeywordId::Alignof ? builtin_alignof(*type, ti)
+                                              : builtin_sizeof(*type, ti);
 }
 
 bool explicit_condition_is_false(const Node& arg, const target::TargetInfo& ti) {

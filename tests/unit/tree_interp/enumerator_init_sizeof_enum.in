@@ -1,0 +1,42 @@
+// #2893 — `sizeof` / `alignof` of an enumeration type, of an enumerator
+// and of a prvalue of enumeration type fold in an enumerator's
+// initialiser (and in a template argument): the size of the underlying
+// type ([expr.sizeof]/1). Inside its own list an enumerator has the type
+// of its initialising value, or the fixed underlying type
+// ([dcl.enum]/5): `b1 = sizeof(a1)` with `a1 = 3L` is sizeof(long).
+typedef unsigned char u8;
+enum E { a = 3 };
+enum class S : unsigned char { s0 };
+enum F : u8 { f0 };
+enum L { l0 = 0x100000000LL };
+enum G {
+    x = sizeof(E), y = sizeof(a), z = sizeof(+a), w = sizeof(E{}),
+    v = sizeof((E)1), u = sizeof(static_cast<S>(0)), t = alignof(S),
+    r = sizeof(F), q = sizeof(+f0), p = sizeof(L), o = sizeof(const E)
+};
+enum E1 { a1 = 3L, b1 = sizeof(a1) };
+enum E2 { a2 = 3, b2 = sizeof(a2), c2 = sizeof(+a2) };
+enum E3 : char { a3 = 3, b3 = sizeof(a3), c3 = sizeof(+a3) };
+enum E4 { a4, b4 = sizeof(a4) };
+enum class E5 : long long { a5, b5 = sizeof(a5) };
+template <int N> struct K { static constexpr int v = N; };
+template <> struct K<4> { static constexpr int v = 44; };
+template <class T> int probe() { return K<sizeof(T)>::v; }
+
+int main() {
+    if (x != sizeof(int) || y != sizeof(int) || z != sizeof(int)) return 50;
+    if (w != sizeof(int) || v != sizeof(int)) return 51;
+    if (u != 1 || t != 1 || r != 1) return 52;
+    if (q != sizeof(int)) return 53;                    // u8 promotes to int
+    if (p != 8 || o != sizeof(int)) return 54;
+    if (b1 != sizeof(long)) return 55;
+    if (b2 != sizeof(int) || c2 != sizeof(int)) return 56;
+    if (b3 != 1 || c3 != sizeof(int)) return 57;
+    if (b4 != sizeof(int)) return 58;
+    if (static_cast<int>(E5::b5) != 8) return 59;
+    if (K<sizeof(E)>::v != 44) return 60;
+    if (probe<E>() != 44) return 61;
+    if (!__is_same(K<sizeof(a)>, K<4>)) return 62;
+    if (K<sizeof(S)>::v != 1 || K<sizeof(L)>::v != 8) return 63;
+    return 42;
+}

@@ -251,6 +251,24 @@ std::optional<bool> enum_values_fit(const Node& ed, target::IntKind to,
 const Node* underlying_type_intrinsic_arg(const Node& n);
 NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti);
 
+// #2893 — the enumeration (its EnumDecl) a TYPE node names through cv
+// and pinned aliases; null when it does not provably name one.
+const Node* enumeration_named(const Node& type);
+
+// #2893 — the enumeration whose type the operand of `sizeof` / `alignof`
+// has or names: an enumerator (after its enumeration's closing brace,
+// [dcl.enum]/5), `E{}` / `E(x)` / a cast to E, or a type naming E. Null
+// for any other operand.
+const Node* enumeration_of_sizeof_operand(const Node& operand);
+
+// #2893 — `sizeof` / `alignof` (`n`) of an operand of enumeration type
+// or naming one: the underlying type's size / alignment ([expr.sizeof]/1,
+// [expr.alignof]/3), and for `+e` / `-e` / `~e` of an unscoped one its
+// promoted type's ([conv.prom]/3-4). -1 when the operand is no such
+// thing or its enumeration's type is not known (a list still being
+// folded, an enum-base only the caller can resolve) — never a guess.
+std::int64_t enum_sizeof_or_alignof(const Node& n, const target::TargetInfo& ti);
+
 // C++20 conditional `explicit(cond)`: `arg` is the parenthesised
 // condition node the parser parks right after the `explicit` keyword
 // inside a DeclModifierList. Returns true only when the condition
