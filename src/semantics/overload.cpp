@@ -23066,6 +23066,137 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
     return false;
 }
 
+// RV-G c6_usable_ifc — [over.best.ics]/4: an argument of class type
+// `A` with NO base and NO conversion function (in itself) reaches no
+// type but `A` without a user-defined conversion. A parameter of any
+// other class type `X` — by value, or through a reference that may bind
+// a temporary — is then initialised only by a converting constructor
+// of `X` ([over.match.copy]/1.1, [dcl.init.ref]/5.4.1: copy-
+// initialisation, so an `explicit` one is no candidate) callable with
+// ONE argument, whose first parameter `A` must reach WITHOUT a second
+// user-defined conversion — i.e. a first parameter of type `A` itself.
+// So the position is unreachable when no constructor of `X` callable
+// with one argument has a first parameter of A's type, and a reference
+// that cannot bind a temporary (`X&`, `const volatile X&`) is
+// unreachable outright. `X` may be a class-template specialisation (the
+// `const std::string&` of `use(const std::string&)`): its constructors
+// are read from its instance, as constructor viability reads them.
+// Unknown → false: a constructor template callable with one argument,
+// an inheriting `using`, a `...` / pack parameter, an unreadable or
+// dependent first parameter, a class body that is not there.
+bool class_arg_reaches_no_class_param(SymbolTable& st, const Node& pt,
+                                      const Node& at, const Scope* scope) {
+    const InstanceRegistry* registry = st.instance_registry();
+    if (tree_has_dependent_name_ref(pt) || tree_has_dependent_name_ref(at)) {
+        return false;
+    }
+    const RefCvShape a = peel_ref_cv(at);
+    if (!a.core || a.other_wrapper
+        || (a.core->kind != NodeKind::NameRef
+            && a.core->kind != NodeKind::QualifiedName)) {
+        return false;
+    }
+    const Declaration* ac = class_decl_for_type(*a.core, st, scope, registry);
+    if (!ac || ac->kind != DeclKind::Type || ac->is_template
+        || ac->template_decl_node || !ac->ast_node
+        || ac->ast_node->kind != NodeKind::ClassDecl || !ac->introduced_scope
+        || !verdict_class_body(*ac) || verdict_is_closure_class(ac)) {
+        return false;
+    }
+    // No base at all (no derived-to-base conversion, [conv.ptr] /
+    // [dcl.init.ref]/5.1.1), no conversion function.
+    if (!ac->bases.empty()) return false;
+    for (const auto& c : ac->ast_node->children) {
+        if (c && (c->kind == NodeKind::BaseSpec
+                  || c->kind == NodeKind::BaseSpecList)) {
+            return false;
+        }
+    }
+    if (!class_has_no_conversion_function(*ac, 0, &st, registry)) return false;
+    // Is `t` (cv / one reference peeled, aliases followed) PROVABLY not
+    // A's type? Any other type is one A reaches only by a user-defined
+    // conversion.
+    auto not_a_type = [&](const Node& t) -> bool {
+        if (tree_has_dependent_name_ref(t)) return false;
+        const RefCvShape s = peel_ref_cv(t);
+        const Node* core = s.core;
+        if (!core) return false;
+        if (core->kind == NodeKind::NameRef
+            || core->kind == NodeKind::QualifiedName) {
+            core = peel_type_alias_chain(core, st, scope, registry);
+            if (!core) return false;
+            core = peel_ref_cv(*core).core;
+            if (!core || tree_has_dependent_name_ref(*core)) return false;
+        }
+        switch (core->kind) {
+        case NodeKind::BuiltinType:
+            return core->keyword_id != KeywordId::Auto
+                && core->keyword_id != KeywordId::Decltype;
+        case NodeKind::PointerType:
+        case NodeKind::MemberPointerType:
+            return true;
+        case NodeKind::DecltypeExpr:   // `nullptr_t` = `decltype(nullptr)`
+            return core->children.size() == 1 && core->children[0]
+                && core->children[0]->kind == NodeKind::NullPtrLit;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId:
+            return provably_different_canonical_type(*core, *a.core,
+                                                     st.target_info());
+        default:
+            return false;
+        }
+    };
+    const RefCvShape p = peel_ref_cv(pt);
+    if (!p.core || !not_a_type(pt)) return false;
+    // A reference that cannot bind a temporary: only A or a base of it,
+    // or a conversion function, could initialise it.
+    if (p.is_ref && !p.is_rvalue_ref && (!p.is_const || p.other_wrapper)) {
+        return true;
+    }
+    if (p.other_wrapper) return false;   // volatile by value / rvalue ref
+    const Declaration* pc = class_instance_for_type(*p.core, st, scope, registry);
+    if (!pc || pc->kind != DeclKind::Type || pc->template_decl_node
+        || !pc->ast_node || pc->ast_node->kind != NodeKind::ClassDecl
+        || !pc->introduced_scope) {
+        return false;
+    }
+    const Node* body = verdict_class_body(*pc);
+    if (!body) return false;
+    for (const auto& m : body->children) {
+        if (m && m->kind == NodeKind::UsingDecl) return false;   // inheriting
+    }
+    const std::vector<const Declaration*> ctors =
+        class_constructor_candidates(*pc);
+    for (const Declaration* c : ctors) {
+        if (!c || !c->ast_node) return false;
+        if (c->is_explicit) continue;       // not a converting constructor
+        if (decl_has_c_ellipsis(*c) || verdict_has_pack_param(*c)
+            || param_list_has_pack(*c)) {
+            return false;
+        }
+        const int n = param_count(*c);
+        if (n < 0) return false;
+        if (n == 0) continue;
+        // A first parameter A cannot reach decides it whatever the
+        // arity (a later declaration may add defaults to a non-template
+        // member, [dcl.fct.default]/4, so the arity alone proves nothing
+        // there).
+        const Node* p0 = param_type_at(*c, 0);
+        if (p0 && not_a_type(*p0)) continue;
+        // A constructor TEMPLATE may deduce A for its first parameter;
+        // it takes one argument only when its own declaration — the one
+        // that holds all of a template's defaults ([dcl.fct.default]/4)
+        // — defaults every parameter after the first.
+        if (c->is_template) {
+            const int m = param_count_min(*c);
+            if (m >= 2) continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 // #2864 — the ranker-independent proof that the NON-deleted candidate
 // `d` cannot take `args` in a requirement or SFINAE context:
 // `candidate_provably_not_viable` (the arity, a
@@ -23074,7 +23205,10 @@ bool candidate_provably_not_viable(SymbolTable& st, const Declaration* d,
 // (`candidate_provably_nonviable`): a class or reference parameter no
 // conversion reaches — an UNRELATED class or enumeration argument with
 // no conversion function, against a class with no converting
-// constructor ([over.match.viable]/4, [dcl.init.ref]/5).
+// constructor ([over.match.viable]/4, [dcl.init.ref]/5) — or, there
+// too, a class argument no converting constructor of the parameter's
+// class can take without a second user-defined conversion
+// (`class_arg_reaches_no_class_param`, above).
 bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
                                 const std::vector<const Node*>& args,
                                 const std::vector<NodePtr>& arg_types,
@@ -23084,8 +23218,30 @@ bool candidate_refused_by_proof(SymbolTable& st, const Declaration* d,
         return true;
     }
     std::string why;
-    return d && candidate_provably_nonviable(*d, args, arg_types, st, scope,
-                                             why);
+    if (d && candidate_provably_nonviable(*d, args, arg_types, st, scope,
+                                          why)) {
+        return true;
+    }
+    // RV-G c6_usable_ifc — a class argument no converting constructor of
+    // the parameter's class can take (`L` for `const std::string&`).
+    if (!d || d->kind != DeclKind::Function || d->is_template || !d->ast_node
+        || decl_has_c_ellipsis(*d) || verdict_has_pack_param(*d)
+        || ast_helpers::has_explicit_object_parameter(*d->ast_node)) {
+        return false;
+    }
+    const int pc = param_count(*d);
+    if (pc < 0 || args.size() > static_cast<std::size_t>(pc)
+        || arg_types.size() != args.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const Node* pt = param_type_at(*d, static_cast<int>(i));
+        if (pt && arg_types[i]
+            && class_arg_reaches_no_class_param(st, *pt, *arg_types[i], scope)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // A complete non-template class with no conversion function in itself or

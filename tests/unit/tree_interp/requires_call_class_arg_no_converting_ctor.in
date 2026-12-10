@@ -1,0 +1,68 @@
+// A requires-expression's call `use(t)` over an overload set is
+// satisfied only when some overload is viable for the substituted
+// argument. A class argument with no base and no conversion function
+// reaches a parameter of ANOTHER class type only through a converting
+// (non-explicit) constructor of that class whose first parameter is
+// the argument's own type ([over.best.ics]/4: no second user-defined
+// conversion, [over.match.copy]/1). `L` reaches neither `int` nor
+// `Str` (whose converting constructor takes `const char*`), so
+// `Usable<L>` is false; the shapes that DO convert stay satisfied.
+struct L {};
+struct Str { Str(const char*) {} };
+struct FromL { FromL(const L&) {} };
+struct FromLDefaulted { FromLDefaulted(const L&, int = 0) {} };
+struct ExplicitFromL { explicit ExplicitFromL(const L&) {} };
+struct AnyT { template<class T> AnyT(const T&) {} };
+struct TwoT { template<class T> TwoT(const T&, int) {} };
+struct ToInt { operator int() const { return 0; } };
+struct D : Str { D() : Str("") {} };
+struct Agg { L l; };
+
+void use(int) {}
+void use(const Str&) {}
+void ref(Str&) {}
+void rref(Str&&) {}
+void byval(Str) {}
+void from_l(const FromL&) {}
+void from_l_def(FromLDefaulted) {}
+void explicit_l(const ExplicitFromL&) {}
+void any_t(AnyT) {}
+void two_t(const TwoT&) {}
+void agg(Agg) {}
+void base(const Str&) {}
+
+template<class T> concept Usable = requires(T t) { use(t); };
+template<class T> concept Ref = requires(T t) { ref(t); };
+template<class T> concept RRef = requires(T t) { rref(t); };
+template<class T> concept ByVal = requires(T t) { byval(t); };
+template<class T> concept FromLC = requires(T t) { from_l(t); };
+template<class T> concept FromLDefC = requires(T t) { from_l_def(t); };
+template<class T> concept ExplicitC = requires(T t) { explicit_l(t); };
+template<class T> concept AnyC = requires(T t) { any_t(t); };
+template<class T> concept TwoC = requires(T t) { two_t(t); };
+template<class T> concept AggC = requires(T t) { agg(t); };
+template<class T> concept BaseC = requires(T t) { base(t); };
+
+template<class T> int pick() { if constexpr (Usable<T>) return 1; else return 0; }
+
+int main() {
+    if constexpr (Usable<L>) return 50;
+    if (pick<L>() != 0) return 51;
+    if constexpr (!Usable<int>) return 52;
+    if constexpr (!Usable<const char*>) return 53;
+    if constexpr (!Usable<Str>) return 54;
+    if constexpr (!Usable<ToInt>) return 55;
+    if constexpr (Ref<L>) return 56;
+    if constexpr (RRef<L>) return 57;
+    if constexpr (ByVal<L>) return 58;
+    if constexpr (!FromLC<L>) return 59;
+    if constexpr (!FromLDefC<L>) return 60;
+    if constexpr (ExplicitC<L>) return 61;
+    if constexpr (!AnyC<L>) return 62;
+    if constexpr (TwoC<L>) return 63;
+    if constexpr (AggC<L>) return 64;
+    if constexpr (!BaseC<D>) return 65;
+    if constexpr (!ByVal<const char*>) return 66;
+    if (pick<int>() != 1) return 67;
+    return 42;
+}

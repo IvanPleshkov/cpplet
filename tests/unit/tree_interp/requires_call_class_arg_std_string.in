@@ -1,0 +1,27 @@
+// RV-G c6_usable_ifc: `use(int)` / `use(const std::string&)` is viable
+// for no argument of an unrelated class `L` — `std::string` converts
+// implicitly only from `const char*` (and copies / moves itself), its
+// allocator and string_view constructors are explicit, and its
+// iterator-pair constructor template takes two arguments — while
+// `const char*`, `std::string`, `int` and a class converting to `int`
+// stay satisfied.
+#include <string>
+struct L {};
+struct ToInt { operator int() const { return 0; } };
+void use(int) {}
+void use(const std::string&) {}
+void take(std::string) {}
+template<class T> concept Usable = requires(T t) { use(t); };
+template<class T> concept Takes = requires(T t) { take(t); };
+int main() {
+    if constexpr (Usable<L>) return 50;
+    static_assert(!Usable<L>);
+    if constexpr (!Usable<int>) return 51;
+    if constexpr (!Usable<const char*>) return 52;
+    if constexpr (!Usable<std::string>) return 53;
+    if constexpr (!Usable<ToInt>) return 54;
+    if constexpr (Takes<L>) return 55;
+    if constexpr (!Takes<const char*>) return 56;
+    if constexpr (!Takes<std::string>) return 57;
+    return 42;
+}
