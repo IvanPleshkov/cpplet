@@ -257,6 +257,30 @@ const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
     return d ? d->template_decl_node : nullptr;
 }
 
+// A `decltype(e)` inside a substituted concept argument denotes a TYPE
+// ([dcl.type.decltype]): `Addable<decltype(x)>` for `L x` is
+// `Addable<L>`. Left as written, it reaches the requires-expression's
+// parameters as their declared type (`requires(T a, T b)` binds `a` to
+// `decltype(x)`), a shape the requirement walker cannot see through, so
+// every operand check took its permissive exit and the concept read
+// satisfied for any `L`. Each DecltypeExpr is replaced by the type
+// `infer_decltype_type` answers through the key hook's reducer
+// (`reduce_decltype_template_arg`, the one authority, with its
+// dependent / unspellable refusals); anything it cannot answer is left
+// byte-identical.
+void reduce_decltype_types_deep(NodePtr& n, SymbolTable& st) {
+    if (!n) return;
+    if (n->kind == NodeKind::DecltypeExpr) {
+        if (NodePtr denoted = reduce_decltype_template_arg(*n, st)) {
+            denoted->start_loc = n->start_loc;
+            denoted->end_loc = n->end_loc;
+            n = std::move(denoted);
+        }
+        return;
+    }
+    for (auto& c : n->children) reduce_decltype_types_deep(c, st);
+}
+
 // Substitute `args` against the outer mapping and build a fresh inner
 // mapping keyed by the concept's parameter names. The owned,
 // substituted arg tree is appended to `storage` so the inner mapping's
@@ -302,6 +326,7 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     // (`const remove_reference_t<int&>&`); reduce them so the
     // concept body's atoms see the underlying types (#494).
     reduce_alias_types_deep(sub.tree, st);
+    reduce_decltype_types_deep(sub.tree, st);
     storage.push_back(std::move(sub.tree));
     const Node& sargs = *storage.back();
 

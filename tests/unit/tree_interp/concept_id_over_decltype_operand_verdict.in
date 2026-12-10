@@ -1,0 +1,58 @@
+// A concept-id over a `decltype(e)` argument is decided for the type
+// `e` has — in a function template's instance (as a template argument
+// and as an `if constexpr` condition), in a generic lambda, an
+// abbreviated template, a member function of a class template, and
+// outside any template. `L` has no `+`, so `Addable<decltype(x)>` for
+// `L x` is false; `P` has a member `operator+`.
+template<class T> concept Addable = requires(T a, T b) { a + b; };
+template<class T, class U> concept Same = __is_same(T, U);
+struct L {};
+struct P { P operator+(const P&) const { return *this; } };
+template<bool B> int pick() { return B ? 1 : 0; }
+template<bool B> struct S { int get() const { return B ? 1 : 0; } };
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+struct Y { static constexpr int v = 1; };
+struct N { static constexpr int v = 0; };
+
+template<class T> int targ(T x) { return pick<Addable<decltype(x)>>(); }
+template<class T> int cls(T x) { return S<Addable<decltype(x)>>{}.get(); }
+template<class T> int ifc(T x) { if constexpr (Addable<decltype(x)>) return 1; else return 0; }
+template<class T> int ifc_not(T x) { if constexpr (!Addable<decltype(x)>) return 1; else return 0; }
+template<class T> int ifc_and(T x) {
+    if constexpr (Addable<decltype(x)> && !Same<decltype(x), P>) return 1; else return 0;
+}
+template<class T> int prvalue() { return pick<Addable<decltype(T{})>>(); }
+template<class T> int auto_local(T t) { auto u = t; if constexpr (Addable<decltype(u)>) return 1; else return 0; }
+template<class T> struct Fld { T m{}; int get() { return pick<Addable<decltype(m)>>(); } };
+int abbrev(auto x) { return cond<Addable<decltype(x)>, Y, N>::type::v; }
+template<class T> int nested_req(T x) { if constexpr (requires { requires Addable<decltype(x)>; }) return 1; else return 0; }
+
+L gl;
+int gi;
+
+int main() {
+    if (targ(1) != 1) return 50;
+    if (targ(L{}) != 0) return 51;
+    if (targ(P{}) != 1) return 52;
+    if (cls(1) != 1 || cls(L{}) != 0) return 53;
+    if (ifc(1) != 1) return 54;
+    if (ifc(L{}) != 0) return 55;
+    if (ifc(P{}) != 1) return 56;
+    if (ifc_not(1) != 0 || ifc_not(L{}) != 1) return 57;
+    if (ifc_and(1) != 1 || ifc_and(L{}) != 0 || ifc_and(P{}) != 0) return 58;
+    if (prvalue<int>() != 1 || prvalue<L>() != 0) return 59;
+    if (auto_local(1) != 1 || auto_local(L{}) != 0) return 60;
+    if (Fld<int>{}.get() != 1 || Fld<L>{}.get() != 0) return 61;
+    if (abbrev(2) != 1 || abbrev(L{}) != 0) return 62;
+    auto g = [](auto x) { return cond<Addable<decltype(x)>, Y, N>::type::v; };
+    if (g(1) != 1 || g(L{}) != 0) return 63;
+    if (nested_req(1) != 1 || nested_req(L{}) != 0) return 64;
+    if constexpr (Addable<decltype(gl)>) return 65;
+    if constexpr (!Addable<decltype(gi)>) return 66;
+    L ll;
+    if constexpr (Addable<decltype(ll)>) return 67;
+    if (pick<Addable<decltype(ll)>>() != 0) return 68;
+    if (pick<Addable<decltype(gi)>>() != 1) return 69;
+    return 42;
+}
