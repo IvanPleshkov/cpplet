@@ -10,6 +10,12 @@ on:
 
 jobs:
   std:
+    # ubuntu-latest on purpose, unlike ci.yml's pinned unit job: nothing
+    # here measures the host toolchain — no oracle compiles with the
+    # runner's clang / g++ or reads its libm; the host compiler only
+    # BUILDS cpplet, and the std goldens are cpplet's own answers. A newer
+    # g++ building cpplet is extra coverage (it passed on 2026-12-09 with
+    # g++ 15), not a recalibration.
     runs-on: ubuntu-latest
     # Six std runs (x86_64, i386 and aarch64, each through both runners).
     # Pinned to 4 cores, one aarch64 run took 382-400 s (target-abi.md

@@ -6,7 +6,18 @@ on:
 
 jobs:
   unit:
-    runs-on: ubuntu-latest
+    # PINNED, not ubuntu-latest: the "Target description oracle" step's
+    # tables (tools/target-oracle.sh divergences, the macro oracle's, the
+    # corpus oracle's skips, tools/nan-oracle.sh's libm rules) are
+    # MEASUREMENTS of Ubuntu 24.04's clang 18 / g++ 13 / glibc 2.39, and
+    # an oracle table is only valid for the compilers it was measured
+    # with — a STALE entry FAILs by design. ubuntu-latest moved to an
+    # image with clang 21 / g++ 15 (CI run 48456875310, 2026-12-10), where
+    # that step fails and every unit-suite step after it is skipped.
+    # Recalibrating the tables for clang 21 / g++ 15 is a separate task
+    # (it needs those compilers to measure with); move this pin only
+    # together with it.
+    runs-on: ubuntu-24.04
     # The unit suite per target (x86_64; i386 since #2300 T7e stage 4;
     # aarch64 since T6 S7), each through both runners, plus the oracles:
     # ~25-27 minutes measured with two targets. The third target's two
