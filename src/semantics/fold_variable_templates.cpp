@@ -789,11 +789,10 @@ const Declaration* member_definition_owner(const Declaration* d,
     return d;
 }
 
-// #2058 (round 2, F4) — the class template a template-id's head is
-// PINNED to (a bare `S` or a qualified `b::S`), as one Declaration;
-// null when the head carries no pin.
-const Declaration* pinned_class_template(const Node& tid,
-                                         const SymbolTable* st) {
+// The template a template-id's head is PINNED to (a bare `S` or a
+// qualified `b::S`), as the pin itself; null when the head carries no
+// pin or the pin names no template.
+const Declaration* pinned_template_decl(const Node& tid) {
     const Node* h = tid.children.empty() ? nullptr : tid.children[0].get();
     if (!h) return nullptr;
     const Declaration* d = h->resolved_decl;
@@ -801,8 +800,16 @@ const Declaration* pinned_class_template(const Node& tid,
         && h->children.back()) {
         d = h->children.back()->resolved_decl;
     }
-    if (!d || !d->template_decl_node) return nullptr;
-    return member_definition_owner(d, st);
+    return d && d->template_decl_node ? d : nullptr;
+}
+
+// #2058 (round 2, F4) — the class template a template-id's head is
+// PINNED to (a bare `S` or a qualified `b::S`), as one Declaration;
+// null when the head carries no pin.
+const Declaration* pinned_class_template(const Node& tid,
+                                         const SymbolTable* st) {
+    const Declaration* d = pinned_template_decl(tid);
+    return d ? member_definition_owner(d, st) : nullptr;
 }
 
 // #2058 — `template<class T> const int Oo<T>::value = INIT;`: file it
@@ -1653,6 +1660,28 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
     auto it = maps.var_templates.find(nm);
     const Node* fallback = it == maps.var_templates.end() ? nullptr
                                                           : it->second;
+    // The template the head is PINNED to (a bare `vt`, a qualified
+    // `b::vt`, or a name a using-declaration brought in) answers first:
+    // the bare-name map is first-wins, so `vt<3>` inside `namespace b`
+    // read `a::vt`'s initialiser whenever `a` came first, and the
+    // spelling ladder below cannot see a using-declaration at all.
+    // Matched as one entity (`primary_for_template_decl`), so a pin on
+    // a redeclaration meets its primary.
+    if (const Declaration* pinned = pinned_template_decl(tid);
+        pinned && maps.st) {
+        const Declaration* want =
+            maps.st->primary_for_template_decl(pinned->template_decl_node);
+        if (!want) want = pinned;
+        if (auto qit = maps.var_template_quals.find(nm);
+            qit != maps.var_template_quals.end()) {
+            for (const auto& q : qit->second) {
+                if (q.second == pinned->template_decl_node
+                    || maps.st->primary_for_template_decl(q.second) == want) {
+                    return q.second;
+                }
+            }
+        }
+    }
     const std::string spelled = qualified_head_spelling(tid);
     if (spelled.empty() || !fallback) return fallback;
     auto qit = maps.var_template_quals.find(nm);
