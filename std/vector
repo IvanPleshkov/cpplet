@@ -481,9 +481,13 @@ public:
     // is skipped under copy-init-from-temp (CB-116 family). For T =
     // `shared_ptr` etc., the temp would land with zero state and
     // the assign would propagate it.
-    // `x` may refer into this vector (`v.push_back(v[0])`), and
-    // `_grow_storage` frees the buffer it points into — copy it out
-    // first on the reallocating path (#332).
+    // `x` may refer into this vector (`v.push_back(v[0])`), and the
+    // reallocating path frees the buffer it points into, so the element
+    // is built in the NEW storage while the old one is still alive, as
+    // emplace_back builds it (#332) — copied (or moved) ONCE: the former
+    // copy-out into a local `tmp` then moved it into the slot, a second
+    // construction g++ and clang never run (`push_back(b)` at capacity
+    // left an element whose `B(B&&)` had run).
     // #755 — the element is CONSTRUCTED into the new slot (copy /
     // move ctor), never assigned: `_data[_size] = x` ran the copy
     // ASSIGNMENT into raw storage, so an element type whose copy ctor
@@ -493,11 +497,15 @@ public:
     // copy-init-from-temp path (CB-116) that no longer reproduces.
     constexpr void push_back(const T& x) {
         if (_size == _cap) {
-            T tmp = x;
-            _grow_storage(_cap == 0 ? 1 : _cap * 2);
-            allocator_traits<Allocator>::construct(_alloc, _data + _size,
-                                                   static_cast<T&&>(tmp));
-            ++_size;
+            const size_type new_cap = _cap == 0 ? 1 : _cap * 2;
+            T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
+            try {
+                allocator_traits<Allocator>::construct(_alloc, new_data + _size, x);
+            } catch (...) {
+                allocator_traits<Allocator>::deallocate(_alloc, new_data, new_cap);
+                throw;
+            }
+            _adopt_grown_storage(new_data, new_cap);
             return;
         }
         allocator_traits<Allocator>::construct(_alloc, _data + _size, x);
@@ -505,11 +513,16 @@ public:
     }
     constexpr void push_back(T&& x) {
         if (_size == _cap) {
-            T tmp = static_cast<T&&>(x);
-            _grow_storage(_cap == 0 ? 1 : _cap * 2);
-            allocator_traits<Allocator>::construct(_alloc, _data + _size,
-                                                   static_cast<T&&>(tmp));
-            ++_size;
+            const size_type new_cap = _cap == 0 ? 1 : _cap * 2;
+            T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
+            try {
+                allocator_traits<Allocator>::construct(_alloc, new_data + _size,
+                                                       static_cast<T&&>(x));
+            } catch (...) {
+                allocator_traits<Allocator>::deallocate(_alloc, new_data, new_cap);
+                throw;
+            }
+            _adopt_grown_storage(new_data, new_cap);
             return;
         }
         allocator_traits<Allocator>::construct(_alloc, _data + _size,
@@ -753,11 +766,27 @@ private:
         else allocator_traits<Allocator>::construct(_alloc, _data + j, static_cast<U&&>(v));
     }
 
+    // The rest of a reallocating push_back, once the new element is
+    // built at `new_data[_size]`: relocate the old elements in front of
+    // it (a relocation that throws destroys it too), release the old
+    // storage, adopt the new one. emplace_back spells the same steps.
+    constexpr void _adopt_grown_storage(T* new_data, size_type new_cap) {
+        _relocate_into(new_data, new_cap, _size);
+        if (_data) {
+            _destroy_range(0, _size);
+            allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
+        }
+        _data = new_data;
+        _cap = new_cap;
+        ++_size;
+    }
+
     // Reallocates storage to capacity `new_cap` (which must be ≥ _size),
     // migrating live elements via construct+destroy through the traits
     // so non-trivial T sees proper lifecycle hooks. Old storage is
-    // released through the bound allocator. push_back's geometric
-    // growth and reserve()'s exact-fit both route through this.
+    // released through the bound allocator. The range constructors' and
+    // insert's geometric growth and reserve()'s exact-fit route through
+    // this (push_back builds its element first, `_adopt_grown_storage`).
     constexpr void _grow_storage(size_type new_cap) {
         T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
         // Reallocation RELOCATES by CONSTRUCTION, never by assignment

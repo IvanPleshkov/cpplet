@@ -1,0 +1,92 @@
+// push_back appends ONE element, copy- or move-constructed from its
+// argument ([sequence.reqmts]: `a.push_back(t)` — T is Cpp17CopyInsertable,
+// "appends a copy of t"). At capacity cpplet's vector first copied the
+// argument out into a local (so `v.push_back(v[0])` survives the
+// reallocation) and then MOVED that local into the new slot: the element
+// of `std::vector<B> v; v.push_back(b);` had been built by `B(B&&)`.
+// The element is now built in the new storage while the old one is
+// still alive, as emplace_back builds it.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+#include <vector>
+#include <utility>
+
+int copies = 0, moves = 0;
+
+struct B {
+    int how = 0;
+    int v = 0;
+    B() = default;
+    explicit B(int x) : v(x) {}
+    B(const B& o) : how(1), v(o.v) { ++copies; }
+    B(B&& o) : how(2), v(o.v) { ++moves; }
+    B& operator=(const B&) = default;
+};
+struct D : B { D() : B(9) {} };
+
+struct N {
+    int v;
+    explicit N(int x) : v(x) {}
+    N(const N& o) : v(o.v) { ++copies; }
+    N(N&& o) noexcept : v(o.v) { ++moves; }
+};
+
+int main() {
+    // An lvalue into an empty vector: one copy, no move.
+    { B b(3); std::vector<B> v; copies = moves = 0;
+      v.push_back(b);
+      if (v[0].how != 1 || v[0].v != 3) return 50;
+      if (copies != 1 || moves != 0) return 51; }
+
+    // A derived lvalue: B's copy constructor on its B subobject.
+    { D d; std::vector<B> v; copies = moves = 0;
+      v.push_back(d);
+      if (v[0].how != 1 || v[0].v != 9) return 52;
+      if (copies != 1 || moves != 0) return 53; }
+
+    // An xvalue: one move, no copy.
+    { B b(4); std::vector<B> v; copies = moves = 0;
+      v.push_back(std::move(b));
+      if (v[0].how != 2 || v[0].v != 4) return 54;
+      if (copies != 0 || moves != 1) return 55; }
+
+    // After reserve(): the non-reallocating path, unchanged.
+    { D d; std::vector<B> v; v.reserve(4); copies = moves = 0;
+      v.push_back(d);
+      if (v[0].how != 1 || copies != 1 || moves != 0) return 56; }
+
+    // Growth past capacity relocates the old elements as
+    // move_if_noexcept does (B's move may throw: copied; N's: moved),
+    // and the new element is still built once.
+    { std::vector<B> v; v.push_back(B(1));
+      if (v.capacity() != 1) return 57;
+      B b(2); copies = moves = 0;
+      v.push_back(b);
+      if (v.size() != 2 || v[0].v != 1 || v[1].v != 2) return 58;
+      if (v[1].how != 1 || copies != 2 || moves != 0) return 59; }
+    { std::vector<N> v; v.push_back(N(1));
+      N n(2); copies = moves = 0;
+      v.push_back(n);
+      if (v.size() != 2 || v[0].v != 1 || v[1].v != 2) return 60;
+      if (copies != 1 || moves != 1) return 61;
+      copies = moves = 0;
+      v.push_back(N(3));
+      if (v.size() != 3 || v[2].v != 3) return 62;
+      if (copies != 0 || moves != 3) return 63; }
+
+    // An argument naming an element of the vector itself, at capacity:
+    // read before the old storage is released.
+    { std::vector<B> v; v.push_back(B(5));
+      if (v.size() != v.capacity()) return 64;
+      v.push_back(v[0]);
+      if (v.size() != 2 || v[0].v != 5 || v[1].v != 5) return 65;
+      v.push_back(std::move(v[1]));
+      if (v.size() != 3 || v[2].v != 5 || v[2].how != 2) return 66; }
+    { std::vector<int> v{1, 2};
+      v.shrink_to_fit();
+      v.push_back(v[1]);
+      if (v.size() != 3 || v[2] != 2) return 67; }
+
+    return 42;
+}
