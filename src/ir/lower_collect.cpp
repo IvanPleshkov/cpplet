@@ -1968,14 +1968,18 @@ bool has_requires_clause(const Node& member) {
 // `dtor_ast` is not selected when its own clause is false, or when it
 // is unconstrained and a sibling's clause is decided true — the
 // conditionally trivial `~X() requires C<T> = default;` beside
-// `~X() { … }`. Two satisfied clauses stay as they are (subsumption
-// between them is not modelled here), and a still-dependent clause (a
+// `~X() { … }`. #3005 — of two satisfied clauses the less constrained
+// one is not selected either (`~P() requires A<T>` beside `~P() requires
+// AB<T>`, `AB<T> = A<T> && …`); two that neither subsumes stay as they
+// are (an ambiguous selection), and a still-dependent clause (a
 // template primary's own) keeps its destructor, as before.
 bool prospective_destructor_selected(const Node& dtor_ast, const Class& owning,
                                      SymbolTable& st, const Scope* scope) {
     const MemberConstraint own = check_member_constraint(dtor_ast, st, scope);
     if (own.rejected) return false;
-    if (has_requires_clause(dtor_ast) || !owning.ast_back) return true;
+    const bool own_constrained = has_requires_clause(dtor_ast);
+    if (own_constrained && (!own.satisfied || own.dependent)) return true;
+    if (!owning.ast_back) return true;
     const Node* body = nullptr;
     for (const auto& c : owning.ast_back->children)
         if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
@@ -1988,7 +1992,12 @@ bool prospective_destructor_selected(const Node& dtor_ast, const Class& owning,
             || (m->kind != NodeKind::DtorDef && m->kind != NodeKind::DtorDecl)
             || !has_requires_clause(*m)) continue;
         const MemberConstraint other = check_member_constraint(*m, st, scope);
-        if (other.satisfied && !other.dependent) return false;
+        if (!other.satisfied || other.dependent) continue;
+        if (!own_constrained) return false;
+        if (member_more_constrained(*m, dtor_ast, st,
+                                    scope ? scope : &st.root())) {
+            return false;
+        }
     }
     return true;
 }

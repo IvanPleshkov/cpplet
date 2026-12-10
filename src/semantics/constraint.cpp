@@ -2980,3 +2980,22 @@ ConstraintResult evaluate_constraint(const Node& expr,
     // means for it (constraint.h).
     return {true, nullptr, true};
 }
+
+// #3005 — see constraint.h.
+bool member_more_constrained(const Node& a, const Node& b, SymbolTable& st,
+                             const Scope* scope) {
+    auto trailing_of = [](const Node& m) {
+        AssociatedConstraints c;
+        for (const auto& part : m.children) {
+            if (part && part->kind == NodeKind::RequiresClause
+                && !part->children.empty() && part->children[0]) {
+                c.trailing = part->children[0].get();
+            }
+        }
+        return c;
+    };
+    const AssociatedConstraints ca = trailing_of(a);
+    const AssociatedConstraints cb = trailing_of(b);
+    if (!ca) return false;   // unconstrained is never more constrained
+    return is_more_constrained(ca, {}, {}, cb, {}, {}, st, scope);
+}

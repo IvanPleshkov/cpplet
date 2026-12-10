@@ -230,3 +230,17 @@ bool is_more_constrained(const AssociatedConstraints& constraint_a,
                           const SubstitutionPackMap& packs_b,
                           SymbolTable& st,
                           const Scope* scope);
+
+// #3005 — [class.dtor]/4: of a class's satisfied PROSPECTIVE destructors
+// the selected one is more constrained than every other viable one
+// ([over.match.best.general]/2.6, [temp.constr.order]). Is member
+// `a`'s trailing requires-clause strictly more constrained than member
+// `b`'s (`~P() requires AB<T>` over `~P() requires A<T>` with `AB<T> =
+// A<T> && …`)? Each member is a DtorDecl / DtorDef / function node whose
+// RequiresClause child carries its trailing clause (none =
+// unconstrained); the clauses are the instance's own, already
+// substituted, so they are normalised with empty mappings. Shared by
+// the lowerer's destructor selection (lower_collect.cpp) and the
+// special-member model (intrinsics.cpp), so the two cannot drift.
+bool member_more_constrained(const Node& a, const Node& b, SymbolTable& st,
+                             const Scope* scope);

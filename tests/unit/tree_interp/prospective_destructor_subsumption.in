@@ -1,0 +1,54 @@
+// #3005 — [class.dtor]/4: of the satisfied prospective destructors the
+// selected one is more constrained than every other viable one
+// ([over.match.best.general]/2.6, [temp.constr.order]). `AB<T>` is
+// `A<T> && …`, so it subsumes `A<T>`: where both hold, `~X() requires
+// AB<T>` is the destructor, in either declaration order, beside an
+// unconstrained one too, and for a member of another class; where only
+// `A<T>` holds (`Big`), `~X() requires A<T>` is. The selected one also
+// decides triviality ([class.dtor]/8).
+template<class T> concept A = sizeof(T) > 0;
+template<class T> concept AB = A<T> && sizeof(T) < 100;
+int which = 0;
+template<class T> struct P {
+    ~P() requires A<T> { which = 1; }
+    ~P() requires AB<T> { which = 2; }
+};
+template<class T> struct Q {
+    ~Q() requires AB<T> { which = 3; }
+    ~Q() requires A<T> { which = 4; }
+};
+struct Big { char b[200]; };
+template<class T> struct R {
+    ~R() { which = 5; }
+    ~R() requires A<T> { which = 6; }
+    ~R() requires AB<T> { which = 7; }
+};
+template<class T> struct H { P<T> p; };
+template<class T> struct TD {
+    ~TD() requires A<T> { which = 8; }
+    ~TD() requires AB<T> = default;
+};
+int main() {
+    { P<int> p; }
+    if (which != 2) return 50;
+    { Q<int> q; }
+    if (which != 3) return 51;
+    which = 0;
+    { P<Big> p; }
+    if (which != 1) return 52;
+    { R<int> r; }
+    if (which != 7) return 53;
+    { R<Big> r; }
+    if (which != 6) return 54;
+    { H<int> h; }
+    if (which != 2) return 55;
+    which = 0;
+    { TD<int> t; }
+    if (which != 0) return 56;
+    { TD<Big> t; }
+    if (which != 8) return 57;
+    if (!__is_trivially_destructible(TD<int>)) return 58;
+    if (__is_trivially_destructible(TD<Big>)) return 59;
+    if (__is_trivially_destructible(P<int>)) return 60;
+    return 42;
+}

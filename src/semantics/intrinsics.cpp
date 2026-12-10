@@ -1093,6 +1093,9 @@ struct CopyOperationState {
     // A user-declared member whose requires-clause is decided TRUE: more
     // constrained than an unconstrained one of the same kind (#2910).
     bool constraint_satisfied = false;
+    // The user-declared member (null for an implicit one): two satisfied
+    // prospective destructors are ordered by their clauses (#3005).
+    const Node* decl = nullptr;
 };
 struct CopyabilityState {
     // Eligibility model below does not rank constrained/ref-qualified or
@@ -1264,6 +1267,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
             | (fn->is_volatile_method ? 2u : 0u);
         state.by_value = by_value;
         state.constraint_satisfied = constraint_true;
+        state.decl = fn;
         result.operations[static_cast<std::size_t>(op)].push_back(state);
     }
     // #2910 — a class may declare several PROSPECTIVE destructors
@@ -1282,6 +1286,23 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         if (constrained_viable)
             for (auto& d : dtors)
                 if (!d.constraint_satisfied) d.viable = d.eligible = false;
+        // #3005 — of two satisfied clauses the less constrained one is not
+        // selected (`~P() requires A<T>` beside `~P() requires AB<T>`,
+        // `AB<T> = A<T> && …`); a pair neither subsumes stays as it is.
+        std::vector<bool> beaten(dtors.size(), false);
+        for (std::size_t i = 0; i < dtors.size(); ++i) {
+            if (!dtors[i].viable || !dtors[i].constraint_satisfied || !dtors[i].decl) continue;
+            for (std::size_t j = 0; j < dtors.size() && !beaten[i]; ++j) {
+                if (j == i || !dtors[j].viable || !dtors[j].constraint_satisfied
+                    || !dtors[j].decl) continue;
+                if (member_more_constrained(*dtors[j].decl, *dtors[i].decl, st,
+                                            scope ? scope : &st.root())) {
+                    beaten[i] = true;
+                }
+            }
+        }
+        for (std::size_t i = 0; i < dtors.size(); ++i)
+            if (beaten[i]) dtors[i].viable = dtors[i].eligible = false;
         std::stable_partition(dtors.begin(), dtors.end(),
                               [](const CopyOperationState& d) { return d.viable; });
     }
