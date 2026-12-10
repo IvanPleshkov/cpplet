@@ -1,0 +1,51 @@
+// #3010 — an array of unknown bound of a CLASS type as a type-id parses:
+// `using NU = N[];` at namespace and block scope and `is_x_v<N[]>` as a
+// template argument (an empty `[]` after a name is never a subscript).
+// Returns 42; a failing check returns its own number, from 50.
+struct N { int v; };
+namespace ns { struct M { int w; }; }
+using NU = N[];
+using NU2 = N[][3];
+using MU = ns::M[];
+template<class T> constexpr bool is_x_v = false;
+template<class T> constexpr bool is_x_v<T[]> = true;
+template<class T, class U> constexpr bool same_v = false;
+template<class T> constexpr bool same_v<T, T> = true;
+template<class T> struct ext { static constexpr int v = -1; };
+template<class T, int K> struct ext<T[K]> { static constexpr int v = K; };
+int inc(int x) { return x + 1; }
+int sum(N a[], int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) s += a[i].v;
+    return s;
+}
+int main() {
+    using NB = N[];
+    if (!is_x_v<N[]>) return 50;
+    if (!is_x_v<NU>) return 51;
+    if (!is_x_v<NB>) return 52;
+    if (is_x_v<N>) return 53;
+    if (!is_x_v<int[]>) return 54;
+    if (!same_v<N[], NU>) return 55;
+    if (!same_v<NU, N[]>) return 56;
+    if (!is_x_v<NU2>) return 57;
+    if (ext<int[4]>::v != 4) return 58;
+    N arr[3] = {{1}, {2}, {39}};
+    if (sum(arr, 3) != 42) return 59;
+    int k[2] = {5, 6};
+    int j = 1;
+    if (k[j] != 6) return 60;
+    if (!same_v<NU2, N[][3]>) return 61;
+    using MB = ns::M[];
+    if (!is_x_v<MU>) return 62;
+    if (!is_x_v<MB>) return 63;
+    if (!is_x_v<ns::M[]>) return 64;
+    if (!same_v<MB, ns::M[]>) return 65;
+    // `[]` after a declarator NAME stays a declarator: a later
+    // declarator of a list, and one inside a function-pointer group.
+    N na[] = {{1}}, nb[] = {{2}, {3}};
+    if (na[0].v + nb[1].v != 4) return 66;
+    int (*fa[])(int) = {inc, inc};
+    if (fa[1](1) != 2) return 67;
+    return 42;
+}

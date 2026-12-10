@@ -150,9 +150,41 @@ public:
             && anon
             && anonymous_array_template_argument(p, i, index_alive_offset(p, i, -1),
                                          /*first_bg_off=*/1);
+        // #3010 — `Name []` with a class `N` parse-time lookup has not
+        // pinned: an EMPTY bracket is no subscript ([expr.sub] needs an
+        // expression or a braced list inside), but it is just as well
+        // the `[]` of a declarator NAME the declaration's type sits
+        // further left of (`const char p[] = "abc", q[] = "abd";`,
+        // `void (*acts[])() = {…};`). So the name is a type only where
+        // nothing but a type-id can stand: the right-hand side of an
+        // alias-declaration (`using NU = N[];`), or a template argument
+        // — the `<` walk W5 of #318 finds is a template name's and its
+        // list closes right after the brackets (`is_x_v<N[]>`,
+        // `same_v<NU, N[]>`), the proof the qualified branch below
+        // asks of `Cls<ns::T[5]>`.
+        bool empty_bound_type_id = false;
+        if (anon && nm->children.empty()) {
+            const Node* eq = i > 0 ? peek(p, i, -1) : nullptr;
+            const Node* alias = i > 1 ? peek(p, i, -2) : nullptr;
+            const Node* kw = i > 2 ? peek(p, i, -3) : nullptr;
+            if (is_punct(eq, PunctuatorId::Assign)
+                && alias && alias->kind == NodeKind::NameRef
+                && kw && kw->kind == NodeKind::TokenKw
+                && kw->keyword_id == KeywordId::Using) {
+                empty_bound_type_id = true;
+            } else {
+                const angle::Enclosing enc = angle::find_enclosing_angle(
+                    p, i, angle::kBackPointerTypeInTemplate);
+                empty_bound_type_id =
+                    enc.found
+                    && anonymous_array_template_argument(p, i, enc.lt_idx,
+                                                         /*first_bg_off=*/1);
+            }
+        }
         if (anon && t->kind == NodeKind::NameRef
             && p.kind != NodeKind::TemplateArgList
-            && !prev_is_template_lt) {
+            && !prev_is_template_lt
+            && !empty_bound_type_id) {
             // Only allow when the NameRef resolves to a type. If
             // resolved_decl is null we can't tell — bias toward the
             // expression reading. Template type-params (`T` from a
@@ -189,8 +221,11 @@ public:
         //     escapes above.
         // `using A = ns::T[5];` needs no escape here: subscript-expr
         // folds the RHS and using-alias rebuilds the ArrayType from it
-        // (the SubscriptExpr branch in rules/using_alias.cpp).
-        if (anon && t->kind == NodeKind::QualifiedName) {
+        // (the SubscriptExpr branch in rules/using_alias.cpp) — except
+        // for `using A = ns::T[];`, which no subscript folds (#3010,
+        // `empty_bound_type_id`).
+        if (anon && t->kind == NodeKind::QualifiedName
+            && !empty_bound_type_id) {
             // #1528 — the unfolded `<` W5 finds is held to the same
             // template-argument reading as `prev_is_template_lt`:
             // `bool r = a < ns::k[0];` has a `<` to its left too.
