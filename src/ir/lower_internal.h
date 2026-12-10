@@ -7484,10 +7484,22 @@ private:
     // directly inside it must become a `Goto` to that label instead.
     // Only the innermost entry is ever consulted, which is exactly
     // [stmt.break]/1 ("the nearest enclosing iteration OR switch").
-    // `continue` needs no such stack: it always targets the nearest
-    // enclosing LOOP, and `IrKind::Continue` already propagates
-    // through the switch's Block frame untouched.
+    // `continue` always targets the nearest enclosing LOOP, and
+    // `IrKind::Continue` propagates through the switch's Block frame
+    // untouched — see `continue_ctx_` for the one loop whose
+    // `continue` is a Goto.
     std::vector<std::string_view> break_ctx_;
+
+    // Innermost-last stack of `continue` targets, one entry per
+    // enclosing LOOP (a switch pushes nothing: [stmt.cont]/1 names the
+    // nearest iteration statement). A loop pushes an empty string_view
+    // (`IrKind::Continue`, caught by its FLoop frame); the one
+    // exception is a `for` whose condition is a DECLARATION (#2834),
+    // lowered as `while (true) { T k = e; if (!k) break; body;
+    // step: iter; }` so that `k` outlives the iteration-expression
+    // ([stmt.for]/1) — its `continue` must reach `step`, the label
+    // it pushes, not the loop head.
+    std::vector<std::string_view> continue_ctx_;
 
     // Bumped per lowered `switch`, so the labels of two switches in
     // one function (or a nested switch) never collide.

@@ -160,6 +160,7 @@ void Lowerer::lower_bodies() {
         // inside another (the queue is a flat loop), so both the
         // break-target stack and the switch label counter reset here.
         break_ctx_.clear();
+        continue_ctx_.clear();
         switch_counter_ = 0;
         // Two-pass refactor (slice 1): walk the body once to
         // pre-resolve overloadable BinaryOps into

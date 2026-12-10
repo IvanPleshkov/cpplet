@@ -1150,7 +1150,9 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
         guard->children.push_back(make_node(IrKind::Break, decl_ast));
 
         break_ctx_.emplace_back();
+        continue_ctx_.emplace_back();
         IrNodePtr body = lower_stmt(*n.children[1]);
+        continue_ctx_.pop_back();
         break_ctx_.pop_back();
 
         auto wrap = make_node(IrKind::Block, n);
@@ -1178,7 +1180,9 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
     // Empty marker: a `break` in this body targets the loop, even when
     // the loop itself sits inside a `switch`.
     break_ctx_.emplace_back();
+    continue_ctx_.emplace_back();
     out->children.push_back(lower_stmt(*n.children[1]));
+    continue_ctx_.pop_back();
     break_ctx_.pop_back();
     return out;
 }
@@ -1195,7 +1199,9 @@ IrNodePtr Lowerer::lower_do(const Node& n) {
     // registered in AST order, then the condition — same contextual
     // conversion as `if` / `while` / `for` (#430).
     break_ctx_.emplace_back();
+    continue_ctx_.emplace_back();
     IrNodePtr body = lower_stmt(*n.children[0]);
+    continue_ctx_.pop_back();
     break_ctx_.pop_back();
     out->children.push_back(lower_condition(*n.children[1]));
     out->children.push_back(std::move(body));
@@ -1213,6 +1219,167 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     auto for_node = make_node(IrKind::For, n);
     for_node->children.push_back(lower_for_init(*n.children[0]));
     const Node& cond_ast = *n.children[1];
+    // Iter slot: a comma-separated post-iter
+    // (`for (; cond; ++i, ++j)`) parses as `CommaExpr(++i, ++j)`.
+    // The standard semantics is "evaluate each for-side-effect,
+    // discard the result", so lower as a `Block` of ExprStmts
+    // (no rvalue read on intermediate operands) rather than
+    // wrapping in `to_rvalue` (which the Block kind doesn't
+    // satisfy).
+    auto lower_step = [&]() -> IrNodePtr {
+        const Node& iter_ast = *n.children[2];
+        if (iter_ast.kind == NodeKind::EmptyStmt
+            || (iter_ast.kind == NodeKind::ExprStmt
+                && iter_ast.children.empty())) {
+            // Omitted iteration-expression (`for (init; cond; )`) — same
+            // Placeholder trap as an omitted condition. `KForStep` runs a
+            // Block-kinded step slot as a statement, so an empty Block is
+            // the no-op form it already understands (CB-232).
+            return make_node(IrKind::Block, iter_ast);
+        } else {
+            // The iteration-expression is a full-expression of its own,
+            // evaluated once per round ([intro.execution]/5, D4 in
+            // docs/design/by-value-param-ownership.md): its temporaries —
+            // a by-value class argument's object above all — die at the
+            // end of EACH round, on a wrap-Block's cleanup, not once at
+            // the For's exit (which left every round but the last leaked).
+            FullExprFrame stepf(*this, FrameKind::FullExpr);
+            IrNodePtr step;
+            // #782 — a dispatched `operator,` is one call expression, not
+            // a sequence of discarded operands: the `else` arm below.
+            if (iter_ast.kind == NodeKind::CommaExpr
+                && !value_category::is_overloaded_comma(iter_ast)) {
+                auto iter_block = make_node(IrKind::Block, iter_ast);
+                for (const auto& e : iter_ast.children) {
+                    if (!e) continue;
+                    // #1173 — each comma operand of the iteration-expression
+                    // is a discarded value of its own; `stepf` above is the
+                    // frame whose cleanup runs at the end of EACH round.
+                    IrNodePtr ir = own_discarded_value(lower_expr(*e), *e);
+                    if (!ir) continue;
+                    auto stmt = make_node(IrKind::ExprStmt, *e);
+                    stmt->children.push_back(std::move(ir));
+                    iter_block->children.push_back(std::move(stmt));
+                }
+                step = std::move(iter_block);
+            } else {
+                // #1173 — the iteration-expression is a discarded value.
+                step = own_discarded_value(to_rvalue(lower_expr(iter_ast)),
+                                           iter_ast);
+            }
+            std::vector<Variable*> temps = stepf.close();
+            if (!temps.empty() && step) {
+                // `KForStep` runs a Block-kinded step slot as a statement.
+                auto wrap = make_node(IrKind::Block, iter_ast);
+                if (step->kind == IrKind::Block) {
+                    wrap = std::move(step);
+                } else {
+                    auto stmt = make_node(IrKind::ExprStmt, iter_ast);
+                    stmt->children.push_back(std::move(step));
+                    wrap->children.push_back(std::move(stmt));
+                }
+                // #1184 — through THE closer; the roots are the step
+                // statements the wrapper now owns.
+                std::vector<Variable*> rev(temps.rbegin(), temps.rend());
+                std::vector<IrNode*> roots;
+                for (const auto& c : wrap->children) roots.push_back(c.get());
+                for (auto& dtor : emit_frame_temp_dtors(
+                         rev, roots.data(), roots.data() + roots.size(),
+                         iter_ast, nullptr)) {
+                    wrap->cleanup.push_back(std::move(dtor));
+                }
+                step = std::move(wrap);
+            }
+            return step;
+        }
+    };
+    // #2834 — a condition DECLARATION, `for (init; T k = e; iter)`
+    // ([stmt.for]/1 → [stmt.pre]/1 `condition`). [stmt.for]/1 makes
+    // the loop `{ init while (T k = e) { body iter; } }` with a
+    // `continue` in `body` running `iter`, and [stmt.while]/2 makes
+    // that `while` declare, test and destroy `k` on EVERY round. So,
+    // as `lower_while`'s declaration arm does, emit
+    //
+    //     { init                                // `scope`
+    //       while (true) {
+    //           { T k = e;                      // `round`: dtor(k)
+    //             if (!k) break;
+    //             body
+    //           step:                           // `continue` lands here
+    //             iter; } } }
+    //
+    // `iter` runs while `k` is alive and may name it; `k` dies at the
+    // end of the round, after `iter` (clang's order; g++ destroys it
+    // before `iter`). An IR `For` cannot carry this: its step slot
+    // runs after the body's scope has closed.
+    if (cond_ast.kind == NodeKind::VarDecl) {
+        IrNodePtr init_ir = std::move(for_node->children.back());
+        const std::string_view step_lbl =
+            st_.intern("__for_step_" + std::to_string(++switch_counter_));
+        FullExprFrame round(*this, FrameKind::Scope);
+        IrNodePtr decl_ir = lower_stmt(cond_ast);
+        Variable* decl_var = nullptr;
+        if (current_fn_) {
+            for (std::size_t k = current_fn_->locals.size(); k > 0; --k) {
+                Variable* v = current_fn_->locals[k - 1].get();
+                if (v && v->ast_back == &cond_ast) { decl_var = v; break; }
+            }
+        }
+        if (!decl_var) {
+            round.drop();
+            scope.drop();
+            return placeholder(n, "for condition declaration did not lower");
+        }
+        auto vr = make_node(IrKind::VarRef, cond_ast);
+        vr->var_ref = decl_var;
+        vr->type = decl_var->type;
+        // Convert on the LVALUE, as `lower_while` does: `operator bool`
+        // needs the object's address.
+        IrNodePtr test = to_rvalue(contextual_convert(
+            std::move(vr), BuiltinOperand::Bool, "for condition", cond_ast));
+        auto neg = make_node(IrKind::UnaryOp, cond_ast);
+        neg->un_op = UnOp::LogicalNot;
+        neg->type = module_->types.bool_t();
+        neg->children.push_back(std::move(test));
+        auto guard = make_node(IrKind::If, cond_ast);
+        guard->children.push_back(std::move(neg));
+        guard->children.push_back(make_node(IrKind::Break, cond_ast));
+
+        break_ctx_.emplace_back();
+        continue_ctx_.push_back(step_lbl);
+        IrNodePtr body = lower_stmt(*n.children[3]);
+        continue_ctx_.pop_back();
+        break_ctx_.pop_back();
+        IrNodePtr step = lower_step();
+
+        auto round_block = make_node(IrKind::Block, n);
+        if (decl_ir) round_block->children.push_back(std::move(decl_ir));
+        round_block->children.push_back(std::move(guard));
+        if (body) round_block->children.push_back(std::move(body));
+        auto label = make_node(IrKind::Label, *n.children[2]);
+        label->label_name = step_lbl;
+        round_block->children.push_back(std::move(label));
+        if (step && step->kind != IrKind::Block) {
+            auto stmt = make_node(IrKind::ExprStmt, *n.children[2]);
+            stmt->children.push_back(std::move(step));
+            step = std::move(stmt);
+        }
+        if (step) round_block->children.push_back(std::move(step));
+        round.close_scope(*round_block, n);
+
+        auto loop = make_node(IrKind::While, n);
+        auto always = make_node(IrKind::BoolConst, n);
+        always->bool_value = true;
+        always->type = module_->types.bool_t();
+        loop->children.push_back(std::move(always));
+        loop->children.push_back(std::move(round_block));
+
+        auto wrap = make_node(IrKind::Block, n);
+        if (init_ir) wrap->children.push_back(std::move(init_ir));
+        wrap->children.push_back(std::move(loop));
+        scope.close_scope(*wrap, n);
+        return wrap;
+    }
     const Node* cond_expr = &cond_ast;
     if (cond_ast.kind == NodeKind::ExprStmt) {
         cond_expr = cond_ast.children.empty() ? nullptr
@@ -1238,80 +1405,11 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
         always->type = module_->types.bool_t();
         for_node->children.push_back(std::move(always));
     }
-    // Iter slot: a comma-separated post-iter
-    // (`for (; cond; ++i, ++j)`) parses as `CommaExpr(++i, ++j)`.
-    // The standard semantics is "evaluate each for-side-effect,
-    // discard the result", so lower as a `Block` of ExprStmts
-    // (no rvalue read on intermediate operands) rather than
-    // wrapping in `to_rvalue` (which the Block kind doesn't
-    // satisfy).
-    const Node& iter_ast = *n.children[2];
-    if (iter_ast.kind == NodeKind::EmptyStmt
-        || (iter_ast.kind == NodeKind::ExprStmt
-            && iter_ast.children.empty())) {
-        // Omitted iteration-expression (`for (init; cond; )`) — same
-        // Placeholder trap as the condition above. `KForStep` runs a
-        // Block-kinded step slot as a statement, so an empty Block is
-        // the no-op form it already understands (CB-232).
-        for_node->children.push_back(make_node(IrKind::Block, iter_ast));
-    } else {
-        // The iteration-expression is a full-expression of its own,
-        // evaluated once per round ([intro.execution]/5, D4 in
-        // docs/design/by-value-param-ownership.md): its temporaries —
-        // a by-value class argument's object above all — die at the
-        // end of EACH round, on a wrap-Block's cleanup, not once at
-        // the For's exit (which left every round but the last leaked).
-        FullExprFrame stepf(*this, FrameKind::FullExpr);
-        IrNodePtr step;
-        // #782 — a dispatched `operator,` is one call expression, not
-        // a sequence of discarded operands: the `else` arm below.
-        if (iter_ast.kind == NodeKind::CommaExpr
-            && !value_category::is_overloaded_comma(iter_ast)) {
-            auto iter_block = make_node(IrKind::Block, iter_ast);
-            for (const auto& e : iter_ast.children) {
-                if (!e) continue;
-                // #1173 — each comma operand of the iteration-expression
-                // is a discarded value of its own; `stepf` above is the
-                // frame whose cleanup runs at the end of EACH round.
-                IrNodePtr ir = own_discarded_value(lower_expr(*e), *e);
-                if (!ir) continue;
-                auto stmt = make_node(IrKind::ExprStmt, *e);
-                stmt->children.push_back(std::move(ir));
-                iter_block->children.push_back(std::move(stmt));
-            }
-            step = std::move(iter_block);
-        } else {
-            // #1173 — the iteration-expression is a discarded value.
-            step = own_discarded_value(to_rvalue(lower_expr(iter_ast)),
-                                       iter_ast);
-        }
-        std::vector<Variable*> temps = stepf.close();
-        if (!temps.empty() && step) {
-            // `KForStep` runs a Block-kinded step slot as a statement.
-            auto wrap = make_node(IrKind::Block, iter_ast);
-            if (step->kind == IrKind::Block) {
-                wrap = std::move(step);
-            } else {
-                auto stmt = make_node(IrKind::ExprStmt, iter_ast);
-                stmt->children.push_back(std::move(step));
-                wrap->children.push_back(std::move(stmt));
-            }
-            // #1184 — through THE closer; the roots are the step
-            // statements the wrapper now owns.
-            std::vector<Variable*> rev(temps.rbegin(), temps.rend());
-            std::vector<IrNode*> roots;
-            for (const auto& c : wrap->children) roots.push_back(c.get());
-            for (auto& dtor : emit_frame_temp_dtors(
-                     rev, roots.data(), roots.data() + roots.size(),
-                     iter_ast, nullptr)) {
-                wrap->cleanup.push_back(std::move(dtor));
-            }
-            step = std::move(wrap);
-        }
-        for_node->children.push_back(std::move(step));
-    }
+    for_node->children.push_back(lower_step());
     break_ctx_.emplace_back();
+    continue_ctx_.emplace_back();
     for_node->children.push_back(lower_stmt(*n.children[3]));
+    continue_ctx_.pop_back();
     break_ctx_.pop_back();
 
     if (block_locals_.back().empty()) {
@@ -1672,6 +1770,14 @@ IrNodePtr Lowerer::lower_break(const Node& n) {
 }
 
 IrNodePtr Lowerer::lower_continue(const Node& n) {
+    // #2834 — the nearest loop is a `for` with a condition declaration,
+    // whose `continue` must run the iteration-expression before the
+    // round's scope closes (see `continue_ctx_`).
+    if (!continue_ctx_.empty() && !continue_ctx_.back().empty()) {
+        auto out = make_node(IrKind::Goto, n);
+        out->label_name = continue_ctx_.back();
+        return out;
+    }
     return make_node(IrKind::Continue, n);
 }
 

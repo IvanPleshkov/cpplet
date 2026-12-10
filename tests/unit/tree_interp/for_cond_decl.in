@@ -1,0 +1,95 @@
+// #2834 — a `for` whose condition is a DECLARATION ([stmt.for]/1 →
+// [stmt.pre]/1). [stmt.for]/1 rewrites the loop to
+// `{ init while (T k = e) { body iter; } }`: `k` is declared, tested
+// and destroyed on every round, it is in scope in the body AND the
+// iteration-expression, a `continue` runs the iteration-expression,
+// and `k` dies after it (clang 42; g++ destroys `k` BEFORE the
+// iteration-expression, against that rewrite, and exits 55).
+int ctors = 0, dtors = 0, steps = 0;
+int order[16];
+int n_order = 0;
+struct R {
+    int v;
+    R(int x) : v(x) { ++ctors; }
+    ~R() { ++dtors; if (n_order < 16) order[n_order++] = 100 + v; }
+    explicit operator bool() const { return v != 0; }
+};
+int step(int& i) { ++steps; if (n_order < 16) order[n_order++] = 200; return ++i; }
+
+template <class T>
+T tsum(T n) {
+    T s = 0;
+    for (T i = 0; T k = n - i; ++i) s += k;
+    return s;
+}
+
+int main() {
+    int s = 0;
+    for (int i = 0; int k = 3 - i; ++i)
+        s += k;
+    if (s != 6) return 50;
+
+    s = 0;
+    for (int i = 0; bool go = i < 3; ++i) s += go;
+    if (s != 3) return 51;
+
+    // No init-statement; the condition variable named in the
+    // iteration-expression.
+    int i = 0;
+    s = 0;
+    for (; int k = 3 - i; i += k - k + 1) s += k;
+    if (s != 6 || i != 3) return 52;
+
+    // A class-type condition variable: constructed and destroyed once
+    // per round, the last round's object destroyed when the test fails.
+    i = 0;
+    for (; R r = R(2 - i); step(i)) {
+        if (dtors != ctors - 1) return 53;
+    }
+    if (ctors != 3 || dtors != 3 || steps != 2) return 54;
+    // The iteration-expression runs before the round's object dies.
+    if (n_order != 5 || order[0] != 200 || order[1] != 102
+        || order[2] != 200 || order[3] != 101 || order[4] != 100) return 55;
+
+    // `continue` runs the iteration-expression; `break` leaves the
+    // loop and still destroys the round's object.
+    ctors = dtors = steps = 0;
+    n_order = 0;
+    i = 0;
+    s = 0;
+    for (; R r = R(5 - i); step(i)) {
+        if (r.v == 4) continue;
+        if (r.v == 2) break;
+        s += r.v;
+    }
+    if (s != 8 || steps != 3 || ctors != 4 || dtors != 4) return 56;
+
+    // A loop nested in the body takes its own `continue`; a `switch`
+    // does not.
+    s = 0;
+    for (int j = 0; int k = 4 - j; ++j) {
+        for (int m = 0; m < 3; ++m) {
+            if (m == 1) continue;
+            s += 1;
+        }
+        switch (k) {
+            case 2: continue;
+            default: break;
+        }
+        s += 100;
+    }
+    if (s != 8 + 300) return 57;
+
+    // A `return` from the body destroys the round's object.
+    ctors = dtors = 0;
+    auto f = [] {
+        for (int x = 0; R r = R(3 - x); ++x)
+            if (r.v == 2) return r.v;
+        return -1;
+    };
+    if (f() != 2 || ctors != 2 || dtors != 2) return 58;
+
+    if (tsum(4) != 10) return 59;
+    if (tsum(4L) != 10L) return 60;
+    return 42;
+}
