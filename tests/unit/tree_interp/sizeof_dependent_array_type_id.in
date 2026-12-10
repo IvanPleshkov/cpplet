@@ -1,0 +1,24 @@
+// `sizeof(S[4])` / `alignof(S[4])` written in a template body is the size
+// of the array TYPE `S[4]` ([dcl.ambig.res]/2): for S = short it is 8,
+// also through a static member read as a template argument, for a class,
+// a class template, a pointer, a const and a 2-D shape.
+struct X { int a; };
+template <class S> struct C { S s[3]; };
+template<class S> struct nar2 { static constexpr int value = sizeof(S[4]); };
+template<class S> int g() { return sizeof(S[4]); }
+template<class S> int g2() { return sizeof(S[2][3]); }
+template<class S> int g3() { return alignof(S[4]); }
+template <int N> struct bb { static constexpr int v = N; };
+int main() {
+  if (sizeof(X[4]) != 16) return 50;
+  if (g<short>() != 8) return 51;
+  if (nar2<short>::value != 8) return 52;
+  if (g<X>() != 16) return 53;
+  if (g<C<char>>() != 12) return 54;
+  if (g<int*>() != 4 * sizeof(int*)) return 55;
+  if (g2<int>() != 24) return 56;
+  if (g3<double>() != alignof(double)) return 57;
+  if (bb<nar2<short>::value>::v != 8) return 58;
+  if (g<const int>() != 16) return 59;
+  return 42;
+}

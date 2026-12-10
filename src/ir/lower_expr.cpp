@@ -2856,13 +2856,31 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         extents.push_back(*v);
                         base = base->children[0].get();
                     }
-                    if (base
+                    // The base is also a type when substitution put the
+                    // bound type's AST where a template parameter stood:
+                    // `sizeof(S[4])` in a template body parses as the
+                    // subscript `S[4]` and reaches here, for S = short,
+                    // as `SubscriptExpr(BuiltinType short, 4)` — the
+                    // post-substitution shapes of the arm below.
+                    const bool substituted_type = base
+                        && (base->kind == NodeKind::BuiltinType
+                            || base->kind == NodeKind::PointerType
+                            || base->kind == NodeKind::MemberPointerType
+                            || base->kind == NodeKind::QualifiedType
+                            || base->kind == NodeKind::ArrayType
+                            || (base->kind == NodeKind::TemplateId
+                                && !base->children.empty() && base->children[0]
+                                && type_decl_of(*base->children[0])
+                                && type_decl_of(*base->children[0])->kind
+                                       == DeclKind::Type));
+                    if (substituted_type
+                        || (base
                         && (base->kind == NodeKind::NameRef
                             || base->kind == NodeKind::QualifiedName)
                         && type_decl_of(*base)
                         && (type_decl_of(*base)->kind == DeclKind::Type
                             || type_decl_of(*base)->kind
-                                   == DeclKind::TypeAlias)) {
+                                   == DeclKind::TypeAlias))) {
                         TypePtr t = lower_type(*base);
                         for (std::size_t k = 0; t && k < extents.size(); ++k) {
                             t = module_->types.array_of(
