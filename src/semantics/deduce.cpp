@@ -3663,8 +3663,9 @@ const Declaration* class_decl_for_type(const Node& type_node,
 // pick` — the one implementation the IR's #619 funnel
 // (`pick_builtin_operand_conversion`) runs too; this supplies the AST
 // representation of a target only: the conversion function's declared
-// target with cv peeled (a reference target is not a scalar, as in the
-// IR) and every alias chased
+// target with cv peeled (a REFERENCE to a scalar yields an lvalue of
+// that scalar, so its target is the referent — #3017, as the IR's
+// `builtin_operand_target`) and every alias chased
 // (`peel_alias_by_name`, looked up from the class's own scope — the
 // scope the conversion function was declared in), accepted when it
 // bottoms out in a non-void builtin, a pointer or an ENUMERATION (what
@@ -3675,9 +3676,10 @@ static const Node* builtin_scalar_target(const Node* ty, SymbolTable& st,
                                          const Scope* scope,
                                          const InstanceRegistry* registry) {
     for (int i = 0; ty && i < 16; ++i) {
-        // cv is not part of the IR type; a REFERENCE target is not a
-        // scalar there (`is_scalar_kind`), so it is not one here either
-        // — `operator const int&()` stays unconverted on both sides.
+        // cv is not part of the IR type; a REFERENCE is not a scalar
+        // there (`is_scalar_kind`), so it is not one here either. A
+        // conversion function's reference target is peeled by its
+        // caller (`builtin_operand_class_conversion`, #3017).
         if (ty->kind == NodeKind::QualifiedType && !ty->children.empty()) {
             ty = ty->children[0].get();
             continue;
@@ -3794,6 +3796,13 @@ static void builtin_operand_class_conversion(
         for (const auto& c : d->ast_node->children) {
             if (c && c->kind == NodeKind::OperatorName) {
                 const Node* tgt = conv_target_of_operator_name(*c);
+                // #3017 — `operator const int&()`: the built-in operand
+                // is an lvalue of the referent ([over.match.oper]/7).
+                if (const Node* p = ast_helpers::peel_cv(tgt);
+                    p && p->kind == NodeKind::ReferenceType
+                    && !p->children.empty()) {
+                    tgt = p->children[0].get();
+                }
                 return tgt ? builtin_scalar_target(tgt, st, scope_of(d),
                                                    registry)
                            : nullptr;

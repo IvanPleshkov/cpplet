@@ -1,0 +1,2 @@
+<unknown>:9:21: error: no implicit conversion from 'X' to a built-in operand type: 'operator const int&' is explicit
+<unknown>:10:31: error: no viable conversion from a volatile 'V': conversion function 'operator const int&' is not volatile-qualified

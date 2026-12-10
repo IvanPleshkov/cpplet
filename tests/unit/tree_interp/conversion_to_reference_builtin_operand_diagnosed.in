@@ -1,0 +1,11 @@
+// #3017 — a reference-returning conversion function is a candidate for a
+// built-in operand, so the rules that exclude a candidate apply to it too:
+// an `explicit` one is not taken for `e + 1` ([over.match.conv]/1), and a
+// non-volatile one cannot bind a volatile object ([over.match.funcs]/5).
+// Both programs are ill-formed (g++ / clang: no match for `operator+`);
+// cpplet used to trap at run time instead.
+struct X { int v = 7; explicit operator const int&() const { return v; } };
+struct V { int v = 7; operator const int&() const { return v; } };
+int f(X x) { return x + 1; }
+int g(volatile V& v) { return v + 1; }
+int main() { X x; V v; return f(x) + g(v); }

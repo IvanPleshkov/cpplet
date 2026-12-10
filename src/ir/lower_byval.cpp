@@ -382,19 +382,23 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
                 // Recorded whether or not it is USABLE here: hiding is
                 // name lookup and does not depend on the position.
                 tier_dests.push_back(m->return_type);
-                if (!usable(m->return_type)) continue;
+                // #3017 — `operator const int&()` yields an lvalue of
+                // `int`, whose value the position reads: its destination
+                // is the referent (the funnel's `builtin_operand_target`).
+                const TypePtr dest = builtin_operand_target(m->return_type);
+                if (!usable(dest)) continue;
                 if (!admissible(m)) continue;
                 if (!viable_on_object(m, src_const)) {
                     if (!cv_blocked) cv_blocked = m;
                     continue;
                 }
                 if (!only) {
-                    only = m->return_type;
+                    only = dest;
                     only_fn = m;
                     only_owner = c;
                     continue;
                 }
-                if (same_destination(only, m->return_type)) continue;
+                if (same_destination(only, dest)) continue;
                 std::string msg = "ambiguous conversion of class `";
                 msg.append(cls->name.data(), cls->name.size());
                 msg += "` at ";
@@ -433,7 +437,9 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
     // caller may already have wrapped on (#900's lesson, verbatim from
     // `contextual_to_bool`).
     expr = peel_lvalue_to_rvalue(std::move(expr));
-    if (only_owner == cls) {
+    const bool by_ref = only_fn->return_type
+        && only_fn->return_type->kind == TypeKind::Reference;
+    if (only_owner == cls && !by_ref) {
         // Own tier: the established emitter. The candidate set was
         // filtered above, so `Direct` keeps `apply_user_conversion`
         // from filtering the same set a second time
@@ -467,6 +473,13 @@ IrNodePtr Lowerer::contextual_convert(IrNodePtr expr, BuiltinOperand target,
     this_addr->un_op = UnOp::AddrOf;
     this_addr->type = module_->types.pointer_to(module_->types.struct_of(cls));
     this_addr->children.push_back(std::move(expr));
+    // #3017 — a reference-returning function (own tier or a base's)
+    // yields the bound address; the position reads the referent's VALUE
+    // ([conv.lval]), as the `Bool` arm above does (#2529).
+    if (by_ref) {
+        return referent_value(to_rvalue(make_conversion_call(
+            only_fn, cls, std::move(this_addr), src)));
+    }
     return make_conversion_call(only_fn, cls, std::move(this_addr), src);
 }
 

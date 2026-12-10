@@ -492,7 +492,10 @@ IrNodePtr Lowerer::contextual_to_integral(IrNodePtr subj, const Node& src) {
         if (!m) continue;
         if (!is_conversion_op(m)) continue;
         if (m->is_explicit) continue;
-        const TypePtr rt = m->return_type;
+        // #3017 — `operator const int&()` yields an lvalue of `int`,
+        // whose value is the subject (the funnel's
+        // `builtin_operand_target` rule).
+        const TypePtr rt = builtin_operand_target(m->return_type);
         if (!rt || (rt->kind != TypeKind::Int && rt->kind != TypeKind::Bool)) {
             continue;
         }

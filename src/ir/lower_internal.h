@@ -5605,6 +5605,19 @@ private:
     // `pick_class_scalar_conversion` (#1052, one predicate per
     // question).
 
+    // #3017 — the scalar a conversion function yields as a built-in
+    // operator's operand: its return type, or the REFERENT of a
+    // reference return (`operator const int&()`): the operand is then
+    // an lvalue of that scalar, which the built-in candidate reads
+    // ([over.match.oper]/7, [conv.lval]). Null when neither is a scalar.
+    // The type side (deduce.cpp's `builtin_operand_class_conversion`
+    // target) peels the reference the same way.
+    static TypePtr builtin_operand_target(TypePtr rt) {
+        if (rt && rt->kind == TypeKind::Reference && rt->pointee)
+            rt = rt->pointee;
+        return is_scalar_kind(rt) ? rt : nullptr;
+    }
+
     // #619 — [over.match.oper]/2: when a BUILT-IN operator gets a
     // class operand, the built-in candidates are reached through the
     // class's conversion functions. Pick the scalar type the operand
@@ -5654,13 +5667,12 @@ private:
             if (src_volatile
                 && !(m->ast_back && m->ast_back->is_volatile_method)) {
                 if (cv_blocked && !*cv_blocked
-                    && is_scalar_kind(m->return_type)) {
+                    && builtin_operand_target(m->return_type)) {
                     *cv_blocked = m;
                 }
                 return nullptr;
             }
-            return is_scalar_kind(m->return_type) ? m->return_type
-                                                  : nullptr;
+            return builtin_operand_target(m->return_type);
         };
         auto p = builtin_operand_conversion::pick<TypePtr, Function*>(
             visible, is_scalar_kind(other) ? other : TypePtr{},

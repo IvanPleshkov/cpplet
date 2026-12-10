@@ -1,0 +1,52 @@
+// #3017 — a conversion function returning a REFERENCE to a scalar
+// (`operator const int&()`) reaches a built-in operator's candidates
+// ([over.match.oper]/7): the operand is an lvalue of the referent, and
+// the built-in operator reads its value ([conv.lval]). cpplet took only
+// a function returning the scalar itself, so `c + 1` fed the class
+// object to the integer `Add` and trapped; a switch subject and an
+// array index read the object the same way.
+struct C { int v = 7; operator const int&() const { return v; } };
+struct M { int v = 3; operator int&() { return v; } };
+struct F { double d = 1.5; operator double&() { return d; } };
+struct P { int* p; operator int*&() { return p; } };
+struct E { long v = 5; operator const long&() const { return v; } };
+struct D : C {};   // the conversion function lives on a base
+struct I { int v = 2; operator const int&() const { return v; } };
+
+int arr[4] = {10, 20, 30, 40};
+
+int main() {
+    C c;
+    if (c + 1 != 8) return 50;
+    if (1 + c != 8) return 51;
+    if (!(c == 7) || c != 7) return 52;
+    if (-c != -7 || +c != 7 || ~c != ~7) return 53;
+    if (!(c < 8) || c > 8 || !(c <= 7) || !(c >= 7)) return 54;
+    if ((c << 1) != 14 || (c % 4) != 3) return 55;
+    M m;
+    if (m * 2 != 6) return 56;
+    int x = 4;
+    x += c;
+    if (x != 11) return 57;
+    F f;
+    if (f * 2.0 != 3.0) return 58;
+    P p{arr};
+    if (*(p + 1) != 20 || *(2 + p) != 30) return 59;
+    E e;
+    long s = e + 1;
+    if (s != 6 || e * 2 != 10L) return 60;
+    const C cc;
+    if (cc + 2 != 9) return 61;
+    D d;
+    if (d + 1 != 8) return 62;
+    I i;
+    switch (i) {
+        case 2: break;
+        default: return 63;
+    }
+    if (arr[i] != 30) return 64;
+    if (arr[d - 4] != 40) return 65;
+    m.v = 9;   // the referent is read when the operator runs
+    if (m + 0 != 9) return 66;
+    return 42;
+}
