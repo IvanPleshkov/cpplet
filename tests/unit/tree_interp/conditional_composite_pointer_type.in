@@ -1,0 +1,73 @@
+// #1854 — [expr.cond]/7.3: a conditional over two pointer arms of
+// different types has their COMPOSITE POINTER TYPE ([expr.type]/4), a
+// prvalue, after an array or function arm decays (/7). `c ? p : q`
+// with `int* p; const int* q` is a `const int*`; `int**` and
+// `const int**` meet at `const int* const*`; a `void*` arm absorbs an
+// object pointer; a derived and a base pointer meet at the base.
+template<class T, class U> struct same { static constexpr bool value = false; };
+template<class T> struct same<T, T> { static constexpr bool value = true; };
+struct B { int v = 1; };
+struct D : B { int w = 2; };
+int which(int*) { return 1; }
+int which(const int*) { return 2; }
+int which(const volatile int*) { return 3; }
+template<class T> int fwd(T&& x) {
+    if (!same<T, const int*>::value) return 0;
+    return *x;
+}
+int one() { return 1; }
+int two() { return 2; }
+int main() {
+    int x = 42;
+    int* p = &x;
+    const int* q = &x;
+    volatile int* vp = &x;
+    int** pp = &p;
+    const int** cpp = &q;
+    int arr[3] = {7, 8, 9};
+    int arr4[4] = {1, 2, 3, 4};
+    const int carr[2] = {5, 6};
+    void* vv = &x;
+    D d;
+    D* dp = &d;
+    const B* bp = &d;
+    bool c = true;
+    bool f = false;
+    static_assert(same<decltype(c ? p : q), const int*>::value);
+    static_assert(same<decltype(c ? q : p), const int*>::value);
+    static_assert(same<decltype(c ? pp : cpp), const int* const*>::value);
+    static_assert(same<decltype(c ? vp : q), const volatile int*>::value);
+    static_assert(same<decltype(c ? p : arr), int*>::value);
+    static_assert(same<decltype(c ? arr : arr4), int*>::value);
+    static_assert(same<decltype(c ? arr : carr), const int*>::value);
+    static_assert(same<decltype(c ? arr : nullptr), int*>::value);
+    static_assert(same<decltype(c ? vv : q), const void*>::value);
+    static_assert(same<decltype(c ? dp : bp), const B*>::value);
+    static_assert(same<decltype(c ? one : &two), int (*)()>::value);
+    int* const* pc = pp;
+    volatile int** vpp = nullptr;
+    static_assert(same<decltype(c ? pc : pp), int* const*>::value);
+    static_assert(same<decltype(c ? pp : vpp), volatile int* const*>::value);
+    const int ca3[3] = {4, 5, 6};
+    volatile int va3[3] = {7, 8, 9};
+    static_assert(same<decltype(c ? ca3 : va3), const volatile int*>::value);
+    auto&& r = c ? p : q;
+    if (*r != 42) return 50;
+    if (which(c ? p : q) != 2) return 51;
+    if (which(c ? p : p) != 1) return 52;
+    if (which(f ? vp : q) != 3) return 53;
+    if (fwd(c ? p : q) != 42) return 54;
+    if (*(f ? p : arr) != 7) return 55;
+    if ((c ? arr : arr4)[2] != 9) return 56;
+    if ((f ? arr : carr)[1] != 6) return 57;
+    if (*(f ? pp : cpp)[0] != 42) return 58;
+    if ((f ? dp : bp)->v != 1) return 59;
+    if ((c ? one : &two)() != 1 || (f ? one : &two)() != 2) return 60;
+    const void* cv = f ? vv : q;
+    if (cv != &x) return 61;
+    auto a = c ? arr : nullptr;
+    if (a[1] != 8) return 62;
+    if (*(c ? pc : pp) != p) return 63;
+    if ((c ? ca3 : va3)[1] != 5 || (f ? ca3 : va3)[2] != 9) return 64;
+    return 42;
+}

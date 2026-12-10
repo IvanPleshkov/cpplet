@@ -999,17 +999,13 @@ own_three_way_members(const Node& body) {
         int rank = 0;
         const Node* t = compared_element_type(c->children[0].get(), &rank);
         if (!t) continue;
-        // Chosen through a typed local, not as a conditional argument:
-        // a conditional over `Node*` / `const Node*` arms reaching
-        // emplace_back's forwarding parameter is a Placeholder when
-        // cpplet compiles itself (#1854, the composite pointer type).
-        const Node* spelled = rank == 0 ? c->children[0].get() : t;
         switch (t->kind) {
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:
         case NodeKind::TemplateId:
         case NodeKind::DecltypeExpr:
-            out.emplace_back(c->children[1]->text, spelled);
+            out.emplace_back(c->children[1]->text,
+                             rank == 0 ? c->children[0].get() : t);
             break;
         default:
             break;

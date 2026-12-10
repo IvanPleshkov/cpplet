@@ -1,0 +1,28 @@
+// #1854 — a conditional over `N*` and `const N*` arms is a `const N*`
+// prvalue ([expr.cond]/7.3), so a forwarding parameter deduces
+// `const N*` and `emplace_back` finds the pair's constructor. Without
+// the composite pointer type the conditional had no type and the call
+// resolved to nothing (`Placeholder "method not found"`) — the shape of
+// cpplet's own `own_three_way_members` (derive_comparison_ops.cpp).
+#include <string_view>
+#include <utility>
+#include <vector>
+struct N { int k; };
+int main() {
+    std::vector<std::pair<std::string_view, const N*>> out;
+    N a{7};
+    N b{9};
+    const N* t = &b;
+    N* p = &a;
+    for (int rank = 0; rank < 2; ++rank) {
+        out.emplace_back(std::string_view("x"), rank == 0 ? p : t);
+    }
+    if (out.size() != 2) return 50;
+    if (out[0].second->k != 7) return 51;
+    if (out[1].second->k != 9) return 52;
+    std::vector<const N*> v;
+    v.push_back(out.size() == 2 ? p : t);
+    v.emplace_back(out.empty() ? p : t);
+    if (v[0] != &a || v[1] != &b) return 53;
+    return 42;
+}

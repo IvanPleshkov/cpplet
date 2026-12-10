@@ -4923,6 +4923,140 @@ static NodePtr class_comparison_reading(const Node& expr, SymbolTable& st,
     return nullptr;
 }
 
+// #1854 — [expr.type]/4, the COMPOSITE POINTER TYPE of two pointer
+// operands, for the conditional's [expr.cond]/7.3 (the `nullptr` arms,
+// /4.1-4.2, are answered by the caller). The pointer chain of each operand
+// is read as its cv decomposition ([conv.qual]/1): `cv[i]` qualifies the
+// (i+1)-th pointee, `base` is what the last pointer points to with its cv
+// removed. An alias standing for a cv-qualified or pointer type is read
+// through, so `using CP = const int*; CP* q` decomposes like `const int**`.
+namespace {
+struct PointerChain {
+    std::vector<unsigned> cv;   // 1 = const, 2 = volatile
+    const Node* base = nullptr;
+};
+
+const Node* peel_pointee_cv(const Node* t, unsigned& bits, SymbolTable& st,
+                            const Scope* scope,
+                            const InstanceRegistry* registry) {
+    for (int guard = 0; t && guard < 32; ++guard) {
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()
+            && t->children[0]) {
+            if (t->keyword_id == KeywordId::Const) bits |= 1u;
+            if (t->keyword_id == KeywordId::Volatile) bits |= 2u;
+            t = t->children[0].get();
+            continue;
+        }
+        if (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName
+            || t->kind == NodeKind::TemplateId) {
+            const Node* peeled = peel_type_alias_chain(t, st, scope, registry);
+            if (peeled && peeled != t
+                && (peeled->kind == NodeKind::QualifiedType
+                    || peeled->kind == NodeKind::PointerType)) {
+                t = peeled;
+                continue;
+            }
+        }
+        break;
+    }
+    return t;
+}
+
+bool pointer_chain_of(const Node* t, PointerChain& out, SymbolTable& st,
+                      const Scope* scope, const InstanceRegistry* registry) {
+    while (t && t->kind == NodeKind::PointerType && !t->children.empty()
+           && t->children[0]) {
+        if (out.cv.size() >= 32) return false;
+        unsigned bits = 0;
+        t = peel_pointee_cv(t->children[0].get(), bits, st, scope, registry);
+        out.cv.push_back(bits);
+    }
+    out.base = t;
+    return t && !out.cv.empty();
+}
+}  // namespace
+
+// The composite pointer type of the pointer (prvalue) types `t` and `e`,
+// or null when [expr.type]/4 names none or the shape is not one read
+// here (a function pointer pair differing in `noexcept`, a pointer to
+// member). Arms:
+//   /4.3 `cv1 void*` and a pointer to an object type → `cv12 void*`;
+//   /4.5 `cv1 C1*` and `cv2 C2*`, C1 and C2 a class and its base →
+//        the base, `cv12 Base*`;
+//   /4.7 similar types (same depth, same base type) → their
+//        qualification-combined type ([conv.qual]/3): each level the
+//        union of the two cvs, and `const` added at every shallower
+//        level once a level gained a qualifier from the other side, so
+//        `int**` and `const int**` meet at `const int* const*`.
+static NodePtr composite_pointer_type(const Node& t, const Node& e,
+                                      SymbolTable& st, const Scope* scope,
+                                      const InstanceRegistry* registry) {
+    PointerChain a;
+    PointerChain b;
+    if (!pointer_chain_of(&t, a, st, scope, registry)
+        || !pointer_chain_of(&e, b, st, scope, registry)) {
+        return nullptr;
+    }
+    const auto same_base = [&](const Node& x, const Node& y) {
+        return types_equal(x, y) || same_canonical_type(x, y, st.target_info());
+    };
+    const auto is_void = [](const PointerChain& c) {
+        return c.cv.size() == 1 && c.base->kind == NodeKind::BuiltinType
+               && c.base->keyword_id == KeywordId::Void;
+    };
+    const Node* base = nullptr;
+    std::vector<unsigned> cv;
+    if (a.cv.size() == b.cv.size() && same_base(*a.base, *b.base)) {
+        base = a.base;
+        cv.resize(a.cv.size());
+        for (std::size_t i = 0; i < cv.size(); ++i) {
+            cv[i] = a.cv[i] | b.cv[i];
+            if (cv[i] != a.cv[i] || cv[i] != b.cv[i]) {
+                for (std::size_t k = 0; k < i; ++k) cv[k] |= 1u;
+            }
+        }
+    } else if (is_void(a) || is_void(b)) {
+        const PointerChain& other = is_void(a) ? b : a;
+        // A pointer to a FUNCTION converts to no `void*` ([conv.ptr]/2).
+        if (other.cv.size() == 1 && other.base->kind == NodeKind::FunctionType) {
+            return nullptr;
+        }
+        base = is_void(a) ? a.base : b.base;
+        cv = {a.cv[0] | b.cv[0]};
+    } else if (a.cv.size() == 1 && b.cv.size() == 1) {
+        const Declaration* ac = class_decl_for_type(*a.base, st, scope, registry);
+        const Declaration* bc = class_decl_for_type(*b.base, st, scope, registry);
+        if (!ac || !bc || ac == bc) return nullptr;
+        if (is_derived_from(bc, ac)) {
+            base = a.base;
+        } else if (is_derived_from(ac, bc)) {
+            base = b.base;
+        } else {
+            return nullptr;
+        }
+        cv = {a.cv[0] | b.cv[0]};
+    } else {
+        return nullptr;
+    }
+    NodePtr out = deep_copy(*base);
+    const auto wrap = [&](NodeKind kind, KeywordId kw) {
+        auto n = std::make_unique<Node>();
+        n->kind = kind;
+        n->keyword_id = kw;
+        n->start_loc = t.start_loc;
+        n->end_loc = t.end_loc;
+        n->children.push_back(std::move(out));
+        out = std::move(n);
+    };
+    for (std::size_t i = cv.size(); i-- > 0;) {
+        // `const volatile T` parses as `const (volatile T)`.
+        if (cv[i] & 2u) wrap(NodeKind::QualifiedType, KeywordId::Volatile);
+        if (cv[i] & 1u) wrap(NodeKind::QualifiedType, KeywordId::Const);
+        wrap(NodeKind::PointerType, KeywordId::Invalid);
+    }
+    return out;
+}
+
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope,
@@ -7647,6 +7781,100 @@ NodePtr infer_type(const Node& expr,
             if (is_null_sentinel(t.get()) && is_null_sentinel(e.get())) return t;
             if (is_null_sentinel(t.get()) && is_pointerish(e.get())) return e;
             if (is_null_sentinel(e.get()) && is_pointerish(t.get())) return t;
+            // #1854 — [expr.cond]/7: arms of different types that are
+            // pointers once the array-to-pointer and function-to-pointer
+            // conversions ran (/7, first sentence) meet at their
+            // COMPOSITE POINTER TYPE (/7.3, [expr.type]/4) — a prvalue:
+            // `c ? p : q` with `int* p; const int* q` is a `const int*`,
+            // `c ? p : arr` with `int arr[3]` an `int*`. No composite
+            // (unrelated pointees) answers null, never one arm's type.
+            {
+                const auto decays_to_pointer = [](const Node* n) {
+                    return n && (n->kind == NodeKind::PointerType
+                                 || n->kind == NodeKind::ArrayType
+                                 || n->kind == NodeKind::FunctionType);
+                };
+                const auto decay = [&](NodePtr ty) -> NodePtr {
+                    if (ty->kind == NodeKind::PointerType) return ty;
+                    if (ty->kind == NodeKind::ArrayType
+                        && (ty->children.empty() || !ty->children[0])) {
+                        return nullptr;
+                    }
+                    auto ptr = std::make_unique<Node>();
+                    ptr->kind = NodeKind::PointerType;
+                    ptr->start_loc = expr.start_loc;
+                    ptr->end_loc = expr.end_loc;
+                    ptr->children.push_back(ty->kind == NodeKind::ArrayType
+                                                ? std::move(ty->children[0])
+                                                : std::move(ty));
+                    return ptr;
+                };
+                // [expr.cond]/4.1 comes first: two lvalue arrays of ONE
+                // bound whose elements differ only in cv, one set
+                // including the other, are an LVALUE of the more
+                // qualified array type (the other binds to a reference to
+                // it directly) — `c ? a : ca` with `int a[3]; const int
+                // ca[3]` is a `const int[3]`, not a `const int*`. The
+                // category half (`ternary_arm_types_provably_differ`)
+                // reads that pair as a prvalue, so it keeps no answer
+                // here rather than half of one. Bounds that cannot be
+                // compared answer null too.
+                if (t->kind == NodeKind::ArrayType
+                    && e->kind == NodeKind::ArrayType) {
+                    const Node* tb = t->children.size() > 1 ? t->children[1].get() : nullptr;
+                    const Node* eb = e->children.size() > 1 ? e->children[1].get() : nullptr;
+                    const bool literal_bounds = tb && eb
+                        && tb->kind == NodeKind::IntegerLit
+                        && eb->kind == NodeKind::IntegerLit;
+                    const bool same_bound = literal_bounds
+                        ? tb->int_value == eb->int_value
+                        : tb && eb && types_equal(*tb, *eb);
+                    if (!same_bound && !literal_bounds) return nullptr;
+                    if (same_bound) {
+                        if (!t->children[0] || !e->children[0]) return nullptr;
+                        unsigned tcv = 0;
+                        unsigned ecv = 0;
+                        const Node* te = peel_pointee_cv(t->children[0].get(), tcv, st, scope, registry);
+                        const Node* ee = peel_pointee_cv(e->children[0].get(), ecv, st, scope, registry);
+                        if (!te || !ee
+                            || !(types_equal(*te, *ee)
+                                 || same_canonical_type(*te, *ee, st.target_info()))
+                            || !value_category::is_lvalue_expr_shape(*expr.children[1])
+                            || !value_category::is_lvalue_expr_shape(*expr.children[2])) {
+                            return nullptr;
+                        }
+                        if ((tcv & ~ecv) == 0 || (ecv & ~tcv) == 0) return nullptr;
+                        // Incomparable cv: neither binds, so /7 decays both.
+                    }
+                }
+                // A string literal is typed `const char*` here, not as the
+                // `const char[N]` lvalue it is, so beside an ARRAY arm the
+                // bound that decides /4.1 against /7 is unknown.
+                const auto is_string_literal = [](const Node* n) {
+                    while (n && n->kind == NodeKind::ParenExpr
+                           && !n->children.empty()) {
+                        n = n->children[0].get();
+                    }
+                    return n && n->kind == NodeKind::StringLit;
+                };
+                if ((is_string_literal(expr.children[1].get())
+                     && e->kind == NodeKind::ArrayType)
+                    || (is_string_literal(expr.children[2].get())
+                        && t->kind == NodeKind::ArrayType)) {
+                    return nullptr;
+                }
+                const bool t_ptr = decays_to_pointer(t.get());
+                const bool e_ptr = decays_to_pointer(e.get());
+                if ((t_ptr || is_null_sentinel(t.get()))
+                    && (e_ptr || is_null_sentinel(e.get()))) {
+                    if (!t_ptr) return decay(std::move(e));
+                    if (!e_ptr) return decay(std::move(t));
+                    NodePtr dt = decay(std::move(t));
+                    NodePtr de = decay(std::move(e));
+                    if (!dt || !de) return nullptr;
+                    return composite_pointer_type(*dt, *de, st, scope, registry);
+                }
+            }
             // #1992 — [expr.cond]/4: exactly ONE arm has class type and
             // the other a provably NON-class type (arithmetic, `bool`,
             // `nullptr_t`, a pointer, a pointer-to-member, an enum). An
