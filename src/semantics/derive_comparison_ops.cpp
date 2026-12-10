@@ -212,10 +212,20 @@ NodePtr lhs_access(bool friend_form, std::string_view field, const Node& src) {
 // if-return cascade from [class.spaceship]: for each member, if the
 // strict-less holds in one direction we return true/false, else we
 // keep walking; falling off the end means "neither strictly less".
+//
+// #1678 — "neither strictly less" is `equivalent` only under a total
+// order. When the defaulted `<=>` is `partial_ordering` (some member
+// is floating), a member pair that is neither `<` nor `>` and still
+// `!=` (a NaN) makes the whole comparison `unordered` — the first
+// non-equivalent member decides ([class.spaceship]/3) — and every
+// relational operator answers false for `unordered`
+// ([over.match.oper]/8: `(a <=> b) @ 0`). So `partial` adds that third
+// check per member, ahead of the walk to the next one.
 NodePtr build_relational_body(PunctuatorId op,
                               const std::vector<std::string_view>& fields,
                               const Node& src,
-                              bool friend_form) {
+                              bool friend_form,
+                              bool partial) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
@@ -251,6 +261,13 @@ NodePtr build_relational_body(PunctuatorId op,
                 make_binary_op(PunctuatorId::Less,
                                 std::move(lhs2), std::move(rhs2), src),
                 false, src));
+            // Neither `<` nor `>` but `!=`: unordered → false.
+            if (partial) {
+                blk->children.push_back(make_if_return(
+                    make_binary_op(PunctuatorId::NotEqual,
+                                   lhs_of(field), rhs_dot(field, src), src),
+                    false, src));
+            }
         }
         blk->children.push_back(make_return(
             make_bool_lit(tail_value, src), src));
@@ -410,6 +427,11 @@ bool class_has_floating_field(const Node& body) {
 // compare the members in declaration order, return the first
 // non-equivalent result, `equivalent` when all agree. Spelled through
 // `<` so that class-typed members work the same way the siblings do.
+// #1678: under `partial_ordering` a member pair that is neither `<`
+// nor `>` but `!=` (a NaN) is `unordered`, which is non-equivalent and
+// so the answer — not a reason to walk on; the synthesized three-way
+// comparison of [class.spaceship]/1 for `partial_ordering` spells the
+// same `==` / `<` / `>` / unordered cascade.
 NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
                              const Node& src, bool friend_form,
                              std::string_view cat) {
@@ -428,6 +450,13 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
                            rhs_dot(field, src),
                            lhs_access(friend_form, field, src), src),
             make_std_ordering(cat, "greater", src), src));
+        if (cat == "partial_ordering") {
+            blk->children.push_back(make_if_return_expr(
+                make_binary_op(PunctuatorId::NotEqual,
+                               lhs_access(friend_form, field, src),
+                               rhs_dot(field, src), src),
+                make_std_ordering(cat, "unordered", src), src));
+        }
     }
     blk->children.push_back(
         make_return(make_std_ordering(cat, "equivalent", src), src));
@@ -480,7 +509,8 @@ NodePtr build_synth_param_list(const Node& source_paramlist,
 NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
                              const std::vector<std::string_view>& fields,
                              bool friend_form,
-                             bool via_user_spaceship = false) {
+                             bool via_user_spaceship = false,
+                             bool partial = false) {
     auto rep = std::make_unique<Node>();
     rep->kind = NodeKind::FuncDef;
     rep->start_loc = source.start_loc;
@@ -522,7 +552,8 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
         case PunctuatorId::GreaterEqual:
             body = via_user_spaceship
                 ? build_relational_via_spaceship_body(op, source, friend_form)
-                : build_relational_body(op, fields, source, friend_form);
+                : build_relational_body(op, fields, source, friend_form,
+                                        partial);
             break;
         case PunctuatorId::Equal:
             body = build_equality_body(true, fields, source, friend_form);
@@ -647,9 +678,12 @@ void process_class_body(Node& body) {
         const Node& src = *unwrap_modifier_list(outer);
         const bool propagate_constexpr = source_is_constexpr(outer);
         const bool friend_form = source_is_friend(outer);
+        const bool partial = class_has_floating_field(body);
         for (std::size_t i = 0; i < spaceship_ops.size(); ++i) {
             NodePtr synth = synth_comparison_def(src, spaceship_ops[i], fields,
-                                                  friend_form);
+                                                  friend_form,
+                                                  /*via_user_spaceship=*/false,
+                                                  partial);
             synth->start_loc.column += i + 1;
             NodePtr to_insert = std::move(synth);
             if (propagate_constexpr || friend_form) {
@@ -690,8 +724,7 @@ void process_class_body(Node& body) {
             && mut_src->children.size() >= 3 && mut_src->children[2]
             && mut_src->children[2]->kind == NodeKind::ParamList) {
             const std::string_view cat =
-                class_has_floating_field(body) ? "partial_ordering"
-                                               : "strong_ordering";
+                partial ? "partial_ordering" : "strong_ordering";
             mut_src->children[2] = build_synth_param_list(
                 *mut_src->children[2], friend_form, *mut_src);
             if (mut_src->children[0]

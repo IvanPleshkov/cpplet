@@ -1,0 +1,57 @@
+// #1678: a defaulted `operator<=>` over a floating member is
+// `partial_ordering`; a NaN member makes the comparison `unordered`
+// ([class.spaceship]/3: the first non-equivalent member decides), and
+// every rewritten relational operator is false for `unordered`
+// ([over.match.oper]/8: `(a <=> b) @ 0`). It used to read as
+// `equivalent`, so `c <= d` was true.
+#include <compare>
+struct E { double v;
+    auto operator<=>(const E&) const = default; };
+struct X { int i; double d;
+    friend auto operator<=>(const X&, const X&) = default; };
+struct P { double v;
+    std::partial_ordering operator<=>(const P&) const = default; };
+// The NaN member comes first: later members must not decide.
+struct N { double v; int w;
+    auto operator<=>(const N&) const = default; };
+// A total-order class is untouched.
+struct S { int a; int b;
+    auto operator<=>(const S&) const = default; };
+int main() {
+    const double nan = 0.0 / 0.0;
+    E c{nan}, d{1.0};
+    if (c <= d) return 50;
+    if (c < d || c > d || c >= d) return 51;
+    if (d <= c || d >= c) return 52;
+    if ((c <=> d) != std::partial_ordering::unordered) return 53;
+    if (c == d || !(c != d)) return 54;
+    E e1{1.0}, e2{2.0};
+    if (!(e1 < e2) || !(e1 <= e2) || e1 > e2 || e1 >= e2) return 55;
+    if ((e2 <=> e1) != std::partial_ordering::greater) return 56;
+    if (!(e1 <= e1) || !(e1 >= e1) || (e1 <=> e1) != 0) return 57;
+
+    X a{1, 2.0}, b{1, 3.0};
+    if (!(a < b) || a >= b) return 58;
+    if ((a <=> b) != std::partial_ordering::less) return 59;
+    X n{1, nan};
+    if (n < a || n >= a || n > a || n <= a) return 60;
+    if ((n <=> a) != std::partial_ordering::unordered) return 61;
+    X m{0, nan};
+    if (!(m < a) || (m <=> a) != std::partial_ordering::less) return 62;
+
+    P p0{nan}, p1{1.0};
+    if (p0 <= p1 || p1 >= p0) return 63;
+    if ((p0 <=> p1) != std::partial_ordering::unordered) return 64;
+
+    N n0{nan, 1}, n1{1.0, 2};
+    if (n0 < n1 || n0 <= n1 || n1 > n0 || n1 >= n0) return 65;
+    if ((n0 <=> n1) != std::partial_ordering::unordered) return 66;
+    N n2{1.0, 1};
+    if (!(n2 < n1) || (n2 <=> n1) != std::partial_ordering::less) return 67;
+
+    S s1{1, 2}, s2{1, 3};
+    if (!(s1 < s2) || !(s1 <= s2) || s1 > s2 || s1 >= s2) return 68;
+    if ((s2 <=> s1) != std::strong_ordering::greater) return 69;
+    if ((s1 <=> s1) != std::strong_ordering::equal) return 70;
+    return 42;
+}
