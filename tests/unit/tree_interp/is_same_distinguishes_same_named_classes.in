@@ -1,0 +1,44 @@
+// Two classes with the same name are two types: the local classes of two
+// specialisations of one function template, of two functions, a local
+// class and a namespace-scope one ([class.local]/1). `__is_same` (and
+// `std::is_same_v`, built on it) compares their declarations.
+#include <type_traits>
+
+namespace na { struct S { int v; }; }
+namespace nb { struct S { int v; }; }
+struct G { int v; };
+auto f2() { struct L { int v; }; return L{2}; }
+auto f3() { struct L { int v; }; return L{3}; }
+template<class T> auto mk() {
+    struct Loc { T a; int id() const { return sizeof(T); } };
+    return Loc{T{}};
+}
+
+int main() {
+    auto a = mk<int>(); auto b = mk<double>();
+    if (std::is_same_v<decltype(a), decltype(b)>) return 50;
+    if (__is_same(decltype(mk<int>()), decltype(mk<double>()))) return 51;
+    auto a2 = mk<int>();
+    if (!std::is_same_v<decltype(a), decltype(a2)>) return 52;
+    if (a.id() != 4 || b.id() != 8) return 53;
+    if (sizeof(a) != 4 || sizeof(b) != 8) return 54;
+
+    auto p = f2(); auto q = f3();
+    if (std::is_same_v<decltype(p), decltype(q)>) return 55;
+    if (__is_same(decltype(f2()), decltype(f3()))) return 56;
+    auto p2 = f2();
+    if (!__is_same(decltype(p), decltype(p2))) return 57;
+
+    G g{1};
+    struct G { int v; } h{2};
+    if (std::is_same_v<decltype(g), decltype(h)>) return 58;
+    if (!std::is_same_v<decltype(g), ::G>) return 59;
+    if (!std::is_same_v<decltype(h), G>) return 60;
+
+    na::S x{1}; nb::S y{2};
+    if (std::is_same_v<decltype(x), decltype(y)>) return 61;
+    if (!std::is_same_v<decltype(x), na::S>) return 62;
+    using NS = na::S;
+    if (!std::is_same_v<NS, decltype(x)>) return 63;
+    return 42;
+}

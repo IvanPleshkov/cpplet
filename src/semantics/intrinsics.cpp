@@ -4489,10 +4489,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         NodePtr rhs_c = complete_defaulted_template_args(*rhs, st.target_info());
         const Node& lhs_n = lhs_c ? *lhs_c : *lhs;
         const Node& rhs_n = rhs_c ? *rhs_c : *rhs;
-        if (types_equal(lhs_n, rhs_n) || same_canonical_type(lhs_n, rhs_n, st.target_info())) {
+        // Two IDENTICAL trees are one type only when their pins agree or
+        // the canonical speller cannot tell them apart
+        // (`types_equal_with_identity`, #1454): a class is its
+        // declaration, so the `Loc` of `mk<int>()` and of `mk<double>()`,
+        // or two functions' local `L`, are two types ([class.local]/1,
+        // [basic.def.odr]) — `types_equal` alone compares their spelling.
+        if (types_equal_with_identity(lhs_n, rhs_n, st.target_info())
+            || same_canonical_type(lhs_n, rhs_n, st.target_info())) {
             return make_bool_lit(true, call);
         }
-        return make_bool_lit(types_equal(*lhs, *rhs), call);
+        return make_bool_lit(
+            types_equal_with_identity(*lhs, *rhs, st.target_info()), call);
     }
     if (name == "__is_integral") {
         // [basic.fundamental] integer types: every kind the ONE mapping
