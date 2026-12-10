@@ -227,8 +227,11 @@ public:
     // (#2115: without it an rvalue variant bound the copy constructor).
     // The resident layout moves every slot, as the copy copies every
     // slot; only the active one is observable. Spelled `variant<Types...>&&`
-    // (the bare `variant && o` reads as a binary `&&`).
+    // (the bare `variant && o` reads as a binary `&&`). Its Remarks: noexcept when
+    // every alternative's move constructor is (vector growth reads it
+    // through move_if_noexcept).
     constexpr variant(variant<Types...>&& o)
+        noexcept((is_nothrow_move_constructible_v<Types> && ...))
         : __store_(static_cast<__variant_detail::storage<Types...>&&>(o.__store_)),
           __active_(nullptr) {
         __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
@@ -306,8 +309,10 @@ public:
     // copied). Every slot is move-assigned, as the copy assignment copies
     // every slot; the index is read before the move. /10: it takes part
     // in overload resolution only when every alternative is
-    // move-constructible and move-assignable.
+    // move-constructible and move-assignable; its Remarks: noexcept when every
+    // alternative is nothrow move-constructible and nothrow move-assignable.
     constexpr variant& operator=(variant<Types...>&& o)
+        noexcept(((is_nothrow_move_constructible_v<Types> && is_nothrow_move_assignable_v<Types>) && ...))
         requires ((is_move_constructible_v<Types> && is_move_assignable_v<Types>) && ...)
     {
         const size_t k = o.index();

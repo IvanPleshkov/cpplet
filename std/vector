@@ -711,13 +711,34 @@ private:
     // the ones built are destroyed — and the element at `extra`, if the
     // caller already built one there — and `new_data` is deallocated
     // before the exception propagates; the current storage is untouched.
+    //
+    // Each element is passed as `std::move_if_noexcept` would pass it
+    // ([vector.capacity]/[vector.modifiers]: reallocation keeps the strong
+    // guarantee whenever T is Cpp17CopyInsertable or nothrow move
+    // constructible): a T whose move constructor may throw and that can
+    // be copied is COPIED, so a throw part-way leaves every source
+    // element intact; a nothrow-movable or move-only T is moved. The
+    // cast type is the one `move_if_noexcept` returns, spelled here so
+    // the per-element relocation is not a call. Computed in the body, not
+    // the class: the traits need T complete, which a `vector<Node>`
+    // member of `Node` is not where the class is instantiated.
     constexpr void _relocate_into(T* new_data, size_type new_cap,
                                   size_type extra = static_cast<size_type>(-1)) {
         size_type i = 0;
         try {
-            for (; i < _size; ++i)
-                allocator_traits<Allocator>::construct(_alloc, new_data + i,
-                                                       static_cast<T&&>(_data[i]));
+            // Two loops under `if constexpr` rather than one through a
+            // local `conditional_t<..., const T&, T&&>` alias: the alias
+            // form is equally valid but multiplies instantiate_all time in
+            // large TUs (#3023 — overload.cpp 0.7 s -> 11.8 s).
+            if constexpr (!is_nothrow_move_constructible_v<T> && is_copy_constructible_v<T>) {
+                for (; i < _size; ++i)
+                    allocator_traits<Allocator>::construct(_alloc, new_data + i,
+                                                           static_cast<const T&>(_data[i]));
+            } else {
+                for (; i < _size; ++i)
+                    allocator_traits<Allocator>::construct(_alloc, new_data + i,
+                                                           static_cast<T&&>(_data[i]));
+            }
         } catch (...) {
             for (size_type j = 0; j < i; ++j)
                 allocator_traits<Allocator>::destroy(_alloc, new_data + j);
@@ -759,11 +780,9 @@ private:
         // the "destroy the old element" half of the relocation — and
         // the old storage released.
         //
-        // The cast is a plain `static_cast<T&&>` rather than
-        // `move_if_noexcept`: cpplet's interpreter has no unwinding to
-        // roll a half-migrated buffer back with, so the strong
-        // exception guarantee the `move_if_noexcept` dance buys is not
-        // observable, and a move-only T must move here in any case.
+        // The elements go through `_relocate_into`, which moves them
+        // only as `move_if_noexcept` would (a copyable T whose move
+        // constructor may throw is copied, a move-only T still moves).
         // #2300 T7d-2b review r2 — a relocation that throws part-way
         // (a copy constructor, when T has no move constructor) destroys
         // the elements it built, gives the new storage back and rethrows:

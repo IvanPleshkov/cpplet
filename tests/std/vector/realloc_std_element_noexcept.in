@@ -1,0 +1,96 @@
+// vector growth over std/ element types whose move constructor is
+// conditionally noexcept — variant ([variant.ctor]), optional
+// ([optional.ctor]) and the four unordered containers (libstdc++'s
+// _Hashtable::_S_nothrow_move: the hasher and the predicate are nothrow
+// copy-constructible). Growth reads the trait through move_if_noexcept,
+// so these elements are MOVED, as with g++: a move-only payload survives
+// and a pointer into an element stays valid.
+#include <vector>
+#include <variant>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
+#include <memory>
+#include <string>
+#include <type_traits>
+
+struct TX { int v; TX(int x) : v(x) {} TX(const TX& o) : v(o.v) {} TX(TX&& o) : v(o.v) {} };
+struct TY {
+    int v;
+    TY(int x) : v(x) {}
+    TY(TY&& o) noexcept : v(o.v) {}
+    TY& operator=(TY&& o) { v = o.v; return *this; }
+};
+struct TH {
+    TH() {}
+    TH(const TH&) {}
+    unsigned long operator()(int x) const { return static_cast<unsigned long>(x); }
+};
+struct Holder { std::unordered_map<int, std::unique_ptr<int>> m; };
+
+int main() {
+    if (!std::is_nothrow_move_constructible_v<std::variant<int, std::string>>) return 50;
+    if (std::is_nothrow_move_constructible_v<std::variant<int, TX>>) return 51;
+    if (!std::is_nothrow_move_constructible_v<std::optional<std::string>>) return 52;
+    if (std::is_nothrow_move_constructible_v<std::optional<TX>>) return 53;
+    if (!std::is_nothrow_move_constructible_v<std::unordered_map<int, int>>) return 54;
+    if (!std::is_nothrow_move_constructible_v<std::unordered_multimap<int, int>>) return 55;
+    if (!std::is_nothrow_move_constructible_v<std::unordered_set<int>>) return 56;
+    if (!std::is_nothrow_move_constructible_v<std::unordered_multiset<int>>) return 57;
+    if (std::is_nothrow_move_constructible_v<std::unordered_map<int, int, TH>>) return 58;
+    if (std::is_nothrow_move_constructible_v<std::unordered_set<int, TH>>) return 59;
+    if (!std::is_nothrow_move_constructible_v<Holder>) return 60;
+    if (!std::is_nothrow_move_assignable_v<std::variant<int, std::string>>) return 61;
+    if (!std::is_nothrow_move_assignable_v<std::optional<std::string>>) return 62;
+    if (std::is_nothrow_move_assignable_v<std::optional<TY>>) return 63;
+
+    // a map of move-only values: copying it would be ill-formed
+    std::vector<std::unordered_map<int, std::unique_ptr<int>>> v;
+    for (int i = 0; i < 9; ++i) {
+        v.emplace_back();
+        v.back()[i] = std::make_unique<int>(i + 40);
+    }
+    if (*v[2].at(2) != 42 || *v[8].at(8) != 48) return 64;
+    std::vector<Holder> h;
+    for (int i = 0; i < 5; ++i) {
+        h.emplace_back();
+        h.back().m[i] = std::make_unique<int>(i);
+    }
+    if (*h[4].m.at(4) != 4 || *h[0].m.at(0) != 0) return 65;
+
+    // a pointer into a map / set node survives the vector's growth
+    std::vector<std::unordered_map<int, std::string>> w;
+    w.reserve(1);
+    w.emplace_back();
+    w[0][1] = std::string(60, 'm');
+    std::string* p = &w[0][1];
+    w.reserve(64);
+    if (&w[0][1] != p) return 66;
+    std::vector<std::unordered_set<int>> us;
+    us.reserve(1);
+    us.emplace_back();
+    us[0].insert(7);
+    const int* q = &*us[0].find(7);
+    us.reserve(64);
+    if (&*us[0].find(7) != q) return 67;
+
+    // a long string's buffer inside a variant / optional survives
+    std::vector<std::variant<int, std::string>> vs;
+    vs.reserve(1);
+    vs.emplace_back(std::string(100, 'x'));
+    const char* d = std::get<1>(vs[0]).data();
+    vs.reserve(64);
+    if (std::get<1>(vs[0]).data() != d) return 68;
+    std::vector<std::optional<std::string>> os;
+    os.reserve(1);
+    os.emplace_back(std::string(100, 'y'));
+    const char* e = os[0]->data();
+    os.reserve(64);
+    if (os[0]->data() != e) return 69;
+
+    // a variant over a move-only alternative
+    std::vector<std::variant<int, std::unique_ptr<int>>> vu;
+    for (int i = 0; i < 9; ++i) vu.emplace_back(std::make_unique<int>(i));
+    if (*std::get<1>(vu[8]) != 8 || *std::get<1>(vu[0]) != 0) return 70;
+    return 42;
+}

@@ -60,7 +60,8 @@ public:
     constexpr optional(const optional& other) requires (is_copy_constructible_v<T>)
         : has_value_(other.has_value_), storage_(other.storage_) {}
     constexpr optional(const optional&) requires (!is_copy_constructible_v<T>) = delete;
-    constexpr optional(optional&& other) noexcept : has_value_(other.has_value_), storage_(static_cast<T&&>(other.storage_)) {}
+    // [optional.ctor] Remarks: noexcept when T's move constructor is.
+    constexpr optional(optional&& other) noexcept(is_nothrow_move_constructible_v<T>) : has_value_(other.has_value_), storage_(static_cast<T&&>(other.storage_)) {}
     // [optional.ctor]/23-25: direct-non-list-initialises the contained
     // value from std::forward<U>(v); explicit iff U does not convert to
     // T. Without it copy-init from a non-T source (`optional<string> o =
@@ -123,9 +124,10 @@ public:
         requires (!(is_copy_constructible_v<T> && is_copy_assignable_v<T>)) = delete;
     // [optional.assign]/13 — the move assignment takes part in overload
     // resolution only when T is move-constructible and move-assignable.
-    // Its exception specification is unconditional here; the standard's is
-    // is_nothrow_move_assignable_v<T> && is_nothrow_move_constructible_v<T>.
-    constexpr optional& operator=(optional&& other) noexcept
+    // Its Remarks: noexcept when T is nothrow move-assignable and nothrow
+    // move-constructible.
+    constexpr optional& operator=(optional&& other)
+        noexcept(is_nothrow_move_assignable_v<T> && is_nothrow_move_constructible_v<T>)
         requires (is_move_constructible_v<T> && is_move_assignable_v<T>)
     {
         has_value_ = other.has_value_;

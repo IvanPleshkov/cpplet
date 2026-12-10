@@ -1,0 +1,88 @@
+// Reallocation relocates the elements as `std::move_if_noexcept` passes
+// them ([vector.modifiers]/1, [vector.capacity]/2): a copyable element
+// whose move constructor may throw is COPIED, so the strong guarantee
+// holds; a nothrow-movable or move-only element is moved. Each grow path
+// is exercised: push_back, emplace_back, reserve, shrink_to_fit, insert.
+#include <vector>
+#include <utility>
+#include <type_traits>
+
+struct X {  // copyable, move may throw: relocated by copy
+  int how = 0;
+  X() = default;
+  X(const X&) : how(1) {}
+  X(X&&) : how(2) {}
+  X& operator=(const X&) { how = 3; return *this; }
+  X& operator=(X&&) { how = 4; return *this; }
+};
+struct Y {  // nothrow move: relocated by move
+  int how = 0;
+  Y() = default;
+  Y(const Y&) : how(1) {}
+  Y(Y&&) noexcept : how(2) {}
+};
+struct M {  // move-only, move may throw: still moved
+  int how = 0;
+  M() = default;
+  M(M&&) : how(2) {}
+};
+static int budget = -1;
+struct T {  // the copy that throws part-way leaves the vector untouched
+  int v;
+  T(int x) : v(x) {}
+  T(const T& o) : v(o.v) {
+    if (budget > 0 && --budget == 0) throw 7;
+  }
+  T(T&& o) : v(o.v) { o.v = -1; }
+};
+
+int main() {
+  static_assert(!std::is_nothrow_move_constructible_v<X>);
+  static_assert(std::is_nothrow_move_constructible_v<Y>);
+  std::vector<X> vx;
+  vx.push_back(X{});           // moved in: how 2
+  vx.push_back(X{});           // grow: element 0 copied
+  if (vx[0].how != 1 || vx[1].how != 2) return 50;
+  vx.emplace_back();           // grow again (capacity 2 -> 4)
+  if (vx[0].how != 1 || vx[1].how != 1 || vx[2].how != 0) return 51;
+  vx.reserve(16);
+  if (vx[2].how != 1) return 52;
+  vx.shrink_to_fit();
+  if (vx[0].how != 1 || vx.capacity() != 3) return 53;
+  vx.insert(vx.begin() + 3, X{});  // at the end, growing
+  if (vx[2].how != 1) return 54;
+
+  std::vector<Y> vy;
+  vy.push_back(Y{});
+  vy.push_back(Y{});
+  if (vy[0].how != 2 || vy[1].how != 2) return 55;
+  vy.reserve(8);
+  if (vy[1].how != 2) return 56;
+
+  std::vector<M> vm;
+  vm.emplace_back();
+  vm.emplace_back();
+  if (vm[0].how != 2) return 57;
+  vm.reserve(8);
+  if (vm[1].how != 2) return 58;
+
+  std::vector<T> vt;
+  vt.reserve(3);
+  vt.push_back(T(10));
+  vt.push_back(T(11));
+  vt.push_back(T(12));
+  budget = 2;  // the second copy of the relocation throws
+  bool threw = false;
+  try {
+    vt.push_back(T(13));
+  } catch (int e) {
+    threw = e == 7;
+  }
+  if (!threw) return 59;
+  if (vt.size() != 3 || vt.capacity() != 3) return 60;
+  if (vt[0].v != 10 || vt[1].v != 11 || vt[2].v != 12) return 61;
+  budget = -1;
+  vt.push_back(T(13));
+  if (vt.size() != 4 || vt[0].v != 10 || vt[3].v != 13) return 62;
+  return 42;
+}

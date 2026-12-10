@@ -262,7 +262,12 @@ public:
     }
     // Init-list stays zero-filled (CB-116 family); the steal happens
     // in the body.
-    unordered_map(unordered_map&& other)
+    // [unord.req] leaves the move constructor's exception specification
+    // to the implementation; libstdc++'s (_Hashtable::_S_nothrow_move)
+    // is noexcept when the hasher and the key-equality predicate are
+    // nothrow copy-constructible, and vector growth reads it through
+    // move_if_noexcept.
+    unordered_map(unordered_map&& other) noexcept(is_nothrow_copy_constructible_v<Hash> && is_nothrow_copy_constructible_v<Pred>)
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         _buckets = other._buckets; _bcap = other._bcap;
@@ -685,7 +690,12 @@ public:
             _emplace_el(p->kv);
         }
     }
-    unordered_multimap(unordered_multimap&& other)
+    // [unord.req] leaves the move constructor's exception specification
+    // to the implementation; libstdc++'s (_Hashtable::_S_nothrow_move)
+    // is noexcept when the hasher and the key-equality predicate are
+    // nothrow copy-constructible, and vector growth reads it through
+    // move_if_noexcept.
+    unordered_multimap(unordered_multimap&& other) noexcept(is_nothrow_copy_constructible_v<Hash> && is_nothrow_copy_constructible_v<Pred>)
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         _buckets = other._buckets; _bcap = other._bcap;
