@@ -1121,6 +1121,35 @@ bool names_template_specialization(const Node& type) {
     return false;
 }
 
+// #2921 — does a base of `cls` whose CONCRETE slot (`concrete`, from
+// overload.cpp `concrete_member_bases`) is still null spell a
+// specialisation anywhere in its specifier (`struct B7 : Tr<int>::BT`,
+// `BT = NCT<T>`)? Its class is then not known until that instance is
+// materialised, and a trait folded before the pipeline's last fold
+// waits for a later one rather than reading the base as absent.
+bool null_base_awaits_specialization(const Declaration& cls,
+        const std::vector<const Declaration*>& concrete) {
+    if (!cls.ast_node) return false;
+    std::vector<const Node*> specs;
+    for (const auto& c : cls.ast_node->children) {
+        if (c && c->kind == NodeKind::BaseSpec) specs.push_back(c.get());
+        if (c && c->kind == NodeKind::BaseSpecList)
+            for (const auto& b : c->children)
+                if (b && b->kind == NodeKind::BaseSpec) specs.push_back(b.get());
+    }
+    if (specs.size() != concrete.size()) return false;
+    const auto spells = [](const Node* n, auto& self) -> bool {
+        if (!n) return false;
+        if (n->kind == NodeKind::TemplateId) return true;
+        for (const auto& c : n->children)
+            if (self(c.get(), self)) return true;
+        return false;
+    };
+    for (std::size_t i = 0; i < specs.size(); ++i)
+        if (!concrete[i] && spells(specs[i], spells)) return true;
+    return false;
+}
+
 CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int depth) {
     CopyabilityState result;
     const Node* body = class_body_of(cls);
@@ -1330,8 +1359,11 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
     // primary template (CB-211); its members still name the parameters.
     // Read the INSTANCE the specifier names, as member lookup does
     // (overload.cpp `concrete_member_bases`). One not found yet is read
-    // as the primary, as before, and marks the state `pending` (#2902).
-    for (const Declaration* base : concrete_member_bases(cls, st, st.instance_registry())) {
+    // as the primary, as before, and marks the state `pending` (#2902);
+    // so does a null slot spelled through a specialisation (#2921).
+    const auto concrete = concrete_member_bases(cls, st, st.instance_registry());
+    if (null_base_awaits_specialization(*cls, concrete)) result.pending = true;
+    for (const Declaration* base : concrete) {
         if (base && base->template_decl_node) result.pending = true;
         subobjects.push_back({copyability_state(base, st, depth + 1), true, 0});
     }
@@ -4900,7 +4932,36 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (bd == dd) return make_bool_lit(true, call);
-        return make_bool_lit(is_derived_from(dd, bd), call);
+        if (is_derived_from(dd, bd)) return make_bool_lit(true, call);
+        // #2921 / #1960 — `Declaration::bases` records a base written as
+        // a template-id as its PRIMARY (CB-211) and one written through
+        // a member alias of a specialisation (`Tr<int>::B`) as a null
+        // slot, so the walk above cannot reach `B<int>` / `NC`. Walk the
+        // CONCRETE base graph too — `concrete_member_bases`, the mapping
+        // member lookup and the special-member analysis read (#2902). A
+        // null slot spelled through a specialisation not materialised
+        // yet makes a "no" wait for a later fold.
+        std::vector<const Declaration*> stack{dd};
+        std::vector<const Declaration*> seen;
+        bool awaits = false;
+        while (!stack.empty()) {
+            const Declaration* cur = stack.back();
+            stack.pop_back();
+            if (!cur || std::find(seen.begin(), seen.end(), cur) != seen.end()
+                || seen.size() > 256) {
+                continue;
+            }
+            seen.push_back(cur);
+            const auto concrete =
+                concrete_member_bases(cur, st, st.instance_registry());
+            if (null_base_awaits_specialization(*cur, concrete)) awaits = true;
+            for (const Declaration* b : concrete) {
+                if (b == bd) return make_bool_lit(true, call);
+                if (b && b != cur) stack.push_back(b);
+            }
+        }
+        if (awaits && !t_final_fold) return nullptr;
+        return make_bool_lit(false, call);
     }
     // Constructibility / assignability ([meta.unary.prop]) use the
     // SFINAE-style probe in overload.cpp: walk the candidate ctor /

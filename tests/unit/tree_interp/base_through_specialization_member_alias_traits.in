@@ -1,0 +1,61 @@
+// #2921 — a base spelled through a member alias of a class-template
+// specialisation (`struct B9 : Tr<int>::B`, or `Tr<T>::B` in a class
+// template) is the class the alias names for the traits too:
+// `__is_base_of` sees it, and its deleted copy constructor / copy
+// assignment delete the derived class's ([class.copy.ctor]/10,
+// [class.copy.assign]/7). Before, the scope builder's null base slot was
+// read as "no base". Covers an alias to a plain class and to a
+// specialisation (`BT = NCT<T>`, whose instance may not exist yet when
+// the trait is first folded), explicit and partial specialisations of
+// the owner (their own member alias), a copyable base, a non-template
+// owner and member access through the base.
+struct NC { NC() = default; NC(const NC&) = delete; NC(NC&&) = default; };
+template <class D> struct NCT {
+    NCT() = default; NCT(const NCT&) = delete; NCT(NCT&&) = default;
+    int k = 4;
+};
+struct OK { int v = 3; };
+template <class T> struct Tr { using B = NC; using BT = NCT<T>; using BO = OK; };
+template <> struct Tr<char> { using B = OK; };
+template <class T> struct Tr<T*> { using B = OK; };
+struct B9 : Tr<int>::B { };
+struct S1 : Tr<char>::B { };
+struct S2 : Tr<long*>::B { };
+template <class T> struct B8 : Tr<T>::B { };
+struct B7 : Tr<int>::BT { };
+template <class T> struct B6 : Tr<T>::BT { };
+struct B5 : Tr<int>::BO { };
+struct Tn { using B = NC; };
+struct B1 : Tn::B { };
+int main() {
+    if (__is_constructible(B9, const B9&)) return 50;
+    if (__is_assignable(B9&, const B9&)) return 51;
+    if (!__is_base_of(NC, B9)) return 52;
+    if (!__is_constructible(B9, B9&&)) return 53;
+    if (__is_constructible(B8<int>, const B8<int>&)) return 54;
+    if (!__is_constructible(B8<int>, B8<int>&&)) return 55;
+    if (__is_constructible(B7, const B7&)) return 56;
+    if (__is_constructible(B6<int>, const B6<int>&)) return 57;
+    if (!__is_constructible(B5, const B5&)) return 58;
+    if (!__is_assignable(B5&, const B5&)) return 59;
+    if (!__is_base_of(OK, B5)) return 60;
+    if (__is_base_of(NC, B5)) return 61;
+    if (__is_base_of(OK, B9)) return 62;
+    if (__is_constructible(B1, const B1&)) return 63;
+    if (!__is_base_of(NC, B1)) return 64;
+    B5 b5;
+    if (b5.v != 3) return 65;
+    B6<int> b6;
+    B7 b7;
+    if (b6.k != 4 || b7.k != 4) return 66;
+    if (!__is_base_of(OK, S1) || __is_base_of(NC, S1)) return 67;
+    if (!__is_constructible(S1, const S1&)) return 68;
+    if (!__is_base_of(OK, S2) || !__is_constructible(S2, const S2&)) return 69;
+    S1 s1;
+    S2 s2;
+    if (s1.v != 3 || s2.v != 3) return 70;
+    B9 b9;
+    NC& r = b9;
+    (void)r;
+    return 42;
+}

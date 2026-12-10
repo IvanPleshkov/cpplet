@@ -10669,8 +10669,12 @@ std::vector<const Declaration*> concrete_member_bases(const Declaration* cd,
         }
         if (specs.size() != out.size()) return out;
         const Scope* inner = ::class_scope_of(*cd);
+        // #2921 — a NULL slot too: a base the scope builder cannot name,
+        // e.g. through a member alias of a specialisation
+        // (`struct B9 : Tr<int>::B`), is the class the specifier's type
+        // denotes once that instance can be read.
         for (std::size_t i = 0; i < out.size(); ++i) {
-            if (!out[i] || !out[i]->template_decl_node) continue;
+            if (out[i] && !out[i]->template_decl_node) continue;
             const Node* spec = specs[i];
             if (spec->children.empty() || !spec->children[0]) continue;
             const Declaration* inst = class_instance_for_type(
