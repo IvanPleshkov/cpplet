@@ -202,10 +202,17 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // it; the attribute is discarded for parse-only support — except
     // that a GNU LAYOUT attribute is recorded (review N1: the class then
     // has no layout, never one that ignores the attribute).
+    // #3007 — before the skeleton's compose pass the group is still raw
+    // (`is_raw_attribute_group`); the before-compose split must step over
+    // it too, or `struct [[a]] S { … } s, *p = &s;` reaches the main
+    // fixpoint unsplit and its declarators are folded as expressions.
     bool layout_attribute = k->unmodelled_layout_attribute;
     while (body_idx != static_cast<std::size_t>(-1)
-           && p.children[body_idx]->kind == NodeKind::AttributeList) {
-        if (attribute_list_has_unmodelled_layout(*p.children[body_idx]))
+           && (p.children[body_idx]->kind == NodeKind::AttributeList
+               || is_raw_attribute_group(p.children[body_idx].get()))) {
+        if (attribute_list_has_unmodelled_layout(*p.children[body_idx])
+            || raw_attribute_group_has_unmodelled_layout(
+                   *p.children[body_idx]))
             layout_attribute = true;
         body_idx = index_alive_offset(p, body_idx, 1);
     }

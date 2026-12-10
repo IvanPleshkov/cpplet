@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/layout_attributes.h"
 #include "parser/rule_helpers.h"
 
 #include <deque>
@@ -255,10 +256,14 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // attributes are dropped, as class-decl drops a class-head's; left
     // in place they stopped the match, and the enumerators were never
     // declared (#2885). The prefold `[[…]]` group is an AttributeList
-    // only once the main fixpoint folded it, so the skeleton's
-    // before-compose paths still decline here and the fold happens
-    // later, as for any enum whose body is not ready yet.
-    while (peek(p, cur) && peek(p, cur)->kind == NodeKind::AttributeList) {
+    // only once the main fixpoint folded it; the skeleton's
+    // before-compose split sees it raw (`is_raw_attribute_group`) and
+    // must step over it too (#3007) — declining there let the main
+    // fixpoint fold the declarators of `enum [[a]] E { X } e, *p;` as a
+    // comma expression before enum-decl could hand them the type.
+    while (peek(p, cur)
+           && (peek(p, cur)->kind == NodeKind::AttributeList
+               || is_raw_attribute_group(peek(p, cur)))) {
         cur = next_alive(cur);
     }
     const std::size_t head_name_pos = cur;

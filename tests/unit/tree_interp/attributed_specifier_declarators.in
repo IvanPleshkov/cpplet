@@ -1,0 +1,37 @@
+// #3007 — an attribute-specifier-seq after the class-key / enum-key
+// ([class.pre]/1, [dcl.enum]/1) does not cost the specifier its
+// declarators: `enum [[a]] E { X } e, *p;` and
+// `struct [[a]] S { … } s, *p;` declare `e`, `p`, `s`, `p` at block,
+// namespace and class scope.
+enum [[maybe_unused]] NE { NX = 3 } ne, *npe = &ne;
+struct [[maybe_unused]] NS { int v; } ns, *nps = &ns;
+
+struct Outer {
+    enum [[maybe_unused]] ME { MX = 5 } me = MX, *mpe = nullptr;
+    struct [[maybe_unused]] MS { int v = 6; } ms, *mps = nullptr;
+};
+
+int main() {
+    enum [[maybe_unused]] E { X, Y } e, *p;
+    e = Y;
+    p = &e;
+    if (*p != Y) return 50;
+    struct [[maybe_unused]] S { int v; } s, *ps;
+    s.v = 4;
+    ps = &s;
+    if (ps->v != 4) return 51;
+    enum class [[maybe_unused]] C : unsigned char { C0, C1 } c = C::C1, *pc = &c;
+    if (*pc != C::C1 || sizeof(c) != 1) return 52;
+    enum [[maybe_unused]] { U0, U1 } u = U1, *pu = &u;
+    if (*pu != U1) return 53;
+    union [[maybe_unused]] Un { int i; char ch; } un, *pun = &un;
+    pun->i = 9;
+    if (un.i != 9) return 54;
+    ne = NX;
+    if (*npe != NX) return 55;
+    nps->v = 7;
+    if (ns.v != 7) return 56;
+    Outer o;
+    if (o.me != Outer::MX || o.mpe != nullptr || o.ms.v != 6 || o.mps) return 57;
+    return 42;
+}
