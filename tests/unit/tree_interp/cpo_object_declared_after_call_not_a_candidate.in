@@ -1,0 +1,81 @@
+// #3035 — [basic.scope.pdecl]: an unqualified call does not name a
+// namespace-scope object declared AFTER it. The customization-point
+// pattern relies on that: `begin(t)` inside `F::operator()` is an ADL
+// call for the argument's `begin`, because `inline constexpr F begin{};`
+// is declared after `F`. cpplet's lookup kept the late object as the
+// callee's only ordinary candidate and merged the ADL set beside its
+// `operator()`; a CONST object (written `const`, or constexpr, which is
+// const since #3035) then made every ADL non-member "not viable", so the
+// CPO's `operator()` called ITSELF (an untyped recursion). An object
+// declared before the call (`extern`, or an out-of-line member defined
+// after the object) is still called.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+namespace r {
+struct F {
+    template <class T> auto operator()(T&& t) const { return begin(t); }
+};
+inline constexpr F begin{};
+struct G {
+    template <class T> auto operator()(T&& t) const { return size(t); }
+};
+inline constexpr G size{};
+struct H {
+    template <class T> auto operator()(T& t) const { return rend(t); }
+};
+inline constexpr H rend{};
+struct K {
+    template <class T> auto operator()(T&& t) const { return cend(t); }
+};
+const K cend{};
+}
+namespace u {
+struct D {
+    int a = 7;
+    friend int begin(const D& d) { return d.a; }
+    friend int cend(const D& d) { return d.a + 3; }
+};
+struct E { int a = 7; };
+template <class T> int begin(T d) { return d.a; }
+template <class T> int size(const T& d) { return d.a + 1; }
+template <class T> int rend(T& d) { return d.a + 2; }
+}
+
+struct Fn {
+    int operator()(int x) const { return x + 1; }
+    int operator()(int x) { return x + 2; }
+};
+extern const Fn g;
+int use_extern() { return g(1); }
+const Fn g{};
+
+struct C2 {
+    template <class T> int operator()(T) const;
+};
+inline constexpr C2 rec{};
+template <class T> int C2::operator()(T t) const {
+    if constexpr (sizeof(T) > 1) return rec(char(t)) + 10;
+    else return 1;
+}
+
+constexpr Fn cf{};
+int use_constexpr() { return cf(1); }
+
+int main() {
+    const u::D d{};
+    u::E m{};
+    const u::E ce{};
+    if (r::begin(d) != 7) return 50;      // hidden friend
+    if (r::cend(d) != 10) return 51;      // a `const` (not constexpr) CPO
+    if (r::begin(ce) != 7) return 52;     // by-value function template
+    if (r::size(ce) != 8) return 53;      // `const T&` template
+    if (r::rend(m) != 9) return 54;       // `T&` template
+    if (r::rend(ce) != 9) return 55;
+    if (use_extern() != 2) return 56;     // declared before the call
+    if (rec(5) != 11) return 57;          // out-of-line, after the object
+    if (use_constexpr() != 2) return 58;  // a constexpr object is const
+    Fn mf;
+    if (mf(1) != 3) return 59;
+    return 42;
+}

@@ -4285,6 +4285,29 @@ int Lowerer::ast_pointer_deref_const(const Node& ptr_expr) {
     return pointer_type_pointee_const(op->ret_type_ast);
 }
 
+// #3035 — [dcl.constexpr]/10: a constexpr object is const, a `const` its
+// declared type slot does not carry (#3031). Asked of #3031's one
+// predicate, `qualify_constexpr_object`, on a copy of the slot: a
+// constexpr REFERENCE is not an object, so its referent keeps its own
+// cv; an array's elements are const.
+static bool constexpr_object_is_const(const Declaration& d, SymbolTable& st,
+                                      const Scope* scope,
+                                      const InstanceRegistry* reg) {
+    if (d.kind != DeclKind::Variable || !d.is_constexpr || !d.ast_node
+        || (d.ast_node->kind != NodeKind::VarDecl
+            && d.ast_node->kind != NodeKind::ParamDecl)
+        || d.ast_node->children.empty() || !d.ast_node->children[0]) {
+        return false;
+    }
+    NodePtr q = deep_copy(*d.ast_node->children[0]);
+    qualify_constexpr_object(q, d, st, scope, reg);
+    const Node* t = q.get();
+    while (t && t->kind == NodeKind::ArrayType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return value_category::is_const_qualified_type(t);
+}
+
 // Receiver-const probe for the AST-side. The IR strips cv-
 // qualifiers, so we walk the source-level shape to ask "is this
 // expression's static type top-level const?" before picking
@@ -4337,9 +4360,32 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                 if (decl_ast_type_is_const(*expr.resolved_decl->ast_node)) {
                     return true;
                 }
+                // #3035 — `constexpr V cv{}; cv.get()`.
+                if (constexpr_object_is_const(
+                        *expr.resolved_decl, st_,
+                        expr.resolved_decl->owning_scope
+                            ? expr.resolved_decl->owning_scope : current_scope_,
+                        &reg_)) {
+                    return true;
+                }
                 return decltype_declared_type_is_const(*expr.resolved_decl);
             }
             return false;
+        case NodeKind::QualifiedName: {
+            // #3035 — `ns::nv.get()` / `H::sv.get()`: a qualified name of a
+            // variable or a static data member is const as its declaration
+            // says — a written `const` or `constexpr` — exactly as the
+            // unqualified spelling above reads it (a qualified name has no
+            // implicit `this` leg). Unpinned: the historical non-const.
+            const Declaration* d = expr.resolved_decl;
+            if (!d && !expr.children.empty() && expr.children.back()) {
+                d = expr.children.back()->resolved_decl;
+            }
+            if (!d || d->kind != DeclKind::Variable || !d->ast_node) return false;
+            if (decl_ast_type_is_const(*d->ast_node)) return true;
+            return constexpr_object_is_const(
+                *d, st_, d->owning_scope ? d->owning_scope : current_scope_, &reg_);
+        }
         case NodeKind::UnaryOp:
             // `*p` — pointee const-ness comes from the pointer's
             // own declared type (`const T*` → const pointee).
@@ -4366,6 +4412,13 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                 const Declaration* fd =
                     f.kind == NodeKind::NameRef ? f.resolved_decl : nullptr;
                 if (fd && fd->ast_node && decl_ast_type_is_const(*fd->ast_node)) {
+                    return true;
+                }
+                // #3035 — a `static constexpr` member (`h.sv.get()`).
+                if (fd && constexpr_object_is_const(
+                              *fd, st_,
+                              fd->owning_scope ? fd->owning_scope : current_scope_,
+                              &reg_)) {
                     return true;
                 }
                 // No declaration on a data-member NameRef: the member's

@@ -1,0 +1,155 @@
+// #3035 — the implicit object argument of a member call on a constexpr
+// object is const ([dcl.constexpr]/10): `constexpr V cv{}; cv.get()`
+// calls `get() const`, as for `const V c{}`. #3031 taught the explicit
+// argument and `decltype` paths; the member-call receiver (the resolver's
+// `expr_object_cv` and the lowerer's `ast_receiver_is_const`) still read
+// the bare declared type, so the NON-const overload ran on a constexpr
+// object, and `decltype(ca.begin())` of a `constexpr std::array` was
+// `iterator`. A qualified receiver (`ns::nc.get()`, `H::cs.get()`) was
+// non-const to the lowerer even when written `const`.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+#include <array>
+#include <type_traits>
+
+struct V {
+    int x = 1;
+    constexpr int get() const { return 1; }
+    constexpr int get() { return 2; }
+    constexpr int rq() const& { return 3; }
+    constexpr int rq() & { return 4; }
+    constexpr int rq() const&& { return 5; }
+    constexpr int rq() && { return 6; }
+    static constexpr int st() { return 7; }
+    constexpr int only_c() const { return 8; }
+    constexpr int operator[](int) const { return 3; }
+    constexpr int operator[](int) { return 4; }
+    constexpr int operator()() const { return 5; }
+    constexpr int operator()() { return 6; }
+    constexpr explicit operator int() const { return 7; }
+    constexpr explicit operator int() { return 8; }
+    constexpr int operator+(int) const { return 9; }
+    constexpr int operator+(int) { return 10; }
+    constexpr const int& ref() const { return x; }
+    constexpr int& ref() { return x; }
+};
+struct H {
+    V inner;
+    static constexpr V sv{};
+    static const V cs;
+};
+constexpr V H::cs{};
+namespace ns { constexpr V nv{}; const V nc{}; V nm; }
+template <class T> struct TB {
+    constexpr int get() const { return 1; }
+    constexpr int get() { return 2; }
+};
+struct Mu {
+    mutable int k = 0;
+    int bump() const { return ++k; }
+    int get() const { return 1; }
+    int get() { return 2; }
+};
+struct MuW { Mu inner; mutable Mu mi; };
+static constexpr Mu cmu{};
+template <class T> int in_tpl() {
+    constexpr T t{};
+    T u{};
+    return t.get() * 10 + u.get();
+}
+constexpr V gv{};
+V gm;
+constexpr V* gp = &gm;
+constexpr V& gr = gm;
+
+int main() {
+    V m;
+    const V c{};
+    constexpr V cv{};
+
+    // The issue's shapes.
+    if (c.get() != 1) return 50;
+    if (cv.get() != 1) return 51;
+    constexpr std::array<int, 3> ca{1, 2, 3};
+    if (!std::is_same_v<decltype(ca.begin()), std::array<int, 3>::const_iterator>)
+        return 52;
+    if (!std::is_same_v<decltype(ca[1]), const int&>) return 53;
+    if (*ca.begin() != 1 || ca.front() != 1) return 54;
+    std::array<int, 3> ma{1, 2, 3};
+    if (!std::is_same_v<decltype(ma.begin()), std::array<int, 3>::iterator>)
+        return 55;
+
+    // Every constexpr spelling: global, namespace, static member (through
+    // the class and through an object), static local, `auto`, a class
+    // template specialisation, an array element, a function template.
+    if (gv.get() != 1) return 56;
+    if (ns::nv.get() != 1) return 57;
+    if (H::sv.get() != 1) return 58;
+    H h;
+    if (h.sv.get() != 1) return 59;
+    if (h.inner.get() != 2) return 60;
+    static constexpr V scv{};
+    if (scv.get() != 1) return 61;
+    constexpr auto av = V{};
+    if (av.get() != 1) return 62;
+    constexpr TB<long> tb{};
+    if (tb.get() != 1) return 63;
+    constexpr V arr[2] = {};
+    if (arr[1].get() != 1) return 64;
+    if (in_tpl<V>() != 12) return 65;
+    if ((cv).get() != 1) return 66;
+
+    // Operators and conversion functions see the same object argument.
+    if (cv[0] != 3) return 67;
+    if (cv() != 5) return 68;
+    if (static_cast<int>(cv) != 7) return 69;
+    if (cv + 1 != 9) return 70;
+    if (ns::nv[0] != 3) return 71;
+    static_assert(__is_same(decltype(cv.ref()), const int&));
+
+    // Ref-qualified, static and const-only members.
+    if (cv.rq() != 3) return 72;
+    if (static_cast<const V&&>(cv).rq() != 5) return 73;
+    if (cv.st() != 7) return 74;
+    if (cv.only_c() != 8) return 75;
+
+    // A qualified const object (written `const`, not `constexpr`).
+    if (ns::nc.get() != 1) return 76;
+    if (H::cs.get() != 1) return 77;
+
+    // Captures of a constexpr object stay const.
+    auto l1 = [cv]() mutable { return cv.get(); };
+    if (l1() != 1) return 78;
+    auto l2 = [&] { return cv.get(); };
+    if (l2() != 1) return 79;
+
+    // Unchanged: non-const objects, and a constexpr pointer / reference,
+    // whose pointee / referent is not made const.
+    if (m.get() != 2) return 80;
+    if (m.rq() != 4) return 81;
+    if (V{}.rq() != 6) return 82;
+    if (m[0] != 4 || m() != 6 || static_cast<int>(m) != 8 || m + 1 != 10)
+        return 83;
+    if (ns::nm.get() != 2) return 84;
+    if (gp->get() != 2) return 85;
+    if (gr.get() != 2) return 86;
+    TB<long> tbm;
+    if (tbm.get() != 2) return 87;
+    V marr[2] = {};
+    if (marr[1].get() != 2) return 88;
+    auto l3 = [m]() mutable { return m.get(); };
+    if (l3() != 2) return 89;
+    static_assert(__is_same(decltype(m.ref()), int&));
+
+    // A `mutable` member of a constexpr object stays writable; a non-mutable
+    // class member of one is const.
+    cmu.k = 5;
+    if (cmu.k != 5) return 90;
+    if (cmu.bump() != 6) return 91;
+    static constexpr MuW mw{};
+    if (mw.inner.get() != 1) return 92;
+    if (mw.mi.get() != 2) return 93;
+    mw.mi.k = 4;
+    if (mw.mi.k != 4) return 94;
+    return 42;
+}

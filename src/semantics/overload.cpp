@@ -12591,6 +12591,28 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     bool& went_callable_object = out.went_callable_object;
     if (functions.empty()) {
         for (const Declaration* d : res.candidates) {
+            // #3035 — [basic.scope.pdecl]: an unqualified callee does not
+            // name a namespace-scope OBJECT declared after the call (the
+            // instantiated body of a template carries the definition's
+            // `tu_order`). `lookup_visible_at` keeps such a late candidate
+            // when nothing earlier exists; as a function it is dropped by
+            // the #682 filter above, as an object it is dropped here. The
+            // shape is a CPO's own `operator()` calling `begin(t)` for
+            // ADL, with `inline constexpr __begin_fn begin{};` declared
+            // after the class: only the argument's `begin` is a
+            // candidate there — the CPO is not, so it cannot call itself
+            // (which a const / constexpr CPO object did, since every
+            // ADL-merged non-member is "not viable" for a const object
+            // argument).
+            if (path.size() == 1 && d && d->kind == DeclKind::Variable
+                && d->owning_scope
+                && (d->owning_scope->kind == ScopeKind::Namespace
+                    || d->owning_scope->kind == ScopeKind::Global)
+                && d->ast_node && d->ast_node->tu_order
+                && lookup_name->tu_order
+                && d->ast_node->tu_order > lookup_name->tu_order) {
+                continue;
+            }
             if (collect_object_call_operators(st, *d, scope, functions,
                                               registry)) {
                 went_callable_object = true;
@@ -13290,6 +13312,28 @@ RecvCv this_pointee_cv(const Scope* scope,
     return RecvCv::Unknown;
 }
 
+// #3035 — a constexpr object is const ([dcl.constexpr]/10), a `const`
+// its declared type slot `t` does not carry (#3031). The OWN cv of the
+// variable `d` is read off that slot as #3031's one predicate,
+// `qualify_constexpr_object`, qualifies it, so `constexpr V cv{};
+// cv.get()` ranks `get() const` exactly as `const V c{}` does; a
+// constexpr REFERENCE is not an object and its referent keeps its own
+// cv. Anything else returns `own` unchanged.
+RecvCv constexpr_object_own_cv(RecvCv own, const Declaration* d,
+                               const Node* t, SymbolTable* st,
+                               const Scope* scope) {
+    if (!st || !d || !t || d->kind != DeclKind::Variable || !d->is_constexpr
+        || receiver_cv_has(own, 1u)) {
+        return own;
+    }
+    NodePtr q = deep_copy(*t);
+    qualify_constexpr_object(q, *d, *st, scope, st->instance_registry());
+    const RecvCv qcv = declared_receiver_cv(q.get(), false, st);
+    if (!receiver_cv_has(qcv, 1u)) return own;
+    return own == RecvCv::Unknown
+        ? qcv : static_cast<RecvCv>(static_cast<unsigned>(own) | 1u);
+}
+
 // The cv of the object `e` designates (`pointee`: of the object `e`
 // points to).
 RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
@@ -13335,8 +13379,9 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
                 || ((d->synthesized_type
                      || (d->ast_node && d->ast_node->kind == NodeKind::ParamDecl))
                     && written_type_names_class(t, *st, d->owning_scope, 0)));
-        const RecvCv own = plain_class ? RecvCv::NonConst
-                                       : declared_receiver_cv(t, false, st);
+        const RecvCv own = constexpr_object_own_cv(
+            plain_class ? RecvCv::NonConst : declared_receiver_cv(t, false, st),
+            d, t, st, scope);
         // A non-static data member named bare is `this->m`: its cv is
         // the enclosing member function's (unless `mutable`, a
         // reference, or const-declared itself).
@@ -13362,8 +13407,10 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         if (pointee) return declared_receiver_cv(ft, true, st);
         // #2076 — an unpinned class name is proven by lookup instead.
         const bool plain_class = st && unpinned_field_type_is_class(*f, *st);
-        const RecvCv own = plain_class ? RecvCv::NonConst
-                                       : declared_receiver_cv(ft, false, st);
+        // #3035 — a `static constexpr` member is const (`s.sm.get()`).
+        const RecvCv own = constexpr_object_own_cv(
+            plain_class ? RecvCv::NonConst : declared_receiver_cv(ft, false, st),
+            f, ft, st, scope);
         if (own == RecvCv::Unknown) return RecvCv::Unknown;
         // #2076 — a STATIC data member named through an object is not a
         // subobject of it ([expr.ref]/6.1): its own cv only.
