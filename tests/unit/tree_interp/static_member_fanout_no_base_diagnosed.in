@@ -1,0 +1,19 @@
+// wave-d10 — a static data member whose initialiser reads its
+// predecessor TWICE and has no base case is ill-formed: the chain
+// `Q<N-1>`, `Q<N-2>`, … never ends. It is rejected by the instantiation
+// depth backstop (#480), as the linear chain is, and promptly: the
+// member fold used to inline both reads at every level — 2^64 inlines
+// under the fold's depth bound, 27-41 GB resident before it was killed.
+template <int N> struct Q {
+    static constexpr unsigned char v = Q<N - 1>::v + Q<N - 1>::v + 1;
+};
+template <int N> struct I { static constexpr int v = I<N - 1>::v + I<N - 1>::v + 1; };
+template <int N> struct C { static const int v = C<N - 1>::v + C<N - 1>::v; };
+template <int N> struct T {
+    static const int v = T<N - 1>::v + T<N - 1>::v + T<N - 1>::v;
+};
+template <int V> struct box { static constexpr int value = V; };
+
+int main() {
+    return Q<5>::v + I<5>::v + C<5>::v + box<T<4>::v>::value;
+}

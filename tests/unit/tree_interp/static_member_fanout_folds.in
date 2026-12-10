@@ -1,0 +1,52 @@
+// wave-d10 — a static data member whose initialiser reads its
+// predecessor more than once (`Q<N>::v = Q<N-1>::v + Q<N-1>::v + 1`,
+// Fibonacci's `F<N-1>::v + F<N-2>::v`) folds in time linear in the
+// chain: each member read is folded once per pass, not once per path
+// to the base case (2^20 inlines for `Q<20>`; `F<60>` never finished).
+// The value keeps the member's type, read again or not.
+template <int N> struct Q { static constexpr int v = Q<N - 1>::v + Q<N - 1>::v + 1; };
+template <> struct Q<0> { static constexpr int v = 1; };
+template <int N> struct C { static const int v = C<N - 1>::v + C<N - 1>::v + 1; };
+template <> struct C<0> { static const int v = 1; };
+template <int N> struct U {
+    static constexpr unsigned char v = U<N - 1>::v + U<N - 1>::v + 1;
+};
+template <> struct U<0> { static constexpr unsigned char v = 1; };
+template <int N> struct L { static constexpr long long v = L<N - 1>::v * 2 + L<N - 1>::v; };
+template <> struct L<0> { static constexpr long long v = 1; };
+template <int N> struct S { static constexpr short v = S<N - 1>::v - S<N - 1>::v + N; };
+template <> struct S<0> { static constexpr short v = 7; };
+template <int N> struct F { static constexpr long long v = F<N - 1>::v + F<N - 2>::v; };
+template <> struct F<0> { static constexpr long long v = 0; };
+template <> struct F<1> { static constexpr long long v = 1; };
+template <int N> struct T3 {
+    static const int v = T3<N - 1>::v + T3<N - 1>::v + T3<N - 1>::v;
+};
+template <> struct T3<0> { static const int v = 1; };
+template <int V> struct box { static constexpr int value = V; };
+
+int main() {
+    if (Q<20>::v != 2097151) return 50;
+    if (C<20>::v != 2097151) return 51;
+    if (U<20>::v != 255) return 52;                    // 2*U+1 wraps at 256
+    auto u = U<20>::v;
+    if (sizeof(u) != 1) return 53;
+    static_assert(Q<20>::v == 2097151);
+    int arr[Q<3>::v];
+    if (sizeof(arr) != 15 * sizeof(int)) return 54;
+    if (box<Q<20>::v>::value != 2097151) return 55;   // a template argument
+    if (L<30>::v != 205891132094649LL) return 56;      // 3^30
+    auto l = L<30>::v;
+    if (sizeof(l) != 8) return 57;
+    if (Q<20>::v + Q<20>::v != 4194302) return 58;    // read twice
+    if (box<Q<19>::v + Q<19>::v + 1>::value != Q<20>::v) return 59;
+    if (S<25>::v != 25) return 60;
+    auto s = S<25>::v;
+    if (sizeof(s) != 2) return 61;
+    if (U<3>::v + U<3>::v != 30) return 62;            // promoted, no wrap
+    if (F<60>::v != 1548008755920LL) return 63;
+    static_assert(F<50>::v == 12586269025LL);
+    if (box<(int)F<40>::v>::value != 102334155) return 64;
+    if (T3<15>::v != 14348907) return 65;
+    return 42;
+}

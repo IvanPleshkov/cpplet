@@ -18,6 +18,7 @@
 #include "semantics/value_category.h"
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <limits>
@@ -718,6 +719,26 @@ struct TargetMaps {
     // `Settled::Cut` request): whatever an enclosing evaluation computed
     // after one rests on that answer, so it may not be continued.
     mutable long cut_picks = 0;
+    // wave-d10 — the folds of member-read / variable-template SLOTS
+    // already made in this pass (`rewrite`), by `slot_fold_key`: the
+    // slot's request (structurally, pins included) plus the context its
+    // fold depends on. A slot is filed only when it inlined, and either
+    //   - its fold was CUT (`cut`): the #480 bound or the retry cap
+    //     stopped it, or a copy fold inside it was cut. The same request
+    //     met again at the same or a greater depth is left as written
+    //     and counted as a cut: it would only cut again;
+    //   - or it folded, with no cut, guess or untrusted read, to a
+    //     constant of its own type (`slot_constant`), kept in `value`.
+    // Without it a member or variable template whose value reads its
+    // predecessor TWICE (`Q<N>::v = Q<N-1>::v + Q<N-1>::v + 1`) was
+    // folded once per path to the base case: 2^N inlines, and with no
+    // base case 2^64 — the #480 bound caps the depth, not the fan-out.
+    struct SlotFold {
+        bool cut = false;
+        int depth = 0;
+        NodePtr value;
+    };
+    mutable std::unordered_map<std::string, SlotFold> slot_folds;
     // Optional SymbolTable handle used by the value-alias fold to
     // call `select_specialization`. Null disables the spec-picker
     // step — the fold then collapses through the primary template
@@ -4634,6 +4655,140 @@ bool value_slot_fixes_a_type(const Node& n, std::size_t i) {
     }
 }
 
+// wave-d10 — `n` structurally for `slot_fold_key`: every datum a fold
+// of it can read — `append_pick_fingerprint`'s shape, text, integer
+// value, keyword, punctuator, modifiers and pin, plus a floating
+// literal's exact value (its binary64 bits and a wider format's stamp:
+// `X<1.0L>` and `X<1.0000000000000000001L>` are two requests), a
+// literal's ud-suffix and the pack flag.
+void append_slot_fingerprint(const Node& n, std::string& out) {
+    out += std::to_string(static_cast<int>(n.kind));
+    out += ':';
+    out.append(n.text.data(), n.text.size());
+    out += ':';
+    out += std::to_string(n.int_value);
+    out += ':';
+    out += std::to_string(static_cast<int>(n.keyword_id));
+    out += ':';
+    out += std::to_string(static_cast<int>(n.punct_id));
+    out += ':';
+    out += std::to_string(static_cast<int>(n.type_modifiers));
+    out += ':';
+    out += std::to_string(reinterpret_cast<std::uintptr_t>(n.resolved_decl));
+    if (n.kind == NodeKind::FloatLit || n.kind == NodeKind::TokenFloatLit) {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &n.float_value, sizeof bits);
+        out += ':';
+        out += std::to_string(bits);
+        if (n.float_ext()) {
+            out += ':';
+            out += std::to_string(n.float_ext_se());
+            out += ':';
+            out += std::to_string(n.float_ext_sig());
+            out += ':';
+            out += std::to_string(n.float_ext_sig_hi());
+        }
+    }
+    if (!n.ud_suffix.empty()) {
+        out += ":u";
+        out.append(n.ud_suffix.data(), n.ud_suffix.size());
+    }
+    if (n.is_pack) out += 'P';
+    out += n.is_dependent ? "d(" : "(";
+    for (const auto& c : n.children) {
+        if (c) append_slot_fingerprint(*c, out);
+        else out += '-';
+        out += ',';
+    }
+    out += ')';
+}
+
+// wave-d10 — the `TargetMaps::slot_folds` key of a slot holding `child`,
+// or "" when the slot is not one that map files: a member read through
+// a template-id (`Q<4>::v`) or a variable template's use (`f<4>`), the
+// two shapes a recursive initializer re-requests. The key is the
+// request as written (`append_slot_fingerprint`: shape, text, values
+// and pins) plus everything else the slot's fold reads: the template-
+// argument context `keep_member_value_type` converts by, whether the
+// slot preserves objects or is `sizeof`'s operand, the namespace a
+// variable template is looked up from, and whether a pick's arguments
+// are being evaluated around it.
+std::string slot_fold_key(const Node& child, const TargetMaps& maps,
+                          const std::string& use_ns, bool preserve_objects,
+                          bool size_operand) {
+    if (child.kind == NodeKind::QualifiedName) {
+        if (child.children.size() < 2) return std::string();
+        const Node* head = child.children[child.children.size() - 2].get();
+        if (!head || head->kind != NodeKind::TemplateId) return std::string();
+    } else if (child.kind == NodeKind::TemplateId) {
+        if (child.children.size() < 2
+            || !maps.var_templates.count(template_id_name(child))) {
+            return std::string();
+        }
+    } else {
+        return std::string();
+    }
+    std::string key;
+    key += std::to_string(maps.template_arg_nesting > 0);
+    key += maps.template_arg_slot ? 's' : '-';
+    key += std::to_string(
+        reinterpret_cast<std::uintptr_t>(maps.template_arg_param));
+    key += maps.template_arg_converted ? 'c' : '-';
+    key += maps.alias_target_depth > 0 ? 'a' : '-';
+    key += maps.template_arg_depth > 0 ? 't' : '-';
+    key += maps.evaluating_pick_args > 0 ? 'e' : '-';
+    key += maps.ignore_type_guess ? 'g' : '-';
+    key += preserve_objects ? 'p' : '-';
+    key += size_operand ? 'z' : '-';
+    key += use_ns;
+    key += '|';
+    append_slot_fingerprint(child, key);
+    return key;
+}
+
+// wave-d10 — `folded` (a slot's fold, no cut in it) as one constant of
+// the same type, for `TargetMaps::slot_folds`: a literal stays one, a
+// constant expression becomes the literal `try_fold_constant` makes of
+// it when that literal has the expression's own type, and a cast to a
+// builtin type (`keep_member_value_type`'s `(unsigned char)(…)`) keeps
+// the cast over its folded operand. Null for anything else: such a
+// slot is not filed, and is folded afresh each time as before.
+NodePtr slot_constant(const Node& folded, const TargetMaps& maps) {
+    if (is_template_arg_literal(folded)) return deep_copy(folded);
+    if (!maps.st || !maps.ti) return nullptr;
+    const Node* operand = &folded;
+    const Node* cast_type = nullptr;
+    if (folded.kind == NodeKind::CastExpr && folded.children.size() == 2
+        && folded.children[0] && folded.children[1]
+        && folded.children[0]->kind == NodeKind::BuiltinType) {
+        cast_type = folded.children[0].get();
+        operand = folded.children[1].get();
+    }
+    NodePtr lit = is_template_arg_literal(*operand)
+        ? deep_copy(*operand) : try_fold_constant(*operand, *maps.ti);
+    if (!lit) return nullptr;
+    NodePtr want = infer_type(*operand, *maps.st, nullptr,
+                              maps.st->instance_registry());
+    NodePtr have = infer_type(*lit, *maps.st, nullptr,
+                              maps.st->instance_registry());
+    const Node* w = ast_helpers::peel_cv(want.get());
+    const Node* h = ast_helpers::peel_cv(have.get());
+    std::string ws, hs;
+    if (!w || !h || w->kind != NodeKind::BuiltinType
+        || !canonical::spell(*w, ws, *maps.ti)
+        || !canonical::spell(*h, hs, *maps.ti) || ws != hs) {
+        return nullptr;
+    }
+    if (!cast_type) return lit;
+    auto cast = std::make_unique<Node>();
+    cast->kind = NodeKind::CastExpr;
+    cast->start_loc = folded.start_loc;
+    cast->end_loc = folded.end_loc;
+    cast->children.push_back(deep_copy(*cast_type));
+    cast->children.push_back(std::move(lit));
+    return cast;
+}
+
 // A written reference (including an alias) or decltype(auto) initializer
 // retains the source expression's object identity. Other initializers copy
 // its value, so the existing constant-member fold remains applicable there.
@@ -4872,6 +5027,37 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
         bool changed = true;
         bool slot_inlined = false;
         int retries = 0;
+        // wave-d10 — a request this pass already folded in the same
+        // context (`TargetMaps::slot_folds`): its constant, or, when its
+        // fold was cut at this depth or above, the slot as written.
+        std::string slot_key;
+        if (n.children[i]) {
+            slot_key = slot_fold_key(
+                *n.children[i], maps, child_prefix, child_preserve_objects,
+                i == 0 && (n.kind == NodeKind::SizeofType
+                           || n.kind == NodeKind::SizeofExpr));
+        }
+        if (!slot_key.empty()) {
+            auto hit = maps.slot_folds.find(slot_key);
+            if (hit != maps.slot_folds.end()) {
+                if (!hit->second.cut) {
+                    NodePtr v = deep_copy(*hit->second.value);
+                    v->start_loc = n.children[i]->start_loc;
+                    v->end_loc = n.children[i]->end_loc;
+                    n.children[i] = std::move(v);
+                    continue;
+                }
+                if (inline_depth >= hit->second.depth) {
+                    ++maps.bound_cuts;
+                    changed = false;
+                }
+            }
+        }
+        const long slot_cuts = maps.bound_cuts;
+        const std::size_t slot_copy_cuts = maps.member_copy_fold_cut.size();
+        const long slot_untrusted = maps.untrusted_reads;
+        const long slot_cut_picks = maps.cut_picks;
+        const long slot_guesses = maps.guessed_primary_picks;
         while (changed && ++retries <= kMaxSlotRetries) {
             changed = false;
             Node* child = n.children[i].get();
@@ -4988,6 +5174,26 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             rewrite(*n.children[i], maps,
                     slot_inlined ? inline_depth + 1 : inline_depth,
                     child_prefix, child_preserve_objects);
+        }
+        if (slot_inlined && !slot_key.empty() && n.children[i]) {
+            if (maps.bound_cuts != slot_cuts
+                || maps.member_copy_fold_cut.size() != slot_copy_cuts) {
+                auto& f = maps.slot_folds[slot_key];
+                if (!f.cut || inline_depth < f.depth) {
+                    f.cut = true;
+                    f.depth = inline_depth;
+                    f.value.reset();
+                }
+            } else if (maps.untrusted_reads == slot_untrusted
+                       && maps.cut_picks == slot_cut_picks
+                       && maps.guessed_primary_picks == slot_guesses) {
+                if (NodePtr c = slot_constant(*n.children[i], maps)) {
+                    auto& f = maps.slot_folds[slot_key];
+                    f.cut = false;
+                    f.depth = 0;
+                    f.value = std::move(c);
+                }
+            }
         }
     }
 }
