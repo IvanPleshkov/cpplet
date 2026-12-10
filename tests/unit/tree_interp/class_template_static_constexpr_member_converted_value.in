@@ -1,0 +1,82 @@
+// #2862 — a read of a class-template `static constexpr` data member is
+// the member's VALUE: its initializer converted to the member's declared
+// type ([dcl.init.general]/16.9, [conv.integral]/3), with that type, in
+// every position — an expression, a template argument, an array bound,
+// an enumerator, a bit-field width, an `alignas` operand.
+template<class T> struct L {
+  static constexpr unsigned char uc = 300;     // 44
+  static constexpr bool b = 2;                 // true
+  static constexpr short s = 70000;            // 4464
+  static constexpr signed char sc = 200;       // -56
+  static constexpr unsigned char e260 = 260;   // 4
+  static constexpr unsigned char w259 = 259;   // 3
+  static constexpr unsigned char a264 = 264;   // 8
+  static constexpr long long n = 3;
+  static constexpr short s3 = 3;
+  static constexpr long k3 = 3;                // the conversion keeps 3
+};
+
+template<int N> struct box { static constexpr int v = N; static int cnt; };
+template<int N> int box<N>::cnt = 0;
+template<auto V> struct AV { static constexpr int s = sizeof(V); };
+template<auto V> int fs() { return sizeof(V); }
+template<class T> int via_function_template() { return box<L<T>::uc>::v; }
+
+enum E { e = L<int>::e260 };
+struct BF { unsigned v : L<int>::w259; };
+struct BF2 { unsigned v : L<int>::uc - 41; };
+struct alignas(L<int>::a264) A8 { char c; };
+
+int main() {
+  // 1. Expressions.
+  if (L<int>::uc != 44) return 50;
+  int k = L<int>::uc;
+  if (k != 44) return 51;
+  constexpr int ck = L<int>::uc;
+  if (ck != 44) return 52;
+  if (L<int>::b + 41 != 42) return 53;
+  if (L<int>::s != 4464) return 54;
+  if (L<int>::sc != -56) return 55;
+  const unsigned char& r = L<int>::uc;
+  if (r != 44) return 56;
+
+  // 2. Template arguments of a typed parameter.
+  if (box<L<int>::uc>::v != 44) return 57;
+  if (box<L<int>::sc>::v != -56) return 58;
+  if (box<L<int>::b>::v != 1) return 59;
+  // ... naming the instance its converted value names ([temp.type]/1).
+  box<44>::cnt = 7;
+  if (box<L<int>::uc>::cnt != 7) return 60;
+  box<-56>::cnt = 8;
+  if (box<L<int>::sc>::cnt != 8) return 61;
+  box<3>::cnt = 9;
+  if (box<L<int>::k3>::cnt != 9) return 62;
+  if (via_function_template<int>() != 44) return 63;
+  if (box<L<int>::uc + 1>::v != 45) return 64;
+
+  // 3. Values that become part of a type.
+  int a[L<int>::uc];
+  if (sizeof(a) != 44 * sizeof(int)) return 65;
+  if (e != 4) return 66;
+  BF bf{};
+  bf.v = 7;
+  bf.v += 1;
+  if (bf.v != 0) return 67;
+  BF2 bf2{};
+  bf2.v = 7;
+  bf2.v += 1;
+  if (bf2.v != 0) return 68;
+  if (alignof(A8) != 8) return 69;
+
+  // 4. The member's type.
+  auto x = L<int>::n;
+  if (sizeof(x) != 8) return 70;
+  auto y = L<int>::s3;
+  if (sizeof(y) != 2) return 71;
+  if (sizeof L<int>::n != 8) return 72;
+  if (AV<L<int>::n>::s != 8) return 73;
+  if (AV<L<int>::s3>::s != 2) return 74;
+  if (fs<L<int>::s3>() != 2) return 75;
+  if (AV<L<int>::b>::s != 1) return 76;
+  return 42;
+}

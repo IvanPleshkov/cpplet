@@ -1,6 +1,7 @@
 #include "semantics/fold_variable_templates.h"
 
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
 #include "semantics/canonical_name.h"
 
 #include "parser/ast.h"
@@ -2341,6 +2342,51 @@ const Node* member_type_of_initializer(const Node& cd, const Node* expr) {
     return nullptr;
 }
 
+// #2862 — `v` as the literal a source would write for it: `44`, or
+// `-3` (a minus applied to `3`). Null outside the `int` range, where a
+// plain decimal literal would not have type `int`.
+NodePtr plain_int_literal(std::int64_t v, const Node& loc) {
+    if (v <= std::numeric_limits<std::int32_t>::min()
+        || v > std::numeric_limits<std::int32_t>::max()) {
+        return nullptr;
+    }
+    auto lit = std::make_unique<Node>();
+    lit->kind = NodeKind::IntegerLit;
+    lit->int_value = v < 0 ? -v : v;
+    lit->text = std::to_string(lit->int_value);
+    lit->start_loc = loc.start_loc;
+    lit->end_loc = loc.end_loc;
+    if (v >= 0) return lit;
+    auto neg = std::make_unique<Node>();
+    neg->kind = NodeKind::UnaryOp;
+    neg->punct_id = PunctuatorId::Minus;
+    neg->start_loc = loc.start_loc;
+    neg->end_loc = loc.end_loc;
+    neg->children.push_back(std::move(lit));
+    return neg;
+}
+
+// #2862 — the value of `cast` (`(T)init`) as a plain literal, when the
+// conversion to `T` changes the initializer's value (`(unsigned
+// char)300` is 44, `(bool)2` is 1); null when it keeps it, or when
+// either side does not fold.
+NodePtr converted_value_literal(const Node& cast,
+                                const target::TargetInfo& ti) {
+    if (cast.children.size() < 2 || !cast.children[1]) return nullptr;
+    const auto from = nttp_value(*cast.children[1], ti);
+    const auto to = nttp_value(cast, ti);
+    if (!from || !to || *from == *to) return nullptr;
+    return plain_int_literal(*to, cast);
+}
+
+// An integer type whose integral promotion is `int` ([conv.prom]/1):
+// `bool`, `char`, `short` and the like.
+bool promotes_to_int(const Node& type, const target::TargetInfo& ti) {
+    const std::optional<target::IntKind> k = int_kind_of(type);
+    return k && *k != target::IntKind::Int
+        && promoted_int_kind(*k, ti) == target::IntKind::Int;
+}
+
 // [expr.prim.id.qual]/[class.static.data] — a read of `Cls<A>::member`
 // has the MEMBER's declared type, not its initializer's. Both folds
 // below replace the read with the substituted initializer, so
@@ -2359,18 +2405,23 @@ const Node* member_type_of_initializer(const Node& cd, const Node* expr) {
 // the argument of a typed parameter. There
 // (`maps.template_arg_nesting > 0`):
 //   - an argument of a TYPED non-type parameter is converted to the
-//     parameter's type ([temp.arg.nontype]/2), so the plain value is
-//     the argument;
+//     parameter's type ([temp.arg.nontype]/2), so the member's value
+//     is the argument: the plain initializer when converting it to the
+//     member's type keeps its value, else the converted value as a
+//     plain literal (#2862: `box<L<int>::uc>` with `unsigned char uc =
+//     300` is `box<44>`);
 //   - an argument of a DEDUCED parameter (`template<auto V>`) takes
 //     the member's type as its identity: `AV<Bl<int, int>::value>`
 //     with a `long long` member IS `AV<5LL>`. The value becomes a
 //     literal of that type when the folder can write one; otherwise
-//     (a `short` member: no literal suffix) it is the plain value, as
-//     before, or — inside an alias target — the read is left unfolded;
+//     (a `short` member: no literal suffix) the converted value cast
+//     to that type, `AV<(short)3>` (#2862);
 //   - an operand inside an argument, or an argument whose parameter is
-//     not known, keeps the plain value as before — except inside an
-//     alias declaration's target, which this pass did not fold before
-//     at all and where such a read is therefore left unfolded.
+//     not known, keeps the plain value as before — except that a
+//     member whose type promotes to `int` reads as its converted value
+//     when the conversion changes it (#2862), and inside an alias
+//     declaration's target, which this pass did not fold before at
+//     all, a read whose value cannot be proven is left unfolded.
 NodePtr keep_member_value_type(NodePtr value,
                                const Node* member_type,
                                const SubstitutionMap& mapping,
@@ -2415,8 +2466,7 @@ NodePtr keep_member_value_type(NodePtr value,
         || !canonical::spell(*bare, have, *maps.ti)) {
         return unproven();
     }
-    if (want == have || typed_arg) return value;
-    if (in_arg && !deduced_arg) return unproven();
+    if (want == have) return value;
     auto cast = std::make_unique<Node>();
     cast->kind = NodeKind::CastExpr;
     cast->start_loc = value->start_loc;
@@ -2427,6 +2477,31 @@ NodePtr keep_member_value_type(NodePtr value,
     cast->children.push_back(std::move(ty));
     cast->children.push_back(std::move(value));
     if (!in_arg) return cast;
+    if (typed_arg) {
+        // #2862 — the slot converts the member's VALUE, which is the
+        // initializer already converted to the member's type
+        // ([dcl.init.general]/16.9, [conv.integral]/3): `box<L<int>::uc>`
+        // with `unsigned char uc = 300` is `box<44>`, `int a[L<int>::uc]`
+        // an `int[44]`. Only a conversion that changes the value is
+        // written out, as the plain literal a source `44` would be, so an
+        // argument the conversion keeps stays spelled as before.
+        if (NodePtr lit = converted_value_literal(*cast, *maps.ti))
+            return lit;
+        return std::move(cast->children[1]);
+    }
+    if (!deduced_arg) {
+        // #2862 — an operand inside an argument (`box<L<int>::uc + 1>`,
+        // a bit-field width `L<int>::uc - 41`). A member of a type that
+        // promotes to `int` ([conv.prom]/1) is read as the `int` of its
+        // converted value, so that value is written out when the
+        // conversion changes it. Otherwise the plain value stays.
+        if (promotes_to_int(*target, *maps.ti)) {
+            if (NodePtr lit = converted_value_literal(*cast, *maps.ti))
+                return lit;
+        }
+        value = std::move(cast->children[1]);
+        return unproven();
+    }
     NodePtr lit = try_fold_constant(*cast, *maps.ti);
     NodePtr lt = lit ? infer_type(*lit, *maps.st, nullptr,
                                   maps.st->instance_registry())
@@ -2434,9 +2509,18 @@ NodePtr keep_member_value_type(NodePtr value,
     const Node* lbare = ast_helpers::peel_cv(lt.get());
     std::string got;
     if (!lbare || !canonical::spell(*lbare, got, *maps.ti) || got != want) {
-        // No literal of the member's type (`short` has no suffix).
-        value = std::move(cast->children[1]);
-        return unproven();
+        // #2862 — no literal of the member's type (`short` has no
+        // suffix): the argument is the converted value cast to that
+        // type, `AV<(short)3>` as a source would write it, so a
+        // `template<auto V>` deduces `short` ([temp.arg.nontype]/1).
+        const auto to = nttp_value(*cast, *maps.ti);
+        NodePtr conv = to ? plain_int_literal(*to, *cast) : nullptr;
+        if (!conv) {
+            value = std::move(cast->children[1]);
+            return unproven();
+        }
+        cast->children[1] = std::move(conv);
+        return cast;
     }
     lit->start_loc = cast->start_loc;
     lit->end_loc = cast->end_loc;
