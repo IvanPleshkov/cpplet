@@ -6149,7 +6149,38 @@ private:
     // then one per covered element): the covered elements stored so far and
     // the tail the allocation default-constructed are destroyed in reverse
     // order of construction, and the storage is freed ([expr.new]/26).
-    void unwind_new_init(const IrNode& blk, std::size_t done) {
+    // The allocation of a braced `new T[n]{…}` block: its first statement,
+    // `ExprStmt(Materialize(New))`.
+    static const IrNode* new_init_allocation(const IrNode& blk) {
+        const IrNode* nw = !blk.children.empty() ? blk.children[0].get() : nullptr;
+        while (nw && (nw->kind == IrKind::ExprStmt || nw->kind == IrKind::Materialize)
+               && !nw->children.empty())
+            nw = nw->children[0].get();
+        return nw && nw->kind == IrKind::New ? nw : nullptr;
+    }
+    // #2999 — the placement array new `nn` of a braced block builds `cnt`
+    // elements: recorded on the innermost guard of that block (the one
+    // whose allocation is running now — a recursive activation of the same
+    // block sits above an outer one), for `unwind_new_init`.
+    void note_placement_array_count(const IrNode& nn, std::int64_t cnt) {
+        for (std::size_t i = ctrl_.size(); i > 0; --i) {
+            Ctrl& c = ctrl_[i - 1];
+            if (c.tag != Ctrl::KNewInitGuard || !c.node
+                || new_init_allocation(*c.node) != &nn) continue;
+            c.flag = true;
+            c.base_idx = cnt > 0 ? static_cast<std::size_t>(cnt) : 0;
+            return;
+        }
+    }
+    // A braced placement `new (p) T[n]{…}` (`New` mode 6) built its elements
+    // in storage it does not own: on an exception they are destroyed like
+    // any other's, and the storage is left alone — the placement allocation
+    // function allocated nothing, and its deallocation function
+    // `operator delete[](void*, void*)` does nothing ([expr.new]/26-28,
+    // [new.delete.placement]). `placement_count`: the element count the
+    // allocation recorded on the guard (`note_placement_array_count`).
+    void unwind_new_init(const IrNode& blk, std::size_t done,
+                         std::optional<std::uint64_t> placement_count) {
         Place bp;
         if (!var_bytes(blk.var_ref, bp) || bp.bit_width) return;
         const Value pv = gmem().load(blk.var_ref->type, bp.gaddr(), boom_fail());
@@ -6162,12 +6193,9 @@ private:
         // (none: the elements are trivially destructible, so only the
         // stored ones are counted), and the matching deallocation function
         // takes it back.
-        const IrNode* nw = !blk.children.empty() ? blk.children[0].get() : nullptr;
-        while (nw && (nw->kind == IrKind::ExprStmt || nw->kind == IrKind::Materialize)
-               && !nw->children.empty())
-            nw = nw->children[0].get();
-        const bool class_storage = nw && nw->kind == IrKind::New && nw->int_value != 6
-                                   && class_array_new_fn(pe);
+        const IrNode* nw = new_init_allocation(blk);
+        const bool placement = nw && nw->int_value == 6;
+        const bool class_storage = nw && !placement && class_array_new_fn(pe);
         ::target::CXXABI::ArrayCookie ck;
         std::uint64_t class_count = 0;
         if (class_storage) {
@@ -6183,7 +6211,12 @@ private:
             const mem::Block* b = gmem().block_for(g);
             const std::uint64_t es = static_cast<std::uint64_t>(
                 type_byte_size(module_->target, pe));
-            const std::uint64_t n = class_storage
+            // #2999 — a placement's storage is the caller's buffer, whose
+            // size says nothing about the elements: its count is the one
+            // the allocation recorded (none: only the stored ones).
+            const std::uint64_t n = placement
+                ? placement_count.value_or(0)
+                : class_storage
                 ? (ck.size != 0 ? class_count : 0)
                 : b && es ? (b->base + b->size - g.addr) / es : 0;
             const std::uint64_t covered = blk.children.size() >= 2
@@ -6208,6 +6241,7 @@ private:
             deallocate_class_array(base, pe, class_count);
             return;
         }
+        if (placement) return;   // #2999 — not ours to release
         release_array_block(g);
     }
     // `owns_alloc` (#2300 T7c-2c review r2, R2-3): `byte_at` is the
@@ -7352,6 +7386,12 @@ private:
                         if (c.flag && is_gptr(c.held)) {
                             // #2300 T7a — placement array new into byte
                             // storage: no allocation of its own.
+                            // #2999 — a braced one (`new (buf) T[n]{…}`)
+                            // tells its block's guard how many elements it
+                            // builds: the storage is the caller's, so the
+                            // guard cannot read the count off its size.
+                            if (nn.new_array_init_count > 0)
+                                note_placement_array_count(nn, cnt);
                             build_array_in_storage(nn, ir::get<GuestAddr>(c.held.payload),
                                                    cnt, skip, nullptr);
                             break;
@@ -8494,7 +8534,8 @@ private:
             }
         }
         if (c.tag == Ctrl::KNewInitGuard && c.idx > 0 && c.node && c.node->var_ref)
-            unwind_new_init(*c.node, c.idx);
+            unwind_new_init(*c.node, c.idx, c.flag ? std::optional<std::uint64_t>(c.base_idx)
+                                                    : std::nullopt);
         switch (c.tag) {
             case Ctrl::KVarBind: {
                 // [stmt.dcl]/4 (#651) — the initializer of a

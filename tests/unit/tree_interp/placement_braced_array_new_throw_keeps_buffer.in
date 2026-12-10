@@ -1,0 +1,97 @@
+// #2999 — an element of a braced placement array new `new (buf) T[n]{…}`
+// that throws: the elements already built are destroyed and the storage is
+// left alone — the placement allocation function allocated nothing and its
+// deallocation function `operator delete[](void*, void*)` does nothing
+// ([expr.new]/26-28, [new.delete.placement]). Before, the unwind treated
+// the caller's buffer as its own: it sized the destroyed tail from the
+// buffer's block and released it, and the next write to the buffer trapped
+// "write of a released allocation (use after free)".
+#include <new>
+int ctor = 0, dctor = 0, dtor = 0;
+struct T {
+  int v;
+  T() : v(-1) { ++dctor; }
+  T(int x) : v(x) { if (x == 3) throw 7; ++ctor; }
+  ~T() { ++dtor; }
+};
+struct Q {  // trivially destructible
+  int v;
+  Q(int x) : v(x) { if (x == 3) throw 8; }
+};
+int f(int n) {
+  alignas(T) unsigned char buf[8 * sizeof(T)];
+  try {
+    new (buf) T[n]{1, 2, 3, 4};
+  } catch (int e) {
+    buf[2] = 1;
+    return e;
+  }
+  return 0;
+}
+int main() {
+  {
+    alignas(T) unsigned char buf[4 * sizeof(T)];
+    bool caught = false;
+    try {
+      new (buf) T[4]{1, 2, 3, 4};
+    } catch (int e) {
+      caught = (e == 7);
+    }
+    if (!caught) return 50;
+    if (ctor != 2 || dtor != 2) return 51;
+    buf[0] = 9;  // the buffer is still ours
+    if (buf[0] != 9) return 52;
+  }
+  ctor = dtor = 0;
+  {
+    // a buffer bigger than the array: only the elements built are destroyed
+    alignas(T) unsigned char buf[16 * sizeof(T)];
+    try {
+      new (buf) T[3]{1, 2, 3};
+    } catch (int e) {
+      if (e != 7) return 53;
+    }
+    if (ctor != 2 || dtor != 2) return 54;
+  }
+  ctor = dtor = 0;
+  {
+    alignas(Q) unsigned char buf[4 * sizeof(Q)];
+    int got = 0;
+    try {
+      new (buf) Q[4]{1, 2, 3, 4};
+    } catch (int e) {
+      got = e;
+    }
+    if (got != 8) return 55;
+    buf[1] = 5;
+    if (buf[1] != 5) return 56;
+  }
+  ctor = dtor = 0;
+  // a runtime count
+  if (f(4) != 7) return 57;
+  if (ctor != 2 || dtor != 2) return 58;
+  ctor = dtor = 0;
+  {
+    // no throw: the new-expression destroys nothing
+    alignas(T) unsigned char buf[4 * sizeof(T)];
+    T* p = new (buf) T[2]{5, 6};
+    if (p[0].v != 5 || p[1].v != 6 || ctor != 2 || dtor != 0) return 59;
+    p[1].~T();
+    p[0].~T();
+    if (dtor != 2) return 60;
+  }
+  ctor = dctor = dtor = 0;
+  {
+    // elements the list does not cover: every element constructed is
+    // destroyed, none twice, and none past the array in a bigger buffer
+    alignas(T) unsigned char buf[8 * sizeof(T)];
+    try {
+      new (buf) T[5]{1, 2, 3};
+    } catch (int) {
+    }
+    if (dtor != ctor + dctor) return 61;
+    buf[7 * sizeof(T)] = 3;
+    if (buf[7 * sizeof(T)] != 3) return 62;
+  }
+  return 42;
+}
