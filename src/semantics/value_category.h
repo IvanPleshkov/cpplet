@@ -789,6 +789,28 @@ inline OpCallCategory return_type_category(const Node* rt) {
                 || decl->children.empty() || !decl->children[0]) {
                 return OpCallCategory::Builtin;
             }
+            // #3036 r2 — two pins whose slot is NOT the entity's declared
+            // type stay unknown: a tuple-like structured binding's VarDecl
+            // holds the hidden reference `Ti&` (desugar_tuple_like_
+            // bindings), while `decltype(b)` is `Ti` ([dcl.type.decltype]
+            // /1.1); and a name inside a lambda pinned to its CLOSURE
+            // member (`[&i]`'s `int& i`, `[ri]`'s `int ri`) is the
+            // captured entity's, whose declared type `decltype(i)`
+            // names ([expr.prim.id.unqual]/3) — the member's type says
+            // nothing of it. (The closure test is
+            // `is_closure_class_decl`'s, bind_capture_types.cpp.)
+            if (decl->is_tuple_like_binding) return OpCallCategory::Builtin;
+            if (d->owning_scope && d->owning_scope->kind == ScopeKind::Class
+                && d->owning_scope->ast_node
+                && d->owning_scope->ast_node->kind == NodeKind::ClassDecl
+                && !d->owning_scope->ast_node->children.empty()
+                && d->owning_scope->ast_node->children[0]
+                && d->owning_scope->ast_node->children[0]->kind
+                       == NodeKind::NameRef
+                && d->owning_scope->ast_node->children[0]->text.rfind(
+                       "__lambda_", 0) == 0) {
+                return OpCallCategory::Builtin;
+            }
             const Node* declared = decl->children[0].get();
             if (type_provably_non_reference(declared)) {
                 return OpCallCategory::PRValue;

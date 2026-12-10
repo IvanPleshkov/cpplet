@@ -8,6 +8,7 @@
 // right; it is pinned here next to the decltype spellings.
 //
 // Exit 42 = all checks passed; 50+ names the failing check.
+#include <tuple>
 
 struct S { int v = 1; };
 int h(S&) { return 1; }
@@ -125,6 +126,22 @@ int main() {
     auto x = s;
     if (h(decltype(x)(x)) != 3) return 84;
     if (hi(decltype(i)(i)) != 3) return 85;
+
+    // A tuple-like structured binding's decltype is the element type
+    // Ti, not the hidden reference the binding is desugared to
+    // ([dcl.type.decltype]/1.1): `decltype(a)(a)` over `std::tuple<S, S>`
+    // is a prvalue copy, over `std::tuple<int&, int&&>` an lvalue / xvalue.
+    int j = 5;
+    std::tuple<int&, int&&> tr(i, static_cast<int&&>(j));
+    auto& [ra, rb] = tr;
+    if (hi(decltype(ra)(ra)) != 1) return 86;
+    if (hi(decltype(rb)(rb)) != 3) return 87;
+    std::tuple<S, S> ts;
+    auto& [ta, tb] = ts;
+    ta.v = 6;
+    if (h(decltype(ta)(ta)) != 3) return 88;
+    if (h(decltype(tb)(tb)) != 3) return 89;
+    if (ta.v != 6) return 90;
 
     static_assert(__is_same(decltype(decltype(rs)(rs)), S&));
     static_assert(__is_same(decltype(decltype((s))(s)), S&));
