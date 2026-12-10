@@ -9837,6 +9837,16 @@ bool deduce_pattern(const Node& pattern,
     // decays to a pointer in function-call context — standard
     // [conv.array]). When deducing `T*` against `arg_t[N]`, peel
     // the array shape and recurse against the element type.
+    // The pointee of `P*` is matched structurally ([temp.deduct.type]),
+    // so the array / function decay [temp.deduct.call]/2 applies to
+    // the ARGUMENT never reaches it: every recursion below passes
+    // `under_reference` (the flag that suppresses the bare-T decay),
+    // as the `M C::*` arm does. It used to pass false, and `F*` against
+    // `int(*)(int)` bound F to the pointee `int(int)` re-decayed to
+    // `int(*)(int)` (wave-d10 residue): `apply(F* f)` called with `&sq`
+    // instantiated `apply<int(int)*>` with a parameter of type
+    // `int(**)(int)`; `T*` against `int[2][3]` bound T to `int*`
+    // instead of `int[3]`.
     if (pattern.kind == NodeKind::PointerType) {
         if (pattern.children.empty()) return false;
         if (arg.kind == NodeKind::PointerType) {
@@ -9844,7 +9854,7 @@ bool deduce_pattern(const Node& pattern,
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage, ti,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
-                                   /*under_reference=*/false, pack_mapping);
+                                   /*under_reference=*/true, pack_mapping);
         }
         // Array-to-pointer decay only applies in function-call
         // deduction; partial-spec mode requires a literal pointer.
@@ -9852,22 +9862,26 @@ bool deduce_pattern(const Node& pattern,
             if (arg.children.empty()) return false;
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage, ti,
-                                   false, strict_partial_spec, false, pack_mapping);
+                                   false, strict_partial_spec, true, pack_mapping);
         }
         // CB-142 — function-to-pointer decay per [conv.fctptr].
         // A function-name lvalue (`f` where `int f(int)`) gets
         // `infer_type` = FunctionType, but the param pattern is
         // typically `PointerType(FunctionType(...))`. Match by
-        // recursing into the pointee FunctionType against the
-        // arg's bare FunctionType. Same standard-mandated decay
-        // shape as array-to-pointer; only applies in call-side
-        // deduction, never partial-ordering.
+        // recursing into the pointee against the arg's bare
+        // FunctionType — a `FunctionType` pointee, or a bare `F`
+        // (`template <class F> void g(F*)` called with `sq` deduces
+        // F = `int(int)`). Same standard-mandated decay shape as
+        // array-to-pointer; only applies in call-side deduction,
+        // never partial-ordering.
         if (!strict_partial_spec && arg.kind == NodeKind::FunctionType
             && pattern.children[0]
-            && pattern.children[0]->kind == NodeKind::FunctionType) {
+            && (pattern.children[0]->kind == NodeKind::FunctionType
+                || deducible_parameter_name(*pattern.children[0],
+                                            type_param_names))) {
             return deduce_pattern(*pattern.children[0], arg,
                                    type_param_names, mapping, owned_storage, ti,
-                                   false, strict_partial_spec, false, pack_mapping);
+                                   false, strict_partial_spec, true, pack_mapping);
         }
         // #975 — the pointee is a NON-DEDUCED context
         // (`typename E<sizeof(T) == 1>::type*`, `decltype(&T::foo)*`),

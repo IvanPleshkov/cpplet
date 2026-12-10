@@ -1,0 +1,40 @@
+// `template <class F> f(F*)` deduces F from the POINTEE of a pointer
+// argument structurally, without the array / function decay that only
+// the argument itself takes ([temp.deduct.call]/2-4): `&sq` and `sq`
+// give F = `int(int)`, a pointer to an array of 3 gives T = `int[3]`.
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+int sq(int x) { return x * x; }
+struct X { int v = 7; };
+template <class F> int apply_ptr(F* f, int x) { return f(x); }
+template <class F> bool is_fn(F*) { return same<F, int(int)>::value; }
+template <class T> bool is_arr3(T*) { return same<T, int[3]>::value; }
+template <class T> bool is_int(T*) { return same<T, int>::value; }
+template <class T> bool is_cint(const T*) { return same<T, int>::value; }
+template <class F> int via_ref(F& f, int x) { return same<F, int(int)>::value ? f(x) : -1; }
+template <class F> int via_val(F f, int x) { return same<F, int (*)(int)>::value ? f(x) : -1; }
+template <class T> int sz(T* p) { return sizeof(*p); }
+
+int main() {
+  if (apply_ptr(&sq, 3) != 9) return 50;
+  if (apply_ptr(sq, 4) != 16) return 51;
+  if (!is_fn(&sq)) return 52;
+  if (!is_fn(sq)) return 53;
+  int (*fp)(int) = sq;
+  if (!is_fn(fp)) return 54;
+  int a2[2][3] = {};
+  if (!is_arr3(a2)) return 55;
+  int (*pa)[3] = a2;
+  if (!is_arr3(pa)) return 56;
+  if (sz(a2) != 3 * sizeof(int)) return 57;
+  int a1[4] = {};
+  if (!is_int(a1)) return 58;
+  if (!is_cint(a1)) return 59;
+  if (via_ref(sq, 5) != 25) return 60;
+  if (via_val(sq, 6) != 36) return 61;
+  X x;
+  X* xp = &x;
+  if (!same<decltype(xp), X*>::value) return 62;
+  if (apply_ptr(fp, 7) != 49) return 63;
+  return 42;
+}
