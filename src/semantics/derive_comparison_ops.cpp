@@ -207,6 +207,178 @@ NodePtr lhs_access(bool friend_form, std::string_view field, const Node& src) {
     return friend_form ? lhs_dot(field, src) : this_dot(field, src);
 }
 
+// --- Array members ([class.compare.default]/6) ---------------------------
+//
+// The expanded list of subobjects replaces a member of array type by
+// its elements, in increasing index order, recursively — so `T a[2][3]`
+// is compared as its six `T`s. A member's ARRAY RANK (the number of
+// `[N]` declarators, 0 for a non-array) decides whether a member's
+// comparison is emitted as is or inside `rank` nested loops over its
+// elements (`emit_member_compare`); comparing the member itself would
+// compare the decayed POINTERS, i.e. the two objects' addresses.
+using ArrayRanks = std::vector<std::pair<std::string_view, int>>;
+
+int array_rank_of(const ArrayRanks& ranks, std::string_view field) {
+    for (const auto& r : ranks) {
+        if (r.first == field) return r.second;
+    }
+    return 0;
+}
+
+// A data member's declared type with its `cv` and array declarators
+// peeled — the type of the elements a defaulted comparison compares —
+// and the number of array declarators peeled on the way.
+const Node* compared_element_type(const Node* t, int* rank = nullptr) {
+    int r = 0;
+    for (;;) {
+        if (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+            continue;
+        }
+        if (t && t->kind == NodeKind::ArrayType && !t->children.empty()) {
+            t = t->children[0].get();
+            ++r;
+            continue;
+        }
+        break;
+    }
+    if (rank) *rank = r;
+    return t;
+}
+
+NodePtr make_int_lit(std::int64_t v, const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::IntegerLit;
+    n->int_value = v;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    return n;
+}
+
+NodePtr make_subscript(NodePtr base, NodePtr index, const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::SubscriptExpr;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    n->children.push_back(std::move(base));
+    n->children.push_back(std::move(index));
+    return n;
+}
+
+NodePtr make_sizeof(NodePtr operand, const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::SizeofExpr;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    n->children.push_back(std::move(operand));
+    return n;
+}
+
+// The loop index of array dimension `k` (`Node::text` is a view, so the
+// names are literals).
+std::string_view array_index_name(int k) {
+    static constexpr std::array<std::string_view, 8> kNames = {
+        "__i0", "__i1", "__i2", "__i3", "__i4", "__i5", "__i6", "__i7",
+    };
+    return kNames[static_cast<std::size_t>(k)];
+}
+constexpr int kMaxComparedArrayRank = 8;
+
+// `base[__i0]…[__i(depth-1)]`, then `[0]` `zeros` more times.
+NodePtr index_element(NodePtr base, int depth, int zeros, const Node& src) {
+    for (int k = 0; k < depth; ++k) {
+        base = make_subscript(std::move(base),
+                              make_name_ref(array_index_name(k), src), src);
+    }
+    for (int k = 0; k < zeros; ++k) {
+        base = make_subscript(std::move(base), make_int_lit(0, src), src);
+    }
+    return base;
+}
+
+// The comparison of ONE member of a defaulted comparison: `emit(into,
+// L, R)` appends the statements comparing an element pair, each of `L`
+// and `R` building a fresh copy of that pair's left / right operand.
+// For a non-array member they are the member accesses themselves; for
+// an array member of rank `n` the statements go inside `n` nested
+//   for (decltype(sizeof 0) __iK = 0;
+//        __iK < sizeof(x[__i0]…[__i(K-1)]) / sizeof(x[__i0]…[__i(K-1)][0]);
+//        ++__iK) { … }
+// over `x[__i0]…[__i(n-1)]` — the extent is spelled through `sizeof`
+// of the member itself, so it names nothing a lookup in the operator's
+// scope could find differently from the member's declaration. A
+// `return` inside the loops ends the comparison exactly as it does for
+// a scalar member.
+using OperandFn = std::function<NodePtr()>;
+using EmitFn = std::function<void(Node& into, const OperandFn& lhs,
+                                  const OperandFn& rhs)>;
+
+void emit_member_compare(Node& into, std::string_view field, int rank,
+                         bool friend_form, const Node& src,
+                         const EmitFn& emit) {
+    if (rank > kMaxComparedArrayRank) rank = kMaxComparedArrayRank;
+    std::function<void(Node&, int)> level = [&](Node& blk, int k) {
+        if (k == rank) {
+            emit(blk,
+                 [&] { return index_element(lhs_access(friend_form, field, src),
+                                            rank, 0, src); },
+                 [&] { return index_element(rhs_dot(field, src), rank, 0,
+                                            src); });
+            return;
+        }
+        auto idx_ty = std::make_unique<Node>();
+        idx_ty->kind = NodeKind::DecltypeExpr;
+        idx_ty->start_loc = src.start_loc;
+        idx_ty->end_loc = src.end_loc;
+        idx_ty->children.push_back(make_sizeof(make_int_lit(0, src), src));
+        auto init = std::make_unique<Node>();
+        init->kind = NodeKind::VarDecl;
+        init->start_loc = src.start_loc;
+        init->end_loc = src.end_loc;
+        init->children.push_back(std::move(idx_ty));
+        init->children.push_back(make_name_ref(array_index_name(k), src));
+        init->children.push_back(make_int_lit(0, src));
+
+        NodePtr extent = make_binary_op(
+            PunctuatorId::Slash,
+            make_sizeof(index_element(lhs_access(friend_form, field, src), k,
+                                      0, src), src),
+            make_sizeof(index_element(lhs_access(friend_form, field, src), k,
+                                      1, src), src),
+            src);
+        auto cond = std::make_unique<Node>();
+        cond->kind = NodeKind::ExprStmt;
+        cond->start_loc = src.start_loc;
+        cond->end_loc = src.end_loc;
+        cond->children.push_back(make_binary_op(
+            PunctuatorId::Less, make_name_ref(array_index_name(k), src),
+            std::move(extent), src));
+
+        auto body = std::make_unique<Node>();
+        body->kind = NodeKind::Block;
+        body->start_loc = src.start_loc;
+        body->end_loc = src.end_loc;
+        level(*body, k + 1);
+
+        auto loop = std::make_unique<Node>();
+        loop->kind = NodeKind::ForStmt;
+        loop->start_loc = src.start_loc;
+        loop->end_loc = src.end_loc;
+        loop->children.push_back(std::move(init));
+        loop->children.push_back(std::move(cond));
+        auto incr = std::make_unique<Node>();
+        incr->kind = NodeKind::UnaryOp;
+        incr->punct_id = PunctuatorId::PlusPlus;
+        incr->start_loc = src.start_loc;
+        incr->end_loc = src.end_loc;
+        incr->children.push_back(make_name_ref(array_index_name(k), src));
+        loop->children.push_back(std::move(incr));
+        loop->children.push_back(std::move(body));
+        blk.children.push_back(std::move(loop));
+    };
+    level(into, 0);
+}
+
 // --- Direct base class subobjects ([class.spaceship]/3, [class.eq]/3) ---
 //
 // The subobject list of a defaulted comparison is the direct base
@@ -345,9 +517,9 @@ NodePtr make_cb_if_return(std::string_view pred, NodePtr ret,
 // silent when it is not, while an `auto __cb` would leave every read of
 // it untyped and reject the valid program under CPPLET_UNTYPED_STRICT.
 //
-// The same step compares a MEMBER of a class template whose type is not
-// a builtin (`T v` — `make_member_three_way_step`): its category is
-// known only once `T` is, so it goes through its own `<=>` like a base.
+// The same step compares a MEMBER whose type is not a builtin (`T v`,
+// `P p`, an element of `P arr[2]` — `own_three_way_members`): its
+// category is its own `<=>`'s, so it goes through that like a base.
 // In a template the return type differs per instance (strong for
 // `T = int`, partial for `T = double`), so `std::partial_ordering::
 // unordered` would not convert to it in every instance: there
@@ -407,16 +579,6 @@ NodePtr make_base_three_way_step(const Node& base, bool friend_form,
                                  bool reevaluate_unordered = false) {
     NodePtr lhs = lhs_base(friend_form, base, src);
     NodePtr rhs = rhs_base(base, src);
-    return make_three_way_step(*lhs, *rhs, src, ret_fn, may_be_unordered,
-                               reevaluate_unordered);
-}
-
-NodePtr make_member_three_way_step(std::string_view field, bool friend_form,
-                                   const Node& src, std::string_view ret_fn,
-                                   bool may_be_unordered,
-                                   bool reevaluate_unordered) {
-    NodePtr lhs = lhs_access(friend_form, field, src);
-    NodePtr rhs = rhs_dot(field, src);
     return make_three_way_step(*lhs, *rhs, src, ret_fn, may_be_unordered,
                                reevaluate_unordered);
 }
@@ -580,15 +742,12 @@ NodePtr build_relational_body(PunctuatorId op,
                                   unordered_fields,
                               const std::vector<const Node*>& bases,
                               const std::vector<std::string_view>&
-                                  own_three_way_fields) {
+                                  own_three_way_fields,
+                              const ArrayRanks& arrays) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
     blk->end_loc = src.end_loc;
-
-    auto lhs_of = [&](std::string_view field) {
-        return lhs_access(friend_form, field, src);
-    };
 
     // The base subobjects come first, each through its own `<=>`.
     std::string_view base_ret;
@@ -614,42 +773,44 @@ NodePtr build_relational_body(PunctuatorId op,
     //   >=  : b < a  → true,  a < b → false, else → true.
     auto less_chain = [&](bool swap_operands, bool tail_value) {
         for (auto field : fields) {
-            // A member of a template whose category is known only per
-            // instance: through its own `<=>`, like a base.
+          emit_member_compare(*blk, field, array_rank_of(arrays, field),
+                              friend_form, src,
+                              [&](Node& into, const OperandFn& lhs_of,
+                                  const OperandFn& rhs_of) {
+            // A member whose category is its own `<=>`'s: through that
+            // `<=>`, like a base.
             if (!base_ret.empty()
                 && names_field(own_three_way_fields, field)) {
-                blk->children.push_back(make_member_three_way_step(
-                    field, friend_form, src, base_ret,
-                    /*may_be_unordered=*/true,
+                NodePtr l = lhs_of();
+                NodePtr r = rhs_of();
+                into.children.push_back(make_three_way_step(
+                    *l, *r, src, base_ret, /*may_be_unordered=*/true,
                     /*reevaluate_unordered=*/false));
-                continue;
+                return;
             }
             // First check: a < b (or b < a if swapped) → return true.
-            NodePtr lhs = swap_operands ? rhs_dot(field, src)
-                                         : lhs_of(field);
-            NodePtr rhs = swap_operands ? lhs_of(field)
-                                         : rhs_dot(field, src);
-            blk->children.push_back(make_if_return(
+            NodePtr lhs = swap_operands ? rhs_of() : lhs_of();
+            NodePtr rhs = swap_operands ? lhs_of() : rhs_of();
+            into.children.push_back(make_if_return(
                 make_binary_op(PunctuatorId::Less,
                                 std::move(lhs), std::move(rhs), src),
                 true, src));
             // Second: the other direction → return false. If neither
             // strictly-less, fall through to the next field.
-            NodePtr lhs2 = swap_operands ? lhs_of(field)
-                                          : rhs_dot(field, src);
-            NodePtr rhs2 = swap_operands ? rhs_dot(field, src)
-                                          : lhs_of(field);
-            blk->children.push_back(make_if_return(
+            NodePtr lhs2 = swap_operands ? lhs_of() : rhs_of();
+            NodePtr rhs2 = swap_operands ? rhs_of() : lhs_of();
+            into.children.push_back(make_if_return(
                 make_binary_op(PunctuatorId::Less,
                                 std::move(lhs2), std::move(rhs2), src),
                 false, src));
             // Neither `<` nor `>` but `!=`: unordered → false.
             if (names_field(unordered_fields, field)) {
-                blk->children.push_back(make_if_return(
+                into.children.push_back(make_if_return(
                     make_binary_op(PunctuatorId::NotEqual,
-                                   lhs_of(field), rhs_dot(field, src), src),
+                                   lhs_of(), rhs_of(), src),
                     false, src));
             }
+          });
         }
         blk->children.push_back(make_return(
             make_bool_lit(tail_value, src), src));
@@ -728,7 +889,8 @@ NodePtr build_equality_body(bool is_eq,
                             const std::vector<std::string_view>& fields,
                             const Node& src,
                             bool friend_form,
-                            const std::vector<const Node*>& bases) {
+                            const std::vector<const Node*>& bases,
+                            const ArrayRanks& arrays) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
@@ -744,11 +906,15 @@ NodePtr build_equality_body(bool is_eq,
             /*ret_val=*/!is_eq, src));
     }
     for (auto field : fields) {
-        NodePtr cmp = make_binary_op(PunctuatorId::NotEqual,
-                                      lhs_access(friend_form, field, src),
-                                      rhs_dot(field, src), src);
-        blk->children.push_back(make_if_return(std::move(cmp),
-                                                /*ret_val=*/!is_eq, src));
+        emit_member_compare(*blk, field, array_rank_of(arrays, field),
+                            friend_form, src,
+                            [&](Node& into, const OperandFn& lhs_of,
+                                const OperandFn& rhs_of) {
+            NodePtr cmp = make_binary_op(PunctuatorId::NotEqual, lhs_of(),
+                                         rhs_of(), src);
+            into.children.push_back(make_if_return(std::move(cmp),
+                                                   /*ret_val=*/!is_eq, src));
+        });
     }
     blk->children.push_back(make_return(
         make_bool_lit(is_eq, src), src));
@@ -793,18 +959,16 @@ bool named_field_like(const Node& c) {
         && c.children[1]->kind == NodeKind::NameRef;
 }
 
-// True when any data member is a floating-point builtin — the
-// defaulted `<=>` then yields `std::partial_ordering`
-// ([class.spaceship]/4: the common comparison category).
+// True when any data member is a floating-point builtin, or an array
+// of them (its elements are the subobjects compared) — the defaulted
+// `<=>` then yields `std::partial_ordering` ([class.spaceship]/4: the
+// common comparison category).
 bool class_has_floating_field(const Node& body) {
     for (const auto& m : body.children) {
         const Node* c = ast_helpers::nonstatic_data_member(m.get());  // #785
         if (!c || !named_field_like(*c)) continue;
         if (c->children.empty() || !c->children[0]) continue;
-        const Node* t = c->children[0].get();
-        while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-            t = t->children[0].get();
-        }
+        const Node* t = compared_element_type(c->children[0].get());
         if (t && t->kind == NodeKind::BuiltinType
             && semantics::is_floating_type_keyword(t->keyword_id)) {
             return true;
@@ -814,13 +978,14 @@ bool class_has_floating_field(const Node& body) {
 }
 
 // The members an `auto` defaulted `<=>` compares through their own
-// `<=>` (`make_member_three_way_step`), with their declared types: a
-// member whose type is a name (`T v`, `P p`, `B<T> b`, `typename
-// T::type t`, `decltype(…) d`) has the category of its type's `<=>` —
-// `TB<double>`'s `T v`, or a `P p` whose `P` holds a `double`, is
+// `<=>` (`make_three_way_step`), with the types of the elements
+// compared: a member whose type is a name (`T v`, `P p`, `B<T> b`,
+// `typename T::type t`, `decltype(…) d`), or an array of such (`P
+// arr[2]`, element by element), has the category of that type's `<=>`
+// — `TB<double>`'s `T v`, or a `P p` whose `P` holds a `double`, is
 // partial, and the builtin `<` cascade answered `equivalent` for a
-// NaN. A builtin, a pointer, an array or a reference member keeps the
-// builtin scheme.
+// NaN. A builtin, a pointer or a reference member, and an array of
+// builtins or pointers, keeps the builtin scheme.
 std::vector<std::pair<std::string_view, const Node*>>
 own_three_way_members(const Node& body) {
     std::vector<std::pair<std::string_view, const Node*>> out;
@@ -831,17 +996,16 @@ own_three_way_members(const Node& body) {
             || c->children[1]->kind != NodeKind::NameRef) {
             continue;
         }
-        const Node* t = c->children[0].get();
-        while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-            t = t->children[0].get();
-        }
+        int rank = 0;
+        const Node* t = compared_element_type(c->children[0].get(), &rank);
         if (!t) continue;
         switch (t->kind) {
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:
         case NodeKind::TemplateId:
         case NodeKind::DecltypeExpr:
-            out.emplace_back(c->children[1]->text, c->children[0].get());
+            out.emplace_back(c->children[1]->text,
+                             rank == 0 ? c->children[0].get() : t);
             break;
         default:
             break;
@@ -863,14 +1027,29 @@ std::vector<std::string_view> floating_field_names(const Node& body) {
             || c->children[1]->kind != NodeKind::NameRef) {
             continue;
         }
-        const Node* t = c->children[0].get();
-        while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-            t = t->children[0].get();
-        }
+        const Node* t = compared_element_type(c->children[0].get());
         if (t && t->kind == NodeKind::BuiltinType
             && semantics::is_floating_type_keyword(t->keyword_id)) {
             out.push_back(c->children[1]->text);
         }
+    }
+    return out;
+}
+
+// The array members' ranks (`ArrayRanks`): a member declared with `n`
+// array declarators is compared as its elements, in `n` nested loops.
+ArrayRanks array_member_ranks(const Node& body) {
+    ArrayRanks out;
+    for (const auto& m : body.children) {
+        const Node* c = ast_helpers::nonstatic_data_member(m.get());
+        if (!c || c->kind != NodeKind::VarDecl) continue;
+        if (c->children.size() < 2 || !c->children[0] || !c->children[1]
+            || c->children[1]->kind != NodeKind::NameRef) {
+            continue;
+        }
+        int rank = 0;
+        compared_element_type(c->children[0].get(), &rank);
+        if (rank > 0) out.emplace_back(c->children[1]->text, rank);
     }
     return out;
 }
@@ -898,7 +1077,8 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
                              bool ret_may_be_partial,
                              const std::vector<std::string_view>&
                                  own_three_way_fields,
-                             bool reevaluate_unordered) {
+                             bool reevaluate_unordered,
+                             const ArrayRanks& arrays) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
@@ -912,30 +1092,32 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
                                      reevaluate_unordered));
     }
     for (auto field : fields) {
+      emit_member_compare(*blk, field, array_rank_of(arrays, field),
+                          friend_form, src,
+                          [&](Node& into, const OperandFn& lhs_of,
+                              const OperandFn& rhs_of) {
         if (names_field(own_three_way_fields, field)) {
-            blk->children.push_back(make_member_three_way_step(
-                field, friend_form, src, /*ret_fn=*/{}, ret_may_be_partial,
+            NodePtr l = lhs_of();
+            NodePtr r = rhs_of();
+            into.children.push_back(make_three_way_step(
+                *l, *r, src, /*ret_fn=*/{}, ret_may_be_partial,
                 reevaluate_unordered));
-            continue;
+            return;
         }
-        blk->children.push_back(make_if_return_expr(
-            make_binary_op(PunctuatorId::Less,
-                           lhs_access(friend_form, field, src),
-                           rhs_dot(field, src), src),
+        into.children.push_back(make_if_return_expr(
+            make_binary_op(PunctuatorId::Less, lhs_of(), rhs_of(), src),
             make_std_ordering(cat, "less", src), src));
-        blk->children.push_back(make_if_return_expr(
-            make_binary_op(PunctuatorId::Less,
-                           rhs_dot(field, src),
-                           lhs_access(friend_form, field, src), src),
+        into.children.push_back(make_if_return_expr(
+            make_binary_op(PunctuatorId::Less, rhs_of(), lhs_of(), src),
             make_std_ordering(cat, "greater", src), src));
         if (cat == "partial_ordering"
             && names_field(unordered_fields, field)) {
-            blk->children.push_back(make_if_return_expr(
-                make_binary_op(PunctuatorId::NotEqual,
-                               lhs_access(friend_form, field, src),
-                               rhs_dot(field, src), src),
+            into.children.push_back(make_if_return_expr(
+                make_binary_op(PunctuatorId::NotEqual, lhs_of(), rhs_of(),
+                               src),
                 make_std_ordering(cat, "unordered", src), src));
         }
+      });
     }
     blk->children.push_back(
         make_return(make_std_ordering(cat, "equivalent", src), src));
@@ -1012,7 +1194,8 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
                                  unordered_fields = {},
                              const std::vector<const Node*>& bases = {},
                              const std::vector<std::string_view>&
-                                 own_three_way_fields = {}) {
+                                 own_three_way_fields = {},
+                             const ArrayRanks& arrays = {}) {
     auto rep = std::make_unique<Node>();
     rep->kind = NodeKind::FuncDef;
     rep->start_loc = source.start_loc;
@@ -1056,15 +1239,15 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
                 ? build_relational_via_spaceship_body(op, source, friend_form)
                 : build_relational_body(op, fields, source, friend_form,
                                         unordered_fields, bases,
-                                        own_three_way_fields);
+                                        own_three_way_fields, arrays);
             break;
         case PunctuatorId::Equal:
             body = build_equality_body(true, fields, source, friend_form,
-                                       bases);
+                                       bases, arrays);
             break;
         case PunctuatorId::NotEqual:
             body = build_equality_body(false, fields, source, friend_form,
-                                       bases);
+                                       bases, arrays);
             break;
         default:
             body = std::make_unique<Node>();
@@ -1139,6 +1322,7 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
         && equality_only_positions.empty()) return;
 
     const std::vector<std::string_view> fields = collect_field_names(body);
+    const ArrayRanks arrays = array_member_ranks(body);
 
     // Six derived operators per [class.spaceship]/3. Order chosen to
     // give the symbol-table dump a deterministic layout when each
@@ -1206,7 +1390,7 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                                                   friend_form,
                                                   /*via_user_spaceship=*/false,
                                                   unordered_fields, bases,
-                                                  own_fields);
+                                                  own_fields, arrays);
             synth->start_loc.column += i + 1;
             NodePtr to_insert = std::move(synth);
             if (propagate_constexpr || friend_form) {
@@ -1299,7 +1483,8 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                                      ret_may_be_partial, own_fields,
                                      /*reevaluate_unordered=*/
                                      per_instance_category
-                                         || !own_members.empty()));
+                                         || !own_members.empty(),
+                                     arrays));
             mut_src->kind = NodeKind::FuncDef;
             mut_src->is_defaulted = false;
         }
@@ -1437,7 +1622,9 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                                                   friend_form,
                                                   /*via_user_spaceship=*/false,
                                                   /*unordered_fields=*/{},
-                                                  bases);
+                                                  bases,
+                                                  /*own_three_way_fields=*/{},
+                                                  arrays);
             synth->start_loc.column += i + 1;
             NodePtr to_insert = std::move(synth);
             if (propagate_constexpr || friend_form) {

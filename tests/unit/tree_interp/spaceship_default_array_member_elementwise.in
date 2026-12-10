@@ -1,0 +1,95 @@
+// A defaulted comparison compares an ARRAY member element by element
+// ([class.compare.default]/6: the expanded list of subobjects replaces
+// an array by its elements, recursively), and an `auto` `<=>`'s
+// category is the common category of the ELEMENTS' `<=>`
+// ([class.spaceship]/2). Before: the member itself was compared, i.e.
+// the two decayed pointers (the objects' addresses), and the category
+// ignored the elements — `double arr[2]` / `P arr[2]` gave
+// `strong_ordering` and a NaN element compared `equal`.
+#include <compare>
+#include <type_traits>
+
+struct P { double v; auto operator<=>(const P&) const = default; };
+struct A { P arr[2]; auto operator<=>(const A&) const = default; };
+struct B { double arr[2]; auto operator<=>(const B&) const = default; };
+struct I { int arr[2]; auto operator<=>(const I&) const = default; };
+struct M { int k; int arr[2][3]; auto operator<=>(const M&) const = default; };
+struct F { int arr[3]; friend auto operator<=>(const F&, const F&) = default; };
+struct E { int arr[3]; bool operator==(const E&) const = default; };
+struct S { int arr[2]; std::strong_ordering operator<=>(const S&) const = default; };
+struct W {
+    int v;
+    std::weak_ordering operator<=>(const W& o) const { return v <=> o.v; }
+    bool operator==(const W& o) const { return v == o.v; }
+};
+struct WA { W arr[2]; int k; auto operator<=>(const WA&) const = default; };
+struct C { char s[4]; auto operator<=>(const C&) const = default; };
+template<class T, int N> struct TA { T a[N]; auto operator<=>(const TA&) const = default; };
+
+int main() {
+    double z = 0.0, nan = z / z;
+
+    A a1{{{1.0}, {nan}}}, a2{{{1.0}, {1.0}}};
+    if (!std::is_same_v<decltype(a1 <=> a2), std::partial_ordering>) return 50;
+    if (a1 < a2 || a1 > a2 || a1 <= a2 || a1 >= a2) return 51;
+    if ((a1 <=> a2) != std::partial_ordering::unordered) return 52;
+    A a3{{{1.0}, {2.0}}};
+    if (!(a2 < a3) || (a3 <=> a2) != std::partial_ordering::greater) return 53;
+
+    B b1{{1.0, nan}}, b2{{1.0, 1.0}};
+    if (!std::is_same_v<decltype(b1 <=> b2), std::partial_ordering>) return 54;
+    if (b1 < b2 || b1 >= b2) return 55;
+    if ((b1 <=> b2) != std::partial_ordering::unordered) return 56;
+    if (b1 == b2 || !(b1 != b2)) return 57;
+    B b3{{1.0, 1.0}};
+    if (!(b2 == b3) || (b2 <=> b3) != 0) return 58;
+
+    // Declared in the order that makes an address comparison wrong.
+    I i2{{1, 3}}, i1{{1, 2}}, i3{{1, 2}};
+    if (!std::is_same_v<decltype(i1 <=> i2), std::strong_ordering>) return 59;
+    if (!(i1 < i2) || i1 > i2 || !(i2 >= i1)) return 60;
+    if ((i1 <=> i2) != std::strong_ordering::less) return 61;
+    if (!(i1 == i3) || i1 != i3 || (i1 <=> i3) != 0) return 62;
+    I i0{{0, 9}};
+    if (!(i0 < i1) || (i2 <=> i0) != std::strong_ordering::greater) return 63;
+
+    M m2{0, {{1, 2, 3}, {4, 5, 7}}}, m1{0, {{1, 2, 3}, {4, 5, 6}}};
+    if (!(m1 < m2) || (m2 <=> m1) != std::strong_ordering::greater) return 64;
+    M m3{0, {{1, 2, 3}, {4, 5, 6}}};
+    if (!(m1 == m3) || (m1 <=> m3) != 0) return 65;
+    M m4{0, {{1, 2, 4}, {0, 0, 0}}};
+    if (!(m1 < m4)) return 66;
+    M m5{-1, {{9, 9, 9}, {9, 9, 9}}};
+    if (!(m5 < m1)) return 67;
+
+    F f2{{1, 2, 4}}, f1{{1, 2, 3}};
+    if (!(f1 < f2) || (f1 <=> f2) != std::strong_ordering::less) return 68;
+
+    E e2{{1, 2, 3}}, e1{{1, 2, 3}}, e3{{1, 0, 3}};
+    if (!(e1 == e2) || e1 != e2) return 69;
+    if (e1 == e3 || !(e1 != e3)) return 70;
+
+    S s2{{2, 0}}, s1{{1, 5}};
+    if (!(s1 < s2) || (s2 <=> s1) != std::strong_ordering::greater) return 71;
+
+    WA w1{{{1}, {2}}, 0}, w2{{{1}, {3}}, 0};
+    if (!std::is_same_v<decltype(w1 <=> w2), std::weak_ordering>) return 72;
+    if (!(w1 < w2) || (w2 <=> w1) != std::weak_ordering::greater) return 73;
+    WA w3{{{1}, {2}}, 1};
+    if (!(w1 < w3) || w1 == w3) return 74;
+
+    C c2{"abd"}, c1{"abc"};
+    if (!(c1 < c2) || (c2 <=> c1) <= 0) return 75;
+
+    TA<double, 2> t1{{1.0, nan}}, t2{{1.0, 2.0}};
+    if (!std::is_same_v<decltype(t1 <=> t2), std::partial_ordering>) return 76;
+    if (t1 < t2 || t1 >= t2 || (t1 <=> t2) != std::partial_ordering::unordered)
+        return 77;
+    TA<int, 3> t4{{1, 2, 4}}, t3{{1, 2, 3}};
+    if (!std::is_same_v<decltype(t3 <=> t4), std::strong_ordering>) return 78;
+    if (!(t3 < t4) || (t4 <=> t3) != std::strong_ordering::greater) return 79;
+    TA<P, 2> t6{{{1.0}, {3.0}}}, t5{{{1.0}, {2.0}}};
+    if (!std::is_same_v<decltype(t5 <=> t6), std::partial_ordering>) return 80;
+    if (!(t5 < t6) || t5 == t6) return 81;
+    return 42;
+}
