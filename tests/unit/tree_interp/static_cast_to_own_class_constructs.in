@@ -1,0 +1,55 @@
+// #3008 — `static_cast<T>(e)` / `(T)e` with `e` of class T, or of a
+// class derived from T, is the direct-initialisation `T t(e);`
+// ([expr.static.cast]/4, [expr.cast]/4). A glvalue operand is copied or
+// moved by T's constructor (a derived one sliced to T). A prvalue operand
+// is the result object itself, so no constructor runs. cpplet relabelled
+// the operand instead, so no constructor ran for a glvalue either.
+int cp = 0, mv = 0, bc = 0, dt = 0, ec = 0;
+struct X {
+    int v = 0;
+    X() {}
+    X(int a) : v(a) {}
+    X(const X& o) : v(o.v) { ++cp; }
+    X(X&& o) : v(o.v) { ++mv; }
+    ~X() { ++dt; }
+    int self() const { return static_cast<X>(*this).v; }
+};
+struct B { int b = 1; B() {} B(const B& o) : b(o.b) { ++bc; } };
+struct D : B { int d = 2; };
+struct Y { int v = 4; Y() {} explicit Y(const Y& o) : v(o.v) { ++ec; } };
+struct MO { int v = 6; MO() {} MO(const MO&) = delete; MO(MO&& o) : v(o.v) { o.v = 0; } };
+struct T { int a = 9; };
+X make() { return X(5); }
+void take(X x) { (void)x; }
+
+int main() {
+    X n(3);
+    if (static_cast<X>(n).v != 3 || cp != 1) return 50;          // lvalue: copy
+    if (((X)n).v != 3 || cp != 2) return 51;                     // C-style cast
+    const X& r = n;
+    if (static_cast<X>(r).v != 3 || cp != 3) return 52;          // through a reference
+    if (static_cast<X>(static_cast<X&&>(n)).v != 3 || mv != 1 || cp != 3)
+        return 53;                                               // xvalue: move
+    if (static_cast<X>(make()).v != 5 || mv != 1 || cp != 3) return 54;   // prvalue: elided
+    if (static_cast<X>(X(7)).v != 7 || mv != 1 || cp != 3) return 55;
+    int before = dt;
+    if (static_cast<X>(n).v != 3 || cp != 4) return 56;
+    if (dt != before + 1) return 57;     // the temporary dies with its full-expression
+    if (n.self() != 3 || cp != 5) return 58;
+    X m = static_cast<X>(n);
+    if (m.v != 3 || cp != 6) return 59;
+    D d;
+    if (static_cast<B>(d).b != 1 || bc != 1) return 60;          // derived: sliced copy
+    if (((B)d).b != 1 || bc != 2) return 61;
+    Y y;
+    if (static_cast<Y>(y).v != 4 || ec != 1) return 62;          // explicit copy ctor: direct-init
+    MO mo;
+    MO mo2 = static_cast<MO>(static_cast<MO&&>(mo));             // move-only
+    if (mo2.v != 6 || mo.v != 0) return 63;
+    T t;
+    if (static_cast<T>(t).a != 9) return 64;                     // trivially copyable
+    before = dt;
+    take(static_cast<X>(n));          // the cast's result object IS the parameter
+    if (cp != 7 || mv != 1 || dt != before + 1) return 65;
+    return 42;
+}

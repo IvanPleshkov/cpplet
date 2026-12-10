@@ -889,6 +889,31 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             TargetTypeScope cast_target(*this, target_type);
             IrNodePtr inner = lower_expr(*n.children[1]);
+            // #3008 — a cast to a class type from an operand of that
+            // class (or of a class derived from it) is the
+            // direct-initialisation `T t(e);` ([expr.static.cast]/4,
+            // [expr.cast]/4): a glvalue operand is COPIED or MOVED by
+            // T's constructor (a derived one sliced), a prvalue is the
+            // result object itself ([dcl.init.general]/16.6.1). The
+            // whole-object funnel that `T{a}` uses decides which, from
+            // the operand as lowered. The restamp below relabelled the
+            // operand, so `static_cast<X>(n)` ran no copy constructor.
+            if (inner && inner->type && target_type
+                && target_type->kind == TypeKind::Struct
+                && target_type->class_def && n.int_value != 1
+                && n.keyword_id != KeywordId::ReinterpretCast
+                && n.keyword_id != KeywordId::ConstCast) {
+                TypePtr src_t = inner->type;
+                if (src_t->kind == TypeKind::Reference && src_t->pointee)
+                    src_t = src_t->pointee;
+                if (src_t->kind == TypeKind::Struct && src_t->class_def
+                    && (src_t->class_def == target_type->class_def
+                        || callable_select::class_is_base_of(
+                               target_type->class_def, src_t->class_def))) {
+                    return own_class_prvalue(std::move(inner), target_type,
+                                             *n.children[1]);
+                }
+            }
             // #2501 — `__builtin_bit_cast` reads its operand's OBJECT
             // representation ([bit.cast]/1: `std::bit_cast` takes it by
             // `const From&`), so no array-to-pointer conversion applies:
