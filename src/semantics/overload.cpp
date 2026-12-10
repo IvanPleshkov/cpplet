@@ -17243,6 +17243,38 @@ void resolve_operator(SymbolTable& st,
             ? spaceship.owning_scope : scope;
         const Declaration* cat =
             class_decl_for_type(*ret, st, ret_scope, &registry);
+        // #2997 — a return type spelled through `decltype` or an alias
+        // (template) (`auto operator<=>(…) -> decltype(a.v <=> b.v)`,
+        // `compare_three_way_result_t<double>`,
+        // `common_comparison_category_t<…>`) names its category only
+        // once reduced, as every inferred type is: a `decltype` answered
+        // from the callee's own pins, scope-less, as `infer_type`
+        // answers a call's `decltype` return, and an alias spelling by
+        // the one inferred-type walker `reduce_inferred_alias_ids`.
+        // Without it no zero comparison was recorded, and the lowerer
+        // read a `partial_ordering`'s `value` alone: an unordered
+        // result compared `<=` / `>=` TRUE.
+        NodePtr denoted;
+        if (!cat && (ret->kind == NodeKind::DecltypeExpr
+                     || ret->kind == NodeKind::TemplateId
+                     || ret->kind == NodeKind::QualifiedName
+                     || ret->kind == NodeKind::NameRef)) {
+            denoted = deep_copy(*ret);
+            for (int i = 0; denoted && !cat && i < 4; ++i) {
+                if (denoted->kind == NodeKind::DecltypeExpr) {
+                    if (spaceship.is_template) break;
+                    denoted = infer_decltype_type(*denoted, st, nullptr,
+                                                  &registry);
+                } else {
+                    reduce_inferred_alias_ids(denoted, st);
+                }
+                if (denoted) {
+                    cat = class_decl_for_type(*denoted, st, ret_scope,
+                                              &registry);
+                }
+            }
+            if (!cat) denoted.reset();
+        }
         if (!cat || !cat->owning_scope) return nullptr;
         const std::string_view zname = op_name_for_punct(op_node.punct_id);
         if (zname.empty()) return nullptr;

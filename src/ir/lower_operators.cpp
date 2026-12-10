@@ -1724,6 +1724,16 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                     // No such operator recorded: read the category's
                     // single `value` field (strong / weak orderings:
                     // exactly what their friends do). A prvalue only.
+                    // #2997 — never for a category with more state than
+                    // that one field: `partial_ordering`'s friends also
+                    // test `is_ordered`, and `value @ 0` alone answered
+                    // an unordered `<=` / `>=` TRUE — refused loudly
+                    // rather than read wrong.
+                    if (ord->fields.size() > 1) {
+                        return placeholder(n,
+                            "rewritten relational over a comparison category "
+                            "with no recorded zero comparison");
+                    }
                     if (!by_ref && !ord->fields.empty()) {
                         auto mat =
                             materialize_if_class_prvalue(std::move(call), n);
