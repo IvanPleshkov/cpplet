@@ -1,0 +1,29 @@
+// derived-from-specialization against a non-template operator over the specialization: g++ 42
+#include <compare>
+template<class T> struct TT { T v; };
+std::strong_ordering operator<=>(const TT<int>& a, const TT<int>& b) { return a.v <=> b.v; }
+bool operator==(const TT<int>& a, const TT<int>& b) { return a.v == b.v; }
+bool operator<(const TT<long>&, const TT<long>&) { return true; }
+struct DTT2 : TT<int> {};
+template<class T> struct DTT : TT<T> {};
+struct DL : TT<long> {};
+template<class T> struct Conv { operator TT<int>() const { return {}; } };
+template<class T> concept Sp = requires(const T& t) { t <=> t; };
+template<class T> concept Eq = requires(const T& t) { t == t; };
+template<class T> concept Lt = requires(const T& t) { t < t; };
+int main() {
+    if (!Sp<DTT2>) return 50;
+    if (!Sp<DTT<int>>) return 51;
+    if (!Eq<DTT2>) return 52;
+    if (!Eq<DTT<int>>) return 53;
+    if (!Lt<DL>) return 54;
+    if (!Lt<DTT2>) return 55;     // via <=> rewritten
+    if (!Sp<Conv<int>>) return 56;
+    if (!Sp<TT<int>>) return 57;
+    DTT2 a{}, b{};
+    if (!(a == b)) return 58;
+    if ((a <=> b) != 0) return 59;
+    DL x{}, y{};
+    if (!(x < y)) return 60;
+    return 42;
+}

@@ -1,0 +1,38 @@
+// #3029: `std::three_way_comparable<C>` and `{ a <=> b } -> C` over a
+// class's own `operator<=>` are decided. g++/clang: 42.
+#include <concepts>
+#include <compare>
+struct C { int v; std::strong_ordering operator<=>(const C& o) const { return v <=> o.v; } bool operator==(const C&) const = default; };
+struct A { int v; auto operator<=>(const A&) const = default; };
+struct B { int v; std::strong_ordering operator<=>(const B&) const = default; };
+struct U { int v; auto operator<=>(const U& o) const { return v <=> o.v; } bool operator==(const U&) const = default; };
+struct P { double v; std::partial_ordering operator<=>(const P& o) const { return v <=> o.v; } bool operator==(const P&) const = default; };
+struct F { int v; friend std::weak_ordering operator<=>(const F& a, const F& b) { return a.v <=> b.v; } friend bool operator==(const F&, const F&) = default; };
+struct N { int v; };
+std::strong_ordering operator<=>(const N& a, const N& b) { return a.v <=> b.v; }
+bool operator==(const N& a, const N& b) { return a.v == b.v; }
+struct I { int v; int operator<=>(const I&) const { return 0; } bool operator==(const I&) const = default; };     // not a category
+struct L { int v; bool operator<(const L& o) const { return v < o.v; } };
+template<class T> struct TW { T v; std::strong_ordering operator<=>(const TW&) const = default; };
+template<class T> concept SameStrong = requires(const T& a, const T& b) { { a <=> b } -> std::same_as<std::strong_ordering>; };
+int main() {
+    if (!std::three_way_comparable<C>) return 50;
+    if (!std::three_way_comparable<A>) return 51;
+    if (!std::three_way_comparable<B>) return 52;
+    if (!std::three_way_comparable<U>) return 53;
+    if (!std::three_way_comparable<P>) return 54;
+    if (std::three_way_comparable<P, std::weak_ordering>) return 55;
+    if (!std::three_way_comparable<F>) return 56;
+    if (!std::three_way_comparable<F, std::weak_ordering>) return 57;
+    if (std::three_way_comparable<F, std::strong_ordering>) return 58;
+    if (!std::three_way_comparable<N, std::strong_ordering>) return 59;
+    if (std::three_way_comparable<I>) return 60;
+    if (std::three_way_comparable<L>) return 61;
+    if (!std::three_way_comparable<int>) return 62;
+    if (!SameStrong<C>) return 63;
+    if (SameStrong<F>) return 64;
+    if (!SameStrong<B>) return 65;
+    if (!std::three_way_comparable<TW<int>>) return 66;
+    if (!std::three_way_comparable<C&>) return 67;
+    return 42;
+}

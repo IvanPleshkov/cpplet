@@ -16219,6 +16219,20 @@ static bool type_fully_read(const Node* n) {
         if (!d && n->kind == NodeKind::QualifiedName && !n->children.empty()
             && n->children.back())
             d = n->children.back()->resolved_decl;
+        // #3029 — a specialization `X<A…>` of a class template is read
+        // fully when its head names the class template itself (not an
+        // alias template) and every argument is a type read fully.
+        if (!d && n->kind == NodeKind::TemplateId && n->children.size() == 2
+            && n->children[0] && n->children[1]
+            && n->children[0]->kind == NodeKind::NameRef) {
+            const Declaration* h = n->children[0]->resolved_decl;
+            if (!h || !h->is_template || !h->ast_node
+                || h->ast_node->kind != NodeKind::ClassDecl)
+                return false;
+            for (const auto& a : n->children[1]->children)
+                if (!type_fully_read(a.get())) return false;
+            return true;
+        }
         return d && d->ast_node
             && (d->ast_node->kind == NodeKind::ClassDecl
                 || d->ast_node->kind == NodeKind::EnumDecl);

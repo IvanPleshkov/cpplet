@@ -3305,8 +3305,54 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
         case PunctuatorId::LessEqual: case PunctuatorId::GreaterEqual:
             if (!comparison || !binary) return nullptr;
             break;
-        case PunctuatorId::Spaceship:
-            return nullptr;
+        case PunctuatorId::Spaceship: {
+            // #3029 — `x <=> y` with x and y of ONE type (the same type,
+            // the same value category: `a <=> b` over two `const C&`
+            // requires-parameters): the synthesized reversed candidates
+            // `y <=> x` ([over.match.oper]/3.4.3) are the written ones
+            // with the argument positions swapped, so none is better than
+            // the written best — that would make all four conversion
+            // sequences equal, and a non-rewritten candidate wins that
+            // tie ([over.match.best.general]/2.8). When the expression
+            // is well-formed it calls the written-name selection,
+            // answered as a #2869 comparison's (the re-entry below,
+            // `comparison` set); an ambiguity with a reversal (`using
+            // B::operator<=>;` in `D : B`) is typed too — the permissive
+            // direction, the well-formedness check owns it. Any
+            // other pair of operands stays declined, and so does an
+            // answer that still holds a placeholder: a defaulted `auto
+            // operator<=>` whose category is not deduced yet is no type
+            // (a `static_assert` folded before the deduction would commit
+            // it); the pin answers it later.
+            if (comparison) break;
+            if (!binary) return nullptr;
+            NodePtr lt = infer_type(*expr.children[0], st, scope, registry);
+            NodePtr rt = lt ? infer_type(*expr.children[1], st, scope, registry)
+                            : nullptr;
+            if (!lt || !rt || !types_equal(*lt, *rt)) return nullptr;
+            // A CLASS: an enumeration operand has a built-in `<=>`
+            // candidate the written-name selection does not weigh (with
+            // `operator<=>(T, E7) requires …` beside scoped `E7`, the
+            // built-in wins, [over.match.best]/2.4).
+            const Declaration* lc = class_decl_for_type(*lt, st, scope, registry);
+            if (!lc || !lc->ast_node || lc->ast_node->kind != NodeKind::ClassDecl
+                || lc != class_decl_for_type(*rt, st, scope, registry))
+                return nullptr;
+            NodePtr ans = unevaluated_member_operator_type(
+                expr, st, scope, registry, /*comparison=*/true);
+            std::function<bool(const Node&)> placeholder = [&](const Node& n) {
+                if (n.kind == NodeKind::BuiltinType
+                    && n.keyword_id == KeywordId::Auto) {
+                    return true;
+                }
+                if (n.kind == NodeKind::DecltypeExpr) return true;
+                for (const auto& c : n.children)
+                    if (c && placeholder(*c)) return true;
+                return false;
+            };
+            if (!ans || placeholder(*ans)) return nullptr;
+            return ans;
+        }
         default:
             if (comparison) return nullptr;
             break;

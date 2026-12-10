@@ -1,0 +1,26 @@
+// #3029 / #3027: a non-template operator candidate whose parameter or
+// operand is a class-template specialization is ranked by the resolver,
+// so a requirement no candidate can satisfy is decided unsatisfied, and
+// one a candidate takes stays satisfied. g++/clang: 42.
+template<class T> struct P { T v; };
+bool operator<(const P<int>&, const P<int>&) { return true; }
+template<class T> struct W { T v; };
+struct Wrapper { Wrapper(const W<long>&) {} };
+bool operator<(const Wrapper&, const Wrapper&) { return true; }
+struct Base2 { int tag = 0; };
+bool operator==(const Base2&, const Base2&) { return true; }
+struct D2 : Base2 {};
+template<class T> struct Q : P<T> {};
+template<class T> concept Lt = requires(const T& t) { t < t; };
+template<class T> concept Eq = requires(const T& t) { t == t; };
+int main() {
+    if (Lt<P<long>>) return 50;
+    if (!Lt<P<int>>) return 51;
+    if (Lt<D2>) return 52;
+    if (!Eq<D2>) return 53;
+    if (!Lt<W<long>>) return 54;
+    if (Lt<W<int>>) return 55;
+    if (Eq<P<int>>) return 56;
+    if (!Lt<Q<int>>) return 57;
+    return 42;
+}
