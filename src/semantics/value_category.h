@@ -639,6 +639,7 @@ inline bool is_overloaded_comma(const Node& e) {
 }
 
 inline OpCallCategory return_type_category(const Node* rt);
+inline bool type_provably_non_reference(const Node* t);
 
 inline OpCallCategory operator_call_result_category(const Node& e) {
     switch (e.kind) {
@@ -733,9 +734,19 @@ inline OpCallCategory return_type_category(const Node* rt) {
             }
             return OpCallCategory::Builtin;
         }
+        case NodeKind::TemplateId:
+            // #3009 — a specialisation of a CLASS template (its head
+            // pinned to one: `type_provably_non_reference`) is a class
+            // type, never a reference: `const std::variant<int, M> cf()`
+            // is a prvalue, so `get(const variant&&)` beats `get(const
+            // variant&)` for `cf()` ([over.ics.rank]/3.2.3). An alias
+            // template's id, or an unpinned / dependent one, stays
+            // unknown.
+            return type_provably_non_reference(rt) ? OpCallCategory::PRValue
+                                                   : OpCallCategory::Builtin;
         default:
-            // `TemplateId`, `DeclType`, a still-dependent spelling: not
-            // provable here, so the caller keeps its historical answer.
+            // `DeclType`, a still-dependent spelling: not provable here,
+            // so the caller keeps its historical answer.
             return OpCallCategory::Builtin;
     }
 }
@@ -1037,11 +1048,15 @@ inline bool type_provably_non_reference(const Node* t) {
                     || !t->children[0]) {
                     return false;
                 }
+                // #3009 — a qualified head (`std::variant<…>`) carries
+                // its pin on the QualifiedName itself or on its last
+                // component; either names the template.
                 const Node* h = t->children[0].get();
-                if (h->kind == NodeKind::QualifiedName && !h->children.empty()) {
-                    h = h->children.back().get();
+                const Declaration* hd = h->resolved_decl;
+                if (!hd && h->kind == NodeKind::QualifiedName
+                    && !h->children.empty() && h->children.back()) {
+                    hd = h->children.back()->resolved_decl;
                 }
-                const Declaration* hd = h ? h->resolved_decl : nullptr;
                 if (!hd || !hd->ast_node) return false;
                 const Node* dn = hd->ast_node;
                 if (dn->kind == NodeKind::TemplateDecl) {

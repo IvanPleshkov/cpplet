@@ -1,0 +1,45 @@
+// #3009 — a call returning a class-template specialisation by value is a
+// prvalue, so of `f(const T&)` and `f(const T&&)` the rvalue-reference
+// binding wins for it ([over.ics.rank]/3.2.3), as it already did for a
+// plain class: `std::get<1>(cf())` for `const std::variant<int, M> cf()`
+// is `get(const variant&&)` and has type `const M&&`, not `const M&`.
+// A qualified head (`q::vv<int>`) pins the template on the QualifiedName
+// itself, which the category reader did not read.
+#include <variant>
+struct M { int v; };
+template <class... Ts> struct var { int x; };
+namespace q { template <class... T> struct vv {}; }
+template <class T> int h(const T&) { return 2; }
+template <class T> int h(const T&&) { return 4; }
+template <class T> int h2(const T&) { return 2; }
+template <class T> int h2(T&&) { return 3; }
+template <unsigned I, class... Ts> int get(var<Ts...>&) { return 1; }
+template <unsigned I, class... Ts> int get(const var<Ts...>&) { return 2; }
+template <unsigned I, class... Ts> int get(var<Ts...>&&) { return 3; }
+template <unsigned I, class... Ts> int get(const var<Ts...>&&) { return 4; }
+const var<int, M> cv() { return {}; }
+var<int, M> nv() { return {}; }
+const q::vv<int> cq() { return {}; }
+const std::variant<int, M> cf() { return M{42}; }
+std::variant<int, M> nf() { return M{40}; }
+using Var = var<int>;
+Var av() { return {}; }
+
+int main() {
+    if (h(cv()) != 4 || h(nv()) != 4) return 50;
+    if (h(cq()) != 4) return 51;
+    if (h2(cv()) != 3) return 52;
+    if (get<1>(cv()) != 4 || get<1>(nv()) != 3) return 53;
+    var<int, M> l;
+    const var<int, M> cl{};
+    if (get<1>(l) != 1 || get<1>(cl) != 2) return 54;   // lvalues unchanged
+    if (h(av()) != 4) return 55;                          // through an alias
+    if (!__is_same(decltype(std::get<1>(cf())), const M&&)) return 56;
+    if (!__is_same(decltype(std::get<M>(cf())), const M&&)) return 57;
+    if (!__is_same(decltype(std::get<1>(nf())), M&&)) return 58;
+    const std::variant<int, M> c = M{2};
+    if (!__is_same(decltype(std::get<1>(c)), const M&)) return 59;
+    if (!__is_same(decltype(std::get<1>(std::move(c))), const M&&)) return 60;
+    if (std::get<1>(cf()).v != 42 || std::get<M>(nf()).v != 40) return 61;
+    return 42;
+}
