@@ -1,0 +1,146 @@
+// #2994 — the implicit (or `= default`ed) default constructor default-
+// initialises every base and member ([class.base.init]/9), and for a class
+// whose only default constructor is a constructor TEMPLATE that runs the
+// template's specialisation with an empty pack. Before, the synthesis found
+// no `Function` for it, judged the subobject trivial and ran nothing:
+// `struct N { P p; }; N n;` left `n.p.v` uninitialised.
+// The implicit default constructor is DEFINED only when it is odr-used
+// ([class.default.ctor]/4), so the specialisation is instantiated only then
+// ([temp.inst]/11): an empty pack the template rejects (a static_assert, a
+// `get<0>` of an empty tuple, a constraint) is fine while the enclosing
+// class is only ever built some other way (checks 71-75).
+#include <tuple>
+#include <utility>
+int g = 0;
+struct P {
+  int v;
+  template <class... A> P(A... a) : v(7 + (int)sizeof...(A)) { ++g; }
+};
+template <class T> struct TP {
+  T v;
+  template <class... A> TP(A... a) : v(T(10 + sizeof...(A))) { ++g; }
+};
+struct DP {
+  int v;
+  template <class... A> DP(A&&... a) : v(5) { ++g; }
+};
+struct N { P p; };                          // a member
+struct E : P {};                            // a base
+struct V : virtual P {};
+struct W : V {};                            // a virtual base
+struct Arr { P a[3]; };                     // an array member
+struct Def { P p; Def() = default; };       // a defaulted default ctor
+struct Nested { N n; int k = 4; };          // through another implicit one
+struct Mixed { TP<int> t; DP d; P p = P(1, 2); };  // NSDMI: not defaulted
+struct Count { int x; P p; };
+struct VA : virtual DP { P arr[2]; };       // a virtual base and an array
+struct VA2 : VA { int z = 1; };             // ...reached through a derived one
+template <class T> struct TT { T t; P p; }; // a class template instance
+template <class T> int make() { T t; return t.p.v; }  // used in instance code
+// The specialisation's own body default-constructs a class whose default
+// constructor waits for another constructor template: a second round.
+struct R { int v; template <class... A> R(A...) : v(3) { ++g; } };
+struct HR { R r; };
+struct P6 {
+  int v;
+  template <class... A> P6(A...) : v(0) { HR h; v = h.r.v + 1; ++g; }
+};
+struct N6 { P6 p; };
+// Uses the walk reaches from other roots: a namespace-scope object, a
+// static member, a static local, a lambda's body, an array new, a member
+// of a class template instance.
+N gn;
+struct SM { static N sm; };
+N SM::sm;
+int static_local() { static N sn; return sn.p.v; }
+struct L { N n; int k = 1; };
+template <class T> struct Box { T t; int get() { return t.p.v; } };
+
+// Empty packs that are ill-formed, in classes never default-constructed.
+struct Q1 {
+  int v;
+  template <class... A> Q1(A&&... a) : v((0 + ... + a)) {
+    static_assert(sizeof...(A) > 0, "Q1 needs at least one argument");
+  }
+};
+struct D1 : Q1 { using Q1::Q1; int k = 2; };  // inherited, never D1()
+struct Q2 {
+  int v;
+  template <class... A> Q2(A... a) : v(std::get<0>(std::tuple<A...>(a...))) {}
+};
+struct N2 { Q2 q; int k; };                 // only aggregate-initialised
+struct D2 : Q2 { using Q2::Q2; int k = 2; };
+struct P3 {
+  int v;
+  template <class... A> P3(A... a) : v((a + ...)) { static_assert(sizeof...(A) > 0); }
+};
+struct N3 { P3 p; };
+struct Q4 {
+  int v;
+  template <class... A> requires (sizeof...(A) > 0) Q4(A... a) : v(1) {}
+};
+struct M4 { Q4 q; };
+template <class T> struct H { int f() { N3 x; return x.p.v; } };  // never called
+
+int main() {
+  g = 0;
+  N n;
+  if (n.p.v != 7 || g != 1) return 50;
+  E e;
+  if (e.v != 7 || g != 2) return 51;
+  W w;
+  if (w.v != 7 || g != 3) return 52;
+  Arr arr;
+  if (arr.a[0].v != 7 || arr.a[2].v != 7 || g != 6) return 53;
+  Def d;
+  if (d.p.v != 7 || g != 7) return 54;
+  Nested ns;
+  if (ns.n.p.v != 7 || ns.k != 4 || g != 8) return 55;
+  Mixed m;
+  if (m.t.v != 10 || m.d.v != 5 || m.p.v != 9 || g != 11) return 56;
+  N* hp = new N;
+  if (hp->p.v != 7 || g != 12) return 57;
+  delete hp;
+  N vi{};
+  if (vi.p.v != 7 || g != 13) return 58;
+  Count c{};
+  if (c.x != 0 || c.p.v != 7 || g != 14) return 59;
+  N cp = n;                                 // the implicit copy, not P(A...) [A = P]
+  if (cp.p.v != 7 || g != 14) return 60;
+  VA2 va;                                   // DP + 2 P
+  if (va.v != 5 || va.arr[1].v != 7 || va.z != 1 || g != 17) return 61;
+  TT<int> tt;
+  if (tt.p.v != 7 || g != 18) return 62;
+  N na[2];
+  if (na[0].p.v != 7 || na[1].p.v != 7 || g != 20) return 63;
+  if (make<N>() != 7 || g != 21) return 64;
+  N6 n6;                                    // P6 + R
+  if (n6.p.v != 4 || g != 23) return 65;
+  VA2* hv = new VA2;
+  if (hv->arr[0].v != 7 || hv->v != 5 || g != 26) return 66;
+  delete hv;
+  if (gn.p.v != 7 || SM::sm.p.v != 7) return 67;
+  auto lam = [] { N x; return x.p.v; };
+  if (static_local() != 7 || lam() != 7 || g != 28) return 68;
+  L* pl = new L[2];
+  if (pl[1].n.p.v != 7 || pl[1].k != 1 || g != 30) return 69;
+  delete[] pl;
+  Box<N> bx;
+  N* pv = new N();
+  if (bx.get() != 7 || pv->p.v != 7 || g != 32) return 70;
+  delete pv;
+
+  D1 d1(40);
+  if (d1.v != 40 || d1.k != 2) return 71;
+  N2 n2{Q2(40), 2};
+  if (n2.q.v != 40 || n2.k != 2) return 72;
+  D2 d2(39);
+  if (d2.v != 39 || d2.k != 2) return 73;
+  N3 n3{P3(41)};
+  if (n3.p.v != 41) return 74;
+  M4 m4{Q4(1, 2)};
+  H<int> h;
+  (void)h;
+  if (m4.q.v != 1 || g != 32) return 75;
+  return 42;
+}

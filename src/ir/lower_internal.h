@@ -969,6 +969,10 @@ public:
                                                // body job lands after the
                                                // first drain. No-op when
                                                // nothing new was queued.
+        // #2994 — the subobject constructor templates of an odr-used
+        // implicit default constructor, instantiated only now that the
+        // bodies naming it are lowered; theirs are lowered in turn.
+        while (complete_pending_default_ctors()) lower_bodies();
         append_member_destruction_to_dtors();  // walks every dtor body
                                                // and appends per-field
                                                // dtor calls (in reverse
@@ -1438,6 +1442,24 @@ private:
     // implicit-move gate reads "class has a user dtor") and before
     // `flatten_class_methods`.
     void synthesize_implicit_constructors();
+
+    // #2994 — [class.base.init]/9: the default constructor of `c`
+    // default-initialises each base, virtual base and member (array
+    // elements included) without a default member initializer; these are
+    // the ones whose class has no default constructor `Function` but
+    // declares a constructor TEMPLATE (`template<class... A> P(A...)`),
+    // whose empty-pack specialisation does not exist until something
+    // instantiates it.
+    std::vector<Class*> template_default_subobjects(Class* c);
+    // #2994 — [class.default.ctor]/4, [temp.inst]/11: an implicit default
+    // constructor is DEFINED only when it is odr-used, so the
+    // specialisations above are instantiated only for one the program
+    // uses: the reach walk over everything always instantiated
+    // (`seed_always_instantiated`) names the pending constructors it
+    // reaches, their subobjects' constructor templates are instantiated
+    // and their bodies rebuilt. True when anything was — the caller
+    // lowers the new bodies and asks again.
+    bool complete_pending_default_ctors();
 
     // #787 — set `Class::nsdmi_ctor_owned` where every reachable ctor
     // applies the class's own default member initialisers itself.
@@ -6897,19 +6919,12 @@ private:
         file_deferred(report_unit(), loc, std::move(msg));
     }
 
-    // Emit the deferred diagnostics whose member is reached from what
-    // the program RUNS: `main` plus unconditional static-storage initialisers
-    // and static-local destructor, through the ONE `ReachWalker`
-    // (above; `drop_unreferenced_instance_bodies` shares it). c8 r4:
-    // the walk OVER-approximates — cleanup destructor calls, a live
-    // class's destructors / vtable (every override that can run; r5:
-    // by liveness, never by name) / NSDMIs — because what stays pending is EXEMPT from the untyped
-    // census (`deferred-error`), so an under-reach would let a body
-    // that runs escape both.
-    void flush_deferred_deleted_diags() {
-        if (unit_diags_.empty()) return;
-        ReachWalker walk(*module_);
-        walk.root(module_->entry);
+    // The roots of every reach question: what is instantiated whatever
+    // runs (docs/design/on-use-units.md), with the bodies instantiated
+    // along with it attached. `flush_deferred_deleted_diags` adds the
+    // entry; `complete_pending_default_ctors` (#2994) asks the same walk
+    // which implicit default constructors are odr-used.
+    void seed_always_instantiated(ReachWalker& walk) {
         // docs/design/on-use-units.md — everything ALWAYS instantiated is
         // a root ([temp.inst]: an odr-use in any instantiated definition
         // instantiates what it names, called or not): every body that is
@@ -6982,6 +6997,22 @@ private:
             if (sd.global) continue;
             walk.root_tree(sd.stmt.get());
         }
+    }
+
+    // Emit the deferred diagnostics whose member is reached from what
+    // the program RUNS: `main` plus unconditional static-storage initialisers
+    // and static-local destructor, through the ONE `ReachWalker`
+    // (above; `drop_unreferenced_instance_bodies` shares it). c8 r4:
+    // the walk OVER-approximates — cleanup destructor calls, a live
+    // class's destructors / vtable (every override that can run; r5:
+    // by liveness, never by name) / NSDMIs — because what stays pending is EXEMPT from the untyped
+    // census (`deferred-error`), so an under-reach would let a body
+    // that runs escape both.
+    void flush_deferred_deleted_diags() {
+        if (unit_diags_.empty()) return;
+        ReachWalker walk(*module_);
+        walk.root(module_->entry);
+        seed_always_instantiated(walk);
         walk.run();
         // A unit is USED when it is always instantiated, when the walk
         // reached it (a body, a static member, an NSDMI a reached ctor or a
@@ -7388,6 +7419,14 @@ private:
         Class* owning;
     };
     std::vector<BodyJob> pending_bodies_;
+    // #2994 — the implicit (or `= default`ed) default constructors whose
+    // body is still missing a subobject's constructor-TEMPLATE
+    // specialisation (`template_default_subobjects`), in synthesis order,
+    // until `complete_pending_default_ctors` finds them odr-used; and the
+    // ones that pass hands back to `synthesize_implicit_constructors` to
+    // rebuild.
+    std::vector<std::pair<Class*, Function*>> pending_default_ctors_;
+    std::unordered_map<const Class*, Function*> rebuild_default_ctors_;
     // #1092 — high-water mark of `pending_bodies_` entries already
     // lowered, so `lower_bodies()` can be RESUMED after the global /
     // member initializer passes queue late ctor-template bodies.

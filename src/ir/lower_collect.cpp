@@ -6122,6 +6122,31 @@ void Lowerer::synthesize_implicit_constructors() {
             }
             return {};
         };
+        // #2994 — the second build of a default constructor
+        // `complete_pending_default_ctors` found odr-used: the subobjects'
+        // constructor-template specialisations now exist, so the body
+        // picks them like any concrete default constructor.
+        if (auto rb = rebuild_default_ctors_.find(c);
+            rb != rebuild_default_ctors_.end()) {
+            Function* fn = rb->second;
+            rebuild_default_ctors_.erase(rb);
+            if (IrNodePtr body = build_body(
+                    fn, 0, fn->params[0].get(), nullptr,
+                    fn->most_derived_local, nullptr, nullptr,
+                    /*keep_trivial=*/true)) {
+                fn->body = std::move(body);
+            }
+        }
+        // #2994 — [class.base.init]/9: a subobject whose only default
+        // constructor is a constructor TEMPLATE has no `Function` to call
+        // until the template is instantiated, which happens only when this
+        // default constructor is odr-used ([class.default.ctor]/4,
+        // [temp.inst]/11) — `complete_pending_default_ctors`, after the
+        // bodies are lowered. Keep the constructor (an empty body is not
+        // trivial here) so a use of it is a call the walk can see.
+        auto has_template_subobjects = [&]() {
+            return !template_default_subobjects(c).empty();
+        };
         if (fill_default) {
             if (std::string why = inaccessible_member_default(); !why.empty()) {
                 mark_deleted(fill_default, why);   // #2956
@@ -6137,6 +6162,9 @@ void Lowerer::synthesize_implicit_constructors() {
                     /*keep_trivial=*/true);
                 if (fill_default->body) {
                     fill_default->synth_default_ctor_body = true;   // #787
+                    if (has_template_subobjects()) {
+                        pending_default_ctors_.emplace_back(c, fill_default);
+                    }
                 }
             }
         } else if (!has_any_ctor && capturing_closure) {
@@ -6150,11 +6178,20 @@ void Lowerer::synthesize_implicit_constructors() {
             if (std::string why = inaccessible_member_default(); !why.empty()) {
                 mark_deleted(new_ctor_fn(false, false), why);   // #2956
             } else {
+                const bool template_subobjects = has_template_subobjects();
                 Function* fn = new_ctor_fn(false, false);
                 Variable* md = add_most_derived(fn);
-                fn->body = build_body(fn, 0, fn->params[0].get(), nullptr, md);
-                if (!fn->body) discard_last_fn();
-                else fn->synth_default_ctor_body = true;            // #787
+                fn->body = build_body(fn, 0, fn->params[0].get(), nullptr, md,
+                                      nullptr, nullptr,
+                                      /*keep_trivial=*/template_subobjects);
+                if (!fn->body) {
+                    discard_last_fn();
+                } else {
+                    fn->synth_default_ctor_body = true;             // #787
+                    if (template_subobjects) {
+                        pending_default_ctors_.emplace_back(c, fn);  // #2994
+                    }
+                }
             }
         }
 
@@ -7032,6 +7069,85 @@ bool Lowerer::array_fields_lowerable(Class* c) {
         any = true;
     }
     return any;
+}
+
+std::vector<Class*> Lowerer::template_default_subobjects(Class* c) {
+    std::vector<Class*> out;
+    if (!c) return out;
+    auto consider = [&](Class* sub) {
+        if (!sub || sub == c || !sub->ast_back) return;
+        if (std::find(out.begin(), out.end(), sub) != out.end()) return;
+        if (pick_constructor(sub, std::vector<TypePtr>{})) return;
+        if (!callable_select::class_declares_ctor_template(sub)) return;
+        out.push_back(sub);
+    };
+    for (Class* vb : c->virtual_subobjects) consider(vb);
+    for (std::size_t bi = 0; bi < c->bases.size(); ++bi) {
+        if (bi < c->base_is_virtual.size() && c->base_is_virtual[bi]) continue;
+        consider(c->bases[bi]);
+    }
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
+        const Field& f = c->fields[i];
+        if (f.constructed_by_owner || f.anon_anchor) continue;
+        if (i < c->field_init_ast.size() && c->field_init_ast[i]) continue;
+        TypePtr ft = f.type;
+        while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+        if (ft && ft->kind == TypeKind::Struct) consider(ft->class_def);
+    }
+    return out;
+}
+
+bool Lowerer::complete_pending_default_ctors() {
+    if (pending_default_ctors_.empty()) return false;
+    ReachWalker walk(*module_);
+    seed_always_instantiated(walk);
+    walk.run();
+    std::vector<std::pair<Class*, Function*>> due;
+    for (auto it = pending_default_ctors_.begin();
+         it != pending_default_ctors_.end();) {
+        if (walk.reached(it->second)) {
+            due.push_back(*it);
+            it = pending_default_ctors_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (due.empty()) return false;
+    // The empty-pack specialisations first, every one of them: the
+    // instantiation may mint a class and re-run the synthesis, which must
+    // not meet a half-registered rebuild.
+    for (const auto& [c, fn] : due) {
+        for (Class* sub : template_default_subobjects(c)) {
+            (void)default_ctor_or_template(sub, *c->ast_back);
+        }
+    }
+    for (const auto& [c, fn] : due) {
+        rebuild_default_ctors_[c] = fn;
+        c->array_fields_ctor_declined = false;
+    }
+    synthesize_implicit_constructors();
+    rebuild_default_ctors_.clear();
+    // #1012 — the array arm of the rebuilt body now constructs the
+    // elements, so the stamp says so — unless a constructor lowered
+    // before this (a user one, or an inheriting one built with the
+    // first synthesis) left them to the eager storage build.
+    for (const auto& [c, fn] : due) {
+        bool only_implicit = true;
+        for (const Function* m : c->methods) {
+            if (!m || m == fn || m->owning_class != c || !m->is_constructor) {
+                continue;
+            }
+            if (!m->implicitly_declared || m->params.size() != 2) {
+                only_implicit = false;
+            }
+        }
+        if (only_implicit) {
+            c->array_fields_ctor_owned =
+                !c->array_fields_ctor_declined && array_fields_lowerable(c);
+        }
+    }
+    return true;
 }
 
 void Lowerer::mark_array_fields_ctor_owned() {
