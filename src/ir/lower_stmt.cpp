@@ -5118,9 +5118,26 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // `build_class_ctor_call_block`, leaving the probe's own
             // registered temps to a destructor nothing constructed
             // (#1012's shape).
+            const IrNode* probe_node = probe.get();
             OwnedValue owned =
                 own_declared_object(std::move(probe), v_ptr, *il.children[0]);
-            if (owned.decision() != OwnDecision::Declined) {
+            // #2995 — a class not passed by address declines with the
+            // node as its VALUE; the funnel's one way to decline with a
+            // NEW node is the object a constructor template built (`M
+            // f{t}` with `template<class T> M(T&&)`), which the bitwise
+            // fallback below would drop for an image of `t`.
+            if (owned.decision() == OwnDecision::Declined
+                && callable_select::class_declares_ctor_template(
+                    v_ptr->type->class_def)) {
+                IrNodePtr built = owned.release();
+                if (built && built.get() != probe_node) {
+                    auto vd = make_node(IrKind::VarDecl, n);
+                    vd->var_ref = v_ptr;
+                    vd->children.push_back(to_rvalue(std::move(built)));
+                    register_with_frame(v_ptr);
+                    return vd;
+                }
+            } else if (owned.decision() != OwnDecision::Declined) {
                 auto vd = make_node(IrKind::VarDecl, n);
                 vd->var_ref = v_ptr;
                 // [except.ctor]/2 — the object exists only once its

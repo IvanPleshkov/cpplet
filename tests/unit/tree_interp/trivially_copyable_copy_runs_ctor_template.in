@@ -1,0 +1,53 @@
+// #2995 — a trivially copyable class (passed by value, its copy and move
+// constructors implicit and trivial) whose forwarding constructor
+// template `template<class T> M(T&&)` binds a non-const lvalue of the
+// class better than the implicit `M(const M&)` ([over.ics.rank]/3.2.6):
+// copy-initialisation, list-initialisation, a by-value argument, a
+// return of a reference parameter and a by-copy capture run the
+// template, as direct-initialisation already did. A const lvalue, an
+// xvalue (the implicit move ties the template and wins, /2.4) and a
+// prvalue (elided) keep the trivial copy / move.
+struct M {
+    int v, how;
+    M(int x) : v(x), how(0) {}
+    template <class T> M(T&& o) : v(o.v + 100), how(2) {}
+};
+int take(M m) { return m.how * 1000 + m.v; }
+M ret(M& m) { return m; }
+struct Hold {
+    M m;
+    Hold(M& o) : m(o) {}
+};
+struct Agg { M m; int k; };
+
+int main() {
+    M t(1);
+    const M ct(2);
+    M d = t;
+    if (d.how != 2 || d.v != 101) return 50;
+    M e(t);
+    if (e.how != 2) return 51;
+    M f{t};
+    if (f.how != 2) return 52;
+    if (take(t) != 2101) return 53;
+    if (ret(t).how != 2) return 54;
+    Hold hd(t);
+    if (hd.m.how != 2) return 55;
+    M* np = new M(t);
+    if (np->how != 2) return 56;
+    delete np;
+    auto l = [t]() { return t.how; };
+    if (l() != 2) return 57;
+    Agg ag{t, 3};
+    if (ag.m.how != 2) return 58;
+    M g = ct;                          // const lvalue: the copy
+    if (g.how != 0 || g.v != 2) return 59;
+    if (take(ct) != 2) return 60;
+    M h = static_cast<M&&>(t);         // xvalue: the implicit move
+    if (h.how != 0 || h.v != 1) return 61;
+    M i = M(3);                        // prvalue: elided
+    if (i.how != 0 || i.v != 3) return 62;
+    if (take(M(4)) != 4) return 63;
+    if (t.how != 0 || t.v != 1) return 64;
+    return 42;
+}

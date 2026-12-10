@@ -1616,6 +1616,64 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         // (the slot built, then its ONE relocating read) is a VALUE,
         // which a by-value element slot takes: the executor builds the
         // object at the element (`collect_aggregate_lends`).
+        //
+        // #2995 — and the bitwise copy IS the trivial copy / move
+        // constructor only when that constructor is the one selected.
+        // Initialisation from a GLVALUE of the class is overload
+        // resolution over all its constructors ([dcl.init.general]
+        // /16.6.2, [over.match.ctor]), templates included, and
+        // `template<class T> M(T&&)` binds a non-const lvalue (`T = M&`)
+        // better than the implicit `M(const M&)` ([over.ics.rank]
+        // /3.2.6): `M d = t;`, `take(t)`, `M f{t}` and a by-copy
+        // capture copied the bits and never ran it, while `M e(t)` did.
+        // The pick is the by-address row's own (`pick_copy_or_move_
+        // ctor`, which asks `prefer_self_ctor_template`); when it names
+        // a template instance, the object is built by it in a temporary
+        // and handed back as that temporary's VALUE — the form a slot
+        // of a by-value class holds (#1370: `Declined`, the node is the
+        // value). A prvalue (elided) and an alias image (always the
+        // copy) keep the shortcut.
+        if (callable_select::class_declares_ctor_template(cls)) {
+            TypePtr rt = raw->type;
+            if (rt && rt->kind == TypeKind::Reference) rt = rt->pointee;
+            const ArgShape shape0 = classify_arg(*raw);
+            if (rt && rt->kind == TypeKind::Struct && rt->class_def == cls
+                && shape0 == ArgShape::Glvalue) {
+                Function* pick = pick_copy_or_move_ctor(
+                    *raw, target, src, static_cast<int>(shape0),
+                    /*peeled_ref_t=*/nullptr, cat, copy_init,
+                    const_xvalue_cat);
+                if (pick && pick->is_template_instance
+                    && !callable_select::is_deleted_function(pick)) {
+                    IrNodePtr built = copy_or_move_into_slot(
+                        raw, target, src, static_cast<int>(shape0),
+                        /*reg=*/false, tr.what, /*peeled_ref_t=*/nullptr,
+                        cat, /*into=*/nullptr, report_deleted, copy_init,
+                        const_xvalue_cat);
+                    if (built && built->kind == IrKind::Placeholder) {
+                        return OwnedValue(std::move(built), target, nullptr,
+                                          OwnDecision::Refused, policy, kind);
+                    }
+                    if (built && built->var_ref
+                        && (built->kind == IrKind::Construct
+                            || built->kind == IrKind::Materialize)) {
+                        Variable* tmp = built->var_ref;
+                        OwnedValue made(std::move(built), target, tmp,
+                                        OwnDecision::Constructed, policy,
+                                        kind);
+                        return OwnedValue(made.as_value(*this, src), target,
+                                          nullptr, OwnDecision::Declined,
+                                          policy, kind);
+                    }
+                    if (built) raw = std::move(built);
+                    if (!raw) {
+                        return OwnedValue(placeholder(src, "copy through a constructor template: no value"),
+                                          target, nullptr,
+                                          OwnDecision::Refused, policy, kind);
+                    }
+                }
+            }
+        }
         Variable* slot = nullptr;
         if (kind == ConsumerKind::AggregateElement
             && policy == SlotPolicy::ConsumerOwns
