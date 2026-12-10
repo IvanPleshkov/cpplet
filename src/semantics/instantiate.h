@@ -564,8 +564,12 @@ bool request_key_is_dependent(const SubstitutionMap& mapping,
 // declared `int&` is `f<int&>`. Null when the operand is dependent,
 // untyped or unspellable — the caller keeps the DecltypeExpr as
 // written. Used by overload ranking so a candidate is ranked with the
-// same parameter types its instance will be built with.
-NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st);
+// same parameter types its instance will be built with. `scope`, when
+// given, is the scope the operand is typed from — only for an operand
+// whose `this` needs its member function (scope-less, `this` has no
+// type); null keeps the pins-only answer.
+NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st,
+                                     const Scope* scope = nullptr);
 
 // #2141 — [temp.inst]/2–3: a class template specialisation named in a
 // `decltype` operand is implicitly instantiated when the operand needs

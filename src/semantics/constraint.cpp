@@ -268,17 +268,64 @@ const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
 // (`reduce_decltype_template_arg`, the one authority, with its
 // dependent / unspellable refusals); anything it cannot answer is left
 // byte-identical.
-void reduce_decltype_types_deep(NodePtr& n, SymbolTable& st) {
+//
+// `this_scope` (null for most callers) types an operand that reads
+// `this` (`decltype(this->m)`): scope-less, `this` has no type at all,
+// so the operand stayed as written and the concept read satisfied for
+// `C<L>`. It is only ever the scope the concept-id was WRITTEN in (see
+// `this_typing_scope`), so the `this` it types is the operand's own.
+void reduce_decltype_types_deep(NodePtr& n, SymbolTable& st,
+                                const Scope* this_scope = nullptr) {
     if (!n) return;
     if (n->kind == NodeKind::DecltypeExpr) {
-        if (NodePtr denoted = reduce_decltype_template_arg(*n, st)) {
+        NodePtr denoted = reduce_decltype_template_arg(*n, st);
+        if (!denoted && this_scope) {
+            denoted = reduce_decltype_template_arg(*n, st, this_scope);
+        }
+        if (denoted) {
             denoted->start_loc = n->start_loc;
             denoted->end_loc = n->end_loc;
             n = std::move(denoted);
         }
         return;
     }
-    for (auto& c : n->children) reduce_decltype_types_deep(c, st);
+    for (auto& c : n->children) reduce_decltype_types_deep(c, st, this_scope);
+}
+
+// [expr.prim.this]/2: `this` in a member function's body is a prvalue
+// whose type is the member's class — a question of WHERE it was
+// written. The evaluator's scope answers it only when the concept-id's
+// arguments lie in the body of that scope's own function, outside any
+// template (an instance body or a non-template member): the lowerer's
+// scope over `C<L>::k`, never a call site that evaluates a trailing
+// requires-clause from another class's member, and never a pattern,
+// where `this` is the current instantiation. A lambda's `this` (a
+// ThisExpr reading its capture) is typed through its pins already.
+bool has_plain_this(const Node& n) {
+    if (n.kind == NodeKind::ThisExpr) return n.children.empty();
+    for (const auto& c : n.children) {
+        if (c && has_plain_this(*c)) return true;
+    }
+    return false;
+}
+bool subtree_contains(const Node& root, const Node* target) {
+    if (&root == target) return true;
+    for (const auto& c : root.children) {
+        if (c && subtree_contains(*c, target)) return true;
+    }
+    return false;
+}
+const Scope* this_typing_scope(const Node& args, const Scope* scope) {
+    if (!scope || scope_inside_template(scope) || !has_plain_this(args)) {
+        return nullptr;
+    }
+    for (const Scope* s = scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::Class) return nullptr;
+        if (s->kind != ScopeKind::Function) continue;
+        return s->ast_node && subtree_contains(*s->ast_node, &args)
+            ? scope : nullptr;
+    }
+    return nullptr;
 }
 
 // Substitute `args` against the outer mapping and build a fresh inner
@@ -312,7 +359,8 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
                                  std::vector<NodePtr>& storage,
                                  SubstitutionMap& inner_out,
                                  SubstitutionPackMap& inner_packs_out,
-                                 SymbolTable& st) {
+                                 SymbolTable& st,
+                                 const Scope* scope) {
     if (args.kind != NodeKind::TemplateArgList) return false;
     if (!concept_d.template_decl_node) return false;
     const Node& td = *concept_d.template_decl_node;
@@ -326,7 +374,7 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     // (`const remove_reference_t<int&>&`); reduce them so the
     // concept body's atoms see the underlying types (#494).
     reduce_alias_types_deep(sub.tree, st);
-    reduce_decltype_types_deep(sub.tree, st);
+    reduce_decltype_types_deep(sub.tree, st, this_typing_scope(args, scope));
     storage.push_back(std::move(sub.tree));
     const Node& sargs = *storage.back();
 
@@ -492,7 +540,7 @@ NormalForm normalize(const Node& expr,
                 if (build_concept_arg_mapping(*cd, *expr.children[1],
                                                 mapping, packs,
                                                 storage, inner, inner_packs,
-                                                st)) {
+                                                st, scope)) {
                     return normalize(*body, inner, inner_packs,
                                       st, scope, mode, depth + 1,
                                       /*in_concept=*/true);
@@ -634,7 +682,8 @@ ConstraintResult eval_concept_id(const Node& tid,
     SubstitutionPackMap inner_packs;
     std::vector<NodePtr> storage;   // keeps substituted args alive
     if (!build_concept_arg_mapping(*cd, *tid.children[1], mapping, pack_mapping,
-                                     storage, inner_mapping, inner_packs, st)) {
+                                     storage, inner_mapping, inner_packs, st,
+                                     scope)) {
         return {false, &tid};
     }
     return evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);

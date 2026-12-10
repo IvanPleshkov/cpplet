@@ -5555,7 +5555,8 @@ bool reduced_leaf_is_unspellable(const Node& n) {
 // `try_reduce_alias_template_id` commits only on a fully reduced shape
 // and returns null otherwise, so anything it cannot resolve is left
 // byte-identical — this never guesses.
-NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st);
+NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
+                                const Scope* scope = nullptr);
 
 void reduce_inferred_alias_ids_walk(NodePtr& slot, SymbolTable& st, int depth) {
     if (!slot || depth > 8) return;
@@ -5803,7 +5804,8 @@ bool spells_placeholder(const Node& t) {
 // key from its instances. Anything `infer_type` can't answer, or
 // answers with a placeholder or an unspellable shape, falls back to
 // the previous behaviour.
-NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
+NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st,
+                                const Scope* scope) {
     if (a.kind != NodeKind::DecltypeExpr) return nullptr;
     if (a.children.empty() || !a.children[0]) return nullptr;
     if (has_dependent(a)) return nullptr;
@@ -5817,7 +5819,7 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
     // for the parenthesised form only — `decltype(*p)` keyed as `int`
     // where the declaration denotes `int&` — and left the synthesised
     // `ReferenceType` with no `punct_id` at all.
-    NodePtr ty = infer_decltype_type(a, st, nullptr,
+    NodePtr ty = infer_decltype_type(a, st, scope,
                                      st.instance_registry());
     if (!ty || spells_placeholder(*ty)) return nullptr;
     // #1493 — a TYPE-dependent operand ([temp.dep.expr]/3: an
@@ -5842,8 +5844,9 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
 
 }  // namespace
 
-NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st) {
-    return try_reduce_decltype_arg(a, st);
+NodePtr reduce_decltype_template_arg(const Node& a, SymbolTable& st,
+                                     const Scope* scope) {
+    return try_reduce_decltype_arg(a, st, scope);
 }
 
 // #2141 — see instantiate.h.

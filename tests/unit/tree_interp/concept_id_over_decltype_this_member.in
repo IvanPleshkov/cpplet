@@ -1,0 +1,50 @@
+// A concept-id over `decltype(this->m)` in a member function of a class
+// template instance is decided for the type the member has in THAT
+// instance: [expr.prim.this]/2 types `this` by the member's class, so
+// `Addable<decltype(this->m)>` in `C<L>::k` is `Addable<L>` — false —
+// as a value and in `if constexpr`, and through `(*this).m`; also in a
+// non-template class's member.
+template<class T> concept Addable = requires(T a, T b) { a + b; };
+
+struct L {};
+struct P { int v; P operator+(const P& o) const { return {v + o.v}; } };
+
+template<class T> struct C {
+    T m;
+    int k() const { return Addable<decltype(this->m)> ? 1 : 0; }
+    int k_plain() const { return Addable<decltype(m)> ? 1 : 0; }
+    int k_ifc() const {
+        if constexpr (Addable<decltype(this->m)>) return 1;
+        else return 0;
+    }
+    int k_deref() const { return Addable<decltype((*this).m)> ? 1 : 0; }
+    int k_not() const { return !Addable<decltype(this->m)> ? 1 : 0; }
+};
+
+struct N {
+    L m;
+    int n;
+    int k() const { return Addable<decltype(this->m)> ? 1 : 0; }
+    int kn() const { return Addable<decltype(this->n)> ? 1 : 0; }
+};
+
+int main() {
+    C<L> cl{};
+    if (cl.k() != 0) return 50;
+    if (cl.k_plain() != 0) return 51;
+    if (cl.k_ifc() != 0) return 52;
+    if (cl.k_deref() != 0) return 53;
+    if (cl.k_not() != 1) return 54;
+    C<int> ci{};
+    if (ci.k() != 1) return 55;
+    if (ci.k_ifc() != 1) return 56;
+    if (ci.k_deref() != 1) return 57;
+    if (ci.k_not() != 0) return 58;
+    C<P> cp{};
+    if (cp.k() != 1) return 59;
+    if (cp.k_ifc() != 1) return 60;
+    N nn{};
+    if (nn.k() != 0) return 61;
+    if (nn.kn() != 1) return 62;
+    return 42;
+}
