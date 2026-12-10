@@ -39,6 +39,84 @@ inline bool attribute_list_has_unmodelled_layout(const Node& list) {
     return false;
 }
 
+// wave-d10 — the one layout attribute an ENUMERATION's head models:
+// GNU's `packed` (`[[gnu::packed]]`, `[[__gnu__::__packed__]]`,
+// `[[using gnu: packed]]`, `__attribute__((__packed__))`), which shrinks
+// an enumeration with no fixed underlying type to the smallest integer
+// type holding its values (ast.h `gnu_packed_enum`). Unlike the refusal
+// above this CHANGES a layout, so it is exact about the namespace: in
+// `[[…]]` an unqualified `packed` or another vendor's `foo::packed` is
+// not GNU's attribute, and g++ and clang ignore it ([dcl.attr.grammar]/6
+// — an unknown attribute is ignored); only the `__attribute__((…))`
+// syntax names GNU's attributes bare.
+inline bool is_packed_attribute_name(std::string_view t) {
+    return t == "packed" || t == "__packed__";
+}
+
+inline bool is_gnu_attribute_namespace(std::string_view t) {
+    return t == "gnu" || t == "__gnu__";
+}
+
+inline bool is_attribute_name_token(const Node* n) {
+    return n && (n->kind == NodeKind::NameRef || n->kind == NodeKind::TokenId);
+}
+
+// Is the run `entries` — an AttributeList's children, or a raw group's
+// flat tokens — a GNU `packed`? `bare_is_gnu`: an unqualified name
+// names a GNU attribute (the `__attribute__` syntax). A leading
+// `using NS :` prefix makes every name in the run NS's.
+inline bool attribute_run_has_gnu_packed(const ChildList& entries,
+                                         bool bare_is_gnu) {
+    std::size_t first = 0;
+    if (entries.size() >= 3 && entries[0]
+        && entries[0]->kind == NodeKind::TokenKw
+        && entries[0]->keyword_id == KeywordId::Using
+        && is_attribute_name_token(entries[1].get()) && entries[2]
+        && entries[2]->kind == NodeKind::TokenPunct
+        && entries[2]->punct_id == PunctuatorId::Colon) {
+        bare_is_gnu = is_gnu_attribute_namespace(entries[1]->text);
+        first = 3;
+    }
+    for (std::size_t i = first; i < entries.size(); ++i) {
+        const Node* n = entries[i].get();
+        if (!n) continue;
+        if (n->kind == NodeKind::QualifiedName) {
+            if (n->children.size() == 2
+                && is_attribute_name_token(n->children[0].get())
+                && is_attribute_name_token(n->children[1].get())
+                && is_gnu_attribute_namespace(n->children[0]->text)
+                && is_packed_attribute_name(n->children[1]->text)) {
+                return true;
+            }
+            continue;
+        }
+        if (!is_attribute_name_token(n) || !is_packed_attribute_name(n->text))
+            continue;
+        // A raw run may still spell the qualification as tokens:
+        // `gnu` `::` `packed`.
+        const bool qualified = i >= 2 && entries[i - 1]
+            && entries[i - 1]->kind == NodeKind::TokenPunct
+            && entries[i - 1]->punct_id == PunctuatorId::ScopeResolution;
+        if (qualified) {
+            if (is_attribute_name_token(entries[i - 2].get())
+                && is_gnu_attribute_namespace(entries[i - 2]->text)) {
+                return true;
+            }
+            continue;
+        }
+        if (bare_is_gnu) return true;
+    }
+    return false;
+}
+
+inline bool attribute_list_has_packed(const Node& list) {
+    if (list.kind != NodeKind::AttributeList) return false;
+    // ast.h `AttributeList`: a non-empty `text` marks the
+    // `__attribute__((…))` syntax.
+    return attribute_run_has_gnu_packed(list.children,
+                                        /*bare_is_gnu=*/!list.text.empty());
+}
+
 // #3007 — a `[[…]]` attribute-specifier the main fixpoint's
 // `attribute-list` rule has not folded yet: a BracketGroup whose one
 // child is a BracketGroup. The skeleton's before-compose split of a
@@ -47,6 +125,14 @@ inline bool attribute_list_has_unmodelled_layout(const Node& list) {
 inline bool is_raw_attribute_group(const Node* n) {
     return n && n->kind == NodeKind::BracketGroup && n->children.size() == 1
         && n->children[0] && n->children[0]->kind == NodeKind::BracketGroup;
+}
+
+// `attribute_list_has_packed` for a raw `[[…]]` group (above): its
+// flat token run, where an unqualified `packed` is not GNU's.
+inline bool raw_attribute_group_has_packed(const Node& g) {
+    if (!is_raw_attribute_group(&g)) return false;
+    return attribute_run_has_gnu_packed(g.children[0]->children,
+                                        /*bare_is_gnu=*/false);
 }
 
 // The same layout question for a raw group, whose entries are still a

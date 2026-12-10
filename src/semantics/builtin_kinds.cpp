@@ -557,6 +557,27 @@ std::optional<IntKind> unfixed_enum_underlying_kind(std::int64_t lo,
     return std::nullopt;
 }
 
+std::optional<IntKind> packed_enum_underlying_kind(std::int64_t lo,
+                                                   std::int64_t hi,
+                                                   bool hi_is_u64,
+                                                   const TargetInfo& ti) {
+    static constexpr IntKind kUnsigned[] = {
+        IntKind::UChar, IntKind::UShort, IntKind::UInt, IntKind::ULong,
+        IntKind::ULongLong};
+    static constexpr IntKind kSigned[] = {
+        IntKind::SChar, IntKind::Short, IntKind::Int, IntKind::Long,
+        IntKind::LongLong};
+    const bool non_negative = hi_is_u64 ? lo >= 0 : (lo >= 0 && hi >= 0);
+    const IntKind* first = non_negative ? kUnsigned : kSigned;
+    for (int i = 0; i < 5; ++i) {
+        if (int_kind_holds_value(first[i], lo, false, ti)
+            && int_kind_holds_value(first[i], hi, hi_is_u64, ti)) {
+            return first[i];
+        }
+    }
+    return std::nullopt;
+}
+
 namespace {
 
 // [conv.rank]/2 for two floating kinds on the target: -1 / 0 / +1 as `a`

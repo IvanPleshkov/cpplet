@@ -261,9 +261,14 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // must step over it too (#3007) — declining there let the main
     // fixpoint fold the declarators of `enum [[a]] E { X } e, *p;` as a
     // comma expression before enum-decl could hand them the type.
+    // A GNU `packed` among them is kept (`gnu_packed_enum`): it changes
+    // the type an enumeration with no fixed underlying type is stored in.
+    bool packed = false;
     while (peek(p, cur)
            && (peek(p, cur)->kind == NodeKind::AttributeList
                || is_raw_attribute_group(peek(p, cur)))) {
+        packed = packed || attribute_list_has_packed(*peek(p, cur))
+            || raw_attribute_group_has_packed(*peek(p, cur));
         cur = next_alive(cur);
     }
     const std::size_t head_name_pos = cur;
@@ -304,7 +309,45 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     }
     const Node* body = peek(p, cur);
     if (!body || body->kind != NodeKind::Block) return std::nullopt;
-    const Node* term = peek(p, cur + 1);
+    std::size_t term_idx = cur + 1;
+    // Wave d10 F5 — GNU attributes after the body of a plain definition
+    // (`enum E { A } __attribute__((packed));`, folded or still raw)
+    // appertain to the enumeration as the head's do. Read as a
+    // declarator they handed `E __attribute__((packed)) ;` back as
+    // loose tokens and the `packed` was lost. A declarator after them
+    // keeps today's path.
+    {
+        std::size_t t = term_idx;
+        bool tail_packed = false;
+        for (;;) {
+            const Node* a = peek(p, t);
+            if (a && a->kind == NodeKind::AttributeList && !a->text.empty()) {
+                tail_packed = tail_packed || attribute_list_has_packed(*a);
+                t = next_alive(t);
+                continue;
+            }
+            if (a && (a->kind == NodeKind::TokenId || a->kind == NodeKind::NameRef)
+                && (a->text == "__attribute__" || a->text == "__attribute")) {
+                const std::size_t g_idx = next_alive(t);
+                const Node* g = peek(p, g_idx);
+                if (g && g->kind == NodeKind::ParenGroup
+                    && g->children.size() == 1 && g->children[0]
+                    && g->children[0]->kind == NodeKind::ParenGroup) {
+                    tail_packed = tail_packed
+                        || attribute_run_has_gnu_packed(
+                               g->children[0]->children, /*bare_is_gnu=*/true);
+                    t = next_alive(g_idx);
+                    continue;
+                }
+            }
+            break;
+        }
+        if (t != term_idx && is_punct(peek(p, t), PunctuatorId::Semicolon)) {
+            term_idx = t;
+            packed = packed || tail_packed;
+        }
+    }
+    const Node* term = peek(p, term_idx);
     const bool plain_definition = is_punct(term, PunctuatorId::Semicolon);
     // #584 — enum-specifier with a declarator: fold the specifier only
     // and hand the type name back as `trailing` (see the file header).
@@ -406,6 +449,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     auto rep = fresh(NodeKind::EnumDecl, *k,
                       plain_definition ? *term : *body);
     if (scoped) rep->keyword_id = KeywordId::Class;
+    rep->gnu_packed_enum = packed;
     std::string_view enum_name;
     if (name_idx != SIZE_MAX) {
         enum_name = p.children[name_idx]->text;
@@ -506,7 +550,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         return Match{std::move(rep), cur + 1 - i, std::move(tn),
                      std::move(lead)};
     }
-    return Match{std::move(rep), cur + 2 - i, nullptr, {}};
+    return Match{std::move(rep), term_idx + 1 - i, nullptr, {}};
 }
 
 }  // namespace enum_decl_logic

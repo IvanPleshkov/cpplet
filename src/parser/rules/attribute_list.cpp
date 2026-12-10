@@ -64,6 +64,9 @@ public:
                 || group->children[0]->kind != NodeKind::ParenGroup) return {};
             const auto group_idx = index_alive_offset(p, i, 1);
             auto rep = fresh(NodeKind::AttributeList, *head, *group);
+            // The syntax marker (ast.h `AttributeList`): bare names
+            // in it are GNU's attributes.
+            rep->text = head->text;
             for (auto& c : p.children[group_idx]->children[0]->children)
                 rep->children.push_back(std::move(c));
             return {group_idx + 1 - i, std::move(rep)};

@@ -211,6 +211,17 @@ std::optional<target::IntKind> unfixed_enum_underlying_kind(
     std::int64_t lo, std::int64_t hi, bool hi_is_u64,
     const target::TargetInfo& ti);
 
+// The same for an enumeration whose head carries GNU `packed` (ast.h
+// `gnu_packed_enum`): the first of unsigned char, unsigned short,
+// unsigned int, unsigned long, unsigned long long holding every value
+// when none is negative, else the first of signed char, short, int,
+// long, long long holding both — GCC's and Clang's choice on every
+// target (`enum [[gnu::packed]] { A = -1, B = 127 }` is a `signed
+// char`, `{ A = 300 }` an `unsigned short`). Nullopt when none does.
+std::optional<target::IntKind> packed_enum_underlying_kind(
+    std::int64_t lo, std::int64_t hi, bool hi_is_u64,
+    const target::TargetInfo& ti);
+
 // [conv.prom]/3 for the same enumeration: the first of int, unsigned int,
 // long, unsigned long, long long, unsigned long long that can represent
 // every value of its RANGE ([dcl.enum]/8) — a language rule, the same on

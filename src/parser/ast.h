@@ -73,6 +73,10 @@ enum class NodeKind {
                     // pairs, parenthesised arg-lists, commas, …).
                     // The parse is intentionally permissive; per-
                     // attribute semantics is a downstream concern.
+                    // Also GNU's `__attribute__((…))`, whose `text` is
+                    // that keyword's spelling (empty for `[[…]]`): in
+                    // it an unqualified name is GNU's attribute
+                    // (layout_attributes.h `attribute_list_has_packed`).
     QualifiedType, // qualifier-wrapped Type. keyword_id holds the qualifier (Const, …).
     ParenExpr,     // `( Expr )` — single Expr child; an Expr in its own right
     CastExpr,      // `( Type ) Expr` — children = (Type, Expr)
@@ -1248,6 +1252,13 @@ struct NodePayload {
     // that the class-decl rule otherwise discards. The layout engine does
     // not model it, so both describers give the class NO layout.
     bool unmodelled_layout_attribute = false;
+    // wave-d10 — EnumDecl: the enum-head carried a GNU `packed` attribute
+    // (`enum [[gnu::packed]] E { … }`, `enum __attribute__((packed)) E`).
+    // Without a fixed underlying type such an enumeration is stored in
+    // the SMALLEST integer type holding every enumerator (GCC and Clang
+    // on every target: `sizeof(E) == 1` for `{ A, B }`), the [dcl.enum]/7
+    // choice `semantics::enum_underlying_type` makes from it.
+    bool gnu_packed_enum = false;
     // #2214: numeric UDL spelling is valid for raw/pack protocols even when
     // its integer value exceeds uint64_t; the cooked protocol must reject it.
     bool literal_magnitude_overflow = false;

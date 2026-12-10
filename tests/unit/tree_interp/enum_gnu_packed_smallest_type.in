@@ -1,0 +1,97 @@
+// A GNU `packed` enumeration with no fixed underlying type is stored in
+// the smallest integer type that holds every enumerator (g++ and clang,
+// every target): signed when an enumerator is negative.
+enum [[gnu::packed]] E1 { A1, B1 };
+enum __attribute__((packed)) E2 { A2, B2 = 200 };
+enum __attribute__((__packed__)) E3 { A3 = -1, B3 = 127 };
+enum [[gnu::packed]] E4 { A4 = 300 };
+enum [[gnu::packed]] E5 { A5 = 70000 };
+enum [[gnu::packed]] E6 { A6 = -129 };
+enum class [[gnu::packed]] E8 { A8 };
+enum [[gnu::packed]] E9 : int { A9 };
+enum [[gnu::packed]] E11 { A11 = 255 };
+enum [[gnu::packed]] E12 { A12 = -128, B12 = 127 };
+enum [[gnu::packed]] E13 { A13 = 65535 };
+enum [[__gnu__::__packed__]] E14 { A14 = 1 };
+enum [[gnu::packed, maybe_unused]] E15 { A15 = 1 };
+enum [[gnu::packed]] { U1 = 7 } ue = U1;
+enum E16 { A16 };
+struct S { E1 a; E1 b; E4 c; };
+struct H { enum [[gnu::packed]] In { X, Y } m; char c; };
+template<class T> struct X { enum [[gnu::packed]] E { A, B = 300 } e; T t; };
+template<int N> struct Y { enum __attribute__((packed)) F { P = N } f; };
+namespace ns { enum [[gnu::packed]] G { Q }; }
+// Only GNU's `packed` counts: in `[[…]]` an unqualified `packed` or
+// another vendor's is an unknown attribute, ignored by g++ and clang.
+enum [[packed]] N1 { NA1 };
+enum [[foo::packed]] N2 { NA2 };
+enum [[using foo: packed]] N3 { NA3 };
+enum [[maybe_unused, packed]] N4 { NA4 };
+enum [[using gnu: packed]] G1 { GA1 };
+enum [[using __gnu__: unused, packed]] G2 { GA2 };
+enum [[maybe_unused, gnu::packed]] G3 { GA3 };
+enum [[foo::bar, __gnu__::packed]] G4 { GA4 };
+// GNU attributes after the body of a definition appertain to the type.
+enum T1 { TA1 } __attribute__((packed));
+enum T2 { TA2 = 300 } __attribute__((__packed__));
+enum T3 { TA3 } __attribute__((unused));
+enum T4 { TA4 = -1 } __attribute__((unused)) __attribute__((packed));
+struct HT { enum In { X } __attribute__((packed)); In m; char c; };
+namespace ns { enum T6 { TA6 } __attribute__((packed)); }
+template<int N> struct YT { enum F { P = N } __attribute__((packed)); };
+int main() {
+    if (sizeof(E1) != 1) return 50;
+    if (sizeof(E2) != 1) return 51;
+    if (sizeof(E3) != 1) return 52;
+    if (sizeof(E4) != 2) return 53;
+    if (sizeof(E5) != 4) return 54;
+    if (sizeof(E6) != 2) return 55;
+    if (sizeof(E8) != 4) return 56;
+    if (sizeof(E9) != 4) return 57;
+    if (sizeof(E11) != 1) return 58;
+    if (sizeof(E12) != 1) return 59;
+    if (sizeof(E13) != 2) return 60;
+    if (sizeof(E14) != 1 || sizeof(E15) != 1) return 61;
+    if (sizeof(ue) != 1 || ue != U1) return 62;
+    if (sizeof(E16) != 4) return 63;
+    if (alignof(E1) != 1 || alignof(E4) != 2) return 64;
+    if (!__is_same(__underlying_type(E1), unsigned char)) return 65;
+    if (!__is_same(__underlying_type(E3), signed char)) return 66;
+    if (!__is_same(__underlying_type(E4), unsigned short)) return 67;
+    if (!__is_same(__underlying_type(E6), short)) return 68;
+    if (!__is_same(__underlying_type(E5), unsigned int)) return 69;
+    if (sizeof(S) != 4) return 70;
+    if (sizeof(H) != 2) return 71;
+    E1 e = B1;
+    E2 f = B2;
+    if (e != B1 || f != 200 || +f != 200) return 72;
+    if (!__is_same(decltype(+f), int)) return 73;
+    E3 g = A3;
+    if (g != -1 || (int)g != -1) return 74;
+    E1 arr[5] = {B1, A1, B1, B1, A1};
+    if (sizeof(arr) != 5 || arr[3] != B1) return 75;
+    E6 h = A6;
+    if ((int)h != -129) return 76;
+    if (sizeof(X<char>::E) != 2) return 77;
+    if (sizeof(X<char>) != 4) return 78;
+    if (sizeof(Y<5>::F) != 1) return 79;
+    if (sizeof(Y<70000>::F) != 4) return 80;
+    if (sizeof(Y<-1>::F) != 1) return 81;
+    if (sizeof(ns::G) != 1) return 82;
+    X<char> x{X<char>::B, 'c'};
+    if (x.e != 300) return 83;
+    if (sizeof(N1) != 4 || sizeof(N2) != 4) return 84;
+    if (sizeof(N3) != 4 || sizeof(N4) != 4) return 85;
+    if (sizeof(G1) != 1 || sizeof(G2) != 1) return 86;
+    if (sizeof(G3) != 1 || sizeof(G4) != 1) return 87;
+    if (sizeof(T1) != 1) return 88;
+    if (sizeof(T2) != 2) return 89;
+    if (sizeof(T3) != 4) return 90;
+    if (sizeof(T4) != 1) return 91;
+    if (sizeof(HT) != 2) return 92;
+    if (sizeof(ns::T6) != 1) return 93;
+    if (sizeof(YT<300>::F) != 2) return 94;
+    T1 t1 = TA1;
+    if (t1 != TA1 || TA2 != 300 || TA4 != -1) return 95;
+    return 42;
+}
