@@ -5171,6 +5171,55 @@ private:
         return RefConst::Unknown;
     }
 
+    // wave-d10 — the declared type `convert_for_class_reference` reads
+    // the reference's constness from. Outside instance code that is the
+    // user's spelling (`spelled_decl_type`). An instance body has none,
+    // but its declaration is the INSTANCE's own (substituted) node, and
+    // a `const` written on the referred-to type there is the
+    // declaration's: `const T& r = c;` is `const S&` for every `T` that
+    // names a class. Only that shape answers — the const directly over a
+    // name that resolves to a class (an alias or template parameter could
+    // be a reference type, `const T&` with `T = S&` collapsing to `S&`);
+    // anything else is null, the old answer.
+    const Node* class_reference_decl_type(const Node& decl) const {
+        if (const Node* t = spelled_decl_type(&decl)) return t;
+        const Node* t = declared_type_node(&decl);
+        if (!t || t->kind != NodeKind::ReferenceType || t->children.empty())
+            return nullptr;
+        const Node* q = t->children[0].get();
+        if (!q || q->kind != NodeKind::QualifiedType
+            || q->keyword_id != KeywordId::Const || q->children.empty())
+            return nullptr;
+        // Through aliases and further cv (`const CS&`, `using CS = const
+        // S;`) to the class name; an alias naming a reference type ends
+        // the walk on a ReferenceType and answers null.
+        const Node* r = q->children[0].get();
+        for (int hop = 0; r && hop < 8; ++hop) {
+            if (r->kind == NodeKind::QualifiedType) {
+                r = r->children.empty() ? nullptr : r->children[0].get();
+                continue;
+            }
+            const Node* leaf = r->kind == NodeKind::QualifiedName
+                                       && !r->children.empty()
+                                   ? r->children.back().get()
+                                   : r;
+            if (leaf && leaf->kind == NodeKind::TemplateId
+                && !leaf->children.empty())
+                leaf = leaf->children[0].get();
+            const Declaration* d = leaf ? leaf->resolved_decl : nullptr;
+            const Node* an = d ? d->ast_node : nullptr;
+            if (!an) return nullptr;
+            if (an->kind == NodeKind::ClassDecl)
+                return d->kind == DeclKind::Type ? t : nullptr;
+            if (an->kind == NodeKind::UsingAliasDecl && an->children.size() >= 2)
+                r = an->children[1].get();
+            else if (an->kind == NodeKind::TypedefDecl && !an->children.empty())
+                r = an->children[0].get();
+            else
+                return nullptr;
+        }
+        return nullptr;
+    }
     // The declared type node of a VarDecl / ParamDecl (its first child).
     static const Node* declared_type_node(const Node* decl) {
         if (!decl || decl->children.empty()) return nullptr;

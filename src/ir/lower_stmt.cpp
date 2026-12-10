@@ -4867,7 +4867,7 @@ IrNodePtr Lowerer::convert_for_class_reference(IrNodePtr init, TypePtr ref_t,
         return init;
     }
     if (!ref_t->ref_is_rvalue
-        && declared_reference_constness(spelled_decl_type(&decl))
+        && declared_reference_constness(class_reference_decl_type(decl))
                != RefConst::Const) {
         return init;
     }

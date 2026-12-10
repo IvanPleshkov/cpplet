@@ -1,0 +1,97 @@
+// wave-d10 F6 — [dcl.init.ref]/5.3.2 and /5.4.1 inside a template
+// instance: a reference to const `T1` (or `T1&&`) initialised from a class
+// `T2` not reference-related to it binds the materialised result of the
+// user-defined conversion, whose lifetime is the reference's — the
+// function template, the class template's member, `T&` with `T = const
+// S`, `const T&` with `T` an alias of `const S`. `const T&` with `T =
+// S&` collapses to `S&` and binds what `operator S&()` returns, and the
+// same class binds directly.
+int made, gone;
+struct S {
+    int v;
+    S(int x) : v(x) { ++made; }
+    ~S() { ++gone; }
+};
+S gs(500);
+struct Cv {
+    int x;
+    operator S() const { return S(x); }
+};
+struct Cr {
+    int x;
+    operator S() const { return S(x); }
+    operator S&() const { return gs; }
+};
+struct Tc { int y; };
+struct T2 {
+    int v;
+    T2(const Tc& c) : v(c.y + 1) { ++made; }
+    ~T2() { ++gone; }
+};
+using CS = const S;
+
+template <class T> int f_conv(const Cv& c) {
+    const T& r = c;              // T = S: the conversion function
+    return r.v;
+}
+template <class T, class U> int f_ctor(const U& u) {
+    const T& r = u;              // T = T2, U = Tc: the converting ctor
+    return r.v;
+}
+template <class T> int f_rref(Cv c) {
+    T&& r = c;
+    return r.v;
+}
+template <class T> struct H {
+    int g(const Cv& c) {
+        const T& r = c;
+        return r.v;
+    }
+};
+template <class T> int f_lref(const Cv& c) {
+    T& r = c;                    // T = const S
+    return r.v;
+}
+template <class T> int f_alias(const Cv& c) {
+    const T& r = c;              // T = CS
+    return r.v;
+}
+template <class T> int f_collapse(const Cr& c) {
+    const T& r = c;              // T = S&: `S& r = c;`
+    return &r == &gs;
+}
+template <class T> int f_same(T& s) {
+    const T& r = s;
+    return &r == &s;
+}
+template <class T> int f_life(const Cv& c) {
+    const T& r = c;
+    int before = gone;
+    return before * 100 + r.v;   // the temporary is alive here
+}
+
+int main() {
+    made = 0;
+    Cv c{7};
+    if (f_conv<S>(c) != 7) return 50;
+    if (made != 1 || gone != 1) return 51;
+    Tc tc{3};
+    if (f_ctor<T2>(tc) != 4) return 52;
+    if (made != 2 || gone != 2) return 53;
+    if (f_rref<S>(Cv{9}) != 9) return 54;
+    if (made != 3 || gone != 3) return 55;
+    H<S> h;
+    if (h.g(Cv{11}) != 11) return 56;
+    if (made != 4 || gone != 4) return 57;
+    if (f_lref<const S>(Cv{12}) != 12) return 58;
+    if (made != 5 || gone != 5) return 59;
+    if (f_alias<CS>(Cv{13}) != 13) return 60;
+    if (made != 6 || gone != 6) return 61;
+    Cr cr{14};
+    if (f_collapse<S&>(cr) != 1) return 62;
+    if (made != 6) return 63;
+    S s(1);
+    if (f_same(s) != 1) return 64;
+    if (f_life<S>(Cv{15}) != 615) return 65;
+    return 42;
+}
