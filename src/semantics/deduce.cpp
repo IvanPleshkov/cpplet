@@ -2554,6 +2554,11 @@ NodePtr substitute_member_ret(const Declaration& member,
     return std::move(sr.tree);
 }
 
+// Defined beside `infer_operand_type`.
+NodePtr answer_instance_member_alias_leaf(const Node& t, SymbolTable& st,
+                                          const Scope* scope,
+                                          const InstanceRegistry* registry);
+
 // A Declaration that names a FUNCTION has no type slot
 // (`type_slot_of` returns null), but its type is synthesisable:
 // `FunctionType(ret_type, params)`. Shared by `infer_type`'s NameRef
@@ -5807,6 +5812,22 @@ NodePtr infer_type(const Node& expr,
                                     return false;
                                 };
                             if (!open_slot(*denoted)) ret = std::move(denoted);
+                        }
+                    }
+                    // Wave d10 — the same for a declared return spelled
+                    // through a member alias of a class-template
+                    // specialization (or an alias template naming one)
+                    // whose target is a `decltype`:
+                    // `std::compare_three_way_result_t<B> operator<=>(…)`.
+                    // The reducers answer it from the primary's body,
+                    // where it has no answer (see
+                    // `instance_member_alias_decltype`).
+                    if (ret && !callee_decl->is_template
+                        && (ret->kind == NodeKind::QualifiedName
+                            || ret->kind == NodeKind::TemplateId)) {
+                        if (NodePtr answered = answer_instance_member_alias_leaf(
+                                *ret, st, scope, registry)) {
+                            ret = std::move(answered);
                         }
                     }
                     // When the callee is a function template, the
@@ -9366,6 +9387,174 @@ void operand_type_memo_invalidate() {
     }
 }
 
+namespace {
+
+// Wave d10 — the type a member alias of a class-template SPECIALIZATION
+// denotes when its target is a `decltype` (`template<class T, class U =
+// T> struct compare_three_way_result { using type = decltype(declval<T>()
+// <=> declval<U>()); };`), for an operand spelled `Head<Args>::member`
+// or through an alias template naming one (`compare_three_way_result_t<
+// B>`). The reducers answer such a spelling from the PRIMARY's body
+// (`reduce_member_alias_for_key`, which needs no instance — keys may not
+// depend on one): the substituted `decltype` keeps none of its operand's
+// function pins (C-2, substitute.cpp), and its `<=>` over a class is an
+// operator the unevaluated ranker deliberately leaves to the resolver
+// (`unevaluated_member_operator_type` declines `<=>`). The INSTANCE
+// `Head<Args>` holds the same alias re-resolved in its own scopes, so
+// its target is answered here, as a non-template callee's `decltype`
+// return is (`infer_decltype_type`, scope-less, from its pins). The key
+// reducers are untouched; an inferred type answered here may still reach
+// a key as the type it denotes. Null when the shape does not apply or
+// the answer still has an open slot.
+NodePtr instance_member_alias_decltype(const Node& t, SymbolTable& st,
+                                       const Scope* scope,
+                                       const InstanceRegistry* registry,
+                                       int depth) {
+    if (depth > 4) return nullptr;
+    if (t.kind == NodeKind::TemplateId) {
+        // An alias template: substitute its target once, with the
+        // written arguments completed by the template's defaults.
+        if (t.children.size() < 2 || !t.children[0] || !t.children[1])
+            return nullptr;
+        const Node& head = *t.children[0];
+        const Declaration* ad = head.resolved_decl;
+        if (!ad && head.kind == NodeKind::QualifiedName
+            && !head.children.empty() && head.children.back()) {
+            ad = head.children.back()->resolved_decl;
+        }
+        if (!ad
+            || (ad->kind != DeclKind::Type && ad->kind != DeclKind::TypeAlias)
+            || !ad->ast_node
+            || ad->ast_node->kind != NodeKind::UsingAliasDecl
+            || ad->ast_node->children.size() < 2
+            || !ad->ast_node->children[1] || !ad->template_decl_node
+            || ad->template_decl_node->children.empty()
+            || !ad->template_decl_node->children[0]) {
+            return nullptr;
+        }
+        NodePtr full = complete_defaulted_template_args(t, st.target_info());
+        const Node& tid = full ? *full : t;
+        if (tid.children.size() < 2 || !tid.children[1]) return nullptr;
+        const Node& params = *ad->template_decl_node->children[0];
+        const Node& args = *tid.children[1];
+        if (params.children.size() != args.children.size()) return nullptr;
+        SubstitutionMap mapping;
+        for (std::size_t k = 0; k < params.children.size(); ++k) {
+            const Node* p = params.children[k].get();
+            if (!p || p->kind != NodeKind::TemplateTypeParam || p->is_pack
+                || p->children.empty() || !p->children[0]
+                || p->children[0]->kind != NodeKind::NameRef
+                || !args.children[k] || c6f4b_any_dependent(*args.children[k])) {
+                return nullptr;
+            }
+            mapping[p->children[0]->text] = args.children[k].get();
+        }
+        SubstitutionResult sr = substitute(*ad->ast_node->children[1], mapping,
+                                           SubstitutionPackMap{},
+                                           st.target_info());
+        if (!sr.ok || !sr.tree) return nullptr;
+        return instance_member_alias_decltype(*sr.tree, st, scope, registry,
+                                              depth + 1);
+    }
+    if (t.kind != NodeKind::QualifiedName || t.children.size() < 2) {
+        return nullptr;
+    }
+    const Node* member = t.children.back().get();
+    if (!member || member->kind != NodeKind::NameRef) return nullptr;
+    bool has_template_id = false;
+    for (std::size_t k = 0; k + 1 < t.children.size(); ++k) {
+        if (t.children[k] && t.children[k]->kind == NodeKind::TemplateId) {
+            has_template_id = true;
+        }
+    }
+    if (!has_template_id || c6f4b_any_dependent(t)) return nullptr;
+    NodePtr head_holder;
+    const Node* head = t.children[0].get();
+    if (t.children.size() > 2) {
+        head_holder = deep_copy(t);
+        head_holder->children.pop_back();
+        head_holder->resolved_decl = nullptr;
+        head = head_holder.get();
+    }
+    if (!head) return nullptr;
+    const Declaration* cls =
+        resolve_class_decl_for_type(head, st, scope, registry);
+    if (!cls || cls->is_template || cls->is_dependent) return nullptr;
+    const Scope* body = class_member_scope(cls);
+    const auto* hit = body ? body->find_direct(member->text) : nullptr;
+    if (!hit || hit->size() != 1 || !(*hit)[0]) return nullptr;
+    const Declaration* alias = (*hit)[0];
+    if ((alias->kind != DeclKind::Type && alias->kind != DeclKind::TypeAlias)
+        || !alias->ast_node || alias->is_dependent) {
+        return nullptr;
+    }
+    const Node* target = nullptr;
+    if (alias->ast_node->kind == NodeKind::UsingAliasDecl
+        && alias->ast_node->children.size() >= 2) {
+        target = alias->ast_node->children[1].get();
+    } else if (alias->ast_node->kind == NodeKind::TypedefDecl
+               && !alias->ast_node->children.empty()) {
+        target = alias->ast_node->children[0].get();
+    }
+    if (!target || target->kind != NodeKind::DecltypeExpr) return nullptr;
+    NodePtr denoted = infer_decltype_type(*target, st, nullptr, registry);
+    if (!denoted || c6f4b_any_dependent(*denoted)
+        || type_contains_auto_anchor(*denoted)) {
+        return nullptr;
+    }
+    std::function<bool(const Node&)> has_decltype = [&](const Node& n) {
+        if (n.kind == NodeKind::DecltypeExpr) return true;
+        for (const auto& c : n.children) {
+            if (c && has_decltype(*c)) return true;
+        }
+        return false;
+    };
+    if (has_decltype(*denoted)) return nullptr;
+    return denoted;
+}
+
+// The operand type `t` with its leaf (under reference / cv / pointer)
+// answered by `instance_member_alias_decltype`, or null.
+NodePtr answer_instance_member_alias_leaf(const Node& t, SymbolTable& st,
+                                          const Scope* scope,
+                                          const InstanceRegistry* registry) {
+    const Node* leaf = &t;
+    for (int peel = 0; peel < 8; ++peel) {
+        if ((leaf->kind != NodeKind::ReferenceType
+             && leaf->kind != NodeKind::QualifiedType
+             && leaf->kind != NodeKind::PointerType)
+            || leaf->children.empty() || !leaf->children[0]) {
+            break;
+        }
+        leaf = leaf->children[0].get();
+    }
+    if (leaf->kind != NodeKind::QualifiedName
+        && leaf->kind != NodeKind::TemplateId) {
+        return nullptr;
+    }
+    NodePtr answer =
+        instance_member_alias_decltype(*leaf, st, scope, registry, 0);
+    if (!answer) return nullptr;
+    if (leaf == &t) return answer;
+    // Under a wrapper, a reference answer would need collapsing
+    // ([dcl.ref]/6); left to the spelling.
+    if (answer->kind == NodeKind::ReferenceType) return nullptr;
+    NodePtr out = deep_copy(t);
+    Node* slot = out.get();
+    while (slot->children[0].get() != nullptr
+           && (slot->children[0]->kind == NodeKind::ReferenceType
+               || slot->children[0]->kind == NodeKind::QualifiedType
+               || slot->children[0]->kind == NodeKind::PointerType)) {
+        slot = slot->children[0].get();
+    }
+    answer->start_loc = slot->children[0]->start_loc;
+    answer->end_loc = slot->children[0]->end_loc;
+    slot->children[0] = std::move(answer);
+    return out;
+}
+
+}  // namespace
+
 NodePtr infer_operand_type(const Node& expr,
                            SymbolTable& st,
                            const Scope* scope,
@@ -9382,6 +9571,13 @@ NodePtr infer_operand_type(const Node& expr,
         std::move(t), expr,
         DecltypeCategoryContext{&st, scope, registry});
     if (!t) return t;
+    if (operand_type_spells_alias_template(*t)
+        || operand_leaf_spells_template_id_member(*t)) {
+        if (NodePtr answered =
+                answer_instance_member_alias_leaf(*t, st, scope, registry)) {
+            return answered;
+        }
+    }
     if (operand_type_spells_alias_template(*t)) {
         reduce_inferred_operand_type(t, st);
         return t;

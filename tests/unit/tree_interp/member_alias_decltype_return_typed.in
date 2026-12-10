@@ -1,0 +1,77 @@
+// A member alias of a class-template specialization whose target is a
+// `decltype` — `std::compare_three_way_result<B>::type`, and the alias
+// template `std::compare_three_way_result_t<B>` naming it — types a call
+// returning it and a variable declared with it.
+#include <compare>
+#include <limits>
+#include <type_traits>
+
+struct Base { float f; auto operator<=>(const Base&) const = default; };
+struct Der : Base {
+    int k;
+    std::compare_three_way_result_t<Base> operator<=>(const Der& r) const {
+        auto c = static_cast<const Base&>(*this) <=> static_cast<const Base&>(r);
+        if (c != 0) return c;
+        return k <=> r.k;
+    }
+    bool operator==(const Der&) const = default;
+};
+struct Der2 : Base {
+    int k;
+    std::compare_three_way_result<Base>::type operator<=>(const Der2& r) const {
+        auto c = static_cast<const Base&>(*this) <=> static_cast<const Base&>(r);
+        if (c != 0) return c;
+        return k <=> r.k;
+    }
+};
+
+// No std/: a user "category" with free comparisons against `int`.
+struct Ord { int v; };
+bool operator>(Ord o, int z) { return o.v > z; }
+bool operator<(Ord o, int z) { return o.v < z; }
+template<class T> T&& dv();
+struct UB { int x; Ord operator<=>(const UB& r) const { return Ord{x - r.x}; } };
+template<class T, class U = T> struct res { using type = decltype(dv<const T&>() <=> dv<const U&>()); };
+template<class T, class U = T> using res_t = typename res<T, U>::type;
+struct UD : UB {
+    res_t<UB> operator<=>(const UD& r) const {
+        return static_cast<const UB&>(*this) <=> static_cast<const UB&>(r);
+    }
+};
+struct UE : UB {
+    res<UB>::type operator<=>(const UE& r) const {
+        return static_cast<const UB&>(*this) <=> static_cast<const UB&>(r);
+    }
+};
+
+int main() {
+    float nan = std::numeric_limits<float>::quiet_NaN();
+    Der c, d;
+    c.f = 2.0f; c.k = 1; d.f = 1.0f; d.k = 2;
+    if (!((c <=> d) > 0)) return 50;
+    if (!std::is_same_v<decltype(c <=> d), std::partial_ordering>) return 51;
+    auto r = c <=> d;
+    if (!(r > 0)) return 52;
+    Der a, b;
+    a.f = nan; a.k = 1; b.f = 1.0f; b.k = 2;
+    if (!((a <=> b) == std::partial_ordering::unordered)) return 53;
+    if ((a <=> b) < 0 || (a <=> b) >= 0) return 54;
+    Der2 e, f;
+    e.f = 1.0f; e.k = 1; f.f = 1.0f; f.k = 2;
+    if (!((e <=> f) < 0)) return 55;
+    std::compare_three_way_result_t<Base> v = e <=> f;
+    if (!(v < 0)) return 56;
+
+    UD g, h;
+    g.x = 2; h.x = 1;
+    if (!((g <=> h) > 0)) return 57;
+    res_t<UB> w = g <=> h;
+    if (!(w > 0) || w.v != 1) return 58;
+    const res<UB>::type& cw = w;
+    if (!(cw > 0)) return 59;
+    UE i, j;
+    i.x = 1; j.x = 4;
+    if (!((i <=> j) < 0)) return 60;
+    if (!std::is_same_v<decltype(i <=> j), Ord>) return 61;
+    return 42;
+}
