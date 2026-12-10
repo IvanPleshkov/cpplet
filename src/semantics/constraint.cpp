@@ -1505,6 +1505,165 @@ ConstraintResult eval_requires_expr(const Node& re,
                            && e.punct_id != PunctuatorId::Spaceship) {
                     keys.push_back("operator<=>");
                 }
+                // Wave d10 F8 — a constructor TEMPLATE `template<class E,
+                // class = enable_if_t<COND>> C(E e)` (or one constrained
+                // by a `requires` clause) is no converting constructor
+                // from `cls` when, with `E` = `cls`, COND / the
+                // constraints are DECIDED false: the substitution fails
+                // ([temp.deduct]/8) or the constraints are not satisfied
+                // ([over.match.viable]/3), and the template is no
+                // candidate. Without it `std::error_code`'s
+                // `template<class ErrorCodeEnum, class =
+                // enable_if_t<is_error_code_enum_v<ErrorCodeEnum>>>
+                // error_code(ErrorCodeEnum)` made every class reach
+                // `operator<=>(const error_code&, const error_code&)`
+                // inside namespace std. Any other shape — another
+                // first parameter, an undecided condition — keeps the
+                // permissive answer.
+                // Set below, once the operands are typed: no operand's type
+                // carries `volatile` (both typed).
+                bool operands_volatile_free = false;
+                auto ctor_template_refuses = [&](const Declaration& c,
+                                                 const Declaration* cls) {
+                    const Node* td = c.template_decl_node;
+                    if (!cls || !c.ast_node || !td
+                        || td->kind != NodeKind::TemplateDecl
+                        || td->children.empty() || !td->children[0]
+                        || td->children[0]->kind != NodeKind::TemplateParamList) {
+                        return false;
+                    }
+                    const Node* pl = nullptr;
+                    for (const auto& ch : c.ast_node->children) {
+                        if (ch && ch->kind == NodeKind::ParamList) {
+                            pl = ch.get();
+                            break;
+                        }
+                    }
+                    if (!pl || pl->children.empty() || !pl->children[0]
+                        || pl->children[0]->kind != NodeKind::ParamDecl
+                        || pl->children[0]->children.empty()) {
+                        return false;
+                    }
+                    // `E` is substituted by what [temp.deduct.call] deduces
+                    // from the operand, and only where that is `cls` for
+                    // every operand this probe can be handed:
+                    //  - a NON-reference `E` (any top-level cv): /2 drops
+                    //    the operand's top-level cv and reads no value
+                    //    category, so `E` = `cls`;
+                    //  - an lvalue reference to CONST `E` (`const E&`):
+                    //    /3 deduces `const E` against the operand's cv
+                    //    type, so `E` = `cls` unless the operand is
+                    //    volatile (`volatile cls`) — refused only when no
+                    //    operand's type carries `volatile`.
+                    // Every other reference — `E&` (`E` = `const cls` for a
+                    // const operand), a forwarding `E&&` (`E` = `cls&` /
+                    // `const cls&` for an lvalue), `const E&&` — deduces
+                    // from the operand's cv and value category, which this
+                    // probe does not read, so it keeps the permissive
+                    // answer (RV-H f8a / f8e / f8f: an `enable_if_t<
+                    // is_lvalue_reference_v<U>>` on `E(U&&)` was refused
+                    // with `U` = `cls`).
+                    const Node* p0 = pl->children[0]->children[0].get();
+                    if (p0 && p0->kind == NodeKind::ReferenceType) {
+                        if (p0->punct_id != PunctuatorId::Amp
+                            || p0->children.empty() || !operands_volatile_free) {
+                            return false;
+                        }
+                        p0 = p0->children[0].get();
+                        bool is_const = false;
+                        while (p0 && p0->kind == NodeKind::QualifiedType
+                               && !p0->children.empty()) {
+                            if (p0->keyword_id == KeywordId::Const) is_const = true;
+                            p0 = p0->children[0].get();
+                        }
+                        if (!is_const) return false;
+                    }
+                    while (p0 && p0->kind == NodeKind::QualifiedType
+                           && !p0->children.empty()) {
+                        p0 = p0->children[0].get();
+                    }
+                    if (!p0 || p0->kind != NodeKind::NameRef) return false;
+                    // `E`: the template type parameter the first
+                    // function parameter names.
+                    bool names_tparam = false;
+                    for (const auto& tp : td->children[0]->children) {
+                        if (tp && tp->kind == NodeKind::TemplateTypeParam
+                            && !tp->is_pack && !tp->children.empty()
+                            && tp->children[0]
+                            && tp->children[0]->kind == NodeKind::NameRef
+                            && tp->children[0]->text == p0->text) {
+                            names_tparam = true;
+                        }
+                    }
+                    if (!names_tparam) return false;
+                    auto cls_ref = std::make_unique<Node>();
+                    cls_ref->kind = NodeKind::NameRef;
+                    cls_ref->text = cls->name;
+                    cls_ref->resolved_decl = const_cast<Declaration*>(cls);
+                    SubstitutionMap mapping;
+                    mapping[p0->text] = cls_ref.get();
+                    const Scope* cs = c.owning_scope;
+                    auto decided_false = [](const ConstraintResult& r) {
+                        return !r.satisfied && !r.undecided;
+                    };
+                    if (decided_false(evaluate_associated_constraints(
+                            c.associated_constraints(), mapping, {}, st, cs))) {
+                        return true;
+                    }
+                    // An unnamed defaulted `class = enable_if_t<COND>`,
+                    // also as the alias is found peeled in place later in
+                    // the pipeline: `enable_if<COND>::type`.
+                    auto enable_if_cond = [](const Node* def) -> const Node* {
+                        auto leaf_is = [](const Node* n, std::string_view name) {
+                            if (n && n->kind == NodeKind::QualifiedName
+                                && !n->children.empty()) {
+                                n = n->children.back().get();
+                            }
+                            return n && n->kind == NodeKind::NameRef
+                                && n->text == name;
+                        };
+                        auto first_arg = [](const Node* tid) -> const Node* {
+                            if (!tid || tid->kind != NodeKind::TemplateId
+                                || tid->children.size() < 2 || !tid->children[1]
+                                || tid->children[1]->children.empty()) {
+                                return nullptr;
+                            }
+                            return tid->children[1]->children[0].get();
+                        };
+                        if (!def) return nullptr;
+                        if (def->kind == NodeKind::TemplateId
+                            && !def->children.empty()
+                            && leaf_is(def->children[0].get(), "enable_if_t")
+                            && def->children[1]
+                            && def->children[1]->children.size() == 1) {
+                            return first_arg(def);
+                        }
+                        if (def->kind == NodeKind::QualifiedName
+                            && def->children.size() >= 2
+                            && leaf_is(def->children.back().get(), "type")) {
+                            const Node* tid =
+                                def->children[def->children.size() - 2].get();
+                            if (tid && tid->kind == NodeKind::TemplateId
+                                && !tid->children.empty()
+                                && leaf_is(tid->children[0].get(), "enable_if")) {
+                                return first_arg(tid);
+                            }
+                        }
+                        return nullptr;
+                    };
+                    for (const auto& tp : td->children[0]->children) {
+                        if (!tp || tp->kind != NodeKind::TemplateTypeParam
+                            || tp->children.empty() || !tp->children.back()) {
+                            continue;
+                        }
+                        const Node* cond = enable_if_cond(tp->children.back().get());
+                        if (cond && decided_false(evaluate_constraint(
+                                        *cond, mapping, {}, st, cs))) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
                 // Could this parameter type take an object of class
                 // `cls`? Yes for `cls` itself, for anything we cannot
                 // resolve, for templates, and for a concrete class
@@ -1543,7 +1702,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                     if (!ctors) return false;
                     for (const Declaration* c : *ctors) {
                         if (!c || !c->ast_node) return true;
-                        if (c->is_template) return true;
+                        if (c->is_template) {
+                            if (ctor_template_refuses(*c, cls)) continue;
+                            return true;
+                        }
                         const Node& cn = *c->ast_node;
                         if (cn.children.size() < 2) return true;
                         const Node* pl = nullptr;
@@ -1575,14 +1737,118 @@ ConstraintResult eval_requires_expr(const Node& re,
                     }
                     return false;
                 };
+                // Wave d10 F8 — a free operator TEMPLATE with a
+                // parameter that is (a reference to, cv) a
+                // simple-template-id `X<…, T, …>` of a class template
+                // `X`, a template parameter `T` of its own among the
+                // arguments, cannot take an object of `cls` THERE:
+                // deduction from that P/A pair needs `cls` to be a
+                // specialization of `X` or derived from one
+                // ([temp.deduct.call]/4.3) and considers no conversion,
+                // so it fails and the template is no candidate
+                // ([over.match.funcs]/8). When every operand is of
+                // `cls` (`t <=> t`, `t + u` with both a `cls`) one such
+                // parameter refuses the template, whatever position it
+                // has — the reversed synthesized candidate of a
+                // comparison included; otherwise every parameter must be
+                // one. `cls` is a concrete class: one with a base, or one
+                // that is itself a specialization, keeps the permissive
+                // answer, as does every parameter of another shape.
+                // Without this every class read as having an
+                // `operator<=>` / `operator+` once any `template<class
+                // T1, class T2> operator<=>(const pair<T1, T2>&, …)` was
+                // declared (`requires(const L& t) { t <=> t; }` held for
+                // a class with `<` alone).
+                auto template_param_refuses = [&](const Declaration& d,
+                                                  const Declaration* cls,
+                                                  bool every_operand_is_cls) {
+                    if (!cls || !cls->bases.empty() || cls->is_specialization
+                        || cls->specialization_of) {
+                        return false;
+                    }
+                    const Node* td = d.template_decl_node;
+                    if (!td || td->kind != NodeKind::TemplateDecl
+                        || td->children.empty() || !td->children[0]
+                        || td->children[0]->kind != NodeKind::TemplateParamList) {
+                        return false;
+                    }
+                    std::vector<std::string_view> tparams;
+                    for (const auto& tp : td->children[0]->children) {
+                        if (!tp || tp->kind != NodeKind::TemplateTypeParam)
+                            continue;
+                        for (const auto& c : tp->children) {
+                            if (c && c->kind == NodeKind::NameRef) {
+                                tparams.push_back(c->text);
+                                break;
+                            }
+                        }
+                    }
+                    if (tparams.empty()) return false;
+                    const Node* pl = nullptr;
+                    for (const auto& ch : d.ast_node->children) {
+                        if (ch && ch->kind == NodeKind::ParamList) {
+                            pl = ch.get();
+                            break;
+                        }
+                    }
+                    if (!pl || pl->children.empty()) return false;
+                    // Is this parameter a deduced `X<…, T, …>` of a class
+                    // template that `cls` provably is no specialization of?
+                    auto refuses_cls = [&](const Node& pd) {
+                        if (pd.kind != NodeKind::ParamDecl || pd.children.empty()
+                            || !pd.children[0]) {
+                            return false;
+                        }
+                        const Node* b = peel_ref_cv(pd.children[0].get());
+                        if (!b || b->kind != NodeKind::TemplateId
+                            || b->children.size() < 2 || !b->children[0]
+                            || !b->children[1]
+                            || b->children[0]->kind != NodeKind::NameRef) {
+                            return false;
+                        }
+                        const Declaration* x = resolve_class_decl_for_concept(
+                            *b, st, d.owning_scope);
+                        if (!x || x == cls || x->kind != DeclKind::Type
+                            || !x->is_template || !x->ast_node
+                            || x->ast_node->kind != NodeKind::ClassDecl) {
+                            return false;
+                        }
+                        // `T` or a pack expansion `Ts...` of one.
+                        for (const auto& arg : b->children[1]->children) {
+                            const Node* a = arg.get();
+                            if (a && a->kind == NodeKind::PackExpansion
+                                && !a->children.empty()) {
+                                a = a->children[0].get();
+                            }
+                            if (!a || a->kind != NodeKind::NameRef) continue;
+                            for (std::string_view n : tparams) {
+                                if (a->text == n) return true;
+                            }
+                        }
+                        return false;
+                    };
+                    for (const auto& pd : pl->children) {
+                        if (!pd) return false;
+                        const bool r = refuses_cls(*pd);
+                        if (r && every_operand_is_cls) return true;
+                        if (!r && !every_operand_is_cls) return false;
+                    }
+                    return !every_operand_is_cls;
+                };
                 // A free `operator<op>` on the scope chain that could
                 // take `cls` on either side.
                 auto free_operator_may_accept = [&](const Scope* from,
-                                                    const Declaration* cls) {
+                                                    const Declaration* cls,
+                                                    bool every_operand_is_cls) {
                     auto bucket_may_accept =
                         [&](const std::vector<Declaration*>* hit) {
                         if (!hit) return false;
                         for (const Declaration* d : *hit) {
+                            if (d && d->ast_node && d->is_template
+                                && template_param_refuses(
+                                       *d, cls, every_operand_is_cls)) {
+                                continue;
+                            }
                             if (!d || !d->ast_node || d->is_template) return true;
                             const Node& fn = *d->ast_node;
                             const Node* pl = nullptr;
@@ -1751,6 +2017,19 @@ ConstraintResult eval_requires_expr(const Node& re,
                             resolve_class_decl_for_concept(*b, st, eval_scope);
                     }
                 }
+                operands_volatile_free = op_ty[0] && op_ty[1];
+                for (int side = 0; side < 2 && operands_volatile_free; ++side) {
+                    for (const Node* t = op_ty[side].get(); t
+                         && (t->kind == NodeKind::QualifiedType
+                             || t->kind == NodeKind::ReferenceType)
+                         && !t->children.empty();
+                         t = t->children[0].get()) {
+                        if (t->kind == NodeKind::QualifiedType
+                            && t->keyword_id != KeywordId::Const) {
+                            operands_volatile_free = false;
+                        }
+                    }
+                }
                 for (int side = 0; side < 2; ++side) {
                     if (!op_ty[side]) {                      // can't type — permissive
                         req_undecided = true;
@@ -1826,13 +2105,17 @@ ConstraintResult eval_requires_expr(const Node& re,
                         }
                     }
                     if (hidden) { none_for_any_key = false; break; }
-                    if (free_operator_may_accept(eval_scope, cls)) { none_for_any_key = false; break; }
+                    const bool every_operand_is_cls =
+                        op_cls[0] == cls && op_cls[1] == cls;
+                    if (free_operator_may_accept(eval_scope, cls,
+                                                 every_operand_is_cls)) { none_for_any_key = false; break; }
                     // ADL leg. [basic.lookup.argdep]/4 ignores
                     // using-directives in an associated namespace, but
                     // free_operator_may_accept follows them: that can only
                     // read "may accept" where clang says unsatisfied
                     // (permissive), never reject a valid program.
-                    if (free_operator_may_accept(cls->owning_scope, cls)) { none_for_any_key = false; break; }
+                    if (free_operator_may_accept(cls->owning_scope, cls,
+                                                 every_operand_is_cls)) { none_for_any_key = false; break; }
                     // r2 — ADL also searches the namespaces associated
                     // with the OTHER operand ([basic.lookup.argdep]/2):
                     // `nb::operator-(na::A, nb::B)` is found for
@@ -1849,7 +2132,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                             req_undecided = true;
                         } else if (oc != cls
                                    && free_operator_may_accept(oc->owning_scope,
-                                                               cls)) {
+                                                               cls, false)) {
                             other_may = true;
                         }
                     }

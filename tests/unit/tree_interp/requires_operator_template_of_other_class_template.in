@@ -1,0 +1,105 @@
+// A requires-expression's operator requirement on a class with no such
+// operator is NOT satisfied just because a free operator TEMPLATE over
+// another class template is declared: `template<class T> int
+// operator<=>(const pr<T>&, const pr<T>&)` cannot take an `L` — deducing
+// `T` from `pr<T>` needs a specialization of `pr` (or a class derived
+// from one), and deduction considers no conversion
+// ([temp.deduct.call]/4.3, [over.match.funcs]/8). Before, any free
+// operator template made every class operand read as having that
+// operator, so `requires(const L& t) { t <=> t; }` held for a class with
+// `<` alone.
+#include <compare>
+
+template<class T> struct pr { T first; };
+template<class T>
+constexpr std::strong_ordering operator<=>(const pr<T>&, const pr<T>&) {
+    return std::strong_ordering::equal;
+}
+template<class T>
+constexpr bool operator==(const pr<T>&, const pr<T>&) { return true; }
+template<class T1, class T2>
+constexpr int operator+(const pr<T1>&, const pr<T2>&) { return 1; }
+
+template<class T> struct W { W(int) {} };
+// A parameter with no deduced template parameter takes a conversion.
+template<class T> constexpr int operator*(const W<int>&, const T&) { return 2; }
+// A parameter that IS a template parameter takes anything.
+template<class T> constexpr int operator-(const T&, const T&) { return 3; }
+
+template<class T> concept has_ship = requires(const T& t) { t <=> t; };
+template<class T> concept has_less = requires(const T& t) { t < t; };
+template<class T> concept has_eq = requires(const T& t) { t == t; };
+template<class T> concept has_plus = requires(const T& t) { t + t; };
+template<class T> concept has_star = requires(const T& t) { t * t; };
+template<class T> concept has_minus = requires(const T& t) { t - t; };
+
+struct L { int v; bool operator<(const L& o) const { return v < o.v; } };
+struct D : pr<int> {};
+struct I { int v; operator int() const { return v; } };
+
+// A converting constructor TEMPLATE whose `enable_if_t` default (or
+// `requires` clause) is false for a class does not convert that class
+// ([temp.deduct]/8, [over.match.viable]/3) — the `std::error_code` shape.
+template<class T> struct is_ok { static constexpr bool value = false; };
+template<class T> constexpr bool is_ok_v = is_ok<T>::value;
+struct K { int v; };
+template<> struct is_ok<K> { static constexpr bool value = true; };
+template<bool B, class T = void> struct en_if {};
+template<class T> struct en_if<true, T> { using type = T; };
+template<bool B, class T = void> using enable_if_t = typename en_if<B, T>::type;
+struct EC {
+    EC() {}
+    template<class E, class = enable_if_t<is_ok_v<E>>>
+    EC(E) {}
+};
+constexpr bool operator<(const EC&, const EC&) { return true; }
+struct RC {
+    template<class U> requires is_ok_v<U>
+    RC(U) {}
+};
+constexpr bool operator>(const RC&, const RC&) { return true; }
+struct M { int v; };
+template<class T> concept has_greater = requires(const T& t) { t > t; };
+namespace inner {
+// Asked from inside a namespace whose scope sees the operators too.
+template<class T> constexpr bool m_less() { return requires(const T& m) { m < m; }; }
+}
+
+// The overload a library's synth-three-way picks with that predicate.
+template<class T>
+    requires has_ship<T>
+constexpr int pick(const T&) { return 1; }
+template<class T>
+    requires (!has_ship<T>) && has_less<T>
+constexpr int pick(const T&) { return 2; }
+
+int main() {
+    if (has_ship<L>) return 50;
+    if (!has_less<L>) return 51;
+    if (has_plus<L>) return 52;
+    if (has_eq<L>) return 53;
+    if (!has_ship<pr<int>>) return 54;
+    if (!has_plus<pr<int>>) return 55;
+    if (!has_eq<pr<int>>) return 56;
+    if (!has_less<pr<int>>) return 57;
+    // Derived from a specialization: deduction succeeds through the base.
+    if (!has_ship<D>) return 58;
+    if (!has_plus<D>) return 59;
+    // `operator*(const W<int>&, const T&)`: `I` converts to `int`, `W<int>`
+    // is constructible from `int`, so `i * i` takes it.
+    if (!has_star<I>) return 60;
+    // `operator-(const T&, const T&)` takes every type.
+    if (!has_minus<L>) return 61;
+    if (pick(L{1}) != 2) return 62;
+    if (pick(pr<int>{1}) != 1) return 63;
+    L a{1}, b{2};
+    if (!(a < b)) return 64;
+    if (has_less<M>) return 65;
+    if (!has_less<K>) return 66;
+    if (has_greater<M>) return 67;
+    if (!has_greater<K>) return 68;
+    if (inner::m_less<M>()) return 69;
+    if (!inner::m_less<K>()) return 71;
+    if (!(K{1} < K{2})) return 70;
+    return 42;
+}

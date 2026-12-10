@@ -1,0 +1,94 @@
+// A converting constructor TEMPLATE whose first parameter is a REFERENCE
+// deduces its template parameter from the operand's cv and value
+// category ([temp.deduct.call]/3): for a `const L` lvalue, `U&&` deduces
+// `U` = `const L&` and `U&` deduces `U` = `const L`. A condition on that
+// reference-ness or const-ness therefore holds, the constructor converts
+// the operand, and the operator taking `const E&` is viable — the
+// requires-expression probe must not read the condition with `U` = `L`.
+// (RV-H f8a / f8e / f8f; a by-value `E(U)` is pinned by
+// requires_operator_template_of_other_class_template.)
+#include <type_traits>
+
+struct L { int v; };
+
+// f8a — `enable_if_t<is_lvalue_reference_v<U>>` on `E(U&&)`.
+struct EA {
+    int v;
+    template<class U, class = std::enable_if_t<std::is_lvalue_reference_v<U>>>
+    EA(U&& u) : v(u.v) {}
+};
+bool operator==(const EA& a, const EA& b) { return a.v == b.v; }
+template<class T> concept EqViaEA = requires(const T& a) { a == a; };
+
+// f8e — `enable_if_t<is_const_v<U>>` on `E(U&)`.
+struct LE { int v; };
+struct EE {
+    int v;
+    template<class U, class = std::enable_if_t<std::is_const_v<U>>>
+    EE(U& u) : v(u.v) {}
+};
+bool operator<(const EE& a, const EE& b) { return a.v < b.v; }
+template<class T> concept LtViaEE = requires(const T& a) { a < a; };
+
+// f8f — `requires is_reference_v<U>` on `E(U&&)`, and the concept pick.
+struct LF { int v; };
+struct EF {
+    int v;
+    template<class U> requires std::is_reference_v<U>
+    EF(U&& u) : v(u.v) {}
+};
+bool operator!=(const EF& a, const EF& b) { return a.v != b.v; }
+template<class T> concept NeViaEF = requires(const T& a) { a != a; };
+template<class T> int pick(const T&) requires NeViaEF<T> { return 1; }
+template<class T> int pick(const T&) { return 2; }
+
+// A by-value `E(U)` whose condition is false for `U` = the class still
+// refuses it.
+struct LG { int v; };
+struct EG {
+    int v;
+    template<class U, class = std::enable_if_t<std::is_reference_v<U>>>
+    EG(U u) : v(u.v) {}
+};
+bool operator>(const EG& a, const EG& b) { return a.v > b.v; }
+template<class T> concept GtViaEG = requires(const T& a) { a > a; };
+
+// `const U&` deduces `U` = the class from a const (or non-const) operand,
+// so a condition false for it refuses the class there too…
+struct LH { int v; };
+struct MH { int v; };
+struct EH {
+    int v;
+    template<class U> requires std::is_same_v<U, MH>
+    EH(const U& u) : v(u.v) {}
+};
+bool operator<=(const EH& a, const EH& b) { return a.v <= b.v; }
+template<class T> concept LeViaEH = requires(const T& a) { a <= a; };
+
+// …but not from a VOLATILE operand, where `U` = `volatile LV`.
+struct LV { int v; };
+struct EV {
+    int v;
+    template<class U> requires std::is_volatile_v<U>
+    EV(const U& u) : v(u.v) {}
+};
+bool operator>=(const EV& a, const EV& b) { return a.v >= b.v; }
+template<class T> concept GeViaEVVolatile = requires(const volatile T& a) { a >= a; };
+
+int main() {
+    if (!EqViaEA<L>) return 50;
+    const L x{3};
+    if (!(x == x)) return 51;
+    if (!LtViaEE<LE>) return 52;
+    const LE p{1}, q{2};
+    if (!(p < q)) return 53;
+    if (!NeViaEF<LF>) return 54;
+    if (pick(LF{1}) != 1) return 55;
+    const LF r{1}, s{2};
+    if (!(r != s)) return 56;
+    if (GtViaEG<LG>) return 57;
+    if (LeViaEH<LH>) return 58;
+    if (!LeViaEH<MH>) return 59;
+    if (!GeViaEVVolatile<LV>) return 60;
+    return 42;
+}
