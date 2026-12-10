@@ -1193,6 +1193,16 @@ bool try_match_spec_list(SymbolTable& st,
                 out.mapping_storage.push_back(std::move(folded));
                 return raw;
             }
+            // A concept-id argument is the bool it evaluates to
+            // (`cond<!Addable<T>, Y, N>` substituted out of an alias
+            // template matches `cond<false, T, F>` for T = int) — the
+            // value `fold_template_arg_constants` gives the same
+            // argument on the request path.
+            if (NodePtr folded = semantics::fold_concept_id_argument(a, st)) {
+                const Node* raw = folded.get();
+                out.mapping_storage.push_back(std::move(folded));
+                return raw;
+            }
         }
         // #1030 — LAST, so every existing reduction keeps priority:
         // undo the instantiator's default-arg fill so a pattern that

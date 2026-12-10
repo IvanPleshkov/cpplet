@@ -1,0 +1,51 @@
+// A concept-id is a prvalue of type bool, so as a template argument it
+// denotes its value: `cond<Addable<L>, Y, N>` is `cond<false, Y, N>` and
+// takes the `cond<false, T, F>` partial specialisation. The argument was
+// keyed as written, so the primary was picked for an unsatisfied concept,
+// and `cond<!Addable<int>, Y, N>` trapped on an unresolved qualified name.
+template <bool B, class T, class F> struct cond { using type = T; };
+template <class T, class F> struct cond<false, T, F> { using type = F; };
+template <int I> struct IV { static constexpr int v = I; };
+struct Y { static constexpr int v = 1; };
+struct N { static constexpr int v = 0; };
+template <class T> concept Addable = requires(const T& t) { t + t; };
+template <class T> concept Small = sizeof(T) <= 4;
+namespace ns {
+template <class T> concept Big = sizeof(T) > 4;
+}
+struct L {};
+struct M { long a, b; };
+// Satisfaction read through class templates no one has instantiated yet.
+template <class T> concept HasVT = requires { typename T::value_type; };
+template <class T> concept HasSize = requires(const T& t) { t.size(); };
+template <class T> struct W {
+  using value_type = T;
+  int size() const { return 1; }
+};
+
+template <class T> int pick() { return cond<Addable<T>, Y, N>::type::v; }
+template <class T> using sel = typename cond<!Addable<T>, Y, N>::type;
+template <class T> struct Box {
+  using t = typename cond<Addable<T> && Small<T>, Y, N>::type;
+};
+
+int main() {
+  if (Addable<L>) return 50;
+  if (cond<Addable<L>, Y, N>::type::v != 0) return 51;
+  if (cond<Addable<int>, Y, N>::type::v != 1) return 52;
+  if (cond<!Addable<int>, Y, N>::type::v != 0) return 53;
+  if (cond<!Addable<L>, Y, N>::type::v != 1) return 54;
+  if (cond<(Addable<L>), Y, N>::type::v != 0) return 55;
+  if (cond<Addable<int> && Small<M>, Y, N>::type::v != 0) return 56;
+  if (cond<Addable<L> || Small<L>, Y, N>::type::v != 1) return 57;
+  if (cond<ns::Big<M>, Y, N>::type::v != 1) return 58;
+  if (IV<Addable<int>>::v != 1 || IV<Addable<L>>::v != 0) return 59;
+  if (pick<L>() != 0 || pick<int>() != 1) return 60;
+  if (sel<L>::v != 1 || sel<int>::v != 0) return 61;
+  if (Box<int>::t::v != 1 || Box<M>::t::v != 0 || Box<L>::t::v != 0) return 62;
+  if (cond<sizeof(L) == 7, Y, N>::type::v != 0) return 63;
+  if (cond<HasVT<W<int>>, Y, N>::type::v != 1) return 64;
+  if (cond<HasSize<W<long>> && !HasVT<int>, Y, N>::type::v != 1) return 65;
+  if (cond<HasVT<L>, Y, N>::type::v != 0) return 66;
+  return 42;
+}

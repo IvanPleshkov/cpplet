@@ -3494,11 +3494,16 @@ void fold_template_arg_constants_q(Node& n, const target::TargetInfo& ti,
 }
 }  // namespace
 
+namespace {
+void fold_concept_id_template_args(Node& n, SymbolTable& st);
+}  // namespace
+
 void fold_template_arg_constants(Node& n, SymbolTable& st) {
     const SizeofQuery q = [&st](const Node& query) {
         return ast_sizeof_query(query, st, nullptr);
     };
     fold_template_arg_constants_q(n, st.target_info(), &q);
+    fold_concept_id_template_args(n, st);
 }
 
 // The same walk with no layout authority: with a null query the `_q`
@@ -3615,6 +3620,93 @@ bool constraint_condition_verdict(const Node& n, SymbolTable& st,
             return false;
     }
 }
+
+// Does `n` — a template argument — have the logical shape of a
+// constraint over at least one concept-id whose head the resolver PINNED
+// to a concept (`C<X>`, `!C<X>`, `C<X> && D<Y>`, parenthesised)? Only
+// pinned heads: a class or variable template-id is never asked.
+bool is_concept_id_expression(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::ParenExpr:
+            return n.children.size() == 1 && n.children[0]
+                && is_concept_id_expression(*n.children[0]);
+        case NodeKind::UnaryOp:
+            return n.punct_id == PunctuatorId::LogicalNot
+                && n.children.size() == 1 && n.children[0]
+                && is_concept_id_expression(*n.children[0]);
+        case NodeKind::BinaryOp:
+            if (n.punct_id != PunctuatorId::LogicalAnd
+                && n.punct_id != PunctuatorId::LogicalOr) {
+                return false;
+            }
+            return n.children.size() == 2 && n.children[0] && n.children[1]
+                && (is_concept_id_expression(*n.children[0])
+                    || is_concept_id_expression(*n.children[1]));
+        case NodeKind::TemplateId: {
+            if (n.children.empty() || !n.children[0]) return false;
+            const Node& head = *n.children[0];
+            const Declaration* d = head.resolved_decl;
+            if (!d && head.kind == NodeKind::QualifiedName
+                && !head.children.empty() && head.children.back()) {
+                d = head.children.back()->resolved_decl;
+            }
+            return d && d->kind == DeclKind::Concept;
+        }
+        default:
+            return false;
+    }
+}
+
+// wave-d10 residue b3 2997f — a concept-id is a prvalue of type bool
+// ([temp.names]), so as a template ARGUMENT (`cond<Addable<L>, Y, N>`,
+// `cond<!Addable<int>, Y, N>`) it denotes its value, exactly as
+// `cond<sizeof(L) == 7, Y, N>` denotes `false`. The literal folder above
+// cannot read a concept-id, so the argument reached the key as written:
+// `cond<Addable<L>, Y, N>` matched no `cond<false, T, F>` partial
+// specialisation and took the primary, and `!Addable<int>` was left a
+// live expression the key could not spell. Decide it with the verdict
+// `if constexpr` folding uses (`constraint_condition_verdict`, through
+// `evaluate_concept_id_to_bool`), and only when it is definitive: a
+// still-dependent argument (a pattern's `cond<C<T>, …>`) and an
+// undecidable one stay as written. The heads are pinned, so the
+// verdict is asked from the global scope. Any TemplateArgList is
+// folded, an owned one or a bare holder (the pick's argument copies,
+// `evaluate_arg_copies`); answers whether `n` is a list that changed.
+bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
+    bool list_changed = false;
+    for (auto& c : n.children) {
+        if (c && fold_concept_id_template_args_rec(*c, st)) list_changed = true;
+    }
+    // An integral parameter reads `true` / `false` as `1` / `0` (#2058).
+    if (n.kind == NodeKind::TemplateId && list_changed) {
+        normalize_fixed_nttp_args(st.target_info(), n);
+    }
+    if (n.kind != NodeKind::TemplateArgList) return false;
+    bool changed = false;
+    for (auto& a : n.children) {
+        if (!a) continue;
+        if (NodePtr v = fold_concept_id_argument(*a, st)) {
+            a = std::move(v);
+            changed = true;
+        }
+    }
+    return changed;
+}
+void fold_concept_id_template_args(Node& n, SymbolTable& st) {
+    fold_concept_id_template_args_rec(n, st);
+}
+}  // namespace
+
+NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st) {
+    if (!is_concept_id_expression(arg) || tree_has_dependent_name_ref(arg)) {
+        return nullptr;
+    }
+    bool value = false;
+    if (!constraint_condition_verdict(arg, st, &st.root(), value)) return nullptr;
+    return make_bool_lit(value, arg);
+}
+
+namespace {
 
 void collect_subtree(const Node& n, std::unordered_set<const Node*>& out) {
     out.insert(&n);

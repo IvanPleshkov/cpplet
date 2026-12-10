@@ -304,7 +304,17 @@ void fold_template_arg_constants(Node& root, const target::TargetInfo& ti);
 // no instance was filed, and the use named the primary's member class.
 // A still-dependent operand (a template parameter, a member written in
 // one) answers unknown, so a pattern never folds.
+// It also folds a template argument that is a CONCEPT-ID expression
+// (`cond<Addable<L>, Y, N>`, `!C<int>`, `C<X> && D<Y>`) to the bool it
+// denotes, when the verdict is definitive (`fold_concept_id_argument`).
 void fold_template_arg_constants(Node& root, SymbolTable& st);
+
+// The value of one template argument that is a concept-id expression —
+// concept-ids under `!` / `&&` / `||` / parentheses, every head pinned to
+// a concept — as a BoolLit; null for any other shape, a dependent
+// argument, or an undecided verdict. The verdict is the one `if
+// constexpr` folding and the IR lowering use (`evaluate_concept_id_to_bool`).
+NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st);
 
 // Diagnose proven volatile reads in concrete value template arguments before
 // variable-template folding can replace the enclosing expression.
