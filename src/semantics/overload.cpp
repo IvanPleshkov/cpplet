@@ -3924,6 +3924,44 @@ const char* reason_name(Reason r) {
 
 namespace {
 
+// Is a parameter type a REFERENCE once its aliases are read — `XRR` with
+// `using XRR = X&&`, `const LR` over `using LR = B&` (a cv applied to a
+// reference through an alias is dropped, [dcl.ref]/1) — and is it an
+// rvalue reference after [dcl.ref]/6 collapsing (`using R2 = LR&&` is an
+// lvalue reference)? Hops only what `alias_target_type` reads, a cv
+// wrapper and a reference's referent; anything else ends the walk, and a
+// type that never reaches a ReferenceType answers "not a reference".
+struct AliasedRefShape {
+    bool is_ref = false;
+    bool is_rvalue = false;
+};
+AliasedRefShape aliased_reference_shape(const Node& t, SymbolTable& st,
+                                        const Scope* scope) {
+    AliasedRefShape s;
+    bool all_rvalue = true;
+    const Node* cur = &t;
+    for (int hop = 0; cur && hop < 16; ++hop) {
+        if (cur->kind == NodeKind::QualifiedType) {
+            cur = cur->children.empty() ? nullptr : cur->children[0].get();
+            continue;
+        }
+        if (cur->kind == NodeKind::ReferenceType) {
+            s.is_ref = true;
+            all_rvalue = all_rvalue && cur->punct_id == PunctuatorId::LogicalAnd;
+            cur = cur->children.empty() ? nullptr : cur->children[0].get();
+            continue;
+        }
+        if (cur->kind != NodeKind::NameRef && cur->kind != NodeKind::QualifiedName) {
+            break;
+        }
+        const Node* next = alias_target_type(*cur, st, scope);
+        if (!next || next == cur) break;
+        cur = next;
+    }
+    s.is_rvalue = s.is_ref && all_rvalue;
+    return s;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
@@ -3957,10 +3995,17 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // pairs that already fell through to the branch below (a plain
     // `int x` against `T&&`) were decided there before this guard
     // existed, so their ranks are unchanged.
+    // The same pair with the `&&` spelled through an alias (`using XRR =
+    // X&&; f(XRR)`, a named `XRR x` argument): identical spellings again,
+    // and again not a binding.
     const bool rvalue_ref_param_vs_lvalue_arg =
         arg_is_lvalue
-        && param_type.kind == NodeKind::ReferenceType
-        && param_type.punct_id == PunctuatorId::LogicalAnd;
+        && ((param_type.kind == NodeKind::ReferenceType
+             && param_type.punct_id == PunctuatorId::LogicalAnd)
+            || ((param_type.kind == NodeKind::NameRef
+                 || param_type.kind == NodeKind::QualifiedName)
+                && aliased_reference_shape(param_type, st,
+                       param_scope ? param_scope : scope).is_rvalue));
     if (!rvalue_ref_param_vs_lvalue_arg) {
         // #1454 — structural equality is not type identity when the
         // two spellings pin to different classes (same leaf name, two
@@ -4092,6 +4137,19 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                                           param_scope, allow_udc, arg_cat);
                 --peel_depth;
                 if (r != kRankIncompat) return r;
+                // A parameter whose alias names a REFERENCE (`using XRR =
+                // X&&`, `using CR = const B&`) is decided by the
+                // reference binding alone ([dcl.init.ref]/5), as the
+                // written `X&&` is: the arms below compare the two NAMES
+                // and read through the alias to its class, reference and
+                // all, so the `X&&` that refused the lvalue `X` above
+                // came back kRankExact there (`int f(XRR)` beat
+                // `f(const X&)` for `X a; f(a)`, and `X& operator=(XRR)`
+                // took `b = a`).
+                if (aliased_reference_shape(*peeled_p, st,
+                        param_scope ? param_scope : scope).is_ref) {
+                    return r;
+                }
             }
         }
         // Same peel, but fed the cv-STRIPPED node. `alias_target_type`

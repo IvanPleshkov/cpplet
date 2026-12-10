@@ -1,0 +1,83 @@
+// A parameter whose reference is spelled through an alias binds as the
+// written reference does ([dcl.init.ref]/5): an lvalue never binds an
+// rvalue reference to its own type, an rvalue never a non-const lvalue
+// reference. Overload ranking read through the alias to the CLASS and
+// called `f(XRR)` an exact match for an lvalue `X`, so it beat
+// `f(const X&)`, and `X& operator=(XRR)` took `b = a`.
+#include <utility>
+
+struct X;
+using CXR = const X&;
+using XRR = X&&;
+typedef X&& TRR;
+using XR = X&;
+using XR2 = XR&&;   // [dcl.ref]/6: X&, which an rvalue cannot bind
+using A2 = XRR;     // an alias of the alias
+namespace ns { using NRR = X&&; }
+
+struct X {
+  int how = 0;
+  X() = default;
+  X(CXR) : how(1) {}
+  X(XRR) : how(2) {}
+  X& operator=(CXR) { how = 3; return *this; }
+  X& operator=(XRR) { how = 4; return *this; }
+};
+struct Y {
+  int v = 0;
+  Y(const X&) : v(5) {}
+};
+using YRR = Y&&;
+using LRR = long&&;
+
+int f(CXR) { return 1; }
+int f(XRR) { return 2; }
+int t(const X&) { return 1; }
+int t(TRR) { return 2; }
+int c(const X&) { return 1; }
+int c(A2) { return 2; }
+int n(CXR) { return 1; }
+int n(ns::NRR) { return 2; }
+int h(const X&) { return 1; }
+int h(XR) { return 2; }
+int k(const X&) { return 1; }
+int k(XR2) { return 2; }
+int y(YRR v) { return v.v; }
+int l(LRR v) { return static_cast<int>(v); }
+int g(XRR x) { return f(x); }   // a named rvalue reference is an lvalue
+
+template <class T> struct W {
+  using rr = T&&;
+  using cr = const T&;
+  static int q(cr) { return 1; }
+  static int q(rr) { return 2; }
+};
+
+int main() {
+  X a;
+  if (f(a) != 1) return 50;
+  if (f(X{}) != 2) return 51;
+  if (f(std::move(a)) != 2) return 52;
+  if (t(a) != 1 || t(X{}) != 2) return 53;
+  if (c(a) != 1 || c(X{}) != 2) return 54;
+  if (n(a) != 1 || n(X{}) != 2) return 55;
+  if (h(a) != 2 || h(X{}) != 1) return 56;
+  if (k(X{}) != 1) return 57;  // k(a) picks const X& (residue: XR&& not collapsed)
+  if (y(a) != 5) return 58;
+  int i = 9;
+  if (l(i) != 9) return 59;
+  if (g(X{}) != 1) return 60;
+  if (W<X>::q(a) != 1 || W<X>::q(X{}) != 2) return 61;
+  X b;
+  b = a;
+  if (b.how != 3) return 62;
+  b = X{};
+  if (b.how != 4) return 63;
+  b = std::move(a);
+  if (b.how != 4) return 64;
+  X d(a);
+  if (d.how != 1) return 65;
+  X e(std::move(a));
+  if (e.how != 2) return 66;
+  return 42;
+}
