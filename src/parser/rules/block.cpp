@@ -82,6 +82,19 @@ public:
                     continue;  // virtual-base keyword in raw base-spec
                 } else if (x->keyword_id == KeywordId::Alignas) {
                     continue;  // `class alignas(N) Foo { … }`
+                } else if (x->keyword_id == KeywordId::Template) {
+                    // #2920 — the `template` disambiguator of a base
+                    // named through a member template of a dependent
+                    // class, `: Outer<T>::template AI<T>`
+                    // ([temp.names]/5). Transparent only right after a
+                    // raw `::`, so a template HEAD (`template<…>
+                    // struct S {`) still ends the scan as before.
+                    const std::size_t before = index_alive_offset(p, scan, -1);
+                    if (before != static_cast<std::size_t>(-1)
+                        && is_punct(peek(p, before),
+                                    PunctuatorId::ScopeResolution)) {
+                        continue;
+                    }
                 }
                 break;
             }

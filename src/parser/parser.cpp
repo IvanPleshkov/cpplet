@@ -98,6 +98,17 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
                 || x->keyword_id == KeywordId::Alignas) {
                 continue;
             }
+            // #2920 — the `template` disambiguator of a base named
+            // through a member template, `: Outer<T>::template AI<T>`
+            // ([temp.names]/5): transparent only right after a `::`,
+            // so a template head still ends the walk.
+            if (x->keyword_id == KeywordId::Template && scan > 0
+                && siblings[scan - 1]
+                && siblings[scan - 1]->kind == NodeKind::TokenPunct
+                && siblings[scan - 1]->punct_id
+                       == PunctuatorId::ScopeResolution) {
+                continue;
+            }
             break;
         }
         if (x->kind == NodeKind::TokenId

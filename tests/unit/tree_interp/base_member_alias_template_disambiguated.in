@@ -1,0 +1,46 @@
+// #2920 — a base named through a member alias TEMPLATE of a class
+// template, `Outer<T>::template AI<T>` ([class.derived.general]/1,
+// [temp.names]/5): the class head folds (the `template` disambiguator
+// after `::` used to end the class-head walk, so `{ }` was a Block and
+// `B4` was never declared) and the base is `NC<int>`. Also through a
+// namespace-qualified owner, in a non-template class, beside other
+// bases and with an access specifier; a template head before a class
+// head is unchanged.
+template <class T> struct NC { int k = 7; int get() const { return k; } };
+template <class T> struct Outer { template <class U> using AI = NC<U>; };
+namespace ns {
+template <class T> struct Out2 { template <class U> using AI = NC<U>; };
+}
+template <class T> struct B4 : Outer<T>::template AI<T> { int own = 5; };
+template <class T> struct B5 : public Outer<T>::template AI<long>, Outer<T> {
+    int z = 1;
+};
+struct E { int e = 2; };
+template <class T> struct B6 : E, Outer<T>::template AI<T> { };
+template <class T> class B7 : public ns::Out2<T>::template AI<T> {
+public:
+    int m = 9;
+};
+struct B8 : Outer<int>::template AI<char> { int n = 6; };
+template <class T> struct Plain { T v{}; };
+int main() {
+    B4<int> b;
+    if (b.k != 7) return 50;
+    if (b.own != 5) return 51;
+    if (b.get() != 7) return 52;
+    B5<char> c;
+    if (c.k != 7 || c.z != 1) return 53;
+    B6<int> d;
+    if (d.e != 2 || d.k != 7) return 54;
+    NC<int>& r = b;
+    if (r.k != 7) return 55;
+    Plain<int> p;
+    if (p.v != 0) return 56;
+    B7<int> e;
+    if (e.k != 7 || e.m != 9) return 57;
+    B8 f;
+    if (f.k != 7 || f.n != 6) return 58;
+    NC<char>& rf = f;
+    if (rf.get() != 7) return 59;
+    return 42;
+}
