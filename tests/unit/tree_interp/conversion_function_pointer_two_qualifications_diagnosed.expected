@@ -1,0 +1,1 @@
+<unknown>:17:5: error: ambiguous conversion from 'H' to a scalar type: more than one conversion function is equally good ([over.match.best])

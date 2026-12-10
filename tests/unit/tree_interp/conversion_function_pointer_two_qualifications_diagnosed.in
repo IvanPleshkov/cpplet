@@ -1,0 +1,19 @@
+// [over.match.best]/2.2, [over.ics.rank]/3.2 — `operator int*()` and
+// `operator const int*()` both reach `const volatile int*` by a
+// qualification conversion and yield the same type, so neither second
+// standard conversion sequence is better: the initialisation is
+// AMBIGUOUS (g++: "conversion from 'H' to 'const volatile int*' is
+// ambiguous"; clang rejects it too). The IR type carries no pointee cv,
+// so both used to rank exact and the first declared was taken. Never a
+// pick: the golden is the diagnostic, the program never runs.
+int g = 7;
+const int gc = 9;
+struct H {
+    operator int*() { return &g; }
+    operator const int*() { return &gc; }
+};
+int main() {
+    H h;
+    const volatile int* a = h;
+    return *a == 9 ? 42 : 50;
+}

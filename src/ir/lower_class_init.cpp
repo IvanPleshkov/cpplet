@@ -3527,21 +3527,33 @@ bool Lowerer::same_declared_scalar(const Node& a, const Node& b) {
     return ea && ea == enum_named_by(b);
 }
 
-bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out) {
+bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out,
+                                  bool* identical_only) {
     out.clear();
+    if (identical_only) *identical_only = false;
     // The declared type down to the pointer: a declaration's type child,
     // a reference, the pointer's OWN cv (top-level: no part of what it
     // points to), parentheses and pinned alias names.
+    bool lvalue_ref = false;
+    bool top_const = false;
     for (int hop = 0; n && n->kind != NodeKind::PointerType; ++hop) {
         if (hop >= 16) return false;
         switch (n->kind) {
+            case NodeKind::ReferenceType:
+                // The reference's form and the cv of what it refers to
+                // (a cv written before it qualifies the reference
+                // itself, which [dcl.ref]/1 ignores).
+                lvalue_ref = n->punct_id != PunctuatorId::LogicalAnd;
+                top_const = false;
+                n = n->children.empty() ? nullptr : n->children[0].get();
+                continue;
             case NodeKind::VarDecl:
             case NodeKind::ParamDecl:
-            case NodeKind::ReferenceType:
             case NodeKind::ParenExpr:
                 n = n->children.empty() ? nullptr : n->children[0].get();
                 continue;
             case NodeKind::QualifiedType:
+                if (n->keyword_id == KeywordId::Const) top_const = true;
                 n = n->children.empty() ? nullptr : n->children.back().get();
                 continue;
             case NodeKind::NameRef:
@@ -3615,7 +3627,10 @@ bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out) {
         out.push_back(cv);
         n = p;
     }
-    if (n->kind == NodeKind::BuiltinType) return true;
+    if (n->kind == NodeKind::BuiltinType) {
+        if (identical_only) *identical_only = lvalue_ref && !top_const;
+        return true;
+    }
     if (n->kind != NodeKind::NameRef && n->kind != NodeKind::QualifiedName) {
         return false;
     }
@@ -3625,8 +3640,29 @@ bool Lowerer::declared_pointer_cv(const Node* n, std::vector<unsigned>& out) {
         d = n->children.back()->resolved_decl;
     }
     const Node* ad = d ? d->ast_node : nullptr;
-    return ad && (ad->kind == NodeKind::ClassDecl
-                  || ad->kind == NodeKind::EnumDecl);
+    if (!ad || (ad->kind != NodeKind::ClassDecl
+                && ad->kind != NodeKind::EnumDecl)) {
+        return false;
+    }
+    if (identical_only) *identical_only = lvalue_ref && !top_const;
+    return true;
+}
+
+int Lowerer::pointer_qualification_verdict(const std::vector<unsigned>& from,
+                                           const std::vector<unsigned>& to) {
+    if (from.size() != to.size()) return -2;
+    if (from == to) return 0;
+    // [conv.qual]/3: level j may gain cv only (never lose one), and a
+    // level that gains one needs `const` at every level above it in
+    // `to` (the pointer's own top level excluded — index 0 is the cv
+    // of what the outermost pointer points to).
+    bool above_all_const = true;
+    for (std::size_t i = 0; i < from.size(); ++i) {
+        if (from[i] & ~to[i]) return -1;
+        if (from[i] != to[i] && !above_all_const) return -1;
+        if (!(to[i] & 1u)) above_all_const = false;
+    }
+    return 1;
 }
 
 bool Lowerer::conversion_yields_exactly(const Function* m,

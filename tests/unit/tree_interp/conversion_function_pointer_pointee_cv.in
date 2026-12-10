@@ -6,6 +6,12 @@
 // ([dcl.init.ref]/5.1.2 — `int*` is not reference-compatible with
 // `const int*`; [over.match.best]/2.2 — identity beats a qualification
 // conversion for `const int* p = v;`).
+// A function whose pointee cv cannot reach the destination's is no
+// candidate at all ([conv.qual]: `volatile int*` to `const int*` drops
+// `volatile`), one that reaches it by a qualification conversion ranks
+// below the identity, and an `explicit` one is a candidate for
+// direct-initialisation through a qualification conversion
+// ([over.match.conv]/1.1).
 int arr[4] = {10, 20, 30, 40};
 struct P { int x; };
 P pa{1}, pb{2};
@@ -38,6 +44,35 @@ struct F {
     operator int*&() { return p; }
     operator const int*&() { return cp; }
 };
+int g = 7;
+volatile int gv = 8;
+const int gc = 9;
+volatile P pv{3};
+struct HV {
+    operator volatile int*() { return &gv; }
+    operator int*() { return &g; }
+};
+struct HV2 {
+    operator int*() { return &g; }
+    operator volatile int*() { return &gv; }
+};
+struct HCV {
+    operator volatile int*() { return &gv; }
+    operator const int*() { return &gc; }
+};
+struct HCP {
+    operator int*() { return &g; }
+    operator const int*() { return &gc; }
+};
+struct PV {
+    operator P*() { return &pa; }
+    operator volatile P*() { return &pv; }
+};
+struct E {
+    explicit operator int*() { return &g; }
+};
+int take(const int* p) { return *p; }
+int takev(volatile int* p) { return *p; }
 int pick_ref(int*& r) { return *r; }
 int pick_cref(const int*& r) { return *r; }
 int main() {
@@ -71,5 +106,39 @@ int main() {
     if (pick_ref(h) != 40) return 60;
     if (pick_cref(h) != 10) return 61;
     if (pick_ref(f) != 40) return 62;
+    // Only a qualification conversion that adds cv is viable.
+    HV hv;
+    const int* a1 = hv;
+    if (*a1 != 7) return 63;
+    if (take(hv) != 7) return 64;
+    if (takev(hv) != 8) return 65;
+    HV2 hv2;
+    const int* a2 = hv2;
+    if (*a2 != 7) return 66;
+    if (take(hv2) != 7) return 67;
+    HCV hcv;
+    const int* a3 = hcv;
+    if (*a3 != 9) return 68;
+    volatile int* a4 = hcv;
+    if (*a4 != 8) return 69;
+    HCP hcp;
+    volatile int* a5 = hcp;
+    if (*a5 != 7) return 70;
+    PV pvh;
+    const P* a6 = pvh;
+    if (a6->x != 1) return 71;
+    // An explicit function, direct-initialisation.
+    E e;
+    const int* a7(e);
+    if (*a7 != 7) return 72;
+    const int* a8 = static_cast<const int*>(e);
+    if (*a8 != 7) return 73;
+    // References binding a temporary, and one that binds none.
+    const int* const& a9 = hcp;
+    if (*a9 != 9) return 74;
+    const int*&& a10 = hcp;
+    if (*a10 != 9) return 75;
+    int* const& a11 = hv;
+    if (*a11 != 7) return 76;
     return 42;
 }

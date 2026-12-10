@@ -2926,7 +2926,23 @@ private:
     // {volatile, const}. False when `n` spells no pointer or a level
     // cannot be read (an alias inside the chain, an unpinned name): IR
     // types carry no cv, so this AST spelling is the only witness of it.
-    static bool declared_pointer_cv(const Node* n, std::vector<unsigned>& out);
+    // `identical_only`, when given, is set when `n` declares an LVALUE
+    // reference to a pointer that is not itself const: such a reference
+    // binds no temporary ([dcl.init.ref]/5.2) and is reference-compatible
+    // only with a pointer of the SAME pointee cv ([dcl.init.ref]/4 —
+    // `int**` to `const int**` is no qualification conversion), so a
+    // qualification conversion cannot reach it.
+    static bool declared_pointer_cv(const Node* n, std::vector<unsigned>& out,
+                                    bool* identical_only = nullptr);
+    // wave-d10 r2 — [conv.qual]/3 between two pointee-cv lists of ONE
+    // pointer shape (`declared_pointer_cv`, outermost level first): 0
+    // when they are the same, 1 when `from` converts to `to` by a
+    // qualification conversion (each level only ADDS cv, and every level
+    // above a changed one is const in `to`), -1 when it does not (a level
+    // drops a qualifier: `volatile int*` to `const int*`; `int**` to
+    // `const int**`), -2 when the lists differ in depth (unknown).
+    static int pointer_qualification_verdict(const std::vector<unsigned>& from,
+                                             const std::vector<unsigned>& to);
     // #2124 r4 — the ParamDecl of parameter `arg_index` of the function
     // TYPE an indirect callee expression has (`fp(s)`, `(*fp)(s)`,
     // `(x.*pm)(s)`, a deduced `F f; f(s)`, `std::invoke`'s forwarded
@@ -5989,13 +6005,23 @@ private:
         // `operator int*&()` lower to ONE IR type, so a function whose
         // declared pointee cv differs from the destination's was ranked
         // exact too and the tie went to the first declared — `int*& hp
-        // = h;` bound the `const int*` one. It needs a qualification
-        // conversion at best ([conv.qual]; for a reference to a
-        // non-const pointer none at all, [dcl.init.ref]/5.1.2), never an
-        // identity: ranked as a conversion, so the exact spelling wins.
+        // = h;` bound the `const int*` one. From the declared spellings
+        // (`pointer_qualification_verdict`), such a function is
+        //   - a QUALIFICATION conversion when its pointee cv converts to
+        //     the destination's ([conv.qual]: `int*` to `const int*`):
+        //     an Exact Match category the identity still beats
+        //     ([over.ics.rank]/3.2.1), and one an `explicit` function may
+        //     take in direct-initialisation ([over.match.conv]/1.1);
+        //   - NOT VIABLE when it does not (`volatile int*` to `const
+        //     int*` drops `volatile`), and for an lvalue reference to a
+        //     non-const pointer whenever the cv differs at all
+        //     ([dcl.init.ref]/4-5: reference-compatible only with the
+        //     same pointee cv, and no temporary).
+        // An unreadable spelling on either side keeps the IR's answer.
         std::vector<unsigned> dst_cv;
+        bool dst_identical_only = false;
         if (dst && dst->kind == TypeKind::Pointer
-            && declared_pointer_cv(dst_decl, dst_cv)) {
+            && declared_pointer_cv(dst_decl, dst_cv, &dst_identical_only)) {
             for (Function* m :
                  callable_select::conversion_functions_in_hierarchy(cls)) {
                 TypePtr yt = m->return_type;
@@ -6007,9 +6033,13 @@ private:
                     continue;
                 }
                 std::vector<unsigned> m_cv;
-                if (declared_pointer_cv(m->ret_type_ast, m_cv)
-                    && m_cv != dst_cv) {
-                    q.not_exact.push_back(m);
+                if (!declared_pointer_cv(m->ret_type_ast, m_cv)) continue;
+                const int verdict = pointer_qualification_verdict(m_cv, dst_cv);
+                if (verdict == 0 || verdict == -2) continue;
+                if (verdict == 1 && !dst_identical_only) {
+                    q.qualification.push_back(m);
+                } else {
+                    q.not_viable.push_back(m);
                 }
             }
         }

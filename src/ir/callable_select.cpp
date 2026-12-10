@@ -1114,6 +1114,10 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
         // `&` one; an lvalue binds no `&&` one. A function declared
         // without a ref-qualifier binds an rvalue too (/5).
         const bool method_volatile = m->ast_back && m->ast_back->is_volatile_method;
+        if (std::find(q.not_viable.begin(), q.not_viable.end(), m)
+            != q.not_viable.end()) {
+            return;
+        }
         if (q.src_const && !m->is_const_method) return;
         if (q.src_volatile && !method_volatile) return;
         if (m->ref_qualifier == RQ::Lvalue && (!m->is_const_method || method_volatile)
@@ -1140,7 +1144,18 @@ ScalarConversionPick pick_scalar_conversion(const ScalarConversionQuery& q) {
                 ? kScalarConvPromotion
                 : kScalarConvConversion;
         }
-        if (m->is_explicit && !(q.allow_explicit && r == kScalarConvExact)) {
+        // wave-d10 r2 — a qualification conversion (`q.qualification`)
+        // after an `explicit` function is a direct-initialisation
+        // candidate too ([over.match.conv]/1.1).
+        bool qualification = false;
+        if (r == kScalarConvExact
+            && std::find(q.qualification.begin(), q.qualification.end(), m)
+                   != q.qualification.end()) {
+            r = kScalarConvPromotion;
+            qualification = true;
+        }
+        if (m->is_explicit
+            && !(q.allow_explicit && (r == kScalarConvExact || qualification))) {
             return;
         }
         ScalarConvCand c;

@@ -545,6 +545,19 @@ struct ScalarConversionQuery {
     // `operator E()` of an `enum E : bool` at `bool`): ranked as a
     // PROMOTION — below the identity, above a conversion.
     std::vector<const Function*> not_exact_promotion;
+    // wave-d10 r2 — a POINTER `dst` whose declared pointee cv the asker
+    // read (IR types carry none). `qualification`: functions yielding
+    // `dst` exactly by IR type whose declared result reaches the
+    // declared destination only by a qualification conversion (`int*`
+    // to `const int*`) — Exact Match category, below the identity
+    // ([over.ics.rank]/3.2.1), ranked as `kScalarConvPromotion` (nothing
+    // promotes to a pointer, so the band is free and sits between the
+    // identity and a pointer conversion), and open to an `explicit`
+    // function in direct-initialisation ([over.match.conv]/1.1).
+    // `not_viable`: functions whose declared result cannot reach it at
+    // all (`volatile int*` to `const int*`) — no candidate.
+    std::vector<const Function*> qualification;
+    std::vector<const Function*> not_viable;
 };
 int second_standard_conversion_rank(const ::target::TargetInfo& ti,
                                     const TypePtr& from, const TypePtr& to);
