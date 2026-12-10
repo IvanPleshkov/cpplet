@@ -1,6 +1,7 @@
 #include "parser/rules/all.h"
 #include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
+#include "parser/rules/intrinsic_names.h"
 
 using namespace rules;
 
@@ -107,6 +108,21 @@ public:
                 && peek(p, i, -1)
                 && peek(p, i, -1)->kind == NodeKind::ParenGroup) {
                 return {};
+            }
+            // #2873 — `const __underlying_type(S)`: the NameRef is an
+            // intrinsic's callee, not a type name. Wrapping it now
+            // strands its call paren, which `func-type-template-arg`
+            // then read as a function type's parameter list. Defer until
+            // `func-call` / `underlying-type-intrinsic` have turned the
+            // call into the type-shaped node this rule then qualifies.
+            if (b->kind == NodeKind::NameRef
+                && is_intrinsic_callee_name(b->text)) {
+                const Node* call_paren = peek(p, i, 2);
+                if (call_paren
+                    && (call_paren->kind == NodeKind::ParenGroup
+                        || call_paren->kind == NodeKind::ParenExpr)) {
+                    return {};
+                }
             }
             // Guard against ordering issue with multi-component
             // qualified names: `const std::vector<T>` needs

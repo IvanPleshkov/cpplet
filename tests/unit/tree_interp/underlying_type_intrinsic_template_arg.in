@@ -1,0 +1,38 @@
+// #2873 — `__underlying_type(S)` written as a template argument names
+// the type the intrinsic yields, in every argument position and under
+// a cv-qualifier; it is never the function type "taking an `S`,
+// returning `__underlying_type`".
+template <class D, class X> struct sz { static constexpr int value = sizeof(X); };
+template <class X> struct sz1 { static constexpr int value = sizeof(X); };
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class X> struct is_const_t { static constexpr bool value = false; };
+template <class X> struct is_const_t<const X> { static constexpr bool value = true; };
+
+template <class S> struct nar {
+    static constexpr int value = sz<int, __underlying_type(S)>::value;
+    static constexpr bool holds = !same<int, __underlying_type(S)>::value;
+    static constexpr int cv = sz1<const __underlying_type(S)>::value;
+    static constexpr bool is_c = is_const_t<const __underlying_type(S)>::value;
+};
+
+template <class S> int fsz() { return sz1<const __underlying_type(S)>::value; }
+template <class S> int fsz2() { return sz<int, __underlying_type(S)>::value; }
+
+enum Color : long long { red = 3 };
+enum Small : unsigned char { s0 };
+enum Ie : int { i0 };
+
+int main() {
+    if (nar<Color>::value != 8) return 50;
+    if (!nar<Color>::holds) return 51;
+    if (nar<Color>::cv != 8) return 52;
+    if (!nar<Color>::is_c) return 53;
+    if (nar<Small>::value != 1 || nar<Small>::cv != 1) return 54;
+    if (nar<Ie>::holds) return 55;
+    if (fsz<Color>() != 8 || fsz<Small>() != 1) return 56;
+    if (fsz2<Color>() != 8) return 57;
+    if (!same<__underlying_type(Small), unsigned char>::value) return 58;
+    if (sz<int, __underlying_type(Color)>::value != 8) return 59;
+    return 42;
+}

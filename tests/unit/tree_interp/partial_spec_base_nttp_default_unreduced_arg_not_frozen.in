@@ -1,11 +1,13 @@
 // G1 r2 — the omitted non-type default of a base-specifier is folded at
 // request time ONLY when every other argument of the request is already
-// reduced. Here the earlier argument `const __underlying_type(S)` stays
-// unreduced under the cv-qualifier (a separate gap), so folding the
-// default `tr<S>::v` now would read `tr`'s PRIMARY and freeze the wrong
-// value 1 into the key (`Q<Color>::k` == 1, exit 50). The right answer
-// is 20 (clang: exit 42); until the cv-qualified `__underlying_type` is
-// reduced, the only acceptable outcome is this LOUD refusal — never 50.
+// reduced. Here the earlier argument is `const __underlying_type(S)`:
+// folding the default `tr<S>::v` before it is reduced would read `tr`'s
+// PRIMARY and freeze the wrong value 1 into the key (`Q<Color>::k` == 1,
+// exit 50). The right answer is 20 (clang / g++: exit 42). Until #2873
+// the cv-qualified intrinsic parsed as a FUNCTION type and was never
+// reduced, and this test pinned the LOUD refusal that left; now it is
+// reduced and the default folds against the partial specialisation.
+// Never 50.
 enum Color { red };
 template<class T> struct tr { static constexpr int v = 1; };
 template<class T> struct tr<const T> { static constexpr int v = 20; };

@@ -2,29 +2,13 @@
 
 #include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
+#include "parser/rules/intrinsic_names.h"
 
 #include <cassert>
 
 using namespace rules;
 
 namespace {
-
-// A compiler intrinsic (`__is_*` / `__has_*` / `__builtin_*` /
-// `__reference_*` / `__underlying_type` / `__make_integer_seq` /
-// `__enum_values_fit` / `__variant_fun_index`) takes
-// TYPE arguments in a call silhouette. That shape is unreachable for a
-// user-written call, so it is the one place where a pure type-id may
-// sit in an argument slot.
-inline bool is_intrinsic_callee_name(std::string_view s) {
-    auto has_prefix = [s](std::string_view p) {
-        return s.size() > p.size() && s.compare(0, p.size(), p) == 0;
-    };
-    return has_prefix("__is_") || has_prefix("__has_")
-        || has_prefix("__builtin_") || has_prefix("__reference_")
-        || s == "__underlying_type" || s == "__make_integer_seq"
-        || s == "__type_pack_element" || s == "__enum_values_fit"
-        || s == "__variant_fun_index";
-}
 
 // Wave d08 — the callee of a call written with a QUALIFIED operator-
 // function-id: `B::operator=(o)`, `N::operator+(a, b)`,
@@ -492,7 +476,14 @@ public:
         // #2646 (the splitter re-emits `int` in front of what it
         // thinks is the next declarator and finds a CallExpr there).
         // The walk and its one-sided rules: rule_helpers.h.
-        if (comma_continues_declaration(p, i)) return {};
+        // #2873 — an intrinsic's name is never a declarator. The walk
+        // crosses a still-unfolded `<`, so in `static constexpr int v =
+        // sz<int, __underlying_type(S)>::value;` it read the template
+        // argument's `,` as the declaration's, the call was left
+        // unfolded, and `func-type-template-arg` made it a FunctionType.
+        if (comma_continues_declaration(p, i)
+            && !(callee->kind == NodeKind::NameRef
+                 && is_intrinsic_callee_name(callee->text))) return {};
         if (!tail) return {};
         // #2733 — the FIRST declarator of the same list when the
         // declaration's type is a bare name: `T (*p)() = one, x = 2;`

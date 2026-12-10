@@ -2,6 +2,7 @@
 
 #include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
+#include "parser/rules/intrinsic_names.h"
 
 #include <vector>
 
@@ -2129,6 +2130,19 @@ public:
         const Node* term = term_index < p.children.size() ? p.children[term_index].get() : nullptr;
         if (!t || !is_type_kind(t->kind)) return {};
         if (!pg) return {};
+        // #2873 — an intrinsic's call silhouette is a CALL in every
+        // argument position, cv-qualified or not:
+        // `sz<int, __underlying_type(S)>` / `sz<const
+        // __underlying_type(S)>` name the type the intrinsic yields,
+        // never "function taking an `S` returning `__underlying_type`".
+        {
+            const Node* head = t;
+            if (head->kind == NodeKind::QualifiedType
+                && !head->children.empty())
+                head = head->children.back().get();
+            if (head && head->kind == NodeKind::NameRef
+                && is_intrinsic_callee_name(head->text)) return {};
+        }
         // `(Args..., ...)` may have been folded as a comma fold before
         // its enclosing type-id is known. A pack expansion followed by
         // an ellipsis is a parameter pack plus C varargs here.
