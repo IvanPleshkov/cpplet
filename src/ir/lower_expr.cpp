@@ -333,6 +333,65 @@ void Lowerer::convert_class_conditional_arms(const Node& n,
                                      &src_ast);
 }
 
+// #3008 — is the operand of a cast to a base class PROVABLY an lvalue?
+// Only such an operand is direct-initialised through the base's
+// constructors (the cast arm in `lower_expr`); anything else keeps the
+// restamp, which is the safe side. `is_lvalue_expr_shape` under
+// `ObjectLValue` is NECESSARY: it proves `.` only through an lvalue
+// object. It is not sufficient, because it reads every built-in
+// subscript as an lvalue, and `std::move(s).arr[0]` / `mks().arr[1]` are
+// xvalues ([expr.sub]/2: an array xvalue or prvalue operand gives an
+// xvalue). So the shapes it recurses through are re-walked here: a
+// built-in `E1[E2]` is proven when its pointer operand is a pointer (an
+// lvalue whatever the pointer's own category) or its ARRAY operand is
+// itself proven; an operand whose type this cannot name proves nothing.
+// A user-defined operator was answered by its return type and stands.
+// Kept local: value_category.h's subscript arm is #2913's to change.
+bool Lowerer::cast_operand_proven_lvalue(const Node& e) {
+    using value_category::MemberProof;
+    if (!value_category::is_lvalue_expr_shape(e, MemberProof::ObjectLValue))
+        return false;
+    if (value_category::operator_call_result_category(e)
+        != value_category::OpCallCategory::Builtin) {
+        return true;
+    }
+    switch (e.kind) {
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && e.children[0]
+                && cast_operand_proven_lvalue(*e.children[0]);
+        case NodeKind::MemberAccess:
+            if (e.punct_id != PunctuatorId::Dot) return true;   // `->`
+            return e.children.size() >= 2 && e.children[0]
+                && cast_operand_proven_lvalue(*e.children[0]);
+        case NodeKind::TernaryExpr:
+            return e.children.size() >= 3 && e.children[1] && e.children[2]
+                && cast_operand_proven_lvalue(*e.children[1])
+                && cast_operand_proven_lvalue(*e.children[2]);
+        case NodeKind::CommaExpr:
+            return !e.children.empty() && e.children.back()
+                && cast_operand_proven_lvalue(*e.children.back());
+        case NodeKind::SubscriptExpr:
+            // Either operand may be the array / pointer one (`1[xs]`,
+            // #612), so both are probed; the index is never either.
+            for (std::size_t i = 0; i < 2 && i < e.children.size(); ++i) {
+                if (!e.children[i]) continue;
+                TypePtr t = ast_named_expr_type(*e.children[i]);
+                if (!t) {   // an element of a multi-dimensional array
+                    if (const Node* ty = ast_expr_type_node(*e.children[i]))
+                        t = lower_type(*ty);
+                }
+                if (t && t->kind == TypeKind::Reference) t = t->pointee;
+                if (!t) continue;
+                if (t->kind == TypeKind::Pointer) return true;
+                if (t->kind == TypeKind::Array)
+                    return cast_operand_proven_lvalue(*e.children[i]);
+            }
+            return false;
+        default:
+            return true;
+    }
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
     // #2194 — stop before the legacy arrow loops, and use the normal
     // reachability-aware diagnostic funnel for eagerly created bodies.
@@ -907,11 +966,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             //     the one `T(args)` prvalue builder, as the non-class arm
             //     below does. (The `T{a}` funnel does not rank: it copied
             //     a derived rvalue and refused a move-only T.) The
-            //     operand must be PROVEN an lvalue (`ObjectLValue`): the
+            //     operand must be PROVEN an lvalue
+            //     (`cast_operand_proven_lvalue`, above `lower_expr`): the
             //     default `Unknown` proof calls every `.` member access an
             //     lvalue, and `std::move(s).d` / `mks().d` are xvalues
-            //     ([expr.ref]/6.2) — the copy-constructor pick refused
-            //     them for a move-only T. `s.d` and `ps->d` stay proven.
+            //     ([expr.ref]/6.2), as are `std::move(s).arr[0]` /
+            //     `mks().arr[1]` ([expr.sub]/2) — the copy-constructor
+            //     pick refused them for a move-only T. `s.d`, `ps->d`,
+            //     `s.arr[1]` and `p[0]` stay proven.
             //   * A derived RVALUE still takes the restamp: that builder
             //     picks the deleted copy constructor over a defaulted
             //     `T(T&&)` for a derived xvalue (`B(static_cast<D&&>(d))`
@@ -935,9 +997,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (src_t->kind == TypeKind::Struct && src_t->class_def
                     && callable_select::class_is_base_of(
                            target_type->class_def, src_t->class_def)
-                    && value_category::is_lvalue_expr_shape(
-                           *n.children[1],
-                           value_category::MemberProof::ObjectLValue)) {
+                    && cast_operand_proven_lvalue(*n.children[1])) {
                     auto holder = std::make_unique<Node>();
                     holder->kind = NodeKind::ArgList;
                     holder->start_loc = n.children[1]->start_loc;

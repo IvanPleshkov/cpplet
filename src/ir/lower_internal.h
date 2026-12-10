@@ -3612,6 +3612,8 @@ private:
                                                TypePtr to_ir);
     TypePtr ast_named_expr_type(const Node& e);
     const Field* ast_member_field(const Node& e);
+    // #3008 — the cast arm's "provably an lvalue" (lower_expr.cpp).
+    bool cast_operand_proven_lvalue(const Node& e);
 
     // Receiver-const probe for the AST-side. The IR strips cv-
     // qualifiers, so we walk the source-level shape to ask "is this

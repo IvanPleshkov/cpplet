@@ -10,7 +10,10 @@
 // must still compile and run: the first cut of this fix rejected it,
 // and the second did for a member access of an rvalue object
 // (`static_cast<S&&>(s).d`, `mks().d` — xvalues, [expr.ref]/6.2), which
-// it read as an lvalue. `s.d` / `ps->d` are lvalues and copy.
+// it read as an lvalue; the third did for an element of an rvalue
+// array (`static_cast<S&&>(s).arr[0]`, `mks().arr[1]` — xvalues,
+// [expr.sub]/2). `s.d` / `ps->d` / `s.arr[1]` / `ps->arr[0]` and a
+// pointer's `p[0]` are lvalues and copy.
 int cp = 0, mv = 0, bc = 0, dt = 0, ec = 0;
 struct X {
     int v = 0;
@@ -39,9 +42,9 @@ struct MB { int v = 4; MB() {} MB(const MB&) = delete; MB(MB&&) = default;
             int get() const { return v; } };
 struct MD : MB { int extra = 1; };
 MD mkd() { return MD{}; }
-struct MS { MD d; };
+struct MS { MD d; MD arr[2]; MD grid[2][2]; };
 MS mks() { return MS{}; }
-struct SB { D d; };
+struct SB { D d; D arr[2]; D grid[2][2]; };
 
 int main() {
     X n(3);
@@ -90,5 +93,17 @@ int main() {
     SB* psb = &sb;
     bc = 0;
     if (static_cast<B>(sb.d).b != 1 || ((B)psb->d).b != 1 || bc != 2) return 72;
+    MS ms2;
+    if (static_cast<MB>(static_cast<MS&&>(ms2).arr[0]).v != 4) return 73;  // xvalue element
+    if (static_cast<MB>(mks().arr[1]).get() != 4) return 74;  // element of a prvalue
+    D* pd = sb.arr;
+    bc = 0;
+    if (static_cast<B>(sb.arr[1]).b != 1 || ((B)psb->arr[0]).b != 1
+        || static_cast<B>(pd[0]).b != 1 || bc != 3) return 75;  // lvalue elements copy
+    int k = 1;
+    bc = 0;
+    if (static_cast<MB>(static_cast<MS&&>(ms2).grid[1][k]).v != 4
+        || static_cast<B>(sb.grid[k][0]).b != 1 || static_cast<B>(1[sb.arr]).b != 1
+        || bc != 2) return 76;  // 2-D xvalue / 2-D lvalue / swapped lvalue
     return 42;
 }
