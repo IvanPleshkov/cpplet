@@ -257,6 +257,73 @@ const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
     return d ? d->template_decl_node : nullptr;
 }
 
+// `mapping` / `packs` are the arguments the constraint is checked with.
+// A `decltype(x)` whose `x` is a PARAMETER declared with a dependent
+// type (`template<class T> int f(T x) requires Int<decltype(x)>`)
+// denotes that parameter's declared type ([dcl.type.decltype]/1.3) with
+// those arguments for the template's parameters ([temp.constr.constr]/1:
+// constraints are checked after substitution). The reducer answers from
+// the pin — the pattern's parameter, still declared `T` — and refuses,
+// so the concept read `Int<T>`'s fail-open verdict and `f(L{})` took
+// the constrained overload.
+NodePtr param_decltype_through_mapping(const Node& dt,
+                                       const SubstitutionMap& mapping,
+                                       const SubstitutionPackMap& packs,
+                                       SymbolTable& st) {
+    if (mapping.empty() || dt.children.size() != 1 || !dt.children[0]) {
+        return nullptr;
+    }
+    const Node& op = *dt.children[0];   // `decltype((x))` is not this
+    if (op.kind != NodeKind::NameRef || !op.resolved_decl
+        || !op.resolved_decl->ast_node) {
+        return nullptr;
+    }
+    const Node& pd = *op.resolved_decl->ast_node;
+    // Type and name only: no pack, no array / function declarator whose
+    // parameter adjustment ([dcl.fct]/5) the slot does not spell.
+    if (pd.kind != NodeKind::ParamDecl || pd.is_pack
+        || pd.children.size() != 2 || !pd.children[0]
+        || !tree_has_dependent_name_ref(*pd.children[0])) {
+        return nullptr;
+    }
+    SubstitutionResult sub =
+        substitute(*pd.children[0], mapping, packs, st.target_info());
+    if (!sub.ok || !sub.tree || tree_has_dependent_name_ref(*sub.tree)) {
+        return nullptr;
+    }
+    reduce_alias_types_deep(sub.tree, st);
+    return std::move(sub.tree);
+}
+
+// Before the arguments are substituted (substitution does not carry the
+// pin of a name declared inside a template across the boundary, so the
+// parameter is only reachable here): each such `decltype` in a copy of
+// `args` is replaced by its substituted declared type. True when one was.
+bool has_decltype(const Node& n) {
+    if (n.kind == NodeKind::DecltypeExpr) return true;
+    for (const auto& c : n.children) {
+        if (c && has_decltype(*c)) return true;
+    }
+    return false;
+}
+bool replace_param_decltypes(NodePtr& n, const SubstitutionMap& mapping,
+                             const SubstitutionPackMap& packs, SymbolTable& st) {
+    if (!n) return false;
+    if (n->kind == NodeKind::DecltypeExpr) {
+        NodePtr t = param_decltype_through_mapping(*n, mapping, packs, st);
+        if (!t) return false;
+        t->start_loc = n->start_loc;
+        t->end_loc = n->end_loc;
+        n = std::move(t);
+        return true;
+    }
+    bool any = false;
+    for (auto& c : n->children) {
+        if (replace_param_decltypes(c, mapping, packs, st)) any = true;
+    }
+    return any;
+}
+
 // A `decltype(e)` inside a substituted concept argument denotes a TYPE
 // ([dcl.type.decltype]): `Addable<decltype(x)>` for `L x` is
 // `Addable<L>`. Left as written, it reaches the requires-expression's
@@ -368,7 +435,15 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     const Node& params = *td.children[0];
     if (params.kind != NodeKind::TemplateParamList) return false;
 
-    SubstitutionResult sub = substitute(args, outer_mapping, outer_packs, st.target_info());
+    const Node* args_in = &args;
+    NodePtr args_pre;
+    if (!outer_mapping.empty() && has_decltype(args)) {
+        args_pre = deep_copy(args);
+        if (replace_param_decltypes(args_pre, outer_mapping, outer_packs, st)) {
+            args_in = args_pre.get();
+        }
+    }
+    SubstitutionResult sub = substitute(*args_in, outer_mapping, outer_packs, st.target_info());
     if (!sub.ok || !sub.tree) return false;
     // Nested alias spellings survive substitution verbatim
     // (`const remove_reference_t<int&>&`); reduce them so the
