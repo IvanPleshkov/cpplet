@@ -551,6 +551,14 @@ struct TargetMaps {
     std::unordered_map<std::string_view,
                         std::vector<std::pair<std::string, const Node*>>>
         var_template_quals;
+    // EVERY collected variable-template TemplateDecl of a bare name, in
+    // walk order — class-scope members included, which share their
+    // spelling with a namespace-scope template of the same name and so
+    // never reach the first-wins lists above (#3024). Only the pin
+    // match of `pick_var_template` reads it: a pin names one entity,
+    // so no tie-break by spelling is needed.
+    std::unordered_map<std::string_view, std::vector<const Node*>>
+        var_templates_all;
     std::unordered_map<std::string_view, const Node*> value_alias_classes;
     // Class templates with a `using type = X;` member — picked up by the
     // `Cls<args>::type` fold sibling to `value_alias_classes`.
@@ -943,6 +951,7 @@ void collect_templates(const Node& n, TargetMaps& out,
                     if (q.first == qual) { seen = true; break; }
                 }
                 if (!seen) quals.emplace_back(std::move(qual), &n);
+                out.var_templates_all[nm].push_back(&n);
                 if (out.var_templates.find(nm) == out.var_templates.end()) {
                     out.var_templates[nm] = &n;
                 }
@@ -1666,19 +1675,24 @@ const Node* pick_var_template(const Node& tid, std::string_view nm,
     // read `a::vt`'s initialiser whenever `a` came first, and the
     // spelling ladder below cannot see a using-declaration at all.
     // Matched as one entity (`primary_for_template_decl`), so a pin on
-    // a redeclaration meets its primary.
+    // a redeclaration meets its primary. Searched over EVERY collected
+    // declaration of the name (#3024): a class's static member template
+    // `S::vt` shares the spelling `vt` with a namespace-scope `vt` and
+    // with another class's member, so the first-wins spelling list held
+    // only the first of them and `vt<2>` in `S::m()` (or `S::vt<3>`)
+    // folded the namespace-scope initialiser.
     if (const Declaration* pinned = pinned_template_decl(tid);
         pinned && maps.st) {
         const Declaration* want =
             maps.st->primary_for_template_decl(pinned->template_decl_node);
         if (!want) want = pinned;
-        if (auto qit = maps.var_template_quals.find(nm);
-            qit != maps.var_template_quals.end()) {
-            for (const auto& q : qit->second) {
-                if (q.second == pinned->template_decl_node
-                    || maps.st->primary_for_template_decl(q.second) == want) {
-                    return q.second;
-                }
+        if (auto ait = maps.var_templates_all.find(nm);
+            ait != maps.var_templates_all.end()) {
+            for (const Node* td : ait->second) {
+                if (td == pinned->template_decl_node) return td;
+            }
+            for (const Node* td : ait->second) {
+                if (maps.st->primary_for_template_decl(td) == want) return td;
             }
         }
     }

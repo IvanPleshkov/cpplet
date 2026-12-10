@@ -1,0 +1,42 @@
+// #3024: a static member variable template folds through ITS OWN
+// declaration, not a same-named namespace-scope variable template nor
+// another class's member of that name (all of them spell `vt`).
+template<int N> constexpr int vt = N + 1;
+template<class T> constexpr int pv = 1;
+template<class T> constexpr int pv<T*> = 2;
+struct S { template<int N> static constexpr int vt = N * 5; static int m() { return vt<2>; } };
+struct U { template<int N> static constexpr int vt = N * 7; int m() const { return vt<2>; } };
+struct Base { template<int N> static constexpr int vt = N * 11; };
+struct D : Base { static int m() { return vt<2>; } };
+struct E : Base { using Base::vt; static int m() { return vt<3>; } };
+struct P {
+    template<class T> static constexpr int pv = 10;
+    static int m() { return pv<int> + pv<int*>; }
+};
+namespace q { template<int N> constexpr int vt = N * 13; int f() { return vt<1>; } }
+struct Late { template<int N> static constexpr int lt = N * 17; static int m() { return lt<1>; } };
+template<int N> constexpr int lt = N - 1;
+int g() { return vt<2>; }
+int main() {
+    if (g() != 3) return 50;
+    if (S::m() != 10) return 51;
+    if (S::vt<3> != 15) return 52;
+    if (::vt<3> != 4) return 53;
+    if (U{}.m() != 14) return 54;
+    if (U::vt<1> != 7) return 55;
+    if (D::m() != 22) return 56;
+    if (D::vt<1> != 11) return 57;
+    if (Base::vt<2> != 22) return 58;
+    if (E::m() != 33) return 59;
+    if (P::m() != 20) return 60;
+    if (P::pv<char*> != 10) return 61;
+    if (pv<char> != 1) return 62;
+    if (pv<char*> != 2) return 63;
+    if (q::f() != 13) return 64;
+    if (q::vt<2> != 26) return 65;
+    if (vt<5> != 6) return 66;
+    if (Late::m() != 17) return 67;
+    if (Late::lt<2> != 34) return 68;
+    if (lt<2> != 1) return 69;
+    return 42;
+}
