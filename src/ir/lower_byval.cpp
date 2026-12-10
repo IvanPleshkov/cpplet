@@ -2486,8 +2486,32 @@ Function* Lowerer::pick_copy_or_move_ctor(const IrNode& arg, TypePtr param_t,
         TypePtr dc = derived_probe->kind == TypeKind::Reference
                          ? derived_probe->pointee
                          : derived_probe;
-        Function* dp =
-            pick_constructor(cls, std::vector<TypePtr>{derived_probe});
+        // With the argument's own [dcl.init.ref]/5 veto, as the
+        // direct-initialisation pick has it: the scorer orders two
+        // derived-to-base bindings by the nearer base ([over.ics.rank]
+        // /4.4.4 — `B(const D&)` over `B(const B&)` for a `D2 : D`) only
+        // between PROVEN bindings (`ics_rank_position`), and without a
+        // veto none is proven, so the tie went to the first declared.
+        const Node* arg_ast = &src;
+        for (int hop = 0; arg_ast && hop < 8; ++hop) {
+            const NodeKind k = arg_ast->kind;
+            if ((k == NodeKind::ParenExpr || k == NodeKind::InitList
+                 || k == NodeKind::ReturnStmt || k == NodeKind::CoReturnStmt
+                 || k == NodeKind::ThrowExpr)
+                && arg_ast->children.size() == 1) {
+                arg_ast = arg_ast->children[0].get();
+                continue;
+            }
+            break;
+        }
+        const SemanticBindingVeto veto =
+            binding_veto(std::vector<const Node*>{arg_ast},
+                         std::vector<const IrNode*>{&arg}, cat);
+        Function* dp = callable_select::pick_constructor_by_types(
+            module_->target.info, cls, std::vector<TypePtr>{derived_probe},
+            /*allow_udc=*/false, /*allow_explicit=*/true,
+            /*arg_is_null=*/nullptr, /*arg_brace_elems=*/nullptr,
+            /*arg_is_const=*/nullptr, &veto);
         if (dp && dp != ctor && !dp->is_template_instance
             && !(copy_init && dp->is_explicit) && dp->params.size() > 1
             && dp->params[1] && dp->params[1]->type) {

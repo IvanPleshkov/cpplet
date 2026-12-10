@@ -1,0 +1,84 @@
+// wave-d10 F6 — [over.ics.rank]/4.4.4: of two derived-to-base bindings
+// of the same argument, the one to the NEARER base is better. A `B`
+// initialised from a `D2` (derived from `D`, derived from `B`) selects
+// `B(const D&)` / `B(D&&)` over `B(const B&)` / `B(B&&)` — in
+// copy-initialisation, at a by-value parameter and in a return, as
+// direct-initialisation and every function call already did; a `D3`
+// selects the nearest of three.
+struct D;
+struct D2;
+struct B {
+    int v;
+    B(int x) : v(x) {}
+    B(const B& o) : v(o.v) {}
+    B(B&& o) : v(o.v + 1) {}
+    B(const D&);
+    B(D&&);
+};
+struct D : B { D() : B(1) {} };
+struct D2 : D {};
+B::B(const D&) : v(10) {}
+B::B(D&&) : v(20) {}
+int take(B b) { return b.v; }
+B ret_local() { D2 x; return x; }
+B ret_param(D2 x) { return x; }
+
+struct E2;
+struct E {
+    int v;
+    E(int x) : v(x) {}
+    E(const E& o) : v(o.v) {}
+    E(const E2&);
+};
+struct E1 : E { E1() : E(1) {} };
+struct E2 : E1 {};
+struct E3 : E2 {};
+E::E(const E2&) : v(30) {}
+
+struct TD;
+struct TB {                      // trivially copyable: implicit copy only
+    int v;
+    TB(int x) : v(x) {}
+    TB(const TD&);
+};
+struct TD : TB { TD() : TB(1) {} };
+struct TD2 : TD {};
+TB::TB(const TD&) : v(40) {}
+
+int f(const B&) { return 1; }
+int f(const D&) { return 2; }
+
+int main() {
+    D2 d2;
+    B a = d2;
+    if (a.v != 10) return 50;
+    B b = D2();
+    if (b.v != 20) return 51;
+    B c(d2);
+    if (c.v != 10) return 52;
+    B e{D2()};
+    if (e.v != 20) return 53;
+    if (take(d2) != 10) return 54;
+    if (take(D2()) != 20) return 55;
+    if (ret_local().v != 20) return 56;
+    if (ret_param(D2()).v != 20) return 57;
+    const D2 cd2;
+    B g = cd2;
+    if (g.v != 10) return 58;
+    if (f(d2) != 2) return 59;
+    E3 e3;
+    E h = e3;
+    if (h.v != 30) return 60;
+    E1 e1;
+    E k = e1;                    // an E1: only the copy binds
+    if (k.v != 1) return 61;
+    TD2 td2;
+    TB tb = td2;
+    if (tb.v != 40) return 62;
+    D d;
+    B m = static_cast<B&>(d2);   // static type B: the copy
+    if (m.v != 1) return 63;
+    B n = static_cast<D&>(d2);   // static type D
+    if (n.v != 10) return 64;
+    return 42;
+}
