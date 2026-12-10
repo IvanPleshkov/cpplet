@@ -1,0 +1,51 @@
+// wave-d10 residue (member read in a member initializer): a class
+// template's static constexpr member whose initializer reads ANOTHER
+// member has the member's declared type, so its value is the
+// initializer CONVERTED to it ([dcl.init.general]/16.9,
+// [conv.integral]/3): `unsigned char e = a * 7` with `a` = 44 is 52,
+// never the `int` 308 — in an expression, a template argument and an
+// array bound alike.
+#include <type_traits>
+template <class T> struct L {
+    static constexpr unsigned char a = 300;            // 44
+    static constexpr unsigned char e = a * 7;          // 308 -> 52
+    static constexpr unsigned char q = L<T>::a * 7;    // 52, qualified
+    static constexpr unsigned char f2 = e + 250;       // 302 -> 46
+    static constexpr short sh = a * 1000;              // 44000 -> -21536
+    static constexpr bool off = a - 44;                // 0 -> false
+    static constexpr bool on = a * 2;                  // 88 -> true
+    static constexpr signed char sc = a + 100;         // 144 -> -112
+    static constexpr long long wide = a * 1000000;     // 44000000
+};
+struct N {
+    static constexpr unsigned char a = 300;
+    static constexpr unsigned char e = a * 7;
+};
+template <int V> struct box { static constexpr int v = V; };
+template <auto V> struct AV { using type = decltype(V); static constexpr auto v = V; };
+int main() {
+    int e = L<int>::e;
+    if (e != 52) return 50;
+    if (L<int>::e != 52) return 51;
+    if (L<int>::q != 52) return 52;
+    if (L<int>::f2 != 46) return 53;
+    if (L<int>::sh != -21536) return 54;
+    if (L<int>::off) return 55;
+    if (!L<int>::on) return 56;
+    if (L<int>::sc != -112) return 57;
+    if (L<int>::wide != 44000000) return 58;
+    if (N::e != 52) return 59;
+    // Template arguments and array bounds.
+    if (box<L<int>::e>::v != 52) return 60;
+    if (box<L<int>::e + 1>::v != 53) return 61;
+    if (box<L<int>::f2>::v != 46) return 62;
+    if (box<L<int>::sh>::v != -21536) return 63;
+    int arr[L<int>::e];
+    if (sizeof(arr) != 52 * sizeof(int)) return 64;
+    if (AV<L<int>::e>::v != 52) return 65;
+    if (!std::is_same_v<AV<L<int>::e>::type, unsigned char>) return 66;
+    // The member's type, not the initializer's.
+    auto ae = L<int>::e;
+    if (!std::is_same_v<decltype(ae), unsigned char>) return 67;
+    return 42;
+}

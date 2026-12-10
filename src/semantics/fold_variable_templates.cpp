@@ -678,6 +678,14 @@ struct TargetMaps {
     // depth bound or the retry cap stopped, a pick answered past the
     // bound), so an evaluation can tell whether one happened inside it.
     mutable long bound_cuts = 0;
+    // wave-d10 — the members (by their declared type, one node per
+    // member of a template, shared by every specialization of it)
+    // whose initializer's copy fold (`fold_member_reads_in_copy`) was
+    // CUT. Such a fold is not used, and it is not tried again: a
+    // recursive member (`R<N>::v = R<N-1>::v + 1`) would otherwise fold
+    // its tail once in the copy and again in the descent at every
+    // level, exponential in the #480 bound.
+    mutable std::unordered_set<const Node*> member_copy_fold_cut;
     // How many base classes deep `try_inline_class_member` is reading
     // an inherited member (`inherited_member_read`), bounded like the
     // inline depth.
@@ -2423,6 +2431,70 @@ bool promotes_to_int(const Node& type, const target::TargetInfo& ti) {
 //     when the conversion changes it (#2862), and inside an alias
 //     declaration's target, which this pass did not fold before at
 //     all, a read whose value cannot be proven is left unfolded.
+// wave-d10 — a copy of `value` with the member reads INSIDE it folded
+// as an expression's are (the caller's tree is untouched): `L<int>::a *
+// 7` for `static constexpr unsigned char e = a * 7;` is `(unsigned
+// char)300 * 7`. Null when the fold is CUT — by the #480 depth bound,
+// inside it (`bound_cuts`) or by a nested copy fold's cut — and then
+// for that member from there on (`member_copy_fold_cut`, keyed by
+// `member`).
+NodePtr fold_member_reads_in_copy(const Node& value, const Node* member,
+                                  const TargetMaps& maps) {
+    if (maps.member_copy_fold_cut.count(member)) return nullptr;
+    const int depth = maps.cur_inline_depth;
+    if (depth + 1 >= kMaxInlineDepth) {
+        maps.member_copy_fold_cut.insert(member);
+        return nullptr;
+    }
+    const long cuts_before = maps.bound_cuts;
+    const std::size_t memo_before = maps.member_copy_fold_cut.size();
+    // An expression, not a template argument: the context `rewrite`
+    // keeps for `keep_member_value_type`, restored on return.
+    struct Saved {
+        const TargetMaps& m;
+        int nesting;
+        bool slot;
+        const Node* param;
+        bool converted;
+        const Node* params;
+        const Node* list;
+        int arg_depth;
+        int depth;
+        ~Saved() {
+            m.template_arg_nesting = nesting;
+            m.template_arg_slot = slot;
+            m.template_arg_param = param;
+            m.template_arg_converted = converted;
+            m.next_arg_params = params;
+            m.next_arg_list = list;
+            m.template_arg_depth = arg_depth;
+            m.cur_inline_depth = depth;
+        }
+    } saved{maps, maps.template_arg_nesting, maps.template_arg_slot,
+            maps.template_arg_param, maps.template_arg_converted,
+            maps.next_arg_params, maps.next_arg_list,
+            maps.template_arg_depth, depth};
+    maps.template_arg_nesting = 0;
+    maps.template_arg_slot = false;
+    maps.template_arg_param = nullptr;
+    maps.template_arg_converted = false;
+    maps.next_arg_params = nullptr;
+    maps.next_arg_list = nullptr;
+    maps.template_arg_depth = 0;
+    Node holder;
+    holder.kind = NodeKind::ParenExpr;
+    holder.start_loc = value.start_loc;
+    holder.end_loc = value.end_loc;
+    holder.children.push_back(deep_copy(value));
+    rewrite(holder, maps, depth + 1, std::string());
+    if (maps.bound_cuts != cuts_before
+        || maps.member_copy_fold_cut.size() != memo_before) {
+        maps.member_copy_fold_cut.insert(member);
+        return nullptr;
+    }
+    return std::move(holder.children[0]);
+}
+
 NodePtr keep_member_value_type(NodePtr value,
                                const Node* member_type,
                                const SubstitutionMap& mapping,
@@ -2437,10 +2509,18 @@ NodePtr keep_member_value_type(NodePtr value,
         && !deduced_arg
         && (maps.template_arg_param || maps.template_arg_converted);
     // The member's type could not be compared with the value's.
+    // wave-d10 — `value` with its own member reads folded (see below).
+    // In an expression it IS what the later visit of the inlined slot
+    // folds `value` into, so it is handed on in its place: folding both
+    // would double the work at every link of a chain of member reads.
+    NodePtr folded;
+    auto settled = [&]() -> NodePtr {
+        return folded && !in_arg ? std::move(folded) : std::move(value);
+    };
     auto unproven = [&]() -> NodePtr {
         if (in_arg && !typed_arg && maps.alias_target_depth > 0)
             return nullptr;
-        return std::move(value);
+        return settled();
     };
     if (!member_type) return unproven();
     SubstitutionResult mt =
@@ -2461,13 +2541,30 @@ NodePtr keep_member_value_type(NodePtr value,
     NodePtr source = infer_type(*value, *maps.st, nullptr,
                                 maps.st->instance_registry());
     const Node* bare = ast_helpers::peel_cv(source.get());
+    // wave-d10 — an initializer that reads ANOTHER member (`static
+    // constexpr unsigned char e = a * 7;`) is typed only once that read
+    // is folded, which happens after this one: `L<int>::a * 7` typed as
+    // nothing, the read of `e` kept the `int` 308 instead of the
+    // `unsigned char` 52, in an expression and in a template argument
+    // alike. Typed (and, in an argument, valued) through a copy with its
+    // reads folded as an expression's are; in a template argument the
+    // returned tree keeps the original value, which the later visit
+    // folds in the argument's own context.
+    if (!bare || bare->kind != NodeKind::BuiltinType) {
+        folded = fold_member_reads_in_copy(*value, member_type, maps);
+        if (folded) {
+            source = infer_type(*folded, *maps.st, nullptr,
+                                maps.st->instance_registry());
+            bare = ast_helpers::peel_cv(source.get());
+        }
+    }
     if (!bare || bare->kind != NodeKind::BuiltinType) return unproven();
     std::string want, have;
     if (!canonical::spell(*target, want, *maps.ti)
         || !canonical::spell(*bare, have, *maps.ti)) {
         return unproven();
     }
-    if (want == have) return value;
+    if (want == have) return settled();
     auto cast = std::make_unique<Node>();
     cast->kind = NodeKind::CastExpr;
     cast->start_loc = value->start_loc;
@@ -2476,8 +2573,20 @@ NodePtr keep_member_value_type(NodePtr value,
     ty->start_loc = value->start_loc;
     ty->end_loc = value->end_loc;
     cast->children.push_back(std::move(ty));
-    cast->children.push_back(std::move(value));
+    cast->children.push_back(settled());
     if (!in_arg) return cast;
+    // The cast the VALUE is read from: over the folded copy when the
+    // original's reads are not folded yet.
+    NodePtr folded_cast;
+    if (folded) {
+        folded_cast = std::make_unique<Node>();
+        folded_cast->kind = NodeKind::CastExpr;
+        folded_cast->start_loc = cast->start_loc;
+        folded_cast->end_loc = cast->end_loc;
+        folded_cast->children.push_back(deep_copy(*cast->children[0]));
+        folded_cast->children.push_back(std::move(folded));
+    }
+    const Node& valued = folded_cast ? *folded_cast : *cast;
     if (typed_arg) {
         // #2862 — the slot converts the member's VALUE, which is the
         // initializer already converted to the member's type
@@ -2486,7 +2595,7 @@ NodePtr keep_member_value_type(NodePtr value,
         // an `int[44]`. Only a conversion that changes the value is
         // written out, as the plain literal a source `44` would be, so an
         // argument the conversion keeps stays spelled as before.
-        if (NodePtr lit = converted_value_literal(*cast, *maps.ti))
+        if (NodePtr lit = converted_value_literal(valued, *maps.ti))
             return lit;
         return std::move(cast->children[1]);
     }
@@ -2497,13 +2606,13 @@ NodePtr keep_member_value_type(NodePtr value,
         // converted value, so that value is written out when the
         // conversion changes it. Otherwise the plain value stays.
         if (promotes_to_int(*target, *maps.ti)) {
-            if (NodePtr lit = converted_value_literal(*cast, *maps.ti))
+            if (NodePtr lit = converted_value_literal(valued, *maps.ti))
                 return lit;
         }
         value = std::move(cast->children[1]);
         return unproven();
     }
-    NodePtr lit = try_fold_constant(*cast, *maps.ti);
+    NodePtr lit = try_fold_constant(valued, *maps.ti);
     NodePtr lt = lit ? infer_type(*lit, *maps.st, nullptr,
                                   maps.st->instance_registry())
                      : nullptr;
@@ -2514,7 +2623,7 @@ NodePtr keep_member_value_type(NodePtr value,
         // suffix): the argument is the converted value cast to that
         // type, `AV<(short)3>` as a source would write it, so a
         // `template<auto V>` deduces `short` ([temp.arg.nontype]/1).
-        const auto to = nttp_value(*cast, *maps.ti);
+        const auto to = nttp_value(valued, *maps.ti);
         NodePtr conv = to ? plain_int_literal(*to, *cast) : nullptr;
         if (!conv) {
             value = std::move(cast->children[1]);
