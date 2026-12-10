@@ -318,11 +318,12 @@ bool catch_matches_carrier(TypePtr thrown_type, const IrNode& handler,
                            std::uint32_t tcv, std::uint32_t hcv) {
     TypePtr handler_type = handler.type->exc_cv_of ? handler.type->exc_cv_of
                                                    : handler.type;
-    // A `T*&` handler (`bool_value`) takes the exact type, cv included.
+    // The pointee cv as for a handler of type `cv T`, also for a `T*&`
+    // handler (`bool_value`): with g++ and clang (the Itanium ABI matches
+    // a reference handler as its referred type) `catch (const P*&)` takes
+    // a thrown `P*`, and `catch (P*&)` no thrown `const P*`.
     if (handler_type == thrown_type)
-        return handler.bool_value
-            ? (tcv == hcv || tcv == kExcCvUnknown || hcv == kExcCvUnknown)
-            : pointee_cv_reaches(tcv, hcv, /*deep=*/true);
+        return pointee_cv_reaches(tcv, hcv, /*deep=*/true);
     // [except.handle]/3.3: a pointer handler `cv T` / `const T&` matches
     // a thrown pointer convertible to it — to a public unambiguous base
     // (below), or to `void*` from a pointer to an object. A handler of

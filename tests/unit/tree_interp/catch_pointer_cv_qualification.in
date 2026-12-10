@@ -7,6 +7,32 @@ struct P { int x = 5; };
 struct D : P {};
 using CP = const P*;
 template <class T> void thr(const T* p) { throw p; }
+// A handler named through a member alias whose target is a template
+// parameter: the cv is the argument's (`Box<const P>::value_type*` is
+// `const P*`).
+template <class T> struct Box {
+  using value_type = T;
+  int f(T* p) {
+    try { throw p; } catch (value_type* q) { return q->x == 5 ? 1 : 3; } catch (...) { return 2; }
+  }
+};
+template <class T> struct Holder { using elem = T; };
+typedef const P TCP;
+// A reference to a pointer matches as the pointer it refers to (g++ and
+// clang): `const P*&` takes a thrown `P*`, `P*&` no thrown `const P*`.
+int ref_handler(int which, P* p, const P* cp) {
+  int i = 0;
+  int* ip = &i;
+  if (which == 2) {
+    try { throw cp; } catch (P*& r) { return 9; } catch (...) { return 3; }
+  }
+  try {
+    if (which == 0) throw p;
+    throw ip;
+  } catch (const P*& r) { return which == 0 ? 1 : 9; }
+    catch (const int*& r) { return which == 1 ? 2 : 9; }
+    catch (...) { return 9; }
+}
 
 int main() {
   P p;
@@ -56,5 +82,14 @@ int main() {
   P* const pc = &p;
   try { throw pc; } catch (P*) { r = 19; } catch (...) { return 83; }
   if (r != 19) return 84;
+  if (Box<const P>{}.f(&p) != 1) return 85;
+  if (Box<P>{}.f(&p) != 1) return 86;
+  try { throw cp; } catch (Holder<const P>::elem* q) { r = q->x + 15; } catch (...) { return 87; }
+  if (r != 20) return 88;
+  try { throw cp; } catch (TCP* q) { r = q->x + 16; } catch (...) { return 89; }
+  if (r != 21) return 90;
+  if (ref_handler(0, &p, cp) != 1) return 91;
+  if (ref_handler(1, &p, cp) != 2) return 92;
+  if (ref_handler(2, &p, cp) != 3) return 93;
   return 42;
 }

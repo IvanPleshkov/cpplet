@@ -1953,8 +1953,13 @@ static bool handler_is_ref_to_nonconst_pointer(const Node* t) {
 // `const int* const*` → const at 0 and 1. A top-level reference and the
 // pointer's own cv are not part of it ([except.handle]/3 ignores them),
 // and an array decays to a pointer to its element ([except.throw]/3).
-// False when `t` is no object pointer or a level cannot be read (a
-// dependent name, an alias template): the caller then checks nothing.
+// False when `t` is no object pointer or a level cannot be read: the
+// caller then checks nothing. Every name is followed to the class or enum
+// it declares, through pinned typedefs and alias-declarations; a name
+// pinned to anything else — a template parameter (`using value_type = T`
+// read through the primary's declaration, whose argument may be
+// `const P`), an alias template, a `decltype`, an unpinned name — hides
+// cv this walk cannot see, so it is unreadable, never cv-free.
 static bool pointer_cv_chain(const Node* t, std::uint32_t& out) {
     auto peel = [](const Node* n) -> const Node* {
         for (int hop = 0; n && hop < 32; ++hop) {
@@ -1966,8 +1971,10 @@ static bool pointer_cv_chain(const Node* t, std::uint32_t& out) {
                 && n->children.back())
                 d = n->children.back()->resolved_decl;
             if (!d || !d->ast_node) return nullptr;
-            if (d->kind != DeclKind::TypeAlias) return n;   // a class, an enum
-            n = ast_helpers::alias_target_of(*d->ast_node);
+            const Node* ad = d->ast_node;
+            if (ad->kind == NodeKind::ClassDecl || ad->kind == NodeKind::EnumDecl)
+                return n;
+            n = ast_helpers::alias_target_of(*ad);   // null: unreadable
         }
         return nullptr;
     };
@@ -2011,6 +2018,13 @@ static bool pointer_cv_chain(const Node* t, std::uint32_t& out) {
         if (level->kind != NodeKind::PointerType) break;
         level = level->children.empty() ? nullptr : level->children[0].get();
     }
+    // The pointee must name its type outright: a fundamental type, or a
+    // class / enum by a name `peel` stopped at (a template-id may be an
+    // alias template's: `add_const_t<P>` is `const P`).
+    if (!level || (level->kind != NodeKind::BuiltinType
+                   && level->kind != NodeKind::NameRef
+                   && level->kind != NodeKind::QualifiedName))
+        return false;
     out = cv;
     return true;
 }
