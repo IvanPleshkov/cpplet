@@ -2485,11 +2485,22 @@ NodePtr substitute_member_ret(const Declaration& member,
         }
         bind_injected_class_name(*sr.tree, cls_name, *base_t);
     }
+    // Wave d10 F5 — the receiver's INSTANCE is only looked up here,
+    // never requested, so a caller with no registry of its own (the
+    // scope-less answer of a `decltype` template argument, and through
+    // it the `decltype` slot answered below) reads the pipeline's
+    // read-only view (`SymbolTable::instance_registry`, c6f4b). Without
+    // it a nested defaulted `<=>` — `P1<P1<int>>`'s `decltype(std::
+    // declval<const P1<int>&>() <=> …)` — found no `P1<int>` scope for
+    // the inner operator, its own `decltype` stayed opaque, and
+    // `decltype(a <=> b)` named no comparison category.
+    const InstanceRegistry* lookup_registry =
+        registry ? registry : st.instance_registry();
     // #987 — re-pin any nested-class name the substitution left alone
     // to the receiver instance's own nested class (see the comment on
     // `rebind_nested_class_names`).
     const Scope* inst_scope = class_member_scope(
-        resolve_class_decl_for_type(base_t, st, scope, registry));
+        resolve_class_decl_for_type(base_t, st, scope, lookup_registry));
     if (inst_scope && inst_scope != member.owning_scope) {
         rebind_nested_class_names(*sr.tree, *member.owning_scope,
                                   *inst_scope);
@@ -2530,8 +2541,8 @@ NodePtr substitute_member_ret(const Declaration& member,
             }
         }
         if (matches == 1 && slot->kind == NodeKind::DecltypeExpr) {
-            if (NodePtr denoted =
-                    infer_decltype_type(*slot, st, nullptr, registry)) {
+            if (NodePtr denoted = infer_decltype_type(*slot, st, nullptr,
+                                                      lookup_registry)) {
                 std::function<bool(const Node&)> open_slot =
                     [&](const Node& t) -> bool {
                         if (t.is_dependent
@@ -2550,6 +2561,23 @@ NodePtr substitute_member_ret(const Declaration& member,
                 if (!open_slot(*denoted)) return denoted;
             }
         }
+    }
+    // Wave d10 F5 — an `operator<=>` whose `decltype` return could not be
+    // answered from the receiver's instance (not filed yet, or filed but
+    // its slot not resolved yet) has NO answer yet, not the opaque
+    // spelling: its result is a comparison category, read by the folds
+    // that commit early — `std::is_same_v<…>` in an `if`, a class
+    // template's default template argument `class C = decltype(std::
+    // declval<const P1<T>&>() <=> …)` — and an opaque `decltype` there
+    // was folded as "not `strong_ordering`" for good, while a
+    // `static_assert` of the same expression, asked later, held. Left
+    // unanswered, the question stays open until the instance can answer
+    // it. A defaulted `<=>` of a class template returns such a
+    // `decltype` (derive_comparison_ops.cpp); other members keep the
+    // spelling, which a late `auto` still lowers.
+    if (sr.tree->kind == NodeKind::DecltypeExpr
+        && member.name == "operator<=>") {
+        return nullptr;
     }
     return std::move(sr.tree);
 }
@@ -7178,6 +7206,21 @@ NodePtr infer_type(const Node& expr,
                 // deduced.
                 reduce_arith_operand_aliases(l, st, expr);
                 reduce_arith_operand_aliases(r, st, expr);
+                // …and under `<=>` an operand whose ENUMERATION type only
+                // that reduction revealed promotes like one spelled
+                // directly: `std::declval<const E&>()` called through the
+                // primary in a class template instance is typed
+                // `add_rvalue_reference_t<const E&>`, so `std::declval<
+                // const E&>() <=> std::declval<const E&>()` — a defaulted
+                // `<=>`'s return type over a `T v` with `T = E` — typed
+                // as nothing for an unscoped `E` (wave d10 F5). A no-op
+                // for an operand already promoted above. Only `<=>`: the
+                // user-operator check above (`enum_operands_reading`) did
+                // not see such an operand as an enumeration either.
+                if (expr.punct_id == PunctuatorId::Spaceship) {
+                    promote_unscoped_enum_operand(l, *expr.children[0], expr, st.target_info());
+                    promote_unscoped_enum_operand(r, *expr.children[1], expr, st.target_info());
+                }
                 // #1635 — the built-in three-way comparison
                 // ([expr.spaceship]) yields a comparison-category CLASS,
                 // never the operands' arithmetic type: the ladder below

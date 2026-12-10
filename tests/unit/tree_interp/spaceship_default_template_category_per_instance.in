@@ -1,0 +1,118 @@
+// A class template's defaulted `<=>` takes its comparison category from
+// its subobjects AFTER substitution ([class.spaceship]/2): `T v` with
+// `T = double` is `partial_ordering`, and a NaN compares unordered.
+#include <compare>
+#include <limits>
+#include <type_traits>
+#include <utility>
+template<class T> struct TB { T v; auto operator<=>(const TB&) const = default; };
+enum E { E0, E1 };
+enum class EC { A, B };
+template<class T> struct P1 { T k;
+  decltype(std::declval<const T&>() <=> std::declval<const T&>())
+  cmp(const P1& o) const { return k <=> o.k; } };
+template<class T> struct TF { T v; friend auto operator<=>(const TF&, const TF&) = default; };
+template<class T> struct TM { T v; int k; auto operator<=>(const TM&) const = default; };
+template<class T> struct TD { double d; T v; auto operator<=>(const TD&) const = default; };
+struct B { double f; auto operator<=>(const B&) const = default; };
+struct BI { int f; auto operator<=>(const BI&) const = default; };
+struct W { int x; std::weak_ordering operator<=>(const W& o) const { return x <=> o.x; }
+           bool operator==(const W& o) const { return x == o.x; } };
+template<class T> struct DB : B { T k; auto operator<=>(const DB&) const = default; };
+template<class T> struct DI : BI { T k; auto operator<=>(const DI&) const = default; };
+struct OnlyEq { int x; bool operator==(const OnlyEq&) const = default; };
+template<class T> struct TE { T v; auto operator<=>(const TE&) const = default;
+                              bool operator==(const TE&) const = default; };
+// A member that is itself an instance with a per-instance category:
+// `decltype(x <=> y)` written at the use site names the category too.
+template<class T> struct QN { TB<T> p; auto operator<=>(const QN&) const = default; };
+template<class T> struct PR { T k;
+  decltype(std::declval<const T&>() <=> std::declval<const T&>())
+  operator<=>(const PR& o) const { return k <=> o.k; } };
+// The same categories asked before anything else files the instance
+// (`UF<…>` is used nowhere else): a default template argument, an alias
+// template, an `if` (rv-h r2t / r2m / r2n / r2l).
+template<class T> struct UF { T v; auto operator<=>(const UF&) const = default; };
+template<class T, class C = decltype(std::declval<const UF<T>&>() <=> std::declval<const UF<T>&>())>
+struct cmp_result { using type = C; };
+template<class T, class C = decltype(std::declval<const UF<UF<T>>&>() <=> std::declval<const UF<UF<T>>&>())>
+struct Holder2 { using cat = C; };
+template<class T> using cat_t = decltype(std::declval<const UF<UF<T>>&>() <=> std::declval<const UF<UF<T>>&>());
+static_assert(std::is_same_v<decltype(TB<TB<int>>{} <=> TB<TB<int>>{}), std::strong_ordering>);
+static_assert(std::is_same_v<decltype(TB<TB<double>>{} <=> TB<TB<double>>{}), std::partial_ordering>);
+int main() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    TB<double> n{nan}, c{1.5}, d{0.5};
+    if (!((c <=> d) > 0)) return 50;
+    if ((n <=> n) == 0) return 51;
+    if (!std::is_same_v<decltype(c <=> d), std::partial_ordering>) return 52;
+    if (n < c || n > c || n <= c || n >= c || n == n) return 53;
+    if (!(n != n)) return 54;
+    if (!(d < c) || !(d <= c) || !(c > d) || !(c >= d)) return 55;
+    TB<int> i1{1}, i2{2};
+    if (!std::is_same_v<decltype(i1 <=> i2), std::strong_ordering>) return 56;
+    if (!(i1 < i2) || (i1 <=> i2) != std::strong_ordering::less) return 57;
+    if ((i1 <=> i1) != 0 || !(i1 <= i1) || !(i1 >= i1) || !(i1 == i1)) return 58;
+    TF<double> fn{nan}, f1{1.0};
+    if ((fn <=> f1) == 0 || (fn <=> f1) < 0 || (fn <=> f1) > 0) return 59;
+    if (fn < f1 || fn >= f1) return 60;
+    if (!std::is_same_v<decltype(fn <=> f1), std::partial_ordering>) return 61;
+    TM<double> m1{nan, 1}, m2{nan, 2};
+    if ((m1 <=> m2) == 0 || m1 < m2 || m1 > m2 || m1 <= m2) return 62;
+    TM<double> m3{1.0, 5}, m4{1.0, 7};
+    if (!(m3 < m4) || !((m3 <=> m4) < 0)) return 63;
+    TD<int> t1{nan, 1}, t2{0.0, 2};
+    if ((t1 <=> t2) == 0 || t1 < t2) return 64;
+    if (!std::is_same_v<decltype(t1 <=> t2), std::partial_ordering>) return 65;
+    TB<W> w1{{1}}, w2{{2}};
+    if (!std::is_same_v<decltype(w1 <=> w2), std::weak_ordering>) return 66;
+    if (!(w1 < w2) || !((w1 <=> w2) < 0) || (w2 <=> w1) != std::weak_ordering::greater) return 67;
+    TB<TB<double>> nn{{nan}}, nc{{1.0}};
+    if ((nn <=> nc) == 0 || nn < nc || nn >= nc) return 68;
+    auto rn = nn <=> nc;
+    if (!std::is_same_v<decltype(rn), std::partial_ordering>) return 69;
+    DB<int> x; x.f = nan; x.k = 0;
+    DB<int> y; y.f = 1.0; y.k = 1;
+    if (x < y || x > y || x <= y || x >= y || x == y) return 70;
+    auto r = x <=> y;
+    if (r < 0 || r > 0 || r == 0) return 71;
+    if (!std::is_same_v<decltype(r), std::partial_ordering>) return 72;
+    DI<int> p; p.f = 1; p.k = 9;
+    DI<int> q; q.f = 1; q.k = 3;
+    if (!std::is_same_v<decltype(p <=> q), std::strong_ordering>) return 73;
+    if (!(q < p) || (p <=> q) != std::strong_ordering::greater) return 74;
+    DI<double> s; s.f = 1; s.k = nan;
+    if ((s <=> s) == 0 || s <= s) return 75;
+    TE<OnlyEq> e1{{1}}, e2{{1}};
+    if (!(e1 == e2) || e1 != e2) return 76;
+    TB<E> a{E0}, b{E1};
+    if (!(a < b) || (b <=> a) != std::strong_ordering::greater) return 77;
+    if (!std::is_same_v<decltype(a <=> b), std::strong_ordering>) return 78;
+    auto ra = a <=> b;
+    if (ra >= 0 || !std::is_same_v<decltype(ra), std::strong_ordering>) return 79;
+    TB<EC> ec1{EC::A}, ec2{EC::B};
+    if (!(ec1 < ec2) || (ec2 <=> ec1) != std::strong_ordering::greater) return 80;
+    TB<int*> pp{nullptr};
+    if ((pp <=> pp) != 0 || pp < pp) return 81;
+    P1<E> pe{E1};
+    if (pe.cmp(pe) != 0) return 82;
+    QN<int> qi1{{1}}, qi2{{2}};
+    if (!std::is_same_v<decltype(qi1 <=> qi2), std::strong_ordering>) return 83;
+    QN<double> qd1{{nan}}, qd2{{1.0}};
+    if (!std::is_same_v<decltype(qd1 <=> qd2), std::partial_ordering>) return 84;
+    if (qd1 < qd2 || qd1 >= qd2 || !(qi1 < qi2)) return 85;
+    TB<TB<double>> tn{{nan}};
+    if (!std::is_same_v<decltype(tn <=> tn), std::partial_ordering>) return 86;
+    if ((tn <=> tn) == 0) return 87;
+    PR<PR<double>> pr{{1.0}};
+    if (!std::is_same_v<decltype(pr <=> pr), std::partial_ordering>) return 88;
+    PR<PR<int>> pi{{1}};
+    if (!std::is_same_v<decltype(pi <=> pi), std::strong_ordering>) return 89;
+    if (!std::is_same_v<cmp_result<int>::type, std::strong_ordering>) return 90;
+    if (!std::is_same_v<Holder2<int>::cat, std::strong_ordering>) return 91;
+    if (!std::is_same_v<cmp_result<double>::type, std::partial_ordering>) return 92;
+    if (!std::is_same_v<cat_t<long>, std::strong_ordering>) return 93;
+    if (std::is_same_v<Holder2<float>::cat, std::strong_ordering>) return 94;
+    if (!std::is_same_v<Holder2<float>::cat, std::partial_ordering>) return 95;
+    return 42;
+}

@@ -344,10 +344,18 @@ NodePtr make_cb_if_return(std::string_view pred, NodePtr ret,
 // Placeholder, which traps when such an operator is CALLED and stays
 // silent when it is not, while an `auto __cb` would leave every read of
 // it untyped and reject the valid program under CPPLET_UNTYPED_STRICT.
-NodePtr make_base_three_way_step(const Node& base, bool friend_form,
-                                 const Node& src,
-                                 std::string_view ret_fn,
-                                 bool may_be_unordered) {
+//
+// The same step compares a MEMBER of a class template whose type is not
+// a builtin (`T v` — `make_member_three_way_step`): its category is
+// known only once `T` is, so it goes through its own `<=>` like a base.
+// In a template the return type differs per instance (strong for
+// `T = int`, partial for `T = double`), so `std::partial_ordering::
+// unordered` would not convert to it in every instance: there
+// (`reevaluate_unordered`) the unordered answer is the subobject's own
+// `<=>` again, which converts to the common category it is part of.
+NodePtr make_three_way_step(const Node& lhs, const Node& rhs,
+                            const Node& src, std::string_view ret_fn,
+                            bool may_be_unordered, bool reevaluate_unordered) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
@@ -366,8 +374,7 @@ NodePtr make_base_three_way_step(const Node& base, bool friend_form,
     vd->children.push_back(std::move(cb_ty));
     vd->children.push_back(make_name_ref("__cb", src));
     vd->children.push_back(make_binary_op(PunctuatorId::Spaceship,
-                                          lhs_base(friend_form, base, src),
-                                          rhs_base(base, src), src));
+                                          deep_copy(lhs), deep_copy(rhs), src));
     blk->children.push_back(std::move(vd));
 
     if (!ret_fn.empty()) {
@@ -383,10 +390,112 @@ NodePtr make_base_three_way_step(const Node& base, bool friend_form,
         "is_gt", make_std_ordering("strong_ordering", "greater", src), src));
     if (may_be_unordered) {
         blk->children.push_back(make_cb_if_return(
-            "is_neq", make_std_ordering("partial_ordering", "unordered", src),
+            "is_neq",
+            reevaluate_unordered
+                ? make_binary_op(PunctuatorId::Spaceship, deep_copy(lhs),
+                                 deep_copy(rhs), src)
+                : make_std_ordering("partial_ordering", "unordered", src),
             src));
     }
     return blk;
+}
+
+NodePtr make_base_three_way_step(const Node& base, bool friend_form,
+                                 const Node& src,
+                                 std::string_view ret_fn,
+                                 bool may_be_unordered,
+                                 bool reevaluate_unordered = false) {
+    NodePtr lhs = lhs_base(friend_form, base, src);
+    NodePtr rhs = rhs_base(base, src);
+    return make_three_way_step(*lhs, *rhs, src, ret_fn, may_be_unordered,
+                               reevaluate_unordered);
+}
+
+NodePtr make_member_three_way_step(std::string_view field, bool friend_form,
+                                   const Node& src, std::string_view ret_fn,
+                                   bool may_be_unordered,
+                                   bool reevaluate_unordered) {
+    NodePtr lhs = lhs_access(friend_form, field, src);
+    NodePtr rhs = rhs_dot(field, src);
+    return make_three_way_step(*lhs, *rhs, src, ret_fn, may_be_unordered,
+                               reevaluate_unordered);
+}
+
+// `decltype(std::declval<const X&>() <=> std::declval<const X&>())`.
+NodePtr make_declval(const Node& type, const Node& src);   // below
+NodePtr make_three_way_result_operand(const Node& type, const Node& src) {
+    return make_binary_op(PunctuatorId::Spaceship, make_declval(type, src),
+                          make_declval(type, src), src);
+}
+
+// A class template's `auto` defaulted `<=>` returns the common
+// comparison category of its subobjects' `<=>` ([class.spaceship]/2),
+// which for a base or a member of a dependent type is known only per
+// instance. Spelled as ONE `decltype` — `decltype(true ? (x1 <=> x1) :
+// (true ? (x2 <=> x2) : …))`, each `xi` a `std::declval<const Xi&>()`:
+// a conditional over two comparison categories has the weaker one's
+// type ([expr.cond]/4: only the stronger converts to the weaker), which
+// IS their common category. (An alias template over a dependent
+// `decltype` is not typed at a call site of an instance yet; a bare
+// `decltype` return is.) The builtin members' category `strong` is the
+// identity of that fold and is left out; `partial` absorbs every other
+// and never reaches here.
+NodePtr make_common_category_decltype(const std::vector<const Node*>& types,
+                                      const Node& src) {
+    NodePtr expr;
+    for (auto it = types.rbegin(); it != types.rend(); ++it) {
+        NodePtr cur = make_three_way_result_operand(**it, src);
+        if (!expr) {
+            expr = std::move(cur);
+            continue;
+        }
+        auto tern = std::make_unique<Node>();
+        tern->kind = NodeKind::TernaryExpr;
+        tern->start_loc = src.start_loc;
+        tern->end_loc = src.end_loc;
+        tern->children.push_back(make_bool_lit(true, src));
+        tern->children.push_back(std::move(cur));
+        tern->children.push_back(std::move(expr));
+        expr = std::move(tern);
+    }
+    auto dt = std::make_unique<Node>();
+    dt->kind = NodeKind::DecltypeExpr;
+    dt->start_loc = src.start_loc;
+    dt->end_loc = src.end_loc;
+    dt->children.push_back(std::move(expr));
+    return dt;
+}
+
+// `std::declval<const X&>()`.
+NodePtr make_declval(const Node& type, const Node& src) {
+    auto head = std::make_unique<Node>();
+    head->kind = NodeKind::QualifiedName;
+    head->start_loc = src.start_loc;
+    head->end_loc = src.end_loc;
+    head->children.push_back(make_name_ref("std", src));
+    head->children.push_back(make_name_ref("declval", src));
+    auto targs = std::make_unique<Node>();
+    targs->kind = NodeKind::TemplateArgList;
+    targs->start_loc = src.start_loc;
+    targs->end_loc = src.end_loc;
+    targs->children.push_back(make_const_ref_to(type, src));
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->start_loc = src.start_loc;
+    tid->end_loc = src.end_loc;
+    tid->children.push_back(std::move(head));
+    tid->children.push_back(std::move(targs));
+    auto al = std::make_unique<Node>();
+    al->kind = NodeKind::ArgList;
+    al->start_loc = src.start_loc;
+    al->end_loc = src.end_loc;
+    auto call = std::make_unique<Node>();
+    call->kind = NodeKind::CallExpr;
+    call->start_loc = src.start_loc;
+    call->end_loc = src.end_loc;
+    call->children.push_back(std::move(tid));
+    call->children.push_back(std::move(al));
+    return call;
 }
 
 // `std::common_comparison_category_t<
@@ -400,36 +509,7 @@ NodePtr make_base_three_way_step(const Node& base, bool friend_form,
 NodePtr make_common_category_type(const std::vector<const Node*>& bases,
                                   std::string_view member_cat,
                                   const Node& src) {
-    auto declval_of = [&](const Node& base) {
-        auto head = std::make_unique<Node>();
-        head->kind = NodeKind::QualifiedName;
-        head->start_loc = src.start_loc;
-        head->end_loc = src.end_loc;
-        head->children.push_back(make_name_ref("std", src));
-        head->children.push_back(make_name_ref("declval", src));
-        auto targs = std::make_unique<Node>();
-        targs->kind = NodeKind::TemplateArgList;
-        targs->start_loc = src.start_loc;
-        targs->end_loc = src.end_loc;
-        targs->children.push_back(make_const_ref_to(base, src));
-        auto tid = std::make_unique<Node>();
-        tid->kind = NodeKind::TemplateId;
-        tid->start_loc = src.start_loc;
-        tid->end_loc = src.end_loc;
-        tid->children.push_back(std::move(head));
-        tid->children.push_back(std::move(targs));
-        auto al = std::make_unique<Node>();
-        al->kind = NodeKind::ArgList;
-        al->start_loc = src.start_loc;
-        al->end_loc = src.end_loc;
-        auto call = std::make_unique<Node>();
-        call->kind = NodeKind::CallExpr;
-        call->start_loc = src.start_loc;
-        call->end_loc = src.end_loc;
-        call->children.push_back(std::move(tid));
-        call->children.push_back(std::move(al));
-        return call;
-    };
+    auto declval_of = [&](const Node& base) { return make_declval(base, src); };
     auto targs = std::make_unique<Node>();
     targs->kind = NodeKind::TemplateArgList;
     targs->start_loc = src.start_loc;
@@ -498,7 +578,9 @@ NodePtr build_relational_body(PunctuatorId op,
                               bool friend_form,
                               const std::vector<std::string_view>&
                                   unordered_fields,
-                              const std::vector<const Node*>& bases) {
+                              const std::vector<const Node*>& bases,
+                              const std::vector<std::string_view>&
+                                  own_three_way_fields) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
@@ -532,6 +614,16 @@ NodePtr build_relational_body(PunctuatorId op,
     //   >=  : b < a  → true,  a < b → false, else → true.
     auto less_chain = [&](bool swap_operands, bool tail_value) {
         for (auto field : fields) {
+            // A member of a template whose category is known only per
+            // instance: through its own `<=>`, like a base.
+            if (!base_ret.empty()
+                && names_field(own_three_way_fields, field)) {
+                blk->children.push_back(make_member_three_way_step(
+                    field, friend_form, src, base_ret,
+                    /*may_be_unordered=*/true,
+                    /*reevaluate_unordered=*/false));
+                continue;
+            }
             // First check: a < b (or b < a if swapped) → return true.
             NodePtr lhs = swap_operands ? rhs_dot(field, src)
                                          : lhs_of(field);
@@ -721,6 +813,42 @@ bool class_has_floating_field(const Node& body) {
     return false;
 }
 
+// The members a CLASS TEMPLATE's `auto` defaulted `<=>` compares
+// through their own `<=>` (`make_member_three_way_step`), with their
+// declared types: a member whose type is a name (`T v`, `B<T> b`,
+// `typename T::type t`, `decltype(…) d`) has a comparison category
+// known only per instance — `TB<double>`'s `T v` is partial, and the
+// builtin `<` cascade answered `equivalent` for a NaN. A builtin, a
+// pointer, an array or a reference member keeps the builtin scheme.
+std::vector<std::pair<std::string_view, const Node*>>
+own_three_way_members(const Node& body) {
+    std::vector<std::pair<std::string_view, const Node*>> out;
+    for (const auto& m : body.children) {
+        const Node* c = ast_helpers::nonstatic_data_member(m.get());
+        if (!c || c->kind != NodeKind::VarDecl) continue;
+        if (c->children.size() < 2 || !c->children[0] || !c->children[1]
+            || c->children[1]->kind != NodeKind::NameRef) {
+            continue;
+        }
+        const Node* t = c->children[0].get();
+        while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+        }
+        if (!t) continue;
+        switch (t->kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::TemplateId:
+        case NodeKind::DecltypeExpr:
+            out.emplace_back(c->children[1]->text, c->children[0].get());
+            break;
+        default:
+            break;
+        }
+    }
+    return out;
+}
+
 // #1678 — the names of the members `class_has_floating_field` counts:
 // the only members whose pair can be neither `<`, `>` nor `==` (a NaN)
 // under this scheme, so the only ones the partial-ordering builders
@@ -766,7 +894,10 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
                              const std::vector<std::string_view>&
                                  unordered_fields,
                              const std::vector<const Node*>& bases,
-                             bool ret_may_be_partial) {
+                             bool ret_may_be_partial,
+                             const std::vector<std::string_view>&
+                                 own_three_way_fields,
+                             bool reevaluate_unordered) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
@@ -776,9 +907,16 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
     for (const Node* b : bases) {
         blk->children.push_back(
             make_base_three_way_step(*b, friend_form, src, /*ret_fn=*/{},
-                                     ret_may_be_partial));
+                                     ret_may_be_partial,
+                                     reevaluate_unordered));
     }
     for (auto field : fields) {
+        if (names_field(own_three_way_fields, field)) {
+            blk->children.push_back(make_member_three_way_step(
+                field, friend_form, src, /*ret_fn=*/{}, ret_may_be_partial,
+                reevaluate_unordered));
+            continue;
+        }
         blk->children.push_back(make_if_return_expr(
             make_binary_op(PunctuatorId::Less,
                            lhs_access(friend_form, field, src),
@@ -871,7 +1009,9 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
                              bool via_user_spaceship = false,
                              const std::vector<std::string_view>&
                                  unordered_fields = {},
-                             const std::vector<const Node*>& bases = {}) {
+                             const std::vector<const Node*>& bases = {},
+                             const std::vector<std::string_view>&
+                                 own_three_way_fields = {}) {
     auto rep = std::make_unique<Node>();
     rep->kind = NodeKind::FuncDef;
     rep->start_loc = source.start_loc;
@@ -914,7 +1054,8 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
             body = via_user_spaceship
                 ? build_relational_via_spaceship_body(op, source, friend_form)
                 : build_relational_body(op, fields, source, friend_form,
-                                        unordered_fields, bases);
+                                        unordered_fields, bases,
+                                        own_three_way_fields);
             break;
         case PunctuatorId::Equal:
             body = build_equality_body(true, fields, source, friend_form,
@@ -1045,11 +1186,26 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
         const bool partial = class_has_floating_field(body);
         const std::vector<std::string_view> unordered_fields =
             floating_field_names(body);
+        // In a class template an `auto` `<=>`'s category is the common
+        // one over subobjects whose types are known only per instance
+        // (see `own_three_way_members`): those members, and the bases,
+        // go through their own `<=>`, and the return type is spelled
+        // so that it is computed after substitution.
+        const bool auto_spaceship = src.children.size() >= 1
+            && src.children[0]
+            && src.children[0]->kind == NodeKind::BuiltinType
+            && src.children[0]->keyword_id == KeywordId::Auto;
+        const auto own_members = in_template && auto_spaceship
+            ? own_three_way_members(body)
+            : std::vector<std::pair<std::string_view, const Node*>>{};
+        std::vector<std::string_view> own_fields;
+        for (const auto& m : own_members) own_fields.push_back(m.first);
         for (std::size_t i = 0; i < spaceship_ops.size(); ++i) {
             NodePtr synth = synth_comparison_def(src, spaceship_ops[i], fields,
                                                   friend_form,
                                                   /*via_user_spaceship=*/false,
-                                                  unordered_fields, bases);
+                                                  unordered_fields, bases,
+                                                  own_fields);
             synth->start_loc.column += i + 1;
             NodePtr to_insert = std::move(synth);
             if (propagate_constexpr || friend_form) {
@@ -1097,11 +1253,13 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                 && mut_src->children[0]->kind == NodeKind::BuiltinType
                 && mut_src->children[0]->keyword_id == KeywordId::Auto;
             // Can the return type be `partial_ordering`, i.e. hold a
-            // base's `unordered`? An `auto` one is the common category
-            // over the bases (outside a template, see below), so yes;
-            // a spelled `strong_ordering` / `weak_ordering` cannot.
+            // base's or a member's `unordered`? An `auto` one is the
+            // common category over them (see below), so yes; a spelled
+            // `strong_ordering` / `weak_ordering` cannot.
+            const bool per_instance_category = auto_ret && in_template
+                && !partial && (!bases.empty() || !own_members.empty());
             const bool ret_may_be_partial = auto_ret
-                ? (!in_template && !bases.empty()) || partial
+                ? !bases.empty() || !own_members.empty() || partial
                 : !names_total_ordering(mut_src->children[0].get());
             if (auto_ret) {
                 auto ret = std::make_unique<Node>();
@@ -1111,23 +1269,35 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                 ret->children.push_back(make_name_ref("std", *mut_src));
                 ret->children.push_back(make_name_ref(cat, *mut_src));
                 // With bases the category is the common one over the
-                // bases' `<=>` too ([class.spaceship]/2) — except in a
-                // template, where a member function's return type
-                // spelled through a dependent `decltype` is not typed
-                // at a call site yet (`(t <=> u) < 0` and `auto r =
-                // t <=> u;` read untyped for a `TD<int>` — a gap of
-                // the instance machinery, not of this spelling), so a
-                // template keeps the members' category and is right
-                // for a base whose `<=>` is `strong_ordering`.
-                mut_src->children[0] = bases.empty() || in_template
-                    ? std::move(ret)
-                    : make_common_category_type(bases, cat, *mut_src);
+                // bases' `<=>` too ([class.spaceship]/2). In a template
+                // a floating builtin member makes it `partial_ordering`
+                // whatever the rest is; otherwise it is computed per
+                // instance by `make_common_category_decltype` over the
+                // bases and the `own_three_way_members` — an alias
+                // template over a dependent `decltype` (`std::
+                // common_comparison_category_t<…>`) is not typed at a
+                // call site of an instance yet, a bare `decltype` is.
+                if (per_instance_category) {
+                    std::vector<const Node*> types(bases.begin(),
+                                                   bases.end());
+                    for (const auto& m : own_members) {
+                        types.push_back(m.second);
+                    }
+                    mut_src->children[0] =
+                        make_common_category_decltype(types, *mut_src);
+                } else {
+                    mut_src->children[0] = bases.empty() || in_template
+                        ? std::move(ret)
+                        : make_common_category_type(bases, cat, *mut_src);
+                }
             }
             while (mut_src->children.size() > 3) mut_src->children.pop_back();
             mut_src->children.push_back(
                 build_spaceship_body(fields, *mut_src, friend_form, cat,
                                      unordered_fields, bases,
-                                     ret_may_be_partial));
+                                     ret_may_be_partial, own_fields,
+                                     /*reevaluate_unordered=*/
+                                     per_instance_category));
             mut_src->kind = NodeKind::FuncDef;
             mut_src->is_defaulted = false;
         }
