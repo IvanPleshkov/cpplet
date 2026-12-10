@@ -12503,28 +12503,15 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     if (!same_canonical_type(*pa, *pb, st.target_info())) {
         const Declaration* ac = class_decl_for_type(*pa, st, scope_of(a), st.instance_registry());
         const Declaration* bc = class_decl_for_type(*pb, st, scope_of(b), st.instance_registry());
-        // wave-d10 — [expr.cond]/4.1-4.2: of a base and a class derived
-        // from it, the derived glvalue converts to a reference to the
-        // base binding DIRECTLY, and that is the conversion /4 forms —
-        // `t ? d : other` with a `D` and a `B` lvalue is a `B` lvalue
-        // whether or not `B` also has a constructor taking `D` (the
-        // user conversion below would have called the pair a prvalue).
-        // Only a derived arm MORE cv-qualified than the base arm cannot
-        // bind (`const D` to `B&`; g++ and clang reject `t ? cd : b`):
-        // never an lvalue, so still "different".
-        if (ac && bc && ac != bc
-            && (is_derived_from(ac, bc) || is_derived_from(bc, ac))) {
-            const bool a_derived = is_derived_from(ac, bc);
-            const Node* dt = a_derived ? ta.get() : tb.get();
-            const Node* bt = a_derived ? tb.get() : ta.get();
-            const auto bits = [](const Node* t) {
-                return (value_category::is_cv_qualified_type(
-                            t, KeywordId::Const, {}) ? 1u : 0u)
-                    | (value_category::is_cv_qualified_type(
-                           t, KeywordId::Volatile, {}) ? 2u : 0u);
-            };
-            return (bits(dt) & ~bits(bt)) != 0;
-        }
+        // wave-d10 — [expr.cond]/4.1: of a base and a class derived from
+        // it, neither cv-qualified, the derived lvalue converts to a
+        // reference to the base binding DIRECTLY, and that is the
+        // conversion /4 forms — `t ? d : other` with a `D` and a `B`
+        // lvalue is a `B` lvalue whether or not `B` also has a
+        // constructor taking `D` (the user conversion below would have
+        // called the pair a prvalue). A cv-qualified arm keeps the
+        // earlier reading (see `ternary_arms_cv_free_base_derived_pair`).
+        if (ternary_arms_cv_free_base_derived_pair(ternary, st)) return false;
         if (ac && bc) {
             const Declaration* ab = nullptr;
             const Declaration* ba = nullptr;
@@ -12554,6 +12541,62 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     };
     if (unspellable(sa) || unspellable(sb)) return false;
     return sa != sb;
+}
+
+// wave-d10 — see deduce.h.
+bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st) {
+    if (ternary.kind != NodeKind::TernaryExpr || ternary.children.size() < 3
+        || !ternary.children[1] || !ternary.children[2]) {
+        return false;
+    }
+    const Node& a = *ternary.children[1];
+    const Node& b = *ternary.children[2];
+    // Each arm must be PROVABLY not const, and the const predicates
+    // answer "known const" only (`s.b` of a `const S s` reads as not
+    // const). So each arm is a name of a variable that is not a class
+    // member (a data member named in a const member function is const
+    // without its type saying so), whose declared type is read below.
+    const auto named_variable = [](const Node* e) {
+        while (e && e->kind == NodeKind::ParenExpr && e->children.size() == 1) {
+            e = e->children[0].get();
+        }
+        if (!e || e->kind != NodeKind::NameRef) return false;
+        const Declaration* d = e->resolved_decl;
+        return d && d->kind == DeclKind::Variable && d->owning_scope
+            && d->owning_scope->kind != ScopeKind::Class;
+    };
+    if (!named_variable(&a) || !named_variable(&b)) return false;
+    if (value_category::is_const_qualified_expr_shape(a)
+        || value_category::is_const_qualified_expr_shape(b)) {
+        return false;
+    }
+    auto scope_of = [&](const Node& n) -> const Scope* {
+        if (const Scope* sc = st.scope_for(&n)) return sc;
+        return st.scope_for(&ternary);
+    };
+    NodePtr ta = infer_type(a, st, scope_of(a));
+    NodePtr tb = infer_type(b, st, scope_of(b));
+    if (!ta || !tb) return false;
+    const auto cv = [](const Node* t) {
+        return value_category::is_cv_qualified_type(t, KeywordId::Const, {})
+            || value_category::is_cv_qualified_type(t, KeywordId::Volatile, {});
+    };
+    if (cv(ta.get()) || cv(tb.get())) return false;
+    auto peel = [](const Node* t) {
+        while (t && (t->kind == NodeKind::ReferenceType
+                     || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty() && t->children[0]) {
+            t = t->children[0].get();
+        }
+        return t;
+    };
+    const Node* pa = peel(ta.get());
+    const Node* pb = peel(tb.get());
+    if (!pa || !pb) return false;
+    const Declaration* ac = class_decl_for_type(*pa, st, scope_of(a), st.instance_registry());
+    const Declaration* bc = class_decl_for_type(*pb, st, scope_of(b), st.instance_registry());
+    return ac && bc && ac != bc
+        && (is_derived_from(ac, bc) || is_derived_from(bc, ac));
 }
 
 namespace {

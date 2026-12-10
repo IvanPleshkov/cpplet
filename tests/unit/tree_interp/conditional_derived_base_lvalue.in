@@ -2,6 +2,8 @@
 // `B` lvalue (`struct D : B`) is a `B` LVALUE designating `d`'s `B`
 // subobject or `other` — not a copy of either, whether or not `B` has a
 // constructor taking `D`, and whatever the arm order or depth.
+// Neither arm cv-qualified: with `const B cb`, `t ? d : cb` is a `const B`
+// lvalue, which is not modelled — it stays a copy (checks 62-63).
 int copies = 0, moves = 0, dtors = 0, from_d = 0;
 struct D;
 struct B {
@@ -18,6 +20,8 @@ struct D2 : D { int z = 3; };
 B::B(const D& d) : v(100 + d.w) { ++from_d; }
 B::B(D&& d) : v(200 + d.w) { ++from_d; }
 int take(B b) { return b.v; }
+int wr(B& b) { b.v = 99; return 1; }
+int wr(const B&) { return 2; }
 B ret(bool t, D& d, B& o) { return t ? d : o; }
 
 struct P {
@@ -62,12 +66,15 @@ int main() {
     B y = ret(true, d, other);
     if (y.v != 77 || copies != 2 || moves != 0 || from_d != 0) return 61;
 
+    // A cv-qualified arm (`t ? d : cb` is a `const B` lvalue) is not
+    // modelled yet: the conditional stays a copy, so `wr` cannot pick
+    // `wr(B&)` on the const object itself and write it.
     const B cb(4);
-    const B& cr = t ? d : cb;
-    if (&cr != static_cast<const B*>(&d)) return 62;
     const D cd;
-    const B& cr2 = f ? cb : cd;
-    if (&cr2 != static_cast<const B*>(&cd) || cr2.v != 1) return 63;
+    wr(t ? d : cb);
+    if (cb.v != 4) return 62;
+    wr(f ? cb : cd);
+    if (cd.v != 1) return 63;
 
     Q q; P po(5);
     P pb = t ? q : po;

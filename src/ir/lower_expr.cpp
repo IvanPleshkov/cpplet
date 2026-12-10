@@ -2612,10 +2612,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // path: the base subobject's `FieldAccess` is an lvalue
             // node, so slicing an xvalue arm would turn the pair into
             // one of mixed category.
+            //
+            // Neither arm cv-qualified: the IR carries no cv, so the
+            // narrowed arm would alias a `const B` as a modifiable `B`
+            // (`f(t ? d : cb)` picking `f(B&)` and writing `cb`). The
+            // classifier asks the same predicate, so the two agree.
             if (then_is_lv && else_is_lv && then_lv && else_lv
                 && then_lv->type && else_lv->type
                 && ternary_arm_category(*then_lv) == TernaryArmCategory::LValue
-                && ternary_arm_category(*else_lv) == TernaryArmCategory::LValue) {
+                && ternary_arm_category(*else_lv) == TernaryArmCategory::LValue
+                && ternary_arms_cv_free_base_derived_pair(n, st_)) {
                 const TypePtr tt = peel_ref(then_lv->type);
                 const TypePtr et = peel_ref(else_lv->type);
                 if (tt && et && tt != et && tt->kind == TypeKind::Struct
