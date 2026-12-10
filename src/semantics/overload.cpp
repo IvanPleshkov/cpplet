@@ -13313,22 +13313,25 @@ RecvCv this_pointee_cv(const Scope* scope,
 }
 
 // #3035 — a constexpr object is const ([dcl.constexpr]/10), a `const`
-// its declared type slot `t` does not carry (#3031). The OWN cv of the
-// variable `d` is read off that slot as #3031's one predicate,
-// `qualify_constexpr_object`, qualifies it, so `constexpr V cv{};
-// cv.get()` ranks `get() const` exactly as `const V c{}` does; a
-// constexpr REFERENCE is not an object and its referent keeps its own
-// cv. Anything else returns `own` unchanged.
+// its declared type slot does not carry (#3031). The OWN cv of the
+// variable `d` that the expression `e` names is read off `e`'s INFERRED
+// type — `infer_type` applies #3031's one predicate,
+// `qualify_constexpr_object`, to the type the slot denotes — so
+// `constexpr V cv{}; cv.get()` ranks `get() const` exactly as `const V
+// c{}` does, while a constexpr REFERENCE (spelled `V&`, through an alias
+// or as `decltype((gv))`, whose slot is no reference until it is
+// computed) is not an object and its referent keeps its own cv. Anything
+// else returns `own` unchanged.
 RecvCv constexpr_object_own_cv(RecvCv own, const Declaration* d,
-                               const Node* t, SymbolTable* st,
+                               const Node& e, SymbolTable* st,
                                const Scope* scope) {
-    if (!st || !d || !t || d->kind != DeclKind::Variable || !d->is_constexpr
+    if (!st || !d || d->kind != DeclKind::Variable || !d->is_constexpr
         || receiver_cv_has(own, 1u)) {
         return own;
     }
-    NodePtr q = deep_copy(*t);
-    qualify_constexpr_object(q, *d, *st, scope, st->instance_registry());
-    const RecvCv qcv = declared_receiver_cv(q.get(), false, st);
+    NodePtr ty = infer_type(e, *st, scope, st->instance_registry());
+    if (!ty) return own;
+    const RecvCv qcv = declared_receiver_cv(ty.get(), false, st);
     if (!receiver_cv_has(qcv, 1u)) return own;
     return own == RecvCv::Unknown
         ? qcv : static_cast<RecvCv>(static_cast<unsigned>(own) | 1u);
@@ -13381,7 +13384,7 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
                     && written_type_names_class(t, *st, d->owning_scope, 0)));
         const RecvCv own = constexpr_object_own_cv(
             plain_class ? RecvCv::NonConst : declared_receiver_cv(t, false, st),
-            d, t, st, scope);
+            d, e, st, scope);
         // A non-static data member named bare is `this->m`: its cv is
         // the enclosing member function's (unless `mutable`, a
         // reference, or const-declared itself).
@@ -13410,7 +13413,7 @@ RecvCv expr_object_cv(const Node& e, const Scope* scope, bool pointee,
         // #3035 — a `static constexpr` member is const (`s.sm.get()`).
         const RecvCv own = constexpr_object_own_cv(
             plain_class ? RecvCv::NonConst : declared_receiver_cv(ft, false, st),
-            f, ft, st, scope);
+            f, e, st, scope);
         if (own == RecvCv::Unknown) return RecvCv::Unknown;
         // #2076 — a STATIC data member named through an object is not a
         // subobject of it ([expr.ref]/6.1): its own cv only.

@@ -32,6 +32,8 @@ struct V {
     constexpr int operator+(int) { return 10; }
     constexpr const int& ref() const { return x; }
     constexpr int& ref() { return x; }
+    void set(int v) { x = v; }
+    void set(long) const {}
 };
 struct H {
     V inner;
@@ -61,6 +63,11 @@ constexpr V gv{};
 V gm;
 constexpr V* gp = &gm;
 constexpr V& gr = gm;
+// Constexpr REFERENCES spelled with a decltype-specifier: the slot is no
+// reference until the decltype is computed, and the referent is not const.
+V& rgm = gm;
+constexpr decltype((gm)) dr1 = gm;
+constexpr decltype(rgm) dr2 = gm;
 
 int main() {
     V m;
@@ -151,5 +158,16 @@ int main() {
     if (mw.mi.get() != 2) return 93;
     mw.mi.k = 4;
     if (mw.mi.k != 4) return 94;
+
+    // Constexpr references through decltype keep the referent's cv.
+    if (dr1.get() != 2) return 95;
+    if (dr2.get() != 2) return 96;
+    if (dr1[0] != 4 || dr1() != 6) return 97;
+    if (static_cast<int>(dr2) != 8) return 98;
+    dr1.set(7);
+    if (gm.x != 7) return 99;
+    dr2.set(8);
+    if (gm.x != 8) return 100;
+    gm.x = 1;
     return 42;
 }

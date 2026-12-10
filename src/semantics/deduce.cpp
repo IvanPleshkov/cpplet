@@ -3757,6 +3757,17 @@ void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
     const Node* bare = ast_helpers::peel_cv(ty.get());
     bare = ast_helpers::peel_cv(peel_type_alias_chain(bare, st, scope, registry));
     if (!bare || bare->kind == NodeKind::ReferenceType) return;
+    // #3035 r2 — a decltype-specifier slot (`constexpr decltype((gv)) r =
+    // gv;`, `constexpr decltype(rgv) r2 = gv;`) is a reference exactly
+    // when the type it DENOTES is one: computed in the declaration's own
+    // scope, where its operand's names are looked up. One it cannot
+    // compute is left unqualified — not known to be an object.
+    if (bare->kind == NodeKind::DecltypeExpr) {
+        NodePtr denoted = infer_decltype_type(
+            *bare, st, d.owning_scope ? d.owning_scope : scope, registry);
+        const Node* dn = denoted ? ast_helpers::peel_cv(denoted.get()) : nullptr;
+        if (!dn || dn->kind == NodeKind::ReferenceType) return;
+    }
     // A const array is an array of const elements ([basic.type.qualifier]
     // /3), spelled the way `const int a[3]` parses: the `const` wraps the
     // innermost element, not the `ArrayType`.

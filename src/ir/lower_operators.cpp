@@ -4286,22 +4286,19 @@ int Lowerer::ast_pointer_deref_const(const Node& ptr_expr) {
 }
 
 // #3035 — [dcl.constexpr]/10: a constexpr object is const, a `const` its
-// declared type slot does not carry (#3031). Asked of #3031's one
-// predicate, `qualify_constexpr_object`, on a copy of the slot: a
-// constexpr REFERENCE is not an object, so its referent keeps its own
-// cv; an array's elements are const.
-static bool constexpr_object_is_const(const Declaration& d, SymbolTable& st,
-                                      const Scope* scope,
+// declared type slot does not carry (#3031). Read off the INFERRED type
+// of the expression `e` naming the constexpr variable `d`: `infer_type`
+// applies #3031's one predicate, `qualify_constexpr_object`, to the type
+// the slot denotes, so a constexpr REFERENCE — spelled `V&`, through an
+// alias or as `decltype((gv))`, whose slot is no reference until it is
+// computed — is not an object and its referent keeps its own cv; an
+// array's elements are const.
+static bool constexpr_object_is_const(const Declaration& d, const Node& e,
+                                      SymbolTable& st, const Scope* scope,
                                       const InstanceRegistry* reg) {
-    if (d.kind != DeclKind::Variable || !d.is_constexpr || !d.ast_node
-        || (d.ast_node->kind != NodeKind::VarDecl
-            && d.ast_node->kind != NodeKind::ParamDecl)
-        || d.ast_node->children.empty() || !d.ast_node->children[0]) {
-        return false;
-    }
-    NodePtr q = deep_copy(*d.ast_node->children[0]);
-    qualify_constexpr_object(q, d, st, scope, reg);
-    const Node* t = q.get();
+    if (d.kind != DeclKind::Variable || !d.is_constexpr) return false;
+    NodePtr ty = infer_type(e, st, scope, reg);
+    const Node* t = ty.get();
     while (t && t->kind == NodeKind::ArrayType && !t->children.empty()) {
         t = t->children[0].get();
     }
@@ -4361,11 +4358,8 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                     return true;
                 }
                 // #3035 — `constexpr V cv{}; cv.get()`.
-                if (constexpr_object_is_const(
-                        *expr.resolved_decl, st_,
-                        expr.resolved_decl->owning_scope
-                            ? expr.resolved_decl->owning_scope : current_scope_,
-                        &reg_)) {
+                if (constexpr_object_is_const(*expr.resolved_decl, expr, st_,
+                                              current_scope_, &reg_)) {
                     return true;
                 }
                 return decltype_declared_type_is_const(*expr.resolved_decl);
@@ -4383,8 +4377,8 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
             }
             if (!d || d->kind != DeclKind::Variable || !d->ast_node) return false;
             if (decl_ast_type_is_const(*d->ast_node)) return true;
-            return constexpr_object_is_const(
-                *d, st_, d->owning_scope ? d->owning_scope : current_scope_, &reg_);
+            return constexpr_object_is_const(*d, expr, st_, current_scope_,
+                                             &reg_);
         }
         case NodeKind::UnaryOp:
             // `*p` — pointee const-ness comes from the pointer's
@@ -4415,10 +4409,8 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                     return true;
                 }
                 // #3035 — a `static constexpr` member (`h.sv.get()`).
-                if (fd && constexpr_object_is_const(
-                              *fd, st_,
-                              fd->owning_scope ? fd->owning_scope : current_scope_,
-                              &reg_)) {
+                if (fd && constexpr_object_is_const(*fd, expr, st_,
+                                                    current_scope_, &reg_)) {
                     return true;
                 }
                 // No declaration on a data-member NameRef: the member's
