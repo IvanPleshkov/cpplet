@@ -5167,13 +5167,33 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     }
     // Function-to-pointer decay: bare function arg `f` (typed as
     // `FunctionType`) matches a `PointerType<FunctionType>` param
-    // per [conv.func]. Standard ranks this as Exact Match.
-    if (a.kind == NodeKind::FunctionType
-        && p.kind == NodeKind::PointerType
-        && !p.children.empty()
-        && p.children[0]->kind == NodeKind::FunctionType) {
+    // per [conv.func]. Standard ranks this as Exact Match. The pointee
+    // may name its function type through an alias (`typedef int
+    // Fn(int); Fn* arr[2] = {inc, q};`), which is read as written; a cv
+    // applied to it through the alias is ignored ([dcl.fct]/9).
+    const Node* p_pointee_fn = nullptr;
+    if (a.kind == NodeKind::FunctionType && p.kind == NodeKind::PointerType
+        && !p.children.empty() && p.children[0]) {
+        p_pointee_fn = p.children[0].get();
+        for (int hop = 0; hop < 16 && p_pointee_fn
+                 && (p_pointee_fn->kind == NodeKind::NameRef
+                     || p_pointee_fn->kind == NodeKind::QualifiedName
+                     || p_pointee_fn->kind == NodeKind::QualifiedType);
+             ++hop) {
+            if (p_pointee_fn->kind == NodeKind::QualifiedType) {
+                p_pointee_fn = p_pointee_fn->children.empty()
+                    ? nullptr : p_pointee_fn->children[0].get();
+                continue;
+            }
+            const Node* next = alias_target_type(*p_pointee_fn, st,
+                                                 param_scope ? param_scope : scope);
+            if (!next || next == p_pointee_fn) break;
+            p_pointee_fn = next;
+        }
+    }
+    if (p_pointee_fn && p_pointee_fn->kind == NodeKind::FunctionType) {
         const Node& a_fn = a;
-        const Node& p_fn = *p.children[0];
+        const Node& p_fn = *p_pointee_fn;
         if (same_function_signature(a_fn, p_fn, st.target_info())) {
             if (a_fn.is_noexcept == p_fn.is_noexcept) return kRankExact;
             if (a_fn.is_noexcept && !p_fn.is_noexcept) {

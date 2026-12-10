@@ -1,0 +1,38 @@
+// An array of pointers to a function type named through an alias,
+// brace-initialised from function NAMES (function-to-pointer conversion,
+// [conv.func]): `typedef int Fn(int); Fn* arr[2] = {inc, q};` was refused
+// as "array element cannot be initialized from its initializer list",
+// because the decay arm compared the pointee only when it was a written
+// function type.
+typedef int Fn(int);
+using FnA = int(int);
+namespace ns { using Fn2 = int(int); }
+using FnC = Fn;  // an alias of the alias
+
+int inc(int x) { return x + 1; }
+int dbl(int x) { return x * 2; }
+int neg(int x) noexcept { return -x; }
+
+struct Table {
+  Fn* ops[3];
+};
+
+int main() {
+  int (*q)(int) = &inc;
+  Fn* arr[2] = {inc, q};
+  if (arr[0](1) != 2 || arr[1](1) != 2) return 50;
+  FnA* arr2[3] = {dbl, &inc, neg};
+  if (arr2[0](3) != 6 || arr2[1](3) != 4 || arr2[2](3) != -3) return 51;
+  ns::Fn2* arr3[2] = {inc, dbl};
+  if (arr3[1](5) != 10) return 52;
+  FnC* arr4[] = {dbl, inc, dbl};
+  if (sizeof(arr4) / sizeof(arr4[0]) != 3 || arr4[2](4) != 8) return 53;
+  Table t = {{inc, dbl, neg}};
+  if (t.ops[0](1) + t.ops[1](1) + t.ops[2](1) != 3) return 54;
+  Fn* two[2][2] = {{inc, dbl}, {neg, q}};
+  if (two[1][0](2) != -2 || two[0][1](2) != 4) return 55;
+  Fn* one = inc;
+  const FnA* cp[1] = {dbl};  // a cv on a function type is ignored
+  if (one(0) != 1 || cp[0](1) != 2) return 56;
+  return 42;
+}
