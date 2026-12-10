@@ -813,13 +813,14 @@ bool class_has_floating_field(const Node& body) {
     return false;
 }
 
-// The members a CLASS TEMPLATE's `auto` defaulted `<=>` compares
-// through their own `<=>` (`make_member_three_way_step`), with their
-// declared types: a member whose type is a name (`T v`, `B<T> b`,
-// `typename T::type t`, `decltype(…) d`) has a comparison category
-// known only per instance — `TB<double>`'s `T v` is partial, and the
-// builtin `<` cascade answered `equivalent` for a NaN. A builtin, a
-// pointer, an array or a reference member keeps the builtin scheme.
+// The members an `auto` defaulted `<=>` compares through their own
+// `<=>` (`make_member_three_way_step`), with their declared types: a
+// member whose type is a name (`T v`, `P p`, `B<T> b`, `typename
+// T::type t`, `decltype(…) d`) has the category of its type's `<=>` —
+// `TB<double>`'s `T v`, or a `P p` whose `P` holds a `double`, is
+// partial, and the builtin `<` cascade answered `equivalent` for a
+// NaN. A builtin, a pointer, an array or a reference member keeps the
+// builtin scheme.
 std::vector<std::pair<std::string_view, const Node*>>
 own_three_way_members(const Node& body) {
     std::vector<std::pair<std::string_view, const Node*>> out;
@@ -1186,16 +1187,16 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
         const bool partial = class_has_floating_field(body);
         const std::vector<std::string_view> unordered_fields =
             floating_field_names(body);
-        // In a class template an `auto` `<=>`'s category is the common
-        // one over subobjects whose types are known only per instance
-        // (see `own_three_way_members`): those members, and the bases,
-        // go through their own `<=>`, and the return type is spelled
-        // so that it is computed after substitution.
+        // An `auto` `<=>`'s category is the common one over the
+        // subobjects, and a class-type member's is its own `<=>`'s (see
+        // `own_three_way_members`): those members, and the bases, go
+        // through their own `<=>`. In a class template the return type
+        // is spelled so that it is computed after substitution.
         const bool auto_spaceship = src.children.size() >= 1
             && src.children[0]
             && src.children[0]->kind == NodeKind::BuiltinType
             && src.children[0]->keyword_id == KeywordId::Auto;
-        const auto own_members = in_template && auto_spaceship
+        const auto own_members = auto_spaceship
             ? own_three_way_members(body)
             : std::vector<std::pair<std::string_view, const Node*>>{};
         std::vector<std::string_view> own_fields;
@@ -1277,18 +1278,18 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                 // template over a dependent `decltype` (`std::
                 // common_comparison_category_t<…>`) is not typed at a
                 // call site of an instance yet, a bare `decltype` is.
+                // Outside a template the members' and bases' types are
+                // known here, and `common_comparison_category_t` over
+                // them (and `cat`, the builtin members') is typed.
+                std::vector<const Node*> types(bases.begin(), bases.end());
+                for (const auto& m : own_members) types.push_back(m.second);
                 if (per_instance_category) {
-                    std::vector<const Node*> types(bases.begin(),
-                                                   bases.end());
-                    for (const auto& m : own_members) {
-                        types.push_back(m.second);
-                    }
                     mut_src->children[0] =
                         make_common_category_decltype(types, *mut_src);
                 } else {
-                    mut_src->children[0] = bases.empty() || in_template
+                    mut_src->children[0] = types.empty() || in_template
                         ? std::move(ret)
-                        : make_common_category_type(bases, cat, *mut_src);
+                        : make_common_category_type(types, cat, *mut_src);
                 }
             }
             while (mut_src->children.size() > 3) mut_src->children.pop_back();
@@ -1297,7 +1298,8 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                                      unordered_fields, bases,
                                      ret_may_be_partial, own_fields,
                                      /*reevaluate_unordered=*/
-                                     per_instance_category));
+                                     per_instance_category
+                                         || !own_members.empty()));
             mut_src->kind = NodeKind::FuncDef;
             mut_src->is_defaulted = false;
         }

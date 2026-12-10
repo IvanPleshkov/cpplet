@@ -1,0 +1,125 @@
+// A defaulted `auto operator<=>` of a NON-template class compares a
+// class-type (or typedef-named) member through that member's own `<=>`,
+// and its category is the common one over them: a member that holds a
+// `double` makes the whole comparison `partial_ordering`, so a NaN is
+// unordered — not `equivalent` — and every relational is false.
+#include <compare>
+#include <type_traits>
+
+struct P { double d; auto operator<=>(const P&) const = default; };
+struct Q { P p; int k; auto operator<=>(const Q&) const = default; };
+struct QF { P p; int k; friend auto operator<=>(const QF&, const QF&) = default; };
+struct R { Q q; auto operator<=>(const R&) const = default; };   // two levels
+
+using D = double;
+struct TD { D d; int k; auto operator<=>(const TD&) const = default; };
+
+struct S { int i; auto operator<=>(const S&) const = default; };
+struct HS { S s; int k; auto operator<=>(const HS&) const = default; };
+
+struct Wk {
+  int v;
+  std::weak_ordering operator<=>(const Wk& o) const { return v <=> o.v; }
+  bool operator==(const Wk& o) const { return v == o.v; }
+};
+struct HW { Wk w; S s; auto operator<=>(const HW&) const = default; };
+
+enum UE { U0, U1, U2 };
+enum class SE { A, B };
+struct HE { UE u; SE s; auto operator<=>(const HE&) const = default; };
+
+struct Nest {
+  struct In { double x; auto operator<=>(const In&) const = default; };
+  In in;
+  auto operator<=>(const Nest&) const = default;
+};
+
+struct Base { int b; auto operator<=>(const Base&) const = default; };
+struct DB : Base { P p; auto operator<=>(const DB&) const = default; };
+
+// A qualified member type beside a member function of the same leaf
+// name (the valid spelling of std/chrono's `year_month`), a template-id
+// member and a member of a nested class of another class.
+namespace ns {
+struct Yr { double v; auto operator<=>(const Yr&) const = default; };
+struct YM {
+  ns::Yr y_;
+  int m_;
+  constexpr ns::Yr Yr() const { return y_; }
+  friend constexpr auto operator<=>(const YM&, const YM&) = default;
+};
+}
+template<class T> struct Box { T t; auto operator<=>(const Box&) const = default; };
+struct Out { struct In { double x; auto operator<=>(const In&) const = default; }; };
+struct HB { Box<double> b; Out::In i; auto operator<=>(const HB&) const = default; };
+struct HI { Box<int> b; auto operator<=>(const HI&) const = default; };
+
+constexpr ns::YM cy1{{1.0}, 2}, cy2{{2.0}, 1};
+static_assert(cy1 < cy2 && !(cy2 <= cy1));
+static_assert(std::is_same_v<decltype(cy1 <=> cy2), std::partial_ordering>);
+
+int main() {
+  double z = 0.0;
+  const double nan = z / z;
+
+  Q n{{nan}, 1}, c{{1.5}, 0}, d{{0.5}, 0}, e{{1.5}, 0};
+  if (!std::is_same_v<decltype(c <=> d), std::partial_ordering>) return 50;
+  if (!((c <=> d) > 0)) return 51;
+  if ((n <=> n) == 0) return 52;
+  if ((n <=> c) != std::partial_ordering::unordered) return 53;
+  if (n < c || n > c || n <= c || n >= c) return 54;
+  if (!(c == e) || !((c <=> e) == 0)) return 55;
+  if (!(d < c) || !(d <= c) || c < d) return 56;
+
+  QF fn{{nan}, 1}, fc{{1.5}, 0};
+  if (!std::is_same_v<decltype(fc <=> fc), std::partial_ordering>) return 57;
+  if (fn < fc || fn > fc || fn <= fc || fn >= fc) return 58;
+  if ((fn <=> fc) != std::partial_ordering::unordered) return 59;
+
+  R rn{n}, rc{c};
+  if (!std::is_same_v<decltype(rc <=> rc), std::partial_ordering>) return 60;
+  if (rn < rc || rn >= rc) return 61;
+  if ((rn <=> rn) == 0) return 62;
+
+  TD tn{nan, 0}, tc{1.0, 0}, tc2{1.0, 1};
+  if (!std::is_same_v<decltype(tc <=> tc), std::partial_ordering>) return 63;
+  if (tn < tc || tn > tc || tn <= tc || tn >= tc) return 64;
+  if ((tn <=> tn) == 0) return 65;
+  if (!(tc < tc2)) return 66;
+
+  HS h1{{1}, 2}, h2{{1}, 3}, h3{{0}, 9};
+  if (!std::is_same_v<decltype(h1 <=> h2), std::strong_ordering>) return 67;
+  if ((h1 <=> h2) != std::strong_ordering::less) return 68;
+  if (!(h3 < h1) || !(h2 > h1)) return 69;
+
+  HW w1{{1}, {5}}, w2{{1}, {6}};
+  if (!std::is_same_v<decltype(w1 <=> w2), std::weak_ordering>) return 70;
+  if ((w1 <=> w2) != std::weak_ordering::less) return 71;
+
+  HE e1{U1, SE::A}, e2{U1, SE::B}, e3{U2, SE::A};
+  if (!std::is_same_v<decltype(e1 <=> e2), std::strong_ordering>) return 72;
+  if (!(e1 < e2) || !(e2 < e3) || (e3 <=> e1) != std::strong_ordering::greater) return 73;
+
+  Nest nn{{nan}}, nc{{2.0}};
+  if (!std::is_same_v<decltype(nc <=> nc), std::partial_ordering>) return 74;
+  if (nn < nc || nn >= nc || (nn <=> nn) == 0) return 75;
+
+  DB b1{{1}, {nan}}, b2{{2}, {nan}}, b3{{1}, {1.0}};
+  if (!std::is_same_v<decltype(b1 <=> b1), std::partial_ordering>) return 76;
+  if (!(b1 < b2)) return 77;                 // decided by the base
+  if (b1 < b3 || b1 >= b3) return 78;        // the base ties, the NaN is unordered
+
+  ns::YM y1{{nan}, 1}, y2{{1.0}, 1};
+  if (!std::is_same_v<decltype(y1 <=> y2), std::partial_ordering>) return 79;
+  if (y1 < y2 || y1 >= y2 || (y1 <=> y1) == 0) return 80;
+
+  HB hb1{{nan}, {1.0}}, hb2{{1.0}, {1.0}}, hb3{{1.0}, {nan}};
+  if (!std::is_same_v<decltype(hb1 <=> hb2), std::partial_ordering>) return 81;
+  if (hb1 < hb2 || hb1 > hb2 || hb1 <= hb2 || hb1 >= hb2) return 82;
+  if (hb3 < hb2 || hb3 >= hb2 || !(hb2 < HB{{2.0}, {0.0}})) return 83;
+
+  HI i1{{1}}, i2{{2}};
+  if (!std::is_same_v<decltype(i1 <=> i2), std::strong_ordering>) return 84;
+  if (!(i1 < i2) || (i2 <=> i1) != std::strong_ordering::greater) return 85;
+  return 42;
+}

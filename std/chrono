@@ -1008,11 +1008,15 @@ public:
 
 // https://en.cppreference.com/w/cpp/chrono/year_month
 class year_month {
-    year y_;
-    month m_;
+    // `chrono::` throughout: the accessors `year()` / `month()` below
+    // redeclare those names in the class, and a name that changes its
+    // meaning in the completed class is ill-formed, no diagnostic
+    // required ([basic.scope.class]; g++ rejects it).
+    chrono::year y_;
+    chrono::month m_;
 public:
     year_month() = default;
-    constexpr year_month(year y, month m) noexcept : y_(y), m_(m) {}
+    constexpr year_month(const chrono::year& y, const chrono::month& m) noexcept : y_(y), m_(m) {}
     constexpr chrono::year year() const noexcept { return y_; }
     constexpr chrono::month month() const noexcept { return m_; }
     constexpr year_month& operator+=(const months& dm) noexcept {
@@ -1045,14 +1049,15 @@ public:
 
 // https://en.cppreference.com/w/cpp/chrono/year_month_day
 class year_month_day {
-    year y_;
-    month m_;
-    day d_;
+    // `chrono::` throughout, as in `year_month`.
+    chrono::year y_;
+    chrono::month m_;
+    chrono::day d_;
 public:
     year_month_day() = default;
     // Both paren-init `(y, m, d)` and curly-init `{y, m, d}` dispatch
     // this ctor (CB-158 fixed the paren-init param-type shadowing).
-    constexpr year_month_day(year y, month m, day d) noexcept : y_(y), m_(m), d_(d) {}
+    constexpr year_month_day(const chrono::year& y, const chrono::month& m, const chrono::day& d) noexcept : y_(y), m_(m), d_(d) {}
     constexpr year_month_day(const sys_days& sd) noexcept {
         int z = sd.time_since_epoch().count();
         __civil_from_days r = __civil_from_days_fn(z);
