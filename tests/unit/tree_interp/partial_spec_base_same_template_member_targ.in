@@ -1,0 +1,28 @@
+// #2877 — a partial specialisation deriving from ANOTHER instance of the
+// same class template: the inherited static member is a usable template
+// argument. The member-expansion cycle guard keyed `info<int, true>` and
+// `info<long, false>` alike (a written `true` / `false` and a builtin
+// type keep their spelling in `keyword_id`, which the key dropped), so
+// the first hop was reported as "cyclic member alias".
+template<class S, bool B> struct info { static constexpr int sgn = 42; };
+template<class S> struct info<S, true> : info<long, false> {};
+template<int N> struct bb { static constexpr int v = N; };
+
+template<class S, class U> struct pr { static constexpr int k = 3; };
+template<class U> struct pr<int, U> : pr<long, U> {};
+
+template<class S, bool B> struct ty { using type = long; };
+template<class S> struct ty<S, true> : ty<unsigned, false> {};
+
+template<class S, int N> struct in { static constexpr int k = 7; };
+template<class S> struct in<S, 1> : in<long, 0> {};
+
+int main() {
+  if (bb<info<int, true>::sgn>::v != 42) return 50;
+  if (bb<pr<int, char>::k>::v != 3) return 51;
+  if (sizeof(typename ty<int, true>::type) != sizeof(long)) return 52;
+  if (bb<in<int, 1>::k>::v != 7) return 53;
+  constexpr int s = info<char, true>::sgn;
+  if (bb<s>::v != 42) return 54;
+  return 42;
+}

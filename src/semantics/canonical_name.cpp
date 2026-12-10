@@ -554,6 +554,8 @@ bool qname_names_alias(const Node& n) {
 // invisible. This spells the ARGUMENTS and the unpinned-head fallback
 // of `append_member_expansion_key` below; the HEAD gets its identity
 // from the resolver instead (round 5).
+bool spell_builtin_type(const Node& n, std::string& out);
+
 void append_member_shape(const Node& n, std::string& out) {
     out += std::to_string(static_cast<int>(n.kind));
     out += ':';
@@ -566,9 +568,40 @@ void append_member_shape(const Node& n, std::string& out) {
     // GT<B, A % B>::type;` — Euclid's gcd, whose heads are `GT<12, 18>`,
     // `GT<18, 12>`, `GT<12, 6>`, …) was reported as a cyclic member
     // alias (#1212) at its second step.
-    if (n.kind == NodeKind::IntegerLit || n.kind == NodeKind::BoolLit) {
+    //
+    // #2877 — the same hole one payload field over: a WRITTEN `true` /
+    // `false` is a `BoolLit` whose value is its `keyword_id`
+    // (bool_literal.cpp; `int_value` stays 0), and a builtin type's
+    // name is its `keyword_id` plus `type_modifiers` (`text` empty), so
+    // `info<int, true>` and `info<long, false>` keyed alike and a
+    // partial specialisation of `info` deriving from another `info`
+    // instance was reported as a cyclic member alias on its first hop.
+    // A bool is spelled by its value (the folder's and the parser's
+    // forms key alike), a builtin by its identity (`signed int` is
+    // `int`), and every other node by the two id fields that carry its
+    // spelling when `text` is empty (`&` / `&&` on a `ReferenceType`,
+    // the operator of a `BinaryOp`, a `TokenKw`'s keyword).
+    if (n.kind == NodeKind::IntegerLit) {
         out += '#';
         out += std::to_string(n.int_value);
+    } else if (n.kind == NodeKind::BoolLit) {
+        out += (n.keyword_id == KeywordId::True || n.int_value != 0)
+                   ? "#1" : "#0";
+    } else if (n.kind == NodeKind::BuiltinType
+               && n.keyword_id != KeywordId::Invalid) {
+        out += '#';
+        if (!spell_builtin_type(n, out)) {
+            out += std::to_string(static_cast<int>(n.keyword_id));
+        }
+    } else {
+        if (n.keyword_id != KeywordId::Invalid) {
+            out += 'k';
+            out += std::to_string(static_cast<int>(n.keyword_id));
+        }
+        if (n.punct_id != PunctuatorId::Invalid) {
+            out += 'p';
+            out += std::to_string(static_cast<int>(n.punct_id));
+        }
     }
     out += '(';
     for (const auto& c : n.children) {
@@ -582,10 +615,20 @@ void append_member_shape(const Node& n, std::string& out) {
 // only. Deliberately NOT the canonical speller: it must never re-enter
 // the peel it is reporting on, and a diagnostic is allowed to be
 // approximate where a key may not be.
-bool spell_builtin_type(const Node& n, std::string& out);
-
 void append_member_display(const Node& n, std::string& out) {
     switch (n.kind) {
+        case NodeKind::BoolLit:
+            // #2877 — a written bool's value is its `keyword_id`; the
+            // message spelled `info<int, >` for `info<int, true>`.
+            out += (n.keyword_id == KeywordId::True || n.int_value != 0)
+                       ? "true" : "false";
+            return;
+        case NodeKind::IntegerLit:
+            if (n.text.empty()) {   // a folded literal: no source text
+                out += std::to_string(n.int_value);
+                return;
+            }
+            break;
         case NodeKind::BuiltinType:
             // A builtin's name lives in `keyword_id`, not in `text`
             // (`int` spelled from an empty `text` printed `W<>`).
