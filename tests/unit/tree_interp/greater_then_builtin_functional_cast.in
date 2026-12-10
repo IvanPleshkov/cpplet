@@ -1,0 +1,53 @@
+// #2865 — a `>` directly before a functional cast to a fundamental
+// type is the relational operator: `a > int(b)` / `int(a) > int(b)`.
+// A `>` that closes a template-argument list or a template-head in
+// the same statement (`X<T> int(b)`, a template-head) keeps the
+// declarator reading.
+enum E { e0, e1, e2 };
+struct H {
+    E v;
+    // The reversed-order comparison idiom the issue was found in.
+    friend bool operator<(H a, H b) { return int(a.v) > int(b.v); }
+};
+template <class T> int g(T t) { return static_cast<int>(t) > int(t - 1); }
+template <bool B> struct Bv { static constexpr bool value = B; };
+struct W { int v; };
+template <class T> struct Bx { T v; };
+struct M {
+    bool m = 3 > int(2);
+};
+
+int f(int a, int b) { return a > int(b); }
+int f2(int a, int b) { return int(a) > int(b); }
+int f3(int a, int b) { return (int(a) > int(b)); }
+int f4(int b) { return 1 > int(b) ? 50 : 42; }
+
+template <class T>
+bool tf(T a, T b) { return a > T(b) && int(a) > int(b); }
+
+int main() {
+    if (!f(2, 1) || f(1, 2)) return 50;
+    if (!f2(2, 1) || f2(1, 1)) return 51;
+    if (!f3(5, 4) || f3(4, 5)) return 52;
+    if (f4(1) != 42 || f4(0) != 50) return 53;
+    int a = 3, b = 2;
+    if (a > int(b)) {
+    } else {
+        return 54;
+    }
+    if (!(a > long(b)) || !(a > double(b)) || !(a > unsigned(b))) return 55;
+    if (!(a > int{b})) return 56;
+    bool r = int(a) > int(b);
+    if (!r) return 57;
+    if (H{e1} < H{e2}) return 58;
+    if (!(H{e2} < H{e1})) return 59;
+    if (g(4) != 1) return 60;
+    if (!Bv<(3 > int(2))>::value) return 61;
+    if (!M{}.m) return 62;
+    if (!((a < int(b + 2)) && a > int(b))) return 63;
+    if (!tf(3, 2) || tf(2, 3)) return 64;
+    if (!(a > W{b}.v) || a > W{a + 1}.v) return 65;
+    Bx<int> bx{99};
+    if (bx.v != 99) return 66;
+    return 42;
+}

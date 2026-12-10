@@ -1,4 +1,5 @@
 #include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -230,10 +231,8 @@ public:
                     // `Box<int> b{99};` as `Box < int > (b{99})` —
                     // eating the variable name as a prvalue functor.
                     // Separating the two readings needs a backward
-                    // angle walk (`angle::find_enclosing_angle`), i.e.
-                    // another heuristic on the most contested token in
-                    // the grammar; `a > T{...}` is rare enough that the
-                    // one-sided refusal stays the safer default.
+                    // angle walk (`angle::find_enclosing_angle`): see
+                    // the #2865 arm below the switch.
                     case PunctuatorId::Equal:
                     case PunctuatorId::NotEqual:
                     // `?` is fine — only the ternary uses it as a
@@ -255,6 +254,18 @@ public:
                     default:
                         break;
                 }
+            }
+            // #2865 — the backward angle walk the `>` note above asks
+            // for, the one `builtin-functional-cast` makes for `T(x)`:
+            // a `>` with no `<` partner to its left in the statement
+            // closes no template-argument list (`Box<int> b{99}` finds
+            // its `<`), so it is the relational operator and `a >
+            // int{b}` / `a > S{b}` its operand.
+            if (!ok_prev && is_punct(prev, PunctuatorId::Greater)
+                && !angle::find_enclosing_angle(
+                       p, index_alive_offset(p, i, -1),
+                       angle::kBackFuncCallDeclarator).found) {
+                ok_prev = true;
             }
             // The ternary else-branch — `cond ? T{a} : U{b}` — is an
             // expression position, but `:` is excluded above because it

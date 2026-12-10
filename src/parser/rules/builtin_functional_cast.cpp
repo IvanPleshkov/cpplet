@@ -276,11 +276,24 @@ public:
         const bool unmatched_less = is_punct(left, PunctuatorId::Less)
             && !angle::match_forward(p, index_alive_offset(p, i, -1),
                    angle::kFwdExpressionAngle).matched;
+        // #2865 — the `>` twin of `unmatched_less`. `>` is held out of
+        // the binary set above because it may CLOSE a template-argument
+        // list or a template-head still loose in this statement
+        // (`X<T> int(b)`, `template<class T> int (f)(T);` — the CB-154
+        // race). A `>` with no `<` partner to its left in the
+        // statement (W4, the walk func-call asks about `Tmpl<args>
+        // name(args)`) closes nothing, so it is the relational operator
+        // and `int(b)` in `a > int(b)` / `int(a) > int(b)` its operand.
+        const bool unmatched_greater = is_punct(left, PunctuatorId::Greater)
+            && !angle::find_enclosing_angle(
+                   p, index_alive_offset(p, i, -1),
+                   angle::kBackFuncCallDeclarator).found;
         if (i > 0
             && (is_unary_prefix_punct(peek(p, i, -1))
                 || is_binary_infix_punct(peek(p, i, -1))
                 || is_infix_star_amp(peek(p, i, -1))
-                || unmatched_less)) {
+                || unmatched_less
+                || unmatched_greater)) {
             ok_context = true;
         } else if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup
