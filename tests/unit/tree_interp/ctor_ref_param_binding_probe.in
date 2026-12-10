@@ -1,0 +1,36 @@
+// [dcl.init.ref]/5 in the constructor probe behind `__is_constructible`:
+// an rvalue-reference parameter `M(B&&)` binds no lvalue and no more
+// cv-qualified source of a reference-related type (a derived class
+// included), while an unrelated source binds a temporary
+// (`M2(long&&)` from `int&`); a non-const lvalue-reference parameter
+// `L(long&)` binds no lvalue of another fundamental type.
+struct B { int v; };
+struct D : B {};
+struct M { M(B&&) {} };
+struct M2 { M2(long&&) {} };
+struct MC { MC(const B&&) {} };
+struct L { L(long&) {} };
+struct LV { LV(volatile int&) {} };
+int main() {
+  if (__is_constructible(M, B&)) return 50;
+  if (__is_constructible(M, const B&)) return 51;
+  if (!__is_constructible(M, B)) return 52;
+  if (!__is_constructible(M, B&&)) return 53;
+  if (__is_constructible(M, D&)) return 54;
+  if (!__is_constructible(M, D)) return 55;
+  if (__is_constructible(M, const B)) return 56;
+  if (!__is_constructible(MC, const B)) return 57;
+  if (__is_constructible(MC, const B&)) return 58;
+  if (!__is_constructible(M2, int&)) return 59;
+  if (!__is_constructible(M2, long)) return 60;
+  if (__is_constructible(M2, long&)) return 61;
+  if (__is_constructible(L, int&)) return 62;
+  if (!__is_constructible(L, long&)) return 63;
+  if (__is_constructible(L, long)) return 64;
+  if (!__is_constructible(LV, int&)) return 65;
+  if (__is_constructible(LV, const int&)) return 66;
+  B b{40};
+  M m(static_cast<B&&>(b));
+  (void)m;
+  return 42;
+}

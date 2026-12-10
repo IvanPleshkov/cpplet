@@ -21306,13 +21306,41 @@ bool probe_construct(const Node& target_type,
             // only a non-const lvalue — never the `const B&` or the
             // rvalue `B` a probe argument denotes. `N(B&)` was viable for
             // `is_constructible_v<N, const B&>`.
+            // A parameter of rvalue reference type (`B&&`) binds no
+            // lvalue, and no source more cv-qualified, of a type
+            // reference-related to its referent (5.4.4) — `M(B&&)` was
+            // viable for `B&` and `const B&`; an unrelated source binds a
+            // temporary and keeps the rank's answer.
             {
                 const ProbeRefShape p = probe_ref_shape(*pt);
-                if (p.is_ref && !p.is_rvalue_ref && !p.is_const) {
+                if (p.is_ref) {
                     const ProbeRefShape a = probe_ref_shape(*arg_types[i]);
-                    if (!a.is_ref || a.is_rvalue_ref || a.is_const) {
+                    const bool cv_drop = (a.is_const && !p.is_const)
+                                         || (a.is_volatile && !p.is_volatile);
+                    // ... nor (5.2) an lvalue of another fundamental type,
+                    // which would need a temporary: `L(long&)` from `int&`.
+                    if (!p.is_rvalue_ref && !p.is_const
+                        && (!a.is_ref || a.is_rvalue_ref || cv_drop
+                            || (src->kind == NodeKind::BuiltinType
+                                && dst->kind == NodeKind::BuiltinType
+                                && !types_equal(*src, *dst)))) {
                         all_ok = false;
                         break;
+                    }
+                    if (p.is_rvalue_ref
+                        && ((a.is_ref && !a.is_rvalue_ref) || cv_drop)) {
+                        const Declaration* sc = probe_resolve_class_decl(*src, st, scope);
+                        const Declaration* dc = probe_resolve_class_decl(*dst, st,
+                                                                         ctor->owning_scope);
+                        const bool related = sc && dc
+                            ? (sc == dc || semantics::derived_to_base_convertible(sc, dc))
+                            : (!sc && !dc && src->kind == NodeKind::BuiltinType
+                               && dst->kind == NodeKind::BuiltinType
+                               && types_equal(*src, *dst));
+                        if (related) {
+                            all_ok = false;
+                            break;
+                        }
                     }
                 }
             }
