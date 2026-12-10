@@ -1,0 +1,33 @@
+// #2830 — an enum-specifier followed by an init-declarator-list is one
+// simple-declaration ([dcl.pre]/1, [dcl.enum]/1): a declarator with a
+// BRACED initializer, and two declarators after a multi-keyword
+// enum-base, declare the enumerators and the variables.
+enum { NQ, NR } nqa[2] = {NQ, NR};
+enum NE : unsigned short { NA = 7, NB } ne1 = NB, ne2{NA};
+
+struct S {
+    enum { MQ, MR } mqa[2] = {MQ, MR};
+};
+
+int main() {
+    enum { Q, R } qa[2] = {Q, R};
+    if (qa[0] != Q || qa[1] != R) return 50;
+    enum { Q2, R2 } q{R2};
+    if (q != R2) return 51;
+    enum E { E0, E1 } e{E1}, ea[2]{E1, E0};
+    if (e != E1 || ea[0] != E1 || ea[1] != E0) return 52;
+    enum class EC : unsigned char { A, B } e1 = EC::B, e2;
+    e2 = EC::A;
+    if (e1 != EC::B || e2 != EC::A) return 53;
+    if (sizeof(e1) != 1) return 54;
+    enum class EL : long long { LA, LB } l1, l2 = EL::LB;
+    l1 = EL::LA;
+    if (l1 != EL::LA || l2 != EL::LB || sizeof(l2) != 8) return 55;
+    enum U : unsigned char { UA, UB } u1 = UB, u2 = UA;
+    if (u1 != UB || u2 != UA) return 56;
+    if (nqa[0] != NQ || nqa[1] != NR) return 57;
+    if (ne1 != NB || ne2 != NA || sizeof(ne1) != sizeof(short)) return 58;
+    S s;
+    if (s.mqa[1] != S::MR) return 59;
+    return 42;
+}

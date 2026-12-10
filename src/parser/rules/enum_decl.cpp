@@ -230,12 +230,25 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         return std::nullopt;
     }
 
-    std::size_t cur = i + 1;
+    // #2830 — step the head over tombstones. Before the skeleton's
+    // compose pass a multi-keyword enum-base (`: unsigned char`) has
+    // just been merged by type-kw into ONE BuiltinType that leaves a
+    // tombstone behind it, so a raw `++cur` read that dead slot as the
+    // missing body and the before-compose split declined; the
+    // declarators (`e1 = EC::B, e2`) were then folded as a comma
+    // expression before the main fixpoint's enum-decl could hand them
+    // the type.
+    auto next_alive = [&p](std::size_t c) {
+        ++c;
+        while (c < p.children.size() && !p.children[c]) ++c;
+        return c;
+    };
+    std::size_t cur = next_alive(i);
     bool scoped = false;
     if (is_kw(peek(p, cur), KeywordId::Class)
         || is_kw(peek(p, cur), KeywordId::Struct)) {
         scoped = true;
-        ++cur;
+        cur = next_alive(cur);
     }
     // [dcl.enum]/1 — `enum-key attribute-specifier-seq(opt)
     // enum-head-name(opt)`: `enum [[maybe_unused]] E { A };`. The
@@ -246,7 +259,7 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
     // before-compose paths still decline here and the fold happens
     // later, as for any enum whose body is not ready yet.
     while (peek(p, cur) && peek(p, cur)->kind == NodeKind::AttributeList) {
-        ++cur;
+        cur = next_alive(cur);
     }
     const std::size_t head_name_pos = cur;
     std::size_t name_idx = SIZE_MAX;
@@ -260,15 +273,16 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         && (p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody);
     if (maybe_name && (maybe_name->kind == NodeKind::NameRef || qualified_name)) {
         name_idx = cur;
-        ++cur;
+        cur = next_alive(cur);
     }
     std::size_t under_idx = SIZE_MAX;
     if (is_punct(peek(p, cur), PunctuatorId::Colon)) {
-        ++cur;
-        if (is_kw(peek(p, cur), KeywordId::Typename)) ++cur;
+        cur = next_alive(cur);
+        if (is_kw(peek(p, cur), KeywordId::Typename)) cur = next_alive(cur);
         const Node* under = peek(p, cur);
         if (!under || !is_type_kind(under->kind)) return std::nullopt;
-        under_idx = cur++;
+        under_idx = cur;
+        cur = next_alive(cur);
     }
     // Forward-declaration form: no body, just `;`.
     if (is_punct(peek(p, cur), PunctuatorId::Semicolon)) {
@@ -308,9 +322,20 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
                 break;
             }
             // A nested body/definition means we ran off the
-            // declaration — bail rather than claim across it.
-            if (c->kind == NodeKind::Block
-                || c->kind == NodeKind::ClassBody) return std::nullopt;
+            // declaration — bail rather than claim across it. Except
+            // (#2830) a declarator's BRACED initializer, which follows
+            // `=` (`qa[2] = {Q, R}`) or the declarator itself (`q{R}`,
+            // `qa[2]{Q, R}`): a body never sits there.
+            if (c->kind == NodeKind::Block) {
+                const Node* before = peek_prev_alive(p, j);
+                const bool braced_init = before
+                    && (is_punct(before, PunctuatorId::Assign)
+                        || before->kind == NodeKind::NameRef
+                        || before->kind == NodeKind::TokenId
+                        || before->kind == NodeKind::BracketGroup);
+                if (!braced_init) return std::nullopt;
+            }
+            if (c->kind == NodeKind::ClassBody) return std::nullopt;
         }
         if (decl_end == SIZE_MAX) return std::nullopt;
     }
