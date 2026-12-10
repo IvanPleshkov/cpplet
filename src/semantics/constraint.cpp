@@ -292,6 +292,49 @@ NodePtr param_decltype_through_mapping(const Node& dt,
         return nullptr;
     }
     reduce_alias_types_deep(sub.tree, st);
+    // [dcl.fct]/5 — the parameter's type is ADJUSTED when the
+    // substituted type is an array or a function type: `T x` with
+    // `T = int[3]` declares `int* x` (`const T x`: `const int* x`, the cv
+    // of an array type being its elements', [basic.type.qualifier]/3),
+    // and with `T = void()` declares `void (*x)()`. `decltype(x)` names
+    // the adjusted type. Read as written, `same_as<decltype(x), int*>`
+    // was false for `fa<int[3]>` and the unconstrained overload ran.
+    {
+        std::vector<NodePtr> cv;   // top-level cv wrappers, outermost first
+        NodePtr core = std::move(sub.tree);
+        while (core->kind == NodeKind::QualifiedType && core->children.size() == 1
+               && core->children[0]) {
+            NodePtr inner = std::move(core->children[0]);
+            core->children.clear();
+            cv.push_back(std::move(core));
+            core = std::move(inner);
+        }
+        auto pointer_to = [&](NodePtr pointee) {
+            auto p = std::make_unique<Node>();
+            p->kind = NodeKind::PointerType;
+            p->start_loc = dt.start_loc;
+            p->end_loc = dt.end_loc;
+            p->children.push_back(std::move(pointee));
+            return p;
+        };
+        if (core->kind == NodeKind::ArrayType) {
+            if (core->children.empty() || !core->children[0]) return nullptr;
+            NodePtr elem = std::move(core->children[0]);
+            for (auto it = cv.rbegin(); it != cv.rend(); ++it) {
+                (*it)->children.push_back(std::move(elem));
+                elem = std::move(*it);
+            }
+            return pointer_to(std::move(elem));
+        }
+        if (core->kind == NodeKind::FunctionType) {
+            return pointer_to(std::move(core));   // cv on a function type: none
+        }
+        for (auto it = cv.rbegin(); it != cv.rend(); ++it) {
+            (*it)->children.push_back(std::move(core));
+            core = std::move(*it);
+        }
+        sub.tree = std::move(core);
+    }
     return std::move(sub.tree);
 }
 
