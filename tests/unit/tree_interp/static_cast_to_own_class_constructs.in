@@ -4,6 +4,10 @@
 // moved by T's constructor (a derived one sliced to T). A prvalue operand
 // is the result object itself, so no constructor runs. cpplet relabelled
 // the operand instead, so no constructor ran for a glvalue either.
+// A derived LVALUE is ranked against all of T's constructors (`T(const
+// D&)` beats the copy constructor) and the result is sliced (its virtual
+// calls go to T). A derived RVALUE of a move-only T (defaulted `T(T&&)`)
+// must still compile and run: the first cut of this fix rejected it.
 int cp = 0, mv = 0, bc = 0, dt = 0, ec = 0;
 struct X {
     int v = 0;
@@ -21,6 +25,16 @@ struct MO { int v = 6; MO() {} MO(const MO&) = delete; MO(MO&& o) : v(o.v) { o.v
 struct T { int a = 9; };
 X make() { return X(5); }
 void take(X x) { (void)x; }
+
+int bd = 0, bk = 0;
+struct DD;
+struct BD { int tag = 0; BD() {} BD(const BD&) : tag(1) { ++bk; } BD(const DD&) : tag(2) { ++bd; } };
+struct DD : BD {};
+struct V { int v = 1; virtual int f() const { return 10; } virtual ~V() {} };
+struct DV : V { int f() const override { return 20; } };
+struct MB { int v = 4; MB() {} MB(const MB&) = delete; MB(MB&&) = default; };
+struct MD : MB { int extra = 1; };
+MD mkd() { return MD{}; }
 
 int main() {
     X n(3);
@@ -51,5 +65,16 @@ int main() {
     before = dt;
     take(static_cast<X>(n));          // the cast's result object IS the parameter
     if (cp != 7 || mv != 1 || dt != before + 1) return 65;
+    DD dd;
+    BD bdv = static_cast<BD>(dd);     // BD(const DD&) is the exact match
+    if (bdv.tag != 2 || bd != 1 || bk != 0) return 66;
+    DV dv;
+    const V& rv = dv;
+    if (static_cast<V>(dv).f() != 10 || ((V)rv).f() != 10) return 67;   // sliced
+    MB mb1 = static_cast<MB>(mkd());  // move-only base, derived prvalue
+    if (mb1.v != 4) return 68;
+    MD md;
+    MB mb2 = static_cast<MB>(static_cast<MD&&>(md));   // derived xvalue
+    if (mb2.v != 4) return 69;
     return 42;
 }

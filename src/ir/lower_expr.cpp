@@ -892,12 +892,28 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // #3008 — a cast to a class type from an operand of that
             // class (or of a class derived from it) is the
             // direct-initialisation `T t(e);` ([expr.static.cast]/4,
-            // [expr.cast]/4): a glvalue operand is COPIED or MOVED by
-            // T's constructor (a derived one sliced), a prvalue is the
-            // result object itself ([dcl.init.general]/16.6.1). The
-            // whole-object funnel that `T{a}` uses decides which, from
-            // the operand as lowered. The restamp below relabelled the
-            // operand, so `static_cast<X>(n)` ran no copy constructor.
+            // [expr.cast]/4). The restamp below relabelled the operand,
+            // so `static_cast<X>(n)` ran no copy constructor.
+            //   * Same class: a glvalue operand is COPIED or MOVED by T's
+            //     constructor, a prvalue is the result object itself
+            //     ([dcl.init.general]/16.6.1). The whole-object funnel
+            //     that `T{a}` uses decides which, from the operand as
+            //     lowered.
+            //   * An LVALUE of a class DERIVED from T: T's constructors
+            //     are ranked against the derived operand
+            //     ([over.match.ctor]): the copy constructor slices it, or
+            //     a better match such as `T(const D&)` wins. That is the
+            //     functional cast `T(e)` ([expr.type.conv]/2), built by
+            //     the one `T(args)` prvalue builder, as the non-class arm
+            //     below does. (The `T{a}` funnel does not rank: it copied
+            //     a derived rvalue and refused a move-only T.)
+            //   * A derived RVALUE still takes the restamp: that builder
+            //     picks the deleted copy constructor over a defaulted
+            //     `T(T&&)` for a derived xvalue (`B(static_cast<D&&>(d))`
+            //     is rejected on its own), so routing it there would
+            //     reject valid programs the restamp runs. LEDGER #3008:
+            //     the slice-MOVE (`static_cast<B>(mk())` running
+            //     `B(B&&)`) waits on that pick.
             if (inner && inner->type && target_type
                 && target_type->kind == TypeKind::Struct
                 && target_type->class_def && n.int_value != 1
@@ -907,11 +923,26 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (src_t->kind == TypeKind::Reference && src_t->pointee)
                     src_t = src_t->pointee;
                 if (src_t->kind == TypeKind::Struct && src_t->class_def
-                    && (src_t->class_def == target_type->class_def
-                        || callable_select::class_is_base_of(
-                               target_type->class_def, src_t->class_def))) {
+                    && src_t->class_def == target_type->class_def) {
                     return own_class_prvalue(std::move(inner), target_type,
                                              *n.children[1]);
+                }
+                if (src_t->kind == TypeKind::Struct && src_t->class_def
+                    && callable_select::class_is_base_of(
+                           target_type->class_def, src_t->class_def)
+                    && value_category::is_lvalue_expr_shape(*n.children[1])) {
+                    auto holder = std::make_unique<Node>();
+                    holder->kind = NodeKind::ArgList;
+                    holder->start_loc = n.children[1]->start_loc;
+                    holder->end_loc = n.children[1]->end_loc;
+                    holder->children.push_back(deep_copy(*n.children[1]));
+                    const Node& args = own_synth_node(std::move(holder));
+                    if (IrNodePtr built = build_class_init_prvalue(
+                            n, args, target_type, /*allow_il_ctor=*/false)) {
+                        return built;
+                    }
+                    return placeholder(n, "cast to a base class: no viable "
+                                          "constructor for the operand");
                 }
             }
             // #2501 — `__builtin_bit_cast` reads its operand's OBJECT
