@@ -1,0 +1,60 @@
+// #2976 — a simple requirement `r.f()` over a const object expression
+// (`const T& r`, `const T* p`, `const T r`) is satisfied only by a member
+// callable on a const object: a const member, a static member or a
+// `const &` one, never a non-const or `&`-qualified one
+// ([over.match.funcs]/4-5) — also through a customisation-point object
+// (`cpo::go(t)`, which forwards to `t.go()`). Checked against g++ and
+// clang++.
+struct A { void f(); };
+struct B { void f() const; };
+struct C { void f(); void f() const; };
+struct D { static void f(); };
+struct E { void f() &; };
+struct F { void f() const &; };
+struct V { void f(int); void f(); };
+struct X { void g(int) const; void g(); };
+template<class T> struct W { void f(); int h() const; };
+namespace cpo {
+struct go_fn {
+    template<class T> auto operator()(T&& t) const -> decltype(t.go()) { return t.go(); }
+};
+inline constexpr go_fn go{};
+}
+struct G1 { int go() { return 1; } };
+struct G2 { int go() const { return 2; } };
+template<class T> concept CR = requires(const T& r) { r.f(); };
+template<class T> concept MR = requires(T& r) { r.f(); };
+template<class T> concept CP = requires(const T* p) { p->f(); };
+template<class T> concept PC = requires(T* const p) { p->f(); };
+template<class T> concept CG = requires(const T& r) { r.g(1); };
+template<class T> concept CG0 = requires(const T& r) { r.g(); };
+template<class T> concept CH = requires(const T& r) { r.h(); };
+template<class T> concept CV = requires(const T r) { r.f(); };
+template<class T> concept CO = requires(const T& t) { cpo::go(t); };
+template<class T> concept MO = requires(T& t) { cpo::go(t); };
+static_assert(!CR<A>);
+int main() {
+    if (CR<A>) return 50;
+    if (!CR<B>) return 51;
+    if (!CR<C>) return 52;
+    if (!CR<D>) return 53;
+    if (CR<E>) return 54;
+    if (!CR<F>) return 55;
+    if (CR<V>) return 56;
+    if (!MR<A>) return 57;
+    if (!MR<V>) return 58;
+    if (CP<A>) return 59;
+    if (!CP<B>) return 60;
+    if (!PC<A>) return 61;
+    if (!CG<X>) return 62;
+    if (CG0<X>) return 63;
+    if (CR<W<int>>) return 64;
+    if (!CH<W<int>>) return 65;
+    if (CV<A>) return 66;
+    if (!CV<B>) return 67;
+    if (CO<G1>) return 68;
+    if (!CO<G2>) return 69;
+    if (!MO<G1>) return 70;
+    if (cpo::go(G2{}) != 2) return 71;
+    return 42;
+}

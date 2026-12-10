@@ -1,0 +1,45 @@
+// #2976 — a satisfied `f() const requires C` beside an unconstrained
+// `f()` does not win for a NON-const object: the implicit object
+// parameter's binding is ranked first ([over.ics.rank]/3.2.6) and the
+// more-constrained tie-break ([over.match.best.general]/2.6) only
+// separates members with the same object parameter. The receiver here
+// is typed through a deduced `auto` return, the shape the lowering's
+// own member pick decides (checked against g++ and clang++).
+namespace q {
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T; };
+template<class T> using rr_t = typename rr<T>::type;
+template<class V> struct RV {
+    V v;
+    constexpr explicit RV(V x) : v(x) {}
+    int which() { return 1; }
+    auto which() const requires (sizeof(V) > 0) { return 2; }
+    int pair() { return 3; }
+    int pair() requires (sizeof(V) > 0) { return 4; }
+    int cpair() const { return 5; }
+    int cpair() const requires (sizeof(V) > 0) { return 6; }
+    auto ded() & { return v + 10; }
+    auto ded() const & requires (sizeof(V) > 0) { return v + 20; }
+};
+namespace views {
+struct Fn {
+    template<class R> constexpr auto operator()(R&& r) const {
+        return RV<rr_t<R>>(static_cast<R&&>(r));
+    }
+};
+inline constexpr Fn mk{};
+}
+}
+int main() {
+    int x = 5;
+    auto r = q::views::mk(x);
+    if (r.which() != 1) return 50;
+    const auto& cr = r;
+    if (cr.which() != 2) return 51;
+    if (r.pair() != 4) return 52;
+    if (r.cpair() != 6) return 53;
+    if (cr.cpair() != 6) return 54;
+    if (r.ded() != 15) return 55;
+    if (cr.ded() != 25) return 56;
+    return 42;
+}

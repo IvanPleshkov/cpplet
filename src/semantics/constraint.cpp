@@ -854,6 +854,23 @@ ConstraintResult eval_requires_expr(const Node& re,
     // free operator) stays a decided `true` — that is this walker's
     // established one-sided rule, not an unknown operand.
     bool req_undecided = false;
+    // #2976 — whether member `d` can be called on a CONST object
+    // expression. [over.match.funcs]/4-5: the implicit object parameter
+    // of a non-static member that is not `const`-qualified is `X&` /
+    // `X&&`, which a const object cannot bind, so such a member is never
+    // viable for `r.f()` with `const T& r` (nor `p->f()` with a pointer
+    // to const). An explicit object parameter ([dcl.fct]/6) is a
+    // parameter like any other and is not judged here; a shape this
+    // predicate cannot read (no FuncDef/FuncDecl) stays callable.
+    auto const_object_may_call = [](const Declaration* d) -> bool {
+        if (!d || d->kind != DeclKind::Function || !d->ast_node) return true;
+        const Node& fn = *d->ast_node;
+        if (fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) {
+            return true;
+        }
+        return d->is_static_member || d->is_const_method
+            || ast_helpers::has_explicit_object_parameter(fn);
+    };
     std::function<bool(const Node&)> well_formed;
     well_formed = [&](const Node& e) -> bool {
         if (const_builtin_mutation_target(e, st, eval_scope)
@@ -968,6 +985,20 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 && !bases_may_hide_member(member_scope)) {
                                 return false;
                             }
+                            // #2976 — this arm reads the CPO as the
+                            // member call `arg.<nm>()`; on a const
+                            // argument (`requires(const D& d) {
+                            // ranges::begin(d); }`) a `nm` that only
+                            // has non-const members cannot be called,
+                            // as in the member-call arm below. The
+                            // members found hide any base's.
+                            if (hit && !hit->empty()
+                                && value_category::is_const_qualified_type(
+                                       arg_ty.get())
+                                && std::none_of(hit->begin(), hit->end(),
+                                                const_object_may_call)) {
+                                return false;
+                            }
                         }
                     }
                 }
@@ -1038,6 +1069,19 @@ ConstraintResult eval_requires_expr(const Node& re,
                         } else {
                         const int n_args =
                             static_cast<int>(e.children[1]->children.size());
+                        // #2976 — a non-const member is not viable on a
+                        // const object (`const_object_may_call`).
+                        const Node* object_t = recv_ty.get();
+                        if (mem.punct_id == PunctuatorId::Arrow) {
+                            const Node* p = peel_ref_cv(recv_ty.get());
+                            object_t = p && p->kind == NodeKind::PointerType
+                                           && !p->children.empty()
+                                       ? p->children[0].get()
+                                       : nullptr;
+                        }
+                        const bool recv_const =
+                            object_t
+                            && value_category::is_const_qualified_type(object_t);
                         bool any_match = false;
                         for (const Declaration* d : *hit) {
                             if (d->kind != DeclKind::Function) continue;
@@ -1045,6 +1089,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                             const Node& fn = *d->ast_node;
                             if (fn.kind != NodeKind::FuncDef
                                 && fn.kind != NodeKind::FuncDecl) continue;
+                            if (recv_const && !const_object_may_call(d)) continue;
                             if (fn.children.size() < 3) continue;
                             const Node& pl = *fn.children[2];
                             if (pl.kind != NodeKind::ParamList) continue;

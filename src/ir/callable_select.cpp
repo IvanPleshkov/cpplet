@@ -4275,26 +4275,48 @@ Function* find_method(Class* cls, std::string_view name,
     // still DEPENDENT (the primary's speculative lowering) is
     // undecidable — prefer an unconstrained sibling over reporting
     // a bogus "ambiguous member". Soft: never empties the set.
+    // #2976 — the tier breaks ties between members with the SAME object
+    // parameter only: [over.match.best.general]/2.6 is reached after the
+    // implicit object parameter's conversion is ranked
+    // ([over.ics.rank]/3.2.6, `pick_by_const` below), so a satisfied
+    // `begin() const requires C` never displaces `begin()` for a
+    // non-const receiver. It runs per const-qualification group.
     auto filter_by_constraint = [](std::vector<Function*>& hits) {
         if (hits.size() <= 1) return;
-        std::vector<Function*> sat;
-        for (Function* m : hits) {
-            if (m->constraint_satisfied) sat.push_back(m);
+        std::vector<Function*> dropped;
+        for (const bool group_const : {false, true}) {
+            std::vector<Function*> grp;
+            for (Function* m : hits) {
+                if (m->is_const_method == group_const) grp.push_back(m);
+            }
+            if (grp.size() <= 1) continue;
+            bool any_sat = false;
+            for (Function* m : grp) {
+                if (m->constraint_satisfied) any_sat = true;
+            }
+            if (any_sat) {
+                for (Function* m : grp) {
+                    if (!m->constraint_satisfied) dropped.push_back(m);
+                }
+                continue;
+            }
+            bool any_dependent = false;
+            bool any_plain = false;
+            for (Function* m : grp) {
+                if (m->constraint_dependent) any_dependent = true;
+                else any_plain = true;
+            }
+            if (!any_dependent || !any_plain) continue;
+            for (Function* m : grp) {
+                if (m->constraint_dependent) dropped.push_back(m);
+            }
         }
-        if (!sat.empty()) {
-            hits = std::move(sat);
-            return;
-        }
-        bool any_dependent = false;
-        bool any_plain = false;
-        for (Function* m : hits) {
-            if (m->constraint_dependent) any_dependent = true;
-            else any_plain = true;
-        }
-        if (!any_dependent || !any_plain) return;
+        if (dropped.empty()) return;
         std::vector<Function*> kept;
         for (Function* m : hits) {
-            if (!m->constraint_dependent) kept.push_back(m);
+            if (std::find(dropped.begin(), dropped.end(), m) == dropped.end()) {
+                kept.push_back(m);
+            }
         }
         hits = std::move(kept);
     };

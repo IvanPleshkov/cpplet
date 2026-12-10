@@ -649,6 +649,15 @@ public:
     constexpr __rev_iter end() {
         return __rev_iter(ranges::begin(base_));
     }
+    // [range.reverse.view]: a const reverse_view is a range only when
+    // `const V` is a common range (#2976 — the non-const members above
+    // cannot be called on it).
+    constexpr auto begin() const requires common_range<const V> {
+        return make_reverse_iterator(ranges::end(base_));
+    }
+    constexpr auto end() const requires common_range<const V> {
+        return make_reverse_iterator(ranges::begin(base_));
+    }
     constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
     constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
 };

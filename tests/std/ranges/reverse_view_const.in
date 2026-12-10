@@ -1,0 +1,30 @@
+// #2976 — a const `reverse_view` is a range through its own
+// `begin() const` / `end() const` ([range.reverse.view]), which need
+// `const V` to be a common range; the non-const members cannot be
+// called on it ([over.match.funcs]/4-5).
+
+#include <ranges>
+#include <vector>
+
+using RV = std::ranges::reverse_view<std::ranges::ref_view<std::vector<int>>>;
+
+template<class T> concept member_begin = requires(T& t) { t.begin(); };
+
+int main() {
+    std::vector<int> v;
+    for (int i = 1; i <= 3; ++i) v.push_back(i);  // 1, 2, 3
+    std::ranges::ref_view<std::vector<int>> rf(v);
+    const RV crv(rf);
+
+    int expected = 3;
+    for (auto it = crv.begin(); it != crv.end(); ++it) {
+        if (*it != expected) return 50;
+        --expected;
+    }
+    if (expected != 0) return 51;
+
+    if (!std::ranges::range<const RV>) return 52;
+    if (!member_begin<const RV>) return 53;
+    if (crv.size() != 3) return 54;
+    return 42;
+}
