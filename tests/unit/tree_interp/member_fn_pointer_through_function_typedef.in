@@ -1,0 +1,47 @@
+// #3015 — a pointer to member function whose type is spelled through a
+// typedef or alias of a function type (`typedef int Fn(int); Fn S::* pm`)
+// is a pointer to member FUNCTION exactly as `int (S::*pm)(int)` is, and an
+// abominable `typedef int CFn(int) const;` is a const-qualified function
+// type ([dcl.fct]/1, /6). Before, the type lowering and the `.*` / `->*`
+// readers decided the flavour on the pointee's SPELLING, so `(s.*pm)(1)`
+// read `pm` as a pointer to a data member and trapped "indirect call
+// through null fn-ptr".
+struct S {
+  int k;
+  int f(int x) { return x + k; }
+  int g(int x) const { return x * k; }
+};
+typedef int Fn(int);
+typedef int CFn(int) const;
+using UFn = int(int);
+using UCFn = int(int) const;
+struct D : S { int pad; };
+int call_through(S& s, Fn S::* p) { return (s.*p)(2); }
+int main() {
+  S s{40};
+  Fn S::* pm = &S::f;
+  if ((s.*pm)(2) != 42) return 50;
+  UFn S::* pu = &S::f;
+  S* ps = &s;
+  if ((ps->*pu)(1) != 41) return 51;
+  CFn S::* pc = &S::g;
+  if ((s.*pc)(2) != 80) return 52;
+  const S cs{3};
+  UCFn S::* pcu = &S::g;
+  if ((cs.*pcu)(5) != 15) return 53;
+  int (S::*plain)(int) = pm;          // the same type
+  if ((s.*plain)(3) != 43) return 54;
+  int (S::*cplain)(int) const = pc;
+  if ((s.*cplain)(1) != 40) return 55;
+  if ((cs.*pc)(2) != 6) return 56;    // a const receiver through the typedef
+  if (call_through(s, &S::f) != 42) return 57;
+  D d;
+  d.k = 1;
+  Fn S::* pd = &S::f;
+  if ((d.*pd)(4) != 5) return 58;     // a derived receiver
+  pm = nullptr;
+  if (pm) return 59;
+  int S::* pdata = &S::k;             // a data member pointer is still one
+  if (s.*pdata != 40) return 60;
+  return 42;
+}

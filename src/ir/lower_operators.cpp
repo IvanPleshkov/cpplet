@@ -707,6 +707,9 @@ IrNodePtr Lowerer::lower_member_ptr_access(const Node& n) {
     Class* cls = class_for_qualifier(*mpt->children[1]);
     TypePtr member_t = lower_type(*mpt->children[0]);
     if (!cls || !member_t) return nullptr;
+    // #3015 — a member FUNCTION pointer spelled through a typedef of a
+    // function type (`Fn S::* pm`) is the call arm's too.
+    if (member_t->kind == TypeKind::Function) return nullptr;
 
     IrNodePtr obj = lower_expr(*n.children[0]);
     if (!obj) return nullptr;

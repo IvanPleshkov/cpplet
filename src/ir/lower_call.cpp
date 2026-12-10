@@ -3029,7 +3029,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 member_pointer_type_of(*pm_callee->children[1], mpt);
             Class* cls = mpt ? class_for_qualifier(*mpt->children[1])
                              : nullptr;
-            if (cls && mpt->children[0]->kind == NodeKind::FunctionType) {
+            // #3015 — a pointer to member FUNCTION by its pointee's TYPE:
+            // `typedef int Fn(int); Fn S::* pm` spells it through a name.
+            TypePtr pointee_t =
+                cls && mpt->children[0]->kind != NodeKind::FunctionType
+                    ? lower_type(*mpt->children[0]) : TypePtr{};
+            if (cls && (mpt->children[0]->kind == NodeKind::FunctionType
+                        || (pointee_t && pointee_t->kind == TypeKind::Function))) {
                 IrNodePtr fn_ir =
                     to_rvalue(lower_expr(*pm_callee->children[1]));
                 // #828 — a member pointer reached through a

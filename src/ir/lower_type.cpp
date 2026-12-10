@@ -839,8 +839,16 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     params.push_back(pt);
                 }
             }
-            return a.function_of(ret, std::move(params),
-                                 t.is_noexcept ? kFnQualNoexcept : 0);
+            // #3015 — a function type's cv- / ref-qualifier is part of it
+            // ([dcl.fct]/1): `typedef int CFn(int) const;` names a type
+            // other than `int(int)`, and `CFn S::*` points to a const
+            // member function. The parser stamps them on the node as on
+            // a member pointer's pointee (read the same way below).
+            std::uint8_t quals = t.is_noexcept ? kFnQualNoexcept : 0;
+            if (t.keyword_id == KeywordId::Const) quals |= kFnQualConst;
+            if (t.punct_id == PunctuatorId::Amp) quals |= kFnQualLRef;
+            else if (t.punct_id == PunctuatorId::LogicalAnd) quals |= kFnQualRRef;
+            return a.function_of(ret, std::move(params), quals);
         }
         case NodeKind::MemberPointerType: {
             // `T C::*` — children = (pointee type, class qualifier).
@@ -866,14 +874,17 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             const Node& pointee = *t.children[0];
             Class* cls = class_for_qualifier(*t.children[1]);
             if (!cls) return nullptr;
-            if (pointee.kind != NodeKind::FunctionType) {
-                TypePtr member = lower_type(pointee);
-                if (!member) return nullptr;
-                return a.data_member_pointer_t(
-                    module_->target.info.ptrdiff_type, cls, member);
-            }
+            // #3015 — the flavour is the pointee's TYPE, not its spelling:
+            // `typedef int Fn(int); Fn S::* pm` names a function type
+            // through a typedef (a NameRef here), and is a pointer to
+            // member function exactly as `int (S::*pm)(int)` is.
             TypePtr fn_t = lower_type(pointee);
-            if (!fn_t || fn_t->kind != TypeKind::Function) return nullptr;
+            if (!fn_t) return nullptr;
+            if (fn_t->kind != TypeKind::Function) {
+                if (pointee.kind == NodeKind::FunctionType) return nullptr;
+                return a.data_member_pointer_t(
+                    module_->target.info.ptrdiff_type, cls, fn_t);
+            }
             std::vector<TypePtr> params;
             params.reserve(fn_t->param_types.size() + 1);
             params.push_back(a.pointer_to(a.struct_of(cls)));
