@@ -1,0 +1,31 @@
+// #2976 — `ranges::begin` on a const object falls back to the free
+// `begin(t)` found by ADL when the member `begin` is not callable on
+// it ([range.access.begin]/2): a class whose members are non-const but
+// whose hidden friends take `const D&` is a const range; one with
+// non-const members only is not (checked against g++ and clang++).
+#include <ranges>
+
+namespace u {
+struct D {
+    int a[3] = {1, 2, 3};
+    int* begin() { return a; }
+    int* end() { return a + 3; }
+    friend const int* begin(const D& d) { return d.a; }
+    friend const int* end(const D& d) { return d.a + 3; }
+};
+struct E {
+    int a[2] = {4, 5};
+    int* begin() { return a; }
+    int* end() { return a + 2; }
+};
+}
+
+int main() {
+    if (!std::ranges::range<u::D>) return 50;
+    if (!std::ranges::range<const u::D>) return 51;
+    if (!std::ranges::range<u::E>) return 52;
+    if (std::ranges::range<const u::E>) return 53;
+    const u::D d;
+    if (*std::ranges::begin(d) != 1) return 54;
+    return 42;
+}

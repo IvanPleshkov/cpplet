@@ -3,8 +3,10 @@
 // callable on a const object: a const member, a static member or a
 // `const &` one, never a non-const or `&`-qualified one
 // ([over.match.funcs]/4-5) — also through a customisation-point object
-// (`cpo::go(t)`, which forwards to `t.go()`). Checked against g++ and
-// clang++.
+// (`cpo::go(t)`, which forwards to `t.go()`). A cv-qualifier applied to
+// a reference type is ignored ([dcl.ref]/1): with `T = A&`, `const T&`
+// and `const T` are `A&`, so the non-const `f` IS callable. Checked
+// against g++ and clang++.
 struct A { void f(); };
 struct B { void f() const; };
 struct C { void f(); void f() const; };
@@ -33,6 +35,11 @@ template<class T> concept CV = requires(const T r) { r.f(); };
 template<class T> concept CO = requires(const T& t) { cpo::go(t); };
 template<class T> concept MO = requires(T& t) { cpo::go(t); };
 static_assert(!CR<A>);
+static_assert(CR<A&>);
+template<class T> int fwd(T&&) {
+    if constexpr (CR<T>) return 1;
+    else return 2;
+}
 int main() {
     if (CR<A>) return 50;
     if (!CR<B>) return 51;
@@ -56,5 +63,11 @@ int main() {
     if (!CO<G2>) return 69;
     if (!MO<G1>) return 70;
     if (cpo::go(G2{}) != 2) return 71;
+    if (!CR<A&>) return 72;
+    if (!CV<A&>) return 73;
+    A a;
+    if (fwd(a) != 1) return 74;
+    if (fwd(A{}) != 2) return 75;
+    if (!CO<G1&>) return 76;
     return 42;
 }

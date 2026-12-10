@@ -11,6 +11,7 @@
 #include "semantics/intrinsics.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+#include "semantics/adl.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/ast_layout.h"
 #include "semantics/specialize.h"
@@ -862,6 +863,28 @@ ConstraintResult eval_requires_expr(const Node& re,
     // to const). An explicit object parameter ([dcl.fct]/6) is a
     // parameter like any other and is not judged here; a shape this
     // predicate cannot read (no FuncDef/FuncDecl) stays callable.
+    // #2976 — whether an object of type `t` is const, read through
+    // reference collapsing: [dcl.ref]/1 ignores a cv-qualifier applied
+    // to a reference type, so `const T&` with `T = A&` is `A&` (and
+    // `const T` with `T = A&` is `A&` too). Only the cv of the
+    // innermost referent counts; an alias there is read as before.
+    auto object_type_is_const = [](const Node* t) -> bool {
+        bool const_seen = false;
+        while (t) {
+            if (t->kind == NodeKind::ReferenceType) {
+                const_seen = false;
+                t = t->children.empty() ? nullptr : t->children[0].get();
+                continue;
+            }
+            if (t->kind == NodeKind::QualifiedType) {
+                if (t->keyword_id == KeywordId::Const) const_seen = true;
+                t = t->children.empty() ? nullptr : t->children[0].get();
+                continue;
+            }
+            break;
+        }
+        return const_seen || (t && value_category::is_const_qualified_type(t));
+    };
     auto const_object_may_call = [](const Declaration* d) -> bool {
         if (!d || d->kind != DeclKind::Function || !d->ast_node) return true;
         const Node& fn = *d->ast_node;
@@ -991,13 +1014,24 @@ ConstraintResult eval_requires_expr(const Node& re,
                             // ranges::begin(d); }`) a `nm` that only
                             // has non-const members cannot be called,
                             // as in the member-call arm below. The
-                            // members found hide any base's.
+                            // members found hide any base's. The CPO
+                            // then tries the free `nm(arg)` by ADL
+                            // ([range.access.begin]/2.6): any
+                            // function of that name ADL can reach (a
+                            // hidden friend, one in an associated
+                            // namespace) leaves the call unrefused.
                             if (hit && !hit->empty()
-                                && value_category::is_const_qualified_type(
-                                       arg_ty.get())
+                                && object_type_is_const(arg_ty.get())
                                 && std::none_of(hit->begin(), hit->end(),
                                                 const_object_may_call)) {
-                                return false;
+                                const AdlAssociated assoc = associated_entities(
+                                    {e.children[1]->children[0].get()}, st,
+                                    eval_scope);
+                                if (adl_lookup_functions(nm, assoc.namespaces,
+                                                         assoc.classes)
+                                        .empty()) {
+                                    return false;
+                                }
                             }
                         }
                     }
@@ -1079,9 +1113,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                                        ? p->children[0].get()
                                        : nullptr;
                         }
-                        const bool recv_const =
-                            object_t
-                            && value_category::is_const_qualified_type(object_t);
+                        const bool recv_const = object_type_is_const(object_t);
                         bool any_match = false;
                         for (const Declaration* d : *hit) {
                             if (d->kind != DeclKind::Function) continue;
