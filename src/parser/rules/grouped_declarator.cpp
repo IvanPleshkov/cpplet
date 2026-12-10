@@ -22,6 +22,10 @@ struct Step {
     bool is_const = false;
     bool is_volatile = false;
     bool is_noexcept = false;
+    // #3004 — `noexcept ( … )`: the group (or the `NoexceptExpr` the
+    // noexcept-operator rule folded it to), kept as the function type's
+    // condition. Composed only for an alias-declaration's type-id.
+    const Node* noexcept_cond = nullptr;
     PunctuatorId ref = PunctuatorId::Invalid;
     const Node* trailing_return = nullptr;
 };
@@ -49,7 +53,8 @@ bool ptr_op(const Node* n) {
         || is_punct(n, PunctuatorId::LogicalAnd);
 }
 
-bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth) {
+bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth,
+            bool conditional_noexcept) {
     if (depth > 32) return false;
     SmallVec<Step, 4> prefix;
     while (at < ns.size()) {
@@ -91,7 +96,7 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth) {
                     && is_punct(children[2], PunctuatorId::Star)));
         if (group) {
             std::size_t sub = 0;
-            if (!decode(children, sub, inner, depth + 1)
+            if (!decode(children, sub, inner, depth + 1, conditional_noexcept)
                 || sub != children.size()) return false;
             inner.grouped = true;
             ++at;
@@ -113,11 +118,21 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth) {
                 else if (is_punct(q, PunctuatorId::Amp)
                          || is_punct(q, PunctuatorId::LogicalAnd)) step.ref = q->punct_id;
                 else if (is_kw(q, KeywordId::Noexcept)) {
-                    // Leave conditional exception specifications to the
-                    // existing exception-spec parser until folded.
-                    if (at + 1 < ns.size() && ns[at + 1]->kind == NodeKind::ParenGroup)
-                        return false;
-                    step.is_noexcept = true;
+                    // A conditional exception specification is kept as
+                    // the step's condition when the caller asks for it
+                    // (#3004: an alias-declaration's type-id); otherwise
+                    // it is left to the existing exception-spec parsers
+                    // until folded.
+                    if (at + 1 < ns.size()
+                        && (ns[at + 1]->kind == NodeKind::ParenGroup
+                            || ns[at + 1]->kind == NodeKind::ParenExpr)) {
+                        if (!conditional_noexcept) return false;
+                        step.noexcept_cond = ns[++at];
+                    } else {
+                        step.is_noexcept = true;
+                    }
+                } else if (conditional_noexcept && q->kind == NodeKind::NoexceptExpr) {
+                    step.noexcept_cond = q;
                 } else break;
                 ++at;
             }
@@ -170,6 +185,31 @@ NodePtr parameters(const Node& source, bool type_id_only) {
     return take_param_list_from(*pg);
 }
 
+// #3004 — the `NoexceptSpec` of a written `noexcept ( … )`, as
+// `absorb_exception_spec` (rule_helpers.h) keeps one: the condition when
+// the group (or the folded `NoexceptExpr`) already holds one expression,
+// else the whole group, which `noexcept-spec-condition` lifts once its
+// contents fold.
+NodePtr noexcept_spec_of(const Node& group) {
+    const Node* only = nullptr;
+    std::size_t live = 0;
+    for (const auto& c : group.children) {
+        if (!c) continue;
+        ++live;
+        only = c.get();
+    }
+    auto spec = std::make_unique<Node>();
+    spec->kind = NodeKind::NoexceptSpec;
+    spec->start_loc = group.start_loc;
+    spec->end_loc = group.end_loc;
+    if (live == 1 && is_expr_kind(only->kind)) {
+        spec->children.push_back(deep_copy(*only));
+    } else {
+        spec->children.push_back(deep_copy(group));
+    }
+    return spec;
+}
+
 NodePtr derive(const Node& base, const Declarator& d, bool type_id_only = false) {
     NodePtr type = deep_copy(base);
     for (const Step& s : d.steps) {
@@ -184,6 +224,8 @@ NodePtr derive(const Node& base, const Declarator& d, bool type_id_only = false)
             next->is_volatile_method = s.is_volatile;
             next->is_noexcept = s.is_noexcept;
             next->punct_id = s.ref;
+            if (s.noexcept_cond)
+                attach_exception_condition(*next, noexcept_spec_of(*s.noexcept_cond));
         } else {
             next->children.push_back(std::move(type));
             if (s.kind == NodeKind::ReferenceType) next->punct_id = s.source->punct_id;
@@ -280,7 +322,24 @@ public:
         }
         Declarator d;
         std::size_t count = 0;
-        if (!decode(ns, count, d, 0) || d.steps.empty()) return {};
+        if (!decode(ns, count, d, 0, /*conditional_noexcept=*/true) || d.steps.empty())
+            return {};
+        // #3004 — a conditional exception specification is composed only
+        // for an alias-declaration's type-id (`using F = int(int)
+        // noexcept(true);`, where nothing else composes the type). Every
+        // other declarator is decoded as before, leaving `noexcept ( … )`
+        // to the existing exception-spec parsers.
+        bool has_condition = false;
+        for (const Step& step : d.steps)
+            if (step.noexcept_cond) has_condition = true;
+        if (has_condition && (d.grouped || d.name
+                              || !is_alias_function_type_id(
+                                     p, i, count < ns.size() ? ns[count] : nullptr, d))) {
+            d = Declarator{};
+            count = 0;
+            if (!decode(ns, count, d, 0, /*conditional_noexcept=*/false) || d.steps.empty())
+                return {};
+        }
         bool has_suffix = false, has_pointer = false;
         for (const Step& step : d.steps)
             if (step.kind == NodeKind::FunctionType || step.kind == NodeKind::ArrayType)

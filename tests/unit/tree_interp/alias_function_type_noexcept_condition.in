@@ -1,0 +1,34 @@
+// #3004: an alias declaration whose type-id is a function type with a
+// conditional noexcept-specifier, `using F = int(int) noexcept(true);`,
+// declares that function type: noexcept(true) is `noexcept`,
+// noexcept(false) is no specifier ([except.spec]/2), and a condition is
+// a constant expression evaluated in the alias's scope. A cast of a
+// noexcept-EXPRESSION, `(int) noexcept(true)`, stays an expression.
+#include <type_traits>
+
+int g(int x) noexcept { return x; }
+int h(int x) { return x + 1; }
+
+constexpr bool yes = true;
+using F = int(int) noexcept(true);
+using G = int(int) noexcept(false);
+using FP = int (*)(int) noexcept(true);
+using F2 = int(int) noexcept(yes && sizeof(int) >= 2);
+struct S { using M = void() noexcept(1 + 1 == 2); };
+
+int main() {
+    if (!std::is_same_v<F, int(int) noexcept>) return 50;
+    if (!std::is_same_v<G, int(int)>) return 51;
+    if (!std::is_same_v<FP, F*>) return 52;
+    if (!std::is_same_v<F2, F>) return 53;
+    if (!std::is_same_v<S::M, void() noexcept>) return 54;
+    F* p = g;
+    G* q = h;
+    if (p(40) + q(1) != 42) return 55;
+    q = g;  // [conv.fctptr]: noexcept -> plain function pointer
+    if (q(7) != 7) return 56;
+    int c = (int) noexcept(true);  // a cast of a noexcept-expression
+    if (c != 1) return 57;
+    if ((long) noexcept(false) + sizeof(F*) == 0) return 58;
+    return 42;
+}
