@@ -5,9 +5,13 @@
 // was true and both named one object. An operand whose pointee cv
 // comes from its TYPE rather than a spelling — a decayed const array or
 // string literal, `decltype`, `this` in a const member function, an
-// alias-template return type — reads it from there.
+// alias-template return type — reads it from there; one whose type is
+// another operand's (`++p`, `p += 1`, `(0, p)`) or the composite of two
+// (`b ? cp : p`) reads it from those. A pointer whose cv cannot be read
+// keeps the cv-merged identity (`typeid(this)` in a class template).
 #include <typeinfo>
 #include <cstring>
+#include <cstddef>
 #include <utility>
 struct P { int x; };
 struct S {
@@ -17,6 +21,9 @@ struct S {
 };
 template <class T> struct W { T* p; T* get() const { return p; } };
 template <class T> bool tp(T t) { return typeid(t) == typeid(const int*); }
+template <class T> struct TS {
+    bool a() { return typeid(this) == typeid(TS<T>*); }
+};
 using CPI = const int*;
 using CI = const int;
 typedef volatile P VP;
@@ -75,5 +82,27 @@ int main() {
     const void* cvp = nullptr;
     void* vp = nullptr;
     if (typeid(cvp) == typeid(vp)) return 88;
+    // An operand whose type is another operand's, or two operands'.
+    int i = 1;
+    int* ip = &i;
+    const int* cip = &i;
+    bool b = true;
+    if (typeid(--ip) != typeid(int*)) return 89;
+    if (typeid(++cip) != typeid(const int*)) return 90;
+    if (typeid(cip--) != typeid(const int*)) return 91;
+    if (typeid(cip += 0) != typeid(const int*)) return 92;
+    if (typeid(ip = ip) != typeid(int*)) return 93;
+    if (typeid((0, cip)) != typeid(const int*)) return 94;
+    if (typeid(b ? cip : ip) != typeid(const int*)) return 95;
+    if (typeid(b ? ip : nullptr) != typeid(int*)) return 96;
+    int** ipp = &ip;
+    const int* const* cipp = &cip;
+    if (typeid(b ? ipp : cipp) != typeid(const int* const*)) return 97;
+    // Unread: the cv-merged identity, never a refusal.
+    TS<int> ts;
+    if (!ts.a()) return 98;
+    if (typeid(nullptr) != typeid(std::nullptr_t)) return 99;
+    std::nullptr_t np = nullptr;
+    if (typeid(np) != typeid(std::nullptr_t)) return 100;
     return 42;
 }

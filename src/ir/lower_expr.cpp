@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "parser/rule_helpers.h"
 #include "parser/literal_value.h"
 #include "semantics/fold_constants.h"
 #include "semantics/ast_helpers.h"
@@ -4844,25 +4845,25 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         : nullptr;
     // `spelled_type`: the operand's type as an AST, read only for the
     // pointee cv the IR type cannot carry (`typeid(const P*)` is not
-    // `typeid(P*)`, `operand_pointer_cv`).
-    const auto finish_static = [&](TypePtr t,
-                                   const Node* spelled_type) -> IrNodePtr {
+    // `typeid(P*)`, `operand_pointer_cv`); `operand_expr`, an
+    // expression operand, read first by its shape
+    // (`typeid_operand_pointer_cv`).
+    const auto finish_static = [&](TypePtr t, const Node* spelled_type,
+                                   const Node* operand_expr = nullptr) -> IrNodePtr {
         // [expr.typeid]/5 — references and top-level cv are stripped.
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
         std::vector<unsigned> pointee_cv;
-        const bool has_cv = t && t->kind == TypeKind::Pointer
-            && !t->member_of && spelled_type
-            && operand_pointer_cv(*spelled_type, pointee_cv);
-        // wave-d10 r2 — a pointer whose pointee cv a READABLE spelling
-        // would write (`pointer_identity_carries_cv`) but whose own cv
-        // is unknown here: the IR text is the identity of the
-        // NON-qualified pointer, so spelling it would make an unread
-        // `const int*` equal `typeid(int*)` and unequal `typeid(const
-        // int*)` — silently. Refused instead.
-        if (!has_cv && pointer_identity_carries_cv(t)) {
-            return placeholder(n, "typeid: the cv-qualification of the "
-                                  "pointer operand's pointee is unknown");
+        bool has_cv = false;
+        if (t && t->kind == TypeKind::Pointer && !t->member_of) {
+            has_cv = operand_expr
+                && typeid_operand_pointer_cv(*operand_expr, pointee_cv, 0);
+            if (!has_cv && spelled_type) {
+                has_cv = operand_pointer_cv(*spelled_type, pointee_cv);
+            }
         }
+        // wave-d10 r3 — a pointer whose pointee cv cannot be read keeps
+        // the IR text, the identity every pointer had before wave-d10
+        // (cv-merged): never a trap on valid code.
         std::string spelled;
         spell_runtime_type(t, spelled, has_cv ? &pointee_cv : nullptr);
         auto out = make_node(IrKind::TypeId, n);
@@ -4899,7 +4900,7 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         while (t && t->kind == TypeKind::Reference) t = t->pointee;
         if (t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
                   || t->kind == TypeKind::Float || t->kind == TypeKind::Pointer))
-            return finish_static(t, inferred.get());
+            return finish_static(t, inferred.get(), &op);
     }
     // Expression operand.
     IrNodePtr e = lower_expr(op);
@@ -4953,24 +4954,94 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
     // Non-polymorphic expression: unevaluated, identity is the
     // STATIC type ([expr.typeid]/4). The lowered operand is
     // discarded — its side effects must not run. A pointer reads its
-    // pointee cv from the operand's inferred type: `+arr` of a `const
-    // int[2]` is the array decayed, `const int*` (`infer_type` has no
-    // answer for a unary `+` on an array or a function; its operand's
-    // type is the one that decays, [expr.unary.op]/7).
-    if (!inferred && et && et->kind == TypeKind::Pointer) {
-        const Node* inner = &op;
-        while (inner->kind == NodeKind::ParenExpr && inner->children.size() == 1
-               && inner->children[0]) {
-            inner = inner->children[0].get();
-        }
-        if (inner->kind == NodeKind::UnaryOp
-            && inner->punct_id == PunctuatorId::Plus
-            && inner->children.size() == 1 && inner->children[0]) {
-            inferred = infer_type(*inner->children[0], st_, current_scope_,
-                                  &reg_);
-        }
+    // pointee cv from the operand (`typeid_operand_pointer_cv`).
+    return finish_static(et, inferred.get(), &op);
+}
+
+// wave-d10 r3 — the pointee cv of the pointer an EXPRESSION operand of
+// `typeid` yields, by the expression's shape where its type is another
+// operand's (`infer_type` has no answer for several): `++p` / `--p` /
+// `p++` / `p--` and an assignment (`p = q`, `p += 1`) have their (left)
+// operand's type, a comma its right operand's, a unary `+` its
+// operand's decayed ([expr.unary.op]/7: `+arr`), and a conditional
+// between two pointers the composite pointer type ([expr.cond]/7.3,
+// [expr.type]/4: each level's cv the union of the two, `const` added
+// above a level where they differed) — a null pointer constant branch
+// takes the other's. Anything else reads its inferred type
+// (`operand_pointer_cv`). False when unknown.
+bool Lowerer::typeid_operand_pointer_cv(const Node& op,
+                                        std::vector<unsigned>& out,
+                                        int depth) {
+    if (depth > 16) return false;
+    const Node* e = &op;
+    while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
+           && e->children[0]) {
+        e = e->children[0].get();
     }
-    return finish_static(et, inferred.get());
+    const auto child = [&](std::size_t i) -> const Node* {
+        return i < e->children.size() ? e->children[i].get() : nullptr;
+    };
+    const auto null_constant = [](const Node* c) {
+        while (c && c->kind == NodeKind::ParenExpr && c->children.size() == 1) {
+            c = c->children[0].get();
+        }
+        return c && (c->kind == NodeKind::NullPtrLit
+                     || (c->kind == NodeKind::IntegerLit && c->int_value == 0));
+    };
+    switch (e->kind) {
+        case NodeKind::UnaryOp:
+            if ((e->punct_id == PunctuatorId::PlusPlus
+                 || e->punct_id == PunctuatorId::MinusMinus
+                 || e->punct_id == PunctuatorId::Plus)
+                && e->children.size() == 1 && child(0)) {
+                return typeid_operand_pointer_cv(*child(0), out, depth + 1);
+            }
+            break;
+        case NodeKind::PostfixUnaryOp:
+            if ((e->punct_id == PunctuatorId::PlusPlus
+                 || e->punct_id == PunctuatorId::MinusMinus)
+                && e->children.size() == 1 && child(0)) {
+                return typeid_operand_pointer_cv(*child(0), out, depth + 1);
+            }
+            break;
+        case NodeKind::BinaryOp:
+            if (rules::is_assign_punct(e->punct_id) && e->children.size() == 2
+                && child(0)) {
+                return typeid_operand_pointer_cv(*child(0), out, depth + 1);
+            }
+            break;
+        case NodeKind::CommaExpr:
+            if (e->children.size() == 2 && child(1)) {
+                return typeid_operand_pointer_cv(*child(1), out, depth + 1);
+            }
+            break;
+        case NodeKind::TernaryExpr: {
+            if (e->children.size() != 3 || !child(1) || !child(2)) break;
+            if (null_constant(child(1))) {
+                return typeid_operand_pointer_cv(*child(2), out, depth + 1);
+            }
+            if (null_constant(child(2))) {
+                return typeid_operand_pointer_cv(*child(1), out, depth + 1);
+            }
+            std::vector<unsigned> a, b;
+            if (!typeid_operand_pointer_cv(*child(1), a, depth + 1)
+                || !typeid_operand_pointer_cv(*child(2), b, depth + 1)
+                || a.size() != b.size()) {
+                return false;
+            }
+            out.assign(a.size(), 0u);
+            for (std::size_t i = 0; i < a.size(); ++i) out[i] = a[i] | b[i];
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                if (out[i] == a[i] && out[i] == b[i]) continue;
+                for (std::size_t k = 0; k < i; ++k) out[k] |= 1u;
+            }
+            return true;
+        }
+        default:
+            break;
+    }
+    NodePtr t = infer_type(*e, st_, current_scope_, &reg_);
+    return t && operand_pointer_cv(*t, out);
 }
 
 // wave-d10 r2 — the pointee cv of the POINTER an operand's type `t`
@@ -5042,21 +5113,6 @@ bool Lowerer::operand_pointer_cv(const Node& t, std::vector<unsigned>& out) {
     return false;
 }
 
-// wave-d10 r2 — would a readable spelling of pointer type `t` write a
-// pointee cv into its `typeid` identity? Yes down to a scalar, `void`
-// or class leaf; a pointer to an array or a function, and a member
-// pointer, are never read (`declared_pointer_cv`), so their identity
-// stays the IR text for every operand alike.
-bool Lowerer::pointer_identity_carries_cv(TypePtr t) {
-    if (!t || t->kind != TypeKind::Pointer || t->member_of) return false;
-    for (int depth = 0; t && depth < 16; ++depth) {
-        if (t->kind != TypeKind::Pointer) break;
-        if (t->member_of) return false;
-        t = t->pointee;
-    }
-    return t && t->kind != TypeKind::Array && t->kind != TypeKind::Function
-        && t->kind != TypeKind::Reference && t->kind != TypeKind::Pointer;
-}
 
 }  // namespace detail
 }  // namespace ir

@@ -3807,10 +3807,10 @@ private:
     // operand becomes the runtime form reading the pointee's dynamic
     // class. See the IrKind::TypeId comment for the contract.
     IrNodePtr lower_typeid_expr(const Node& n);
-    // wave-d10 r2 — `typeid`'s pointee-cv reader and its refusal rule
-    // (lower_expr.cpp).
+    // wave-d10 r2/r3 — `typeid`'s pointee-cv readers (lower_expr.cpp).
     bool operand_pointer_cv(const Node& t, std::vector<unsigned>& out);
-    static bool pointer_identity_carries_cv(TypePtr t);
+    bool typeid_operand_pointer_cv(const Node& op, std::vector<unsigned>& out,
+                                   int depth);
 
     // Value-init constant for a scalar / pointer type (`T()` / `T{}`),
     // or null when `t` has no zero constant of its own. Shared by the
