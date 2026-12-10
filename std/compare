@@ -152,13 +152,77 @@ template<class T, class... Ts> struct common_comparison_category<T, Ts...> {
 template<class... Ts> using common_comparison_category_t = typename common_comparison_category<Ts...>::type;
 
 // https://en.cppreference.com/w/cpp/utility/compare/three_way_comparable
-template<class T, class Cat = partial_ordering>
-concept three_way_comparable = requires(const remove_reference_t<T>& a, const remove_reference_t<T>& b) {
-    { a <=> b } -> convertible_to<Cat>;
+//
+// [cmp.concept]. <compare> cannot reach <concepts> (<concepts> includes
+// <utility>, which includes <compare>: #2609), so the exposition-only
+// concepts these two name are spelled here over <type_traits>, each as
+// the standard defines it: convertible_to ([concept.convertible]),
+// boolean-testable ([concept.booleantestable]),
+// weakly-equality-comparable-with ([concept.equalitycomparable]),
+// partially-ordered-with ([concept.totallyordered]) and compares-as
+// ([cmp.concept]). Revert to <concepts>' convertible_to,
+// __boolean_testable, __weakly_equality_comparable_with and
+// __partially_ordered_with when #2609 and #2606 close (#2606: a
+// requires-expression parameter spelled through an alias template — the
+// `const remove_reference_t<T>&` below — must not read an ill-formed
+// requirement as satisfied; the std alias is reduced in place today,
+// a user alias template is not).
+namespace __cmp_detail {
+template<class From, class To>
+concept __convertible_to = is_convertible_v<From, To> && requires { static_cast<To>(declval<From>()); };
+template<class B>
+concept __boolean_testable_impl = __convertible_to<B, bool>;
+template<class B>
+concept __boolean_testable = __boolean_testable_impl<B> && requires(B&& b) { { !static_cast<B&&>(b) } -> __boolean_testable_impl; };
+template<class T, class U>
+concept __weakly_equality_comparable_with = requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) {
+    { t == u } -> __boolean_testable;
+    { t != u } -> __boolean_testable;
+    { u == t } -> __boolean_testable;
+    { u != t } -> __boolean_testable;
 };
+template<class T, class U>
+concept __partially_ordered_with = requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) {
+    { t <  u } -> __boolean_testable;
+    { t >  u } -> __boolean_testable;
+    { t <= u } -> __boolean_testable;
+    { t >= u } -> __boolean_testable;
+    { u <  t } -> __boolean_testable;
+    { u >  t } -> __boolean_testable;
+    { u <= t } -> __boolean_testable;
+    { u >= t } -> __boolean_testable;
+};
+template<class T, class Cat>
+concept __compares_as = is_same_v<common_comparison_category_t<T, Cat>, Cat>;
+}  // namespace __cmp_detail
 
+template<class T, class Cat = partial_ordering>
+concept three_way_comparable =
+    __cmp_detail::__weakly_equality_comparable_with<T, T>
+    && __cmp_detail::__partially_ordered_with<T, T>
+    && requires(const remove_reference_t<T>& a, const remove_reference_t<T>& b) {
+        { a <=> b } -> __cmp_detail::__compares_as<Cat>;
+    };
+
+// NOT spelled, pending cpplet: comparison-common-type-with<T, U>
+// ([concept.comparisoncommontype]) and three_way_comparable<
+// common_reference_t<const remove_reference_t<T>&, const
+// remove_reference_t<U>&>, Cat>. <type_traits>' common_reference_t is
+// not reliable enough to decide them yet: common_reference_t<int*
+// const&, const int* const&> is neither a pointer nor a reference under
+// cpplet (g++ answers `const int*`, clang `const int* const&`), so both
+// would read FALSE for the valid pair `int*`, `const int*` (wave d11 F9
+// residue, no issue filed yet). Leaving them out can only make a pair
+// with no common reference read true.
 template<class T, class U, class Cat = partial_ordering>
-concept three_way_comparable_with = three_way_comparable<T, Cat> && three_way_comparable<U, Cat>;
+concept three_way_comparable_with =
+    three_way_comparable<T, Cat> && three_way_comparable<U, Cat>
+    && __cmp_detail::__weakly_equality_comparable_with<T, U>
+    && __cmp_detail::__partially_ordered_with<T, U>
+    && requires(const remove_reference_t<T>& t, const remove_reference_t<U>& u) {
+        { t <=> u } -> __cmp_detail::__compares_as<Cat>;
+        { u <=> t } -> __cmp_detail::__compares_as<Cat>;
+    };
 
 // https://en.cppreference.com/w/cpp/utility/compare/compare_three_way_result
 template<class T, class U = T> struct compare_three_way_result { using type = decltype(declval<T>() <=> declval<U>()); };

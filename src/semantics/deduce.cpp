@@ -3329,7 +3329,33 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
             NodePtr lt = infer_type(*expr.children[0], st, scope, registry);
             NodePtr rt = lt ? infer_type(*expr.children[1], st, scope, registry)
                             : nullptr;
-            if (!lt || !rt || !types_equal(*lt, *rt)) return nullptr;
+            // One type: the same reference form, the same cv set (a
+            // repeated `const` — `const remove_reference_t<const S&>&`
+            // reduces to `const const S&` — is one `const`) and the same
+            // core.
+            struct Shape { const Node* core; int ref; bool c, v; };
+            auto shape = [](const Node* t) {
+                Shape s{t, 0, false, false};
+                if (s.core && s.core->kind == NodeKind::ReferenceType
+                    && !s.core->children.empty()) {
+                    s.ref = s.core->punct_id == PunctuatorId::LogicalAnd ? 2 : 1;
+                    s.core = s.core->children[0].get();
+                }
+                while (s.core && s.core->kind == NodeKind::QualifiedType
+                       && !s.core->children.empty()) {
+                    if (s.core->keyword_id == KeywordId::Const) s.c = true;
+                    else if (s.core->keyword_id == KeywordId::Volatile) s.v = true;
+                    else return Shape{nullptr, 0, false, false};
+                    s.core = s.core->children[0].get();
+                }
+                return s;
+            };
+            if (!lt || !rt) return nullptr;
+            const Shape ls = shape(lt.get()), rs = shape(rt.get());
+            if (!ls.core || !rs.core || ls.ref != rs.ref || ls.c != rs.c
+                || ls.v != rs.v || !types_equal(*ls.core, *rs.core)) {
+                return nullptr;
+            }
             // A CLASS: an enumeration operand has a built-in `<=>`
             // candidate the written-name selection does not weigh (with
             // `operator<=>(T, E7) requires …` beside scoped `E7`, the

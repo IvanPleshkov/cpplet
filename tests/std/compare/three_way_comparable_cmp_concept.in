@@ -1,0 +1,58 @@
+// [cmp.concept]: std::three_way_comparable also needs `==` / `!=` and the
+// four relationals in both orders ([concept.equalitycomparable],
+// [concept.totallyordered]) and a `<=>` whose category is Cat or stronger
+// (compares-as); three_way_comparable_with the same over the mixed pair.
+// A class with a user `<=>` and no `==` is not three-way comparable.
+// g++/clang: 42.
+#include <compare>
+#include <string>
+#include <vector>
+#include <utility>
+#include <optional>
+struct NoEq { int v; std::strong_ordering operator<=>(const NoEq& o) const { return v <=> o.v; } };
+struct Sp { int v; auto operator<=>(const Sp&) const = default; };
+struct Full { int v; std::strong_ordering operator<=>(const Full& o) const { return v <=> o.v; } bool operator==(const Full&) const = default; };
+struct IntCmp { int v; int operator<=>(const IntCmp&) const { return 0; } bool operator==(const IntCmp&) const = default; };
+struct EqLt { int v; bool operator==(const EqLt&) const = default; bool operator<(const EqLt& o) const { return v < o.v; } };
+struct Weak { int v; std::weak_ordering operator<=>(const Weak& o) const { return v <=> o.v; } bool operator==(const Weak&) const = default; };
+struct PD { double d; auto operator<=>(const PD&) const = default; };
+template<class T> struct TS { T v; std::strong_ordering operator<=>(const TS&) const = default; };
+template<class T> struct TF { T v; friend std::strong_ordering operator<=>(const TF& a, const TF& b) { return a.v <=> b.v; } };
+enum E { E0, E1 };
+enum class SE { A, B };
+int main() {
+    if (std::three_way_comparable<NoEq>) return 50;
+    if (!std::three_way_comparable<Sp>) return 51;
+    if (!std::three_way_comparable<Sp, std::strong_ordering>) return 52;
+    if (!std::three_way_comparable<Full, std::strong_ordering>) return 53;
+    if (std::three_way_comparable<IntCmp>) return 54;
+    if (std::three_way_comparable<EqLt>) return 55;
+    if (!std::three_way_comparable<Weak>) return 56;
+    if (!std::three_way_comparable<Weak, std::weak_ordering>) return 57;
+    if (std::three_way_comparable<Weak, std::strong_ordering>) return 58;
+    if (!std::three_way_comparable<PD>) return 59;
+    if (std::three_way_comparable<PD, std::weak_ordering>) return 60;
+    if (!std::three_way_comparable<TS<int>>) return 61;
+    if (std::three_way_comparable<TF<int>>) return 62;
+    if (!std::three_way_comparable<int>) return 63;
+    if (!std::three_way_comparable<double>) return 64;
+    if (std::three_way_comparable<double, std::weak_ordering>) return 65;
+    if (!std::three_way_comparable<int*>) return 66;
+    if (!std::three_way_comparable<E>) return 67;
+    if (!std::three_way_comparable<SE>) return 68;
+    if (!std::three_way_comparable<const Sp&>) return 69;
+    if (!std::three_way_comparable<std::string>) return 70;
+    if (!std::three_way_comparable<std::pair<int, int>>) return 71;
+    if (!std::three_way_comparable<std::vector<int>>) return 72;
+    if (!std::three_way_comparable<std::optional<int>>) return 73;
+    if (!std::three_way_comparable_with<int, long>) return 74;
+    if (!std::three_way_comparable_with<int, double>) return 75;
+    if (std::three_way_comparable_with<int, double, std::strong_ordering>) return 76;
+    if (!std::three_way_comparable_with<Sp, Sp>) return 77;
+    if (!std::three_way_comparable_with<Sp, const Sp&>) return 78;
+    if (std::three_way_comparable_with<NoEq, NoEq>) return 79;
+    if (!std::three_way_comparable_with<Weak, Weak, std::weak_ordering>) return 80;
+    if (std::three_way_comparable_with<Weak, Weak, std::strong_ordering>) return 81;
+    if (!std::three_way_comparable_with<int*, const int*>) return 82;
+    return 42;
+}
