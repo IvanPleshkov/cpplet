@@ -1,0 +1,80 @@
+// wave-d10 — [expr.cond]/4.1: `t ? d : other` with a `D` lvalue and a
+// `B` lvalue (`struct D : B`) is a `B` LVALUE designating `d`'s `B`
+// subobject or `other` — not a copy of either, whether or not `B` has a
+// constructor taking `D`, and whatever the arm order or depth.
+int copies = 0, moves = 0, dtors = 0, from_d = 0;
+struct D;
+struct B {
+    int v;
+    B(int x) : v(x) {}
+    B(const B& o) : v(o.v) { ++copies; }
+    B(B&& o) : v(o.v) { ++moves; }
+    B(const D&);
+    B(D&&);
+    ~B() { ++dtors; }
+};
+struct D : B { int w = 9; D() : B(1) {} };
+struct D2 : D { int z = 3; };
+B::B(const D& d) : v(100 + d.w) { ++from_d; }
+B::B(D&& d) : v(200 + d.w) { ++from_d; }
+int take(B b) { return b.v; }
+B ret(bool t, D& d, B& o) { return t ? d : o; }
+
+struct P {
+    int v;
+    P(int x) : v(x) {}
+    P(const P& o) : v(o.v) {}
+    virtual ~P() {}
+    virtual int f() const { return 1; }
+};
+struct Q : P { Q() : P(7) {} int f() const override { return 2; } };
+
+int main() {
+    D d; B other(5); D2 d2; bool t = true, f = false;
+
+    copies = moves = dtors = from_d = 0;
+    if (take(t ? d : other) != 1) return 50;
+    if (take(f ? other : d) != 1) return 51;
+    if (copies != 2 || moves != 0 || from_d != 0) return 52;
+
+    copies = moves = dtors = 0;
+    {
+        B& r = t ? d : other;
+        if (&r != static_cast<B*>(&d)) return 53;
+        B& r2 = f ? d : other;
+        if (&r2 != &other) return 54;
+    }
+    if (copies != 0 || moves != 0 || dtors != 0) return 55;
+
+    (t ? d : other).v = 77;
+    if (d.v != 77) return 56;
+    (f ? d : other).v = 88;
+    if (other.v != 88) return 57;
+    ++(t ? other : d).v;
+    if (other.v != 89) return 58;
+
+    B& g = t ? d2 : other;
+    if (&g != static_cast<B*>(&d2)) return 59;
+
+    copies = moves = from_d = 0;
+    B x = t ? d : other;
+    if (x.v != 77 || copies != 1 || moves != 0 || from_d != 0) return 60;
+    B y = ret(true, d, other);
+    if (y.v != 77 || copies != 2 || moves != 0 || from_d != 0) return 61;
+
+    const B cb(4);
+    const B& cr = t ? d : cb;
+    if (&cr != static_cast<const B*>(&d)) return 62;
+    const D cd;
+    const B& cr2 = f ? cb : cd;
+    if (&cr2 != static_cast<const B*>(&cd) || cr2.v != 1) return 63;
+
+    Q q; P po(5);
+    P pb = t ? q : po;
+    if (pb.v != 7 || pb.f() != 1) return 64;
+    if ((t ? q : po).f() != 2) return 65;
+    const P& pr = t ? q : po;
+    if (&pr != static_cast<P*>(&q) || pr.f() != 2) return 66;
+    if ((f ? q : po).f() != 1) return 67;
+    return 42;
+}

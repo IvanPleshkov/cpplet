@@ -12503,6 +12503,28 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     if (!same_canonical_type(*pa, *pb, st.target_info())) {
         const Declaration* ac = class_decl_for_type(*pa, st, scope_of(a), st.instance_registry());
         const Declaration* bc = class_decl_for_type(*pb, st, scope_of(b), st.instance_registry());
+        // wave-d10 — [expr.cond]/4.1-4.2: of a base and a class derived
+        // from it, the derived glvalue converts to a reference to the
+        // base binding DIRECTLY, and that is the conversion /4 forms —
+        // `t ? d : other` with a `D` and a `B` lvalue is a `B` lvalue
+        // whether or not `B` also has a constructor taking `D` (the
+        // user conversion below would have called the pair a prvalue).
+        // Only a derived arm MORE cv-qualified than the base arm cannot
+        // bind (`const D` to `B&`; g++ and clang reject `t ? cd : b`):
+        // never an lvalue, so still "different".
+        if (ac && bc && ac != bc
+            && (is_derived_from(ac, bc) || is_derived_from(bc, ac))) {
+            const bool a_derived = is_derived_from(ac, bc);
+            const Node* dt = a_derived ? ta.get() : tb.get();
+            const Node* bt = a_derived ? tb.get() : ta.get();
+            const auto bits = [](const Node* t) {
+                return (value_category::is_cv_qualified_type(
+                            t, KeywordId::Const, {}) ? 1u : 0u)
+                    | (value_category::is_cv_qualified_type(
+                           t, KeywordId::Volatile, {}) ? 2u : 0u);
+            };
+            return (bits(dt) & ~bits(bt)) != 0;
+        }
         if (ac && bc) {
             const Declaration* ab = nullptr;
             const Declaration* ba = nullptr;

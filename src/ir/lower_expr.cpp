@@ -2595,6 +2595,50 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                            ? t->pointee
                            : t;
             };
+            // wave-d10 — [expr.cond]/4.1: two lvalue arms whose classes
+            // are a base and a class derived from it — `t ? d : other`
+            // with a `D` and a `B` lvalue — make an lvalue of the BASE:
+            // the derived arm binds `B&` directly
+            // (an unambiguous base, [dcl.init.ref]/5.1). Narrow that arm
+            // to its base subobject so the arms agree below; before,
+            // nothing did (`convert_class_conditional_arms` leaves a
+            // base / derived pair alone), the conditional fell to the
+            // prvalue path and was copied into a `D`-typed temporary —
+            // an extra copy, a constructor taking `D` run on what is a
+            // `B`, and a vptr-store trap for a polymorphic `B`.
+            //
+            // LVALUE arms only (/4.1). An xvalue pair (/4.2, `t ?
+            // static_cast<D&&>(d) : std::move(b)`) keeps the prvalue
+            // path: the base subobject's `FieldAccess` is an lvalue
+            // node, so slicing an xvalue arm would turn the pair into
+            // one of mixed category.
+            if (then_is_lv && else_is_lv && then_lv && else_lv
+                && then_lv->type && else_lv->type
+                && ternary_arm_category(*then_lv) == TernaryArmCategory::LValue
+                && ternary_arm_category(*else_lv) == TernaryArmCategory::LValue) {
+                const TypePtr tt = peel_ref(then_lv->type);
+                const TypePtr et = peel_ref(else_lv->type);
+                if (tt && et && tt != et && tt->kind == TypeKind::Struct
+                    && et->kind == TypeKind::Struct && tt->class_def
+                    && et->class_def) {
+                    std::vector<std::size_t> path;
+                    bool ambig = false;
+                    if (path_to_subobject(tt->class_def, et->class_def, path,
+                                          ambig)
+                        && !ambig && !path.empty()) {
+                        slice_to_base_subobject(then_lv, et, *n.children[1]);
+                    } else {
+                        path.clear();
+                        ambig = false;
+                        if (path_to_subobject(et->class_def, tt->class_def,
+                                              path, ambig)
+                            && !ambig && !path.empty()) {
+                            slice_to_base_subobject(else_lv, tt,
+                                                    *n.children[2]);
+                        }
+                    }
+                }
+            }
             const bool same_type = then_lv && else_lv
                 && then_lv->type && else_lv->type
                 && peel_ref(then_lv->type) == peel_ref(else_lv->type)
