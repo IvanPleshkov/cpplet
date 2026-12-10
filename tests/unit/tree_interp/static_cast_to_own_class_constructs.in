@@ -7,7 +7,10 @@
 // A derived LVALUE is ranked against all of T's constructors (`T(const
 // D&)` beats the copy constructor) and the result is sliced (its virtual
 // calls go to T). A derived RVALUE of a move-only T (defaulted `T(T&&)`)
-// must still compile and run: the first cut of this fix rejected it.
+// must still compile and run: the first cut of this fix rejected it,
+// and the second did for a member access of an rvalue object
+// (`static_cast<S&&>(s).d`, `mks().d` — xvalues, [expr.ref]/6.2), which
+// it read as an lvalue. `s.d` / `ps->d` are lvalues and copy.
 int cp = 0, mv = 0, bc = 0, dt = 0, ec = 0;
 struct X {
     int v = 0;
@@ -32,9 +35,13 @@ struct BD { int tag = 0; BD() {} BD(const BD&) : tag(1) { ++bk; } BD(const DD&) 
 struct DD : BD {};
 struct V { int v = 1; virtual int f() const { return 10; } virtual ~V() {} };
 struct DV : V { int f() const override { return 20; } };
-struct MB { int v = 4; MB() {} MB(const MB&) = delete; MB(MB&&) = default; };
+struct MB { int v = 4; MB() {} MB(const MB&) = delete; MB(MB&&) = default;
+            int get() const { return v; } };
 struct MD : MB { int extra = 1; };
 MD mkd() { return MD{}; }
+struct MS { MD d; };
+MS mks() { return MS{}; }
+struct SB { D d; };
 
 int main() {
     X n(3);
@@ -76,5 +83,12 @@ int main() {
     MD md;
     MB mb2 = static_cast<MB>(static_cast<MD&&>(md));   // derived xvalue
     if (mb2.v != 4) return 69;
+    MS ms;
+    if (static_cast<MB>(static_cast<MS&&>(ms).d).v != 4) return 70;  // xvalue member
+    if (static_cast<MB>(mks().d).get() != 4) return 71;   // member of a prvalue
+    SB sb;
+    SB* psb = &sb;
+    bc = 0;
+    if (static_cast<B>(sb.d).b != 1 || ((B)psb->d).b != 1 || bc != 2) return 72;
     return 42;
 }

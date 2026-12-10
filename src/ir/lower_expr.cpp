@@ -906,7 +906,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             //     functional cast `T(e)` ([expr.type.conv]/2), built by
             //     the one `T(args)` prvalue builder, as the non-class arm
             //     below does. (The `T{a}` funnel does not rank: it copied
-            //     a derived rvalue and refused a move-only T.)
+            //     a derived rvalue and refused a move-only T.) The
+            //     operand must be PROVEN an lvalue (`ObjectLValue`): the
+            //     default `Unknown` proof calls every `.` member access an
+            //     lvalue, and `std::move(s).d` / `mks().d` are xvalues
+            //     ([expr.ref]/6.2) — the copy-constructor pick refused
+            //     them for a move-only T. `s.d` and `ps->d` stay proven.
             //   * A derived RVALUE still takes the restamp: that builder
             //     picks the deleted copy constructor over a defaulted
             //     `T(T&&)` for a derived xvalue (`B(static_cast<D&&>(d))`
@@ -930,7 +935,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (src_t->kind == TypeKind::Struct && src_t->class_def
                     && callable_select::class_is_base_of(
                            target_type->class_def, src_t->class_def)
-                    && value_category::is_lvalue_expr_shape(*n.children[1])) {
+                    && value_category::is_lvalue_expr_shape(
+                           *n.children[1],
+                           value_category::MemberProof::ObjectLValue)) {
                     auto holder = std::make_unique<Node>();
                     holder->kind = NodeKind::ArgList;
                     holder->start_loc = n.children[1]->start_loc;
