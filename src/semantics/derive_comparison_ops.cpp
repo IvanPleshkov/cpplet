@@ -207,6 +207,225 @@ NodePtr lhs_access(bool friend_form, std::string_view field, const Node& src) {
     return friend_form ? lhs_dot(field, src) : this_dot(field, src);
 }
 
+// --- Direct base class subobjects ([class.spaceship]/3, [class.eq]/3) ---
+//
+// The subobject list of a defaulted comparison is the direct base
+// class subobjects in declaration order, THEN the members. A base is
+// reached as `static_cast<const B&>(obj)`, `B` a copy of the base
+// specifier's type, so a dependent `B<T>` is substituted with the body.
+
+NodePtr make_unary_op(PunctuatorId op, NodePtr operand, const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::UnaryOp;
+    n->punct_id = op;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    n->children.push_back(std::move(operand));
+    return n;
+}
+
+// `const B&` — the ReferenceType is stamped `&` (an unstamped one is
+// undefined, CLAUDE.md landmine).
+NodePtr make_const_ref_to(const Node& type, const Node& src) {
+    auto qt = std::make_unique<Node>();
+    qt->kind = NodeKind::QualifiedType;
+    qt->keyword_id = KeywordId::Const;
+    qt->start_loc = src.start_loc;
+    qt->end_loc = src.end_loc;
+    qt->children.push_back(deep_copy(type));
+    auto rt = std::make_unique<Node>();
+    rt->kind = NodeKind::ReferenceType;
+    rt->punct_id = PunctuatorId::Amp;
+    rt->start_loc = src.start_loc;
+    rt->end_loc = src.end_loc;
+    rt->children.push_back(std::move(qt));
+    return rt;
+}
+
+// `static_cast<const B&>(obj)`.
+NodePtr make_base_cast(const Node& base, NodePtr obj, const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::NamedCast;
+    n->keyword_id = KeywordId::StaticCast;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    n->children.push_back(make_const_ref_to(base, src));
+    n->children.push_back(std::move(obj));
+    return n;
+}
+
+// The left operand's base subobject: `static_cast<const B&>(*this)`
+// for a member synth, `static_cast<const B&>(__lhs)` for a friend.
+NodePtr lhs_base(bool friend_form, const Node& base, const Node& src) {
+    NodePtr obj = friend_form
+        ? make_name_ref("__lhs", src)
+        : make_unary_op(PunctuatorId::Star, make_this_expr(src), src);
+    return make_base_cast(base, std::move(obj), src);
+}
+
+NodePtr rhs_base(const Node& base, const Node& src) {
+    return make_base_cast(base, make_name_ref("__rhs", src), src);
+}
+
+// `std::<fn>(args…)`.
+NodePtr make_std_call(std::string_view fn, std::vector<NodePtr> args,
+                      const Node& src) {
+    auto callee = std::make_unique<Node>();
+    callee->kind = NodeKind::QualifiedName;
+    callee->start_loc = src.start_loc;
+    callee->end_loc = src.end_loc;
+    callee->children.push_back(make_name_ref("std", src));
+    callee->children.push_back(make_name_ref(fn, src));
+    auto al = std::make_unique<Node>();
+    al->kind = NodeKind::ArgList;
+    al->start_loc = src.start_loc;
+    al->end_loc = src.end_loc;
+    for (auto& a : args) al->children.push_back(std::move(a));
+    auto call = std::make_unique<Node>();
+    call->kind = NodeKind::CallExpr;
+    call->start_loc = src.start_loc;
+    call->end_loc = src.end_loc;
+    call->children.push_back(std::move(callee));
+    call->children.push_back(std::move(al));
+    return call;
+}
+
+// One base step of a three-way cascade, in its own block so every base
+// reuses the one name:
+//   { auto __cb = lhs_base <=> rhs_base;
+//     if (std::is_neq(__cb)) return ret(__cb); }
+// The base is compared by its OWN `<=>` — the one [class.spaceship]/3
+// asks for — so an `unordered` base (a NaN in a floating member) is a
+// non-equivalent result like `less`, never "walk on". `ret` spells
+// what the step returns: `__cb` itself (`<=>`, converted to the common
+// category) or `std::is_lt(__cb)` & co. (the relationals,
+// [over.match.oper]/8: `(a <=> b) @ 0`, false for `unordered`).
+NodePtr make_base_three_way_step(const Node& base, bool friend_form,
+                                 const Node& src,
+                                 std::string_view ret_fn) {
+    auto blk = std::make_unique<Node>();
+    blk->kind = NodeKind::Block;
+    blk->start_loc = src.start_loc;
+    blk->end_loc = src.end_loc;
+
+    auto auto_ty = std::make_unique<Node>();
+    auto_ty->kind = NodeKind::BuiltinType;
+    auto_ty->keyword_id = KeywordId::Auto;
+    auto_ty->start_loc = src.start_loc;
+    auto_ty->end_loc = src.end_loc;
+    auto vd = std::make_unique<Node>();
+    vd->kind = NodeKind::VarDecl;
+    vd->start_loc = src.start_loc;
+    vd->end_loc = src.end_loc;
+    vd->children.push_back(std::move(auto_ty));
+    vd->children.push_back(make_name_ref("__cb", src));
+    vd->children.push_back(make_binary_op(PunctuatorId::Spaceship,
+                                          lhs_base(friend_form, base, src),
+                                          rhs_base(base, src), src));
+    blk->children.push_back(std::move(vd));
+
+    std::vector<NodePtr> neq_args;
+    neq_args.push_back(make_name_ref("__cb", src));
+    NodePtr ret;
+    if (ret_fn.empty()) {
+        ret = make_name_ref("__cb", src);
+    } else {
+        std::vector<NodePtr> ret_args;
+        ret_args.push_back(make_name_ref("__cb", src));
+        ret = make_std_call(ret_fn, std::move(ret_args), src);
+    }
+    auto then_blk = std::make_unique<Node>();
+    then_blk->kind = NodeKind::Block;
+    then_blk->start_loc = src.start_loc;
+    then_blk->end_loc = src.end_loc;
+    then_blk->children.push_back(make_return(std::move(ret), src));
+    auto ifs = std::make_unique<Node>();
+    ifs->kind = NodeKind::IfStmt;
+    ifs->start_loc = src.start_loc;
+    ifs->end_loc = src.end_loc;
+    ifs->children.push_back(make_std_call("is_neq", std::move(neq_args), src));
+    ifs->children.push_back(std::move(then_blk));
+    blk->children.push_back(std::move(ifs));
+    return blk;
+}
+
+// `std::common_comparison_category_t<
+//      decltype(std::declval<const B1&>() <=> std::declval<const B1&>()),
+//      …, std::<member_cat>>`
+// — [class.spaceship]/2: an `auto` defaulted `<=>` returns the common
+// comparison category of every subobject's `<=>`. The members' part is
+// still the builtin scheme's (`member_cat`); each base contributes the
+// type its own `<=>` returns, so a base without a usable `<=>` leaves
+// the return type unresolvable, as the deleted `<=>` it is.
+NodePtr make_common_category_type(const std::vector<const Node*>& bases,
+                                  std::string_view member_cat,
+                                  const Node& src) {
+    auto declval_of = [&](const Node& base) {
+        auto head = std::make_unique<Node>();
+        head->kind = NodeKind::QualifiedName;
+        head->start_loc = src.start_loc;
+        head->end_loc = src.end_loc;
+        head->children.push_back(make_name_ref("std", src));
+        head->children.push_back(make_name_ref("declval", src));
+        auto targs = std::make_unique<Node>();
+        targs->kind = NodeKind::TemplateArgList;
+        targs->start_loc = src.start_loc;
+        targs->end_loc = src.end_loc;
+        targs->children.push_back(make_const_ref_to(base, src));
+        auto tid = std::make_unique<Node>();
+        tid->kind = NodeKind::TemplateId;
+        tid->start_loc = src.start_loc;
+        tid->end_loc = src.end_loc;
+        tid->children.push_back(std::move(head));
+        tid->children.push_back(std::move(targs));
+        auto al = std::make_unique<Node>();
+        al->kind = NodeKind::ArgList;
+        al->start_loc = src.start_loc;
+        al->end_loc = src.end_loc;
+        auto call = std::make_unique<Node>();
+        call->kind = NodeKind::CallExpr;
+        call->start_loc = src.start_loc;
+        call->end_loc = src.end_loc;
+        call->children.push_back(std::move(tid));
+        call->children.push_back(std::move(al));
+        return call;
+    };
+    auto targs = std::make_unique<Node>();
+    targs->kind = NodeKind::TemplateArgList;
+    targs->start_loc = src.start_loc;
+    targs->end_loc = src.end_loc;
+    for (const Node* b : bases) {
+        auto dt = std::make_unique<Node>();
+        dt->kind = NodeKind::DecltypeExpr;
+        dt->start_loc = src.start_loc;
+        dt->end_loc = src.end_loc;
+        dt->children.push_back(make_binary_op(PunctuatorId::Spaceship,
+                                              declval_of(*b),
+                                              declval_of(*b), src));
+        targs->children.push_back(std::move(dt));
+    }
+    auto mcat = std::make_unique<Node>();
+    mcat->kind = NodeKind::QualifiedName;
+    mcat->start_loc = src.start_loc;
+    mcat->end_loc = src.end_loc;
+    mcat->children.push_back(make_name_ref("std", src));
+    mcat->children.push_back(make_name_ref(member_cat, src));
+    targs->children.push_back(std::move(mcat));
+    auto head = std::make_unique<Node>();
+    head->kind = NodeKind::QualifiedName;
+    head->start_loc = src.start_loc;
+    head->end_loc = src.end_loc;
+    head->children.push_back(make_name_ref("std", src));
+    head->children.push_back(make_name_ref("common_comparison_category_t", src));
+    auto tid = std::make_unique<Node>();
+    tid->kind = NodeKind::TemplateId;
+    tid->start_loc = src.start_loc;
+    tid->end_loc = src.end_loc;
+    tid->children.push_back(std::move(head));
+    tid->children.push_back(std::move(targs));
+    return tid;
+}
+
 // Build a `Block` body for the relational operator `op` over the
 // given field-name list (in declaration order). Uses the
 // if-return cascade from [class.spaceship]: for each member, if the
@@ -238,7 +457,8 @@ NodePtr build_relational_body(PunctuatorId op,
                               const Node& src,
                               bool friend_form,
                               const std::vector<std::string_view>&
-                                  unordered_fields) {
+                                  unordered_fields,
+                              const std::vector<const Node*>& bases) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
@@ -247,6 +467,22 @@ NodePtr build_relational_body(PunctuatorId op,
     auto lhs_of = [&](std::string_view field) {
         return lhs_access(friend_form, field, src);
     };
+
+    // The base subobjects come first, each through its own `<=>`.
+    std::string_view base_ret;
+    switch (op) {
+        case PunctuatorId::Less:         base_ret = "is_lt";   break;
+        case PunctuatorId::LessEqual:    base_ret = "is_lteq"; break;
+        case PunctuatorId::Greater:      base_ret = "is_gt";   break;
+        case PunctuatorId::GreaterEqual: base_ret = "is_gteq"; break;
+        default: break;
+    }
+    if (!base_ret.empty()) {
+        for (const Node* b : bases) {
+            blk->children.push_back(
+                make_base_three_way_step(*b, friend_form, src, base_ret));
+        }
+    }
 
     // Map the requested op onto a "strict-less" comparator pair:
     //   <   : a < b  → true,  b < a → false, else → false.
@@ -358,11 +594,22 @@ NodePtr build_relational_via_spaceship_body(PunctuatorId op,
 NodePtr build_equality_body(bool is_eq,
                             const std::vector<std::string_view>& fields,
                             const Node& src,
-                            bool friend_form) {
+                            bool friend_form,
+                            const std::vector<const Node*>& bases) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
     blk->end_loc = src.end_loc;
+    // [class.eq]/3: the base subobjects first, each through its own
+    // `==` — `!(b == b')`, which needs no `!=` of the base.
+    for (const Node* b : bases) {
+        NodePtr eq = make_binary_op(PunctuatorId::Equal,
+                                    lhs_base(friend_form, *b, src),
+                                    rhs_base(*b, src), src);
+        blk->children.push_back(make_if_return(
+            make_unary_op(PunctuatorId::LogicalNot, std::move(eq), src),
+            /*ret_val=*/!is_eq, src));
+    }
     for (auto field : fields) {
         NodePtr cmp = make_binary_op(PunctuatorId::NotEqual,
                                       lhs_access(friend_form, field, src),
@@ -476,11 +723,18 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
                              const Node& src, bool friend_form,
                              std::string_view cat,
                              const std::vector<std::string_view>&
-                                 unordered_fields) {
+                                 unordered_fields,
+                             const std::vector<const Node*>& bases) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
     blk->end_loc = src.end_loc;
+    // The base subobjects first: the first non-equivalent `<=>` of a
+    // base is the answer, converted to the return type.
+    for (const Node* b : bases) {
+        blk->children.push_back(
+            make_base_three_way_step(*b, friend_form, src, /*ret_fn=*/{}));
+    }
     for (auto field : fields) {
         blk->children.push_back(make_if_return_expr(
             make_binary_op(PunctuatorId::Less,
@@ -554,7 +808,8 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
                              bool friend_form,
                              bool via_user_spaceship = false,
                              const std::vector<std::string_view>&
-                                 unordered_fields = {}) {
+                                 unordered_fields = {},
+                             const std::vector<const Node*>& bases = {}) {
     auto rep = std::make_unique<Node>();
     rep->kind = NodeKind::FuncDef;
     rep->start_loc = source.start_loc;
@@ -597,13 +852,15 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
             body = via_user_spaceship
                 ? build_relational_via_spaceship_body(op, source, friend_form)
                 : build_relational_body(op, fields, source, friend_form,
-                                        unordered_fields);
+                                        unordered_fields, bases);
             break;
         case PunctuatorId::Equal:
-            body = build_equality_body(true, fields, source, friend_form);
+            body = build_equality_body(true, fields, source, friend_form,
+                                       bases);
             break;
         case PunctuatorId::NotEqual:
-            body = build_equality_body(false, fields, source, friend_form);
+            body = build_equality_body(false, fields, source, friend_form,
+                                       bases);
             break;
         default:
             body = std::make_unique<Node>();
@@ -634,7 +891,8 @@ std::vector<std::string_view> collect_field_names(const Node& body) {
     return out;
 }
 
-void process_class_body(Node& body) {
+void process_class_body(Node& body, const std::vector<const Node*>& bases,
+                        bool in_template) {
     std::vector<std::size_t> spaceship_positions;
     std::vector<std::size_t> user_spaceship_positions;
     std::vector<std::size_t> equality_only_positions;
@@ -729,7 +987,7 @@ void process_class_body(Node& body) {
             NodePtr synth = synth_comparison_def(src, spaceship_ops[i], fields,
                                                   friend_form,
                                                   /*via_user_spaceship=*/false,
-                                                  unordered_fields);
+                                                  unordered_fields, bases);
             synth->start_loc.column += i + 1;
             NodePtr to_insert = std::move(synth);
             if (propagate_constexpr || friend_form) {
@@ -782,12 +1040,23 @@ void process_class_body(Node& body) {
                 ret->end_loc = mut_src->end_loc;
                 ret->children.push_back(make_name_ref("std", *mut_src));
                 ret->children.push_back(make_name_ref(cat, *mut_src));
-                mut_src->children[0] = std::move(ret);
+                // With bases the category is the common one over the
+                // bases' `<=>` too ([class.spaceship]/2) — except in a
+                // template, where a member function's return type
+                // spelled through a dependent `decltype` is not typed
+                // at a call site yet (`(t <=> u) < 0` and `auto r =
+                // t <=> u;` read untyped for a `TD<int>` — a gap of
+                // the instance machinery, not of this spelling), so a
+                // template keeps the members' category and is right
+                // for a base whose `<=>` is `strong_ordering`.
+                mut_src->children[0] = bases.empty() || in_template
+                    ? std::move(ret)
+                    : make_common_category_type(bases, cat, *mut_src);
             }
             while (mut_src->children.size() > 3) mut_src->children.pop_back();
             mut_src->children.push_back(
                 build_spaceship_body(fields, *mut_src, friend_form, cat,
-                                     unordered_fields));
+                                     unordered_fields, bases));
             mut_src->kind = NodeKind::FuncDef;
             mut_src->is_defaulted = false;
         }
@@ -922,7 +1191,10 @@ void process_class_body(Node& body) {
         };
         for (std::size_t i = 0; i < kEqOps.size(); ++i) {
             NodePtr synth = synth_comparison_def(src, kEqOps[i], fields,
-                                                  friend_form);
+                                                  friend_form,
+                                                  /*via_user_spaceship=*/false,
+                                                  /*unordered_fields=*/{},
+                                                  bases);
             synth->start_loc.column += i + 1;
             NodePtr to_insert = std::move(synth);
             if (propagate_constexpr || friend_form) {
@@ -951,17 +1223,43 @@ void process_class_body(Node& body) {
     }
 }
 
-void walk(Node& n) {
+// The type nodes of the direct base specifiers next to a ClassBody
+// (`parent` is the class head that owns it), in declaration order. A
+// pack expansion base (`: Ts...`, a PackExpansion around its BaseSpec)
+// names no single subobject here, so it is left out.
+std::vector<const Node*> direct_base_types(const Node* parent) {
+    std::vector<const Node*> out;
+    if (!parent) return out;
+    auto add = [&](const Node& bs) {
+        if (bs.kind != NodeKind::BaseSpec) return;
+        if (bs.children.empty() || !bs.children[0]) return;
+        out.push_back(bs.children[0].get());
+    };
+    for (const auto& ch : parent->children) {
+        if (!ch) continue;
+        if (ch->kind == NodeKind::BaseSpec) {
+            add(*ch);
+        } else if (ch->kind == NodeKind::BaseSpecList) {
+            for (const auto& bs : ch->children) {
+                if (bs) add(*bs);
+            }
+        }
+    }
+    return out;
+}
+
+void walk(Node& n, const Node* parent, bool in_template) {
+    in_template = in_template || n.kind == NodeKind::TemplateDecl;
     if (n.kind == NodeKind::ClassBody) {
-        process_class_body(n);
+        process_class_body(n, direct_base_types(parent), in_template);
     }
     for (auto& c : n.children) {
-        if (c) walk(*c);
+        if (c) walk(*c, &n, in_template);
     }
 }
 
 }  // namespace
 
 void derive_comparison_ops(Node& root) {
-    walk(root);
+    walk(root, nullptr, false);
 }

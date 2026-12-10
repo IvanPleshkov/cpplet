@@ -1,0 +1,135 @@
+// A defaulted `<=>` / `==` compares the direct base class subobjects
+// first, in declaration order, then the members ([class.spaceship]/3,
+// [class.eq]/3); an `auto` `<=>` returns the common comparison category
+// of the bases' and the members' `<=>` ([class.spaceship]/2).
+// Wave d10 residue (no issue). Returns 42; a failing check returns its
+// own number, from 50.
+#include <compare>
+#include <limits>
+#include <type_traits>
+
+// 1. an int base, an int member.
+struct B1 { int f; auto operator<=>(const B1&) const = default; };
+struct D1 : B1 { int k; auto operator<=>(const D1&) const = default; };
+
+// 2. a floating base: a NaN in it is `unordered` for the derived class.
+struct BF { float f; auto operator<=>(const BF&) const = default; };
+struct DF : BF { int k; auto operator<=>(const DF&) const = default; };
+
+// 3. two bases, compared in declaration order, before the member.
+struct BA { int a; auto operator<=>(const BA&) const = default; };
+struct BB { int b; auto operator<=>(const BB&) const = default; };
+struct D2 : BA, BB { int k; auto operator<=>(const D2&) const = default; };
+
+// 4. a base with a user-written `<=>` returning weak_ordering (and `==`).
+struct W {
+    int v;
+    std::weak_ordering operator<=>(const W& o) const { return (v % 10) <=> (o.v % 10); }
+    bool operator==(const W& o) const { return v % 10 == o.v % 10; }
+};
+struct DW : W { int k; auto operator<=>(const DW&) const = default; };
+
+// 5. an empty base with a defaulted `<=>`.
+struct E { auto operator<=>(const E&) const = default; };
+struct DE : E { int k; auto operator<=>(const DE&) const = default; };
+
+// 6. a defaulted `==` alone over a base.
+struct Q { int q; bool operator==(const Q&) const = default; };
+struct DQ : Q { int k; bool operator==(const DQ&) const = default; };
+
+// 7. the friend form and a private base.
+struct DP : private B1 {
+    int k;
+    DP(int f, int kk) : B1{f}, k(kk) {}
+    friend auto operator<=>(const DP&, const DP&) = default;
+};
+
+// 8. a class template deriving from an instance of a class template (its
+//    base's `<=>` is strong_ordering: in a template the return type keeps
+//    the members' category, see derive_comparison_ops.cpp).
+template<class T> struct TB { T t; auto operator<=>(const TB&) const = default; };
+template<class T> struct TD : TB<T> { int k; auto operator<=>(const TD&) const = default; };
+
+// 9. an explicit return type.
+struct DS : B1 { int k; std::strong_ordering operator<=>(const DS&) const = default; };
+
+int main() {
+    D1 c, d;
+    c.f = 2; c.k = 1; d.f = 1; d.k = 2;
+    if (!(c > d)) return 50;
+    if (!((c <=> d) == std::strong_ordering::greater)) return 51;
+    if (c == d) return 52;
+    if (!(c != d)) return 53;
+    D1 e = c; e.k = 1;
+    if (!(e == c)) return 54;
+    if (!(d < c)) return 55;
+    if (!std::is_same_v<decltype(c <=> d), std::strong_ordering>) return 56;
+
+    float nan = std::numeric_limits<float>::quiet_NaN();
+    DF a, b;
+    a.f = nan; a.k = 1; b.f = 1.0f; b.k = 2;
+    if (a < b) return 57;
+    if (a <= b) return 58;
+    if (a > b) return 59;
+    if (a >= b) return 60;
+    if (!((a <=> b) == std::partial_ordering::unordered)) return 61;
+    if (!std::is_same_v<decltype(a <=> b), std::partial_ordering>) return 62;
+    DF g, h;
+    g.f = 2.0f; g.k = 1; h.f = 1.0f; h.k = 2;
+    if (!(g > h)) return 63;
+    h.f = 2.0f;
+    if (!(g < h)) return 64;
+
+    D2 x, y;
+    x.a = 1; x.b = 9; x.k = 9; y.a = 2; y.b = 0; y.k = 0;
+    if (!(x < y)) return 65;
+    y.a = 1;
+    if (!(x > y)) return 66;
+    y.b = 9;
+    if (!(x > y)) return 67;
+    y.k = 9;
+    if (!(x == y)) return 68;
+    if (!((x <=> y) == 0)) return 69;
+
+    DW w1, w2;
+    w1.v = 13; w1.k = 5; w2.v = 3; w2.k = 1;
+    if (!(w1 > w2)) return 70;
+    if (!std::is_same_v<decltype(w1 <=> w2), std::weak_ordering>) return 71;
+    w2.v = 4;
+    if (!(w1 < w2)) return 72;
+
+    DE p, q;
+    p.k = 1; q.k = 2;
+    if (!(p < q)) return 73;
+    if (!std::is_same_v<decltype(p <=> q), std::strong_ordering>) return 74;
+
+    DQ m, n;
+    m.q = 1; m.k = 1; n.q = 2; n.k = 1;
+    if (m == n) return 75;
+    n.q = 1;
+    if (!(m == n)) return 76;
+
+    DP r(2, 1), s(1, 2);
+    if (!(r > s)) return 77;
+    if (!((r <=> s) > 0)) return 78;
+
+    TD<int> t, u;
+    t.t = 1; t.k = 2; u.t = 2; u.k = 1;
+    if (!(t < u)) return 79;
+    if (!((t <=> u) < 0)) return 80;
+
+    DS v, z;
+    v.f = 1; v.k = 2; z.f = 2; z.k = 1;
+    if (!(v < z)) return 81;
+    if (!((v <=> z) == std::strong_ordering::less)) return 82;
+
+    e.f = 7;
+    if (e == c) return 83;            // only the base differs
+    if (!(e > c)) return 84;
+    DP r2(2, 1);
+    if (!(r == r2)) return 85;
+    if (r == s) return 86;
+    if (!std::is_same_v<decltype(t <=> u), std::strong_ordering>) return 87;
+    if (!(t != u)) return 88;
+    return 42;
+}
