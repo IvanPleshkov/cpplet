@@ -1338,8 +1338,13 @@ void expand_default_captures(Node& le, Node& classbody,
             continue;
         }
         if (c->children.empty()) continue;
-        const Node& nm = *c->children[0];
-        if (nm.kind == NodeKind::NameRef) already.insert(nm.text);
+        const Node* nm = c->children[0].get();
+        // An explicit pack capture `a...` holds its name under a
+        // PackExpansion; without this look-through `[&, a...]` captured
+        // the pack a second time from the default.
+        if (nm && nm->kind == NodeKind::PackExpansion && !nm->children.empty())
+            nm = nm->children[0].get();
+        if (nm && nm->kind == NodeKind::NameRef) already.insert(nm->text);
     }
     // A name that this lambda binds as a parameter refers to the
     // parameter, never to an enclosing local.

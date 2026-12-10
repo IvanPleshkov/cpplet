@@ -1,0 +1,25 @@
+// an explicit pack capture beside a default capture — `[&, a...]` copies
+// the pack ONCE, by its explicit capture, and the default covers only the
+// other names (the default used to capture the pack a second time)
+template<class... A> int mixed(int k, A... a) {
+    return [&, a...] { return k + (0 + ... + a); }();
+}
+template<class... A> int mixed_ref(int& k, A... a) {
+    auto f = [&, a...] { k += 10; return (0 + ... + a); };
+    int s = f();
+    return s + k;
+}
+template<class... A> int copy_sees_old(A... a) {
+    auto f = [&, a...] { return (0 + ... + a); };
+    ((a = a * 100), ...);
+    return f();
+}
+int main() {
+    if (mixed(1, 2, 3) != 6) return 50;
+    if (mixed(4) != 4) return 51;
+    int k = 1;
+    if (mixed_ref(k, 2, 3) != 16) return 52;
+    if (k != 11) return 53;
+    if (copy_sees_old(1, 2) != 3) return 54;
+    return 42;
+}
