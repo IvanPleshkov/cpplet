@@ -1,0 +1,39 @@
+// #2868 — a redeclaration whose type is `decltype` of the entity being
+// redeclared names the type the earlier declaration gave it
+// ([dcl.type.decltype]/1): `decltype(hv) hv = 42;` after `extern int
+// hv;` is an `int`, and `decltype(f()) f()` after `int f();` returns an
+// `int`. Typing either used to recurse until the stack overflowed.
+extern int hv;
+decltype(hv) hv = 42;
+
+extern const long cl;
+decltype(cl) cl = 5;
+
+extern int arr[3];
+decltype(arr) arr = {1, 2, 3};
+
+int f();
+decltype(f()) f() { return 40; }
+
+long h();
+decltype(h()) h() { return 7; }
+
+int g(int);
+auto g(int x) -> decltype(g(x)) { return x + 1; }
+
+int main() {
+  if (hv != 42) return 50;
+  if (sizeof(hv) != sizeof(int)) return 51;
+  if (cl != 5) return 52;
+  if (sizeof(cl) != sizeof(long)) return 53;
+  if (sizeof(arr) != 3 * sizeof(int) || arr[2] != 3) return 54;
+  if (f() != 40) return 55;
+  if (h() != 7) return 56;
+  if (sizeof(h()) != sizeof(long)) return 57;
+  if (g(1) != 2) return 58;
+  auto x = h();
+  if (sizeof(x) != sizeof(long)) return 59;
+  decltype(hv) y = hv;
+  if (y != 42 || sizeof(y) != sizeof(int)) return 60;
+  return 42;
+}

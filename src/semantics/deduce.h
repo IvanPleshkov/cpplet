@@ -251,6 +251,12 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
                              const Scope* scope,
                              const InstanceRegistry* registry = nullptr);
 
+// #2868 — is `infer_decltype_type` answering THIS specifier node right
+// now, further up the stack? Its answer then needs itself, and the
+// nested ask is answered "unknown": a function whose return type is
+// that specifier (`decltype(f()) f()`) is no source of `f()`'s type.
+bool decltype_type_in_progress(const Node& decltype_expr);
+
 // w118 (#2136) — while one of these is alive, `infer_type` is typing an
 // UNEVALUATED operand (a `decltype` operand): an UNPINNED call by name
 // inside it — the receiver of `declval<S>().f(1)`, the argument of

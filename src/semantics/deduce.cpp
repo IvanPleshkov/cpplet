@@ -76,6 +76,26 @@ thread_local const Node* t_operator_member_call = nullptr;
 // Consumed on entry like `t_member_call_args`, so nothing nested sees it.
 thread_local const Declaration** t_member_field_out = nullptr;
 
+// #2868 — the `decltype` specifiers being answered right now, innermost
+// first (one frame per open answer, on its stack): `infer_decltype_type`'s
+// own operand node, and the WRITTEN return type of a function whose
+// declared `decltype` return type `infer_type` answers through a copy.
+struct DecltypeInProgress {
+    const Node* node;
+    const DecltypeInProgress* outer;
+};
+thread_local const DecltypeInProgress* t_decltype_in_progress = nullptr;
+struct DecltypeInProgressScope {
+    DecltypeInProgress frame;
+    explicit DecltypeInProgressScope(const Node& n)
+        : frame{&n, t_decltype_in_progress} {
+        t_decltype_in_progress = &frame;
+    }
+    ~DecltypeInProgressScope() { t_decltype_in_progress = frame.outer; }
+    DecltypeInProgressScope(const DecltypeInProgressScope&) = delete;
+    DecltypeInProgressScope& operator=(const DecltypeInProgressScope&) = delete;
+};
+
 // Forwarding-reference deduction needs each argument's value category
 // ([temp.deduct.call]/3: an lvalue argument makes `T&&` deduce `T = U&`).
 // It reads `value_category::is_lvalue_expr_shape` DIRECTLY, as does
@@ -3521,6 +3541,15 @@ bool is_std_initializer_list_template(const Declaration* decl,
 // #1203 — see deduce.h. The ONE place that answers "what type does
 // this `decltype(expr)` denote", shared by the registry-key reduction
 // (instantiate.cpp) and the IR type lowerer (lower_type.cpp).
+// #2868 — see deduce.h.
+bool decltype_type_in_progress(const Node& decltype_expr) {
+    for (const DecltypeInProgress* f = t_decltype_in_progress; f;
+         f = f->outer) {
+        if (f->node == &decltype_expr) return true;
+    }
+    return false;
+}
+
 NodePtr infer_decltype_type(const Node& decltype_expr,
                              SymbolTable& st,
                              const Scope* scope,
@@ -3530,6 +3559,13 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     if (decltype_expr.children.size() != 1 || !decltype_expr.children[0]) {
         return nullptr;
     }
+    // #2868 — a `decltype` whose answer needs itself has none here: the
+    // type of `decltype(hv) hv` (or of `decltype(f()) f()`) re-asked for
+    // the same specifier through the entity it declares, and recursed
+    // until the stack overflowed. Answer "unknown" to the inner ask; the
+    // outer one goes on to its other sources (the earlier declaration).
+    if (decltype_type_in_progress(decltype_expr)) return nullptr;
+    const DecltypeInProgressScope in_progress(decltype_expr);
     // The operand EXACTLY as written. The parentheses are not noise:
     // `decltype((x))` is `int&` where `decltype(x)` is `int`
     // ([dcl.type.decltype]/1.2 vs /1.1), so the category rule below
@@ -5565,6 +5601,19 @@ NodePtr infer_type(const Node& expr,
                     // own `C&`) is refused inside, as for every key.
                     if (ret && ret->kind == NodeKind::DecltypeExpr
                         && !callee_decl->is_template) {
+                        // #2868 — `ret` is a COPY of the written return
+                        // type, fresh at every ask, so the in-progress
+                        // test is on the written node: `decltype(f())
+                        // f()` asks for `f()`'s type while answering its
+                        // own return type, and this callee's return type
+                        // is then no answer (its earlier declaration is,
+                        // `call_expr_return_type`).
+                        if (fn.children[0]
+                            && decltype_type_in_progress(*fn.children[0])) {
+                            return nullptr;
+                        }
+                        const DecltypeInProgressScope in_progress(
+                            fn.children[0] ? *fn.children[0] : *ret);
                         if (NodePtr denoted =
                                 infer_decltype_type(*ret, st, nullptr,
                                                     registry)) {

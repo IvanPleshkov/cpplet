@@ -546,13 +546,29 @@ const Node* unique_callee_return_type(const Node& callee,
     }
     if (callee.is_dependent) return nullptr;
 
+    // #2868 — a function whose declared return type is the `decltype`
+    // being answered right now (`decltype(f()) f()` after `int f();`)
+    // is the declaration that `decltype` belongs to: its own return
+    // type cannot answer `f()`. Its earlier declarations do.
+    const auto return_type_in_progress = [](const Declaration* d) {
+        const Node* fn = d ? d->ast_node : nullptr;
+        return fn
+            && (fn->kind == NodeKind::FuncDef || fn->kind == NodeKind::FuncDecl)
+            && !fn->children.empty() && fn->children[0]
+            && decltype_type_in_progress(*fn->children[0]);
+    };
     std::vector<const Declaration*> candidates;
-    if (callee.resolved_decl) {
+    if (callee.resolved_decl
+        && !return_type_in_progress(callee.resolved_decl)) {
         candidates.push_back(callee.resolved_decl);
     } else {
         LookupRequest req;
         req.path = std::move(path);
         req.from_scope = from_scope;
+        // #2868 — a pin refused above is looked up again, among its
+        // redeclarations, from the scope it was declared in.
+        if (!req.from_scope && callee.resolved_decl)
+            req.from_scope = callee.resolved_decl->owning_scope;
         req.kind = LookupKind::Ordinary;
         LookupResult res = lookup_declared_before(st, req, callee.tu_order);   // #2612
         if (!res.found_any() || res.is_ambiguous) return nullptr;
@@ -570,6 +586,7 @@ const Node* unique_callee_return_type(const Node& callee,
             || fn->children.empty() || !fn->children[0]) {
             return nullptr;
         }
+        if (return_type_in_progress(d)) continue;   // #2868
         const Node* here = fn->children[0].get();
         if (!ret) {
             ret = here;
@@ -659,6 +676,10 @@ NodePtr call_expr_return_type(const Node& call,
     UnevaluatedPick up = pick_unevaluated_call(st, callee, rank_scope,
                                                *call.children[1]);
     if (up.owned_return) return std::move(up.owned_return);
+    // #2868 — the picked function's return type is the `decltype` being
+    // answered: no answer (see `unique_callee_return_type`).
+    if (up.return_type && decltype_type_in_progress(*up.return_type))
+        return nullptr;
     return up.return_type ? deep_copy(*up.return_type) : nullptr;
 }
 

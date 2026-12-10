@@ -22089,6 +22089,74 @@ UnevaluatedPick pick_unevaluated_call(SymbolTable& st,
         || cc.functions.empty()) {
         return {};
     }
+    // #2868 — a declaration whose written return type is the `decltype`
+    // being answered right now (`auto g(int x) -> decltype(g(x))` after
+    // `int g(int);`) cannot answer the call's type: it is that
+    // `decltype`'s own function. Its other declarations — same scope,
+    // same name, same parameter types — rank in its place.
+    {
+        const auto typing_itself = [](const Declaration* d) {
+            const Node* fn = d ? d->ast_node : nullptr;
+            return fn
+                && (fn->kind == NodeKind::FuncDef
+                    || fn->kind == NodeKind::FuncDecl)
+                && !fn->children.empty() && fn->children[0]
+                && decltype_type_in_progress(*fn->children[0]);
+        };
+        const auto params_of = [](const Declaration* d) -> const Node* {
+            const Node* fn = d ? d->ast_node : nullptr;
+            if (!fn || (fn->kind != NodeKind::FuncDef
+                        && fn->kind != NodeKind::FuncDecl)) {
+                return nullptr;
+            }
+            for (const auto& c : fn->children) {
+                if (c && c->kind == NodeKind::ParamList) return c.get();
+            }
+            return nullptr;
+        };
+        const auto same_params = [&](const Declaration* a,
+                                     const Declaration* b) {
+            const Node* pa = params_of(a);
+            const Node* pb = params_of(b);
+            if (!pa || !pb || pa->children.size() != pb->children.size())
+                return false;
+            for (std::size_t i = 0; i < pa->children.size(); ++i) {
+                const Node* x = pa->children[i].get();
+                const Node* y = pb->children[i].get();
+                if (!x || !y || x->kind != y->kind) return false;
+                if (x->kind != NodeKind::ParamDecl) continue;  // `...`
+                if (x->children.empty() || y->children.empty()
+                    || !x->children[0] || !y->children[0]
+                    || !types_equal(*x->children[0], *y->children[0])) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        std::vector<const Declaration*> kept;
+        kept.reserve(cc.functions.size());
+        for (const Declaration* d : cc.functions) {
+            if (!typing_itself(d)) {
+                kept.push_back(d);
+                continue;
+            }
+            const auto* bucket = d->owning_scope
+                ? d->owning_scope->find_direct(d->name) : nullptr;
+            if (!bucket) continue;
+            for (const Declaration* r : *bucket) {
+                if (r && r != d && r->kind == DeclKind::Function
+                    && !r->is_template && !typing_itself(r)
+                    && same_params(d, r)
+                    && std::find(kept.begin(), kept.end(), r) == kept.end()
+                    && std::find(cc.functions.begin(), cc.functions.end(), r)
+                           == cc.functions.end()) {
+                    kept.push_back(r);
+                }
+            }
+        }
+        if (kept.empty()) return {};
+        cc.functions = std::move(kept);
+    }
     PickProbe probe;
     PickResult pick = pick_best(cc.functions, cc.args_v, st, scope,
                                 explicit_template_args_of(callee),

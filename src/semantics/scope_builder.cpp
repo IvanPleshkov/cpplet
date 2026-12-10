@@ -1954,6 +1954,23 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
                 // #2612 — declared at the `extern`: keep its position.
                 if (!prev->first_decl_order && prev->ast_node)
                     prev->first_decl_order = prev->ast_node->tu_order;
+                // #2868 — `decltype(hv) hv = 42;` after `extern int hv;`:
+                // the definition's type is spelled through the entity's
+                // own name, which denotes the type the `extern` declared
+                // ([dcl.type.decltype]/1.3, [basic.link]/11). Keep that
+                // type as the entity's, or typing `hv` asks the
+                // definition's `decltype(hv)`, which asks `hv` again.
+                if (!vd.children.empty() && vd.children[0]
+                    && !prev->synthesized_type && prev->ast_node
+                    && prev->ast_node->kind == NodeKind::VarDecl
+                    && !prev->ast_node->children.empty()
+                    && prev->ast_node->children[0]) {
+                    const Node* written =
+                        ast_helpers::peel_cv(vd.children[0].get());
+                    if (written && written->kind == NodeKind::DecltypeExpr)
+                        prev->synthesized_type =
+                            deep_copy(*prev->ast_node->children[0]);
+                }
                 prev->ast_node = &vd;
                 prev->location = vd.start_loc;
                 prev->is_extern_decl = false;
