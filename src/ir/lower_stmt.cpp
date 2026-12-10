@@ -1314,8 +1314,22 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     // runs after the body's scope has closed.
     if (cond_ast.kind == NodeKind::VarDecl) {
         IrNodePtr init_ir = std::move(for_node->children.back());
-        const std::string_view step_lbl =
-            st_.intern("__for_step_" + std::to_string(++switch_counter_));
+        // The prefix must be one no other label producer mints: the
+        // counter restarts per function, and the coroutine flattener
+        // (lower_coroutines.cpp `flatten_for_with_co`) names its own
+        // labels `__for_step_K` from a GLOBAL counter. Sharing that
+        // prefix made both `__for_step_1` in one resume body, and since
+        // #587 a Goto also searches nested statements, so the flattened
+        // outer loop's `continue` jumped into this inner loop and never
+        // ended. Every synthesized label prefix as of this writing —
+        // here: `__switch_end_`, `__case_`, `__default_`; in the
+        // flattener: `__coro_resume_`, `__while_top_/end_`,
+        // `__do_top_/cont_/end_`, `__sw_end_`, `__swcase_`,
+        // `__for_top_/step_/end_`, `__endif_`, `__else_` — is distinct
+        // from `__forcond_step_`, and none is a prefix of another that
+        // a number could complete into it.
+        const std::string_view step_lbl = st_.intern(
+            "__forcond_step_" + std::to_string(++switch_counter_));
         FullExprFrame round(*this, FrameKind::Scope);
         IrNodePtr decl_ir = lower_stmt(cond_ast);
         Variable* decl_var = nullptr;

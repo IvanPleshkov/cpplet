@@ -1,0 +1,78 @@
+// #2834 follow-up — the step label of a `for` whose condition is a
+// declaration must not share a name with the labels the coroutine
+// flattener mints. A `for` whose body holds `co_yield` is flattened
+// into labels and gotos (`flatten_for_with_co`, its step label
+// `__for_step_K` from a global counter); the condition-declaration
+// `for` nested in it is lowered with its own step label from a
+// per-function counter. With one prefix both were `__for_step_1`, and
+// the outer loop's `continue` (a goto to its step label, which since
+// #587 also searches nested statements) jumped into the inner loop:
+// the program never ended.
+#include <coroutine>
+
+struct Gen {
+    struct promise_type {
+        int cur = 0;
+        Gen get_return_object() {
+            return Gen{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() noexcept { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+
+int inner_rounds = 0;
+int inner_skips = 0;
+
+// The outer loop is flattened; the inner one keeps its own step label.
+Gen gen() {
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; int k = 2 - j; ++j) { ++inner_rounds; }
+        if (i == 1) continue;
+        co_yield i;
+    }
+}
+
+// Same, with a `continue` inside the inner loop too: it must run the
+// INNER step, while the outer `continue` runs the outer one.
+Gen gen2() {
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; int k = 3 - j; ++j) {
+            if (k == 2) { ++inner_skips; continue; }
+        }
+        if (i == 0) continue;
+        co_yield i * 10;
+    }
+}
+
+int drain(Gen& g, int& n) {
+    int s = 0;
+    n = 0;
+    while (n < 10) {
+        g.h.resume();
+        if (g.h.done()) break;
+        s = s * 100 + g.h.promise().cur;
+        ++n;
+    }
+    return s;
+}
+
+int main() {
+    int n = 0;
+    Gen g = gen();
+    int s = drain(g, n);
+    if (n != 3) return 50;                 // yields 0, 2, 3
+    if (s != 203) return 51;
+    if (inner_rounds != 8) return 52;      // 2 inner rounds per outer round
+    Gen g2 = gen2();
+    int s2 = drain(g2, n);
+    if (n != 2) return 53;                 // yields 10, 20
+    if (s2 != 1020) return 54;
+    if (inner_skips != 3) return 55;       // one `continue` per outer round
+    return 42;
+}
