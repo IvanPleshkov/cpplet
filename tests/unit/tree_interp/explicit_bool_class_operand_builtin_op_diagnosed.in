@@ -1,0 +1,33 @@
+// #3032 — an EXPLICIT conversion function is not a candidate for the
+// operands of a built-in operator ([over.match.oper]/7, [over.built],
+// [class.conv.fct]/2): only a contextual conversion (`!`, `&&`, `||`,
+// `?:`, `if`, ...) sees it. #656 rejected the shapes whose OTHER operand
+// is arithmetic; the class / pointer ones used to convert both sides to
+// `bool` and compare the bools, so `p < q` over two distinct non-null
+// pointers was silently false. Each line below is ill-formed (g++ and
+// clang reject every one); the program never runs.
+//
+// `a == nullptr` with no user operator is ill-formed too, but is still
+// read through the explicit `operator bool` until #3038 (the reversed
+// candidate of a class template's member `operator==(nullptr_t)`)
+// closes, so it is not pinned here.
+struct P {
+    int* q;
+    explicit operator bool() const { return q != nullptr; }
+};
+struct Q {
+    int v;
+    explicit operator int*() const { return nullptr; }
+};
+int x, y;
+int main() {
+    P a{&x}, b{&y};
+    Q c{1};
+    bool r1 = a < b;
+    bool r2 = a == b;
+    bool r3 = a >= b;
+    int r4 = a + b;
+    bool r6 = a < &x;
+    bool r7 = c == &x;
+    return r1 + r2 + r3 + r4 + r6 + r7 + 99;
+}

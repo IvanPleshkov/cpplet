@@ -1,0 +1,55 @@
+// #3032 — the contextual positions DO see an explicit conversion
+// function ([conv.general]/4), and an implicit one is a candidate for
+// every built-in operator: none of these is touched by the rejection of
+// `p < q` over a class whose only conversion is `explicit operator bool`.
+struct P {
+    int* q;
+    explicit operator bool() const { return q != nullptr; }
+};
+struct I {
+    int v;
+    operator bool() const { return v != 0; }
+};
+struct N {
+    int v;
+    operator int() const { return v; }
+};
+// An explicit sibling is not a candidate, so `operator int` is the
+// UNIQUE conversion of two class operands, not one of two targets.
+struct M {
+    int n;
+    operator int() const { return n; }
+    explicit operator bool() const { return n != 0; }
+};
+int x, y;
+int main() {
+    P a{&x}, b{&y}, z{nullptr};
+    if (!a) return 50;
+    if (!(a && b)) return 51;
+    if (z || !(a || z)) return 52;
+    if (a) {} else return 53;
+    if ((z ? 1 : 2) != 2) return 54;
+    if ((a ? 1 : 2) != 1) return 55;
+    if (static_cast<bool>(a) < true) return 56;      // true < true
+    if (!(static_cast<bool>(z) < true)) return 57;   // false < true
+    if (static_cast<bool>(a) != static_cast<bool>(b)) return 58;
+    if (bool(z) == bool(a)) return 59;
+    int n = 0;
+    while (z) { ++n; break; }
+    for (; a; ) { ++n; break; }
+    if (n != 1) return 60;
+    bool c = !z && a;
+    if (!c) return 61;
+    I i1{1}, i0{0};
+    if (!(i0 < i1)) return 62;                        // implicit: false < true
+    if (i1 < i0) return 63;
+    if (!(i1 == i1) || i1 == i0) return 64;
+    if (!(i0 < 1)) return 65;
+    if ((i1 + i1) != 2) return 66;
+    N n3{3}, n5{5};
+    if (!(n3 < n5) || n5 <= n3 || n3 + n5 != 8) return 67;
+    M m3{3}, m5{5};
+    if (!(m3 < m5) || m3 == m5 || m5 - m3 != 2) return 68;
+    if (!m3 || !(m3 && m5)) return 69;
+    return 42;
+}

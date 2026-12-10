@@ -1,0 +1,43 @@
+// #3032 — std classes with an explicit `operator bool` compared through
+// their USER operators keep working now that the built-in operand
+// funnel never takes an explicit conversion function (a missed user
+// operator would be REJECTED, no longer compared as two bools).
+#include <memory>
+#include <functional>
+#include <optional>
+#include <exception>
+#include <system_error>
+#include <coroutine>
+#include <expected>
+#include <charconv>
+struct B { virtual ~B() = default; int b = 1; };
+struct D : B { int d = 2; };
+int main() {
+    std::function<int()> f;
+    if (!(f == nullptr) || f != nullptr || !(nullptr == f)) return 50;
+    f = [] { return 3; };
+    if (f == nullptr || !(f != nullptr) || nullptr == f) return 51;
+    std::optional<int> o, o2 = 3;
+    if (!(o == std::nullopt) || o2 == std::nullopt || !(o < o2) || !(o2 == 3) || o2 != 3) return 52;
+    if (!(o2 > o) || !(std::nullopt < o2) || !(o2 <= 3)) return 53;
+    std::exception_ptr e;
+    if (!(e == nullptr) || e != nullptr || !(nullptr == e)) return 54;
+    std::error_code ec, ec2 = std::make_error_code(std::errc::invalid_argument);
+    if (ec == ec2 || !(ec != ec2) || !(ec2 == std::errc::invalid_argument)) return 55;
+    std::coroutine_handle<> h;
+    if (!(h == nullptr) || h != nullptr || !(h == std::coroutine_handle<>{})) return 56;
+    std::unique_ptr<int> u;
+    if (!(u == nullptr) || u != nullptr || !(nullptr == u) || nullptr != u) return 57;
+    std::shared_ptr<D> sd = std::make_shared<D>();
+    std::shared_ptr<B> sb = sd;
+    if (!(sb == sd) || sb != sd || sd < sb || sb < sd) return 58;
+    std::shared_ptr<int> sn;
+    if (!(sn == nullptr) || sn != nullptr || !(nullptr == sn) || nullptr != sn) return 59;
+    std::expected<int, int> x1 = 3, x2 = std::unexpected(4);
+    if (!(x1 == 3) || x1 != 3 || !(x2 == std::unexpected(4)) || x1 == x2) return 60;
+    char buf[] = "12";
+    int parsed = 0;
+    std::from_chars_result r = std::from_chars(buf, buf + 2, parsed);
+    if (!(r == r) || parsed != 12) return 61;
+    return 42;
+}

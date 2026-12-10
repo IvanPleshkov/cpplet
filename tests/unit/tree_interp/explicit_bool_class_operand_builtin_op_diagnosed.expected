@@ -1,0 +1,6 @@
+<unknown>:26:15: error: no implicit conversion from 'P' to a built-in operand type: 'operator bool' is explicit
+<unknown>:27:15: error: no implicit conversion from 'P' to a built-in operand type: 'operator bool' is explicit
+<unknown>:28:15: error: no implicit conversion from 'P' to a built-in operand type: 'operator bool' is explicit
+<unknown>:29:14: error: no implicit conversion from 'P' to a built-in operand type: 'operator bool' is explicit
+<unknown>:30:15: error: no implicit conversion from 'P' to a built-in operand type: 'operator bool' is explicit
+<unknown>:31:15: error: no implicit conversion from 'Q' to a built-in operand type: 'operator int*' is explicit

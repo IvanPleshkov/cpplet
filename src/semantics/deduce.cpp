@@ -4199,12 +4199,18 @@ static void builtin_operand_class_conversion(
     };
     const Node* other_t =
         other ? builtin_scalar_target(other, st, scope, registry) : nullptr;
+    // TEMPORARY (#3037): the type side keeps reading an explicit
+    // conversion function when the other operand is not arithmetic, which
+    // the lowering funnel no longer does (#3032). A requirement `{ t <=>
+    // u } -> C` over an `operator<=>` template deduced as `T` != `U` is
+    // not typed through that operator (#3037), and this built-in typing
+    // is what decides it today. Use `allows_explicit` when #3037 closes.
     const bool other_arith = other_t
         && other_t->kind != NodeKind::PointerType;
     auto p = builtin_operand_conversion::pick<const Node*,
                                               const Declaration*>(
         cands, other_t,
-        builtin_operand_conversion::allows_explicit(false, other_arith),
+        /*allow_explicit=*/!other_arith,
         target_of, [](const Declaration* d) { return d->is_explicit; },
         same);
     if (!p.target) return;

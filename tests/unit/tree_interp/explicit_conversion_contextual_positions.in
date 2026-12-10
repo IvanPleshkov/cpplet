@@ -12,15 +12,15 @@
 // the built-in operators, and direct-initialisation still sees the
 // explicit one.
 //
-// The second carve-out is the NON-arithmetic opposite operand. Reaching
-// the built-in tail only means cpplet found no user `operator@`, not
-// that the program declares none — `std::function`'s
-// `operator==(const function&, nullptr_t)` is currently unreachable
-// (its `const function<R(Args...)>&` parameter never folds into a
-// ParamDecl — #661), so refusing the conversion for `f == nullptr` would
-// reject a valid program. Those shapes stay permissive — deliberately
-// still accepts-invalid, so there is nothing correct to assert here;
-// `tests/std/functional/function_basic.in` is what pins the carve-out.
+// #656 had a second carve-out, a NON-arithmetic opposite operand, while
+// `std::function`'s `operator==(const function&, nullptr_t)` was
+// unreachable (#661, closed). #3032 removed it: a class or pointer
+// opposite operand is rejected as well
+// (`explicit_bool_class_operand_builtin_op_diagnosed.in`), and
+// `tests/std/functional/function_basic.in` pins `f == nullptr` through
+// the user operator. A `std::nullptr_t` opposite operand keeps the
+// explicit reading until #3038 (a missed reversed member candidate)
+// closes — `explicit_bool_nullptr_operand_reversed.in`.
 
 struct E {
     int v;

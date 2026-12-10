@@ -1,0 +1,45 @@
+// #3032 / #3038 — `nullptr == p` over a class whose only conversion is
+// `explicit operator bool` is valid C++20 when `p`'s class declares
+// `operator==(nullptr_t)`: the reversed candidate `p == nullptr` is used
+// ([over.match.oper]/3.4). cpplet misses that candidate for a member of a
+// class TEMPLATE (#3038) and reads `p` through its explicit bool instead,
+// which gives the same answer; that reading is kept for a `nullptr_t`
+// other operand until #3038 closes. An implicit conversion next to the
+// explicit bool is still preferred (`operator int*` below).
+using nullptr_t = decltype(nullptr);
+template<class T> struct P {
+    T* p;
+    explicit operator bool() const { return p; }
+    bool operator==(nullptr_t) const { return !p; }
+};
+template<class T> struct C {
+    T* p;
+    C(T* q) : p(q) {}
+    C(nullptr_t) : p(nullptr) {}
+    explicit operator bool() const { return p; }
+    bool operator==(const C& o) const { return p == o.p; }
+};
+struct MP {
+    int* p;
+    explicit operator bool() const { return p != nullptr; }
+    operator int*() const { return p; }
+};
+int x;
+int arr[4];
+int main() {
+    P<int> z{nullptr}, a{&x};
+    if (!(nullptr == z)) return 50;
+    if (nullptr == a) return 51;
+    if (!(nullptr != a)) return 52;
+    if (!(z == nullptr) || a == nullptr) return 53;
+    C<int> c{&x}, n{nullptr};
+    if (!(n == nullptr) || c == nullptr || !(c != nullptr)) return 54;
+    if (!(nullptr == n) || nullptr == c || !(nullptr != c)) return 55;
+    MP m{&arr[1]}, mz{nullptr};
+    if (!(mz == nullptr)) return 56;
+    if (m == nullptr) return 57;
+    if (!(nullptr == mz) || nullptr == m) return 58;
+    if (!(m != nullptr)) return 59;
+    if (!(m == &arr[1])) return 60;
+    return 42;
+}

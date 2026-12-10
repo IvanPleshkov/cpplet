@@ -6708,26 +6708,21 @@ private:
     // #656 — an EXPLICIT conversion function is NOT in the candidate
     // set of an implicit conversion ([over.match.conv]/1), so
     // `explicit operator bool` must not let a class operand reach the
-    // built-in `+`. Two carve-outs keep the rule one-sided, i.e. only
-    // firing where the built-in candidate set is provably what's left:
+    // built-in `+`. The one exception is `&&` / `||`, which
+    // contextually convert their operands to bool ([conv.general]/4),
+    // where an explicit conversion function IS a candidate. Every
+    // `if (p && q)` over a smart pointer / optional depends on it.
     //
-    //   * `&&` / `||` contextually convert their operands to bool
-    //     ([conv.general]/4), where an explicit conversion function IS
-    //     a candidate. Every `if (p && q)` over a smart pointer /
-    //     optional depends on this.
-    //   * the suppression only applies when the OTHER operand is
-    //     arithmetic. Reaching this tail means cpplet found no
-    //     user-declared `operator@` — which is NOT the same claim as
-    //     "the program declares none": `std::function`'s
-    //     `operator==(const function&, nullptr_t)` is unreachable
-    //     today because its `const function<R(Args...)>&` parameter
-    //     never folds into a ParamDecl (#661, a separate parser gap;
-    //     this carve-out goes away when it closes). Refusing there
-    //     would reject
-    //     a VALID program, so the pointer / class / nullptr operand
-    //     shapes keep the old permissive behaviour until the operator
-    //     lookup they depend on is trustworthy. Silence is not
-    //     validity — this closes the reported hole, not the family.
+    // #3032 — #656 suppressed it only when the OTHER operand was
+    // arithmetic, because `std::function`'s `operator==(const
+    // function&, nullptr_t)` was unreachable then (#661, closed). The
+    // class / pointer / nullptr shapes kept converting both sides to
+    // `bool`: with no relational operator declared for `shared_ptr`,
+    // `s1 < s3` compared two `true`s and a `std::set<shared_ptr<int>>`
+    // collapsed distinct keys, silently. They are ill-formed as well
+    // ([over.match.oper]/7, [over.built], [class.conv.fct]/2), and are
+    // rejected the same way now — except, until #3038 closes, a
+    // `std::nullptr_t` other operand (see `null_operand` below).
     // L6 — [over.match.oper]/1-3 + [over.built]: `a == b` (and `!=`,
     // `<`, `<=`, `>`, `>=`, `<=>`) on two CLASS operands with no user
     // candidate is ill-formed unless a class converts to a type with a
@@ -6788,6 +6783,23 @@ private:
         const TypePtr rt = peel(rhs);
         const bool contextual =
             op == BinOp::LogicalAnd || op == BinOp::LogicalOr;
+        // One "is explicit" error per operator: `p < q` over two such
+        // classes is one ill-formed expression, not two.
+        bool explicit_reported = false;
+        // TEMPORARY (#3038): an operand of type `std::nullptr_t` keeps the
+        // old explicit-conversion reading. `nullptr == p` / `nullptr < p`
+        // reach this tail when `p`'s user operator is a member of a class
+        // template, because the reversed candidate of that member is
+        // missed; reading `p` through its `explicit operator bool` gives
+        // the smart-pointer answer those programs expect. Drop this when
+        // #3038 closes.
+        auto null_operand = [&](const IrNodePtr& e, std::size_t idx) {
+            return e && is_nullptr_argument(
+                *e, idx < src.children.size() ? src.children[idx].get()
+                                              : nullptr);
+        };
+        const bool lhs_null = null_operand(lhs, 0);
+        const bool rhs_null = null_operand(rhs, 1);
         auto conv = [&](IrNodePtr& side, const TypePtr& self,
                         const TypePtr& other, std::size_t idx) {
             if (!self || self->kind != TypeKind::Struct
@@ -6812,23 +6824,44 @@ private:
                 const TypePtr after = peel(side);
                 if (!after || after->kind != TypeKind::Struct) return;
             }
-            const bool allow_explicit = contextual || !is_arithmetic_kind(other);
+            const bool allow_explicit =
+                builtin_operand_conversion::allows_explicit(
+                    contextual, /*other_is_nullptr=*/idx == 0 ? rhs_null
+                                                              : lhs_null);
             Function* blocked = nullptr;
             // #2934 — the operand's volatility, read against its own AST.
             const bool src_volatile =
                 idx < src.children.size() && src.children[idx]
                 && source_is_volatile(*src.children[idx]);
             Function* volatile_blocked = nullptr;
-            TypePtr dst = pick_builtin_operand_conversion(
-                self->class_def, other, allow_explicit, &blocked,
-                /*src_const=*/false, src_volatile, &volatile_blocked);
+            // TEMPORARY (#3038): the `std::nullptr_t` exception is a
+            // fallback only — an implicit conversion (`operator int*`
+            // next to the explicit bool) is what `p == nullptr` uses,
+            // so it is tried first and the explicit one only when it
+            // finds nothing.
+            TypePtr dst;
+            if (allow_explicit && !contextual) {
+                dst = pick_builtin_operand_conversion(
+                    self->class_def, other, /*allow_explicit=*/false,
+                    &blocked, /*src_const=*/false, src_volatile,
+                    &volatile_blocked);
+                if (!dst) {
+                    blocked = nullptr;
+                    volatile_blocked = nullptr;
+                }
+            }
+            if (!dst)
+                dst = pick_builtin_operand_conversion(
+                    self->class_def, other, allow_explicit, &blocked,
+                    /*src_const=*/false, src_volatile, &volatile_blocked);
             if (!dst) {
                 if (volatile_blocked && !blocked) {
                     report_cv_blocked_conversion(*src.children[idx],
                                                  self->class_def,
                                                  volatile_blocked,
                                                  "volatile");
-                } else if (blocked) {
+                } else if (blocked && !explicit_reported) {
+                    explicit_reported = true;
                     std::string msg = "no implicit conversion from '";
                     msg.append(self->class_def->name.data(),
                                self->class_def->name.size());

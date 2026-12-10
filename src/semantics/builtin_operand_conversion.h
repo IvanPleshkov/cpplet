@@ -22,11 +22,17 @@ namespace builtin_operand_conversion {
 
 // [over.match.conv]/1 as the #619 funnel applies it to a built-in
 // operator's class operand: a contextual conversion (`&&` / `||`)
-// admits explicit conversion functions; so does an operand whose other
-// side is not arithmetic (the #656 carve-out documented at
-// `convert_class_operands_for_builtin`).
-inline bool allows_explicit(bool contextual, bool other_is_arithmetic) {
-    return contextual || !other_is_arithmetic;
+// admits explicit conversion functions, and nothing else does
+// ([over.match.oper]/7, [class.conv.fct]/2) — whatever the other
+// operand is (#3032: `p < q` over two classes with only `explicit
+// operator bool` and `p < &x` are ill-formed too).
+// TEMPORARY (#3038): a `std::nullptr_t` other operand still admits them,
+// because a class template's member `operator==(nullptr_t)` /
+// `operator<=>(nullptr_t)` is not found reversed for `nullptr == p`, and
+// the IR funnel's explicit-bool reading is what answers those today.
+// Drop `other_is_nullptr` when #3038 closes.
+inline bool allows_explicit(bool contextual, bool other_is_nullptr) {
+    return contextual || other_is_nullptr;
 }
 
 template <class Target, class Cand>

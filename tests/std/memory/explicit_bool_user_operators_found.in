@@ -1,0 +1,74 @@
+// #3032 — classes with an explicit `operator bool` compared through
+// USER operators: hidden friends, a defaulted `<=>` and a member
+// `== nullptr`, a namespace operator declared after the template that
+// uses it (found by ADL at instantiation), and the std algorithms and
+// containers over shared_ptr. None may reach the built-in operand
+// funnel, which now rejects an explicit conversion function.
+#include <cassert>
+#include <compare>
+#include <cstddef>
+#include <memory>
+#include <vector>
+#include <algorithm>
+#include <set>
+#include <map>
+#include <functional>
+template<class T> struct H {
+    T* p;
+    explicit operator bool() const { return p != nullptr; }
+    friend bool operator==(const H& a, const H& b) { return a.p == b.p; }
+    friend bool operator<(const H& a, const H& b) { return a.p < b.p; }
+};
+struct S {
+    int* p;
+    explicit operator bool() const { return p != nullptr; }
+    bool operator==(const S&) const = default;
+    auto operator<=>(const S&) const = default;
+    bool operator==(std::nullptr_t) const { return p == nullptr; }
+};
+struct E { int v; explicit operator bool() const { return v; } };
+bool operator<(const E& a, const E& b) { return a.v < b.v; }
+template<class T> bool lt(const T& a, const T& b) { return a < b; }
+template<class T> bool is_null(const T& a) { return a == nullptr; }
+namespace N { struct P { int* p; explicit operator bool() const { return p != nullptr; } }; }
+namespace N {
+bool operator<(const P& a, const P& b) { return a.p < b.p; }
+bool operator==(const P& a, std::nullptr_t) { return a.p == nullptr; }
+}
+int x, y;
+int main() {
+    H<int> h1{&x}, h2{&y}, h0{nullptr};
+    if (!(h1 == h1) || h1 == h2 || (h1 < h2) == (h2 < h1)) return 50;
+    if (!(h1 != h2)) return 51;                     // rewritten from ==
+    S s1{&x}, s2{&y}, s0{nullptr};
+    if (!(s0 == nullptr) || s1 == nullptr || !(nullptr == s0)) return 52;
+    if (s1 == s2 || (s1 < s2) == (s2 < s1) || !(s1 <= s1)) return 53;
+    E e1{1}, e2{2};
+    if (!lt(e1, e2) || lt(e2, e1)) return 54;
+    if (!lt(h0, h1) && !lt(h1, h0)) return 55;
+    assert(h1 && s1);
+    assert(!h0);
+    std::vector<std::shared_ptr<int>> v{std::make_shared<int>(1), nullptr, std::make_shared<int>(2)};
+    if (std::find(v.begin(), v.end(), nullptr) - v.begin() != 1) return 56;
+    if (std::count(v.begin(), v.end(), nullptr) != 1) return 57;
+    std::sort(v.begin(), v.end());
+    if (v[0] != nullptr) return 58;
+    bool any = std::any_of(v.begin(), v.end(), [](const std::shared_ptr<int>& p) { return p && *p == 2; });
+    if (!any) return 59;
+    std::unique_ptr<int> u = std::make_unique<int>(3);
+    int r = u ? *u : 0;
+    if (r != 3 || !(u != nullptr && *u == 3)) return 60;
+    N::P a{&x}, b{&y}, z{nullptr};
+    if (lt(a, b) == lt(b, a)) return 61;
+    if (!is_null(z) || is_null(a)) return 62;
+    std::set<N::P> s{a, b, z};
+    if (s.size() != 3) return 63;
+    std::map<std::shared_ptr<int>, int> m;
+    m[std::make_shared<int>(1)] = 1;
+    m[std::make_shared<int>(2)] = 2;
+    m[nullptr] = 3;
+    if (m.size() != 3 || m.begin()->second != 3) return 64;
+    std::less<std::shared_ptr<int>> ls;
+    if (!ls(nullptr, m.rbegin()->first)) return 65;
+    return 42;
+}
