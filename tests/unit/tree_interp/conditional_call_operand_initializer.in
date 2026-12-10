@@ -1,0 +1,75 @@
+// A declaration whose initializer is an unparenthesised conditional with
+// a call or functional cast as its second operand (`S g = c ? S(6) :
+// S(7);`): the `Name ( … ) :` run looks like a constructor head and its
+// mem-initializer colon, and at namespace scope or as a default member
+// initializer the parser folded it as one, losing the declaration. The
+// constructors below keep their real mem-initializer lists beside it.
+struct S {
+  int v;
+  S(int x) : v(x) {}
+};
+int f(int x) { return x * 2; }
+int pick(bool c) { return c ? 1 : 0; }
+
+S g1 = true ? S(6) : S(7);
+S g2 = false ? S(6) : S(7);
+int g3 = pick(true) ? f(4) : f(5);
+S g4 = false ? S(1) : true ? S(2) : S(3);
+S g5 = true ? false ? S(1) : S(4) : S(3);
+namespace ns {
+S n1 = pick(false) ? S(8) : S(9);
+}
+
+struct H {
+  S d = true ? S(6) : S(7);
+  int k = false ? f(1) : f(3);
+  static inline S s = false ? S(10) : S(11);
+};
+
+struct C {
+  int a, b;
+  int m = true ? f(5) : f(6);
+  C(int x = true ? 3 : 4) : a(x), b(x ? 7 : 8) {}
+  C(int x, int y) noexcept(true ? true : false) : a(x), b(y ? f(y) : 0) {}
+  template <int N = true ? 12 : 13> C(const char*) : a(N), b(N) {}
+};
+
+struct O {
+  int v;
+  O(int x);
+};
+O::O(int x) : v(x > 0 ? f(x) : f(-x)) {}
+
+template <class T> struct TH {
+  T d = false ? T(1) : T(2);
+};
+
+int main() {
+  if (g1.v != 6) return 50;
+  if (g2.v != 7) return 51;
+  if (g3 != 8) return 52;
+  if (g4.v != 2) return 53;
+  if (g5.v != 4) return 54;
+  if (ns::n1.v != 9) return 55;
+  H h;
+  if (h.d.v != 6) return 56;
+  if (h.k != 6) return 57;
+  if (H::s.v != 11) return 58;
+  C c1;
+  if (c1.a != 3 || c1.b != 7 || c1.m != 10) return 59;
+  C c2(5, 2);
+  if (c2.a != 5 || c2.b != 4) return 60;
+  C c3("x");
+  if (c3.a != 12 || c3.b != 12) return 61;
+  O o(-3);
+  if (o.v != 6) return 62;
+  TH<S> th;
+  if (th.d.v != 2) return 63;
+  S l = false ? S(20) : S(21);
+  if (l.v != 21) return 64;
+  struct L {
+    S d = true ? S(22) : S(23);
+  } lc;
+  if (lc.d.v != 22) return 65;
+  return 42;
+}

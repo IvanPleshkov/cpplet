@@ -2756,6 +2756,37 @@ inline bool is_constructor_mem_init_colon(const Node& p, std::size_t i) {
         || (head_pg->kind != NodeKind::ParenGroup
              && head_pg->kind != NodeKind::ParenExpr)) return false;
 
+    // The `Name ( … ) :` silhouette is also the middle of a conditional
+    // whose second operand is a call or functional cast — `S g = c ?
+    // S(6) : S(7);`, `int a = c ? f(1) : f(2);` at namespace scope or as
+    // a member's default initializer, where the operand has not folded
+    // into a CallExpr yet. A constructor head never has an unmatched `?`
+    // before it in its own declaration (a `?` in a default argument or a
+    // noexcept / explicit condition sits inside parentheses, one in a
+    // template-head default is closed by its own `:`), so a `?` left of
+    // the head that no `:` between them answers makes this the
+    // conditional's colon ([expr.cond]), not a mem-initializer list.
+    {
+        int colons = 0;
+        std::size_t pos = index_alive_offset(p, i, -(back + 1));
+        while (pos != static_cast<std::size_t>(-1) && pos > 0) {
+            --pos;
+            if (p.children.kind_at(pos) >= kNodeKindSlots) continue;  // tombstone
+            const Node* c = p.children[pos].get();
+            if (!c || is_punct(c, PunctuatorId::Semicolon)
+                || is_punct(c, PunctuatorId::LeftBrace)
+                || is_punct(c, PunctuatorId::RightBrace)) {
+                break;
+            }
+            if (is_punct(c, PunctuatorId::Colon)) {
+                ++colons;
+            } else if (is_punct(c, PunctuatorId::Question)) {
+                if (colons == 0) return false;
+                --colons;
+            }
+        }
+    }
+
     return true;
 }
 
