@@ -75,6 +75,7 @@ p4)     probe=$probes/p4_preprocessor.cpp
              src/diagnostics/diagnostics.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp
+             src/target/itanium_vtable.cpp
              src/target/predefine_macros.cpp) ;;
 p5)     probe=$probes/p5_literal_escape_resolver.cpp
         tus=(src/lexer/literal_escape_resolver.cpp
@@ -82,12 +83,14 @@ p5)     probe=$probes/p5_literal_escape_resolver.cpp
              src/lexer/named_character_table_data.cpp
              src/diagnostics/diagnostics.cpp
              src/target/target.cpp
-             src/target/itanium_cxx_abi.cpp) ;;
+             src/target/itanium_cxx_abi.cpp
+             src/target/itanium_vtable.cpp) ;;
 p6)     probe=$probes/p6_string_literal_concatenator.cpp
         tus=(src/lexer/string_literal_concatenator.cpp
              src/diagnostics/diagnostics.cpp
              src/target/target.cpp
-             src/target/itanium_cxx_abi.cpp) ;;
+             src/target/itanium_cxx_abi.cpp
+             src/target/itanium_vtable.cpp) ;;
 p7)     probe=$probes/p7_token_lexer.cpp
         tus=(src/lexer/token_lexer.cpp
              src/diagnostics/diagnostics.cpp) ;;
@@ -152,8 +155,12 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
              src/semantics/desugar_range_for.cpp
+             src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/validate_ambiguous_calls.cpp
+             src/ir/softtrans.cpp
              src/target/target.cpp
-             src/target/itanium_cxx_abi.cpp) ;;
+             src/target/itanium_cxx_abi.cpp
+             src/target/itanium_vtable.cpp) ;;
 # The resolve segment: the scopes rung's TU set plus resolve_overloads's
 # own link closure (the callable-object selector; extend from the HOST
 # link's unresolved symbols, never from a wish list).
@@ -197,8 +204,12 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
              src/semantics/desugar_range_for.cpp
+             src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/validate_ambiguous_calls.cpp
+             src/ir/softtrans.cpp
              src/target/target.cpp
-             src/target/itanium_cxx_abi.cpp) ;;
+             src/target/itanium_cxx_abi.cpp
+             src/target/itanium_vtable.cpp) ;;
 # The instantiation segment: the resolve rung's TU set (its link closure
 # is a superset of instantiate_all's).
 instantiate) probe=$probes/instantiate_templates.cpp
@@ -241,8 +252,12 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
              src/semantics/desugar_range_for.cpp
+             src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/validate_ambiguous_calls.cpp
+             src/ir/softtrans.cpp
              src/target/target.cpp
-             src/target/itanium_cxx_abi.cpp) ;;
+             src/target/itanium_cxx_abi.cpp
+             src/target/itanium_vtable.cpp) ;;
 # The lowering segment (AST -> Tree IR): the instantiate rung's TU set
 # with src/ir/*.cpp in place of its two ir TUs (ir.cpp, callable_select.cpp
 # are in the glob). The HOST link of the probe against exactly this set
@@ -285,9 +300,12 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/validate_member_access.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp
+             src/target/itanium_vtable.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
-             src/semantics/desugar_range_for.cpp) ;;
+             src/semantics/desugar_range_for.cpp
+             src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/validate_ambiguous_calls.cpp) ;;
 # The execution segment (Tree IR -> the CPS interpreter running a guest
 # program): the lower rung's TU set plus the interpreter, its operator
 # helpers and the default runtime host — the RUN block of run_pipeline.
@@ -337,9 +355,12 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/validate_member_access.cpp
              src/target/target.cpp
              src/target/itanium_cxx_abi.cpp
+             src/target/itanium_vtable.cpp
              src/semantics/builtin_kinds.cpp
              src/semantics/ast_layout.cpp
-             src/semantics/desugar_range_for.cpp) ;;
+             src/semantics/desugar_range_for.cpp
+             src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/validate_ambiguous_calls.cpp) ;;
 *)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute|driver> [outdir]" >&2; exit 2 ;;
 esac
 

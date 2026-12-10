@@ -177,8 +177,12 @@ int main() {
         std::cout << "guest trapped: " << e.what() << "\n";
         return 63;                              // 63: the guest program trapped
     }
-    // #2300 T5 — an integer register value is an `ir::Wide`.
-    const ir::Wide* rv = std::get_if<ir::Wide>(&result.payload);
+    // #2300 T5 — an integer register value is an `ir::Wide`. Since T7e
+    // stage 3 `Value::payload` is an `ir::Payload`, not a `std::variant`:
+    // its accessor is `ir::get_if` (#1951 — `std::get_if` stopped
+    // compiling on the host; cpplet's own over-permissive `std::get_if`
+    // kept accepting it).
+    const ir::Wide* rv = ir::get_if<ir::Wide>(&result.payload);
     if (!rv) return 64;                         // 64: main's value is not an int
     const ExecutionLiveness& live = backend.liveness();
     if (!live.entered_main) return 65;          // 65: the interpreter never entered main
