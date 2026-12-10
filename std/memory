@@ -789,13 +789,9 @@ template<class T, class D>
 bool operator>=(const unique_ptr<T, D>& x, nullptr_t) { return !(x < nullptr); }
 template<class T, class D>
 bool operator>=(nullptr_t, const unique_ptr<T, D>& y) { return !(nullptr < y); }
-// `compare_three_way_result_t<pointer>` spelled with its defaulted second
-// argument written out (the same type, [cmp.result]): cpplet leaves an
-// alias template's `U = T` default unfilled in a dependent return type,
-// so the one-argument spelling has no type (wave d11 residue).
 template<class T, class D>
     requires three_way_comparable<typename unique_ptr<T, D>::pointer>
-compare_three_way_result_t<typename unique_ptr<T, D>::pointer, typename unique_ptr<T, D>::pointer>
+compare_three_way_result_t<typename unique_ptr<T, D>::pointer>
 operator<=>(const unique_ptr<T, D>& x, nullptr_t) {
     return compare_three_way()(x.get(), static_cast<typename unique_ptr<T, D>::pointer>(nullptr));
 }

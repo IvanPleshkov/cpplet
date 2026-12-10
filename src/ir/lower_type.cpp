@@ -6,6 +6,7 @@
 #include "ir/lower_internal.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/ast_layout.h"
+#include "semantics/default_args.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/scope_predicates.h"
@@ -2775,6 +2776,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         && ad.children[1]) {
                         SubstitutionMap mapping;
                         SubstitutionPackMap pack_mapping;
+                        std::vector<NodePtr> owned_defaults;
                         const Node& aparams = *tdecl.children[0];
                         const Node& aargs = *t.children[1];
                         if (aparams.kind == NodeKind::TemplateParamList
@@ -2794,23 +2796,51 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 pack_param = aparams.children.back().get();
                                 --fixed;
                             }
-                            for (std::size_t k = 0;
-                                 k < fixed
-                                    && k < aargs.children.size(); ++k) {
-                                const Node& p = *aparams.children[k];
-                                const Node* nm_node = nullptr;
+                            auto param_name = [](const Node& p) -> const Node* {
                                 if (p.kind == NodeKind::TemplateTypeParam
                                     && !p.children.empty()
                                     && p.children[0]->kind == NodeKind::NameRef) {
-                                    nm_node = p.children[0].get();
-                                } else if (p.kind == NodeKind::TemplateNonTypeParam
-                                           && p.children.size() >= 2
-                                           && p.children[1]->kind == NodeKind::NameRef) {
-                                    nm_node = p.children[1].get();
+                                    return p.children[0].get();
                                 }
+                                if (p.kind == NodeKind::TemplateNonTypeParam
+                                    && p.children.size() >= 2
+                                    && p.children[1]->kind == NodeKind::NameRef) {
+                                    return p.children[1].get();
+                                }
+                                return nullptr;
+                            };
+                            for (std::size_t k = 0;
+                                 k < fixed
+                                    && k < aargs.children.size(); ++k) {
+                                const Node* nm_node =
+                                    param_name(*aparams.children[k]);
                                 if (!nm_node) continue;
                                 mapping[nm_node->text] =
                                     aargs.children[k].get();
+                            }
+                            // A parameter the use site leaves out takes
+                            // its default, substituted with the bindings
+                            // built so far ([temp.param]/15, the shared
+                            // `fill_default_arg` core): `RT<T>` of
+                            // `template<class T, class U = T> using RT =
+                            // typename R<T, U>::type` is `R<T, T>`'s
+                            // member, not `R<T, U>`'s with `U` unbound —
+                            // in an instance (`RT<int>` as a function
+                            // template's return type) that lowered to no
+                            // type at all.
+                            for (std::size_t k = aargs.children.size();
+                                 k < fixed; ++k) {
+                                const Node& p = *aparams.children[k];
+                                const Node* nm_node = param_name(p);
+                                const Node* dflt =
+                                    ast_helpers::template_param_default(p);
+                                if (!nm_node || !dflt) break;
+                                NodePtr filled = fill_default_arg(
+                                    *dflt, mapping, &pack_mapping, t,
+                                    module_->target.info);
+                                if (!filled) break;
+                                mapping[nm_node->text] = filled.get();
+                                owned_defaults.push_back(std::move(filled));
                             }
                             if (pack_param) {
                                 const Node* pack_name = nullptr;

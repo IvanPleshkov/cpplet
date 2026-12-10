@@ -1,0 +1,35 @@
+// An alias template's default argument that names an earlier parameter
+// ([temp.param]/15: `template<class T, class U = T>`) is filled with that
+// parameter's binding when the alias is used inside a template: `RT<T>`
+// as a function template's return type or a local's type is `R<T, T>`'s
+// member. The lowering-side alias expander bound only the WRITTEN
+// arguments, so `U` stayed unbound and `RT<int>` in the instance lowered
+// to no type (`f1(a)` "has no type"), while `RT<int*>` outside a
+// template, or `RT<T, T>` spelled out, worked.
+template<class T, class U = T> struct R { using type = U; };
+template<class T, class U = T> using RT = typename R<T, U>::type;
+template<class T> T&& dv();
+template<class T, class U = T> struct D { using type = decltype(dv<T>() - dv<U>()); };
+template<class T, class U = T> using DT = typename D<T, U>::type;
+template<class T, int N = sizeof(T)> struct S { static constexpr int value = N; using type = T; };
+template<class T, int N = sizeof(T)> using ST = S<T, N>;
+template<class T> struct P { T* p; };
+template<class T> RT<T> g1(const P<T>& x) { return *x.p; }
+template<class T> RT<T*> g2(const P<T>& x) { return x.p; }
+template<class T> T* g3(const P<T>& x) { RT<T*> q = x.p; return q; }
+template<class T> DT<T*> g4(const P<T>& x) { return x.p - x.p; }
+template<class T> int g5(const P<T>&) { return ST<T>::value; }
+RT<int*> h(int* p) { return p; }
+int main() {
+    int x = 7;
+    P<int> a{&x};
+    if (g1(a) != 7) return 50;
+    if (g2(a) != &x) return 51;
+    if (g3(a) != &x) return 52;
+    if (g4(a) != 0) return 53;
+    if (g5(a) != sizeof(int)) return 54;
+    if (h(&x) != &x) return 55;
+    P<long> b{nullptr};
+    if (g5(b) != sizeof(long)) return 56;
+    return 42;
+}
