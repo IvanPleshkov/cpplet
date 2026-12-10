@@ -126,13 +126,28 @@ void Lowerer::collect_classes(const Node& n) {
                 }
             }
             const Node& name_n = *name_p;
-            auto cls = std::make_unique<Class>();
-            cls->name = name_n.text;
-            cls->leaf = name_n.text;   // #1037 — the spelled name, kept
-            cls->start_loc = n.start_loc;
-            cls->ast_back = &n;
-            class_ast_to_ir_[NodeKey{&n}] = cls.get();
-            module_->classes.push_back(std::move(cls));
+            // #2960 — ONE ir::Class per ClassDecl node. The late drain
+            // (lower_class_init.cpp, a constructor template instantiated
+            // while lowering) re-walks EVERY function-template instance
+            // tree for the closures it may have synthesized, and so
+            // reached a class LOCAL to an instance (`f<int>()::Cand`) a
+            // second time: a second ir::Class of the same name replaced
+            // the first in `class_ast_to_ir_`, so code lowered before
+            // the drain and code lowered after it named two classes,
+            // and copying one into the other was "no viable conversion
+            // from 'f<int>()::Cand' to 'f<int>()::Cand'". A node already
+            // collected keeps its class; its children are still walked,
+            // for a nested or synthesized class added since.
+            const bool collected = class_ast_to_ir_.count(NodeKey{&n}) != 0;
+            if (!collected) {
+                auto cls = std::make_unique<Class>();
+                cls->name = name_n.text;
+                cls->leaf = name_n.text;   // #1037 — the spelled name, kept
+                cls->start_loc = n.start_loc;
+                cls->ast_back = &n;
+                class_ast_to_ir_[NodeKey{&n}] = cls.get();
+                module_->classes.push_back(std::move(cls));
+            }
             // Recurse into the body to pick up nested classes.
             // Without this, `Outer::Inner` lookup at lower-type time
             // finds the Declaration but no matching ir::Class, and

@@ -1,0 +1,47 @@
+// #2960 — a class local to a function-template specialization stays ONE
+// class after a constructor template is instantiated while lowering
+// (`P p(&i);`). That late drain re-walked every function-template
+// instance tree for synthesized closures and minted a second ir::Class
+// for `f<int>()::Cand`, so copying one into the other was "no viable
+// conversion from 'f<int>()::Cand' to 'f<int>()::Cand'". Also a nested
+// local class, a local class of a member function template, a
+// `std::vector` of a local class (std::allocator's converting
+// constructor template) and a capturing lambda in the same body.
+#include <vector>
+struct P { template<class T> P(T*) {} };
+template<class T> struct Box {
+    T* p = nullptr;
+    void put(const T& x) { T tmp = x; p = new T(tmp); }
+};
+template<class T> int f() {
+    struct Cand { T score; struct In { T w; } in; };
+    Box<Cand> b;
+    Cand c; c.score = 3; c.in.w = 4; b.put(c);
+    int r = b.p->score == 3 && b.p->in.w == 4 ? 42 : 50;
+    delete b.p;
+    typename Cand::In in2 = c.in;
+    if (in2.w != 4) r = 51;
+    return r;
+}
+struct H {
+    template<class T> int g(T v) {
+        struct L { T x; };
+        std::vector<L> vs;
+        vs.push_back(L{v});
+        L copy = vs[0];
+        int k = 2;
+        auto add = [&k](const L& l) { return l.x + k; };
+        return add(copy) == v + 2 ? 42 : 52;
+    }
+};
+int main() {
+    int i = 0;
+    P p(&i);
+    int r = f<int>();
+    if (r != 42) return r;
+    if (f<long>() != 42) return 53;
+    H h;
+    if (h.g(5) != 42) return 54;
+    if (h.g(7L) != 42) return 55;
+    return 42;
+}
