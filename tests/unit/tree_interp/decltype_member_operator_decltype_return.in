@@ -1,0 +1,63 @@
+// #3025: `decltype` of an operator expression that selects a member
+// operator of a class-template instance is the operator's declared
+// return type, also when that type is a `decltype` of its own --
+// `V<int>{} + V<int>{}` is `int` for `-> decltype(std::declval<const
+// T&>() + std::declval<const T&>())`, and so are the nested `V<V<int>>`
+// and a `V<W>` whose inner `+` is a non-template class's member.
+#include <type_traits>
+#include <utility>
+template<class T> T&& dv();
+template<class T> struct V {
+    T x;
+    auto operator+(const V& o) const -> decltype(std::declval<const T&>() + std::declval<const T&>()) { return x + o.x; }
+    auto operator-(const V& o) const -> decltype(dv<const T&>() - dv<const T&>()) { return x - o.x; }
+    auto operator*(const V& o) const -> decltype(dv<const T&>() * dv<const T&>()) { return x * o.x; }
+    auto operator-() const -> decltype(-dv<const T&>()) { return -x; }
+    auto add(const V& o) const -> decltype(dv<const T&>() + dv<const T&>()) { return x + o.x; }
+};
+struct W {
+    int x;
+    long operator+(const W& o) const { return x + o.x; }
+    short operator-(const W& o) const { return short(x - o.x); }
+    W operator*(const W& o) const { return W{x * o.x}; }
+    char operator-() const { return 'w'; }
+};
+template<class T> struct X {
+    T x;
+    T operator+(const X& o) const { return x + o.x; }
+    X operator-(const X& o) const { return X{x - o.x}; }
+    X operator*(const X& o) const { return X{x * o.x}; }
+    T operator-() const { return -x; }
+};
+template<class T> struct P {
+    T* p;
+    auto operator[](int i) const -> decltype(std::declval<T&>()[i]) { return p[0][i]; }
+};
+template<> struct P<int> { int* p; int& operator[](int i) const { return p[i]; } };
+int main() {
+    if (!std::is_same_v<decltype(V<int>{} + V<int>{}), int>) return 50;
+    if (!std::is_same_v<decltype(V<V<int>>{} + V<V<int>>{}), int>) return 51;
+    if (!std::is_same_v<decltype(V<W>{} + V<W>{}), long>) return 52;
+    if (!std::is_same_v<decltype(V<W>{} - V<W>{}), short>) return 53;
+    if (!std::is_same_v<decltype(V<V<W>>{} - V<V<W>>{}), short>) return 54;
+    if (!std::is_same_v<decltype(V<W>{} * V<W>{}), W>) return 55;
+    if (!std::is_same_v<decltype(-V<W>{}), char>) return 56;
+    if (!std::is_same_v<decltype(-V<V<int>>{}), int>) return 57;
+    if (!std::is_same_v<decltype(V<X<int>>{} + V<X<int>>{}), int>) return 58;
+    if (!std::is_same_v<decltype(V<V<double>>{} - V<V<double>>{}), double>) return 59;
+    if (!std::is_same_v<decltype(V<W>{}.add(V<W>{})), long>) return 60;
+    if (!std::is_same_v<decltype(std::declval<P<P<int>>&>()[0]), int&>) return 61;
+    V<W> a{{2}}, b{{3}};
+    auto s = a + b;
+    if (!std::is_same_v<decltype(s), long>) return 62;
+    if (s != 5) return 63;
+    V<V<int>> c{{2}}, d{{3}};
+    auto t = c + d;
+    if (!std::is_same_v<decltype(t), int>) return 64;
+    if (t != 5) return 65;
+    using R = decltype(c - d);
+    if (!std::is_same_v<R, int>) return 66;
+    if ((a * b).x != 6) return 67;
+    if (-a != 'w') return 68;
+    return 42;
+}

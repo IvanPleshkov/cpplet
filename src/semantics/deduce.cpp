@@ -9465,6 +9465,45 @@ NodePtr infer_type(const Node& expr,
                                 : (n_concrete == 1 ? any_concrete : nullptr);
                 if (picked_fn && !picked_fn->ast_node->children.empty()) {
                     NodePtr ret = deep_copy(*picked_fn->ast_node->children[0]);
+                    // #3025 — a declared return type `decltype(e)`
+                    // denotes the type of `e` ([dcl.type.decltype]/1).
+                    // The picked member is the receiver's own declaration
+                    // (an instance's, re-resolved in its scopes), so its
+                    // slot is answered as the pinned-call block answers a
+                    // non-template callee's (c6f4) — from the member's
+                    // class scope, where an operator in `e` the resolver
+                    // has not pinned yet still finds its candidates.
+                    // Handed back verbatim, the member call synthesised
+                    // for an UNPINNED operator (`unevaluated_member_
+                    // operator_type`) typed `V<W>{} + V<W>{}` as the
+                    // opaque `decltype(dv<const W&>() + …)`, and
+                    // `is_same<…, int>` committed false. A slot already
+                    // being answered (the authority's #2868 guard
+                    // answers null) or an answer with an open slot keeps
+                    // the spelling.
+                    if (ret && ret->kind == NodeKind::DecltypeExpr
+                        && !picked_fn->is_template) {
+                        if (NodePtr denoted = infer_decltype_type(
+                                *picked_fn->ast_node->children[0], st,
+                                picked_fn->owning_scope, registry)) {
+                            std::function<bool(const Node&)> open_slot =
+                                [&](const Node& t) -> bool {
+                                    if (t.is_dependent
+                                        || t.kind == NodeKind::DecltypeExpr) {
+                                        return true;
+                                    }
+                                    if (t.kind == NodeKind::BuiltinType
+                                        && t.keyword_id == KeywordId::Auto) {
+                                        return true;
+                                    }
+                                    for (const auto& c : t.children) {
+                                        if (c && open_slot(*c)) return true;
+                                    }
+                                    return false;
+                                };
+                            if (!open_slot(*denoted)) return denoted;
+                        }
+                    }
                     // A method whose return slot is a class-scope
                     // ALIAS (`using iterator = It<T>;` → `iterator
                     // begin()`) hands the caller the alias NAME. The
