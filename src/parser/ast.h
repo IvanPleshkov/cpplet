@@ -538,6 +538,16 @@ public:
         subs_.clear();
         if (side_) side_->kind_count.reset();
         kind_present_.fill(0);
+        tombstone_count_ = 0;
+        // #2880: an index of the OLD children must not survive them —
+        // `push_back` extends an index, it never rebuilds one. Each is
+        // emptied in place rather than freed: the driver builds
+        // `positions_` once per step and reads it unchecked afterwards,
+        // and holds a sub-index's vector across a rule scan; an empty
+        // index is exact for an empty list, and `push_back` keeps it so.
+        if (positions_p()) for (auto& v : *positions_p()) v.clear();
+        if (punct_p()) for (auto& v : *punct_p()) v.clear();
+        if (kw_p()) for (auto& v : *kw_p()) v.clear();
     }
 
     void push_back(NodePtr p) {
@@ -547,10 +557,11 @@ public:
         kinds_.push_back(k);
         subs_.push_back(s);
         if (k < kNodeKindSlots) inc_kind(k);
-        if (punct_p() || kw_p()) {
-            const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
-            update_sub_idx_insert(k, s, i32);
-        }
+        const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
+        // The new slot is the last one, so appending keeps it sorted.
+        if (positions_p() && k < kNodeKindSlots)
+            (*positions_p())[k].push_back(i32);
+        if (punct_p() || kw_p()) update_sub_idx_insert(k, s, i32);
     }
     void emplace_back(NodePtr p) { push_back(std::move(p)); }
     void pop_back() {
@@ -558,6 +569,10 @@ public:
         const std::uint8_t s = subs_.back();
         const auto i32 = static_cast<std::uint32_t>(data_.size() - 1);
         const bool counted = dec_kind_counted(k);
+        if (positions_p() && k < kNodeKindSlots) {
+            auto& v = (*positions_p())[k];
+            if (!v.empty() && v.back() == i32) v.pop_back();
+        }
         update_sub_idx_erase(k, s, i32);
         kinds_.pop_back();
         subs_.pop_back();
@@ -607,8 +622,11 @@ public:
         }
         // Drop punct/kw indexes — semantic passes that use range
         // insert don't rely on them, and rebuilding them per range
-        // insert isn't worth the bookkeeping.
+        // insert isn't worth the bookkeeping. The driver rebuilds them
+        // lazily at each use; `positions_` it does not, so that one is
+        // rebuilt here (#2880).
         drop_sub_indexes();
+        rebuild_positions_index();
         return out;
     }
 
@@ -628,6 +646,9 @@ public:
             subs_[i] = sub_byte(data_[i].get());
             if (k < kNodeKindSlots) inc_kind(k);
         }
+        // #2880: none of the old slots, tombstones included, survives.
+        tombstone_count_ = 0;
+        rebuild_positions_index();
         return *this;
     }
 
@@ -640,7 +661,9 @@ public:
         if (!counted) clear_kind_if_absent(k);
         // Sub-position indexes invalidated by shift; drop them.
         drop_sub_indexes();
-        return data_.erase(pos);
+        auto out = data_.erase(pos);
+        rebuild_positions_index();  // #2880: shifted too
+        return out;
     }
     iterator erase(iterator first, iterator last) {
         const std::size_t s = static_cast<std::size_t>(first - data_.begin());
@@ -663,7 +686,9 @@ public:
             }
         }
         drop_sub_indexes();
-        return data_.erase(first, last);
+        auto out = data_.erase(first, last);
+        rebuild_positions_index();  // #2880: shifted too
+        return out;
     }
 
     // Tombstone-based erase: nullifies slot(s) in place WITHOUT
@@ -710,14 +735,7 @@ public:
         kinds_.resize(write);
         subs_.resize(write);
         tombstone_count_ = 0;
-        if (positions_p()) {
-            for (auto& v : *positions_p()) v.clear();
-            for (std::size_t i = 0; i < kinds_.size(); ++i) {
-                const std::uint8_t k = kinds_[i];
-                if (k < kNodeKindSlots) (*positions_p())[k].push_back(
-                    static_cast<std::uint32_t>(i));
-            }
-        }
+        rebuild_positions_index();
         if (punct_p()) {
             for (auto& v : *punct_p()) v.clear();
             for (std::size_t i = 0; i < kinds_.size(); ++i) {
@@ -899,9 +917,14 @@ public:
     // Per-kind sorted vector of current vector indices. Lazily
     // allocated — the driver calls `build_positions_index()` when
     // the children list is large enough for the index to amortise
-    // its overhead. Maintained by `erase_tomb` and `refresh_kind`
-    // afterwards; ignored by the dense `erase`/`insert` paths used
-    // outside the parser fixpoint.
+    // its overhead, once per step, and reads it unchecked afterwards.
+    // So once built it is never freed, and EVERY mutator keeps it
+    // exact (#2880): incrementally (`push_back`, `pop_back`, single
+    // `insert`, `erase_tomb`, `refresh_kind`), by emptying (`clear`) or
+    // by a rebuild (`operator=(vector&&)`, dense `erase`, range
+    // `insert`, `compact`).
+    // The holes are `raw()` and a rule's in-place write through
+    // `operator[]`, which `refresh_kind` closes.
     bool has_positions_index() const noexcept {
         return static_cast<bool>(positions_p());
     }
@@ -984,6 +1007,17 @@ private:
     }
     SubPositionsArray* kw_p() const noexcept {
         return side_ ? side_->positions_kw.get() : nullptr;
+    }
+    // Recompute `positions_` from `kinds_`, if it exists — the path
+    // for a mutator that shifts or replaces children wholesale.
+    void rebuild_positions_index() {
+        if (!positions_p()) return;
+        for (auto& v : *positions_p()) v.clear();
+        for (std::size_t i = 0; i < kinds_.size(); ++i) {
+            const std::uint8_t k = kinds_[i];
+            if (k < kNodeKindSlots)
+                (*positions_p())[k].push_back(static_cast<std::uint32_t>(i));
+        }
     }
     void drop_sub_indexes() noexcept {
         if (side_) {
