@@ -1,0 +1,55 @@
+// A member alias-declaration whose type-id is an array of a template
+// parameter, of a class, of a qualified or dependent name, or of a
+// template-id (`using A = S[4];`, `using B = ns::T[5];`, `using E =
+// C<S>[2];`) declares the alias: `sizeof(typename types<S>::A)` is the
+// array's size, also as a template argument, instead of 0.
+namespace ns { struct T { int a; }; }
+struct X { int a; };
+template <class S> struct C { using type = S; S s; };
+template <class S> struct types {
+  using A = S[4];
+  using B = typename C<S>::type[3];
+  using D = S[2][3];
+  using E = C<S>[2];
+  using F = const S[5];
+  using type = S[4];
+};
+struct nt2 {
+  using A = X[4];
+  using B = ns::T[5];
+  using D = X[2][3];
+  using E = C<char>[3];
+};
+template <class S> using GE = C<S>[2];
+
+template <class S, bool> struct nar { static constexpr int value = 0; };
+template <class S> struct nar<S, true> {
+  static constexpr int value = sizeof(typename types<S>::type);
+};
+template <int N> struct bb { static constexpr int v = N; };
+template <class S> int probe() { return bb<nar<S, true>::value>::v; }
+
+int main() {
+  if (probe<short>() != 8) return 50;
+  if (probe<char>() != 4) return 51;
+  if (sizeof(types<short>::A) != 8) return 52;
+  if (sizeof(types<int>::B) != 12) return 53;
+  if (sizeof(types<char>::D) != 6) return 54;
+  if (sizeof(types<short>::E) != 4) return 55;
+  if (sizeof(types<char>::F) != 5) return 56;
+  if (sizeof(nt2::A) != 16) return 57;
+  if (sizeof(nt2::B) != 20) return 58;
+  if (sizeof(nt2::D) != 24) return 59;
+  if (sizeof(nt2::E) != 3) return 60;
+  if (sizeof(GE<int>) != 8) return 61;
+  types<short>::A arr;
+  for (int i = 0; i < 4; ++i) arr[i] = static_cast<short>(i * 10);
+  if (arr[3] != 30) return 62;
+  types<int>::D m = {{1, 2, 3}, {4, 5, 6}};
+  if (m[1][2] != 6) return 63;
+  types<int>::E e = {{7}, {35}};
+  if (e[0].s + e[1].s != 42) return 64;
+  nt2::B b = {{40}, {2}};
+  if (b[0].a + b[1].a != 42) return 65;
+  return 42;
+}

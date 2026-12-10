@@ -692,6 +692,25 @@ public:
             // non-type one had no signal and `template-id-ambig` (which
             // declines at the same pin) read `W<3>()` as a call.
             if (is_kw(before, KeywordId::Operator)) unambig_leading = true;
+            // The right-hand side of an alias-declaration is a
+            // defining-type-id ([dcl.pre]/1), never an expression, so a
+            // `<` after the name that starts it opens a template-arg
+            // list. The trailing signals already cover `using A =
+            // C<S>;`, but not an array of it — `using A = C<S>[2];`
+            // (also `= typename …`) folded `C < S` as a comparison and
+            // the alias stayed loose tokens.
+            {
+                int off = -1;
+                if (is_kw(before, KeywordId::Typename)) off = -2;
+                const Node* eq = peek(p, i, off);
+                const Node* alias = eq ? peek(p, i, off - 1) : nullptr;
+                const Node* kw = alias ? peek(p, i, off - 2) : nullptr;
+                if (is_punct(eq, PunctuatorId::Assign)
+                    && alias && alias->kind == NodeKind::NameRef
+                    && is_kw(kw, KeywordId::Using)) {
+                    unambig_leading = true;
+                }
+            }
             // A prefix ! can also apply to the first comparison operand.
             // Keep that reading until lookup (#2263).
             // `requires … && P<T>` / `… || P<T>` — same reasoning one

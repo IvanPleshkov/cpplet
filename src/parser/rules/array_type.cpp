@@ -162,15 +162,31 @@ public:
         // list closes right after the brackets (`is_x_v<N[]>`,
         // `same_v<NU, N[]>`), the proof the qualified branch below
         // asks of `Cls<ns::T[5]>`.
+        //
+        // The alias right-hand side is evidence for ANY bound, not only
+        // an empty one: `using A = S[4];` / `using A = X[2][3];` /
+        // `using B = ns::T[5];` / `using B = typename C<S>::type[3];`
+        // are array type-ids ([dcl.pre]/1, an alias-declaration's
+        // `defining-type-id`). At namespace and block scope
+        // subscript-expr used to fold the RHS and using-alias rebuild
+        // the ArrayType from it, but subscript-expr never fires in a
+        // ClassBody, so a member alias of an array of a template
+        // parameter or of a class stayed loose tokens: the class had no
+        // member `A`, and `sizeof(typename types<S>::A)` folded to 0.
+        bool alias_type_id = false;
+        if (anon && i > 0) {
+            int off = -1;
+            if (is_kw(peek(p, i, -1), KeywordId::Typename)) off = -2;
+            const Node* eq = peek(p, i, off);
+            const Node* alias = eq ? peek(p, i, off - 1) : nullptr;
+            const Node* kw = alias ? peek(p, i, off - 2) : nullptr;
+            alias_type_id = is_punct(eq, PunctuatorId::Assign)
+                && alias && alias->kind == NodeKind::NameRef
+                && is_kw(kw, KeywordId::Using);
+        }
         bool empty_bound_type_id = false;
         if (anon && nm->children.empty()) {
-            const Node* eq = i > 0 ? peek(p, i, -1) : nullptr;
-            const Node* alias = i > 1 ? peek(p, i, -2) : nullptr;
-            const Node* kw = i > 2 ? peek(p, i, -3) : nullptr;
-            if (is_punct(eq, PunctuatorId::Assign)
-                && alias && alias->kind == NodeKind::NameRef
-                && kw && kw->kind == NodeKind::TokenKw
-                && kw->keyword_id == KeywordId::Using) {
+            if (alias_type_id) {
                 empty_bound_type_id = true;
             } else {
                 const angle::Enclosing enc = angle::find_enclosing_angle(
@@ -184,6 +200,7 @@ public:
         if (anon && t->kind == NodeKind::NameRef
             && p.kind != NodeKind::TemplateArgList
             && !prev_is_template_lt
+            && !alias_type_id
             && !empty_bound_type_id) {
             // Only allow when the NameRef resolves to a type. If
             // resolved_decl is null we can't tell — bias toward the
@@ -225,6 +242,7 @@ public:
         // for `using A = ns::T[];`, which no subscript folds (#3010,
         // `empty_bound_type_id`).
         if (anon && t->kind == NodeKind::QualifiedName
+            && !alias_type_id
             && !empty_bound_type_id) {
             // #1528 — the unfolded `<` W5 finds is held to the same
             // template-argument reading as `prev_is_template_lt`:
