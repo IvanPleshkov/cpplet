@@ -96,6 +96,13 @@ private:
     void note_drop(const Node* kept, const std::string& path,
                    std::string_view name);
     void walk_scope(Node& scope, const std::string& path, Mode mode);
+    // #2879 — the namespace-scope type names THIS TU declared so far,
+    // `<namespace path><name>` -> the `ast_helpers::linkage_cv_bits` of
+    // the alias the name declares, 0 for any other declaration of it
+    // (which hides an outer alias of the name). Reset per TU.
+    unsigned alias_cv_at(const std::string& path, std::string_view name) const;
+    std::unordered_map<std::string, unsigned> tu_type_names_;
+    bool tu_saw_using_directive_ = false;
 
     // One observation of a keyed definition: which TU held it, which of
     // the key's distinct spellings it was, and where to point a

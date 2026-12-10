@@ -1,0 +1,3 @@
+# TU 1 holds the other definitions; this .in is TU 2.
+--program
+tests/unit/program/aux_2879_alias_const_tu1.cpp

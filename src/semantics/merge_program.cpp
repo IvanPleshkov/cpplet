@@ -155,7 +155,7 @@ void spell_children_except(const Node& n, std::string& out, NodeKind skip1,
 // TU contributed the same key, and the full-subtree spelling (the
 // expensive part) was already recorded by the observe walk.
 Entity classify(const Node& top, const std::string& path,
-                bool want_spelling) {
+                bool want_spelling, const ast_helpers::AliasCvFn* alias_cv) {
     Entity e;
     const Node* cur = &top;
     bool is_extern = false;
@@ -280,10 +280,12 @@ Entity classify(const Node& top, const std::string& path,
             // has its OWN object, and another TU's `const int K = 9;` is
             // not a redefinition. TU-local like `static` above: never
             // merged, never diagnosed — scope building tags each copy
-            // with its TU (`register_var_decl`).
+            // with its TU (`register_var_decl`). #2879 — a `const` that
+            // arrives through an alias this TU declared (`typedef const
+            // int CI; CI TC = 2;`) counts too (`alias_cv`).
             if (!templated
                 && ast_helpers::const_gives_internal_linkage(
-                       *cur, is_constexpr, is_extern, is_inline)) {
+                       *cur, is_constexpr, is_extern, is_inline, alias_cv)) {
                 return e;
             }
             const Node* declarator = child_at(*cur, 1);
@@ -338,6 +340,43 @@ Entity classify(const Node& top, const std::string& path,
     return e;
 }
 
+// #2879 — the type name a namespace-scope node `top` (classified as `e`)
+// declares, for `ProgramMerger::tu_type_names_`: a plain alias records
+// its target's `linkage_cv_bits` (an alias of an alias through
+// `alias_cv`); an alias template, a class, an enumeration, a
+// using-declaration or anything else that declares the name records 0,
+// because it HIDES an outer alias of that name. A using-directive sets
+// `*directive` (its names cannot be placed by this walk). `name` stays
+// empty when nothing is recorded.
+void tu_type_name_of(const Node& top, const Entity& e,
+                     const ast_helpers::AliasCvFn& alias_cv,
+                     std::string& name, unsigned& bits, bool& directive) {
+    const Node* n = &top;
+    while (n->kind == NodeKind::DeclModifierList && !n->children.empty()
+           && n->children.back()) {
+        n = n->children.back().get();
+    }
+    bits = 0;
+    if (n->kind == NodeKind::UsingDirective) {
+        directive = true;
+        return;
+    }
+    if (e.alias_node && e.alias_node == n && !e.name.empty()) {
+        name = e.name;
+        bits = ast_helpers::linkage_cv_bits(
+            ast_helpers::alias_target_of(*e.alias_node), &alias_cv);
+    } else if (n->kind == NodeKind::EnumDecl || n->kind == NodeKind::UsingDecl) {
+        if (const Node* nm = child_at(*n, 0)) {
+            if (nm->kind == NodeKind::NameRef
+                || nm->kind == NodeKind::QualifiedName) {
+                name = std::string(last_name_ref(*nm));
+            }
+        }
+    } else if (!e.name.empty() && e.name != "?") {
+        name = e.name;
+    }
+}
+
 // A named namespace's body scope, or null (anonymous namespaces are
 // TU-local: their contents must never merge across TUs).
 Node* named_namespace_body(Node& n, std::string_view& name_out) {
@@ -376,7 +415,19 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
             if (merging) kept.push_back(std::move(child));
             continue;
         }
-        Entity e = classify(*child, path, /*want_spelling=*/!merging);
+        // #2879 — a bare type name in a variable's declared type is the
+        // alias THIS TU declared under that name so far, if any.
+        const ast_helpers::AliasCvFn alias_cv =
+            [this, &path](const Node& n) { return alias_cv_at(path, n.text); };
+        Entity e = classify(*child, path, /*want_spelling=*/!merging,
+                            &alias_cv);
+        {
+            std::string tname;
+            unsigned bits = 0;
+            tu_type_name_of(*child, e, alias_cv, tname, bits,
+                            tu_saw_using_directive_);
+            if (!tname.empty()) tu_type_names_[path + tname] = bits;
+        }
         bool drop = false;
         switch (e.bucket) {
             case Entity::Bucket::Passthrough:
@@ -503,8 +554,32 @@ void ProgramMerger::note_drop(const Node* kept, const std::string& path,
     if (std::find(tus.begin(), tus.end(), tu) == tus.end()) tus.push_back(tu);
 }
 
+// #2879 — [basic.link]/3.2 with a `const` that arrives through a
+// typedef-name: the `ast_helpers::linkage_cv_bits` of the alias a bare
+// type name `name` used at namespace `path` denotes, looked up in THIS
+// TU's namespace-scope declarations seen so far, innermost namespace
+// first. A nearer declaration of the name that is no alias hides an
+// outer alias and answers 0 (`tu_type_name_of`); every name answers 0
+// once the TU has a using-directive, whose names this walk cannot place.
+// 0 is the shape test's own answer: external linkage, as before.
+unsigned ProgramMerger::alias_cv_at(const std::string& path,
+                                    std::string_view name) const {
+    if (name.empty() || tu_saw_using_directive_) return 0;
+    std::string scope = path;
+    while (true) {
+        auto it = tu_type_names_.find(scope + std::string(name));
+        if (it != tu_type_names_.end()) return it->second;
+        if (scope.size() < 2) return 0;
+        scope.resize(scope.size() - 2);   // the trailing "::"
+        const std::size_t cut = scope.rfind("::");
+        scope.resize(cut == std::string::npos ? 0 : cut + 2);
+    }
+}
+
 void ProgramMerger::observe(Node& tu_root, std::string_view tu_path) {
     cur_tu_ = static_cast<std::uint32_t>(tu_paths_.size());
+    tu_type_names_.clear();
+    tu_saw_using_directive_ = false;
     tu_paths_.emplace_back(tu_path);
     walk_scope(tu_root, "", Mode::Observe);
 }
@@ -596,6 +671,8 @@ void ProgramMerger::diagnose_conflicts() {
 
 void ProgramMerger::merge_into(Node& program_root, Node& tu_root) {
     cur_tu_ = next_merge_tu_++;
+    tu_type_names_.clear();
+    tu_saw_using_directive_ = false;
     walk_scope(tu_root, "", Mode::Merge);
     for (NodePtr& child : tu_root.children) {
         program_root.children.push_back(std::move(child));

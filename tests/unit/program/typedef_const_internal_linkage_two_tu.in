@@ -1,0 +1,41 @@
+// #2879 — [basic.link]/3.2: a namespace-scope variable whose type is
+// const-qualified (and not volatile) has internal linkage, whether the
+// `const` is written or arrives through a typedef-name or an alias
+// ([dcl.type.cv]/1: the typedef's cv-qualifiers are the declared
+// type's). `typedef const int CI; CI TC = 2;` in two TUs is two objects,
+// not a "redefinition of 'TC'"; a `const volatile` one and a variable
+// whose type name a namespace-scope class hides stay ONE object.
+// TU order: aux_2879_alias_const_tu1.cpp (1), this file (2). Base: 1
+// (the redefinition), clang 42.
+typedef const int CI;
+using CL = const long;
+typedef CI CI2;
+typedef const int CA[2];
+typedef const volatile int CVI;
+namespace an {
+typedef const short CS;
+namespace inner { CS IS = 50; }
+}
+typedef const int Hid;
+namespace hn {
+struct Hid { int v; };
+extern Hid HH;
+}
+CI TC = 20;
+CL TL = 30;
+CI2 T2 = 40;
+CA TA = {60, 70};
+extern CVI TV;
+const int* tc1();
+int sum1();
+
+int main() {
+    if (TC != 20 || TL != 30 || T2 != 40) return 50;
+    if (TA[0] != 60 || TA[1] != 70) return 51;
+    if (an::inner::IS != 50) return 52;
+    if (sum1() != 2 + 3 + 4 + 6 + 7 + 5) return 53;   // TU 1's own objects
+    if (tc1() == &TC || *tc1() != 2) return 54;
+    if (TV != 8) return 55;                           // one object
+    if (hn::HH.v != 11) return 56;                    // one object
+    return 42;
+}

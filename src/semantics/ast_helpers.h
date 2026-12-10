@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 
 #include <cstddef>
+#include <functional>
 #include <string_view>
 
 // Small, shape-only AST accessors that several semantics passes had each
@@ -119,6 +120,40 @@ inline const Node* peel_cv(const Node* type) {
     return type;
 }
 
+// #2879 — the cv-qualifiers of a declared type that decide the
+// [basic.link]/3.2 const rule below, as `kLinkageCvConst |
+// kLinkageCvVolatile` bits: every `QualifiedType` wrapper, through an
+// array to its element (an array's cv-qualification is its element's,
+// [basic.type.qualifier]/3). A cv-qualifier that arrives through a
+// typedef-name or an alias (`typedef const int CI; CI k;` — the
+// typedef's cv-qualifiers are the declared type's, [dcl.type.cv]/1) is
+// not in the shape: a caller that can tell which alias a bare type NAME
+// denotes passes `alias_cv`, answering that alias's bits (0 for a name
+// that is no alias it knows — the shape's own answer).
+inline constexpr unsigned kLinkageCvConst = 1;
+inline constexpr unsigned kLinkageCvVolatile = 2;
+using AliasCvFn = std::function<unsigned(const Node& name)>;
+inline unsigned linkage_cv_bits(const Node* t, const AliasCvFn* alias_cv) {
+    unsigned bits = 0;
+    while (t) {
+        if (t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Volatile) bits |= kLinkageCvVolatile;
+            if (t->keyword_id == KeywordId::Const) bits |= kLinkageCvConst;
+            t = child_at(*t, 0);
+            continue;
+        }
+        if (t->kind == NodeKind::ArrayType) {
+            t = child_at(*t, 0);
+            continue;
+        }
+        if (t->kind == NodeKind::NameRef && alias_cv && *alias_cv) {
+            bits |= (*alias_cv)(*t);
+        }
+        break;
+    }
+    return bits;
+}
+
 // [basic.link]/3.2 — does a NAMESPACE-scope, non-template variable
 // declaration `var_decl` (VarDecl: Type, declarator, [init]) have
 // INTERNAL linkage because of its const-ness? It does when its type is
@@ -131,10 +166,12 @@ inline const Node* peel_cv(const Node* type) {
 // declared with external linkage (`extern const int K;` then `const int
 // K = 3;`) stays external, which only scope building can see. A
 // `const` that arrives through a typedef (`typedef const int CI; CI k;`)
-// is not visible to a shape test and reads external.
+// is not visible to a shape test: the caller's `alias_cv` answers it
+// (`linkage_cv_bits`, #2879); without one it reads external.
 inline bool const_gives_internal_linkage(const Node& var_decl,
                                          bool is_constexpr, bool is_extern,
-                                         bool is_inline) {
+                                         bool is_inline,
+                                         const AliasCvFn* alias_cv = nullptr) {
     if (var_decl.kind != NodeKind::VarDecl || is_extern || is_inline) {
         return false;
     }
@@ -146,22 +183,8 @@ inline bool const_gives_internal_linkage(const Node& var_decl,
         return false;
     }
     if (is_constexpr) return true;
-    bool is_const = false;
-    for (const Node* t = child_at(var_decl, 0); t;) {
-        if (t->kind == NodeKind::QualifiedType) {
-            if (t->keyword_id == KeywordId::Volatile) return false;
-            if (t->keyword_id == KeywordId::Const) is_const = true;
-            t = child_at(*t, 0);
-            continue;
-        }
-        // An array's cv-qualification is its element's.
-        if (t->kind == NodeKind::ArrayType && !is_const) {
-            t = child_at(*t, 0);
-            continue;
-        }
-        break;
-    }
-    return is_const;
+    const unsigned bits = linkage_cv_bits(child_at(var_decl, 0), alias_cv);
+    return (bits & kLinkageCvConst) && !(bits & kLinkageCvVolatile);
 }
 
 // Strip every enclosing `(...)` off an expression. A `ParenExpr` with no

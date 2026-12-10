@@ -1937,6 +1937,38 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
 // wrapped declaration — see the full note at its first reader below.
 int g_template_wrapped_depth = 0;
 
+// #2879 — the `ast_helpers::linkage_cv_bits` of the alias a bare type
+// name `name` denotes from `from` in TU `tu`: `typedef const int CI;`
+// answers const, through a chain of aliases (`typedef CI CI2;`), each
+// link looked up from the scope that declared it. 0 — the shape test's
+// own answer — for anything that is not ONE unambiguous plain alias: a
+// class, an enumeration, an alias template, an unresolved or ambiguous
+// name.
+unsigned alias_linkage_cv(SymbolTable& st, const Scope* from, const Node& name,
+                          std::uint32_t tu, int depth) {
+    if (depth > 16 || name.kind != NodeKind::NameRef || name.text.empty()
+        || name.is_global_qualified || !from) {
+        return 0;
+    }
+    LookupRequest req;
+    req.path.push_back(name.text);
+    req.from_scope = const_cast<Scope*>(from);
+    req.kind = LookupKind::Ordinary;
+    req.tu = tu;
+    const LookupResult res = lookup(st, req);
+    if (res.is_ambiguous || res.candidates.size() != 1) return 0;
+    const Declaration* d = res.candidates.front();
+    if (!d || d->kind != DeclKind::Type || d->is_template || !d->ast_node) {
+        return 0;
+    }
+    const Node* target = ast_helpers::alias_target_of(*d->ast_node);
+    if (!target) return 0;
+    const ast_helpers::AliasCvFn next = [&](const Node& n) {
+        return alias_linkage_cv(st, d->owning_scope, n, tu, depth + 1);
+    };
+    return ast_helpers::linkage_cv_bits(target, &next);
+}
+
 // VarDecl children = (Type, Name) or (Type, Name, Init).
 //
 // Out-of-line static-member definition path: when `Name` is a
@@ -2175,11 +2207,17 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
     // exception is the rule's own: a variable this TU ALREADY declared
     // with external linkage (`extern const int K;` from a header, then
     // `const int K = 3;`) keeps it, and is that entity's definition.
+    // #2879 — a `const` through a typedef / alias (`typedef const int
+    // CI; CI TC = 2;`) counts too: `alias_linkage_cv` resolves the name.
+    const ast_helpers::AliasCvFn alias_cv = [&](const Node& n) {
+        return alias_linkage_cv(st, parent, n, vd.tu_index, 0);
+    };
     const bool internal_const =
         at_namespace_scope && !mod_static && vd.tu_index != 0
         && g_template_wrapped_depth == 0
         && ast_helpers::const_gives_internal_linkage(vd, mod_constexpr,
-                                                     mod_extern, mod_inline);
+                                                     mod_extern, mod_inline,
+                                                     &alias_cv);
     if (at_namespace_scope && !mod_static) {
         Declaration* prev = nullptr;
         if (const auto* bucket = parent->find_direct(nm)) {
