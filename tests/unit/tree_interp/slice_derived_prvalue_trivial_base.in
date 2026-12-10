@@ -1,0 +1,105 @@
+// A by-value class-returning call of a DERIVED class that initialises a
+// trivially copyable BASE object is materialised as itself — a temporary
+// of the full-expression ([class.temporary]/2: the base's copy
+// constructor binds its `const TB&` to it), destroyed by the derived
+// class's own destructor at the full-expression's end. With
+// `struct TD : TB { ~TD(); }` and `TD tmk()`, `TB tb = tmk();` and
+// `ttake(tmk())` copied the base bytes straight out of the call's value:
+// no `TD` object existed, and `~TD` never ran. A base copied by
+// constructor (not bitwise) already bound the materialised temporary.
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+
+int dtors = 0;
+
+struct TB { int v; };
+struct TD : TB { int w; ~TD() { ++dtors; } };
+TD tmk() { TD d; d.v = 3; d.w = 4; return d; }
+int ttake(TB b) { return b.v; }
+
+// The base is not the first subobject: the slice must copy TB's bytes,
+// not X's.
+struct X { int a; };
+struct TD2 : X, TB { ~TD2() { ++dtors; } };
+TD2 tmk2() { TD2 d; d.a = 100; d.v = 5; return d; }
+
+// No destructor of its own: nothing observable, still sliced right.
+struct TE : TB { int e; };
+TE tmke() { TE d; d.v = 6; d.e = 7; return d; }
+
+struct TD3 : TB { TD3() { v = 9; } TD3(int x) { v = x; } ~TD3() { ++dtors; } };
+
+TB ret() { return tmk(); }
+
+struct H {
+    TB m;
+    H() : m(tmk()) {}
+};
+
+// A base with a destructor is passed by address and copied by its
+// constructor: that route already ran `~DD`.
+int bdtors = 0;
+struct NB { int v; NB(int x) : v(x) {} NB(const NB& o) : v(o.v) {} ~NB() { ++bdtors; } };
+struct DD : NB { DD() : NB(8) {} ~DD() { ++dtors; } };
+DD mkdd() { return DD(); }
+int ntake(NB b) { return b.v; }
+
+int main() {
+    // By-value parameter: ~TD runs at the end of the full-expression,
+    // after the call.
+    dtors = 0;
+    int r = ttake(tmk());
+    if (r != 3) return 50;
+    if (dtors != 1) return 51;
+
+    // Copy-initialised local: ~TD before the next statement.
+    dtors = 0;
+    { TB tb = tmk();
+      if (dtors != 1) return 52;
+      if (tb.v != 3) return 53; }
+    if (dtors != 1) return 54;
+
+    // Direct-initialised and brace-initialised locals.
+    dtors = 0;
+    { TB tb(tmk()); TB tc{tmk()};
+      if (dtors != 2 || tb.v != 3 || tc.v != 3) return 55; }
+
+    // The base at a non-zero offset.
+    dtors = 0;
+    { TB tb = tmk2();
+      if (tb.v != 5 || dtors != 1) return 56;
+      int r2 = ttake(tmk2());
+      if (r2 != 5 || dtors != 2) return 57; }
+
+    // No derived destructor.
+    { TB tb = tmke(); if (tb.v != 6 || ttake(tmke()) != 6) return 58; }
+
+    // A return statement and a member initialiser.
+    dtors = 0;
+    { TB tb = ret(); if (tb.v != 3 || dtors != 1) return 59; }
+    dtors = 0;
+    { H h; if (h.m.v != 3 || dtors != 1) return 60; }
+
+    // The constructor-copied base, unchanged.
+    dtors = 0; bdtors = 0;
+    { NB nb = mkdd();
+      if (nb.v != 8 || dtors != 1 || bdtors != 1) return 61; }
+    if (bdtors != 2) return 62;
+    dtors = 0; bdtors = 0;
+    int r3 = ntake(mkdd());
+    if (r3 != 8 || dtors != 1 || bdtors != 2) return 63;
+
+    // The prvalue built in place rather than returned: an aggregate
+    // `TD()` / `TD{}`, and a class with a constructor (whose temporary
+    // was already destroyed — once).
+    dtors = 0;
+    { TB tb = TD(); if (tb.v != 0 || dtors != 1) return 64; }
+    dtors = 0;
+    int r4 = ttake(TD{});
+    if (r4 != 0 || dtors != 1) return 65;
+    dtors = 0;
+    { TB tb = TD3(); int r5 = ttake(TD3(5));
+      if (tb.v != 9 || r5 != 5 || dtors != 2) return 66; }
+
+    return 42;
+}

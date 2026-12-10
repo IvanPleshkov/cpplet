@@ -6090,7 +6090,13 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                          /*peeled_ref_t=*/nullptr, InitCategory::AsWritten,
                          /*copy_init=*/vd_ctx == ConvInit::Copy,
                          /*const_xvalue_cat=*/false))) {
-                slice_to_base_subobject(init, v_ptr->type, n);
+                // wave-d11 — a derived PRVALUE too, materialised, where
+                // the base is copied bitwise (`TB tb = tmk();` runs ~TD).
+                slice_to_base_subobject(
+                    init, v_ptr->type, n,
+                    init && derived_prvalue_slices_to_base(
+                                *init, v_ptr->type, *n.children[2],
+                                /*copy_init=*/vd_ctx == ConvInit::Copy));
             }
             // #1050 B5 — the declared object goes through THE funnel.
             // What used to be two legs here — the #1000 both-arms-

@@ -143,11 +143,13 @@ IrNodePtr Lowerer::build_field_chain(IrNodePtr obj, Class* cls,
 // copy has no derived type left to remap against.
 //
 // Narrow the expression to its base subobject up front, so what the
-// copy copies is a real `Base`. Deliberately lvalue-only: FieldAccess
-// needs a place to index into, and a class prvalue of a DERIVED type
-// at a base-typed slot is not a shape the front end produces today.
+// copy copies is a real `Base`. FieldAccess needs a place to index
+// into, so a class prvalue of a DERIVED type is narrowed only when the
+// caller asks (`materialize_prvalue`, see the declaration), through its
+// materialised temporary.
 bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
-                                      const Node& src) {
+                                      const Node& src,
+                                      bool materialize_prvalue) {
     if (!expr || !expr->type || !target_t) return false;
     if (target_t->kind != TypeKind::Struct || !target_t->class_def)
         return false;
@@ -171,6 +173,7 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
     Class* from = et->class_def;
     Class* to = target_t->class_def;
     if (from == to) return false;
+    bool prvalue = false;
     switch (expr->kind) {
         case IrKind::VarRef:
         case IrKind::GlobalRef:
@@ -184,10 +187,20 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
             break;
         case IrKind::Call:
         case IrKind::VirtualCall:
-            // Only a reference-returning call names a place; a by-value
-            // class-returning call is a prvalue the front end never
-            // hands to a base-typed slot (see the comment above).
-            if (expr->type->kind != TypeKind::Reference) return false;
+            // Only a reference-returning call names a place. A by-value
+            // class-returning call is a prvalue: sliced only for a
+            // caller that has proved it may be
+            // (`derived_prvalue_slices_to_base`).
+            if (expr->type->kind != TypeKind::Reference) {
+                if (!materialize_prvalue) return false;
+                prvalue = true;
+            }
+            break;
+        case IrKind::Construct:
+            // `TB tb = TD();` / `ttake(TD{})`: the same prvalue, built
+            // by a constructor or as an aggregate.
+            if (!materialize_prvalue) return false;
+            prvalue = true;
             break;
         default:
             return false;
@@ -218,6 +231,14 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
         walk = (step_t && step_t->kind == TypeKind::Struct)
                    ? step_t->class_def : nullptr;
         if (!walk || !walk->virtual_subobjects.empty()) return false;
+    }
+    // The derived prvalue's temporary: `TB tb = tmk();` / `ttake(tmk())`
+    // with `TD tmk()` and `struct TD : TB { ~TD(); }` copied the base's
+    // bytes straight out of the call's value, so no `TD` object existed
+    // and `~TD` never ran.
+    if (prvalue) {
+        TypePtr derived_t = expr->type;
+        expr = make_materialize(std::move(expr), derived_t, src);
     }
     IrNodePtr sliced = build_field_chain(std::move(expr), from, path,
                                          /*subobj_after_first=*/true, src);

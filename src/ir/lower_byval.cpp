@@ -1590,6 +1590,32 @@ bool Lowerer::derived_glvalue_selects_other_ctor(const IrNode& raw,
            && !ctor_is_own_copy_or_move(pick, cls);
 }
 
+// wave-d11 — contract in lower_internal.h.
+bool Lowerer::derived_prvalue_slices_to_base(const IrNode& raw,
+                                             TypePtr target,
+                                             const Node& src,
+                                             bool copy_init) {
+    if (raw.kind != IrKind::Call && raw.kind != IrKind::VirtualCall
+        && raw.kind != IrKind::Construct) {
+        return false;
+    }
+    if (!target || target->kind != TypeKind::Struct || !target->class_def) {
+        return false;
+    }
+    Class* cls = target->class_def;
+    TypePtr rt = raw.type;
+    if (!rt || rt->kind != TypeKind::Struct || !rt->class_def
+        || rt->class_def == cls || classify_arg(raw) != ArgShape::Prvalue
+        || !callable_select::class_is_base_of(cls, rt->class_def)
+        || class_passed_by_address(cls)) {
+        return false;
+    }
+    Function* pick = pick_copy_or_move_ctor(
+        raw, target, src, static_cast<int>(ArgShape::Prvalue),
+        /*peeled_ref_t=*/nullptr, InitCategory::AsWritten, copy_init);
+    return !pick || ctor_is_own_copy_or_move(pick, cls);
+}
+
 OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                              ConsumerKind kind, SlotPolicy policy,
                              InitCategory cat, Variable* into) {
@@ -1666,7 +1692,10 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                                               peeled_ref_t, cat, copy_init,
                                               const_xvalue_cat);
     if (tr.slice_to_base && !keep_derived) {
-        slice_to_base_subobject(raw, target, src);
+        slice_to_base_subobject(
+            raw, target, src,
+            raw && derived_prvalue_slices_to_base(*raw, target, src,
+                                                  copy_init));
     }
     // #1050 B5 — `ElidedInto` with a NAMED slot: the prvalue's result
     // object IS `into`'s object ([dcl.init]/16.6.1, #662). Retarget the

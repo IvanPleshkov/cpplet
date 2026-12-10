@@ -3527,8 +3527,26 @@ private:
     // subobject, so the copy that follows copies a real `Base`.
     // Returns false (leaving `expr` untouched) when the adjustment
     // doesn't apply — same class, unrelated classes, an ambiguous base,
-    // or a non-lvalue operand.
-    bool slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t, const Node& src);
+    // or a non-lvalue operand. `materialize_prvalue` (the caller's
+    // `derived_prvalue_slices_to_base` answer): a class prvalue of the
+    // DERIVED class — a by-value class-returning call, a `Construct` —
+    // is first materialised as itself, a temporary of the
+    // full-expression destroyed by its own destructor
+    // ([class.temporary]/4), and its base subobject sliced from that
+    // (the caller copies it).
+    bool slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t, const Node& src,
+                                 bool materialize_prvalue = false);
+    // wave-d11 — may `slice_to_base_subobject` materialise and slice the
+    // class PRVALUE `raw` for a `target` slot? Only for a prvalue of a
+    // class derived from `target`'s, a `target` class copied bitwise
+    // (`!class_passed_by_address`: one passed by address binds the
+    // derived prvalue through its copy / move constructor's reference
+    // parameter, which materialises it, #2175), and only when the
+    // constructor the initialisation selects is `target`'s own copy /
+    // move or none (a `template<class T> B(T&&)` takes the derived
+    // prvalue as what it is). `copy_init` as for `pick_copy_or_move_ctor`.
+    bool derived_prvalue_slices_to_base(const IrNode& raw, TypePtr target,
+                                        const Node& src, bool copy_init);
 
     // Build a `Call` to `target` for the operator-overload form of a
     // BinaryOp. Member operators consume LHS as `this` and RHS as the
