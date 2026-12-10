@@ -113,6 +113,100 @@ inline bool is_unnamed_type_param_list(const Node& pl) {
     return true;
 }
 
+// #3003 — a TYPE TRAIT intrinsic (`__is_*` / `__has_*` /
+// `__reference_*`): every argument is a type-id, never an expression
+// (the `__builtin_*` family takes expressions, so it is not one).
+inline bool is_type_trait_callee_name(std::string_view s) {
+    auto has_prefix = [s](std::string_view p) {
+        return s.size() > p.size() && s.compare(0, p.size(), p) == 0;
+    };
+    return has_prefix("__is_") || has_prefix("__has_")
+        || has_prefix("__reference_");
+}
+
+// One argument of a trait's argument list, as the raw indices of its
+// nodes in the group: one node, or a function type-id `T ops… ( params )`
+// — the return type's head, its `*` / `&` / `&&` declarator operators,
+// the parameter group.
+struct TraitArgSlot {
+    std::vector<std::size_t> nodes;
+};
+
+// #3003 — `__is_same(F, int(int))`, `__is_same(F2, void())`: a
+// FUNCTION type-id in a trait's argument list. No rule folds it there —
+// `func-type-template-arg` needs a template-argument `<`, and an
+// expression `int(int)` does not exist — so the list never became an
+// ArgList / ParamList and the call stayed loose tokens. Split the
+// group's slots on its top-level commas: a lone node is one argument;
+// `T ops… ( params )` with `T` a type no expression can spell as a
+// callee (`int`, `const int`, `int*`, `int&`, `int C::*`), `ops` the
+// return type's still-loose `*` / `&` / `&&` (`const int*(long)`: the
+// pointer declarator only folds before a `,` / `)`), and a parameter
+// group (empty, a ParamList, an all-type ArgList, or one type) is a
+// function type. True only when at least one function type is there;
+// every other shape is left to `arg-list` / `param-list`.
+bool split_trait_function_type_args(const Node& group,
+                                    std::vector<TraitArgSlot>& out) {
+    out.clear();
+    bool any_function_type = false;
+    std::vector<std::size_t> cur;
+    auto param_group = [](const Node& pg) {
+        if (pg.kind != NodeKind::ParenGroup || pg.is_pack) return false;
+        const Node* sole = nullptr;
+        std::size_t alive = 0;
+        for (const auto& c : pg.children) {
+            if (c) { ++alive; sole = c.get(); }
+        }
+        if (alive == 0) return true;
+        if (alive != 1) return false;
+        if (sole->kind == NodeKind::ParamList) return true;
+        if (sole->kind == NodeKind::ArgList) {
+            for (const auto& a : sole->children) {
+                if (!a || !is_type_kind(a->kind)) return false;
+            }
+            return !sole->children.empty();
+        }
+        return is_type_kind(sole->kind);
+    };
+    auto flush = [&]() -> bool {
+        if (cur.size() == 1) {
+            const Node& n = *group.children[cur[0]];
+            if (!is_type_kind(n.kind) && !is_expr_kind(n.kind)) return false;
+        } else if (cur.size() >= 2) {
+            const Node& head = *group.children[cur.front()];
+            const NodeKind hk = head.kind;
+            if (hk != NodeKind::BuiltinType && hk != NodeKind::QualifiedType
+                && hk != NodeKind::PointerType
+                && hk != NodeKind::ReferenceType
+                && hk != NodeKind::MemberPointerType) return false;
+            for (std::size_t m = 1; m + 1 < cur.size(); ++m) {
+                const Node* op = group.children[cur[m]].get();
+                if (!is_punct(op, PunctuatorId::Star)
+                    && !is_punct(op, PunctuatorId::Amp)
+                    && !is_punct(op, PunctuatorId::LogicalAnd)) return false;
+            }
+            if (!param_group(*group.children[cur.back()])) return false;
+            any_function_type = true;
+        } else {
+            return false;
+        }
+        out.push_back({cur});
+        cur.clear();
+        return true;
+    };
+    for (std::size_t k = 0; k < group.children.size(); ++k) {
+        const Node* c = group.children[k].get();
+        if (!c) continue;
+        if (is_punct(c, PunctuatorId::Comma)) {
+            if (!flush()) return false;
+            continue;
+        }
+        cur.push_back(k);
+    }
+    if (!flush()) return false;
+    return any_function_type;
+}
+
 // #2164 — is the declarator at `i` preceded, past any function /
 // constructor decl-specifier keywords, by the closing `>` of a
 // still-unfolded `template < … >` head (angle::closes_template_head)?
@@ -530,6 +624,7 @@ public:
             && is_intrinsic_callee_name(callee->text);
         bool type_arg_tail = false;
         bool type_param_list_tail = false;
+        std::vector<TraitArgSlot> fn_type_slots;
 
         bool is_call_tail = false;
         if (tail->kind == NodeKind::ParenExpr) {
@@ -543,13 +638,21 @@ public:
             } else if (intrinsic_callee && !tail->is_pack
                        && tail->children.size() == 1
                        && tail->children[0]) {
-                if (is_type_only_kind(tail->children[0]->kind)) {
+                // #3003 — a lone `decltype(e)` is a type-id here too:
+                // nothing lifts `(decltype(n))` into a ParenExpr.
+                if (is_type_only_kind(tail->children[0]->kind)
+                    || tail->children[0]->kind == NodeKind::DecltypeExpr) {
                     is_call_tail = true;
                     type_arg_tail = true;
                 } else if (is_unnamed_type_param_list(*tail->children[0])) {
                     is_call_tail = true;
                     type_param_list_tail = true;
                 }
+            } else if (intrinsic_callee && !tail->is_pack
+                       && is_type_trait_callee_name(callee->text)
+                       && split_trait_function_type_args(*tail,
+                                                         fn_type_slots)) {
+                is_call_tail = true;
             }
         }
         if (!is_call_tail) return {};
@@ -557,7 +660,36 @@ public:
         auto rep = fresh(NodeKind::CallExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));
         spell_qualified_operator_callee(*rep->children[0]);
-        if (type_arg_tail) {
+        if (!fn_type_slots.empty()) {
+            Node& group = *p.children[index_alive_offset(p, i, 1)];
+            auto list = fresh(NodeKind::ArgList, *tail, *tail);
+            for (const TraitArgSlot& s : fn_type_slots) {
+                if (s.nodes.size() == 1) {
+                    list->children.push_back(
+                        std::move(group.children[s.nodes[0]]));
+                    continue;
+                }
+                NodePtr ret = std::move(group.children[s.nodes.front()]);
+                for (std::size_t m = 1; m + 1 < s.nodes.size(); ++m) {
+                    const Node& op = *group.children[s.nodes[m]];
+                    NodePtr wrap = fresh(is_punct(&op, PunctuatorId::Star)
+                                             ? NodeKind::PointerType
+                                             : NodeKind::ReferenceType,
+                                         *ret, op);
+                    if (wrap->kind == NodeKind::ReferenceType) {
+                        wrap->punct_id = op.punct_id;   // `&` / `&&`
+                    }
+                    wrap->children.push_back(std::move(ret));
+                    ret = std::move(wrap);
+                }
+                Node& params = *group.children[s.nodes.back()];
+                auto fnt = fresh(NodeKind::FunctionType, *ret, params);
+                fnt->children.push_back(std::move(ret));
+                fnt->children.push_back(take_param_list_from(params));
+                list->children.push_back(std::move(fnt));
+            }
+            rep->children.push_back(std::move(list));
+        } else if (type_arg_tail) {
             auto list = fresh(NodeKind::ArgList, *tail, *tail);
             list->children.push_back(
                 std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));

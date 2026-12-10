@@ -1,0 +1,37 @@
+// #3003 — a function type-id (`int(int)`, `void()`) or a lone
+// `decltype(e)` as a type-trait intrinsic's argument parses: the call
+// used to stay loose tokens (Placeholder "unsupported statement kind:
+// TokenKw" in a body, a namespace-scope static_assert silently dropped).
+// Returns 42; a failing check returns its own number, from 50.
+using F = int(int);
+using F2 = void();
+using F3 = int(int, char);
+using PF = int (*)(int);
+using CPF = const int*(long);
+using RF = int&(int);
+int n = 0;
+struct S { S(int) {} };
+
+static_assert(__is_same(F, int(int)));
+static_assert(!__is_same(F, int(long)));
+static_assert(__is_same(F2, void()));
+
+int main() {
+    if (!__is_same(F, int(int))) return 50;
+    if (!__is_same(F2, void())) return 51;
+    if (__is_same(F, int(long))) return 52;
+    if (!__is_same(F3, int(int, char))) return 53;
+    if (!__is_constructible(decltype(n))) return 54;
+    if (!__is_same(decltype(n), int)) return 55;
+    if (!__is_function(int(int))) return 56;
+    if (__is_function(PF)) return 57;
+    if (!__is_same(CPF, const int*(long))) return 58;
+    if (!__is_same(int(int), F)) return 59;
+    if (!__is_constructible(S, int)) return 60;
+    if (__is_constructible(S)) return 61;
+    if (!__is_same(PF, int (*)(int))) return 62;
+    if (__is_same(void(), int())) return 63;
+    if (!__is_same(RF, int&(int))) return 64;
+    if (__is_same(RF, int&&(int))) return 65;
+    return 42;
+}

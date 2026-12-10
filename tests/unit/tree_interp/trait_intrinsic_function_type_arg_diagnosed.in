@@ -1,0 +1,6 @@
+// #3003 — a namespace-scope static_assert over a trait whose argument
+// is a function type-id is evaluated, not silently dropped: this one is
+// false and must be diagnosed.
+using F = int(int);
+static_assert(__is_same(F, int(long)));
+int main() { return 42; }
