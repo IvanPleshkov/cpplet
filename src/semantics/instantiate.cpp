@@ -7090,7 +7090,27 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // `params_name_function_local_class`). Everything below is
     // capture-count agnostic; only this gate said "no captures, no
     // per-instance class".
-    if (entries.empty() && !sig_needs_instance) return false;
+    //
+    // A pack capture that expanded to NO element (`[a...]`, or the
+    // `[&]` / `[=]` capture of a pack, with an empty pack) needs it too:
+    // the primary closure's `operator()` still holds the unexpanded
+    // pattern (`(0 + ... + a)` over the pack), which no instance can
+    // lower — its call stayed untyped. The instance's body is already
+    // expanded (`0`), and a closure with no field carries it. The marks
+    // are the caller's: `punct_id == Ellipsis`, or an empty non-`this`
+    // Capture where substitution dropped the PackExpansion.
+    bool empty_pack_capture = false;
+    for (const auto& cap : caps.children) {
+        if (cap && cap->keyword_id != KeywordId::This
+            && (cap->punct_id == PunctuatorId::Ellipsis
+                || cap->children.empty())) {
+            empty_pack_capture = true;
+            break;
+        }
+    }
+    if (entries.empty() && !sig_needs_instance && !empty_pack_capture) {
+        return false;
+    }
 
     // Mint a fresh class name unique per pack-lambda instance.
     std::string raw = std::string(le.text) + "_" + std::to_string(fresh_id++);

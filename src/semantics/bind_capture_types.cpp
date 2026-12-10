@@ -1434,6 +1434,33 @@ void expand_default_captures(Node& le, Node& classbody,
         // #1976 — the capture stands at the lambda's position: what it
         // names is decided by what is in scope THERE.
         name_ref->tu_order = le.tu_order;
+        // A function parameter PACK named in the body (`[&] { return (0
+        // + ... + a); }`) is captured element by element
+        // ([expr.prim.lambda.capture]/7 names the pack's elements), as
+        // the explicit `[a...]` capture is: synthesize that same shape —
+        // `punct_id = Ellipsis` over a `PackExpansion` — so substitution
+        // expands it and `synthesize_for_lambda` (instantiate.cpp) gives
+        // each instance's closure one field per element. Such a capture
+        // has no field in the primary closure, as `[a...]` has none
+        // (`build_capture_field`); a plain `a` capture used to get one
+        // `auto` field that no instance could type or fill — an
+        // untyped `operator()` for a non-empty pack and "closure
+        // capture 'a': no enclosing variable" for an empty one.
+        const Declaration* outer = find_outer_local(nm, enclosing, le.tu_order);
+        if (outer && outer->ast_node
+            && outer->ast_node->kind == NodeKind::ParamDecl
+            && outer->ast_node->is_pack) {
+            cap->punct_id = PunctuatorId::Ellipsis;
+            auto pe = std::make_unique<Node>();
+            pe->kind = NodeKind::PackExpansion;
+            pe->start_loc = le.start_loc;
+            pe->end_loc = le.start_loc;
+            pe->tu_order = le.tu_order;
+            pe->children.push_back(std::move(name_ref));
+            cap->children.push_back(std::move(pe));
+            caps.children.push_back(std::move(cap));
+            continue;
+        }
         cap->children.push_back(std::move(name_ref));
         caps.children.push_back(std::move(cap));
 

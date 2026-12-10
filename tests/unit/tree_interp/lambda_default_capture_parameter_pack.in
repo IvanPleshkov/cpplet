@@ -1,0 +1,108 @@
+// A `[&]` / `[=]` lambda that names a function parameter PACK captures
+// every element ([expr.prim.lambda.capture]/7), as `[a...]` does. The
+// default capture turned the pack into ONE plain capture `a` whose
+// closure field no instance could type or fill: the call was untyped for
+// a non-empty pack and trapped "closure capture 'a': no enclosing
+// variable" for an empty one — in a constructor template's body too,
+// reached through an implicit default constructor. `[a...]` itself over
+// an empty pack kept the primary closure's unexpanded body.
+int ctors = 0;
+
+template <class... A> int sum_ref(A... a) {
+  auto g = [&](int x) { return x + (0 + ... + a); };
+  return g(7);
+}
+template <class... A> int sum_val(A... a) {
+  auto g = [=](int x) { return x + (0 + ... + a); };
+  return g(7);
+}
+template <class... A> int sum_explicit(A... a) {
+  auto g = [a...](int x) { return x + (0 + ... + a); };
+  return g(7);
+}
+template <class... A> int doubled(A... a) {
+  auto g = [&] { ((a *= 2), ...); };  // writes through to the parameters
+  g();
+  return (0 + ... + a);
+}
+template <class... A> int copied(A... a) {
+  auto g = [=]() mutable { ((a *= 2), ...); return (0 + ... + a); };
+  int inner = g();
+  return inner * 100 + (0 + ... + a);
+}
+template <class... A> int mixed(A... a) {
+  int k = 5;
+  auto g = [&] { return k * 10 + (0 + ... + a); };
+  k = 6;
+  return g();
+}
+template <class... A> int count(A... a) {
+  auto g = [&] { return static_cast<int>(sizeof...(a)); };
+  return g();
+}
+
+struct P {
+  int v;
+  template <class... A> P(A... a) : v(0) {
+    auto f = [&](int x) { return x + (0 + ... + a); };
+    v = f(7);
+    ++ctors;
+  }
+};
+template <class T> struct Outer {
+  struct Inner {
+    P p;
+  } in;
+  T t{};
+};
+struct Agg {
+  Outer<int> o;
+  P p2;
+};
+struct N {
+  P p;
+};
+struct S {  // the pack beside an implicit `this` capture
+  int base = 100;
+  template <class... A> int m(A... a) {
+    auto g = [&] { return base + (0 + ... + a); };
+    return g();
+  }
+  template <class... A> int n(A... a) {
+    auto g = [=, this] { return base + (0 + ... + a); };
+    return g();
+  }
+};
+template <class T> struct W {
+  T k = 3;
+  template <class... A> T m(A... a) {
+    auto g = [&](T x) { return x + k + (0 + ... + a); };
+    return g(1);
+  }
+};
+
+int main() {
+  if (sum_ref() != 7 || sum_ref(1, 2) != 10) return 50;
+  if (sum_val() != 7 || sum_val(1, 2, 3L) != 13) return 51;
+  if (sum_explicit() != 7 || sum_explicit(4) != 11) return 52;
+  if (doubled(1, 2, 3) != 12 || doubled() != 0) return 53;
+  if (copied(1, 2) != 603) return 54;
+  if (mixed() != 60 || mixed(1, 2) != 63) return 55;
+  if (count() != 0 || count(1, 'c', 2.0) != 3) return 56;
+  P p;
+  if (p.v != 7) return 57;
+  P q(1, 2);
+  if (q.v != 10) return 58;
+  Outer<long> o;
+  Agg g;
+  if (o.in.p.v != 7 || g.o.in.p.v != 7 || g.p2.v != 7) return 59;
+  N n{P(40)};
+  if (n.p.v != 47) return 60;
+  if (ctors != 6) return 61;
+  S s;
+  if (s.m(1, 2) != 103 || s.m() != 100) return 62;
+  if (s.n(1, 2) != 103 || s.n() != 100) return 63;
+  W<int> w;
+  if (w.m(1, 2) != 7 || w.m() != 4) return 64;
+  return 42;
+}

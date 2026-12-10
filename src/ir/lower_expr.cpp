@@ -1871,8 +1871,29 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                 auto vr = make_node(IrKind::VarRef, n);
                                 vr->var_ref = outer_var;
                                 vr->type = outer_var->type;
-                                out->children.push_back(
-                                    own_capture_value(std::move(vr), nm));
+                                // A by-REFERENCE pack capture (the `[&]`
+                                // capture of a pack: `cap.is_pack` is
+                                // the `&`) binds each element's
+                                // reference field to the parameter's
+                                // storage, as the named `[&x]` arm
+                                // below does — a by-value copy put the
+                                // element's VALUE where the field holds
+                                // an address.
+                                TypePtr ref_t = cap.is_pack
+                                    ? own_field_type_at(out->children.size())
+                                    : nullptr;
+                                if (ref_t && ref_t->kind == TypeKind::Reference) {
+                                    out->children.push_back(
+                                        bind_ref(std::move(vr), ref_t, n,
+                                                 RefBind::Initialise, nullptr));
+                                } else if (cap.is_pack && !ref_t
+                                           && !in_primary_body) {
+                                    out->children.push_back(
+                                        refuse_unlowered_capture(nm));
+                                } else {
+                                    out->children.push_back(
+                                        own_capture_value(std::move(vr), nm));
+                                }
                             } else {
                                 // #1976 — loud, never a silent
                                 // default-initialised field.
