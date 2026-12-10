@@ -5539,13 +5539,19 @@ refbind::Category proven_rvalue_category(const Node& arg,
         if (e->kind == NodeKind::CallExpr) {
             // #2789 — a call through a call's RESULT reads that
             // result's function type, never the inner call's pin.
-            if (!value_category::call_through_call_result(*e, t)) {
+            if (value_category::call_through_call_result(*e, t)) {
+            } else if (const Node* ft =
+                           value_category::functional_cast_target(*e)) {
+                t = ft;   // wave-d10 — `RR(s)` with `using RR = S&&;`
+            } else {
                 const Declaration* d = e->resolved_decl;
                 if (!d && !e->children.empty() && e->children[0]) {
                     d = e->children[0]->resolved_decl;
                 }
                 if (d && d->kind == DeclKind::Function && d->ast_node) {
                     t = value_category::decl_return_slot(*d);
+                } else if (d && d->kind == DeclKind::Variable && d->ast_node) {
+                    t = value_category::callee_variable_return_slot(*d);
                 }
             }
         } else if ((e->kind == NodeKind::NamedCast
@@ -8619,16 +8625,23 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                        && e->children[0]) {
                     e = e->children[0].get();
                 }
+                const Node* inferred = i < cached_arg_types.size()
+                    ? cached_arg_types[i].get() : nullptr;
+                refbind::Category cat = refbind::Category::Unknown;
                 if (e->kind == NodeKind::MemberAccess
                     || e->kind == NodeKind::SubscriptExpr) {
-                    const refbind::Category cat = arg_category(
-                        *args[i],
-                        i < cached_arg_types.size() ? cached_arg_types[i].get()
-                                                    : nullptr,
-                        st, scope);
-                    rvalue = cat == refbind::Category::XValue
-                        || cat == refbind::Category::PRValue;
+                    cat = arg_category(*args[i], inferred, st, scope);
+                } else if (!value_category::is_lvalue_expr_shape(*e)) {
+                    // wave-d10 — and the built-in shapes the reference
+                    // arm of `conversion_rank` already proves for a
+                    // NON-template (`&s`, `i + 1`, `i++`):
+                    // `h(const T&)` / `h(const T&&)` picked the `const
+                    // T&` template for them where `k(const S&)` /
+                    // `k(const S&&)` picked the `&&` overload.
+                    cat = proven_rvalue_category(*args[i], inferred);
                 }
+                rvalue = cat == refbind::Category::XValue
+                    || cat == refbind::Category::PRValue;
             }
             if (rvalue) {
                 rvalue_arg[i] = 1;

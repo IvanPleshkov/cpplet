@@ -1,0 +1,91 @@
+// wave-d10 F6 — [over.ics.rank]/3.2.3 for the template pair
+// `h(const T&)` / `h(const T&&)`: a functional cast / braced temporary
+// (`W<int>{}`, `S()`, `int{}`, `std::vector<int>{}`), a lambda,
+// `sizeof`, a new-expression, a built-in `&` / `+` / postfix `++`, a
+// call through a pointer / reference to function and through a pointer
+// to member function returning by value are rvalues and pick the `&&`
+// template; their lvalue neighbours (a reference-alias functional cast,
+// an lvalue-returning call through the same pointers, a string literal)
+// keep `const T&`.
+#include <optional>
+#include <tuple>
+#include <vector>
+
+template<class T> struct W { T v; };
+struct S { int v; };
+namespace q { template<class T> struct V { T v; }; struct N { int v; }; }
+struct H {
+    W<int> m{4};
+    W<int>& mr() { return m; }
+    W<int> mv() { return m; }
+};
+template<class T> int h(const T&) { return 2; }
+template<class T> int h(const T&&) { return 4; }
+int m(S&) { return 2; }
+int m(S&&) { return 4; }
+template<class T> using Ref = T&;
+template<class T> using Id = T;
+using R = S&;
+using RR = S&&;
+using SA = S;
+W<int> gw{1};
+W<int> make() { return W<int>{7}; }
+W<int>& ref() { return gw; }
+template<class T> int via(T t) { return h(T(t)); }
+
+int main() {
+    S s{1};
+    int i = 3;
+    // functional casts and braced temporaries: prvalues
+    if (h(W<int>{}) != 4) return 50;
+    if (h(W<int>()) != 4) return 51;
+    if (h(q::V<int>{}) != 4) return 52;
+    if (h(q::N{}) != 4) return 53;
+    if (h(S{}) != 4) return 54;
+    if (h(S()) != 4) return 55;
+    if (h(SA{}) != 4) return 56;
+    if (h(int{}) != 4) return 57;
+    if (h(int(i)) != 4) return 58;
+    if (h(std::vector<int>{}) != 4) return 59;
+    if (h(std::optional<int>{}) != 4) return 60;
+    if (h(std::get<0>(std::tuple<int, int>{})) != 4) return 61;
+    if (h(RR(s)) != 4) return 62;          // an xvalue
+    if (via<S>(s) != 4) return 63;
+    // other prvalue expressions
+    if (h([] { return 1; }) != 4) return 64;
+    if (h(sizeof(int)) != 4) return 65;
+    int* np = new int(5);
+    if (h(new int(3)) != 4) return 66;
+    if (h(&i) != 4) return 67;
+    if (h(i + 1) != 4) return 68;
+    if (h(i++) != 4) return 69;
+    // calls through a pointer / reference to function, a member pointer
+    W<int> (*fp)() = make;
+    W<int>& (*rp)() = ref;
+    W<int> (&fr)() = make;
+    if (h(fp()) != 4) return 70;
+    if (h(fr()) != 4) return 71;
+    if (h(rp()) != 2) return 72;
+    H x;
+    H* px = &x;
+    W<int>& (H::*pmr)() = &H::mr;
+    W<int> (H::*pmv)() = &H::mv;
+    if (h((x.*pmv)()) != 4) return 73;
+    if (h((px->*pmv)()) != 4) return 74;
+    if (h((x.*pmr)()) != 2) return 75;
+    if (h((px->*pmr)()) != 2) return 76;
+    // lvalue neighbours keep `const T&` / `S&`
+    if (h(R(s)) != 2) return 77;
+    if (h(Ref<S>(s)) != 2) return 78;
+    if (via<S&>(s) != 2) return 79;
+    if (h("abc") != 2) return 80;
+    if (h(s) != 2) return 81;
+    if (h(gw) != 2) return 82;
+    if (h(++i) != 2) return 83;
+    if (h(*np) != 2) return 84;
+    if (m(R(s)) != 2) return 85;
+    if (m(S{}) != 4) return 86;
+    if (m(Id<S>{}) != 4) return 87;
+    delete np;
+    return 42;
+}

@@ -1071,6 +1071,45 @@ inline bool type_provably_non_reference(const Node* t) {
     return false;
 }
 
+// wave-d10 — the target TYPE of an explicit type conversion in
+// functional notation ([expr.type.conv]): a CallExpr `T(…)` / `T{…}`
+// whose callee is a TYPE — a built-in type keyword, a name the resolver
+// pinned to a type, or a template-id whose head it pinned to one
+// (`W<int>{}`, `std::vector<int>()`). Null for every other call; the
+// result's category is the target's ([expr.type.conv]/2: a
+// parenthesised single expression is the cast `(T)e`, otherwise a
+// prvalue of the non-reference type `T`), read by `return_type_category`.
+inline const Node* functional_cast_target(const Node& e) {
+    if (e.kind != NodeKind::CallExpr || e.children.size() != 2
+        || !e.children[0] || !e.children[1]
+        || (e.children[1]->kind != NodeKind::InitList
+            && e.children[1]->kind != NodeKind::ArgList)) {
+        return nullptr;
+    }
+    const Node* c = e.children[0].get();
+    auto names_type = [](const Node& n) {
+        const Declaration* d = n.resolved_decl;
+        if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
+            && n.children.back()) {
+            d = n.children.back()->resolved_decl;
+        }
+        return d && d->kind == DeclKind::Type;
+    };
+    switch (c->kind) {
+        case NodeKind::BuiltinType:
+            return c;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+            return names_type(*c) ? c : nullptr;
+        case NodeKind::TemplateId:
+            return !c->children.empty() && c->children[0]
+                    && names_type(*c->children[0])
+                ? c : nullptr;
+        default:
+            return nullptr;
+    }
+}
+
 // #994 — the OTHER half of the category question, for [over.ics.rank]
 // /3.2.3 (an rvalue reference binding an rvalue beats an lvalue
 // reference binding it): true iff `e` is PROVABLY an rvalue (prvalue or
@@ -1104,6 +1143,16 @@ inline bool is_rvalue_expr_shape_proven(const Node& e) {
         case NodeKind::NullPtrLit:
         case NodeKind::FloatLit:
         case NodeKind::ThisExpr:
+        // wave-d10 — a lambda-expression ([expr.prim.lambda.general]/2),
+        // `sizeof` / `sizeof...` ([expr.sizeof]/6), a new-expression
+        // ([expr.new]/1) and `noexcept(e)` ([expr.unary.noexcept]/1) are
+        // prvalues.
+        case NodeKind::LambdaExpr:
+        case NodeKind::SizeofExpr:
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofPack:
+        case NodeKind::NewExpr:
+        case NodeKind::NoexceptExpr:
             return true;
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
@@ -1122,13 +1171,64 @@ inline bool is_rvalue_expr_shape_proven(const Node& e) {
             if (const Node* via = nullptr; call_through_call_result(e, via)) {
                 return rvalue_type(via);
             }
+            // wave-d10 — `W<int>{}`, `S()`, `int{}`: a functional cast
+            // is its target type's category (`using R = S&; R(s)` is an
+            // lvalue, an alias template's id is not read).
+            if (const Node* t = functional_cast_target(e)) {
+                return rvalue_type(t);
+            }
             const Declaration* d = e.resolved_decl;
             if (!d && !e.children.empty() && e.children[0]) {
                 d = e.children[0]->resolved_decl;
             }
-            if (!d || d->kind != DeclKind::Function || !d->ast_node) {
-                return false;
+            // wave-d10 — `(x.*pmf)()` / `(p->*pmf)()` through a VARIABLE
+            // of pointer-to-member-function type: the member function
+            // type's return ([expr.call]/14).
+            if (!d && !e.children.empty() && e.children[0]) {
+                const Node* c = e.children[0].get();
+                while (c && c->kind == NodeKind::ParenExpr
+                       && !c->children.empty()) {
+                    c = c->children[0].get();
+                }
+                if (c && c->kind == NodeKind::BinaryOp
+                    && (c->punct_id == PunctuatorId::DotStar
+                        || c->punct_id == PunctuatorId::ArrowStar)
+                    && c->children.size() == 2 && c->children[1]) {
+                    const Declaration* pm = c->children[1]->resolved_decl;
+                    const Node* t = pm && pm->kind == DeclKind::Variable
+                            && pm->ast_node
+                            && (pm->ast_node->kind == NodeKind::VarDecl
+                                || pm->ast_node->kind == NodeKind::ParamDecl
+                                || pm->ast_node->kind == NodeKind::FieldDecl)
+                            && !pm->ast_node->children.empty()
+                        ? pm->ast_node->children[0].get() : nullptr;
+                    for (int hops = 0; t && hops < 16; ++hops) {
+                        if (t->kind == NodeKind::QualifiedType
+                            && !t->children.empty()) {
+                            t = t->children[0].get();
+                            continue;
+                        }
+                        if (t->kind == NodeKind::MemberPointerType) break;
+                        t = alias_hop_through_pin(t);
+                    }
+                    if (!t || t->kind != NodeKind::MemberPointerType
+                        || t->children.empty() || !t->children[0]
+                        || t->children[0]->kind != NodeKind::FunctionType) {
+                        return false;
+                    }
+                    return rvalue_type(function_type_return_slot(t->children[0].get()));
+                }
             }
+            if (!d || !d->ast_node) return false;
+            // wave-d10 — a call through a VARIABLE of pointer- or
+            // reference-to-function type (`W<int> (*fp)() = make;
+            // fp()`) is its function type's return type's category,
+            // read as `is_lvalue_expr_shape` reads it; a functor
+            // variable has no such slot and stays unproven.
+            if (d->kind == DeclKind::Variable) {
+                return rvalue_type(callee_variable_return_slot(*d));
+            }
+            if (d->kind != DeclKind::Function) return false;
             return rvalue_type(decl_return_slot(*d));
         }
         case NodeKind::NamedCast:
