@@ -1,11 +1,24 @@
 // #3014 — a tuple of a reference element is constructible exactly from
 // what the reference binds ([tuple.cnstr], [dcl.ref]/1): `const Types&`
 // with an element `B&` is `B&`, so `tuple<B&>` takes a `B&` and refuses a
-// `const B&`.
+// `const B&`. A constructor parameter spelled through an alias is the
+// type the alias names (`N3(CB&)` with `using CB = const B` takes a
+// `const B`, so `std::optional<N3>` converts from one).
+#include <optional>
 #include <tuple>
 #include <type_traits>
 struct B { int v; };
+using CB = const B;
+struct N3 { int v; N3(CB& b) : v(b.v) {} };
+template <class T> struct H { using E = T; int v; H(E& e) : v(e.v) {} };
 int main() {
+  const B cb{7};
+  std::optional<N3> o(std::in_place, cb);
+  if (o->v != 7) return 57;
+  std::optional<N3> o2(cb);
+  if (o2->v != 7) return 58;
+  if (!std::is_constructible_v<H<const B>, const B&>) return 59;
+  if (!std::is_constructible_v<std::optional<N3>, const B&>) return 60;
   if (std::is_constructible_v<std::tuple<B&>, const B&>) return 50;
   if (!std::is_constructible_v<std::tuple<B&>, B&>) return 51;
   if (!std::is_constructible_v<std::tuple<const B&>, const B&>) return 52;

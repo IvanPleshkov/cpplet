@@ -3,7 +3,10 @@
 // cv-qualified source of a reference-related type (a derived class
 // included), while an unrelated source binds a temporary
 // (`M2(long&&)` from `int&`); a non-const lvalue-reference parameter
-// `L(long&)` binds no lvalue of another fundamental type.
+// `L(long&)` binds no lvalue of another fundamental type. A parameter
+// spelled through an alias is the type the alias names: `N3(CB&)` with
+// `using CB = const B` takes a `const B&`, and `const BR` with
+// `using BR = B&` is `B&` ([dcl.ref]/1).
 struct B { int v; };
 struct D : B {};
 struct M { M(B&&) {} };
@@ -11,7 +14,34 @@ struct M2 { M2(long&&) {} };
 struct MC { MC(const B&&) {} };
 struct L { L(long&) {} };
 struct LV { LV(volatile int&) {} };
+using CB = const B;
+using CBR = const B&;
+using BR = B&;
+typedef const int cint;
+struct N3 { int v; N3(CB& b) : v(b.v) {} };
+struct N4 { N4(CBR) {} };
+struct N5 { N5(BR) {} };
+struct N7 { N7(cint&) {} };
+struct MC2 { MC2(CB&&) {} };
+struct NB { NB(const BR) {} };
+template <class T> struct H { using E = T; H(E&) {} };
 int main() {
+  if (!__is_constructible(N3, const B&)) return 67;
+  if (!__is_constructible(N3, B)) return 68;
+  if (!__is_constructible(N4, const B&)) return 69;
+  if (__is_constructible(N5, const B&)) return 70;
+  if (!__is_constructible(N5, B&)) return 71;
+  if (!__is_constructible(N7, int)) return 72;
+  if (!__is_constructible(N7, const int&)) return 73;
+  if (!__is_constructible(MC2, const B&&)) return 74;
+  if (!__is_constructible(MC2, const B)) return 75;
+  if (__is_constructible(MC2, const B&)) return 76;
+  if (!__is_constructible(H<const B>, const B&)) return 77;
+  if (__is_constructible(NB, const B&)) return 78;
+  if (!__is_constructible(NB, B&)) return 79;
+  const B cb{7};
+  N3 n3(cb);
+  if (n3.v != 7) return 80;
   if (__is_constructible(M, B&)) return 50;
   if (__is_constructible(M, const B&)) return 51;
   if (!__is_constructible(M, B)) return 52;

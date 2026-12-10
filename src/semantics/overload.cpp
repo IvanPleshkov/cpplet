@@ -2108,30 +2108,106 @@ const Declaration* resolve_templateid_instance(const Node& tid, const target::Ta
 // Both spellings of const are folded (`const T&` parses as
 // ReferenceType(QualifiedType) west and QualifiedType(ReferenceType)
 // east).
+// A pinned alias is read through (`using CB = const B; N(CB&)` is
+// `const B&`), as `unwrap_type_for_probe` does. `unread` is set when the
+// walk ends at a type that may hide a reference or a cv-qualifier it
+// cannot see — a template parameter (`using E = T; H(E&)` read through
+// the primary's alias), an unpinned or dependent name, an alias-template
+// id (`add_const_t<B>&`), a `decltype`: a reader that would REFUSE on
+// the shape must not, then.
 struct ProbeRefShape {
     bool is_ref = false;
     bool is_rvalue_ref = false;
     bool is_const = false;
     bool is_volatile = false;
+    bool unread = false;
 };
 
 ProbeRefShape probe_ref_shape(const Node& t) {
     ProbeRefShape s;
     const Node* cur = &t;
+    int alias_hops = 0;
+    // The cv seen since the last reference, and whether an alias was
+    // read through since: a cv applied to a reference type through an
+    // alias is ignored ([dcl.ref]/1 — `const BR` with `using BR = B&` is
+    // `B&`), while a written `B const&` (QualifiedType over the
+    // ReferenceType) qualifies the referent.
+    bool pend_const = false, pend_volatile = false, hopped = false;
     while (cur) {
-        if (cur->kind == NodeKind::ReferenceType) {
-            s.is_ref = true;
-            // Rvalue-ref shape encodes punct_id == LogicalAnd (`&&`).
-            if (cur->punct_id == PunctuatorId::LogicalAnd) {
-                s.is_rvalue_ref = true;
+        if (alias_hops < 16) {
+            const Node* alias = value_category::alias_hop_through_pin(cur);
+            // `std::string`: the pin may sit on the last component.
+            if (!alias && cur->kind == NodeKind::QualifiedName
+                && !cur->resolved_decl && !cur->children.empty()
+                && cur->children.back()) {
+                alias = value_category::alias_hop_through_pin(
+                    cur->children.back().get());
             }
+            if (alias) {
+                ++alias_hops;
+                hopped = true;
+                cur = alias;
+                continue;
+            }
+        }
+        if (cur->kind == NodeKind::ReferenceType) {
+            // Rvalue-ref shape encodes punct_id == LogicalAnd (`&&`); an
+            // alias may stack two, which collapse ([dcl.ref]/6): `&&`
+            // only when every one is.
+            const bool rv = cur->punct_id == PunctuatorId::LogicalAnd;
+            s.is_rvalue_ref = s.is_ref ? (s.is_rvalue_ref && rv) : rv;
+            s.is_ref = true;
+            if (!hopped) {
+                s.is_const |= pend_const;
+                s.is_volatile |= pend_volatile;
+            }
+            pend_const = pend_volatile = hopped = false;
         } else if (cur->kind == NodeKind::QualifiedType) {
-            if (cur->keyword_id == KeywordId::Const) s.is_const = true;
-            if (cur->keyword_id == KeywordId::Volatile) s.is_volatile = true;
+            if (cur->keyword_id == KeywordId::Const) pend_const = true;
+            if (cur->keyword_id == KeywordId::Volatile) pend_volatile = true;
         } else {
             break;
         }
         cur = cur->children.empty() ? nullptr : cur->children[0].get();
+    }
+    s.is_const |= pend_const;
+    s.is_volatile |= pend_volatile;
+    // What the walk stopped at must name its type outright.
+    if (!cur || cur->is_dependent) {
+        s.unread = true;
+        return s;
+    }
+    switch (cur->kind) {
+        case NodeKind::BuiltinType:
+        case NodeKind::PointerType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::ArrayType:
+        case NodeKind::FunctionType:
+            break;
+        case NodeKind::TemplateId:
+            s.unread = template_id_names_alias_template(*cur);
+            break;
+        case NodeKind::DecltypeExpr:
+            s.unread = cur->children.empty() || !cur->children[0]
+                || cur->children[0]->kind != NodeKind::NullPtrLit;
+            break;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            const Declaration* d = cur->resolved_decl;
+            if (!d && cur->kind == NodeKind::QualifiedName
+                && !cur->children.empty() && cur->children.back()) {
+                d = cur->children.back()->resolved_decl;
+            }
+            // A class or an enum; an alias left here is one the hop
+            // above could not read.
+            s.unread = !d || d->kind != DeclKind::Type || !d->ast_node
+                || (d->ast_node->kind != NodeKind::ClassDecl
+                    && d->ast_node->kind != NodeKind::EnumDecl);
+            break;
+        }
+        default:
+            s.unread = true;
+            break;
     }
     return s;
 }
@@ -21311,10 +21387,13 @@ bool probe_construct(const Node& target_type,
             // reference-related to its referent (5.4.4) — `M(B&&)` was
             // viable for `B&` and `const B&`; an unrelated source binds a
             // temporary and keeps the rank's answer.
+            // Both shapes are read through aliases; a side whose
+            // reference or cv the walk cannot read refuses nothing.
             {
                 const ProbeRefShape p = probe_ref_shape(*pt);
-                if (p.is_ref) {
-                    const ProbeRefShape a = probe_ref_shape(*arg_types[i]);
+                const ProbeRefShape a = p.is_ref && !p.unread
+                    ? probe_ref_shape(*arg_types[i]) : ProbeRefShape{};
+                if (p.is_ref && !p.unread && !a.unread) {
                     const bool cv_drop = (a.is_const && !p.is_const)
                                          || (a.is_volatile && !p.is_volatile);
                     // ... nor (5.2) an lvalue of another fundamental type,
