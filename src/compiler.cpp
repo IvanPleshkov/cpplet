@@ -1412,6 +1412,11 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("lower_lambdas", lower_lambdas(st, *root));
     STEP("derive_comparison_ops", derive_comparison_ops(*root));
     STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));
+    // #2977 — an out-of-line definition of an ABBREVIATED member
+    // (`int X::f(auto k) { … }`) becomes a member template only now, so
+    // the merge above (which needs the TemplateDecl) left it unbound.
+    STEP("merge_out_of_line_template_members#abbreviated",
+         semantics::merge_out_of_line_template_members(*root));
     STEP("fold_noexcept_operator", semantics::fold_noexcept_operator(*root, target_->info));
     STEP("desugar_range_for_loops", desugar_range_for_loops(st, *root));
     // #2300 T7d-1 — P2741: a non-literal static_assert message becomes

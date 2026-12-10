@@ -15,6 +15,7 @@
 //   - parser_rescue / merge_out_of_line_template_members /
 //     unconstrain_declared_placeholders / lower_lambdas /
 //     derive_comparison_ops / abbreviate_function_templates /
+//     merge_out_of_line_template_members#abbreviated /
 //     fold_noexcept_operator / desugar_range_for_loops / expand_template_for
 //     / synth_coroutine_frames: no rescue shape, no out-of-line member, no
 //     constrained placeholder, no lambda, no defaulted <=>, no `auto` parameter, no noexcept(expr), no

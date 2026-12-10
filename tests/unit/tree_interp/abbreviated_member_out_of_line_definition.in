@@ -1,0 +1,41 @@
+// #2977 — an out-of-line definition of an ABBREVIATED member function
+// (`int X::sdecl(auto k) { … }`) is the definition of the member template
+// the in-class `static int sdecl(auto);` declares: static and non-static
+// members, `const auto&`, two overloads, a pack, a namespace-qualified
+// owner and an abbreviated member of a class template (checked against
+// g++ and clang++).
+struct X {
+    static int sdecl(auto);
+    int v = 2;
+    int f(auto);
+    int g(const auto& a, auto b);
+    long h(auto);
+    long h(auto, int);
+    static int many(auto... xs);
+};
+int X::sdecl(auto k) { return k; }
+int X::f(auto k) { return k + v; }
+int X::g(const auto& a, auto b) { return a * b; }
+long X::h(auto k) { return k + 1; }
+long X::h(auto k, int m) { return k + m; }
+int X::many(auto... xs) { return (0 + ... + xs); }
+namespace ns {
+struct Y { static int s(auto); };
+}
+int ns::Y::s(auto k) { return k - 1; }
+template<class T> struct Z { T g(auto); T base = 5; };
+template<class T> T Z<T>::g(auto k) { return base + T(k); }
+int main() {
+    if (X::sdecl(42) != 42) return 50;
+    X x;
+    if (x.f(3) != 5) return 51;
+    if (x.g(4, 5) != 20) return 52;
+    if (x.h(1) != 2) return 53;
+    if (x.h(1, 7) != 8) return 54;
+    if (X::many(1, 2, 3) != 6) return 55;
+    if (ns::Y::s(10) != 9) return 56;
+    Z<long> z;
+    if (z.g(2) != 7) return 57;
+    if (x.f(1.5) != 3) return 58;
+    return 42;
+}
