@@ -1,0 +1,46 @@
+// #2867 — a trailing return type's operand names the function's own
+// parameters ([basic.scope.param]), also when that type is substituted
+// into the type of an `auto` variable that happens to share a
+// parameter's name: `auto a = m1 | m2;` with `operator|(E a, E b) ->
+// decltype(enable_bits(a), E())`. Typing `a` asked the operator's return
+// type, whose `a` was looked up from `main` — the variable `a` again —
+// and the compiler recursed until its stack overflowed.
+struct Mode { int v; };
+void enable_bits(Mode);
+template<class E> auto operator|(E a, E b) -> decltype(enable_bits(a), E()) {
+  return E{a.v | b.v};
+}
+int g(Mode) { return 1; }
+int g(int) { return 2; }
+
+enum Flag { f1 = 1, f2 = 2 };
+void enable_flag(Flag);
+template<class F> auto operator&(F a, F b) -> decltype(enable_flag(a), F()) {
+  return F(int(a) & int(b));
+}
+
+template<class T> auto twice(T x) -> decltype(x + x) { return x + x; }
+int pick(long) { return 5; }
+int pick(int) { return 6; }
+
+int main() {
+  Mode m1{1}, m2{2};
+  auto a = m1 | m2;  // named like the operator's first parameter
+  if (g(a) != 1) return 50;
+  if (a.v != 3) return 51;
+  auto b = m1 | m2;  // named like the second
+  if (g(b) != 1) return 52;
+  auto v = m1 | m2;  // named like neither
+  if (g(v) != 1) return 53;
+
+  Flag x1 = f1, x3 = Flag(3);
+  {
+    auto a = x1 & x3;  // the same over an unscoped enumeration
+    if (a != f1) return 54;
+  }
+
+  auto x = twice(2L);  // named like `twice`'s parameter
+  if (pick(x) != 5) return 55;
+  if (x != 4) return 56;
+  return 42;
+}

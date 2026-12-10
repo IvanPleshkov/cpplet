@@ -3551,6 +3551,33 @@ bool is_std_initializer_list_template(const Declaration* decl,
 // #1203 — see deduce.h. The ONE place that answers "what type does
 // this `decltype(expr)` denote", shared by the registry-key reduction
 // (instantiate.cpp) and the IR type lowerer (lower_type.cpp).
+namespace {
+// #2867 — does `operand` name, through its pin, a function PARAMETER
+// that ordinary lookup from `scope` does not reach, finding a
+// declaration that is not a parameter under that name instead? (A
+// nested lambda's body is its own scope and is not looked into.)
+bool names_parameter_hidden_from(const Node& operand, SymbolTable& st,
+                                 const Scope* scope, int depth = 0) {
+    if (depth > 64 || operand.kind == NodeKind::LambdaExpr) return false;
+    if (operand.kind == NodeKind::NameRef && operand.resolved_decl) {
+        const Declaration* pin = operand.resolved_decl;
+        if (pin->kind == DeclKind::Variable && pin->ast_node
+            && pin->ast_node->kind == NodeKind::ParamDecl) {
+            const Declaration* found = lookup_name_decl(operand, st, scope);
+            if (found && found != pin && found->ast_node
+                && found->ast_node->kind != NodeKind::ParamDecl) {
+                return true;
+            }
+        }
+    }
+    for (const auto& c : operand.children) {
+        if (c && names_parameter_hidden_from(*c, st, scope, depth + 1))
+            return true;
+    }
+    return false;
+}
+}  // namespace
+
 // #2868 — see deduce.h.
 bool decltype_type_in_progress(const Node& decltype_expr) {
     for (const DecltypeInProgress* f = t_decltype_in_progress; f;
@@ -3591,6 +3618,17 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
            && inner->children[0]) {
         inner = inner->children[0].get();
     }
+    // #2867 — an operand copied out of a function's declaration names
+    // that function's PARAMETERS through its pins: the trailing return
+    // type `decltype(enable_bits(a), E())` of `operator|(E a, E b)`,
+    // substituted into the type of `auto a = m1 | m2;` and asked from
+    // `main`. Looked up from the asker's scope, the parameter `a` is the
+    // variable `a` being typed, whose type is this `decltype` again —
+    // unbounded recursion. A parameter is in scope only in its own
+    // function ([basic.scope.param]); when the asker's scope finds a
+    // NON-parameter by that name instead, the pins answer, scope-less.
+    if (scope && names_parameter_hidden_from(*inner, st, scope))
+        scope = nullptr;
     // Operator selection needs the lexical ordinary-lookup context. A
     // copied template body must instead use its substituted pins/scopes.
     if (!scope && decltype_expr.decltype_definition_scope
