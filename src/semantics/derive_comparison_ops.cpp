@@ -290,50 +290,24 @@ NodePtr make_std_call(std::string_view fn, std::vector<NodePtr> args,
     return call;
 }
 
-// One base step of a three-way cascade, in its own block so every base
-// reuses the one name:
-//   { auto __cb = lhs_base <=> rhs_base;
-//     if (std::is_neq(__cb)) return ret(__cb); }
-// The base is compared by its OWN `<=>` — the one [class.spaceship]/3
-// asks for — so an `unordered` base (a NaN in a floating member) is a
-// non-equivalent result like `less`, never "walk on". `ret` spells
-// what the step returns: `__cb` itself (`<=>`, converted to the common
-// category) or `std::is_lt(__cb)` & co. (the relationals,
-// [over.match.oper]/8: `(a <=> b) @ 0`, false for `unordered`).
-NodePtr make_base_three_way_step(const Node& base, bool friend_form,
-                                 const Node& src,
-                                 std::string_view ret_fn) {
-    auto blk = std::make_unique<Node>();
-    blk->kind = NodeKind::Block;
-    blk->start_loc = src.start_loc;
-    blk->end_loc = src.end_loc;
+// `std::<cat>::<member>` as a QualifiedName (three NameRef slots).
+NodePtr make_std_ordering(std::string_view cat, std::string_view member,
+                          const Node& src) {
+    auto qn = std::make_unique<Node>();
+    qn->kind = NodeKind::QualifiedName;
+    qn->start_loc = src.start_loc;
+    qn->end_loc = src.end_loc;
+    qn->children.push_back(make_name_ref("std", src));
+    qn->children.push_back(make_name_ref(cat, src));
+    qn->children.push_back(make_name_ref(member, src));
+    return qn;
+}
 
-    auto auto_ty = std::make_unique<Node>();
-    auto_ty->kind = NodeKind::BuiltinType;
-    auto_ty->keyword_id = KeywordId::Auto;
-    auto_ty->start_loc = src.start_loc;
-    auto_ty->end_loc = src.end_loc;
-    auto vd = std::make_unique<Node>();
-    vd->kind = NodeKind::VarDecl;
-    vd->start_loc = src.start_loc;
-    vd->end_loc = src.end_loc;
-    vd->children.push_back(std::move(auto_ty));
-    vd->children.push_back(make_name_ref("__cb", src));
-    vd->children.push_back(make_binary_op(PunctuatorId::Spaceship,
-                                          lhs_base(friend_form, base, src),
-                                          rhs_base(base, src), src));
-    blk->children.push_back(std::move(vd));
-
-    std::vector<NodePtr> neq_args;
-    neq_args.push_back(make_name_ref("__cb", src));
-    NodePtr ret;
-    if (ret_fn.empty()) {
-        ret = make_name_ref("__cb", src);
-    } else {
-        std::vector<NodePtr> ret_args;
-        ret_args.push_back(make_name_ref("__cb", src));
-        ret = make_std_call(ret_fn, std::move(ret_args), src);
-    }
+// `if (std::<pred>(__cb)) return <ret>;`
+NodePtr make_cb_if_return(std::string_view pred, NodePtr ret,
+                          const Node& src) {
+    std::vector<NodePtr> args;
+    args.push_back(make_name_ref("__cb", src));
     auto then_blk = std::make_unique<Node>();
     then_blk->kind = NodeKind::Block;
     then_blk->start_loc = src.start_loc;
@@ -343,9 +317,75 @@ NodePtr make_base_three_way_step(const Node& base, bool friend_form,
     ifs->kind = NodeKind::IfStmt;
     ifs->start_loc = src.start_loc;
     ifs->end_loc = src.end_loc;
-    ifs->children.push_back(make_std_call("is_neq", std::move(neq_args), src));
+    ifs->children.push_back(make_std_call(pred, std::move(args), src));
     ifs->children.push_back(std::move(then_blk));
-    blk->children.push_back(std::move(ifs));
+    return ifs;
+}
+
+// One base step of a three-way cascade, in its own block so every base
+// reuses the one name:
+//   { std::partial_ordering __cb = lhs_base <=> rhs_base;
+//     <the step's returns> }
+// The base is compared by its OWN `<=>` — the one [class.spaceship]/3
+// asks for — so an `unordered` base (a NaN in a floating member) is a
+// non-equivalent result like `less`, never "walk on". The relationals
+// (`ret_fn` = `is_lt` & co.) return `ret_fn(__cb)` when
+// `std::is_neq(__cb)` ([over.match.oper]/8: `(a <=> b) @ 0`, false for
+// `unordered`); the `<=>` itself (`ret_fn` empty) maps `__cb` back
+// onto its return type: `std::strong_ordering::less` / `::greater`,
+// which every comparison category converts from, and — only when that
+// type can be `partial_ordering` (`may_be_unordered`) —
+// `std::partial_ordering::unordered`.
+//
+// `__cb` is SPELLED `std::partial_ordering`, never `auto`: every
+// comparison category converts to it without loss, and a base with no
+// usable `<=>` makes the `<=>` / relationals deleted
+// ([class.spaceship]/2.2) — the init is then the interpreter's loud
+// Placeholder, which traps when such an operator is CALLED and stays
+// silent when it is not, while an `auto __cb` would leave every read of
+// it untyped and reject the valid program under CPPLET_UNTYPED_STRICT.
+NodePtr make_base_three_way_step(const Node& base, bool friend_form,
+                                 const Node& src,
+                                 std::string_view ret_fn,
+                                 bool may_be_unordered) {
+    auto blk = std::make_unique<Node>();
+    blk->kind = NodeKind::Block;
+    blk->start_loc = src.start_loc;
+    blk->end_loc = src.end_loc;
+
+    auto cb_ty = std::make_unique<Node>();
+    cb_ty->kind = NodeKind::QualifiedName;
+    cb_ty->start_loc = src.start_loc;
+    cb_ty->end_loc = src.end_loc;
+    cb_ty->children.push_back(make_name_ref("std", src));
+    cb_ty->children.push_back(make_name_ref("partial_ordering", src));
+    auto vd = std::make_unique<Node>();
+    vd->kind = NodeKind::VarDecl;
+    vd->start_loc = src.start_loc;
+    vd->end_loc = src.end_loc;
+    vd->children.push_back(std::move(cb_ty));
+    vd->children.push_back(make_name_ref("__cb", src));
+    vd->children.push_back(make_binary_op(PunctuatorId::Spaceship,
+                                          lhs_base(friend_form, base, src),
+                                          rhs_base(base, src), src));
+    blk->children.push_back(std::move(vd));
+
+    if (!ret_fn.empty()) {
+        std::vector<NodePtr> ret_args;
+        ret_args.push_back(make_name_ref("__cb", src));
+        blk->children.push_back(make_cb_if_return(
+            "is_neq", make_std_call(ret_fn, std::move(ret_args), src), src));
+        return blk;
+    }
+    blk->children.push_back(make_cb_if_return(
+        "is_lt", make_std_ordering("strong_ordering", "less", src), src));
+    blk->children.push_back(make_cb_if_return(
+        "is_gt", make_std_ordering("strong_ordering", "greater", src), src));
+    if (may_be_unordered) {
+        blk->children.push_back(make_cb_if_return(
+            "is_neq", make_std_ordering("partial_ordering", "unordered", src),
+            src));
+    }
     return blk;
 }
 
@@ -480,7 +520,8 @@ NodePtr build_relational_body(PunctuatorId op,
     if (!base_ret.empty()) {
         for (const Node* b : bases) {
             blk->children.push_back(
-                make_base_three_way_step(*b, friend_form, src, base_ret));
+                make_base_three_way_step(*b, friend_form, src, base_ret,
+                                         /*may_be_unordered=*/true));
         }
     }
 
@@ -622,24 +663,6 @@ NodePtr build_equality_body(bool is_eq,
     return blk;
 }
 
-// Build a `ParamList` that mirrors the source `<=>`'s param shape.
-// For member form (single source param), produces one ParamDecl named
-// `__rhs`. For friend form (two source params), produces two
-// ParamDecls named `__lhs` and `__rhs`. The types are copied from the
-// source params verbatim.
-// `std::<cat>::<member>` as a QualifiedName (three NameRef slots).
-NodePtr make_std_ordering(std::string_view cat, std::string_view member,
-                          const Node& src) {
-    auto qn = std::make_unique<Node>();
-    qn->kind = NodeKind::QualifiedName;
-    qn->start_loc = src.start_loc;
-    qn->end_loc = src.end_loc;
-    qn->children.push_back(make_name_ref("std", src));
-    qn->children.push_back(make_name_ref(cat, src));
-    qn->children.push_back(make_name_ref(member, src));
-    return qn;
-}
-
 // `if (cond) return <expr>;` — `make_if_return` with the bool literal
 // swapped for an arbitrary expression (the shape stays whatever that
 // helper builds).
@@ -724,7 +747,8 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
                              std::string_view cat,
                              const std::vector<std::string_view>&
                                  unordered_fields,
-                             const std::vector<const Node*>& bases) {
+                             const std::vector<const Node*>& bases,
+                             bool ret_may_be_partial) {
     auto blk = std::make_unique<Node>();
     blk->kind = NodeKind::Block;
     blk->start_loc = src.start_loc;
@@ -733,7 +757,8 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
     // base is the answer, converted to the return type.
     for (const Node* b : bases) {
         blk->children.push_back(
-            make_base_three_way_step(*b, friend_form, src, /*ret_fn=*/{}));
+            make_base_three_way_step(*b, friend_form, src, /*ret_fn=*/{},
+                                     ret_may_be_partial));
     }
     for (auto field : fields) {
         blk->children.push_back(make_if_return_expr(
@@ -760,6 +785,25 @@ NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
     return blk;
 }
 
+// True when `type` spells `std::strong_ordering` or
+// `std::weak_ordering` (its last name component) — a comparison
+// category with no `unordered`.
+bool names_total_ordering(const Node* type) {
+    if (!type) return false;
+    const Node* last = type;
+    if (type->kind == NodeKind::QualifiedName) {
+        if (type->children.empty() || !type->children.back()) return false;
+        last = type->children.back().get();
+    }
+    return last->kind == NodeKind::NameRef
+        && (last->text == "strong_ordering" || last->text == "weak_ordering");
+}
+
+// Build a `ParamList` that mirrors the source `<=>`'s param shape.
+// For member form (single source param), produces one ParamDecl named
+// `__rhs`. For friend form (two source params), produces two
+// ParamDecls named `__lhs` and `__rhs`. The types are copied from the
+// source params verbatim.
 NodePtr build_synth_param_list(const Node& source_paramlist,
                                bool friend_form, const Node& src) {
     auto pl = std::make_unique<Node>();
@@ -1031,9 +1075,17 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
                 partial ? "partial_ordering" : "strong_ordering";
             mut_src->children[2] = build_synth_param_list(
                 *mut_src->children[2], friend_form, *mut_src);
-            if (mut_src->children[0]
+            const bool auto_ret = mut_src->children[0]
                 && mut_src->children[0]->kind == NodeKind::BuiltinType
-                && mut_src->children[0]->keyword_id == KeywordId::Auto) {
+                && mut_src->children[0]->keyword_id == KeywordId::Auto;
+            // Can the return type be `partial_ordering`, i.e. hold a
+            // base's `unordered`? An `auto` one is the common category
+            // over the bases (outside a template, see below), so yes;
+            // a spelled `strong_ordering` / `weak_ordering` cannot.
+            const bool ret_may_be_partial = auto_ret
+                ? (!in_template && !bases.empty()) || partial
+                : !names_total_ordering(mut_src->children[0].get());
+            if (auto_ret) {
                 auto ret = std::make_unique<Node>();
                 ret->kind = NodeKind::QualifiedName;
                 ret->start_loc = mut_src->start_loc;
@@ -1056,7 +1108,8 @@ void process_class_body(Node& body, const std::vector<const Node*>& bases,
             while (mut_src->children.size() > 3) mut_src->children.pop_back();
             mut_src->children.push_back(
                 build_spaceship_body(fields, *mut_src, friend_form, cat,
-                                     unordered_fields, bases));
+                                     unordered_fields, bases,
+                                     ret_may_be_partial));
             mut_src->kind = NodeKind::FuncDef;
             mut_src->is_defaulted = false;
         }

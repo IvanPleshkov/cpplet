@@ -53,6 +53,27 @@ template<class T> struct TD : TB<T> { int k; auto operator<=>(const TD&) const =
 // 9. an explicit return type.
 struct DS : B1 { int k; std::strong_ordering operator<=>(const DS&) const = default; };
 
+// 10. a base with `<` and `==` but no `<=>`: the `auto` `<=>` and the
+//     relationals are deleted ([class.spaceship]/2.2) and never used, the
+//     implicit `==` compares the base through its own `==`.
+struct L {
+    int f = 1;
+    bool operator<(const L& o) const { return f < o.f; }
+    bool operator==(const L& o) const { return f == o.f; }
+};
+struct DL : L { int k = 2; auto operator<=>(const DL&) const = default; };
+
+// 11. a base with `<` alone: every comparison of the derived class is
+//     deleted, and none is used.
+struct LO {
+    int f = 1;
+    bool operator<(const LO& o) const { return f < o.f; }
+};
+struct DLO : LO { int k = 2; auto operator<=>(const DLO&) const = default; };
+
+// 12. the same as a MEMBER instead of a base.
+struct DM { L m; int k = 2; auto operator<=>(const DM&) const = default; };
+
 int main() {
     D1 c, d;
     c.f = 2; c.k = 1; d.f = 1; d.k = 2;
@@ -131,5 +152,19 @@ int main() {
     if (r == s) return 86;
     if (!std::is_same_v<decltype(t <=> u), std::strong_ordering>) return 87;
     if (!(t != u)) return 88;
+
+    DL l1, l2;
+    if (!(l1 == l2)) return 89;
+    l2.k = 3;
+    if (l1 == l2) return 90;
+    if (!(l1 != l2)) return 91;
+    l2.k = 2; l2.f = 5;
+    if (l1 == l2) return 92;            // only the base differs
+    DLO o1, o2;
+    if (o1.k != o2.k) return 93;
+    DM m1, m2;
+    if (!(m1 == m2)) return 94;
+    m2.m.f = 3;
+    if (m1 == m2) return 95;
     return 42;
 }
