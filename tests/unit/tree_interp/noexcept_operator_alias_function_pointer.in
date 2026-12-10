@@ -1,0 +1,73 @@
+// #3026: a call through a pointer or reference whose function type an
+// ALIAS names is potentially-throwing unless that type is noexcept --
+// `noexcept(q(1))` with `G0* q`, `using G0 = int(int);` is false, as for
+// the spelled `int (*q)(int)`. Through `typedef`, alias chains, `const`,
+// a qualified alias, references, namespace-scope variables (read by
+// static_assert, a noexcept condition and a template argument) and a
+// function template body.
+int h(int x) { return x + 1; }
+int hn(int x) noexcept { return x + 2; }
+using G0 = int(int);
+typedef int G1(int);
+using GP = int(*)(int);
+using GN = int(int) noexcept;
+using G2 = G0;
+using GP2 = G2*;
+using GR = G0&;
+namespace ns { using G = int(int); }
+
+G0* gq = h;
+GN* gn = hn;
+GP gp = h;
+template<bool B> struct Bool { static constexpr bool value = B; };
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+void w() noexcept(noexcept(gq(1))) {}
+void wn() noexcept(noexcept(gn(1))) {}
+static_assert(!noexcept(gq(1)));
+static_assert(noexcept(gn(1)));
+static_assert(!noexcept(gp(1)));
+template<class T> bool tf(T) {
+    G0* lq = h;
+    GN* ln = hn;
+    return !noexcept(lq(1)) && noexcept(ln(1));
+}
+
+int main() {
+    G0* q0 = h;
+    G1* q1 = h;
+    GP q2 = h;
+    GN* q3 = hn;
+    G2* q4 = h;
+    GP2 q5 = h;
+    G0& r0 = h;
+    GR r1 = h;
+    const GP q6 = h;
+    G0* const q7 = h;
+    ns::G* q8 = h;
+    GN& r2 = hn;
+    int (*s1)(int) = h;
+    if (noexcept(q0(1))) return 50;
+    if (noexcept(q1(1))) return 51;
+    if (noexcept(q2(1))) return 52;
+    if (!noexcept(q3(1))) return 53;
+    if (noexcept(q4(1))) return 54;
+    if (noexcept(q5(1))) return 55;
+    if (noexcept(r0(1))) return 56;
+    if (noexcept(r1(1))) return 57;
+    if (noexcept(q6(1))) return 58;
+    if (noexcept(q7(1))) return 59;
+    if (noexcept(q8(1))) return 60;
+    if (!noexcept(r2(1))) return 61;
+    if (noexcept((*q0)(1))) return 62;
+    if (!noexcept((*q3)(1))) return 63;
+    if (noexcept(s1(1))) return 64;
+    if (noexcept(w())) return 65;
+    if (!noexcept(wn())) return 66;
+    if (!same<Bool<noexcept(gq(1))>, Bool<false>>::value) return 67;
+    if (!same<Bool<noexcept(gn(1))>, Bool<true>>::value) return 68;
+    if (!tf(1)) return 69;
+    if (q0(1) + r1(2) + q8(3) + q3(0) != 11) return 70;
+    if (gq(1) + gn(1) + gp(1) != 7) return 71;
+    return 42;
+}

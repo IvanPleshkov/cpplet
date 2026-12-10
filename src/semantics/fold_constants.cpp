@@ -2617,6 +2617,32 @@ private:
             && n.children[0]->children.size() == 1 && n.children[0]->children[0]
             && n.children[0]->children[0]->kind == NodeKind::FunctionType) {
             add_variable(n, n.children[0]->children[0].get(), scope);
+        } else if (n.kind == NodeKind::VarDecl && n.children.size() >= 2
+                   && n.children[0] && n.children[1]
+                   && n.children[1]->kind == NodeKind::NameRef) {
+            // #3026 — the same call through a function type an ALIAS
+            // names: `G* fp` with `using G = int(int);`, `GP fp` with
+            // `using GP = int (*)(int);`, `G& r`. Read through the
+            // alias pins once scopes exist; before that nothing is
+            // pinned, so a call through a variable whose type names a
+            // function-type alias waits (answered "cannot throw" here,
+            // it was folded to `true` for good).
+            if (const Node* fn = st_ ? pinned_callee_function_type(n.children[0].get())
+                                     : nullptr) {
+                add_variable(n, fn, scope);
+            } else if (!st_ && names_function_alias(n.children[0].get())) {
+                variable_names_.insert(std::string(n.children[1]->text));
+            }
+        }
+        // Aliases that name a function type or a pointer / reference to
+        // one, by their declared name (pass 1 has no pins to read).
+        if (n.kind == NodeKind::UsingAliasDecl || n.kind == NodeKind::TypedefDecl) {
+            const Node* name = ast_helpers::alias_name_of(n);
+            const Node* target = ast_helpers::alias_target_of(n);
+            if (name && name->kind == NodeKind::NameRef && !name->text.empty()
+                && target && names_function_alias(target, /*bare_function=*/true)) {
+                function_alias_names_.insert(std::string(name->text));
+            }
         }
         const Node* template_for_children = nullptr;
         if (n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children[0]
@@ -2647,11 +2673,50 @@ private:
         variable_names_.insert(std::string(var.children[1]->text));
     }
 
+    // #3026 — the function type a variable of declared type `t` calls
+    // through when `t` is a pointer or reference to one, every alias on
+    // the way read through its pin (`G*`, `GP`, `const GP`, `G2*` over
+    // `using G2 = G;`); null for anything else.
+    static const Node* pinned_callee_function_type(const Node* t) {
+        t = through_pinned_aliases(t);
+        if (!t || (t->kind != NodeKind::PointerType && t->kind != NodeKind::ReferenceType)
+            || t->children.size() != 1) {
+            return nullptr;
+        }
+        t = through_pinned_aliases(t->children[0].get());
+        return t && t->kind == NodeKind::FunctionType ? t : nullptr;
+    }
+
+    // Before pins: does the written type `t` name a function type, or a
+    // pointer / reference to one, through an alias already recorded in
+    // `function_alias_names_` (by leaf name, so it over-approximates —
+    // it only ever makes a call wait)? With `bare_function` a written
+    // function type counts too (an alias's own target).
+    bool names_function_alias(const Node* t, bool bare_function = false) const {
+        t = ast_helpers::peel_cv(t);
+        if (t && (t->kind == NodeKind::PointerType || t->kind == NodeKind::ReferenceType)
+            && t->children.size() == 1) {
+            t = ast_helpers::peel_cv(t->children[0].get());
+            bare_function = true;
+        }
+        if (!t) return false;
+        if (bare_function && t->kind == NodeKind::FunctionType) return true;
+        std::string_view leaf;
+        if (t->kind == NodeKind::NameRef) {
+            leaf = t->text;
+        } else if (t->kind == NodeKind::QualifiedName && !t->children.empty()
+                   && t->children.back() && t->children.back()->kind == NodeKind::NameRef) {
+            leaf = t->children.back()->text;
+        }
+        return !leaf.empty() && function_alias_names_.count(std::string(leaf)) != 0;
+    }
+
     SymbolTable* st_ = nullptr;
     std::unordered_map<std::string, std::vector<IndexedDecl>> by_name_;
     std::unordered_map<std::string, std::vector<IndexedDecl>> by_destructor_;
     std::unordered_map<const Node*, IndexedDecl> by_variable_;
     std::unordered_set<std::string> variable_names_;
+    std::unordered_set<std::string> function_alias_names_;   // #3026
 };
 
 // The callee name of a CallExpr, for the shapes we can name without a
