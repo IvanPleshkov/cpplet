@@ -253,9 +253,16 @@ public:
     // #338: buckets/nodes are owned through raw pointers with a
     // deleting dtor — without user copy/move the synthesized shallow
     // copy shares the table and double-frees on first copy.
+    // [unord.req]: `X(b)` / `X(rv)` copy the hash function, the
+    // predicate and the maximum load factor (a default-constructed
+    // hasher lost a stateful one's state, and the copy then bucketed
+    // by a different hash). The move constructor below copies them
+    // too, as its `noexcept` (nothrow COPY-constructible) reads
+    // (libstdc++'s `_Hashtable(&&)` likewise): the moved-from
+    // container keeps a usable hasher.
     unordered_map(const unordered_map& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
-          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(other._hash), _eq(other._eq),
+          _head(nullptr), _tail(nullptr), _max_load_pct(other._max_load_pct) {
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
             _emplace_el(p->kv);
         }
@@ -268,7 +275,7 @@ public:
     // nothrow copy-constructible, and vector growth reads it through
     // move_if_noexcept.
     unordered_map(unordered_map&& other) noexcept(is_nothrow_copy_constructible_v<Hash> && is_nothrow_copy_constructible_v<Pred>)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(other._hash), _eq(other._eq),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         _buckets = other._buckets; _bcap = other._bcap;
         _size = other._size; _head = other._head; _tail = other._tail;
@@ -279,6 +286,9 @@ public:
     unordered_map& operator=(const unordered_map& other) {
         if (this == &other) return *this;
         clear();
+        _hash = other._hash;
+        _eq = other._eq;
+        _max_load_pct = other._max_load_pct;
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
             _emplace_el(p->kv);
         }
@@ -288,6 +298,8 @@ public:
         if (this == &other) return *this;
         clear();
         if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
+        _hash = other._hash;
+        _eq = other._eq;
         _buckets = other._buckets; _bcap = other._bcap;
         _size = other._size; _head = other._head; _tail = other._tail;
         _max_load_pct = other._max_load_pct;
@@ -683,9 +695,16 @@ public:
     }
     // #338: same raw-owning shape as unordered_map — user copy/move
     // required, the synthesized shallow copy double-frees.
+    // [unord.req]: `X(b)` / `X(rv)` copy the hash function, the
+    // predicate and the maximum load factor (a default-constructed
+    // hasher lost a stateful one's state, and the copy then bucketed
+    // by a different hash). The move constructor below copies them
+    // too, as its `noexcept` (nothrow COPY-constructible) reads
+    // (libstdc++'s `_Hashtable(&&)` likewise): the moved-from
+    // container keeps a usable hasher.
     unordered_multimap(const unordered_multimap& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
-          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(other._hash), _eq(other._eq),
+          _head(nullptr), _tail(nullptr), _max_load_pct(other._max_load_pct) {
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
             _emplace_el(p->kv);
         }
@@ -696,7 +715,7 @@ public:
     // nothrow copy-constructible, and vector growth reads it through
     // move_if_noexcept.
     unordered_multimap(unordered_multimap&& other) noexcept(is_nothrow_copy_constructible_v<Hash> && is_nothrow_copy_constructible_v<Pred>)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(other._hash), _eq(other._eq),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         _buckets = other._buckets; _bcap = other._bcap;
         _size = other._size; _head = other._head; _tail = other._tail;
@@ -707,6 +726,9 @@ public:
     unordered_multimap& operator=(const unordered_multimap& other) {
         if (this == &other) return *this;
         clear();
+        _hash = other._hash;
+        _eq = other._eq;
+        _max_load_pct = other._max_load_pct;
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
             _emplace_el(p->kv);
         }
@@ -716,6 +738,8 @@ public:
         if (this == &other) return *this;
         clear();
         if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
+        _hash = other._hash;
+        _eq = other._eq;
         _buckets = other._buckets; _bcap = other._bcap;
         _size = other._size; _head = other._head; _tail = other._tail;
         _max_load_pct = other._max_load_pct;
@@ -864,6 +888,10 @@ public:
     }
     bool contains(Key k) const { return _find_node(k) != nullptr; }
     size_type bucket_count() const noexcept { return _bcap; }
+    // [unord.multimap.overview] / [unord.multiset.overview]
+    // observers, as the unique-key containers have them.
+    hasher hash_function() const { return _hash; }
+    key_equal key_eq() const { return _eq; }
 };
 
 }  // namespace std
