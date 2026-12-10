@@ -604,6 +604,263 @@ void reread_value_paren_declarator(SymbolTable& st, const Node& parent,
     fd.children[2] = std::move(init);
 }
 
+// #2919 — does every name in a type copied from `from_src` (where the
+// function type was spelled) find the same declaration from `from_cls`
+// (the class the member is declared in)? A name that means something
+// else there (a member of the class, a nearer declaration) would rebind
+// silently, so the copy is refused.
+bool copied_names_mean_the_same(SymbolTable& st, const Node& t,
+                                Scope* from_src, Scope* from_cls, int tu) {
+    std::vector<std::string_view> path;
+    if (t.kind == NodeKind::NameRef) {
+        path.push_back(t.text);
+    } else if (t.kind == NodeKind::QualifiedName && !t.children.empty()
+               && t.children[0]) {
+        if (t.children[0]->kind == NodeKind::NameRef) {
+            path.push_back(t.children[0]->text);
+        } else if (t.children[0]->kind != NodeKind::TemplateId) {
+            return false;
+        }
+    }
+    if (!path.empty()) {
+        auto first = [&](Scope* from) -> const Declaration* {
+            LookupRequest req;
+            req.path = path;
+            req.from_scope = from;
+            req.kind = LookupKind::Ordinary;
+            req.tu = tu;
+            apply_global_qualifier(st, t, req);
+            const LookupResult res = lookup(st, req);
+            if (res.is_ambiguous || !res.found_any()) return nullptr;
+            return res.candidates.front();
+        };
+        const Declaration* a = first(from_src);
+        if (!a || a != first(from_cls)) return false;
+        if (t.kind == NodeKind::NameRef) return true;
+    }
+    for (std::size_t k = 0; k < t.children.size(); ++k) {
+        const Node* c = t.children[k].get();
+        if (!c) continue;
+        // A later component of a qualified name is a member of its
+        // qualifier, not looked up on its own.
+        if (t.kind == NodeKind::QualifiedName && k > 0
+            && c->kind == NodeKind::NameRef) {
+            continue;
+        }
+        if (!copied_names_mean_the_same(st, *c, from_src, from_cls, tu)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// #2919 — [dcl.fct]/16 (a typedef of function type may declare a
+// function) and [class.mem.general]/4: a member declared with a FUNCTION
+// type is a member FUNCTION, whether the type is spelled through
+// `decltype(fn)` or a typedef / alias-declaration of function type —
+// `struct F1 { decltype(fn) m; };` with `int fn(int);` declares
+// `int m(int)`, which `int F1::m(int a) {…}` then defines. The parser has
+// no lookup and reads such a declarator as a data member (a VarDecl),
+// which has no byte layout. Here, in source order, before it is
+// registered, a member VarDecl `T m;` (no initializer, no bit-field)
+// whose `T` is
+//   - `decltype(f)` where lookup finds exactly ONE non-template
+//     namespace-scope function `f` (redeclarations of it agree), or
+//   - a name that lookup finds as a typedef / alias (through at most
+//     four alias hops) of an unqualified function type `R(P…)`
+// is rewritten in place into the FuncDecl `R m(P…)`: the return type,
+// the parameter TYPES (a parameter's name and default argument are not
+// part of the type) and the non-throwing exception specification. A
+// copied name that means something else from the class keeps the data
+// member reading, as does anything else (an overload set — ill-formed
+// under `decltype` —, a deduced return type, a pack, a cv- or ref-
+// qualified function type).
+void reread_function_typed_member(SymbolTable& st, const Node& member,
+                                  Scope* class_scope) {
+    const Node* decl = &member;
+    while (decl && decl->kind == NodeKind::DeclModifierList) {
+        decl = decl->children.empty() ? nullptr : decl->children.back().get();
+    }
+    if (!decl || decl->kind != NodeKind::VarDecl || decl->children.size() != 2
+        || !decl->children[0] || !decl->children[1]
+        || decl->children[1]->kind != NodeKind::NameRef) {
+        return;
+    }
+    const int tu = decl->tu_index;
+    const Node& written = *decl->children[0];
+    auto path_of = [](const Node& n, auto& path) {
+        if (n.kind == NodeKind::NameRef) {
+            path.push_back(n.text);
+            return true;
+        }
+        if (n.kind != NodeKind::QualifiedName) return false;
+        for (const auto& c : n.children) {
+            if (!c || c->kind != NodeKind::NameRef) return false;
+            path.push_back(c->text);
+        }
+        return !path.empty();
+    };
+    auto find = [&](const Node& name, Scope* from) -> LookupResult {
+        LookupRequest req;
+        if (!path_of(name, req.path)) return LookupResult{};
+        req.from_scope = from;
+        req.kind = LookupKind::Ordinary;
+        req.tu = tu;
+        apply_global_qualifier(st, name, req);
+        return lookup(st, req);
+    };
+    const Node* ret = nullptr;
+    const Node* params = nullptr;
+    bool is_noexcept = false;
+    Scope* spelled_in = nullptr;
+    if (written.kind == NodeKind::DecltypeExpr) {
+        if (written.children.size() != 1 || !written.children[0]) return;
+        const LookupResult res = find(*written.children[0], class_scope);
+        if (res.is_ambiguous || res.candidates.empty()) return;
+        const Declaration* fn = res.candidates.front();
+        auto params_of = [](const Declaration* d) -> const Node* {
+            if (!d || !d->ast_node || d->ast_node->children.size() < 3
+                || !d->ast_node->children[2]
+                || d->ast_node->children[2]->kind != NodeKind::ParamList) {
+                return nullptr;
+            }
+            return d->ast_node->children[2].get();
+        };
+        for (const Declaration* d : res.candidates) {
+            if (!d || d->kind != DeclKind::Function || d->is_template) return;
+            if (d == fn) continue;
+            // A redeclaration of the same function, not an overload set.
+            const Node* a = params_of(fn);
+            const Node* b = params_of(d);
+            if (!a || !b || a->children.size() != b->children.size()) return;
+            for (std::size_t k = 0; k < a->children.size(); ++k) {
+                const Node* pa = a->children[k].get();
+                const Node* pb = b->children[k].get();
+                if (!pa || !pb || pa->children.empty() || pb->children.empty()
+                    || !pa->children[0] || !pb->children[0]
+                    || !types_equal(*pa->children[0], *pb->children[0])) {
+                    return;
+                }
+            }
+        }
+        if (!fn->ast_node || !fn->owning_scope
+            || (fn->owning_scope->kind != ScopeKind::Namespace
+                && fn->owning_scope->kind != ScopeKind::Global)) {
+            return;
+        }
+        const Node& f = *fn->ast_node;
+        if ((f.kind != NodeKind::FuncDecl && f.kind != NodeKind::FuncDef)
+            || f.children.size() < 3 || !f.children[0] || !f.children[2]
+            || f.children[2]->kind != NodeKind::ParamList
+            || f.keyword_id != KeywordId::Invalid || f.is_volatile_method
+            || f.punct_id != PunctuatorId::Invalid) {
+            return;
+        }
+        // Past the ParamList a FuncDecl carries a trailing clause (a
+        // noexcept condition, a requires-clause, a contract) this copy
+        // does not model; a FuncDef carries its body.
+        if (f.children.size() > 3
+            && (f.kind == NodeKind::FuncDecl || f.children.size() != 4
+                || !f.children[3]
+                || f.children[3]->kind != NodeKind::Block)) {
+            return;
+        }
+        ret = f.children[0].get();
+        params = f.children[2].get();
+        is_noexcept = f.is_noexcept;
+        spelled_in = fn->owning_scope;
+    } else if (written.kind == NodeKind::NameRef
+               || written.kind == NodeKind::QualifiedName) {
+        const Node* name = &written;
+        Scope* from = class_scope;
+        for (int hop = 0; hop < 4 && name; ++hop) {
+            const LookupResult res = find(*name, from);
+            if (res.is_ambiguous || res.candidates.size() != 1) return;
+            const Declaration* a = res.candidates.front();
+            if (!a || !a->ast_node || !a->owning_scope) return;
+            const Node& ad = *a->ast_node;
+            const Node* tgt = nullptr;
+            if (ad.kind == NodeKind::UsingAliasDecl && ad.children.size() == 2) {
+                tgt = ad.children[1].get();
+            } else if (ad.kind == NodeKind::TypedefDecl
+                       && ad.children.size() == 2) {
+                tgt = ad.children[0].get();
+            }
+            if (!tgt) return;   // a class, an enum, a template parameter …
+            from = const_cast<Scope*>(a->owning_scope);
+            if (tgt->kind == NodeKind::FunctionType) {
+                if (tgt->children.size() != 2 || !tgt->children[0]
+                    || !tgt->children[1]
+                    || tgt->children[1]->kind != NodeKind::ParamList
+                    || tgt->keyword_id != KeywordId::Invalid
+                    || tgt->is_volatile_method
+                    || tgt->punct_id != PunctuatorId::Invalid) {
+                    return;
+                }
+                ret = tgt->children[0].get();
+                params = tgt->children[1].get();
+                is_noexcept = tgt->is_noexcept;
+                spelled_in = from;
+                break;
+            }
+            if (tgt->kind != NodeKind::NameRef
+                && tgt->kind != NodeKind::QualifiedName) {
+                return;
+            }
+            name = tgt;
+        }
+        if (!ret) return;
+    } else {
+        return;
+    }
+    // A deduced return type (`auto fn(int)`, `decltype(auto)`) is not
+    // known yet; a trailing one is already folded into the slot.
+    auto has_placeholder = [](const Node& n, auto& self) -> bool {
+        if ((n.kind == NodeKind::BuiltinType
+             && (n.keyword_id == KeywordId::Auto || n.text == "auto"))
+            || n.kind == NodeKind::ConstrainedAutoType) {
+            return true;
+        }
+        for (const auto& c : n.children) {
+            if (c && self(*c, self)) return true;
+        }
+        return false;
+    };
+    if (has_placeholder(*ret, has_placeholder)) return;
+    if (!copied_names_mean_the_same(st, *ret, spelled_in, class_scope, tu)) {
+        return;
+    }
+    auto copy = std::make_unique<Node>();
+    copy->kind = NodeKind::ParamList;
+    copy->start_loc = written.start_loc;
+    copy->end_loc = written.end_loc;
+    copy->tu_index = decl->tu_index;
+    copy->tu_order = decl->tu_order;
+    for (const auto& pd : params->children) {
+        if (!pd || pd->kind != NodeKind::ParamDecl || pd->is_pack
+            || pd->children.empty() || !pd->children[0]) {
+            return;
+        }
+        const Node& pt = *pd->children[0];
+        if (!copied_names_mean_the_same(st, pt, spelled_in, class_scope, tu)) {
+            return;
+        }
+        auto p = std::make_unique<Node>();
+        p->kind = NodeKind::ParamDecl;
+        p->start_loc = pd->start_loc;
+        p->end_loc = pd->end_loc;
+        p->tu_index = decl->tu_index;
+        p->tu_order = decl->tu_order;
+        p->children.push_back(deep_copy(pt));
+        copy->children.push_back(std::move(p));
+    }
+    Node& mut = const_cast<Node&>(*decl);
+    mut.kind = NodeKind::FuncDecl;
+    mut.children[0] = deep_copy(*ret);
+    mut.children.push_back(std::move(copy));
+    mut.is_noexcept = is_noexcept;
+}
+
 void visit_children(SymbolTable& st, const Node& node, Scope* current) {
     // [basic.scope.pdecl]/7: the smallest enclosing namespace or BLOCK.
     const bool ns_level = node.kind == NodeKind::Root
@@ -1455,6 +1712,8 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             // DeclModifierList wrappers (`static inline …`) the
             // inner registers the Declaration; we find it via
             // member's ast_node by chasing through wrappers.
+            // #2919 — a member of function type is a member function.
+            reread_function_typed_member(st, *member, class_scope);
             const Node* registration_target = member.get();
             // Strip DeclModifierList wrappers — the inner declaration
             // is what carries the Declaration's `ast_node`. Stop at

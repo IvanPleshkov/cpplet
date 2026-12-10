@@ -1,0 +1,50 @@
+// #2919 — [dcl.fct]/16, [class.mem.general]/4: a member declared with a
+// FUNCTION type spelled through `decltype(fn)`, a typedef or an
+// alias-declaration (through an alias chain too) is a member FUNCTION,
+// not a data member: its out-of-line definition defines it, it adds no
+// subobject (sizeof, `__is_trivially_copyable`), `static` and `virtual`
+// apply to it, and `&F1::m` is a pointer to member function. Before, it
+// was read as a data member of function type and `F1 f;` trapped "no
+// valid byte layout". A pointer to function stays a data member. In a
+// class template the out-of-line definition completes the member too.
+int fn(int);
+int fn(int a) { return a; }
+typedef int FT(int);
+using FU = int(int);
+using FU2 = FU;
+struct F1 { decltype(fn) m; int x = 3; };
+int F1::m(int a) { return a + x; }
+struct F2 { FT m; int x = 2; };
+int F2::m(int a) { return a + x; }
+struct F3 { FU2 m; static decltype(fn) s; int x = 1; };
+int F3::m(int a) { return a + x; }
+int F3::s(int a) { return a * 2; }
+struct F4 { decltype(fn) m; };
+struct D { decltype(&fn) p = &fn; FT* q = &fn; };
+struct VB { virtual FT f; virtual ~VB() {} };
+int VB::f(int a) { return a; }
+struct VD : VB { int f(int a) override { return a + 1; } };
+template <class T> struct TT { FT m; static decltype(fn) s; T k = 5; };
+template <class T> int TT<T>::m(int a) { return a * k; }
+template <class T> int TT<T>::s(int a) { return a + 2; }
+int main() {
+    F1 f1; F2 f2; F3 f3;
+    if (f1.m(39) != 42) return 50;
+    if (f2.m(40) != 42) return 51;
+    if (f3.m(41) != 42) return 52;
+    if (F3::s(21) != 42) return 53;
+    if (sizeof(F1) != sizeof(int)) return 54;
+    if (!__is_trivially_copyable(F4)) return 55;
+    if (sizeof(F4) != 1) return 56;
+    D d;
+    if (d.p(42) != 42 || d.q(42) != 42) return 57;
+    VD vd;
+    VB& vb = vd;
+    if (vb.f(41) != 42) return 58;
+    int (F1::*pm)(int) = &F1::m;
+    if ((f1.*pm)(1) != 4) return 59;
+    TT<int> tt;
+    if (tt.m(8) != 40) return 60;
+    if (TT<long>::s(40) != 42) return 61;
+    return 42;
+}

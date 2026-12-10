@@ -1029,6 +1029,68 @@ bool find_static_var_target(Node& body, std::string_view name,
     return true;
 }
 
+// #2919 — the in-class declaration an out-of-line member FUNCTION
+// definition completes when the class declared that member with a
+// function TYPE (`FT m;`, `static decltype(fn) s;`, `virtual FT f;`):
+// the parser, which has no lookup, reads it as a VarDecl. It is the
+// target only when it is the ONE declaration of that name in `body` —
+// no FuncDecl / FuncDef / other declaration of the name — has no
+// initializer and no bit-field width, and its type is a name or a
+// `decltype` (the spellings that can denote a function type). Reported
+// as the VarDecl's own slot, so a splice keeps a `static` / `virtual`
+// wrapper.
+bool find_function_typed_member_target(Node& body, const Node& name,
+                                       Slot& out) {
+    if (name.kind != NodeKind::NameRef) return false;
+    Slot found;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        ChildList* list = &body.children;
+        std::size_t idx = i;
+        Node* d = body.children[i].get();
+        while (d && d->kind == NodeKind::DeclModifierList) {
+            ChildList* inner = &d->children;
+            Node* next = nullptr;
+            std::size_t next_idx = 0;
+            for (std::size_t k = 0; k < inner->size(); ++k) {
+                Node* c = (*inner)[k].get();
+                if (!c || c->kind == NodeKind::TokenKw) continue;
+                next = c;
+                next_idx = k;
+            }
+            list = inner;
+            idx = next_idx;
+            d = next;
+        }
+        if (!d) continue;
+        DefLayout lay;
+        if (def_layout(d->kind, lay)) {
+            if (d->children.size() > lay.name_idx && d->children[lay.name_idx]
+                && same_member_name(*d->children[lay.name_idx], name)) {
+                return false;   // a function of that name: not this shape
+            }
+            continue;
+        }
+        if (d->kind != NodeKind::VarDecl || d->children.size() < 2
+            || !d->children[1] || d->children[1]->kind != NodeKind::NameRef
+            || d->children[1]->text != name.text) {
+            continue;
+        }
+        if (++n > 1) return false;
+        found = Slot{list, idx};
+    }
+    if (n != 1) return false;
+    const Node* vd = found.node();
+    if (vd->children.size() != 2 || !vd->children[0]) return false;
+    const NodeKind tk = vd->children[0]->kind;
+    if (tk != NodeKind::NameRef && tk != NodeKind::QualifiedName
+        && tk != NodeKind::DecltypeExpr) {
+        return false;
+    }
+    out = found;
+    return true;
+}
+
 // An out-of-line definition of a STATIC DATA MEMBER whose owner is a
 // class template — the primary (`template <class T> int X<T>::n = 1;`),
 // a partial specialisation (`template <class T> int X<T*>::n = 2;`) —
@@ -1227,10 +1289,20 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     // it exactly as the parser produced it (#514).
     Slot target;
     const NodeKind want = is_ctor ? NodeKind::CtorDecl : NodeKind::FuncDecl;
+    bool function_typed = false;
     if (!find_splice_target(*owner.body, want, *member, param_count(def),
                             spell_params(def, owner.from, owner.to), target,
                             &def)) {
-        return false;
+        // #2919 — a member declared with a function TYPE (`FT m;` with
+        // `typedef int FT(int);`, `decltype(fn) m;`) reads as a VarDecl
+        // here, before any lookup. A function definition can complete
+        // only a function, so the one member of that name, a bodiless
+        // VarDecl whose type is a name or a `decltype`, is its target.
+        if (is_ctor || !find_function_typed_member_target(
+                           *owner.body, *member, target)) {
+            return false;
+        }
+        function_typed = true;
     }
 
     // `C<T>::f` → `f`, then move the whole definition (its `const` /
@@ -1249,7 +1321,7 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
             rename_template_params(*fn->children[k], owner.from, owner.to);
         }
     }
-    carry_default_args(*target.node(), *fn);
+    if (!function_typed) carry_default_args(*target.node(), *fn);
     // erase + insert, not assign: `ChildList` caches each child's kind.
     ChildList& list = *target.list;
     auto pos =
