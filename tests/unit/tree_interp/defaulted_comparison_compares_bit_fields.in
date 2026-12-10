@@ -1,0 +1,59 @@
+// A defaulted comparison compares the class's named bit-fields like its
+// other data members ([class.compare.default]/6); an unnamed bit-field
+// is not a member and is not compared, nor initialized from a braced
+// list — also when its width is a name (`int : N;`, `int : W;`,
+// `int : pad;`), which the declaration's shape `[type, width]` tells
+// from a named one's `[type, name, width]`.
+#include <compare>
+
+struct F { int b : 3; int k; int c : 3; auto operator<=>(const F&) const = default; };
+struct P { int b : 3; const float f; long double g; int c : 3;
+           auto operator<=>(const P&) const = default; };
+struct G { int a : 4; int : 4; int b : 4;
+           auto operator<=>(const G&) const = default;
+           bool operator==(const G&) const = default; };
+struct H { unsigned x : 2; unsigned y : 5; bool operator==(const H&) const = default; };
+struct S { signed char s : 3; int u : 2; auto operator<=>(const S&) const = default; };
+
+constexpr int W = 4;
+template<int N> struct T { int a; int : N; int b; bool operator==(const T&) const = default; };
+struct U { int a; int : W; int b; bool operator==(const U&) const = default; };
+struct V { static constexpr int pad = 4;
+           int a; int : pad; int b; bool operator==(const V&) const = default; };
+struct X { int a : 3; int : W; int b : 3; auto operator<=>(const X&) const = default; };
+static_assert(sizeof(U) == 3 * sizeof(int));
+
+int main() {
+    F e{1, 1, 1}, f{1, 1, 2};
+    if (!(e < f)) return 50;
+    if (!((e <=> f) == std::strong_ordering::less)) return 51;
+    if (e == f) return 52;
+    F e2 = e;
+    if (!(e2 == e) || (e2 <=> e) != 0) return 53;
+
+    P p{1, 1.0f, 1.0L, 1}, q{1, 1.0f, 1.0L, 2};
+    if (!(p < q)) return 54;
+    if (!((p <=> q) == std::partial_ordering::less)) return 55;
+
+    G g1{1, 2}, g2{1, 3};
+    if (!(g1 < g2) || g1 == g2) return 56;
+    G g3{1, 2};
+    if (!(g1 == g3)) return 57;
+
+    H h1{1, 9}, h2{1, 10}, h3{1, 9};
+    if (h1 == h2 || !(h1 == h3) || !(h1 != h2)) return 58;
+
+    S s1{-2, 0}, s2{1, 0}, s3{-2, 1};
+    if (!(s1 < s2)) return 59;
+    if (!(s1 < s3) || !(s3 > s1)) return 60;
+
+    T<5> t1{1, 2}, t2{1, 2}, t3{1, 3};
+    if (t1.b != 2 || !(t1 == t2) || t1 == t3) return 61;
+    U u1{1, 2}, u2{1, 2}, u3{1, 3}, u4{0, 2};
+    if (u1.b != 2 || !(u1 == u2) || u1 == u3 || u1 == u4) return 62;
+    V v1{1, 2}, v2{1, 2}, v3{1, 3}, v4{3, 2};
+    if (v1.b != 2 || !(v1 == v2) || v1 == v3 || v1 == v4) return 63;
+    X x1{1, 2}, x2{1, 3};
+    if (x1.b != 2 || !(x1 < x2) || !(x1 == X{1, 2})) return 64;
+    return 42;
+}

@@ -427,8 +427,9 @@ bool describe_members(const Node& body, AstRecord& r, const Scope* scope,
         fs.no_unique_address = md.no_unique_address;
         fs.align_req = static_cast<std::uint64_t>(md.align_req);
         if (m->kind == NodeKind::BitFieldDecl) {
-            // `[Type, Name, Width, Init?]`, or `[Type, Width]` unnamed.
-            const bool named = m->children.size() >= 2 && m->children[1]
+            // `[Type, Name, Width, Init?]`, or `[Type, Width]` unnamed —
+            // whose width may be a NameRef (`int : N;`): the count tells.
+            const bool named = m->children.size() >= 3 && m->children[1]
                                && m->children[1]->kind == NodeKind::NameRef;
             const Node* width = named ? (m->children.size() >= 3
                                              ? m->children[2].get() : nullptr)

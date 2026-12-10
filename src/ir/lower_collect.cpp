@@ -848,11 +848,15 @@ void Lowerer::flatten_one_class(Class* cls) {
                             // Unnamed bit-fields (`unsigned : 3;`) keep
                             // a whole slot as padding: children[1] is
                             // the width, not a name, so nothing can
-                            // refer to them anyway.
+                            // refer to them anyway. The width may be a
+                            // NameRef itself (`int : N;`), so the child
+                            // count tells: `[Type, Width]` unnamed
+                            // (rules/bit_field_decl.cpp).
                             // #785 — the layout packs bit-fields into
                             // allocation units of the DECLARED type.
                             const bool named =
-                                m->children[1]->kind == NodeKind::NameRef;
+                                m->children.size() >= 3
+                                && m->children[1]->kind == NodeKind::NameRef;
                             const Node* width =
                                 named ? (m->children.size() >= 3
                                              ? m->children[2].get()
