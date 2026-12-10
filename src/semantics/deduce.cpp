@@ -2645,11 +2645,69 @@ static bool arg_is_lvalue_for_deduction(const Node& arg,
              || e->kind == NodeKind::SubscriptExpr)
             && value_category::operator_call_result_category(*e)
                    == value_category::OpCallCategory::Builtin) {
-            const refbind::Category c =
-                argument_value_category(arg, &inferred, st, scope);
-            if (c == refbind::Category::XValue
-                || c == refbind::Category::PRValue) {
+            // Review of #2913: `inferred` drops the const a member of a
+            // const object takes ([expr.ref]/6.2 combines the cv of E1
+            // and E2), so deducing `T = C` from `std::move(cs).c` would
+            // forward a `C&&` and MOVE out of the const object. Only an
+            // access whose every OBJECT link (each operand below a `.` /
+            // `[]`, down to the root) has a type provably not const is
+            // read as an xvalue here; any other keeps the historical
+            // reading (the member's own `const` stays in `inferred`).
+            const auto type_provably_non_const = [](const Node* t) {
+                for (int k = 0; t && k < 16; ++k) {
+                    if (t->kind == NodeKind::ReferenceType
+                        || t->kind == NodeKind::ArrayType) {
+                        t = t->children.empty() ? nullptr
+                                                : t->children[0].get();
+                        continue;
+                    }
+                    break;
+                }
+                if (!t || t->kind == NodeKind::QualifiedType) return false;
+                if (t->kind == NodeKind::NameRef
+                    || t->kind == NodeKind::QualifiedName) {
+                    // A name must be the class itself, not an alias
+                    // that may carry a `const`.
+                    const Declaration* d = t->resolved_decl;
+                    if (!d && t->kind == NodeKind::QualifiedName
+                        && !t->children.empty() && t->children.back()) {
+                        d = t->children.back()->resolved_decl;
+                    }
+                    return d && d->kind == DeclKind::Type && d->ast_node
+                        && d->ast_node->kind == NodeKind::ClassDecl;
+                }
+                return t->kind == NodeKind::TemplateId
+                    || t->kind == NodeKind::BuiltinType;
+            };
+            const auto root_provably_non_const = [&]() {
+                const Node* link = e;
+                for (int k = 0; link && k < 32; ++k) {
+                    while (link->kind == NodeKind::ParenExpr
+                           && !link->children.empty() && link->children[0]) {
+                        link = link->children[0].get();
+                    }
+                    const bool hop =
+                        (link->kind == NodeKind::MemberAccess
+                         && link->punct_id == PunctuatorId::Dot)
+                        || link->kind == NodeKind::SubscriptExpr;
+                    if (link != e) {
+                        NodePtr lt = infer_operand_type(*link, st, scope);
+                        if (!type_provably_non_const(lt.get())) return false;
+                    }
+                    if (!hop || link->children.empty() || !link->children[0]) {
+                        return link != e;
+                    }
+                    link = link->children[0].get();
+                }
                 return false;
+            };
+            if (root_provably_non_const()) {
+                const refbind::Category c =
+                    argument_value_category(arg, &inferred, st, scope);
+                if (c == refbind::Category::XValue
+                    || c == refbind::Category::PRValue) {
+                    return false;
+                }
             }
         }
     }

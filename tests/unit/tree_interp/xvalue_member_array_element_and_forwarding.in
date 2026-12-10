@@ -7,7 +7,8 @@
 // `static_cast<R&&>(r).i`, `R{}.i` and `std::move(r).arr[0]` — the
 // first two had NO viable candidate ("call target unresolved").
 // A const object, a pointer member, a reference / static member, `->`
-// and a named object keep the lvalue (a copy / `T = int&`).
+// and a named object keep the lvalue (a copy / `T = int&`); a member of a
+// const subobject or a const member deduces a const `T` and copies.
 #include <utility>
 #include <vector>
 int copies = 0, moves = 0;
@@ -23,6 +24,15 @@ bool reset(int c, int m) { bool ok = copies == c && moves == m; copies = moves =
 void take(C) {}
 C give(S& s) { return std::move(s).arr[1]; }
 struct G { C c; G(S&& q) : c(std::move(q).arr[0]) {} };
+// Review: a member of a CONST object / subobject is const; a forwarding
+// reference must not move out of it.
+template <class T> struct Q { static constexpr int v = 0; };
+template <class T> struct Q<const T> { static constexpr int v = 10; };
+template <class T> struct Q<T&> { static constexpr int v = 1; };
+template <class T> int k(T&&) { return Q<T>::v; }
+template <class T> void sink(T&& x) { C d(static_cast<T&&>(x)); }
+struct N { C m; };
+struct K { C c; const C kc; int i = 0; const int ki = 0; N n; const N cn; };
 int main() {
     S s;
     { C d(std::move(s).arr[0]); if (!reset(0, 1)) return 50; }
@@ -59,5 +69,17 @@ int main() {
     if (fwd((std::move(r).i)) != 2) return 78;
     if (fwd(std::move(r).g[1][0]) != 2) return 79;
     if (fwd(r.g[1][0]) != 1) return 80;
+    K kk;
+    if (k(std::move(kk).kc) != 10) return 81;
+    if (k(std::move(kk).ki) != 10) return 82;
+    if (k(std::move(kk).c) != 0) return 83;
+    if (k(std::move(kk).n.m) != 0) return 84;
+    if (!reset(0, 0)) return 85;
+    sink(std::move(kk).n.m);
+    if (!reset(0, 1)) return 86;
+    sink(std::move(kk).cn.m);
+    if (!reset(1, 0)) return 87;
+    sink(std::move(kk).kc);
+    if (!reset(1, 0)) return 88;
     return 42;
 }
