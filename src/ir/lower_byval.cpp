@@ -119,8 +119,12 @@ Variable* Lowerer::commit_temp(std::unique_ptr<Variable> var,
         if (policy == SlotPolicy::FullExpr) register_with_frame(v);
     } else {
         // A namespace-scope initialiser: the slot lives with the
-        // module. Nothing destroys these today (D5 table, §4).
+        // module. A full-expression temporary of a global's initializer
+        // joins that initializer's frame, which destroys it
+        // (`GlobalVar::init_cleanup`); any other `__ginit_` slot is
+        // still never destroyed (D5 table, §4).
         module_->init_temps.push_back(std::move(var));
+        if (ginit_full_expr_ && policy == SlotPolicy::FullExpr) register_with_frame(v);
     }
     return v;
 }

@@ -2100,6 +2100,20 @@ private:
     // to be able to veto a stampable one seen earlier.
     void note_ctor_built_temps(IrNode* const* first, IrNode* const* last,
                                Variable* v);
+    // [class.temporary]/6 — a namespace-scope or default member
+    // initializer that is an aggregate `Construct` (`RA ra{S(9), 1};`
+    // with `struct RA { const S& r; int k; };`): the temporaries its
+    // reference members bind get `lives_with_declaration`, as a block-
+    // scope declaration's do (`extend_aggregate_reference_member_temps`),
+    // so the initializer's frame keeps them alive; returned so the caller
+    // can give a GLOBAL's static storage (one object, so one slot). A
+    // global's live as long as the object; a default member
+    // initializer's until the constructor exits (g++ and clang), which
+    // cpplet does not model yet: not destroyed early, but their storage
+    // is still the evaluation's (no shared static slot — a nested
+    // construction would overwrite it silently).
+    static std::vector<Variable*> extend_aggregate_init_reference_temps(
+        const IrNode& init);
     void note_ctor_built_temp(IrNode& root, Variable* v);
     // #1050 B7 / #1184 — THE closer: the ONE place a closed frame's
     // temporaries become destructor calls, so the stamping above and the
@@ -7514,6 +7528,11 @@ private:
     // frame. `lower_return` walks the whole stack innermost-first to
     // emit dtor calls for every live local before the actual return.
     std::vector<std::vector<Variable*>> block_locals_;
+    // A namespace-scope initializer's full-expression is being lowered
+    // (`lower_global_initializers`): `commit_temp` registers its
+    // `Module::init_temps` slots with the open frame, so their
+    // destructors become `GlobalVar::init_cleanup` ([class.temporary]/4).
+    bool ginit_full_expr_ = false;
     // #1149 — one entry per try-block whose BODY is being lowered,
     // holding the `block_locals_` depth at its start; see
     // `operand_scope_ends_in_innermost_try`.

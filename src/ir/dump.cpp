@@ -609,6 +609,13 @@ void dump_global(std::ostream& out, const GlobalVar& g, int indent,
         out << '\n';
         dump_node(out, *g.init, indent + 2, m);
     }
+    if (g.init_cleanup) {
+        out << '\n';
+        indent_to(out, indent + 2);
+        out << "(InitCleanup\n";
+        dump_node(out, *g.init_cleanup, indent + 4, m);
+        out << ')';
+    }
     out << ')';
 }
 
@@ -631,11 +638,16 @@ void dump_module(std::ostream& out, const Module& m) {
     for (const auto& f : m.functions)
         if (f && f->body) collect_callees(*f->body, callees);
     for (const auto& g : m.globals)
-        if (g && g->init) collect_callees(*g->init, callees);
+        if (g && g->init) {
+            collect_callees(*g->init, callees);
+            if (g->init_cleanup) collect_callees(*g->init_cleanup, callees);
+        }
     for (const auto& c : m.classes) {
         if (!c) continue;
         for (const auto& fi : c->field_init_ir)
             if (fi) collect_callees(*fi, callees);
+        for (const auto& cl : c->field_init_cleanup)
+            if (cl) collect_callees(*cl, callees);
         // A `VirtualCall`'s `callee` is the BASE's function; the override
         // that actually runs is reached through the vtable, so every
         // vtable entry counts as called — a body-less override in a slot

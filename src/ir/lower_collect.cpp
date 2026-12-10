@@ -4045,6 +4045,63 @@ void Lowerer::lower_global_dtors() {
     }
 }
 
+namespace {
+// The slots an initializer's VALUE is computed in: the object it
+// initializes, never one of its full-expression's temporaries to
+// destroy. `prvalue_result_slot`'s walk, through both arms of a
+// conditional (whichever one ran built the value).
+void collect_init_result_slots(const IrNode& n, std::vector<const Variable*>& out) {
+    switch (n.kind) {
+        case IrKind::Construct:
+        case IrKind::Materialize:
+            if (n.var_ref) out.push_back(n.var_ref);
+            return;
+        case IrKind::ExprBlock:
+        case IrKind::Block:
+            if (!n.children.empty() && n.children.back())
+                collect_init_result_slots(*n.children.back(), out);
+            return;
+        case IrKind::LValueToRValue:
+            if (!n.children.empty() && n.children[0])
+                collect_init_result_slots(*n.children[0], out);
+            return;
+        case IrKind::Ternary:
+            for (std::size_t k = 1; k < n.children.size() && k < 3; ++k)
+                if (n.children[k]) collect_init_result_slots(*n.children[k], out);
+            return;
+        case IrKind::VarRef:
+            if (n.var_ref) out.push_back(n.var_ref);
+            return;
+        default:
+            return;
+    }
+}
+void collect_referenced_vars(const IrNode& n, std::vector<const Variable*>& out) {
+    if (n.var_ref) out.push_back(n.var_ref);
+    for (const auto& c : n.children)
+        if (c) collect_referenced_vars(*c, out);
+}
+// The temporaries of an initializer's closed frame that get a
+// destructor call: last created first, without the result slots, and
+// only those the surviving IR uses — a route that lowered the
+// initializer and then declined it leaves its slot registered here
+// (nothing at namespace scope wrapped it in a speculative frame), and
+// a destructor on a slot no surviving node fills would run on
+// indeterminate storage (#1012).
+std::vector<Variable*> init_temps_to_destroy(const std::vector<Variable*>& temps,
+                                             const IrNode& root) {
+    std::vector<const Variable*> result, used;
+    collect_init_result_slots(root, result);
+    collect_referenced_vars(root, used);
+    std::vector<Variable*> rev;
+    for (auto it = temps.rbegin(); it != temps.rend(); ++it)
+        if (std::find(result.begin(), result.end(), *it) == result.end()
+            && std::find(used.begin(), used.end(), *it) != used.end())
+            rev.push_back(*it);
+    return rev;
+}
+}  // namespace
+
 void Lowerer::lower_global_initializers() {
     // Hidden IL backing arrays created mid-loop land here first —
     // pushing into module_->globals while range-iterating it would
@@ -4077,6 +4134,66 @@ void Lowerer::lower_global_initializers() {
             current_scope_ = it->second;
         }
         global_init_scope_ = current_scope_;   // #2940
+        // [class.temporary]/4 — the initializer is a full-expression,
+        // and a temporary it creates is destroyed at its end, at
+        // namespace scope as at block scope: `B g = mk(9);` with
+        // `D mk(int)` and `struct D : B { ~D(); }` runs `~D` once, after
+        // `B(B&&)` moved out of the temporary. Every route below fills
+        // `gv->init` and `continue`s from a dozen places, so the frame is
+        // RAII: it opens here, the routes' full-expression temporaries
+        // register with it — a `Module::init_temps` slot through
+        // `commit_temp` (`ginit_full_expr_`), a slot of the STALE
+        // `current_fn_` this pass inherits (#1092) as in any function —
+        // and the destructor at the end of the iteration turns them into
+        // `gv->init_cleanup`, minus the slots the value is computed in
+        // and the slots of a route that lowered and then declined
+        // (`init_temps_to_destroy`). A consumer that adopts a prvalue's
+        // slot revokes the registration (`unregister_temp`) as it does
+        // in a function. The reference route disarms it (its temporary
+        // is extended, [class.temporary]/6). Before, no frame was open,
+        // so every such temporary was registered nowhere and destroyed
+        // never (D5 §4).
+        struct GlobalInitFrame {
+            Lowerer& lw;
+            GlobalVar* g;
+            bool saved_flag;
+            FullExprFrame frame;
+            GlobalInitFrame(Lowerer& l, GlobalVar* gvar)
+                : lw(l), g(gvar), saved_flag(l.ginit_full_expr_),
+                  frame(l, FrameKind::FullExpr) {
+                lw.ginit_full_expr_ = true;
+            }
+            GlobalInitFrame(const GlobalInitFrame&) = delete;
+            GlobalInitFrame& operator=(const GlobalInitFrame&) = delete;
+            // The reference route: every temporary its lowering
+            // registers is the extended one or lives with it
+            // ([class.temporary]/6), so the frame closes EXTENDING and
+            // emits nothing — whichever builder registered the slot.
+            void disarm() { lw.ginit_full_expr_ = false; extend = true; }
+            bool extend = false;
+            ~GlobalInitFrame() {
+                lw.ginit_full_expr_ = saved_flag;
+                if (!extend && g->init && g->init->kind != IrKind::Placeholder) {
+                    // Extended, so their storage must outlive this
+                    // evaluation's activation: static, as the reference
+                    // route's own temporaries are (#2175).
+                    for (Variable* v : extend_aggregate_init_reference_temps(*g->init))
+                        v->is_static = true;
+                }
+                std::vector<Variable*> temps = frame.close(extend);
+                if (temps.empty() || !g->init || g->init->kind == IrKind::Placeholder)
+                    return;
+                std::vector<Variable*> rev = init_temps_to_destroy(temps, *g->init);
+                if (rev.empty()) return;
+                IrNode* roots[1] = {g->init.get()};
+                std::vector<IrNodePtr> dtors =
+                    lw.emit_frame_temp_dtors(rev, roots, roots + 1, *g->ast_back);
+                if (dtors.empty()) return;
+                auto blk = lw.make_node(IrKind::Block, *g->ast_back);
+                for (auto& d : dtors) blk->children.push_back(std::move(d));
+                g->init_cleanup = std::move(blk);
+            }
+        } global_init_frame{*this, gv};
         // #2940 — a static data member's initializer is in the scope of
         // its class ([class.static.data]/3): access is judged from there.
         const auto member_it = static_member_access_scopes_.find(gv);
@@ -4321,6 +4438,7 @@ void Lowerer::lower_global_initializers() {
         // would destroy is leaked instead, as every namespace-scope
         // temporary already is (D5 §4).
         if (gv->type && gv->type->kind == TypeKind::Reference) {
+            global_init_frame.disarm();
             const std::size_t temps_before = module_->init_temps.size();
             Function* saved_fn = current_fn_;
             current_fn_ = nullptr;
@@ -4545,7 +4663,13 @@ void Lowerer::stamp_ordered_dynamic_init() {
                 && gv->init->kind == IrKind::GlobalRef) {
                 continue;
             }
-            if (init_is_provably_dynamic(*gv->init, dynamic, instance_roots)) {
+            // The full-expression ends with its temporaries' destructor
+            // calls (`init_cleanup`): a non-constexpr one makes the
+            // initializer no constant expression ([expr.const]/10).
+            if (init_is_provably_dynamic(*gv->init, dynamic, instance_roots)
+                || (gv->init_cleanup
+                    && init_is_provably_dynamic(*gv->init_cleanup, dynamic,
+                                                instance_roots))) {
                 dynamic.insert(gv.get());
                 changed = true;
             }
@@ -7308,6 +7432,65 @@ void Lowerer::lower_member_initializers() {
             // one a backend evaluates (the base's own entry is),
             // so it keeps the receiver-less lowering.
             this_var_ = (origin == cls.get()) ? self : nullptr;
+            // [class.temporary]/4 — the default member initializer is a
+            // full-expression ([intro.execution]/5.4): `B b = mk(6);`
+            // with `D mk(int)` destroys its `D` temporary once `b` is
+            // built. Same RAII frame as `lower_global_initializers`'s;
+            // the temporaries become `Class::field_init_cleanup[i]`.
+            struct NsdmiInitFrame {
+                Lowerer& lw;
+                Class* c;
+                std::size_t slot;
+                const Node& src;
+                bool saved_flag;
+                FullExprFrame frame;
+                NsdmiInitFrame(Lowerer& l, Class* cl, std::size_t i, const Node& s)
+                    : lw(l), c(cl), slot(i), src(s), saved_flag(l.ginit_full_expr_),
+                      frame(l, FrameKind::FullExpr) {
+                    lw.ginit_full_expr_ = true;
+                }
+                NsdmiInitFrame(const NsdmiInitFrame&) = delete;
+                NsdmiInitFrame& operator=(const NsdmiInitFrame&) = delete;
+                ~NsdmiInitFrame() {
+                    lw.ginit_full_expr_ = saved_flag;
+                    // [class.temporary]/6 — an aggregate member's reference
+                    // member (`RA ra{S(4), 1};`) binds its temporary until
+                    // the CONSTRUCTOR exits (g++ -Wextra: "only persists
+                    // until the constructor exits"), so it outlives this
+                    // full-expression: kept out of the cleanup, never
+                    // destroyed early. NOT given static storage, unlike a
+                    // global's: one static slot would be shared by every
+                    // object of the class, and a construction nested in
+                    // the constructor (recursion, reentrancy) would
+                    // overwrite the outer object's referent SILENTLY. Its
+                    // storage is still the evaluation's own, so reading it
+                    // after the initializer traps loudly (as before this
+                    // frame); per-construction storage living to the
+                    // constructor's exit, and the destructor there, are
+                    // not done.
+                    if (slot < c->field_init_ir.size() && c->field_init_ir[slot]
+                        && c->field_init_ir[slot]->kind != IrKind::Placeholder) {
+                        (void)extend_aggregate_init_reference_temps(*c->field_init_ir[slot]);
+                    }
+                    std::vector<Variable*> temps = frame.close();
+                    if (temps.empty() || slot >= c->field_init_ir.size()
+                        || !c->field_init_ir[slot]
+                        || c->field_init_ir[slot]->kind == IrKind::Placeholder)
+                        return;
+                    std::vector<Variable*> rev =
+                        init_temps_to_destroy(temps, *c->field_init_ir[slot]);
+                    if (rev.empty()) return;
+                    IrNode* roots[1] = {c->field_init_ir[slot].get()};
+                    std::vector<IrNodePtr> dtors =
+                        lw.emit_frame_temp_dtors(rev, roots, roots + 1, src);
+                    if (dtors.empty()) return;
+                    auto blk = lw.make_node(IrKind::Block, src);
+                    for (auto& d : dtors) blk->children.push_back(std::move(d));
+                    if (c->field_init_cleanup.size() <= slot)
+                        c->field_init_cleanup.resize(slot + 1);
+                    c->field_init_cleanup[slot] = std::move(blk);
+                }
+            } nsdmi_init_frame{*this, cls.get(), i, *ast};
             IrNodePtr ir;
             // Class-typed multi-element brace-init for a member —
             // `struct C { Point p = {7, 13}; };`. The AST init is
@@ -8672,6 +8855,8 @@ void detail::ReachWalker::live_class(const Class* c) {
             reach_nsdmi(c, i);
         } else {
             root_tree(c->field_init_ir[i].get());
+            if (i < c->field_init_cleanup.size())
+                root_tree(c->field_init_cleanup[i].get());
         }
     }
     for (const Class* b : c->bases) live_class(b);
@@ -8683,6 +8868,8 @@ void detail::ReachWalker::reach_nsdmi(const Class* c, std::size_t slot) {
     if (!c || slot >= c->field_init_ir.size()) return;
     if (!nsdmis_.insert({c, static_cast<int>(slot)}).second) return;
     root_tree(c->field_init_ir[slot].get());
+    if (slot < c->field_init_cleanup.size())
+        root_tree(c->field_init_cleanup[slot].get());
 }
 
 void detail::ReachWalker::tree(const IrNode& n) {
@@ -8742,6 +8929,7 @@ void detail::ReachWalker::run() {
             global_work_.pop_back();
             live_type(g->type); // storage creation also makes destruction live
             root_tree(g->init.get());
+            root_tree(g->init_cleanup.get());
             continue;
         }
         Function* f = work_.back();
@@ -8854,6 +9042,7 @@ void drop_unreferenced_instance_bodies(Module& m) {
         if (!c) continue;
         for (Function* v : c->vtable) walk.root(v);      // dispatched by slot
         for (const auto& ini : c->field_init_ir) walk.root_tree(ini.get());  // NSDMI
+        for (const auto& cl : c->field_init_cleanup) walk.root_tree(cl.get());
     }
     walk.root_globals(m);
     for (const auto& sa : m.static_asserts) {

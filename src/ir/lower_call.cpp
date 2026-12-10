@@ -2280,6 +2280,16 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
         }
         if (auto out = build_global_ctor_construct(n, cls_type, arg_nodes,
                                                    ConvInit::Direct)) {
+            // Inside a default member initializer's frame the object is a
+            // full-expression temporary like the ctor arm's above
+            // (`int i = S(9).get();` destroys it, [class.temporary]/4);
+            // a consumer that adopts it revokes the registration as it
+            // does there, and the frame's closer leaves out the slot
+            // that IS the initialized member (`S s = S(9);`).
+            if (ginit_full_expr_ && out->var_ref) {
+                out->var_ref->is_temp = true;
+                register_with_frame(out->var_ref);
+            }
             return out;
         }
     }

@@ -3718,7 +3718,8 @@ static const IrNode* member_place_root(const IrNode* e) {
 // part of the same object, so its reference members are walked too. A
 // child with a constructor (`callee`) is a separate initialization whose
 // temporaries end with the full-expression, as in clang.
-static void mark_aggregate_element_temps(const IrNode* e, const Variable* obj) {
+static void mark_aggregate_element_temps(const IrNode* e, const Variable* obj,
+                                         std::vector<Variable*>* marked = nullptr) {
     if (!e || e->kind != IrKind::Construct || e->callee) return;
     const std::vector<int> slots = result_lend::aggregate_child_slots(*e);
     for (std::size_t k = 0; k < slots.size(); ++k) {
@@ -3735,12 +3736,21 @@ static void mark_aggregate_element_temps(const IrNode* e, const Variable* obj) {
         if (ft->kind == TypeKind::Reference) {
             std::vector<Variable*> bound;
             collect_ref_bound_temps(ch, bound);
-            for (Variable* v : bound)
-                if (v && v != obj) v->lives_with_declaration = true;
+            for (Variable* v : bound) {
+                if (!v || v == obj) continue;
+                v->lives_with_declaration = true;
+                if (marked) marked->push_back(v);
+            }
         } else if (ft->kind == TypeKind::Struct || ft->kind == TypeKind::Array) {
-            mark_aggregate_element_temps(ch, obj);
+            mark_aggregate_element_temps(ch, obj, marked);
         }
     }
+}
+
+std::vector<Variable*> Lowerer::extend_aggregate_init_reference_temps(const IrNode& init) {
+    std::vector<Variable*> marked;
+    mark_aggregate_element_temps(&init, nullptr, &marked);
+    return marked;
 }
 
 static void mark_reference_member_temps(const IrNode& node, const Variable* obj) {

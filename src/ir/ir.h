@@ -1708,6 +1708,13 @@ struct Class {
     // bodies; the interpreter's default-value path evaluates this
     // to give `S s;` the declared defaults instead of zero-init.
     std::vector<IrNodePtr> field_init_ir;
+    // Parallel to `fields` (shorter when no entry is set) — the
+    // destructor calls of the temporaries `field_init_ir[i]`'s
+    // full-expression creates ([class.temporary]/4: a default member
+    // initializer is a full-expression, [intro.execution]/5.4), a
+    // `Block` the backend runs right after it in the SAME evaluation.
+    // Null when none has a destructor to run.
+    std::vector<IrNodePtr> field_init_cleanup;
     // #704 — parallel to `fields`; true when slot i's default member
     // initializer is the sibling-reading SCALAR shape (`int b = a *
     // 2;`) that every constructor prologue re-evaluates in place
@@ -1978,6 +1985,14 @@ struct GlobalVar {
     std::string_view name;
     TypePtr type = nullptr;
     IrNodePtr init;   // optional initializer expression
+    // [class.temporary]/4 — the destructor calls of the temporaries the
+    // initializer's full-expression creates (a `Block` of them, last
+    // created first), run by the backend right after `init` in the SAME
+    // evaluation, whose activation owns their `Module::init_temps`
+    // storage. Null when no temporary has a destructor to run. A
+    // temporary bound to a reference global lives as long as the
+    // reference ([class.temporary]/6) and is never listed.
+    IrNodePtr init_cleanup;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
     // `thread_local T g;` at namespace scope — each thread gets its

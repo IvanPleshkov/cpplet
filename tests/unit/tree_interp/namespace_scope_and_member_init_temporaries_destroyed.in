@@ -1,0 +1,237 @@
+// A temporary created by a namespace-scope initializer or by a default
+// member initializer is destroyed at the end of that full-expression
+// ([class.temporary]/4, [intro.execution]/5.4), once and in reverse
+// order of construction; the slot the value is built in is the object
+// itself and is not destroyed; a temporary bound to a reference global,
+// or to an aggregate global's reference member, lives on
+// ([class.temporary]/6).
+
+namespace order {
+int ev[32];
+int nev;
+void note(int e) { if (nev < 32) ev[nev++] = e; }
+
+struct B {
+    int v;
+    B(int x) : v(x) {}
+    B(const B& o) : v(o.v) {}
+    B(B&& o) : v(o.v) {}
+};
+struct D : B {
+    D(int x) : B(x) { note(100 + x); }
+    ~D() { note(200 + v); }
+};
+D mk(int x) { return D(x); }
+
+struct S {
+    int v;
+    S(int x) : v(x) { note(100 + x); }
+    ~S() { note(200 + v); }
+    int get() const { return v; }
+};
+int add(const S& a, const S& b) { return a.v + b.v; }
+
+B gb = mk(1);                  // 101 201
+B gc{mk(2)};                   // 102 202
+int gi = S(3).get();           // 103 203
+int gs = add(S(4), S(5));      // 104 105 205 204 (or 105 104 204 205)
+const S& gr = S(6);            // 106, destroyed only at exit
+int mark = (note(7), 7);       // 7
+
+struct H { B b = mk(8); int i = S(9).get(); };
+struct H2 { B b = mk(10); H2() {} };
+struct H3 { int k; B b = mk(11); };
+
+int run() {
+    // 50..56: the namespace-scope initializers, in order.
+    if (gb.v != 1 || gc.v != 2 || gi != 3 || gs != 9 || gr.v != 6) return 50;
+    if (nev != 12) return 51;
+    if (ev[0] != 101 || ev[1] != 201) return 52;
+    if (ev[2] != 102 || ev[3] != 202) return 53;
+    if (ev[4] != 103 || ev[5] != 203) return 54;
+    // The two arguments' temporaries: destroyed after the call, in
+    // reverse order of construction (either evaluation order).
+    if (!((ev[6] == 104 && ev[7] == 105 && ev[8] == 205 && ev[9] == 204)
+          || (ev[6] == 105 && ev[7] == 104 && ev[8] == 204 && ev[9] == 205))) return 55;
+    // The reference global's temporary is still alive.
+    if (ev[10] != 106 || ev[11] != 7) return 56;
+    nev = 0;
+    {
+        H h;            // 108 208 109 209
+        if (h.b.v != 8 || h.i != 9) return 57;
+        if (nev != 4 || ev[0] != 108 || ev[1] != 208 || ev[2] != 109 || ev[3] != 209) return 58;
+    }
+    nev = 0;
+    {
+        H2 h;           // 110 210
+        if (h.b.v != 10) return 59;
+        if (nev != 2 || ev[0] != 110 || ev[1] != 210) return 60;
+    }
+    nev = 0;
+    {
+        H3 h{4};        // 111 211
+        if (h.k != 4 || h.b.v != 11) return 61;
+        if (nev != 2 || ev[0] != 111 || ev[1] != 211) return 62;
+    }
+    nev = 0;
+    {
+        H a, b;         // each construction destroys its own temporaries
+        if (a.b.v != 8 || b.i != 9) return 63;
+        if (nev != 8 || ev[4] != 108 || ev[5] != 208) return 64;
+    }
+    return 0;
+}
+}  // namespace order
+
+// An owning class: the value's own slot is never destroyed (no double
+// delete, no dangling member), and every temporary is (no leak).
+namespace owning {
+int live, made, gone;
+struct S {
+    int* p; int v;
+    S(int x) : p(new int(x)), v(x) { ++live; ++made; }
+    S(const S& o) : p(new int(*o.p)), v(o.v) { ++live; ++made; }
+    S(S&& o) : p(o.p), v(o.v) { o.p = nullptr; ++live; ++made; }
+    ~S() { delete p; --live; ++gone; }
+    int get() const { return p ? *p : -1; }
+};
+S mk(int x) { return S(x); }
+struct W { S s; int k; };
+S ga[2] = {S(1), S(2)};
+S gb[2] = {mk(3), mk(4)};
+W gw = W{S(5), 1};
+W gw2{mk(6), 2};
+S gc = S(S(7).get());
+int gi = S(8).get() + mk(9).get();
+struct H {
+    S a[2] = {S(10), S(11)};
+    W w = W{S(12), 3};
+    W w2{mk(13), 4};
+    S c = S(S(14).get());
+    int i = S(15).get() + mk(16).get();
+    S d = (true ? S(17) : mk(18));
+};
+int run() {
+    if (ga[0].get() != 1 || ga[1].get() != 2) return 65;
+    if (gb[0].get() != 3 || gb[1].get() != 4) return 66;
+    if (gw.s.get() != 5 || gw2.s.get() != 6) return 67;
+    if (gc.get() != 7 || gi != 17) return 68;
+    if (live != 7) return 69;
+    if (gone != made - 7) return 70;
+    {
+        H h;
+        if (h.a[0].get() != 10 || h.a[1].get() != 11) return 71;
+        if (h.w.s.get() != 12 || h.w2.s.get() != 13) return 72;
+        if (h.c.get() != 14 || h.i != 31 || h.d.get() != 17) return 73;
+        if (live != 13) return 74;
+    }
+    if (live != 7) return 75;
+    if (gone != made - 7) return 76;
+    return 0;
+}
+}  // namespace owning
+
+// The other namespace-scope definitions: a static data member (out of
+// line and inline), an inline variable, a thread_local, a variable
+// template, and a constant initializer whose temporary has a constexpr
+// destructor.
+namespace kinds {
+int dd;
+struct T { int v; constexpr T(int x) : v(x) {} ~T() { ++dd; } int get() const { return v; } };
+struct C { int v; constexpr C(int x) : v(x) {} constexpr ~C() {} constexpr int get() const { return v; } };
+struct K { static int s; static inline int t = T(2).get(); };
+int K::s = T(1).get();
+inline int iv = T(3).get();
+thread_local int tl = T(4).get();
+constexpr int ce = C(5).get();
+int dyn = C(6).get();
+template<class X> int vt = X(7).get();
+int run() {
+    if (K::s != 1 || K::t != 2 || iv != 3) return 77;
+    if (tl != 4) return 78;
+    if (ce != 5 || dyn != 6) return 79;
+    if (vt<T> != 7) return 80;
+    if (dd != 5) return 81;
+    return 0;
+}
+}  // namespace kinds
+
+// A class template's destructor reached only from such a cleanup.
+namespace tmpl {
+int dd;
+template<class T> struct Box { T v; Box(T x) : v(x) {} ~Box() { ++dd; } T get() const { return v; } };
+int gb = Box<int>(3).get();
+struct H { long k = Box<long>(4).get(); };
+int run() {
+    if (gb != 3 || dd != 1) return 82;
+    {
+        H h;
+        if (h.k != 4 || dd != 2) return 83;
+    }
+    return 0;
+}
+}  // namespace tmpl
+
+// [class.temporary]/6: a temporary a reference global binds — through
+// any route — lives as long as the reference, as does one an aggregate
+// global's reference member binds; neither is destroyed by the
+// initializer, and its storage stays readable. A default member
+// initializer's aggregate reference member binds its temporary until the
+// constructor exits: not destroyed while the later members are
+// initialized (g++ and clang destroy it at constructor exit, which cpplet
+// does not do yet, and cpplet's storage for it does not outlive the
+// initializer, so neither the destruction nor a read of the referent in
+// the constructor body is checked).
+namespace refs {
+int made, gone;
+struct S { int v; S(int x) : v(x) { ++made; } S(const S& o) : v(o.v) { ++made; } ~S() { ++gone; } };
+S mk(int x) { return S(x); }
+struct Dd : S { Dd(int x) : S(x) {} };
+Dd mkd(int x) { return Dd(x); }
+const S& r1 = mk(11);                    // a call's prvalue
+const S& r2 = S(12);                     // a functional cast
+const int& r3 = S(13).v;                 // a member of a temporary
+const S& r4 = mkd(14);                   // a derived prvalue
+const S& r5 = (true ? S(15) : mk(16));   // a conditional
+struct W { static const S& r; };
+const S& W::r = mk(17);                  // a static data member
+struct RA { const S& r; int k; };
+struct RB { S&& r; };
+RA ra{S(18), 1};                         // aggregate reference members
+RB rb = {S(19)};
+int gone_after_init = gone;
+struct H {
+    RA ra{S(20), 2};
+    int alive_after = made - gone;   // the next member sees S(20) alive
+    int body = 0;
+    H() { body = ra.k; }
+};
+struct H2 { RA ra{S(21), 3}; int after = made - gone; };   // no constructor
+int run() {
+    if (r1.v != 11 || r2.v != 12 || r3 != 13 || r4.v != 14 || r5.v != 15) return 84;
+    if (W::r.v != 17) return 85;
+    if (ra.r.v != 18 || ra.k != 1 || rb.r.v != 19) return 86;
+    if (gone_after_init != 0 || made != 8) return 87;
+    {
+        const int before = made - gone;
+        H h;
+        if (h.ra.k != 2 || h.alive_after != before + 1 || h.body != 2) return 88;
+    }
+    {
+        const int before = made - gone;
+        H2 h2;
+        if (h2.ra.k != 3 || h2.after != before + 1) return 90;
+    }
+    if (r1.v + r2.v + r3 + r4.v + r5.v + W::r.v + ra.r.v + rb.r.v != 119) return 89;
+    return 0;
+}
+}  // namespace refs
+
+int main() {
+    if (int r = order::run()) return r;
+    if (int r = owning::run()) return r;
+    if (int r = kinds::run()) return r;
+    if (int r = tmpl::run()) return r;
+    if (int r = refs::run()) return r;
+    return 42;
+}

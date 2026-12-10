@@ -1080,7 +1080,8 @@ public:
                           const Variable* self_var = nullptr,
                           const GuestAddr* self_at = nullptr,
                           const GuestAddr* result_at = nullptr,
-                          TypePtr result_t = nullptr) {
+                          TypePtr result_t = nullptr,
+                          const IrNode* cleanup = nullptr) {
         // #2300 T7b — its temporaries (a namespace-scope initialiser's
         // `Module::init_temps`, or another function's) are frame blocks
         // of this evaluation's activation (`aux_frame`), released at its
@@ -1108,6 +1109,14 @@ public:
         push_node(Ctrl::EvalRV, &expr);
         trampoline();
         Value r = reg_;
+        // [class.temporary]/4 — a namespace-scope initializer's
+        // temporaries die at the end of its full-expression
+        // (`GlobalVar::init_cleanup`): in THIS activation, which owns
+        // their storage. Skipped when the initializer did not complete.
+        if (cleanup && envs_.size() == depth + 1 && ctrl_.empty() && !terminated_by_throw()) {
+            push_node(Ctrl::ExecStmt, cleanup);
+            trampoline();
+        }
         if (envs_.size() == depth + 1 && ctrl_.empty()) pop_activation();
         return r;
     }
@@ -1721,7 +1730,8 @@ private:
             const GuestAddr at = out.gaddr();
             const bool ref = global_is_reference(g);
             Value v = sub.eval_standalone(*g->init, nullptr, nullptr,
-                                          ref ? nullptr : &at, g->type);
+                                          ref ? nullptr : &at, g->type,
+                                          g->init_cleanup.get());
             terminate_if_init_threw(sub);
             v = narrow_arith(std::move(v), g->type);
             if (ref) {
@@ -1826,6 +1836,12 @@ private:
         } catch (const NestedThrow& e) {
             terminate_after_throw(e.uw.thrown_type);
         }
+    }
+    // `Class::field_init_cleanup[i]`, or null: the destructor calls of
+    // the temporaries of member `i`'s default initializer.
+    static const IrNode* field_init_cleanup(const Class* c, std::size_t i) {
+        return c && i < c->field_init_cleanup.size()
+                   ? c->field_init_cleanup[i].get() : nullptr;
     }
     static void terminate_if_init_threw(const Machine& sub) {
         if (sub.terminated_by_throw()) terminate_after_throw(sub.uncaught_throw_type());
@@ -1957,7 +1973,7 @@ private:
             Value v;
             try {
                 v = sub.eval_standalone(*g->init, nullptr, nullptr, res_at,
-                                        g->type);
+                                        g->type, g->init_cleanup.get());
                 terminate_if_init_threw(sub);
                 v = narrow_arith(std::move(v), g->type);
             } catch (const std::runtime_error& e) {
@@ -1976,7 +1992,7 @@ private:
                 Machine dyn(*this, Nested{});
                 dyn.set_constant_evaluation(false);
                 v = dyn.eval_standalone(*g->init, nullptr, nullptr, res_at,
-                                        g->type);
+                                        g->type, g->init_cleanup.get());
                 terminate_if_init_threw(dyn);
                 v = narrow_arith(std::move(v), g->type);
             }
@@ -2193,7 +2209,7 @@ private:
                 Value fv = sub.eval_standalone(*c->field_init_ir[i],
                                                c->field_init_this, &g,
                                                f.bit_width < 0 ? &fg : nullptr,
-                                               f.type);
+                                               f.type, field_init_cleanup(c, i));
                 propagate_nested_throw(sub);   // #2508
                 Place fp = byte_place(fg, f.type);
                 if (f.bit_width > 0) {
@@ -5253,7 +5269,8 @@ private:
                     Machine sub(*this, Nested{});
                     Value fv = sub.eval_standalone(
                         *own_init, cls->field_init_this, &self_at,
-                        bit ? nullptr : &fat, cls->fields[init_member].type);
+                        bit ? nullptr : &fat, cls->fields[init_member].type,
+                        field_init_cleanup(cls, init_member));
                     propagate_nested_throw(sub);   // #2508
                     store_member(init_member, std::move(fv));
                 } else {
@@ -9780,7 +9797,8 @@ private:
                     Value fv = sub.eval_standalone(*c->field_init_ir[fi],
                                                    c->field_init_this, &g,
                                                    fpl.bit_width ? nullptr : &fat,
-                                                   c->fields[fi].type);
+                                                   c->fields[fi].type,
+                                                   field_init_cleanup(c, fi));
                     propagate_nested_throw(sub);   // #2508
                     store_place(fpl, std::move(fv));
                     break;

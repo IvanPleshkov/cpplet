@@ -871,12 +871,17 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
     // declaration statement instead of at block exit; a namespace-
     // scope mint keeps the module's `__ginit_` naming and no frame
     // (#1050 B8 routes both through the one minter).
+    // Inside a namespace-scope or default member initializer's frame
+    // (`ginit_full_expr_`) the slot is a full-expression temporary too:
+    // `int i = S(9).get();` destroys it; the frame's closer leaves out
+    // the slot that IS the initialized object (`S s = S(9);`).
+    const bool full_expr_temp = current_fn_ != nullptr || ginit_full_expr_;
     Variable* tmp = mint_temp(
         cls_type, init_list,
-        current_fn_ ? SlotPolicy::FullExpr : SlotPolicy::ModuleStatic,
+        full_expr_temp ? SlotPolicy::FullExpr : SlotPolicy::ModuleStatic,
         TempSpec{current_fn_ ? std::string_view("__ctorinit_")
                              : std::string_view("__ginit_"),
-                 /*numbered=*/true, /*is_temp=*/current_fn_ != nullptr});
+                 /*numbered=*/true, /*is_temp=*/full_expr_temp});
 
     auto cn = make_node(IrKind::Construct, init_list);
     cn->class_ref = cls;

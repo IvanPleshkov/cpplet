@@ -173,11 +173,14 @@ public:
                 walk(init);
                 if (i < c->fields.size()) adjust_to(init, c->fields[i].type);
             }
+            for (auto& cl : c->field_init_cleanup)
+                if (cl) walk(cl);
         }
         for (auto& g : m_.globals) {
             if (!g || !g->init) continue;
             walk(g->init);
             adjust_to(g->init, g->type);
+            if (g->init_cleanup) walk(g->init_cleanup);
         }
         for (auto& d : m_.static_local_dtors)
             if (d.stmt) walk(d.stmt);
