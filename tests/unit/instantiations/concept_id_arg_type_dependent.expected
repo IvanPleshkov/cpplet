@@ -1,0 +1,161 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ConceptDecl
+      (NameRef Addable)
+      (RequiresExpr
+        (ParenGroup
+          (ParamList
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef a))
+            (ParamDecl
+              (NameRef T dependent)
+              (NameRef b))))
+        (Block
+          (ExprStmt
+            (BinaryOp +
+              (NameRef a)
+              (NameRef b)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType bool)
+        (NameRef B dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef pick)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (TernaryExpr
+            (NameRef B dependent)
+            (IntegerLit 1)
+            (IntegerLit 0))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl
+          (NameRef T dependent)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (CallExpr
+            (TemplateId
+              (NameRef pick -> pick@7:18)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef Addable -> Addable@6:19)
+                  (TemplateArgList
+                    (DecltypeExpr dependent
+                      (NameRef x -> x@8:25))))))
+            (ArgList))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef g)
+      (ParamList)
+      (Block
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef v)
+          (InitList))
+        (ReturnStmt
+          (CallExpr
+            (TemplateId
+              (NameRef pick -> pick@7:18)
+              (TemplateArgList
+                (UnaryOp !
+                  (TemplateId
+                    (NameRef Addable -> Addable@6:19)
+                    (TemplateArgList
+                      (DecltypeExpr dependent
+                        (NameRef v -> v@9:29)))))))
+            (ArgList))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (CallExpr -> f@8:19
+            (NameRef f -> f@8:19)
+            (ArgList
+              (IntegerLit 1)))
+          (CallExpr -> g@9:19
+            (TemplateId -> g@9:19
+              (NameRef g -> g@9:19)
+              (TemplateArgList
+                (BuiltinType int)))
+            (ArgList)))))))
+
+== Instance: g<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef g<int>)
+  (ParamList)
+  (Block
+    (VarDecl
+      (BuiltinType int)
+      (NameRef v)
+      (InitList))
+    (ReturnStmt
+      (CallExpr -> pick@7:18
+        (TemplateId -> pick@7:18
+          (NameRef pick -> pick@7:18)
+          (TemplateArgList
+            (BoolLit false)))
+        (ArgList)))))
+
+== Instance: pick<false> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef pick<false>)
+  (ParamList)
+  (Block
+    (ReturnStmt
+      (TernaryExpr
+        (BoolLit false)
+        (IntegerLit 1)
+        (IntegerLit 0)))))
+
+== Instance: f<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef f<int>)
+  (ParamList
+    (ParamDecl
+      (BuiltinType int)
+      (NameRef x)))
+  (Block
+    (ReturnStmt
+      (CallExpr -> pick@7:18
+        (TemplateId -> pick@7:18
+          (NameRef pick -> pick@7:18)
+          (TemplateArgList
+            (BoolLit true)))
+        (ArgList)))))
+
+== Instance: pick<true> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef pick<true>)
+  (ParamList)
+  (Block
+    (ReturnStmt
+      (TernaryExpr
+        (BoolLit true)
+        (IntegerLit 1)
+        (IntegerLit 0)))))
+

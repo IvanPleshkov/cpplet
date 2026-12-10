@@ -3695,10 +3695,37 @@ bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
 void fold_concept_id_template_args(Node& n, SymbolTable& st) {
     fold_concept_id_template_args_rec(n, st);
 }
+
+// Is anything in a concept-id argument still dependent? A dependent NAME
+// is not the only way ([temp.dep.expr]): `Addable<decltype(x)>` for a
+// parameter `T x` names no template parameter, yet `decltype(x)` is
+// type-dependent, and so is any variable whose declared type is. Folding
+// such an argument in the pattern decided the concept for `T` itself and
+// put that one answer into every instance.
+bool concept_arg_is_dependent(const Node& n, const SymbolTable& st) {
+    if (n.kind == NodeKind::DecltypeExpr && decltype_is_type_dependent(n, &st)) {
+        return true;
+    }
+    if (n.kind == NodeKind::NameRef && n.resolved_decl
+        && n.resolved_decl->ast_node) {
+        const Node& an = *n.resolved_decl->ast_node;
+        if ((an.kind == NodeKind::VarDecl || an.kind == NodeKind::ParamDecl
+             || an.kind == NodeKind::FieldDecl)
+            && !an.children.empty() && an.children[0]
+            && tree_has_dependent_name_ref(*an.children[0])) {
+            return true;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && concept_arg_is_dependent(*c, st)) return true;
+    }
+    return false;
+}
 }  // namespace
 
 NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st) {
-    if (!is_concept_id_expression(arg) || tree_has_dependent_name_ref(arg)) {
+    if (!is_concept_id_expression(arg) || tree_has_dependent_name_ref(arg)
+        || concept_arg_is_dependent(arg, st)) {
         return nullptr;
     }
     bool value = false;

@@ -1,0 +1,10 @@
+// a concept-id argument over a TYPE-dependent operand stays as written
+// in the pattern — `Addable<decltype(x)>` for a parameter `T x` names no
+// template parameter, yet decltype(x) is T. Only the instance folds it
+// (`pick<true>` for f<int>); folding it in the pattern decided the
+// concept for T itself and handed that one answer to every instance.
+template<class T> concept Addable = requires(T a, T b) { a + b; };
+template<bool B> int pick() { return B ? 1 : 0; }
+template<class T> int f(T x) { return pick<Addable<decltype(x)>>(); }
+template<class T> int g() { T v{}; return pick<!Addable<decltype(v)>>(); }
+int main() { return f(1) + g<int>(); }
