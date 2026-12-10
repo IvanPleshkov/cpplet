@@ -1,0 +1,78 @@
+// #3030: the comparator and projection forms of the ranges:: sorting
+// CPOs (sort, stable_sort, partial_sort, nth_element, is_sorted), next
+// to the forms they collide with on arity (iterator pairs, raw arrays).
+#include <algorithm>
+#include <functional>
+#include <string>
+#include <vector>
+struct P { int v; std::string name; };
+struct ByV { int operator()(const P& p) const { return p.v; } };
+static bool greater_int(int a, int b) { return a > b; }
+int main() {
+    // sort: comparator, comparator + projection, braced comparator
+    std::vector<int> v{3, 1, 2};
+    std::ranges::sort(v, [](int a, int b) { return a > b; });
+    if (!(v[0] == 3 && v[1] == 2 && v[2] == 1)) return 50;
+    std::ranges::sort(v);
+    if (!(v[0] == 1 && v[2] == 3)) return 51;
+    std::ranges::sort(v, std::ranges::greater{});
+    if (!(v[0] == 3 && v[2] == 1)) return 52;
+    std::ranges::sort(v, {}, [](int x) { return -x; });
+    if (!(v[0] == 3 && v[2] == 1)) return 53;
+    std::ranges::sort(v.begin(), v.end());
+    if (!(v[0] == 1 && v[2] == 3)) return 54;
+    std::ranges::sort(v.begin(), v.end(), std::greater<int>());
+    if (!(v[0] == 3 && v[2] == 1)) return 55;
+    std::ranges::sort(v.begin(), v.end(), {}, [](int x) { return x % 3; });
+    if (!(v[0] == 3 && v[1] == 1 && v[2] == 2)) return 56;
+    std::vector<P> ps{{2, "b"}, {1, "a"}, {3, "c"}};
+    std::ranges::sort(ps, std::ranges::less{}, ByV{});
+    if (!(ps[0].v == 1 && ps[2].v == 3)) return 57;
+    std::ranges::sort(ps, [](int a, int b) { return a > b; }, [](const P& p) { return p.v; });
+    if (!(ps[0].v == 3 && ps[2].v == 1)) return 58;
+    // raw arrays: pair form, comparator, function pointer
+    int arr[4] = {4, 2, 3, 1};
+    std::ranges::sort(arr, arr + 4);
+    if (!(arr[0] == 1 && arr[3] == 4)) return 59;
+    std::ranges::sort(arr, [](int a, int b) { return a > b; });
+    if (!(arr[0] == 4 && arr[3] == 1)) return 60;
+    std::ranges::sort(arr, arr + 4, std::ranges::less{});
+    if (!(arr[0] == 1 && arr[3] == 4)) return 61;
+    std::ranges::sort(arr, {}, [](int x) { return -x; });
+    if (!(arr[0] == 4 && arr[3] == 1)) return 62;
+    std::ranges::sort(v, greater_int);
+    if (!(v[0] == 3 && v[2] == 1)) return 63;
+    // stable_sort
+    std::vector<P> st{{1, "x"}, {0, "y"}, {1, "z"}, {0, "w"}};
+    std::ranges::stable_sort(st, {}, [](const P& p) { return p.v; });
+    if (!(st[0].name == "y" && st[1].name == "w" && st[2].name == "x" && st[3].name == "z")) return 64;
+    std::ranges::stable_sort(st, std::ranges::greater{}, ByV{});
+    if (!(st[0].name == "x" && st[1].name == "z" && st[2].name == "y")) return 65;
+    // partial_sort / nth_element
+    std::vector<int> w{5, 4, 3, 2, 1};
+    std::ranges::partial_sort(w, w.begin() + 2);
+    if (!(w[0] == 1 && w[1] == 2)) return 66;
+    std::ranges::partial_sort(w, w.begin() + 2, std::ranges::greater{});
+    if (!(w[0] == 5 && w[1] == 4)) return 67;
+    std::ranges::partial_sort(w.begin(), w.begin() + 1, w.end(), {}, [](int x) { return -x; });
+    if (w[0] != 5) return 68;
+    std::ranges::nth_element(w, w.begin() + 2);
+    if (w[2] != 3) return 69;
+    std::ranges::nth_element(w, w.begin(), std::ranges::greater{});
+    if (w[0] != 5) return 70;
+    std::ranges::nth_element(w, w.begin(), {}, [](int x) { return -x; });
+    if (w[0] != 5) return 71;
+    int a5[5] = {5, 4, 3, 2, 1};
+    std::ranges::partial_sort(a5, a5 + 2, a5 + 5);
+    if (!(a5[0] == 1 && a5[1] == 2)) return 72;
+    std::ranges::partial_sort(a5, a5 + 2, std::ranges::greater{});
+    if (!(a5[0] == 5 && a5[1] == 4)) return 73;
+    // is_sorted
+    std::vector<int> s3{1, 2, 3};
+    if (!std::ranges::is_sorted(s3)) return 74;
+    if (std::ranges::is_sorted(s3, std::ranges::greater{})) return 75;
+    if (!std::ranges::is_sorted(s3, {}, [](int x) { return x * 2; })) return 76;
+    if (!std::ranges::is_sorted(s3, [](const int& a, const int& b) noexcept { return a < b; })) return 77;
+    if (!std::ranges::is_sorted(s3.begin(), s3.end(), {}, [](int x) { return x; })) return 78;
+    return 42;
+}

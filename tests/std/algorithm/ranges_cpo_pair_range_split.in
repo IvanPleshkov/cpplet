@@ -1,0 +1,64 @@
+// #3030: `ranges::adjacent_find` and the predicate / comparator CPOs
+// over raw arrays, class iterators and other range kinds: the
+// iterator-pair forms take only a pair of one iterator type, the range
+// forms only a callable that is neither the range's own type nor an
+// object pointer.
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <list>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+struct MR {
+    std::vector<int> v{1, 2, 3, 4};
+    auto begin() { return v.begin(); }
+    auto end() { return v.end(); }
+};
+struct FR {
+    int a[3] = {5, 6, 7};
+    friend int* begin(FR& f) { return f.a; }
+    friend int* end(FR& f) { return f.a + 3; }
+};
+int main() {
+    // adjacent_find: the same split for its pair / range forms
+    int adj[4] = {1, 2, 2, 3};
+    if (std::ranges::adjacent_find(adj, [](int a, int b) { return a == b; }) != adj + 1) return 50;
+    if (std::ranges::adjacent_find(adj, adj + 4) != adj + 1) return 51;
+    std::vector<int> av{1, 3, 3};
+    if (std::ranges::adjacent_find(av.begin(), av.end()) != av.begin() + 1) return 52;
+    if (std::ranges::adjacent_find(av) != av.begin() + 1) return 53;
+    // other range kinds through the constrained forms
+    std::string str = "hello";
+    if (std::ranges::count_if(str, [](char c) { return c == 'l'; }) != 2) return 54;
+    std::string_view sv = "abc";
+    if (!std::ranges::any_of(sv, [](char c) { return c == 'b'; })) return 55;
+    std::array<int, 3> sa{3, 1, 2};
+    std::ranges::sort(sa, std::ranges::greater{});
+    if (sa[0] != 3 || sa[2] != 1) return 56;
+    if (std::ranges::min(sa, {}, [](int x) { return -x; }) != 3) return 57;
+    std::vector<int> sv2{5, 2, 8, 1};
+    std::span<int> sp(sv2.data(), sv2.size());
+    std::ranges::sort(sp);
+    if (sv2[0] != 1 || sv2[3] != 8) return 58;
+    std::ranges::sort(sp, std::ranges::greater{}, [](int x) { return x; });
+    if (sv2[0] != 8 || sv2[3] != 1) return 59;
+    std::list<int> li{1, 2, 3};
+    if (std::ranges::count_if(li, [](int x) { return x % 2 == 0; }) != 1) return 60;
+    if (!std::ranges::all_of(li.begin(), li.end(), [](int x) { return x > 0; })) return 61;
+    if (std::ranges::max(std::views::iota(1, 5)) != 4) return 62;
+    if (!std::ranges::is_sorted(std::views::iota(0, 4))) return 63;
+    // user ranges: member begin / end, hidden-friend begin / end
+    MR m;
+    if (std::ranges::count_if(m, [](int x) { return x % 2 == 0; }) != 2) return 64;
+    if (std::ranges::find_if(m, [](int x) { return x == 3; }) == m.end()) return 65;
+    std::ranges::sort(m, {}, [](int x) { return -x; });
+    if (m.v[0] != 4 || m.v[3] != 1) return 66;
+    FR f;
+    if (!std::ranges::any_of(f, [](int x) { return x == 6; })) return 67;
+    std::ranges::sort(f, [](int a, int b) { return a > b; });
+    if (f.a[0] != 7 || f.a[2] != 5) return 68;
+    return 42;
+}

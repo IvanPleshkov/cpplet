@@ -2004,7 +2004,80 @@ namespace ranges {
 // where the signature aligns. CPOs that take a range-as-single-arg
 // form (the C++20 `range` overload) need view-machinery and stay
 // `throw 0` until iterator/sentinel + range concepts land.
-//
+
+// A "range-ish" first argument for CPO overload splitting: the range
+// forms of min / max, adjacent_find and is_permutation ask for one.
+// Leading requires-clause position is a stylistic choice (trailing
+// works too since #569).
+template<class T> concept __cpo_rangeish =
+    requires(T&& t) { std::ranges::begin(t); std::ranges::end(t); };
+// The comparator / predicate / projection forms ([alg.sort],
+// [alg.min.max], [alg.all.of], [alg.find], #3030) collide on arity
+// with the iterator-pair forms too: `sort(r, comp, proj)` against
+// `sort(first, last, comp)`, and with a raw array `sort(arr, comp)`
+// against `sort(first, last)` — the array decays, so `!__cpo_rangeish`
+// on the first argument cannot tell them apart. So the iterator-pair
+// forms ask that the second argument be an iterator of the SAME type
+// as the first, which a comparator or predicate is not; and the range
+// forms ask that the callable slot hold neither the first argument's
+// own type nor an OBJECT pointer — exactly the second argument of a
+// pair whose first is a class iterator or a decayed array — so
+// `sort(first, last)` and `sort(arr, arr + n)` keep the pair form
+// while a function-pointer comparator still binds. The two conditions
+// leave every call one form, so the range forms ask nothing of the
+// range itself — as before, when they were unconstrained (a
+// `__cpo_rangeish<R>` there reads false for a class whose begin / end
+// are hidden friends taking it by non-const reference, and would lose
+// such ranges). Same-type is narrower than
+// [iterator.concept.sentinel]'s `sentinel_for<S, It>`, but it is
+// exactly what the bodies can take: every std:: form they delegate to
+// deduces ONE iterator type from both ends, so a pair with a distinct
+// sentinel type never compiled through them.
+template<class S, class It> concept __cpo_common_pair = is_same_v<S, It>;
+template<class F, class R> concept __cpo_fn_arg =
+    !is_same_v<F, remove_cvref_t<R>>
+    && !(is_pointer_v<F> && !is_function_v<remove_pointer_t<F>>);
+// A ranges:: algorithm tests and compares PROJECTED elements:
+// `invoke(pred, invoke(proj, e))`, `invoke(comp, invoke(proj, a),
+// invoke(proj, b))` ([algorithms.requirements]/16). These adaptors
+// turn a (Pred, Proj) / (Comp, Proj) pair into the plain predicate /
+// comparator the iterator-pair std:: forms take; `__cpo_pred` /
+// `__cpo_comp` hand the callable through unchanged for the identity
+// projection. They call the callables directly, as every std::
+// algorithm here does: `invoke` differs from a call only for a
+// member pointer, and member-pointer projections are #2008 / #780
+// (`std::invoke` has no member-pointer leg yet, and its
+// `invoke_result_t` return type is untyped for a function object —
+// #781 / #2009 — where the direct call is not).
+template<class Pred, class Proj>
+struct __cpo_projected_pred {
+    Pred pred;
+    Proj proj;
+    template<class A>
+    constexpr bool operator()(A&& a) const {
+        return pred(proj(static_cast<A&&>(a)));
+    }
+};
+template<class Comp, class Proj>
+struct __cpo_projected_comp {
+    Comp comp;
+    Proj proj;
+    template<class A, class B>
+    constexpr bool operator()(A&& a, B&& b) const {
+        return comp(proj(static_cast<A&&>(a)), proj(static_cast<B&&>(b)));
+    }
+};
+template<class Pred, class Proj>
+constexpr auto __cpo_pred(Pred& pred, Proj& proj) {
+    if constexpr (is_same_v<Proj, identity>) return pred;
+    else return __cpo_projected_pred<Pred, Proj>{pred, proj};
+}
+template<class Comp, class Proj>
+constexpr auto __cpo_comp(Comp& comp, Proj& proj) {
+    if constexpr (is_same_v<Proj, identity>) return comp;
+    else return __cpo_projected_comp<Comp, Proj>{comp, proj};
+}
+
 // https://en.cppreference.com/w/cpp/algorithm/ranges/find
 struct __find_fn {
     template<class It, class S, class T>
@@ -2017,23 +2090,29 @@ struct __find_fn {
     }
 };
 struct __find_if_fn {
-    template<class It, class S, class Pred>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::find_if(first, last, pred);
+    template<class It, class S, class Pred, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr It operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return std::find_if(first, last, __cpo_pred(pred, proj));
     }
-    template<class R, class Pred>
-    constexpr auto operator()(R&& r, Pred pred) const {
-        return std::find_if(std::ranges::begin(r), std::ranges::end(r), pred);
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return std::find_if(std::ranges::begin(r), std::ranges::end(r),
+                            __cpo_pred(pred, proj));
     }
 };
 struct __find_if_not_fn {
-    template<class It, class S, class Pred>
-    constexpr It operator()(It first, S last, Pred pred) const {
-        return std::find_if_not(first, last, pred);
+    template<class It, class S, class Pred, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr It operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return std::find_if_not(first, last, __cpo_pred(pred, proj));
     }
-    template<class R, class Pred>
-    constexpr auto operator()(R&& r, Pred pred) const {
-        return std::find_if_not(std::ranges::begin(r), std::ranges::end(r), pred);
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return std::find_if_not(std::ranges::begin(r), std::ranges::end(r),
+                                __cpo_pred(pred, proj));
     }
 };
 struct __find_last_fn {
@@ -2086,20 +2165,18 @@ struct __find_first_of_fn {
                                   pred);
     }
 };
-// A "range-ish" first argument for CPO overload splitting: the 2-arg
-// `(It, S)` and `(R&&, Pred)` forms collide on arity, so the pair
-// form excludes range arguments explicitly. Leading requires-clause
-// position is a stylistic choice (trailing works too since #569).
-template<class T> concept __cpo_rangeish =
-    requires(T&& t) { std::ranges::begin(t); std::ranges::end(t); };
+// Split as for the comparator forms below (see `__cpo_common_pair` /
+// `__cpo_fn_arg` above): `adjacent_find(arr, arr + N)` keeps the pair
+// form, and `adjacent_find(arr, pred)` — whose decayed `arr` is no
+// range — the range form.
 struct __adjacent_find_fn {
     template<class It, class S>
-        requires (!__cpo_rangeish<It>)
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last) const {
         return std::adjacent_find(first, last);
     }
     template<class It, class S, class Pred>
-        requires (!__cpo_rangeish<It>)
+        requires __cpo_common_pair<S, It>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::adjacent_find(first, last, pred);
     }
@@ -2108,50 +2185,111 @@ struct __adjacent_find_fn {
     constexpr auto operator()(R&& r) const {
         return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r));
     }
-    // `(!is_pointer_v<Pred>)` disambiguates against the (It, S)
-    // pair form for `adjacent_find(arr, arr + N)`: a raw array IS
-    // range-ish, so without it both overloads stayed viable and the
-    // pointer landed in the predicate slot.
     template<class R, class Pred>
-        requires (__cpo_rangeish<R> && !is_pointer_v<Pred>)
+        requires (__cpo_rangeish<R> && __cpo_fn_arg<Pred, R>)
     constexpr auto operator()(R&& r, Pred pred) const {
         return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r), pred);
     }
 };
+// The sorting CPOs ([alg.sort], [alg.nth.element]): the comparator
+// forms default `Comp` so a braced `{}` comparator (`sort(r, {},
+// proj)`) falls back to `ranges::less`; the one-range / iterator-pair
+// forms without a comparator stay separate so they keep calling the
+// plain `<` std:: form. Still open: every form returns `void`, where
+// [alg.sort] returns the `last` iterator (`borrowed_iterator_t<R>` for
+// the range forms).
 struct __sort_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last) const {
         std::sort(first, last);
+    }
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr void operator()(It first, S last, Comp comp, Proj proj = {}) const {
+        std::sort(first, last, __cpo_comp(comp, proj));
     }
     template<class R>
     constexpr void operator()(R&& r) const {
         std::sort(std::ranges::begin(r), std::ranges::end(r));
     }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr void operator()(R&& r, Comp comp, Proj proj = {}) const {
+        std::sort(std::ranges::begin(r), std::ranges::end(r), __cpo_comp(comp, proj));
+    }
 };
 struct __stable_sort_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, S last) const {
         std::stable_sort(first, last);
+    }
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr void operator()(It first, S last, Comp comp, Proj proj = {}) const {
+        std::stable_sort(first, last, __cpo_comp(comp, proj));
     }
     template<class R>
     constexpr void operator()(R&& r) const {
         std::stable_sort(std::ranges::begin(r), std::ranges::end(r));
     }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr void operator()(R&& r, Comp comp, Proj proj = {}) const {
+        std::stable_sort(std::ranges::begin(r), std::ranges::end(r),
+                         __cpo_comp(comp, proj));
+    }
 };
+// `partial_sort(r, middle, …)` / `nth_element(r, nth, …)` take the
+// range first and an iterator into it second; the iterator-pair forms
+// take three iterators, split as for `sort` above: a raw array decays
+// into the pair form too, so the pair form asks for a `last` of the
+// iterator's own type (`partial_sort(arr, arr + 2, comp)`) and
+// `__cpo_fn_arg` keeps `partial_sort(arr, arr + 2, arr + 5)` out of
+// the comparator form.
 struct __partial_sort_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, It middle, S last) const {
         std::partial_sort(first, middle, last);
+    }
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr void operator()(It first, It middle, S last, Comp comp, Proj proj = {}) const {
+        std::partial_sort(first, middle, last, __cpo_comp(comp, proj));
+    }
+    template<class R, class It>
+    constexpr void operator()(R&& r, It middle) const {
+        std::partial_sort(std::ranges::begin(r), middle, std::ranges::end(r));
+    }
+    template<class R, class It, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr void operator()(R&& r, It middle, Comp comp, Proj proj = {}) const {
+        std::partial_sort(std::ranges::begin(r), middle, std::ranges::end(r),
+                          __cpo_comp(comp, proj));
     }
 };
 struct __is_sorted_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr bool operator()(It first, S last) const {
         return std::is_sorted(first, last);
+    }
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr bool operator()(It first, S last, Comp comp, Proj proj = {}) const {
+        return std::is_sorted(first, last, __cpo_comp(comp, proj));
     }
     template<class R>
     constexpr bool operator()(R&& r) const {
         return std::is_sorted(std::ranges::begin(r), std::ranges::end(r));
+    }
+    template<class R, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr bool operator()(R&& r, Comp comp, Proj proj = {}) const {
+        return std::is_sorted(std::ranges::begin(r), std::ranges::end(r),
+                              __cpo_comp(comp, proj));
     }
 };
 struct __is_sorted_until_fn {
@@ -2162,8 +2300,24 @@ struct __is_sorted_until_fn {
 };
 struct __nth_element_fn {
     template<class It, class S>
+        requires __cpo_common_pair<S, It>
     constexpr void operator()(It first, It nth, S last) const {
         std::nth_element(first, nth, last);
+    }
+    template<class It, class S, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr void operator()(It first, It nth, S last, Comp comp, Proj proj = {}) const {
+        std::nth_element(first, nth, last, __cpo_comp(comp, proj));
+    }
+    template<class R, class It>
+    constexpr void operator()(R&& r, It nth) const {
+        std::nth_element(std::ranges::begin(r), nth, std::ranges::end(r));
+    }
+    template<class R, class It, class Comp = ranges::less, class Proj = identity>
+        requires __cpo_fn_arg<Comp, R>
+    constexpr void operator()(R&& r, It nth, Comp comp, Proj proj = {}) const {
+        std::nth_element(std::ranges::begin(r), nth, std::ranges::end(r),
+                         __cpo_comp(comp, proj));
     }
 };
 struct __for_each_fn {
@@ -2237,13 +2391,16 @@ struct __count_fn {
     }
 };
 struct __count_if_fn {
-    template<class It, class S, class Pred>
-    constexpr auto operator()(It first, S last, Pred pred) const {
-        return std::count_if(first, last, pred);
+    template<class It, class S, class Pred, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr auto operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return std::count_if(first, last, __cpo_pred(pred, proj));
     }
-    template<class R, class Pred>
-    constexpr auto operator()(R&& r, Pred pred) const {
-        return std::count_if(std::ranges::begin(r), std::ranges::end(r), pred);
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr auto operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return std::count_if(std::ranges::begin(r), std::ranges::end(r),
+                             __cpo_pred(pred, proj));
     }
 };
 struct __fill_fn {
@@ -2289,7 +2446,11 @@ struct __generate_n_fn {
 // range-ish / pointer second argument so `min(s1, s2)` over two
 // strings and `min(arr, arr + n)` cannot mistake the second range
 // for a comparator (#495 — without these overloads the range call
-// had no viable candidate at all and lowered to Placeholder).
+// had no viable candidate at all and lowered to Placeholder). The
+// two-value comparator form also asks that the comparator take two
+// `T`s: `max(r, {}, proj)` deduces `T` from `r` alone (a braced `{}`
+// deduces nothing), and without the check it took the projection for
+// the comparator instead of reaching the range form (#3030).
 //
 // The `initializer_list` overloads must stay: a braced-init-list
 // argument only ever deduces against an `initializer_list<T>`
@@ -2300,28 +2461,34 @@ struct __min_fn {
         return std::min(a, b);
     }
     template<class T, class Compare>
-        requires (!__cpo_rangeish<Compare> && !is_pointer_v<Compare>)
+        requires (!__cpo_rangeish<Compare> && !is_pointer_v<Compare>
+                  && invocable<Compare&, const T&, const T&>)
     constexpr const T& operator()(const T& a, const T& b, Compare comp) const {
         return std::min(a, b, comp);
+    }
+    template<class T, class Compare = ranges::less, class Proj = identity>
+    constexpr const T& operator()(const T& a, const T& b, Compare comp, Proj proj) const {
+        return comp(proj(b), proj(a)) ? b : a;
     }
     template<class T>
     constexpr T operator()(initializer_list<T> il) const {
         return std::min(il);
     }
-    template<class T, class Compare>
-    constexpr T operator()(initializer_list<T> il, Compare comp) const {
-        return std::min(il, comp);
+    template<class T, class Compare = ranges::less, class Proj = identity>
+    constexpr T operator()(initializer_list<T> il, Compare comp, Proj proj = {}) const {
+        return std::min(il, __cpo_comp(comp, proj));
     }
     template<class R>
         requires __cpo_rangeish<R>
     constexpr range_value_t<R> operator()(R&& r) const {
         return *std::min_element(std::ranges::begin(r), std::ranges::end(r));
     }
-    template<class R, class Compare>
+    template<class R, class Compare = ranges::less, class Proj = identity>
         requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
                   && !is_pointer_v<Compare>)
-    constexpr range_value_t<R> operator()(R&& r, Compare comp) const {
-        return *std::min_element(std::ranges::begin(r), std::ranges::end(r), comp);
+    constexpr range_value_t<R> operator()(R&& r, Compare comp, Proj proj = {}) const {
+        return *std::min_element(std::ranges::begin(r), std::ranges::end(r),
+                                  __cpo_comp(comp, proj));
     }
 };
 struct __max_fn {
@@ -2330,28 +2497,34 @@ struct __max_fn {
         return std::max(a, b);
     }
     template<class T, class Compare>
-        requires (!__cpo_rangeish<Compare> && !is_pointer_v<Compare>)
+        requires (!__cpo_rangeish<Compare> && !is_pointer_v<Compare>
+                  && invocable<Compare&, const T&, const T&>)
     constexpr const T& operator()(const T& a, const T& b, Compare comp) const {
         return std::max(a, b, comp);
+    }
+    template<class T, class Compare = ranges::less, class Proj = identity>
+    constexpr const T& operator()(const T& a, const T& b, Compare comp, Proj proj) const {
+        return comp(proj(a), proj(b)) ? b : a;
     }
     template<class T>
     constexpr T operator()(initializer_list<T> il) const {
         return std::max(il);
     }
-    template<class T, class Compare>
-    constexpr T operator()(initializer_list<T> il, Compare comp) const {
-        return std::max(il, comp);
+    template<class T, class Compare = ranges::less, class Proj = identity>
+    constexpr T operator()(initializer_list<T> il, Compare comp, Proj proj = {}) const {
+        return std::max(il, __cpo_comp(comp, proj));
     }
     template<class R>
         requires __cpo_rangeish<R>
     constexpr range_value_t<R> operator()(R&& r) const {
         return *std::max_element(std::ranges::begin(r), std::ranges::end(r));
     }
-    template<class R, class Compare>
+    template<class R, class Compare = ranges::less, class Proj = identity>
         requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
                   && !is_pointer_v<Compare>)
-    constexpr range_value_t<R> operator()(R&& r, Compare comp) const {
-        return *std::max_element(std::ranges::begin(r), std::ranges::end(r), comp);
+    constexpr range_value_t<R> operator()(R&& r, Compare comp, Proj proj = {}) const {
+        return *std::max_element(std::ranges::begin(r), std::ranges::end(r),
+                                  __cpo_comp(comp, proj));
     }
 };
 struct __minmax_fn {
@@ -2421,33 +2594,42 @@ struct __equal_fn {
     }
 };
 struct __all_of_fn {
-    template<class It, class S, class Pred>
-    constexpr bool operator()(It first, S last, Pred pred) const {
-        return std::all_of(first, last, pred);
+    template<class It, class S, class Pred, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr bool operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return std::all_of(first, last, __cpo_pred(pred, proj));
     }
-    template<class R, class Pred>
-    constexpr bool operator()(R&& r, Pred pred) const {
-        return std::all_of(std::ranges::begin(r), std::ranges::end(r), pred);
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr bool operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return std::all_of(std::ranges::begin(r), std::ranges::end(r),
+                           __cpo_pred(pred, proj));
     }
 };
 struct __any_of_fn {
-    template<class It, class S, class Pred>
-    constexpr bool operator()(It first, S last, Pred pred) const {
-        return std::any_of(first, last, pred);
+    template<class It, class S, class Pred, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr bool operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return std::any_of(first, last, __cpo_pred(pred, proj));
     }
-    template<class R, class Pred>
-    constexpr bool operator()(R&& r, Pred pred) const {
-        return std::any_of(std::ranges::begin(r), std::ranges::end(r), pred);
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr bool operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return std::any_of(std::ranges::begin(r), std::ranges::end(r),
+                           __cpo_pred(pred, proj));
     }
 };
 struct __none_of_fn {
-    template<class It, class S, class Pred>
-    constexpr bool operator()(It first, S last, Pred pred) const {
-        return std::none_of(first, last, pred);
+    template<class It, class S, class Pred, class Proj = identity>
+        requires __cpo_common_pair<S, It>
+    constexpr bool operator()(It first, S last, Pred pred, Proj proj = {}) const {
+        return std::none_of(first, last, __cpo_pred(pred, proj));
     }
-    template<class R, class Pred>
-    constexpr bool operator()(R&& r, Pred pred) const {
-        return std::none_of(std::ranges::begin(r), std::ranges::end(r), pred);
+    template<class R, class Pred, class Proj = identity>
+        requires __cpo_fn_arg<Pred, R>
+    constexpr bool operator()(R&& r, Pred pred, Proj proj = {}) const {
+        return std::none_of(std::ranges::begin(r), std::ranges::end(r),
+                            __cpo_pred(pred, proj));
     }
 };
 struct __contains_fn {
