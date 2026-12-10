@@ -4286,8 +4286,15 @@ NodePtr synth_template_id(const Node& template_decl,
             args->children.push_back(deep_copy(*it->second));
         } else {
             // Substitute through the mapping in case the unnamed
-            // param's default references earlier named params.
-            SubstitutionPackMap empty_packs;
+            // param's default references earlier named params — and
+            // through the PACK mapping: a function template's default
+            // may follow its pack and read it ([temp.param]/14 allows
+            // a parameter after a function template's pack when it is
+            // deducible or defaulted). With an empty pack map
+            // `template <class... A, class = enable_if_t<(sizeof...(A)
+            // > 0)>>` kept a live `sizeof...(A)` in the key, the
+            // request had no identity, and the call / brace init lost
+            // its only candidate.
             // w118 r4 (#2136) — a FUNCTION template's unnamed default
             // takes the ONE substituted-default rule its NAMED twin
             // takes in `deduce_template_args` (deduce.h
@@ -4300,11 +4307,11 @@ NodePtr synth_template_id(const Node& template_decl,
             if (tmpl_name_node && (wrapped.kind == NodeKind::FuncDef
                                    || wrapped.kind == NodeKind::FuncDecl)) {
                 sub_tree = substitute_template_param_default(
-                    *unnamed_default, template_decl, mapping, empty_packs,
+                    *unnamed_default, template_decl, mapping, pack_mapping,
                     st);
             } else {
                 SubstitutionResult sub =
-                    substitute(*unnamed_default, mapping, empty_packs, st.target_info());
+                    substitute(*unnamed_default, mapping, pack_mapping, st.target_info());
                 if (sub.ok) sub_tree = std::move(sub.tree);
             }
             if (!sub_tree) return nullptr;

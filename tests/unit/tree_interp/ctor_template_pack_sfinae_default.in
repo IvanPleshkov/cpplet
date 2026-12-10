@@ -1,0 +1,56 @@
+// An unnamed defaulted template parameter that FOLLOWS a function
+// template's pack and reads it (`template <class... A, class =
+// enable_if_t<(sizeof...(A) > 0)>>`, `class = decltype(T(dv<A>()...))`)
+// is substituted through the deduced pack: the constructor template is
+// a candidate for brace and paren init, and the free function is called.
+template <bool B, class T = void> struct EI {};
+template <class T> struct EI<true, T> { using type = T; };
+template <class T> T&& dv();
+
+template <class... A, class = typename EI<(sizeof...(A) > 0)>::type>
+int sum(A... a) { return (a + ...); }
+
+// The default decides which template survives.
+template <class... A, class = typename EI<(sizeof...(A) == 2)>::type>
+int pick(A...) { return 2; }
+template <class... A, class = typename EI<(sizeof...(A) != 2)>::type, class = void>
+int pick(A...) { return 7; }
+
+struct R {
+  int v;
+  template <class... A, class = typename EI<(sizeof...(A) > 0)>::type>
+  R(A... a) : v((a + ...)) {}
+};
+struct S { R r; int k; };
+
+struct NoDef { int v; NoDef(int x) : v(x) {} };
+template <class T> struct SW {
+  T t;
+  template <class... A, class = decltype(T(dv<A>()...))>
+  SW(A&&... a) : t(static_cast<A&&>(a)...) {}
+};
+struct N2 { SW<NoDef> w; int k; };
+
+// A named parameter after the pack, for comparison.
+template <class... A, class N = typename EI<(sizeof...(A) > 1), int>::type>
+N named(A... a) { return (a + ...); }
+
+int main() {
+  if (sum(1, 2) != 3) return 50;
+  if (sum(1, 2, 3) != 6) return 51;
+  if (pick(1, 2) != 2) return 52;
+  if (pick(1) != 7) return 53;
+  if (pick(1, 2, 3) != 7) return 54;
+  R r1(1, 2);
+  if (r1.v != 3) return 55;
+  R r2{4, 5, 6};
+  if (r2.v != 15) return 56;
+  S s{R(1, 2), 4};
+  if (s.r.v + s.k != 7) return 57;
+  SW<NoDef> w(10);
+  if (w.t.v != 10) return 58;
+  N2 b{SW<NoDef>(11), 1};
+  if (b.w.t.v + b.k != 12) return 59;
+  if (named(20, 22) != 42) return 60;
+  return 42;
+}
