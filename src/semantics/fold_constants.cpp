@@ -768,15 +768,82 @@ FoldedValue fold_enumerator(const target::TargetInfo& ti, const Declaration& ed,
     return int_of(ti, narrow_to_builtin(ti, v.int_val, *ut), promoted_ity(ti, *pt));
 }
 
+// #3011 — the Declaration a constant's NAME denotes: its pin, or the pin
+// of a qualified name's last component, or — for a qualified name whose
+// trailing components are UNPINNED — the member the rest of the name
+// names inside the class its last pinned component denotes (nested
+// classes by name, then the one member of the leaf's name). A
+// substitution leaves exactly that shape: `B::value` in
+// `template<class B> struct S { static constexpr int v =
+// cond<B::value>::v; };` becomes `G::value` for `S<G>`, the head pinned
+// through the argument `G` and the member never looked up (it was
+// dependent), so every read below answered "no value" and the
+// variable-template fold's specialisation pick kept the PRIMARY `cond`
+// for `cond<G::value>` ([temp.class.spec.match]/1-2 select by the
+// argument's VALUE). Only classes that are not templates and are not
+// nested in one: a member of a template's pattern is not the member of
+// the specialisation the read means.
+const Declaration* plain_class_member(const Declaration* cls,
+                                      std::string_view name) {
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template
+        || !cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl
+        || !cls->introduced_scope
+        || cls->introduced_scope->kind != ScopeKind::Class) {
+        return nullptr;
+    }
+    for (const Scope* s = cls->owning_scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams) return nullptr;
+    }
+    const auto* hit = cls->introduced_scope->find_direct(name);
+    if (!hit || hit->size() != 1 || !hit->front()) return nullptr;
+    return hit->front();
+}
+const Declaration* constant_name_decl(const Node& name) {
+    const Declaration* d = name.resolved_decl;
+    if (d || name.children.empty() || !name.children.back()) return d;
+    const Node& leaf = *name.children.back();
+    if (leaf.resolved_decl || name.kind != NodeKind::QualifiedName) {
+        return leaf.resolved_decl;
+    }
+    // The last pinned component, every component after it a plain
+    // unpinned, non-dependent name.
+    std::size_t j = name.children.size() - 1;
+    while (j > 0) {
+        const Node* c = name.children[j].get();
+        if (!c || c->kind != NodeKind::NameRef || c->is_dependent
+            || c->resolved_decl) {
+            return nullptr;
+        }
+        --j;
+        const Node* prev = name.children[j].get();
+        if (prev && prev->kind == NodeKind::NameRef && prev->resolved_decl
+            && !prev->is_dependent) {
+            break;
+        }
+    }
+    const Node* head = name.children[j].get();
+    if (j + 1 >= name.children.size() || !head
+        || head->kind != NodeKind::NameRef || !head->resolved_decl) {
+        return nullptr;
+    }
+    const Declaration* cur = head->resolved_decl;
+    for (std::size_t k = j + 1; cur && k < name.children.size(); ++k) {
+        cur = plain_class_member(cur, name.children[k]->text);
+    }
+    if (!cur
+        || (cur->kind != DeclKind::Variable
+            && cur->kind != DeclKind::Enumerator)) {
+        return nullptr;
+    }
+    return cur;
+}
+
 // The Declaration behind a name that denotes an ENUMERATOR, or null.
 // Mirrors `integral_object_type`'s two-step pin lookup: a NameRef
 // carries the pin itself, a QualifiedName (`E::k`, `Box<int>::E::k`)
 // carries it on its last component.
 const Declaration* enumerator_decl(const Node& name) {
-    const Declaration* d = name.resolved_decl;
-    if (!d && !name.children.empty() && name.children.back()) {
-        d = name.children.back()->resolved_decl;
-    }
+    const Declaration* d = constant_name_decl(name);
     if (!d || d->kind != DeclKind::Enumerator) return nullptr;
     return d;
 }
@@ -787,10 +854,7 @@ const Declaration* enumerator_decl(const Node& name) {
 // names the OBJECT, not its value, so only a BuiltinType shape may be
 // replaced by a literal (#1186).
 const Node* integral_object_type(const Node& name) {
-    const Declaration* d = name.resolved_decl;
-    if (!d && !name.children.empty() && name.children.back()) {
-        d = name.children.back()->resolved_decl;
-    }
+    const Declaration* d = constant_name_decl(name);
     if (!d || d->kind != DeclKind::Variable) return nullptr;
     const Node* var = d->ast_node;
     if (!var || var->kind != NodeKind::VarDecl || var->children.empty()) {
@@ -3656,10 +3720,7 @@ bool builtin_value_operand(const Node& expr, int depth = 0) {
 // makes `const int c = 10;` a usable constant expression too, and the
 // top-level-QualifiedType test keeps pointers and references out.
 const Node* constant_var_initializer(const Node& name) {
-    const Declaration* d = name.resolved_decl;
-    if (!d && !name.children.empty() && name.children.back()) {
-        d = name.children.back()->resolved_decl;
-    }
+    const Declaration* d = constant_name_decl(name);
     if (!d || d->kind != DeclKind::Variable) return nullptr;
     const Node* var = d->ast_node;
     if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3) {

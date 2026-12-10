@@ -1,0 +1,33 @@
+// #3011 — a non-type argument that substitution spells as a member of a
+// plain class (`B::value` with B = G) selects the specialisation its VALUE
+// matches: `cond<B::value>::v` reads `cond<false>`, not the primary.
+// Static members, an unnamed enumerator, a nested class, a variable
+// template and an alias template (checked against g++).
+template<bool B> struct cond { static constexpr int v = 1; };
+template<> struct cond<false> { static constexpr int v = 0; };
+template<int N> struct pick { static constexpr int v = 10; };
+template<> struct pick<3> { static constexpr int v = 13; };
+template<> struct pick<7> { static constexpr int v = 17; };
+struct G { static constexpr bool value = false; };
+struct H { static constexpr bool value = true; };
+struct K { enum { k = 3 }; static constexpr int n = 7; };
+struct O { struct I { static constexpr bool value = false; }; };
+template<class B> struct S { static constexpr int v = cond<B::value>::v; };
+template<class B> struct P { static constexpr int v = pick<B::k>::v; };
+template<class B> struct Q { static constexpr int v = pick<B::n>::v; };
+template<class B> struct R { static constexpr int v = cond<B::I::value>::v; };
+template<class B> constexpr int vt = cond<B::value>::v;
+template<class B> using A = cond<B::value>;
+int main() {
+    if (S<G>::v != 0) return 50;
+    if (S<H>::v != 1) return 51;
+    if (P<K>::v != 13) return 52;
+    if (Q<K>::v != 17) return 53;
+    if (R<O>::v != 0) return 54;
+    if (vt<G> != 0) return 55;
+    if (vt<H> != 1) return 56;
+    if (A<G>::v != 0) return 57;
+    int x = S<G>::v;
+    if (x != 0) return 58;
+    return 42;
+}
