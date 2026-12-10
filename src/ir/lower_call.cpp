@@ -684,6 +684,16 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     cls, ctor, *args_holder, arg_irs[0].get(), n,
                     /*allow_explicit=*/true);
             }
+            // wave-d10 — and its #1944 leg: a better-matching constructor
+            // TEMPLATE beats the crowned concrete one ([over.match.best]
+            // /2.1 before /2.4) — `::new (p) C(ch)` beside `template<class
+            // T> C(T)` and `C(int)`.
+            if (ok && ctor && args_holder
+                && (args_holder->kind == NodeKind::ArgList
+                    || args_holder->kind == NodeKind::InitList)) {
+                ctor = prefer_better_ctor_template_for_args(
+                    cls, ctor, arg_types, arg_asts, arg_irs, *args_holder, n);
+            }
             // #1106 (route 2) / #1102 — a DECLARED-ONLY ctor (defined in
             // another TU, or never) picked for `::new (p) T(args)`: the
             // mode-4 call would reach `start_new_ctor` with a body-less
@@ -1512,6 +1522,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 ctor = prefer_same_class_ctor_template(
                     cls, ctor, *args_holder, arg_irs[0].get(), n,
                     /*allow_explicit=*/true);
+            }
+            // wave-d10 — see the placement twin above (`new C(ch)`).
+            if (ok && ctor) {
+                ctor = prefer_better_ctor_template_for_args(
+                    cls, ctor, arg_types, arg_asts, arg_irs, *args_holder, n);
             }
             // #1106 (route 2) / #1102 — see the placement twin above.
             if (ok && callable_select::ctor_is_declared_only(ctor)) {

@@ -1849,6 +1849,29 @@ Function* Lowerer::pick_constructor(Class* cls,
         kinds.size() == arg_types.size() ? &kinds : nullptr);
 }
 
+// wave-d10 — contract in lower_internal.h.
+Function* Lowerer::prefer_better_ctor_template_for_args(
+        Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
+        const std::vector<const Node*>& arg_asts,
+        const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
+        const Node& loc_src) {
+    if (!crowned || arg_asts.size() != arg_types.size()
+        || arg_irs.size() != arg_types.size()) {
+        return crowned;
+    }
+    std::vector<const Node*> veto_args;
+    std::vector<const IrNode*> veto_irs;
+    for (std::size_t k = 0; k < arg_asts.size(); ++k) {
+        const Node* a = arg_asts[k];
+        veto_args.push_back(a && a->kind != NodeKind::InitList ? a : nullptr);
+        veto_irs.push_back(arg_irs[k].get());
+    }
+    const SemanticBindingVeto veto = binding_veto(veto_args, veto_irs);
+    return prefer_better_ctor_template(cls, crowned, arg_types,
+                                       /*arg_is_null=*/nullptr, args_holder,
+                                       loc_src, /*allow_explicit=*/true, &veto);
+}
+
 Function* Lowerer::pick_constructor_via_conversion(
         Class* cls, const std::vector<TypePtr>& arg_types,
         const std::vector<const Node*>* arg_asts) {
@@ -4331,6 +4354,45 @@ Function* Lowerer::prefer_self_ctor_template(Class* cls, Function* crowned,
     return tf;
 }
 
+// wave-d10 — [temp.deduct]/8 for a constructor template, the check
+// `rank_template_candidate` makes of every function template: a
+// NON-type template parameter whose substituted TYPE is provably
+// ill-formed (`template<class T, enable_if_t<is_same_v<T, int>, int> =
+// 0> A(T)` for `T = char`) or a function parameter whose substituted
+// type is (`enable_if_t<P<T>>* = nullptr`) is a substitution failure:
+// not a candidate. The one oracle, one-sided (`signature_type_prunes`
+// through `function_template_signature_prunes`, which reads a
+// constructor's template parameters but not its parameter list, and
+// `type_provably_ill_formed_under`).
+static bool ctor_template_signature_prunes(const Node& member,
+                                           const SubstitutionMap& mapping,
+                                           const SubstitutionPackMap& packs,
+                                           SymbolTable& st,
+                                           const Scope* scope) {
+    if (function_template_signature_prunes(member, mapping, packs, st,
+                                           scope)) {
+        return true;
+    }
+    const Node* ctor = nullptr;
+    if (!callable_select::member_is_ctor_template(member, &ctor) || !ctor) {
+        return false;
+    }
+    for (const auto& part : ctor->children) {
+        if (!part || part->kind != NodeKind::ParamList) continue;
+        for (const auto& pd : part->children) {
+            if (!pd || pd->kind != NodeKind::ParamDecl || pd->children.empty()
+                || !pd->children[0]) {
+                continue;
+            }
+            if (type_provably_ill_formed_under(*pd->children[0], mapping,
+                                               packs, st, scope)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Member-template ctor instantiation fallback. Walks the class
 // body for `template<class U…> Cls(…params…)` ctors, deduces the
 // template args from the call's arg expressions, and triggers
@@ -4779,6 +4841,10 @@ Function* Lowerer::try_instantiate_own_ctor_template(
                                          st_, enclosing_scope)) {
             return nullptr;
         }
+        if (ctor_template_signature_prunes(member, mapping, pack_mapping,
+                                           st_, enclosing_scope)) {
+            return nullptr;
+        }
         return instantiate_member_template_late(member, mapping, pack_mapping,
                                                 cls, outer_inst, loc_src);
     };
@@ -5085,6 +5151,10 @@ Function* Lowerer::try_instantiate_own_ctor_template(
         if (!constraint_satisfied(*member, m, pm)) continue;
         if (used_template_default_prunes(*member, m, pm, st_,
                                          enclosing_scope)) {
+            continue;
+        }
+        if (ctor_template_signature_prunes(*member, m, pm, st_,
+                                           enclosing_scope)) {
             continue;
         }
         // #2067 round 2 — the viability step `instantiate_member` takes,
@@ -5636,6 +5706,52 @@ Function* Lowerer::prefer_better_ctor_template(
             }
         }
         return tf;
+    }
+    // wave-d10 — every position ARITHMETIC on both sides (the argument
+    // and each constructor's parameter, through one reference): the
+    // [over.ics.rank]/4 rank decides ([over.match.best]/2.1), exact >
+    // promotion > conversion, asked of the ONE rule the scorer's
+    // arithmetic tiers read (`second_standard_conversion_rank`). The
+    // band margin below reads exact (65) against a promotion (63) as a
+    // scorer nuance, so `template<class T> C(T)` (T = `char`, exact)
+    // lost to `C(int)` (a promotion) for a `char` argument and the
+    // non-template ran. The template wins when it is no worse at every
+    // position and better at one; equal ranks are the non-template's
+    // ([over.match.best]/2.4).
+    if (tf_sum >= 0) {
+        bool all_arith = !arg_types.empty();
+        bool better = false, worse = false;
+        auto arith = [](const TypePtr& t) {
+            return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
+                         || t->kind == TypeKind::Bool);
+        };
+        auto param_at = [](const Function& f, std::size_t i) {
+            TypePtr pt = i + 1 < f.params.size() && f.params[i + 1]
+                ? f.params[i + 1]->type : TypePtr{};
+            if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+            return pt;
+        };
+        for (std::size_t i = 0; i < arg_types.size() && all_arith; ++i) {
+            TypePtr at = arg_types[i];
+            if (at && at->kind == TypeKind::Reference) at = at->pointee;
+            const TypePtr cp = param_at(*crowned, i);
+            const TypePtr tp = param_at(*tf, i);
+            if (!arith(at) || !arith(cp) || !arith(tp)) {
+                all_arith = false;
+                break;
+            }
+            const int rc = callable_select::second_standard_conversion_rank(
+                module_->target.info, at, cp);
+            const int rt = callable_select::second_standard_conversion_rank(
+                module_->target.info, at, tp);
+            if (rc <= 0 || rt <= 0) {
+                all_arith = false;
+                break;
+            }
+            if (rt > rc) better = true;
+            if (rt < rc) worse = true;
+        }
+        if (all_arith) return better && !worse ? tf : crowned;
     }
     // A BETTER conversion sequence, not a scorer nuance: the template
     // must win by a whole rank band (an exact / promotion binding

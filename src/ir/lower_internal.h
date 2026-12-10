@@ -2296,6 +2296,16 @@ private:
                                const std::vector<const Node*>& arg_asts,
                                const std::vector<IrNodePtr>& arg_irs,
                                bool* ambiguous = nullptr);
+    // wave-d10 — the #1944 leg (`prefer_better_ctor_template`) for a
+    // route that picked through the four-argument `pick_constructor`
+    // above, with the same [dcl.init.ref]/5 veto: `new C(ch)` and
+    // `::new (p) C(ch)` beside `template<class T> C(T)` and `C(int)`.
+    // `args_holder` is the ArgList / InitList the arguments came from.
+    Function* prefer_better_ctor_template_for_args(
+        Class* cls, Function* crowned, const std::vector<TypePtr>& arg_types,
+        const std::vector<const Node*>& arg_asts,
+        const std::vector<IrNodePtr>& arg_irs, const Node& args_holder,
+        const Node& loc_src);
     static std::vector<std::size_t> brace_elem_counts(
         const std::vector<const Node*>& arg_asts);
 

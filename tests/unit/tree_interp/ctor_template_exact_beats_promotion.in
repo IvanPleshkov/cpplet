@@ -1,0 +1,142 @@
+// wave-d10 F6 — [over.match.best]/2.1 before /2.4 for constructors: a
+// constructor TEMPLATE whose conversion sequence is better (exact match)
+// beats a non-template one that needs a promotion or a conversion
+// (`template<class T> C(T)` with T = char against `C(int)` for a `char`),
+// on every construction route — direct, copy-, list-init, a functional
+// cast, `new`, `make_unique`, `emplace_back`, an argument, a return, a
+// mem-initializer, an aggregate member. Equal ranks keep the
+// non-template, and a template whose signature is a substitution failure
+// for the deduced arguments (`enable_if_t<…, int> = 0`, `enable_if_t<…>*
+// = nullptr`) is no candidate.
+#include <memory>
+#include <type_traits>
+#include <vector>
+
+struct C {
+    int a;
+    C(int) : a(1) {}
+    template <class T> C(T) : a(2) {}
+};
+struct D {
+    int a;
+    D(int x = 3) : a(x) {}
+    template <int N = 12> D(char) : a(N) {}
+};
+struct F {
+    int a;
+    F(long) : a(1) {}
+    template <class T> F(const T&) : a(2) {}
+};
+struct G {
+    int a;
+    G(double) : a(1) {}
+    template <class T> G(T) : a(2) {}
+};
+struct K {
+    int a;
+    K(char) : a(1) {}
+    template <class T> K(T) : a(2) {}
+};
+struct L {
+    int a;
+    L(int, char) : a(1) {}
+    template <class T> L(T, int) : a(2) {}
+};
+struct E {
+    int a;
+    E(int) : a(1) {}
+    template <class T> explicit E(T) : a(2) {}
+};
+struct A {
+    int a;
+    A(long) : a(1) {}
+    template <class T, std::enable_if_t<std::is_same_v<T, int>, int> = 0>
+    A(T) : a(2) {}
+};
+struct P {
+    int a;
+    P(int) : a(1) {}
+    template <class T>
+    P(T, std::enable_if_t<std::is_same_v<T, int>>* = nullptr) : a(2) {}
+};
+struct R {
+    int a;
+    R(double) : a(1) {}
+    template <class T, std::enable_if_t<std::is_floating_point_v<T>, int> = 0>
+    R(T) : a(2) {}
+};
+template <class U> struct W {
+    int a;
+    W(int) : a(1) {}
+    template <class T> W(T) : a(2) {}
+};
+int take(C c) { return c.a; }
+C ret(char ch) { return ch; }
+struct Holder { C m; Holder(char ch) : m(ch) {} };
+struct Agg { C m; };
+
+int main() {
+    char ch = 'x';
+    short sh = 1;
+    bool bo = true;
+    float fl = 1.0f;
+    C c1(ch);
+    if (c1.a != 2) return 50;
+    D d1(ch);
+    if (d1.a != 12) return 51;
+    C c2 = 'y';
+    if (c2.a != 2) return 52;
+    C c3{ch};
+    if (c3.a != 2) return 53;
+    C c4(sh);
+    if (c4.a != 2) return 54;
+    C c5(bo);
+    if (c5.a != 2) return 55;
+    if (C(ch).a != 2) return 56;
+    C* np = new C(ch);
+    if (np->a != 2) return 57;
+    delete np;
+    if (std::make_unique<C>(ch)->a != 2) return 58;
+    std::vector<C> vc;
+    vc.emplace_back(ch);
+    if (vc[0].a != 2) return 59;
+    if (take(ch) != 2) return 60;
+    if (ret(ch).a != 2) return 61;
+    Holder hd(ch);
+    if (hd.m.a != 2) return 62;
+    Agg ag{ch};
+    if (ag.m.a != 2) return 63;
+    F f1(3);                      // exact `const int&` against int -> long
+    if (f1.a != 2) return 64;
+    G g1(fl);                     // exact against float -> double promotion
+    if (g1.a != 2) return 65;
+    L l2(ch, 1);
+    if (l2.a != 2) return 66;
+    E e1(ch);
+    if (e1.a != 2) return 67;
+    if (W<int>(ch).a != 2) return 68;
+    if (R(fl).a != 2) return 69;
+    // the non-template keeps an equal rank and every non-candidate
+    C c6(3);
+    if (c6.a != 1) return 70;
+    D d2(5);
+    if (d2.a != 5) return 71;
+    K k1(ch);
+    if (k1.a != 1) return 72;
+    L l1(1, ch);
+    if (l1.a != 1) return 73;
+    E e2 = ch;                    // copy-init: the explicit template is out
+    if (e2.a != 1) return 74;
+    A a1(ch);
+    if (a1.a != 1) return 75;
+    A a2(3);
+    if (a2.a != 2) return 76;
+    P p1(ch);
+    if (p1.a != 1) return 77;
+    R r1(ch);
+    if (r1.a != 1) return 78;
+    G g2(2.0);
+    if (g2.a != 1) return 79;
+    if (W<int>(3).a != 1) return 80;
+    return 42;
+}
