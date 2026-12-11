@@ -1,0 +1,41 @@
+name: Playground
+
+# Builds web/ with Emscripten and publishes it to GitHub Pages. Needs
+# Settings > Pages > Source set to "GitHub Actions" once.
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'std/**', 'web/**', 'Makefile', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.5
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.5
+          echo "$RUNNER_TEMP/emsdk/upstream/emscripten" >> "$GITHUB_PATH"
+      - name: Build
+        run: web/build.sh
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build-web/dist
+      - id: deploy
+        uses: actions/deploy-pages@v4

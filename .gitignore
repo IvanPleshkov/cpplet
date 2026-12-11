@@ -1,5 +1,7 @@
 # Anchored: only the root object dir — tests/unit/build/ is a test kind.
 /build/
+# WebAssembly build and the playground site (web/build.sh).
+/build-web/
 *.o
 *.obj
 *.exe

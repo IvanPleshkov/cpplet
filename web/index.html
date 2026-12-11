@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cpplet playground</title>
+<meta name="description" content="cpplet, a C++ compiler written from scratch, running in your browser: run C++26 programs and look at the AST, template instantiations and IR.">
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#eef1f3, #0e1216); --text: light-dark(#1b2229, #dfe5ea);
+        --muted: light-dark(#56616c, #98a4b0); --link: light-dark(#0b6b63, #5cc8bc); }
+body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.55 system-ui, sans-serif; }
+header, main, footer { max-width: 1240px; margin: 0 auto; padding: 0 20px; }
+header { padding-top: 36px; padding-bottom: 20px; }
+h1 { margin: 0 0 6px; font: 600 30px/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: -.02em; }
+p { margin: 0; max-width: 68ch; color: var(--muted); text-wrap: pretty; }
+a { color: var(--link); }
+cpplet-playground { --cpplet-height: max(440px, calc(100vh - 300px)); min-height: 500px; }
+footer { padding-top: 18px; padding-bottom: 36px; font-size: 15px; }
+</style>
+<script type="module" src="playground.js"></script>
+</head>
+<body>
+<header>
+  <h1>cpplet</h1>
+  <p>A C++ compiler written from scratch, with its own standard library and no dependencies. Here it is compiled to WebAssembly: it parses, type-checks and interprets your program in this tab.</p>
+</header>
+<main><cpplet-playground></cpplet-playground></main>
+<footer>
+  <p>Programs that include <code>&lt;iostream&gt;</code> or containers take a few seconds, because the library headers are compiled from source on every run. <a href="https://github.com/IvanPleshkov/cpplet">Source on GitHub</a></p>
+</footer>
+</body>
+</html>
