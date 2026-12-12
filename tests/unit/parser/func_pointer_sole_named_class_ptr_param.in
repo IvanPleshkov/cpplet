@@ -1,0 +1,11 @@
+// #2822 — a function-pointer declarator whose only parameter is a named
+// pointer / reference to a bare-name class: each declarator must fold
+// with a ONE-parameter FunctionType (PointerType / ReferenceType `&` /
+// `&&` of N, named), not stay a `ParenExpr(BinaryOp(*, N, p))`.
+struct N { int v; };
+struct S { int get(N& p); };
+struct H { void (*d)(N* p); int k; };
+typedef int (*F1)(N* n);
+using F2 = int (*)(N& n);
+void use(int (*f)(N&& n));
+int (S::*mf)(N& p);

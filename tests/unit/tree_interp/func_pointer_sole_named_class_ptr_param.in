@@ -1,0 +1,79 @@
+// #2822 — a function-pointer declarator whose ONLY parameter is a NAMED
+// pointer / reference to a bare-name class type: `void (*d)(N* p)`.
+// With no comma to its right `N * p` folds as a product, so the
+// parameter group reached the declarator rules as
+// `ParenExpr(BinaryOp(*, N, p))`: the member / local / typedef
+// declarations never folded (the member silently vanished, the others
+// were undeclared) and the type / parameter forms built a ZERO-
+// parameter function type ("wrong number of arguments").
+struct N { int v; };
+
+int rd_ptr(N* p) { return p->v; }
+int rd_ref(N& r) { return r.v; }
+int rd_rref(N&& r) { return r.v + 1; }
+
+struct H {
+    int (*d)(N* p);        // member
+    int k = 7;             // the member after it must still exist
+};
+
+template <typename T>
+struct TH {
+    int (*d)(T* p);
+    int k = 9;
+};
+
+typedef int (*FP)(N* n);
+using FR = int (*)(N& n);
+int (*g)(N& n) = rd_ref;   // namespace scope
+
+int call_with(int (*f)(N* n), N* arg) { return f(arg); }
+int call_ref(int (*f)(N& n), N& arg) { return f(arg); }
+
+struct S {
+    int k;
+    int get(N* p) { return p->v + k; }
+    int get_ref(N& r) { return r.v * k; }
+};
+using MF = int (S::*)(N& r);
+
+int main() {
+    N n{40};
+
+    H h{rd_ptr};
+    if (h.d(&n) != 40) return 50;
+    if (h.k != 7) return 51;
+
+    TH<N> th{rd_ptr};
+    if (th.d(&n) != 40) return 52;
+    if (th.k != 9) return 53;
+
+    int (*f)(N* n) = rd_ptr;           // local
+    if (f(&n) != 40) return 54;
+
+    FP fp = rd_ptr;
+    if (fp(&n) != 40) return 55;
+
+    FR fr = rd_ref;
+    if (fr(n) != 40) return 56;
+
+    if (g(n) != 40) return 57;
+
+    if (call_with(rd_ptr, &n) != 40) return 58;
+    if (call_ref(rd_ref, n) != 40) return 59;
+
+    int (*rr)(N&& r) = rd_rref;        // `&&` stays an rvalue reference
+    if (rr(N{40}) != 41) return 60;
+
+    int (*arr[2])(N* p) = {rd_ptr, rd_ptr};
+    if (arr[1](&n) != 40) return 61;
+
+    int (S::*mf)(N* p) = &S::get;      // member function pointer
+    S s{2};
+    if ((s.*mf)(&n) != 42) return 62;
+
+    MF mr = &S::get_ref;
+    if ((s.*mr)(n) != 80) return 63;
+
+    return 42;
+}

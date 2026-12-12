@@ -251,7 +251,14 @@ public:
         PtrDeclarator declr;
         if (!match_ptr_declarator(*p.children[decl_at], &declr)) return {};
         const Node* params_pg = peek(p, i, 2);
-        if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
+        // #2822 — `void (*d)(N* p);`: a sole named pointer / reference
+        // parameter of a bare-name type reaches us lifted to
+        // `ParenExpr(BinaryOp(*, N, p))`. After the `(*d)` declarator
+        // that group is the parameter clause; `take_param_list_from`
+        // decodes exactly this shape (and nothing else a ParenExpr holds).
+        if (!params_pg
+            || (params_pg->kind != NodeKind::ParenGroup
+                && !is_vexing_param_paren_expr(params_pg))) return {};
 
         // Optional `noexcept` / `throw(...)` exception spec between
         // the params paren and the `= Init` / `;` terminator. The
@@ -696,7 +703,11 @@ public:
         if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
         if (!is_punct(star, PunctuatorId::Star)) return {};
         const Node* params_pg = peek(p, i, 2);
-        if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
+        // #2822 — `(S::*)(N* p)`: a sole named pointer / reference
+        // parameter of a bare-name type arrives as a vexing ParenExpr.
+        if (!params_pg
+            || (params_pg->kind != NodeKind::ParenGroup
+                && !is_vexing_param_paren_expr(params_pg))) return {};
         if (composer_ && !params_group_collapsed(*params_pg)) return {};
 
         auto fn_type = build_function_type(std::move(p.children[i]),
@@ -795,7 +806,13 @@ public:
         bool unary_form = false;
         if (!match_member_ptr_declarator(*declarator, &unary_form)) return {};
         const Node* params_pg = peek(p, i, 2);
-        if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
+        // #2822 — `int (S::*mf)(N* p) = …`: the vexing ParenExpr a sole
+        // named pointer / reference parameter folds into (see
+        // `func-pointer-decl`). The `(S::*mf)` declarator is no
+        // expression, so this cannot claim a call.
+        if (!params_pg
+            || (params_pg->kind != NodeKind::ParenGroup
+                && !is_vexing_param_paren_expr(params_pg))) return {};
 
         std::size_t k = index_alive_offset(p, i, 3);
         if (k == static_cast<std::size_t>(-1)) return {};

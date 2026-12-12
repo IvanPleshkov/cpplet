@@ -2188,6 +2188,17 @@ inline NodePtr take_param_list_from(Node& pg_node) {
             return pl;
         }
     }
+    // #2822 — a sole NAMED pointer / reference parameter whose type is a
+    // bare name, `int (*f)(N* n)` / `(N& n)` / `(N&& n)`: with no comma
+    // to its right `pointer-type` / `reference-type` cannot tell it from
+    // a product, so the group holds `BinaryOp(*|&|&&, N, n)` (raw, or
+    // lifted to a ParenExpr) — the #713 vexing-parse silhouette. The
+    // caller has already proved a function declarator, so decode it the
+    // way `func-param-rescue` does; falling through built a ZERO-
+    // parameter FunctionType (`wrong number of arguments`).
+    if (pg_node.children.size() == 1 && is_vexing_param_binop(only.get())) {
+        return make_vexing_param_list(*only);
+    }
     if (is_type_kind(only->kind)) {
         auto pd = fresh(NodeKind::ParamDecl, *only, *only);
         pd->children.push_back(std::move(only));
