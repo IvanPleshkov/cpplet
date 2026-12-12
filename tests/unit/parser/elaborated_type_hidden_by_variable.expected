@@ -1,0 +1,41 @@
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef h)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef W)
+        (IntegerLit 1))
+      (VarDecl
+        (PointerType
+          (NameRef W))
+        (NameRef p)
+        (NullPtrLit))
+      (ReturnStmt
+        (TernaryExpr
+          (NameRef p)
+          (IntegerLit 0)
+          (BinaryOp +
+            (NameRef W)
+            (IntegerLit 41))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 6))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (IntegerLit 7))
+      (ExprStmt
+        (BinaryOp *
+          (NameRef x)
+          (NameRef y)))
+      (ReturnStmt
+        (NameRef x)))))

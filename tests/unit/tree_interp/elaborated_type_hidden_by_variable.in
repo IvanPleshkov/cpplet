@@ -1,0 +1,55 @@
+// #1860 — an elaborated-type-specifier whose name a variable of the
+// same Block hides. The lookup of `struct W` ignores every non-type
+// name ([basic.lookup.elab]/1), so `struct W* p` declares a pointer to
+// the class even though `W` alone now names the `int`; it is never the
+// multiplication `W * p`.
+struct W { int v; };
+class K { public: int v; };
+union U { int i; long l; };
+
+int ptr_after_variable() {
+    int W = 1;
+    struct W* p = nullptr;            // a declaration, not `W * p = …`
+    struct W w{40};
+    p = &w;
+    return p->v + W;                  // 41
+}
+
+int keys_and_declarators() {
+    int K = 2, U = 3;
+    K += 0;
+    class K k{10};
+    class K* kp = &k;                 // `class` key
+    union U u{};
+    u.i = 20;
+    union U* up = &u;                 // `union` key
+    struct W a{1}, b{2};
+    int W = 4;
+    struct W* p1 = &a, *p2 = &b;      // two declarators after the variable
+    const struct W* cp = &a;          // cv before the key
+    struct W const* cq = &b;          // cv after the name
+    return kp->v + up->i + p1->v + p2->v + cp->v + cq->v + K + U + W;  // 10+20+1+2+1+2+2+3+4 = 45
+}
+
+int ref_after_variable() {
+    struct W w{7};
+    int W = 5;
+    struct W& r = w;                  // reference declarator
+    r.v += W;
+    return w.v;                       // 12
+}
+
+int mul_stays_mul() {
+    int x = 6, y = 7;
+    int z = x * y;                    // #533: still a multiplication
+    x * y;
+    return z;                         // 42
+}
+
+int main() {
+    if (ptr_after_variable() != 41) return 50;
+    if (keys_and_declarators() != 45) return 51;
+    if (ref_after_variable() != 12) return 52;
+    if (mul_stays_mul() != 42) return 53;
+    return 42;
+}

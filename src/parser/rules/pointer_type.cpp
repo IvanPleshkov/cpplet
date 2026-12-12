@@ -57,8 +57,22 @@ bool is_builtin_cast_head(const Node* pg) {
 //               type-shaped node, i.e. `n` sits in a declarator slot.
 // A name used in TYPE position (`T a;`) never matches either shape, so
 // a genuine `T * p, q;` declaration is untouched. #533.
+//
+// #1860 — a head that elaborated-type-spec folded out of `struct W` /
+// `class W` / `union W` (the class-key it leaves in `keyword_id`, #1825)
+// is a type whatever the Block declared before it: the lookup of an
+// elaborated-type-specifier ignores every non-type name
+// ([basic.lookup.elab]/1), so in `int W = 1; struct W* p = nullptr;`
+// the variable `W` cannot make `W * p` a multiplication.
 bool declared_as_variable_earlier(const Node& p, std::size_t i,
-                                  std::string_view n) {
+                                  const Node& head) {
+    if (head.kind == NodeKind::NameRef
+        && (head.keyword_id == KeywordId::Struct
+            || head.keyword_id == KeywordId::Class
+            || head.keyword_id == KeywordId::Union)) {
+        return false;
+    }
+    const std::string_view n = head.text;
     if (n.empty()) return false;
     const Node* prev_live = nullptr;
     bool in_typedef = false;
@@ -257,7 +271,7 @@ public:
                 }
             }
             if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block
-                && declared_as_variable_earlier(p, i, t->text)) return {};
+                && declared_as_variable_earlier(p, i, *t)) return {};
             if (i > 0) {
                 const Node* prev = peek(p, i, -1);
                 if (prev) {
@@ -340,7 +354,7 @@ public:
                 }
                 if (ok && t->kind == NodeKind::NameRef
                     && p.kind == NodeKind::Block
-                    && declared_as_variable_earlier(p, i, t->text)) ok = false;
+                    && declared_as_variable_earlier(p, i, *t)) ok = false;
                 if (ok && prev) {
                     if (is_expr_kind(prev->kind)) ok = false;
                     else if (prev->kind == NodeKind::TokenPunct
@@ -615,7 +629,7 @@ public:
         // failed parse. The sibling evidence is one-sided: it never
         // fires for a name that only ever appeared in type position.
         if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block
-            && declared_as_variable_earlier(p, i, t->text)) {
+            && declared_as_variable_earlier(p, i, *t)) {
             return {};
         }
 

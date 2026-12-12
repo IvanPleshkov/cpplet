@@ -1,0 +1,5 @@
+// #1860 — `struct W* p` after `int W` in the same Block is a declaration
+// of a pointer to class W ([basic.lookup.elab]/1 ignores the variable),
+// not the multiplication `W * p`.
+int h() { int W = 1; struct W* p = nullptr; return p ? 0 : W + 41; }
+int g() { int x = 6, y = 7; x * y; return x; }
