@@ -314,7 +314,12 @@ public:
         __fn_base<R, Args...>* t = p_; p_ = o.p_; o.p_ = t;
     }
     explicit operator bool() const noexcept { return p_ != nullptr; }
-    R operator()(Args... args) const { return p_->invoke(args...); }
+    // [func.wrap.func.inv]/2: an empty `function` throws
+    // `bad_function_call` instead of calling through a null target.
+    R operator()(Args... args) const {
+        if (!p_) throw bad_function_call();
+        return p_->invoke(args...);
+    }
     const type_info& target_type() const noexcept { throw 0; }
     template<class T> T* target() noexcept { throw 0; }
     template<class T> const T* target() const noexcept { throw 0; }

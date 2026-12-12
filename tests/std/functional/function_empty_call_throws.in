@@ -1,0 +1,65 @@
+// #1901 — [func.wrap.func.inv]/2: calling an EMPTY std::function throws
+// std::bad_function_call (derived from std::exception) instead of
+// calling through a null target; a non-empty one still calls.
+#include <exception>
+#include <functional>
+#include <utility>
+
+static int hits = 0;
+static void bump(int n) { hits += n; }
+
+int main() {
+    // A default-constructed function, non-void result.
+    {
+        std::function<int()> f;
+        bool caught = false;
+        try { f(); } catch (const std::bad_function_call&) { caught = true; }
+        if (!caught) return 50;                                        // 50
+    }
+    // void result, parameters, built from nullptr.
+    {
+        std::function<void(int, int)> g(nullptr);
+        bool caught = false;
+        try { g(1, 2); } catch (const std::bad_function_call&) { caught = true; }
+        if (!caught) return 51;                                        // 51
+    }
+    // Caught through the std::exception base.
+    {
+        std::function<int(int)> h;
+        bool caught = false;
+        try { h(3); } catch (const std::exception&) { caught = true; }
+        if (!caught) return 52;                                        // 52
+    }
+    // Emptied by assigning nullptr after holding a target.
+    {
+        std::function<void(int)> k = bump;
+        k(2);
+        if (hits != 2) return 53;                                      // 53
+        k = nullptr;
+        bool caught = false;
+        try { k(5); } catch (const std::bad_function_call&) { caught = true; }
+        if (!caught) return 54;                                        // 54
+        if (hits != 2) return 55;                                      // 55
+    }
+    // A moved-from function is left empty by this implementation's move
+    // constructor (the standard leaves it valid but unspecified, so only
+    // the target side is asserted); the target keeps working.
+    {
+        std::function<int(int)> src = [](int x) { return x * 2; };
+        std::function<int(int)> dst(std::move(src));
+        if (dst(21) != 42) return 56;                                  // 56
+    }
+    // The exception escapes the call and unwinds past later statements.
+    {
+        std::function<int()> e;
+        int reached = 0;
+        try {
+            int v = e();
+            reached = v + 1;
+        } catch (const std::bad_function_call&) {
+            reached = -1;
+        }
+        if (reached != -1) return 57;                                  // 57
+    }
+    return 42;
+}
