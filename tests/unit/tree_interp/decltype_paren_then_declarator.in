@@ -1,0 +1,38 @@
+// #1985 — the parens after `decltype` / `noexcept` / `sizeof` / `alignof`
+// are the operator's own operand, never a cast: `decltype(a)* p = &a;`
+// declares a pointer, and `noexcept(a) * a` multiplies a bool.
+void nf() noexcept {}
+int f(int x) { return x + 1; }
+struct S { int v; };
+
+int declarators() {
+    int a = 5;
+    decltype(a)* pa = &a;            // pointer to the type of an object
+    decltype(a)& ra = a;             // reference
+    ra = 6;
+    decltype(f)* g = f;              // pointer to the type of a function
+    decltype(f)& rf = f;
+    S s{7};
+    decltype(s)* ps = &s;            // class type
+    decltype((a))& rr = a;           // `(a)` is `int&`; `& &` collapses
+    rr += 1;
+    decltype(a)* const cp = pa;      // cv after the star
+    return *pa + g(1) + rf(2) + ps->v + *cp;   // 7 + 2 + 3 + 7 + 7 = 26
+}
+
+int operands() {
+    int a = 3;
+    int w = noexcept(a) * a;         // 1 * 3
+    int x = noexcept(nf()) * 7;      // 7
+    int y = sizeof(a) * 2;           // 8
+    int z = alignof(int) * 2;        // 8
+    return w + x + y + z;            // 26
+}
+
+int main() {
+    if (declarators() != 26) return 50;
+    if (operands() != 26) return 51;
+    int b = 2, c = 3;
+    if ((b) * c != 6) return 52;     // a plain parenthesised operand still multiplies
+    return 42;
+}

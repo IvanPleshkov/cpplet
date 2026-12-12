@@ -1,0 +1,12 @@
+// #1985 — `decltype(<name or template-id>)` followed by a `*` / `&`
+// declarator is a declaration, not `decltype` + an Ambiguous cast/multiply.
+template<class T> T tw(T x) { return x * 2; }
+int f(int x) { return x + 1; }
+int main() {
+  decltype(tw<int>)* q = tw<int>;
+  int a = 1;
+  decltype(a)& r = a;
+  decltype(f)* g = f;
+  int w = noexcept(a) * a;
+  return q(4) + r + g(0) + w;
+}

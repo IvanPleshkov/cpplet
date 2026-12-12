@@ -1,0 +1,83 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (NameRef T)
+      (NameRef tw)
+      (ParamList
+        (ParamDecl
+          (NameRef T)
+          (NameRef x)))
+      (Block
+        (ReturnStmt
+          (BinaryOp *
+            (NameRef x)
+            (IntegerLit 2))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x)))
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef x)
+          (IntegerLit 1)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (PointerType
+          (DecltypeExpr
+            (TemplateId
+              (NameRef tw)
+              (TemplateArgList
+                (BuiltinType int)))))
+        (NameRef q)
+        (TemplateId
+          (NameRef tw)
+          (TemplateArgList
+            (BuiltinType int))))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 1))
+      (VarDecl
+        (ReferenceType
+          (DecltypeExpr
+            (NameRef a)))
+        (NameRef r)
+        (NameRef a))
+      (VarDecl
+        (PointerType
+          (DecltypeExpr
+            (NameRef f)))
+        (NameRef g)
+        (NameRef f))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef w)
+        (BinaryOp *
+          (NoexceptExpr
+            (NameRef a))
+          (NameRef a)))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (BinaryOp +
+              (CallExpr
+                (NameRef q)
+                (ArgList
+                  (IntegerLit 4)))
+              (NameRef r))
+            (CallExpr
+              (NameRef g)
+              (ArgList
+                (IntegerLit 0))))
+          (NameRef w))))))

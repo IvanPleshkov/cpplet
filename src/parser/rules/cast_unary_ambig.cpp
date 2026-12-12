@@ -328,6 +328,29 @@ public:
             if (before && is_type_kind(before->kind)) {
                 return {};
             }
+            // #1985 — after `decltype` / `noexcept` / `sizeof` /
+            // `alignof` / `typeid` / `alignas` the parens are that
+            // operator's OWN operand list ([dcl.type.decltype],
+            // [expr.unary.noexcept], …), never a cast. The rules that
+            // fold them (decltype-expr, noexcept-expr, …) run long after
+            // this one, so the keyword is still a bare TokenKw here.
+            // Claiming `(a) * b` turned `decltype(a)* p = &a;` and
+            // `decltype(tw<int>)* q = tw<int>;` into `decltype` +
+            // `Ambiguous{(a)*p | a*p} = …`, which never declared `p`, and
+            // `noexcept(a) * a` into the same stranded keyword.
+            if (before && before->kind == NodeKind::TokenKw) {
+                switch (before->keyword_id) {
+                    case KeywordId::Decltype:
+                    case KeywordId::Noexcept:
+                    case KeywordId::Sizeof:
+                    case KeywordId::Alignof:
+                    case KeywordId::Typeid:
+                    case KeywordId::Alignas:
+                        return {};
+                    default:
+                        break;
+                }
+            }
             // `if (p) *p = 1;` — the leading `(p)` is a control-flow
             // statement's CONDITION, not an operand, so nothing to its
             // right can be a cast/multiply partner of it. Claiming it
