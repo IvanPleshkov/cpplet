@@ -1,0 +1,63 @@
+// #1708 — a lambda body written inside a template names the enclosing
+// template's parameters (and the names of its block) in a TYPE slot.
+// The hoisted closure class lives outside the template, and the
+// undeclared-name check used to look the name up from there:
+// `use of undeclared identifier 'U'`.
+
+template <class T> struct Box { T v; };
+
+struct N {
+    int base = 40;
+    // The issue: a member template of a non-template class.
+    template <class U> int run() {
+        auto m = [this]() { U u = U(2); return base + u; };
+        return m();
+    }
+    // A template-id over the parameter, and a block-local alias.
+    template <class U> int boxed() {
+        using V = U;
+        auto m = []() { Box<U> b{U(3)}; V w = V(4); return b.v + w; };
+        return m();
+    }
+};
+
+// A member template of a class template.
+template <class X> struct C {
+    X base = 30;
+    template <class U> int run() {
+        auto m = [this]() { U u = U(5); X x = base; return x + u; };
+        return m();
+    }
+};
+
+// A function template, a nested lambda, and a non-type parameter.
+template <class T, int K> int nested() {
+    auto outer = []() {
+        auto inner = []() { T q = T(K); return q; };
+        T r = inner();
+        return r + 1;
+    };
+    return outer();
+}
+
+// A template template parameter as a template-id head.
+template <template <class> class TT> int tt() {
+    auto m = []() { TT<int> h{6}; return h.v; };
+    return m();
+}
+
+// A generic lambda inside a function template.
+template <class T> int generic() {
+    auto m = [](auto a) { T t = T(a); return t * 2; };
+    return m(7);
+}
+
+int main() {
+    if (N().run<short>() != 42) return 50;
+    if (N().boxed<int>() != 7) return 51;
+    if (C<int>().run<long>() != 35) return 52;
+    if (nested<int, 8>() != 9) return 53;
+    if (tt<Box>() != 6) return 54;
+    if (generic<int>() != 14) return 55;
+    return 42;
+}

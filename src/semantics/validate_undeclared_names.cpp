@@ -55,6 +55,17 @@ struct Checker {
         req.path.push_back(name);
         req.from_scope = from;
         req.kind = LookupKind::Ordinary;
+        // #1708 — the body of a hoisted closure of a lambda written in a
+        // TEMPLATE is lexically inside that template
+        // ([expr.prim.lambda.closure]/2): `template<class U> int run() {
+        // auto m = [this]() { U u = U(2); … }; }` names `U`. Lookup's
+        // edge rule 1 skips every template scope past the closure's
+        // `lambda_enclosing` edge, because a BINDING made there from the
+        // never-re-substituted primary closure would be wrong; this pass
+        // asks only whether the name is declared, so it drops rule 1 and
+        // keeps the capture filter and [basic.scope.pdecl] (rules 2 and
+        // 3): an alias declared AFTER the lambda stays undeclared.
+        req.lambda_template_stop = false;
         LookupResult res = lookup(st, req);
         return res.found_any() || res.is_ambiguous;
     }

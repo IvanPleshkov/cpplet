@@ -108,6 +108,8 @@ struct WalkScratch {
     // (`Scope::using_directive_tus`); 0 = no TU context, no filter.
     std::uint32_t tu = 0;
     std::uint32_t declared_before_order = 0;
+    // #1708 — `LookupRequest::lambda_template_stop`.
+    bool lambda_template_stop = true;
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
@@ -1884,7 +1886,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
     // without the stop tests/unit/tree_interp/lambda_alias_tparam_target
     // _not_rebound.in pinned the PRIMARY's `using Clock = T;` and
     // answered the global `::T` (99) instead of the template argument.
-    LambdaEdgeWalk edge;
+    LambdaEdgeWalk edge(scratch.lambda_template_stop);
     scratch.ud_pending.clear();
     scratch.ud_seen.clear();
     scratch.tu = tu;
@@ -2223,7 +2225,7 @@ const Scope* LambdaEdgeWalk::next(const Scope* s) {
 }
 
 bool LambdaEdgeWalk::skips(const Scope* s) const {
-    return crossed_ && scope_inside_template(s);
+    return crossed_ && template_stop_ && scope_inside_template(s);
 }
 
 bool LambdaEdgeWalk::filters(const Scope* s) const {
@@ -2556,6 +2558,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     bool first_ambiguous = false;
     WalkScratch scratch;
     scratch.declared_before_order = req.declared_before_order;
+    scratch.lambda_template_stop = req.lambda_template_stop;
     scratch.qualifiers_only = req.path.size() > 1;
     scratch.definition_st = (req.definition_context || scratch.qualifiers_only) ? &st : nullptr;
     for (const Scope* s = req.from_scope; s; s = s->parent) {
@@ -2570,6 +2573,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
         if (scratch.excluded_dependent_base) {
             WalkScratch full;
             full.inspect_primary_members = true;
+            full.lambda_template_stop = req.lambda_template_stop;
             bool ambiguous = false;
             const auto* member = walk_chain(req.from_scope, req.path[0], ambiguous, full, tu);
             if (member && !ambiguous) {

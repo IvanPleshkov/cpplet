@@ -1,0 +1,18 @@
+// #1708 — the template context a lambda body inside a template sees is
+// the template's own, up to the lambda: a name that context does not
+// declare BEFORE the lambda is still undeclared. `U` is a parameter of
+// ANOTHER template (clang: "unknown type name 'U'"), `Nope` is declared
+// nowhere, `T` in a lambda of a non-template function is not the
+// template parameter of `f`, and `V` / `W` are aliases of the template
+// block declared only AFTER the lambda ([basic.scope.pdecl]), one level
+// and two levels deep.
+template <class T> int f() { auto m = []() { U x = 0; Nope y = 0; return x + y; }; return m(); }
+template <class U> int h() { return 0; }
+int g() { auto m = []() { T z = 0; return z; }; return m(); }
+template <class T> int late() { auto m = []() { V v = 1; return v; }; using V = T; return m(); }
+template <class T> int late2() {
+    auto m = []() { auto n = []() { W w = 2; return w; }; return n(); };
+    using W = T;
+    return m();
+}
+int main() { return f<int>() + h<int>() + g() + late<int>() + late2<int>(); }

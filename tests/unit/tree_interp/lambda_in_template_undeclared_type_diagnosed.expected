@@ -1,0 +1,5 @@
+<unknown>:9:46: error: use of undeclared identifier 'U'
+<unknown>:9:55: error: use of undeclared identifier 'Nope'
+<unknown>:11:27: error: use of undeclared identifier 'T'
+<unknown>:12:49: error: use of undeclared identifier 'V'
+<unknown>:14:37: error: use of undeclared identifier 'W'

@@ -46,6 +46,15 @@ struct LookupRequest {
     // `lookup` keeps its historical policy; `lookup_declared_before`
     // supplies its `at_order` here when the caller left it 0.
     std::uint32_t declared_before_order = 0;
+    // #1708 — rule 1 of the `lambda_enclosing` edge (`LambdaEdgeWalk`
+    // below): past the edge, a scope inside a TEMPLATE is skipped. Set
+    // false ONLY to ask "is this name declared in the lexical context of
+    // the lambda" (validate_undeclared_names): a hoisted primary closure
+    // of a lambda written in a template is never re-substituted, so a
+    // BINDING through the edge into the template stays wrong, but the
+    // template parameters and block names ARE in scope there
+    // ([expr.prim.lambda.closure]/2). Rules 2 and 3 still apply.
+    bool lambda_template_stop = true;
 };
 
 struct LookupResult {
@@ -250,6 +259,10 @@ void using_declared_instance_scopes(SymbolTable& st,
 //     }
 class LambdaEdgeWalk {
 public:
+    // `template_stop = false` drops rule 1 alone (#1708,
+    // `LookupRequest::lambda_template_stop`).
+    explicit LambdaEdgeWalk(bool template_stop = true)
+        : template_stop_(template_stop) {}
     // The scope an unqualified lookup consults after `s`: its parent,
     // or — for a closure's class scope — the scope the lambda was
     // written in. Crossing records the lambda's position; innermost
@@ -277,6 +290,7 @@ public:
     bool pin_declared_after(const Scope* from, const Declaration* d);
 
 private:
+    bool template_stop_ = true;
     bool crossed_ = false;
     SourceLocation at_{};
 };
