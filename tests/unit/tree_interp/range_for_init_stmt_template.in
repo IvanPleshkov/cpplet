@@ -1,0 +1,19 @@
+// #1796: a range-based for with an init-statement in a constexpr
+// function template (evaluated by static_assert and at run time) and
+// in a lambda body.
+template <class T, int N>
+constexpr T sum_scaled(const T (&a)[N]) {
+    T t = 0;
+    for (T k = 2; const T& j : a) t += k * j;
+    return t;
+}
+constexpr int ca[3] = {1, 2, 3};
+static_assert(sum_scaled(ca) == 12);
+int main() {
+    long la[2] = {5, 6};
+    if (sum_scaled(la) != 22) return 50;
+    int r = 0;
+    [&] { for (int z = 1; int j : ca) r += z + j; }();
+    if (r != 9) return 51;
+    return 42;
+}

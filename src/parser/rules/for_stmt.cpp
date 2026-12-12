@@ -5,6 +5,98 @@ using namespace rules;
 
 namespace {
 
+// The range-based-for header tail starting at `hc[s]`, which must
+// run to the end of the header:
+//   `[Type, NameRef, :, Expr]`                — for (T x : r)
+//   `[Type, BracketGroup, :, Expr]`           — for (auto [x, y] : r)
+//   `[Type, &|&&, BracketGroup, :, Expr]`     — for (auto& [x, y] : r)
+// On a match the tail's nodes are moved into a fresh RangeForStmt
+// holding (type, declarator, range) — the caller appends the body —
+// and nothing is touched otherwise.
+NodePtr match_range_for(ChildList& hc, std::size_t s,
+                        const Node& first, const Node& last) {
+    const std::size_t n = hc.size() - s;
+    if (n == 4
+        && is_type_kind(hc[s]->kind)
+        && hc[s + 1]->kind == NodeKind::NameRef
+        && is_punct(hc[s + 2].get(), PunctuatorId::Colon)
+        && is_expr_kind(hc[s + 3]->kind)) {
+        auto rep = fresh(NodeKind::RangeForStmt, first, last);
+        rep->children.push_back(std::move(hc[s]));
+        rep->children.push_back(std::move(hc[s + 1]));
+        rep->children.push_back(std::move(hc[s + 3]));
+        return rep;
+    }
+    // Range-based for with a STRUCTURED BINDING declarator (#596).
+    // The `&`/`&&` sits unfolded here because reference-type only
+    // folds when a NameRef/OperatorName follows — wrap the type in
+    // the ReferenceType it would have produced. The BracketGroup
+    // must be a pure name list (NameRefs and commas) so an array-
+    // ish shape can never be claimed by mistake.
+    std::size_t b = SIZE_MAX;
+    if (n == 4
+        && is_type_kind(hc[s]->kind)
+        && hc[s + 1]->kind == NodeKind::BracketGroup
+        && is_punct(hc[s + 2].get(), PunctuatorId::Colon)
+        && is_expr_kind(hc[s + 3]->kind)) {
+        b = s + 1;
+    } else if (n == 5
+        && is_type_kind(hc[s]->kind)
+        && (is_punct(hc[s + 1].get(), PunctuatorId::Amp)
+            || is_punct(hc[s + 1].get(), PunctuatorId::LogicalAnd))
+        && hc[s + 2]->kind == NodeKind::BracketGroup
+        && is_punct(hc[s + 3].get(), PunctuatorId::Colon)
+        && is_expr_kind(hc[s + 4]->kind)) {
+        b = s + 2;
+    }
+    if (b == SIZE_MAX) return nullptr;
+    bool names_only = false;
+    for (const auto& c : hc[b]->children) {
+        if (!c) { names_only = false; break; }
+        if (c->kind == NodeKind::NameRef) {
+            names_only = true;
+            continue;
+        }
+        if (is_punct(c.get(), PunctuatorId::Comma)) continue;
+        names_only = false;
+        break;
+    }
+    if (!names_only) return nullptr;
+    NodePtr type = std::move(hc[s]);
+    if (b == s + 2) {
+        auto ref = fresh(NodeKind::ReferenceType, *type, *hc[s + 1]);
+        ref->punct_id = hc[s + 1]->punct_id;
+        ref->children.push_back(std::move(type));
+        type = std::move(ref);
+    }
+    auto rep = fresh(NodeKind::RangeForStmt, first, last);
+    rep->children.push_back(std::move(type));
+    rep->children.push_back(std::move(hc[b]));
+    rep->children.push_back(std::move(hc[b + 2]));
+    return rep;
+}
+
+// `hc[0..s)` is the init-statement of a range-based for (#1796): a
+// bare `;` (the empty expression-statement), one expression-statement,
+// or one simple-declaration — a VarDecl run split from one
+// comma-separated declaration (every VarDecl but the last carries
+// `declaration_continues`, #2403), a decl-specifier-modified VarDecl
+// (#1710) or a structured binding declaration (#2720).
+bool is_range_for_init(const ChildList& hc, std::size_t s) {
+    if (s == 0) return false;
+    if (s == 1 && is_punct(hc[0].get(), PunctuatorId::Semicolon)) return true;
+    if (s == 1 && (hc[0]->kind == NodeKind::ExprStmt
+                   || hc[0]->kind == NodeKind::StructuredBindingDecl))
+        return true;
+    for (std::size_t kk = 0; kk < s; ++kk) {
+        const Node* d = hc[kk].get();
+        while (d && is_modified_var_decl(d)) d = d->children.back().get();
+        if (!d || d->kind != NodeKind::VarDecl) return false;
+        if (d->declaration_continues != (kk + 1 < s)) return false;
+    }
+    return true;
+}
+
 // `[for, ParenGroup{header}, body]` → ForStmt(init, cond, iter, body).
 // The header ParenGroup may contain empty slots: an empty init/cond
 // slot shows up as a bare `;` TokenPunct (no Expr to its left, so
@@ -40,73 +132,36 @@ public:
         const std::size_t consume = body_idx + 1 - i;
 
         auto& hc = pg_node->children;
-        // Range-based for: `[Type, NameRef, :, Expr]` inside the header.
-        if (hc.size() == 4
-            && is_type_kind(hc[0]->kind)
-            && hc[1]->kind == NodeKind::NameRef
-            && is_punct(hc[2].get(), PunctuatorId::Colon)
-            && is_expr_kind(hc[3]->kind)) {
-            auto rep = fresh(NodeKind::RangeForStmt, *k, *body);
-            rep->children.push_back(std::move(hc[0]));
-            rep->children.push_back(std::move(hc[1]));
-            rep->children.push_back(std::move(hc[3]));
-            rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
-            return {consume, std::move(rep)};
+        // Range-based for, optionally behind a C++20 init-statement
+        // (P0614, [stmt.range]/1, #1796): the declarator tail
+        // `decl : range` sits at the END of the header, after the
+        // folded init-statement if there is one. Try the bare header
+        // first, then each tail length with a leading init-statement.
+        if (NodePtr rf = match_range_for(hc, 0, *k, *body)) {
+            rf->children.push_back(take_substatement(std::move(p.children[body_idx])));
+            return {consume, std::move(rf)};
         }
-        // Range-based for with a STRUCTURED BINDING declarator (#596):
-        // `[Type, BracketGroup, :, Expr]`         — for (auto [x, y] : r)
-        // `[Type, &|&&, BracketGroup, :, Expr]`   — for (auto& [x, y] : r)
-        // The `&`/`&&` sits unfolded here because reference-type only
-        // folds when a NameRef/OperatorName follows — wrap the type in
-        // the ReferenceType it would have produced. The BracketGroup
-        // must be a pure name list (NameRefs and commas) so an array-
-        // ish shape can never be claimed by mistake.
-        {
-            std::size_t b = SIZE_MAX;
-            if (hc.size() == 4
-                && is_type_kind(hc[0]->kind)
-                && hc[1]->kind == NodeKind::BracketGroup
-                && is_punct(hc[2].get(), PunctuatorId::Colon)
-                && is_expr_kind(hc[3]->kind)) {
-                b = 1;
-            } else if (hc.size() == 5
-                && is_type_kind(hc[0]->kind)
-                && (is_punct(hc[1].get(), PunctuatorId::Amp)
-                    || is_punct(hc[1].get(), PunctuatorId::LogicalAnd))
-                && hc[2]->kind == NodeKind::BracketGroup
-                && is_punct(hc[3].get(), PunctuatorId::Colon)
-                && is_expr_kind(hc[4]->kind)) {
-                b = 2;
+        for (std::size_t tail : {std::size_t{4}, std::size_t{5}}) {
+            if (hc.size() <= tail) continue;
+            const std::size_t s = hc.size() - tail;
+            if (!is_range_for_init(hc, s)) continue;
+            NodePtr rf = match_range_for(hc, s, *k, *body);
+            if (!rf) continue;
+            rf->children.push_back(take_substatement(std::move(p.children[body_idx])));
+            // `for (init; decl : range) body` is `{ init; for (decl :
+            // range) body }` ([stmt.range]/1): the init-statement's
+            // names are in scope for the range and the body, and end
+            // with the loop. Emit exactly that block, so the scope
+            // builder, the validators and the lowering see only
+            // shapes they already handle. A bare `;` (an empty
+            // expression-statement) contributes nothing.
+            auto wrap = fresh(NodeKind::Block, *k, *rf);
+            for (std::size_t kk = 0; kk < s; ++kk) {
+                if (is_punct(hc[kk].get(), PunctuatorId::Semicolon)) continue;
+                wrap->children.push_back(std::move(hc[kk]));
             }
-            if (b != SIZE_MAX) {
-                bool names_only = false;
-                for (const auto& c : hc[b]->children) {
-                    if (!c) { names_only = false; break; }
-                    if (c->kind == NodeKind::NameRef) {
-                        names_only = true;
-                        continue;
-                    }
-                    if (is_punct(c.get(), PunctuatorId::Comma)) continue;
-                    names_only = false;
-                    break;
-                }
-                if (names_only) {
-                    NodePtr type = std::move(hc[0]);
-                    if (b == 2) {
-                        auto ref = fresh(NodeKind::ReferenceType,
-                                          *type, *hc[1]);
-                        ref->punct_id = hc[1]->punct_id;
-                        ref->children.push_back(std::move(type));
-                        type = std::move(ref);
-                    }
-                    auto rep = fresh(NodeKind::RangeForStmt, *k, *body);
-                    rep->children.push_back(std::move(type));
-                    rep->children.push_back(std::move(hc[b]));
-                    rep->children.push_back(std::move(hc[b + 2]));
-                    rep->children.push_back(take_substatement(std::move(p.children[body_idx])));
-                    return {consume, std::move(rep)};
-                }
-            }
+            wrap->children.push_back(std::move(rf));
+            return {consume, std::move(wrap)};
         }
         // Walk the header RIGHT-TO-LEFT so multi-declarator init forms
         // (`for (int i = 0, j = 0; cond; iter)`) work: after multi-decl

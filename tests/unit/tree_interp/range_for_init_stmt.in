@@ -1,0 +1,60 @@
+// #1796: a range-based for with a C++20 init-statement (P0614,
+// [stmt.range]/1) — `for (init-statement; decl : range) body`.
+struct P { int a; int b; };
+struct Box { int v[3]; const int* begin() const { return v; } const int* end() const { return v + 3; } };
+
+int main() {
+    int arr[3] = {1, 2, 3};
+    int t = 0;
+    // 50: a declaration init-statement, used in the body.
+    for (int k = 5; int j : arr) t += k * j;
+    if (t != 30) return 50;
+    // 51: an expression-statement init-statement.
+    t = 1;
+    for (t = 0; int j : arr) t += j;
+    if (t != 6) return 51;
+    // 52: a multi-declarator init-statement.
+    t = 0;
+    for (int a = 1, b = 10; int j : arr) t += a * j + b;
+    if (t != 36) return 52;
+    // 53: the init-statement names the range.
+    t = 0;
+    for (Box bx = {{4, 5, 6}}; const int& e : bx) t += e;
+    if (t != 15) return 53;
+    // 54: the init variable shadows an outer one and ends with the loop.
+    int k = 100;
+    t = 0;
+    for (int k = 2; auto& j : arr) { j *= k; t += j; }
+    if (t != 12 || k != 100 || arr[2] != 6) return 54;
+    // 55: a structured binding declarator behind an init-statement.
+    P ps[2] = {{1, 2}, {3, 4}};
+    t = 0;
+    for (int m = 10; auto [x, y] : ps) t += m * x + y;
+    if (t != 46) return 55;
+    // 56: a by-reference structured binding behind an init-statement.
+    for (int m = 1; auto& [x, y] : ps) x += m;
+    if (ps[0].a != 2 || ps[1].a != 4) return 56;
+    // 57: a constexpr init-statement.
+    t = 0;
+    for (constexpr int c = 3; int j : arr) t += c;
+    if (t != 9) return 57;
+    // 58: break / continue inside the loop still target it.
+    t = 0;
+    for (int lim = 6; int j : arr) { if (j == 2) continue; if (j > lim) break; t += j; }
+    if (t != 10) return 58;
+    // 59: a structured binding init-statement.
+    P q = {7, 8};
+    t = 0;
+    for (auto [u, w] = q; int j : arr) t += u + w + j;
+    if (t != 57) return 59;
+    // 60: an empty init-statement.
+    t = 0;
+    for (; int j : arr) t += j;
+    if (t != 12) return 60;
+    // 61: as an unbraced substatement of an if.
+    t = 0;
+    if (t == 0) for (int s = 1; int j : arr) t += s;
+    else t = 99;
+    if (t != 3) return 61;
+    return 42;
+}
