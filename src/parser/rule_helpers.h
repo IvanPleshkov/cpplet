@@ -196,6 +196,14 @@ inline bool is_modified_var_decl(const Node* n) {
         && n->children.back()->kind == NodeKind::VarDecl;
 }
 
+// The VarDecl a header declaration declares: the wrapped one of a
+// modified declaration — a `constexpr` condition declaration is one
+// (#1801) — and `n` itself otherwise. The lowering finds the header's
+// IR Variable through this node (`Variable::ast_back`).
+inline const Node* header_var_decl(const Node* n) {
+    return is_modified_var_decl(n) ? n->children.back().get() : n;
+}
+
 inline bool is_stmt_kind(NodeKind k) {
     switch (k) {
         case NodeKind::ReturnStmt:

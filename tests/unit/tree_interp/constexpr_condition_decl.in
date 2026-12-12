@@ -1,0 +1,54 @@
+// #1801: a condition declaration with the `constexpr` decl-specifier
+// ([stmt.pre]/5) in `if`, `switch` and `while`, with and without an
+// init-statement.
+template <class T>
+constexpr T pick(T a) {
+    if (constexpr T k = 2) return a * k;
+    return 0;
+}
+
+int main() {
+    int r = 0;
+    // 50: the issue's `if` form; the name is usable in the branch.
+    if (constexpr int v = 3) r += v;
+    if (r != 3) return 50;
+    // 51: the name is a constant expression inside the branch.
+    if (constexpr int n = 4) {
+        static_assert(n == 4);
+        int arr[n] = {};
+        r += sizeof(arr) / sizeof(arr[0]);
+    }
+    if (r != 7) return 51;
+    // 52: a false constexpr condition takes the else branch, which
+    // also sees the name.
+    if (constexpr int z = 0) r = 99;
+    else r += z + 1;
+    if (r != 8) return 52;
+    // 53: the issue's `switch` form.
+    switch (constexpr int s = 2) { case 2: r += 37; break; default: r = 0; }
+    if (r != 45) return 53;
+    // 54: an init-statement before a constexpr condition (if).
+    if (int a = 5; constexpr int b = 6) r += a + b;
+    if (r != 56) return 54;
+    // 55: an init-statement before a constexpr condition (switch).
+    switch (int a = 1; constexpr long c = 3) { case 3: r += a + (int)c; break; }
+    if (r != 60) return 55;
+    // 56: a braced initializer.
+    if (constexpr int q{7}) r += q;
+    if (r != 67) return 56;
+    // 57: in a constexpr function template.
+    static_assert(pick(5) == 10);
+    if (pick(4L) != 8) return 57;
+    // 58: two sibling headers reuse one name.
+    if (constexpr int w = 1) r += w;
+    if (constexpr int w = 2) r += w;
+    if (r != 70) return 58;
+    // 59: `while` with a constexpr condition declaration — false, so
+    // the body never runs.
+    while (constexpr int e = 0) r += e + 100;
+    if (r != 70) return 59;
+    // 60: a true one, left by `break`; the body sees the name.
+    while (constexpr int g = 3) { r += g; break; }
+    if (r != 73) return 60;
+    return 42;
+}

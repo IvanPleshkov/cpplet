@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/rules/cond_decl.h"
 
 using namespace rules;
 
@@ -32,7 +33,14 @@ public:
             && cond->children[0]->children.size() == 1
             && cond->children[0]->children[0]
             && cond->children[0]->children[0]->kind == NodeKind::ParamDecl);
-        if (!decl_form) {
+        // `while (constexpr T name = expr)` (#1801, cond_decl.h): the
+        // keyword keeps param-list off the declaration. `while` takes
+        // no init-statement, so a match that has one is refused.
+        InitThenCondDecl cx_decl;
+        const bool cx_decl_form = !decl_form
+            && match_init_then_cond_decl(*cond, cx_decl)
+            && cx_decl.init.empty();
+        if (!decl_form && !cx_decl_form) {
             if (cond->kind != NodeKind::ParenExpr) return {};
             if (cond->children.size() != 1) return {};
         }
@@ -59,6 +67,9 @@ public:
                 vd->children.push_back(std::move(c));
             }
             rep->children.push_back(std::move(vd));
+        } else if (cx_decl_form) {
+            rep->children.push_back(take_init_then_cond_decl(
+                *p.children[index_alive_offset(p, i, 1)], cx_decl));
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }

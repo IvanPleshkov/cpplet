@@ -1051,11 +1051,15 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
         // came from, which is how we find it again — `block_locals_`
         // is not the place to look, it only collects the locals that
         // need a scope-exit dtor.
+        // A `constexpr` condition is DeclModifierList(constexpr,
+        // VarDecl), and the Variable is stamped with the inner VarDecl
+        // (#1801).
+        const Node* decl_node = rules::header_var_decl(init_ast);
         Variable* decl_var = nullptr;
         if (current_fn_) {
             for (std::size_t k = current_fn_->locals.size(); k > 0; --k) {
                 Variable* v = current_fn_->locals[k - 1].get();
-                if (v && v->ast_back == init_ast) { decl_var = v; break; }
+                if (v && v->ast_back == decl_node) { decl_var = v; break; }
             }
         }
         if (!decl_var) {
@@ -1117,15 +1121,19 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
     // `cleanup`, so `b`'s dtor fires exactly once per iteration. A
     // `continue` then re-enters the wrapper from the top and rebuilds
     // `b`, which is precisely the standard's `goto` back to the label.
-    if (n.children[0] && rules::is_stmt_kind(n.children[0]->kind)) {
+    // A `constexpr` condition declaration is the DeclModifierList the
+    // parser builds for it (#1801).
+    if (n.children[0] && (rules::is_stmt_kind(n.children[0]->kind)
+                          || rules::is_modified_var_decl(n.children[0].get()))) {
         const Node& decl_ast = *n.children[0];
         FullExprFrame scope(*this, FrameKind::Scope);
         IrNodePtr decl_ir = lower_stmt(decl_ast);
+        const Node* decl_node = rules::header_var_decl(&decl_ast);
         Variable* decl_var = nullptr;
         if (current_fn_) {
             for (std::size_t k = current_fn_->locals.size(); k > 0; --k) {
                 Variable* v = current_fn_->locals[k - 1].get();
-                if (v && v->ast_back == &decl_ast) { decl_var = v; break; }
+                if (v && v->ast_back == decl_node) { decl_var = v; break; }
             }
         }
         if (!decl_var) {
@@ -1509,7 +1517,10 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     // uses; the C++17 init form is already excluded because it fills
     // three slots, not two.
     const Node* cond_decl_ast = nullptr;
-    if (!init_ast && rules::is_stmt_kind(cond_ast->kind)) {
+    // A `constexpr` condition declaration (#1801) is the
+    // DeclModifierList(constexpr, VarDecl) the parser builds for it.
+    if (!init_ast && (rules::is_stmt_kind(cond_ast->kind)
+                      || rules::is_modified_var_decl(cond_ast))) {
         cond_decl_ast = cond_ast;
         cond_ast = nullptr;
     }
@@ -1576,11 +1587,12 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
             // the same handle `lower_if`'s condition-declaration arm
             // uses. `block_locals_` is not the place to look — it only
             // collects locals that need a scope-exit dtor.
+            const Node* decl_node = rules::header_var_decl(cond_decl_ast);
             Variable* decl_var = nullptr;
             if (current_fn_) {
                 for (std::size_t k = current_fn_->locals.size(); k > 0; --k) {
                     Variable* v = current_fn_->locals[k - 1].get();
-                    if (v && v->ast_back == cond_decl_ast) { decl_var = v; break; }
+                    if (v && v->ast_back == decl_node) { decl_var = v; break; }
                 }
             }
             if (!decl_var) {

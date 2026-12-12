@@ -23,6 +23,18 @@
 // loose, an attribute, a declarator not yet folded, the shape the
 // existing expression-condition branch takes) does not match, and the
 // statement waits or stays as it was.
+//
+// The one decl-specifier a condition takes besides its type-specifiers
+// is `constexpr` ([stmt.pre]/5) — #1801. It stays a raw keyword in
+// front of the type (decl-modifier only wraps a folded VarDecl, and a
+// condition never becomes one), and its presence also rules out the
+// `param-list` reading, so with it the init-statement is optional:
+//
+//     [constexpr, Type, BinaryOp(=, NameRef name, init)]
+//     [constexpr, Type, NameRef name, InitList]
+//
+// The declaration then becomes `DeclModifierList(constexpr, VarDecl)`,
+// the shape #1710 gives a `constexpr` init-statement.
 namespace rules {
 
 struct InitThenCondDecl {
@@ -32,6 +44,8 @@ struct InitThenCondDecl {
     std::size_t decl = 0;            // BinaryOp(=) or the NameRef
     std::size_t brace = 0;           // the InitList (braced form only)
     bool braced = false;
+    std::size_t constexpr_kw = 0;    // the `constexpr` keyword (#1801)
+    bool is_constexpr = false;
 };
 
 inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
@@ -39,26 +53,36 @@ inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
     std::vector<std::size_t> alive;
     for (std::size_t j = 0; j < g.children.size(); ++j)
         if (g.children[j]) alive.push_back(j);
-    // The init-statement: one or more header statements, the last one
-    // closing its declaration (a multi-declarator init is a run of
+    // The init-statement: header statements (none only before a
+    // `constexpr` declaration, see above), the last one closing its
+    // declaration (a multi-declarator init is a run of
     // VarDecls each but the last marked `declaration_continues`, the
     // same test as the expression-condition branch of `if-stmt`).
     std::size_t n_init = 0;
     while (n_init < alive.size()
            && is_header_stmt(g.children[alive[n_init]].get()))
         ++n_init;
-    if (n_init == 0) return false;
     for (std::size_t j = 0; j < n_init; ++j) {
         const Node* s = g.children[alive[j]].get();
         while (s->kind == NodeKind::DeclModifierList && !s->children.empty())
             s = s->children.back().get();
         if (s->declaration_continues != (j + 1 < n_init)) return false;
     }
-    const std::size_t tail = alive.size() - n_init;
+    std::size_t first = n_init;   // the declaration's first node
+    bool is_cx = false;
+    if (first < alive.size()
+        && is_kw(g.children[alive[first]].get(), KeywordId::Constexpr)) {
+        is_cx = true;
+        ++first;
+    }
+    // Without an init-statement only the `constexpr` form is claimed
+    // here; the plain `T name = init` is param-list's (see above).
+    if (n_init == 0 && !is_cx) return false;
+    const std::size_t tail = alive.size() - first;
     if (tail != 2 && tail != 3) return false;
-    const Node* t = g.children[alive[n_init]].get();
+    const Node* t = g.children[alive[first]].get();
     if (!is_type_kind(t->kind)) return false;
-    const Node* d = g.children[alive[n_init + 1]].get();
+    const Node* d = g.children[alive[first + 1]].get();
     if (tail == 2) {
         if (d->kind != NodeKind::BinaryOp
             || d->punct_id != PunctuatorId::Assign
@@ -67,15 +91,19 @@ inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
             || !d->children[1] || !is_expr_kind(d->children[1]->kind))
             return false;
     } else {
-        const Node* b = g.children[alive[n_init + 2]].get();
+        const Node* b = g.children[alive[first + 2]].get();
         if (d->kind != NodeKind::NameRef || b->kind != NodeKind::InitList)
             return false;
-        out.brace = alive[n_init + 2];
+        out.brace = alive[first + 2];
         out.braced = true;
     }
     out.init.assign(alive.begin(), alive.begin() + n_init);
-    out.type = alive[n_init];
-    out.decl = alive[n_init + 1];
+    if (is_cx) {
+        out.constexpr_kw = alive[n_init];
+        out.is_constexpr = true;
+    }
+    out.type = alive[first];
+    out.decl = alive[first + 1];
     return true;
 }
 
@@ -100,11 +128,18 @@ inline NodePtr take_init_then_cond_decl(Node& g, const InitThenCondDecl& m) {
         vd->children.push_back(std::move(d.children[1]));
         g.children[m.decl].reset();
     }
-    return vd;
+    if (!m.is_constexpr) return vd;
+    auto list = fresh(NodeKind::DeclModifierList, *g.children[m.constexpr_kw], *vd);
+    list->children.push_back(std::move(g.children[m.constexpr_kw]));
+    list->children.push_back(std::move(vd));
+    return list;
 }
 
 inline NodePtr wrap_init_then_cond_decl(Node& g, const InitThenCondDecl& m,
                                         NodePtr stmt) {
+    // No init-statement (`if (constexpr T x = e)`, #1801): the
+    // statement stands alone, like the param-list condition form.
+    if (m.init.empty()) return stmt;
     auto blk = fresh(NodeKind::Block, *stmt, *stmt);
     for (std::size_t j : m.init) blk->children.push_back(std::move(g.children[j]));
     blk->children.push_back(std::move(stmt));
