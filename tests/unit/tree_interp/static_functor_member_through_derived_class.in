@@ -1,0 +1,52 @@
+// #1850 — `SD::sfn(2)` with `static Fn sfn;` declared in a BASE of SD is
+// a qualified class-member lookup ([class.qual], [class.member.lookup]):
+// it names `S::sfn`, and the call is `S::sfn.operator()(2)` on that one
+// object. cpplet looked the leaf up in SD's own scope only and called
+// `operator()` with no receiver.
+struct Fn {
+    int bias = 40;
+    int operator()(int v) const { return v + bias; }
+    void bump() { ++bias; }
+};
+struct S {
+    static Fn sfn;
+    struct In { static Fn ifn; };
+};
+Fn S::sfn;
+Fn S::In::ifn;
+struct SD : S {};
+struct SDD : SD {};
+struct Hide : S { static Fn sfn; };
+Fn Hide::sfn;
+namespace ns {
+struct B { static Fn bfn; };
+Fn B::bfn;
+struct D : B {};
+}
+template <class T> struct TB { static Fn tfn; };
+template <class T> Fn TB<T>::tfn;
+struct TD : TB<int> {};
+struct M : S {
+    int call() { return sfn(3); }
+};
+int main() {
+    // 50: the issue's call through a derived class name
+    if (SD::sfn(2) != 42) return 50;
+    // 51: it is the BASE's object — its state is shared
+    S::sfn.bump();
+    if (SD::sfn(2) != 43 || SDD::sfn(2) != 43) return 51;
+    // 52: a nested class reached through the derived class
+    if (SD::In::ifn(1) != 41) return 52;
+    // 53: a derived class's own member hides the base's
+    Hide::sfn.bump();
+    Hide::sfn.bump();
+    if (Hide::sfn(0) != 42) return 53;
+    // 54: namespace-qualified derived class
+    if (ns::D::bfn(2) != 42) return 54;
+    // 55: a class-template base
+    if (TD::tfn(2) != 42) return 55;
+    // 56: unqualified from a member function of a derived class
+    M m;
+    if (m.call() != 44) return 56;
+    return 42;
+}

@@ -2821,13 +2821,30 @@ void Lowerer::find_qualified_receiver(const Node& callee,
         }
         first_component = 1;
     }
+    // #1850 — a component after a CLASS is a qualified class-member
+    // lookup ([class.qual]/1, [class.member.lookup]): a member the class
+    // does not declare itself is found in its bases, so `SD::sfn` with
+    // `struct SD : S {}` names `S::sfn`. `find_direct` alone missed it
+    // and the call ran `operator()` with no receiver at all.
+    std::vector<Declaration*> inherited;
+    auto member_hit = [&inherited](const Scope* s, std::string_view name)
+            -> const std::vector<Declaration*>* {
+        const std::vector<Declaration*>* hit = s->find_direct(name);
+        if (hit && !hit->empty()) return hit;
+        if (s->kind != ScopeKind::Class || !s->owning_decl) return hit;
+        bool ambiguous = false;
+        inherited.clear();
+        collect_class_base_members(s->owning_decl, name, inherited, ambiguous);
+        if (ambiguous || inherited.empty()) return hit;
+        return &inherited;
+    };
     for (std::size_t i = first_component; cur && i + 1 < callee.children.size(); ++i) {
         const Node* c = callee.children[i].get();
         if (!c || c->kind != NodeKind::NameRef) {
             cur = nullptr;
             break;
         }
-        const auto* hit = cur->find_direct(c->text);
+        const auto* hit = member_hit(cur, c->text);
         if (!hit) { cur = nullptr; break; }
         Scope* next = nullptr;
         for (const Declaration* cand : *hit) {
@@ -2857,8 +2874,7 @@ void Lowerer::find_qualified_receiver(const Node& callee,
     if (cur && !callee.children.empty()
         && callee.children.back()
         && callee.children.back()->kind == NodeKind::NameRef) {
-        const auto* hit = cur->find_direct(
-            callee.children.back()->text);
+        const auto* hit = member_hit(cur, callee.children.back()->text);
         if (hit) {
             for (Declaration* cand : *hit) {
                 if (!cand) continue;
