@@ -347,7 +347,25 @@ public:
         // head too. Other operator spellings retain their existing path.
         const bool literal_operator = nm->kind == NodeKind::OperatorName
             && !nm->ud_suffix.empty();
-        if (!literal_operator && nm->kind != NodeKind::NameRef
+        // #1218 — a MEMBER operator-function-id with explicit template
+        // arguments: `s.operator()<int>(1)`, `p->template
+        // operator()<long>(2)`, `b.operator> <int>(4)` ([temp.names]/5
+        // allows the `template` keyword before it). After `.` / `->` the
+        // name can only be a callee, so `<` opens its template-argument
+        // list — no comparison reading exists. The head takes the NameRef
+        // spelling member-access gives a bare `recv.operator@` (#622), so
+        // `MemberAccess(recv, TemplateId(NameRef operator(), …))` is the
+        // same shape as `recv.f<int>(…)`.
+        std::string_view member_operator;
+        if (nm->kind == NodeKind::OperatorName && nm->ud_suffix.empty()) {
+            const Node* before = peek(p, i, -1);
+            if (is_kw(before, KeywordId::Template)) before = peek(p, i, -2);
+            if (is_punct(before, PunctuatorId::Dot)
+                || is_punct(before, PunctuatorId::Arrow))
+                member_operator = spell_operator_function_id(*nm);
+        }
+        if (!literal_operator && member_operator.empty()
+            && nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName
             && nm->kind != NodeKind::SpliceExpr) return {};
         if (!is_punct(lt, PunctuatorId::Less)) return {};
@@ -814,7 +832,8 @@ public:
             }
         }
 
-        if (!literal_operator && !has_unambig_type && !multiple_args && !empty_args
+        if (!literal_operator && member_operator.empty()
+            && !has_unambig_type && !multiple_args && !empty_args
             && !unambig_trailing && !unambig_leading) {
             return {};
         }
@@ -841,6 +860,11 @@ public:
             nr->text = inner.text;
             nr->start_loc = head->start_loc;
             nr->end_loc = head->end_loc;
+            head = std::move(nr);
+        }
+        if (!member_operator.empty()) {
+            auto nr = fresh(NodeKind::NameRef, *head, *head);
+            nr->text = member_operator;
             head = std::move(nr);
         }
         rep->children.push_back(std::move(head));

@@ -1,0 +1,51 @@
+(Root
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (FuncDef
+          (BuiltinType int)
+          (OperatorName operator())
+          (ParamList
+            (ParamDecl
+              (NameRef T)
+              (NameRef v)))
+          (Block
+            (ReturnStmt
+              (NameRef v)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (NameRef S))
+        (NameRef s))
+      (ParamDecl
+        (PointerType
+          (NameRef S))
+        (NameRef p)))
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (CallExpr
+            (MemberAccess .
+              (NameRef s)
+              (TemplateId
+                (NameRef operator())
+                (TemplateArgList
+                  (BuiltinType int))))
+            (ArgList
+              (IntegerLit 1)))
+          (CallExpr
+            (MemberAccess ->
+              (NameRef p)
+              (TemplateId
+                (NameRef operator())
+                (TemplateArgList
+                  (BuiltinType long int))))
+            (ArgList
+              (IntegerLit 2))))))))

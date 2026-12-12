@@ -1,0 +1,5 @@
+// #1218 — `.template` / `->template` before an operator-function-id with
+// explicit template arguments folds to MemberAccess(recv, TemplateId
+// (NameRef operator(), …)), the same shape as `recv.f<int>(…)`.
+struct S { template <class T> int operator()(T v) { return v; } };
+int f(S& s, S* p) { return s.template operator()<int>(1) + p->operator()<long>(2); }

@@ -172,10 +172,15 @@ public:
             // The rule fires on pass 1, when the call tail may still
             // be the raw `(` token — accept both the folded and the
             // raw silhouette.
+            // #1218 — explicit template arguments sit between the name
+            // and the call (`operator+ <int>(a, 4)`): a `<` after the
+            // pinned name opens them, and template-id then folds the
+            // NameRef head like any `f<int>(…)`.
             const Node* tail = peek(p, i, 2);
             if (tail && (tail->kind == NodeKind::ParenGroup
                           || tail->kind == NodeKind::ParenExpr
-                          || is_punct(tail, PunctuatorId::LeftParen))) {
+                          || is_punct(tail, PunctuatorId::LeftParen)
+                          || is_punct(tail, PunctuatorId::Less))) {
                 if (explicit_call_pin(p, i)) {
                     std::string_view sp = spell_operator_punct(arg->punct_id);
                     if (!sp.empty()) {

@@ -1,0 +1,41 @@
+// #1218 — an operator-function-id called with EXPLICIT template
+// arguments: after `.` / `->` (also behind the `template` disambiguator,
+// [temp.names]/5), as a free operator call, and on a generic lambda.
+// Each used to strand the `operator` keyword (Placeholder "unsupported
+// statement kind: TokenKw"). 57-58 pin that the friend declarations
+// naming a specialization of an operator template stay declarations.
+template <class T> struct Box;
+template <class T> bool operator==(const Box<T>&, const Box<T>&);
+template <class T> int operator+(const Box<T>&, int);
+template <class T> struct Box {
+    T v;
+    friend bool operator== <>(const Box&, const Box&);
+    friend int operator+ <T>(const Box&, int);
+};
+template <class T> bool operator==(const Box<T>& a, const Box<T>& b) { return a.v == b.v; }
+template <class T> int operator+(const Box<T>& a, int k) { return int(a.v) + k; }
+struct S {
+    template <class T> int operator()(T v) { return int(v) + 1; }
+    template <class T> int operator[](T v) { return int(v) + 2; }
+    template <class T> bool operator>(T v) const { return v > 3; }
+    template <class T> int call(T v) { return this->template operator()<T>(v); }
+};
+struct A { int v; };
+template <class T> int operator+(A a, T t) { return a.v + int(t); }
+template <class R> int run(R& r) { return r.template operator()<long>(5); }
+int main() {
+    S s; S* p = &s;
+    if (s.operator()<int>(1) != 2) return 50;              // 50: no `template`
+    if (s.template operator()<int>(1) != 2) return 51;     // 51: the issue
+    if (p->template operator()<long>(2) != 3) return 52;   // 52: `->template`
+    if (!s.operator> <int>(4) || s.operator[]<char>('\1') != 3) return 53;  // 53
+    A a{1};
+    if (operator+ <int>(a, 4) != 5) return 54;             // 54: free call
+    auto b = []<class U = int>() { return (int)sizeof(U); };
+    if (b.template operator()<char>() != 1) return 55;     // 55: generic lambda
+    if (s.call(6) != 7 || run(s) != 6) return 56;          // 56: in templates
+    Box<int> x{3}, y{3};
+    if (!(x == y)) return 57;                              // 57: friend ==
+    if (x + 4 != 7) return 58;                             // 58: friend +
+    return 42;
+}
