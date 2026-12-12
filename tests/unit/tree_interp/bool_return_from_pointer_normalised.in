@@ -1,0 +1,56 @@
+// #3039 — `return p;` from a `bool` function is the [conv.bool]
+// conversion: the result is `true`/`false`, never the address bits, so
+// two `true` results compare equal straight off the calls, without a
+// store into a `bool` object in between.
+int arr[2];
+struct S {
+    int m;
+    int n;
+    void g() {}
+    void h() {}
+};
+struct W {
+    int* p;
+    explicit operator bool() const { return p; }
+};
+void fa() {}
+void fb() {}
+bool f(int* p) { return p; }
+bool fv(const void* p) { return p; }
+bool ffn(void (*p)()) { return p; }
+bool fmf(void (S::*p)()) { return p; }
+bool fmd(int S::*p) { return p; }
+bool fi(int x) { return x; }
+bool fd(double x) { return x; }
+template <class T> bool tb(T t) { return t; }
+auto lam = [](int* p) -> bool { return p; };
+int main() {
+    // 50: a pointer return reads as exactly 1
+    if ((int)f(&arr[1]) != 1) return 50;
+    // 51: two true pointer returns compare equal
+    if (f(&arr[0]) != f(&arr[1])) return 51;
+    // 52: a null pointer return is false
+    if (f(nullptr)) return 52;
+    // 53: explicit operator bool returning a pointer
+    W w0{&arr[0]}, w1{&arr[1]};
+    if (bool(w0) != bool(w1)) return 53;
+    // 54: void pointer
+    if (fv(&arr[0]) != fv(&arr[1])) return 54;
+    // 55: function pointer
+    if (ffn(fa) != ffn(fb) || (int)ffn(fa) != 1 || ffn(nullptr)) return 55;
+    // 56: pointer to member function
+    if (fmf(&S::g) != fmf(&S::h) || (int)fmf(&S::h) != 1) return 56;
+    // 57: pointer to data member
+    if (fmd(&S::m) != fmd(&S::n) || (int)fmd(&S::n) != 1) return 57;
+    // 58: integer and floating sources
+    if (fi(1) != fi(2) || fd(0.5) != fd(2.0) || (int)fi(7) != 1) return 58;
+    // 59: through a function pointer and a lambda
+    bool (*fp)(int*) = f;
+    if (fp(&arr[0]) != fp(&arr[1])) return 59;
+    if (lam(&arr[0]) != lam(&arr[1])) return 60;
+    // 61: a template instance
+    if (tb(&arr[0]) != tb(&arr[1]) || (int)tb(&arr[1]) != 1) return 61;
+    // 62: inside a conditional
+    if ((true ? f(&arr[0]) : false) != f(&arr[1])) return 62;
+    return 42;
+}

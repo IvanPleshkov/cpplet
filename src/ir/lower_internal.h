@@ -4827,9 +4827,17 @@ private:
         // nullptr_t and ordinary void* have the same IR pointer type.
         const bool null_member = target_is_int && target_t->member_of
             && is_nullptr_argument(*expr, expr->ast_back ? expr->ast_back : &src);
+        // #3039 — [conv.bool]: a pointer, a pointer to member function or
+        // a `std::nullptr_t` (all `TypeKind::Pointer`) converted to `bool`
+        // is the VALUE `p != nullptr`, not the address bits. A slot store
+        // normalises on its own, but a value that is never stored — a
+        // `return p;` from a `bool` function compared straight off the
+        // call (`f(a) != f(b)`, `(int)f(a)`) — kept the address.
+        const bool expr_is_pointer = expr->type->kind == TypeKind::Pointer;
         const bool cross =
             (target_is_int   && (expr_is_bool || expr_is_float))
-            || (target_is_bool  && (expr_is_int  || expr_is_float))
+            || (target_is_bool  && (expr_is_int  || expr_is_float
+                                    || expr_is_pointer))
             || (target_is_float && (expr_is_int  || expr_is_bool))
             || fp_width || null_member;
         if (cross) {
@@ -6882,6 +6890,27 @@ private:
         };
         conv(lhs, lt, rt, 0);
         conv(rhs, rt, lt, 1);
+        // TEMPORARY (#3038): when the explicit-bool reading above turned
+        // the class side into a `bool`, the `nullptr` side is that bool's
+        // `false` ([conv.bool]), so `nullptr == p` is `!bool(p)` and
+        // `nullptr < p` is `false < bool(p)` — the smart-pointer answer.
+        // Before #3039 the `bool` still carried the pointer's address
+        // bits and compared against the null pointer by accident; a
+        // normalised `true` does not. Drop with the exception above.
+        auto null_to_bool = [&](IrNodePtr& null_side, bool is_null,
+                                const IrNodePtr& other, const TypePtr& was) {
+            if (!is_null || !null_side || !other || !other->type
+                || other->type->kind != TypeKind::Bool
+                || !was || was->kind != TypeKind::Struct) return;
+            auto cv = make_node(IrKind::Convert, src);
+            cv->type = other->type;
+            cv->children.push_back(std::move(null_side));
+            null_side = std::move(cv);
+        };
+        if (!contextual) {
+            null_to_bool(lhs, lhs_null, rhs, rt);
+            null_to_bool(rhs, rhs_null, lhs, lt);
+        }
     }
 
     // Build a `Materialize(rvalue)` node backed by a freshly-
