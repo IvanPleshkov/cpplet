@@ -1,0 +1,79 @@
+// #1836 — [cpp.subst]/1: an argument is macro-replaced only to replace a
+// parameter occurrence that is neither the operand of `#` nor adjacent to
+// `##`, and that expansion is done ONCE and reused for every such
+// occurrence. `__COUNTER__` makes both halves observable: an argument no
+// plain occurrence names never advances it, and every plain copy reads
+// the same value. Expansion happens at the first plain occurrence in
+// replacement-list order, as in GCC and Clang. [cpp.subst]/3 decides
+// `__VA_OPT__` on the EXPANDED variadic arguments, which expands them.
+
+#define F(a) #a, a
+#define IGN(x) 7
+#define SECOND(a, b) b
+#define FIRST(a, ...) a
+#define PASTE(x) v##x
+#define STR(x) #x
+#define MIX2(x) #x, x, x
+#define PMIX(x) x##_, x, x
+#define VSTR(...) #__VA_ARGS__, __VA_ARGS__, __VA_ARGS__
+#define OPT(a, ...) a __VA_OPT__(* 0)
+#define G(a, ...) a __VA_OPT__(+ 0 *) a
+#define EMPTY
+#define SWAP(a, b) b - a
+#define REG_IMPL(name, line) static int name##_reg = __COUNTER__;
+#define REG(name) REG_IMPL(name, __COUNTER__)
+
+constexpr int base = __COUNTER__;         // 0
+REG(ra)                                   // 1: `line` is never named
+REG(rb)                                   // 2
+REG(rc)                                   // 3
+constexpr int count = __COUNTER__ - base - 1;   // 4
+
+int v__COUNTER__ = 5;
+int __COUNTER___ = 9;
+
+struct P { const char* s; const char* t; int v; };
+struct T { const char* s; int a; int b; };
+struct U { int p; int a; int b; };
+
+static int eq(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+int main() {
+    if (count != 3) return 50;
+    if (ra_reg != 1 || rb_reg != 2 || rc_reg != 3) return 51;
+    // Without __COUNTER__: the plain `a` is the EXPANDED argument, so the
+    // inner F is replaced before the outer F's name is painted blue.
+    P p = { F(F(1)) };                    // "F(1)", "1", 1
+    if (!eq(p.s, "F(1)") || !eq(p.t, "1") || p.v != 1) return 52;
+    // Arguments no plain occurrence names are not expanded at all.
+    int a = IGN(__COUNTER__);
+    int b = SECOND(__COUNTER__, 3);
+    int c = FIRST(4, __COUNTER__, __COUNTER__);
+    int d = PASTE(__COUNTER__);           // v__COUNTER__
+    const char* s = STR(__COUNTER__);
+    if (a != 7 || b != 3 || c != 4 || d != 5) return 53;
+    if (!eq(s, "__COUNTER__")) return 54;
+    if (__COUNTER__ != 5) return 55;
+    // One expansion shared by every plain copy, beside a `#` / `##` one.
+    T t = { MIX2(__COUNTER__) };          // "__COUNTER__", 6, 6
+    if (!eq(t.s, "__COUNTER__") || t.a != 6 || t.b != 6) return 56;
+    U u = { PMIX(__COUNTER__) };          // __COUNTER___, 7, 7
+    if (u.p != 9 || u.a != 7 || u.b != 7) return 57;
+    T w = { VSTR(__COUNTER__) };          // "__COUNTER__", 8, 8
+    if (!eq(w.s, "__COUNTER__") || w.a != 8 || w.b != 8) return 58;
+    // Body order: `b` is expanded (9) before `a` (10).
+    if (SWAP(__COUNTER__, __COUNTER__) != -1) return 59;
+    // __VA_OPT__ asks whether the EXPANDED variadic part is empty.
+    if (OPT(6, EMPTY) != 6) return 60;            // 6
+    if (OPT(6, EMPTY, EMPTY) != 0) return 61;     // 6 * 0: a comma
+    if (OPT(6) != 6 || OPT(6,) != 6) return 62;
+    if (OPT(6, __COUNTER__) != 0) return 63;      // decided by expanding: 11
+    // `a` precedes `__VA_OPT__`, so it is expanded first (12), then the
+    // variadic part (13): 12 + 0 * 12.
+    if (G(__COUNTER__, __COUNTER__) != 12) return 64;
+    if (__COUNTER__ != 14) return 65;
+    return 42;
+}

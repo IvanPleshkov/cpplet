@@ -1,0 +1,7 @@
+// #1836: one counter per translation unit, shared by every file it includes.
+a __COUNTER__
+#include <counter_step.h>
+#include <counter_step.h>
+#if __COUNTER__ == 3
+b __COUNTER__
+#endif

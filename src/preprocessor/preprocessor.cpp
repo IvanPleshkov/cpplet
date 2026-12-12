@@ -93,7 +93,7 @@ void Preprocessor::print_macro_definitions(std::ostream& out) const {
     for (const auto& entry : macros_) {
         const std::string_view name = entry.first;
         if (name == "__FILE__" || name == "__LINE__" || name == "__DATE__"
-            || name == "__TIME__")
+            || name == "__TIME__" || name == "__COUNTER__")
             continue;
         const MacroDefinition& def = entry.second;
         std::string line = "#define ";
@@ -197,11 +197,13 @@ void Preprocessor::init_predefined_macros(const target::Target& target) {
             PreprocessingTokenKind::StringLiteral);
     }
 
-    // __LINE__ and __FILE__ are emitted directly by `expand_at_to_pp` so
-    // they pick up the *use-site* location. Insert empty MacroDefinitions
-    // here just so `defined(__LINE__)` / `defined(__FILE__)` report true.
+    // __LINE__, __FILE__ and __COUNTER__ are emitted directly by
+    // `expand_at_to_pp` so they pick up the *use-site* location (or, for
+    // __COUNTER__, the use-site ORDER). Insert empty MacroDefinitions here
+    // just so `defined(__LINE__)` / `#ifdef __COUNTER__` report true.
     macros_[stable("__LINE__")] = MacroDefinition{};
     macros_[stable("__FILE__")] = MacroDefinition{};
+    macros_[stable("__COUNTER__")] = MacroDefinition{};
 }
 
 Preprocessor::Source& Preprocessor::top() {
@@ -235,9 +237,8 @@ void Preprocessor::push_source(std::string path, std::string_view raw_source) {
 
 bool Preprocessor::macro_definitions_equal(const MacroDefinition& a,
                                            const MacroDefinition& b) {
-    // The `*_uses_paste_or_stringify` / `body_has_paste` flags are derived
-    // from `parameters` + `replacement` at definition time, so comparing
-    // the inputs covers them.
+    // The `body_has_paste` flag is derived from `replacement` at
+    // definition time, so comparing the inputs covers it.
     if (a.is_function_like != b.is_function_like) return false;
     if (a.is_variadic != b.is_variadic) return false;
     if (a.parameters != b.parameters) return false;
@@ -860,47 +861,6 @@ void Preprocessor::process_define() {
         if (bt.kind == PreprocessingTokenKind::Punctuator && bt.lexeme == "##") {
             definition.body_has_paste = true;
             break;
-        }
-    }
-
-    // Determine which parameters (and __VA_ARGS__) are used adjacent to `#`
-    // or `##`; those arguments must not be pre-expanded at the use site.
-    if (definition.is_function_like) {
-        definition.param_uses_paste_or_stringify.assign(
-            definition.parameters.size(), false);
-        const auto mark = [&](std::string_view name_to_mark) {
-            if (definition.is_variadic && name_to_mark == "__VA_ARGS__") {
-                definition.va_args_uses_paste_or_stringify = true;
-                return;
-            }
-            const auto pit = std::find(definition.parameters.begin(),
-                                       definition.parameters.end(),
-                                       name_to_mark);
-            if (pit != definition.parameters.end()) {
-                definition.param_uses_paste_or_stringify[
-                    pit - definition.parameters.begin()] = true;
-            }
-        };
-        for (std::size_t i = 0; i < definition.replacement.size(); ++i) {
-            const PreprocessingToken& bt = definition.replacement[i];
-            if (bt.kind != PreprocessingTokenKind::Punctuator) continue;
-            if (bt.lexeme == "#"
-                && i + 1 < definition.replacement.size()
-                && definition.replacement[i + 1].kind
-                       == PreprocessingTokenKind::Identifier) {
-                mark(definition.replacement[i + 1].lexeme);
-            } else if (bt.lexeme == "##") {
-                if (i > 0
-                    && definition.replacement[i - 1].kind
-                           == PreprocessingTokenKind::Identifier) {
-                    mark(definition.replacement[i - 1].lexeme);
-                }
-                if (i + 1 < definition.replacement.size()
-                    && definition.replacement[i + 1].kind
-                           == PreprocessingTokenKind::Identifier) {
-                    mark(definition.replacement[i + 1].lexeme);
-                }
-            }
         }
     }
 
@@ -1848,6 +1808,23 @@ void Preprocessor::expand_at_to_pp(
         return;
     }
 
+    // #1836 — `__COUNTER__`: a decimal integer that is 0 at its first
+    // expansion in the translation unit and one more at each later one,
+    // wherever the expansion happens (a macro body, a macro argument, an
+    // `#if` expression). A header span that expands it is not replayable
+    // from the L0 header cache: a splice would hand back the values of
+    // the recording and leave the counter where it was.
+    if (trigger.lexeme == "__COUNTER__") {
+        synthetic_lexeme_storage_.emplace_back(std::to_string(counter_++));
+        PreprocessingToken replacement = trigger;
+        replacement.kind = PreprocessingTokenKind::PreprocessingNumber;
+        replacement.lexeme = synthetic_lexeme_storage_.back();
+        out.push_back(replacement);
+        poison_record_frames();
+        ++position;
+        return;
+    }
+
     // C99/C++11 `_Pragma("...")` operator. Acts like an inline `#pragma`
     // whose body comes from the destringified literal. The whole call site
     // produces no output tokens.
@@ -1964,54 +1941,63 @@ void Preprocessor::expand_at_to_pp(
         return;
     }
 
-    // Pre-expand each argument with a fresh hide set, per [cpp.subst].
-    // Arguments adjacent to `#` or `##` keep their RAW form (no pre-expansion).
-    // Only the *named* parameters are stored here; variadic args are joined
-    // below into a single comma-separated stream.
+    // [cpp.subst]/1: an argument is fully macro-replaced only to replace
+    // a parameter occurrence that is neither the operand of `#` nor
+    // adjacent to `##`; every other occurrence takes the RAW argument.
+    // The choice is per OCCURRENCE (pass 1 below), and the expansion is
+    // LAZY — done at the first such occurrence, in replacement-list
+    // order as GCC and Clang do, then reused for every later one. So an
+    // argument no plain occurrence names is never expanded (#1836: a
+    // `__COUNTER__` in it does not advance the counter), and the plain
+    // copies of `#define F(a) #a, a, a` are one expansion, not a raw copy
+    // each rescanned on its own (`F(F(1))`, `F(__COUNTER__)`). Each named
+    // argument is expanded with a fresh hide set; the variadic tail is
+    // joined with the literal comma token, raw and expanded alike.
     std::vector<std::vector<PreprocessingToken>> expanded_args(named_count);
-    for (std::size_t i = 0; i < named_count; ++i) {
-        if (i < definition.param_uses_paste_or_stringify.size()
-            && definition.param_uses_paste_or_stringify[i]) {
-            continue;
-        }
-        std::unordered_set<std::string_view> fresh;
-        std::size_t p = 0;
-        while (p < raw_args[i].size()) {
-            expand_at_to_pp(raw_args[i], p, fresh, expanded_args[i]);
-        }
-    }
-
-    // Build the __VA_ARGS__ token stream (both raw and pre-expanded forms),
-    // joining the variadic args with the literal comma token. va_args_empty
-    // is true iff *no pp-tokens* are contributed by the variadic args (per
-    // [cpp.replace]/19 for __VA_OPT__).
-    std::vector<PreprocessingToken> va_args_raw;
-    std::vector<PreprocessingToken> va_args_expanded;
-    bool va_args_empty = true;
-    if (definition.is_variadic) {
-        PreprocessingToken comma;
-        comma.kind = PreprocessingTokenKind::Punctuator;
-        comma.lexeme = ",";
-        comma.location = trigger.location;
-        for (std::size_t i = named_count; i < raw_args.size(); ++i) {
-            if (i > named_count) {
-                va_args_raw.push_back(comma);
-                if (!definition.va_args_uses_paste_or_stringify) {
-                    va_args_expanded.push_back(comma);
-                }
-            }
-            if (!raw_args[i].empty()) va_args_empty = false;
-            va_args_raw.insert(va_args_raw.end(),
-                               raw_args[i].begin(), raw_args[i].end());
-            if (!definition.va_args_uses_paste_or_stringify) {
+    std::vector<bool> expanded_ready(named_count, false);
+    const auto expanded_arg =
+        [&](std::size_t i) -> const std::vector<PreprocessingToken>& {
+            if (!expanded_ready[i]) {
+                expanded_ready[i] = true;
                 std::unordered_set<std::string_view> fresh;
                 std::size_t p = 0;
                 while (p < raw_args[i].size()) {
-                    expand_at_to_pp(raw_args[i], p, fresh, va_args_expanded);
+                    expand_at_to_pp(raw_args[i], p, fresh, expanded_args[i]);
                 }
             }
+            return expanded_args[i];
+        };
+
+    PreprocessingToken comma;
+    comma.kind = PreprocessingTokenKind::Punctuator;
+    comma.lexeme = ",";
+    comma.location = trigger.location;
+    std::vector<PreprocessingToken> va_args_raw;
+    if (definition.is_variadic) {
+        for (std::size_t i = named_count; i < raw_args.size(); ++i) {
+            if (i > named_count) va_args_raw.push_back(comma);
+            va_args_raw.insert(va_args_raw.end(),
+                               raw_args[i].begin(), raw_args[i].end());
         }
     }
+    std::vector<PreprocessingToken> va_args_expanded;
+    bool va_args_expanded_ready = false;
+    const auto expanded_va_args =
+        [&]() -> const std::vector<PreprocessingToken>& {
+            if (!va_args_expanded_ready) {
+                va_args_expanded_ready = true;
+                for (std::size_t i = named_count; i < raw_args.size(); ++i) {
+                    if (i > named_count) va_args_expanded.push_back(comma);
+                    std::unordered_set<std::string_view> fresh;
+                    std::size_t p = 0;
+                    while (p < raw_args[i].size()) {
+                        expand_at_to_pp(raw_args[i], p, fresh,
+                                        va_args_expanded);
+                    }
+                }
+            }
+            return va_args_expanded;
+        };
 
     const auto find_parameter_index =
         [&](std::string_view name) -> std::size_t {
@@ -2023,9 +2009,43 @@ void Preprocessor::expand_at_to_pp(
                        : static_cast<std::size_t>(pit - definition.parameters.begin());
         };
 
+    // [cpp.subst]/3: `__VA_OPT__` is decided by whether the substitution
+    // of `__VA_ARGS__` as a plain occurrence, its macro-EXPANDED form, has
+    // any pp-token (`OPT(1, EMPTY)` drops the content, as in Clang). The
+    // decision expands the variadic arguments, so to keep replacement-
+    // list order (#1836: `__COUNTER__`) the plain parameter occurrences
+    // BEFORE the first `__VA_OPT__` are expanded first; pass 1 reuses
+    // every expansion made here.
+    bool va_opt_decided = false;
+    bool va_opt_nonempty = false;
+    const auto va_opt_active =
+        [&](const std::vector<PreprocessingToken>& b, std::size_t upto) {
+            if (va_opt_decided) return va_opt_nonempty;
+            va_opt_decided = true;
+            const auto is_punct = [&](std::size_t k, std::string_view p) {
+                return b[k].kind == PreprocessingTokenKind::Punctuator
+                    && b[k].lexeme == p;
+            };
+            for (std::size_t k = 0; k < upto; ++k) {
+                if (b[k].kind != PreprocessingTokenKind::Identifier) continue;
+                const bool is_va = b[k].lexeme == "__VA_ARGS__";
+                const std::size_t idx = is_va
+                    ? definition.parameters.size()
+                    : find_parameter_index(b[k].lexeme);
+                if (!is_va && idx >= definition.parameters.size()) continue;
+                if (k > 0 && (is_punct(k - 1, "#") || is_punct(k - 1, "##")))
+                    continue;
+                if (k + 1 < b.size() && is_punct(k + 1, "##")) continue;
+                if (is_va) expanded_va_args();
+                else expanded_arg(idx);
+            }
+            va_opt_nonempty = !expanded_va_args().empty();
+            return va_opt_nonempty;
+        };
+
     // Pre-pass: resolve `__VA_OPT__(content)`. The construct is replaced by
-    // `content` when the variadic arguments contain at least one pp-token,
-    // and by nothing otherwise. The inner content still goes through the
+    // `content` when the expanded variadic arguments hold at least one
+    // pp-token (`va_opt_active` above), and by nothing otherwise. The inner content still goes through the
     // normal parameter substitution that follows.
     std::vector<PreprocessingToken> rewritten_body;
     {
@@ -2062,7 +2082,7 @@ void Preprocessor::expand_at_to_pp(
                                        body_in.begin() + i, body_in.end());
                 break;
             }
-            if (!va_args_empty) {
+            if (va_opt_active(body_in, i)) {
                 rewritten_body.insert(rewritten_body.end(),
                                        body_in.begin() + i + 2,
                                        body_in.begin() + j);
@@ -2119,17 +2139,16 @@ void Preprocessor::expand_at_to_pp(
                     (i + 1 < body.size()
                      && body[i + 1].kind == PreprocessingTokenKind::Punctuator
                      && body[i + 1].lexeme == "##");
+                // [cpp.subst]/1, per occurrence: an operand of `##` is
+                // the raw argument, a plain occurrence the expanded one.
+                const bool raw_occurrence = adj_paste_left || adj_paste_right;
                 const std::vector<PreprocessingToken>* source = nullptr;
                 if (is_va_args) {
-                    source = definition.va_args_uses_paste_or_stringify
-                        ? &va_args_raw
-                        : &va_args_expanded;
+                    source = raw_occurrence ? &va_args_raw
+                                            : &expanded_va_args();
                 } else {
-                    source =
-                        (idx < definition.param_uses_paste_or_stringify.size()
-                         && definition.param_uses_paste_or_stringify[idx])
-                            ? &raw_args[idx]
-                            : &expanded_args[idx];
+                    source = raw_occurrence ? &raw_args[idx]
+                                            : &expanded_arg(idx);
                 }
                 if (source->empty()) {
                     if (adj_paste_left && !substituted.empty()

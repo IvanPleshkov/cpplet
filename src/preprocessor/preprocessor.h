@@ -7,6 +7,7 @@
 #include "preprocessor/preprocessed_token.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <iosfwd>
 #include <memory>
@@ -70,9 +71,9 @@ public:
     // `--dump-predefined-macros` (#2300): every object-like and
     // function-like macro currently defined, one `#define NAME BODY` line
     // each, sorted by name — `-dM -E` on an empty input, the oracle's
-    // format. Call it before `run()` for the predefined set. The four
-    // dynamic built-ins (`__FILE__`, `__LINE__`, `__DATE__`, `__TIME__`)
-    // are left out, as the oracles leave them out.
+    // format. Call it before `run()` for the predefined set. The five
+    // dynamic built-ins (`__FILE__`, `__LINE__`, `__DATE__`, `__TIME__`,
+    // `__COUNTER__`) are left out, as the oracles leave them out.
     void print_macro_definitions(std::ostream& out) const;
 
 private:
@@ -86,12 +87,6 @@ private:
         bool is_variadic = false;
         std::vector<std::string_view> parameters;   // empty for object-like
         std::vector<PreprocessingToken> replacement;
-        // For each parameter index, true if it appears next to `#` or `##` in
-        // the body. Such parameters MUST NOT have their argument pre-expanded
-        // at the use site (per [cpp.subst]).
-        std::vector<bool> param_uses_paste_or_stringify;
-        // Same flag for `__VA_ARGS__` itself.
-        bool va_args_uses_paste_or_stringify = false;
         // The replacement list contains a `##` token. Only the object-like
         // path reads it: that path rescans the body verbatim, so the flag
         // is what tells it to run the paste pass first ([cpp.concat]
@@ -337,6 +332,11 @@ private:
     // A deque is used so that string_views into the stored strings stay valid
     // as the storage grows.
     std::deque<std::string> synthetic_lexeme_storage_;
+
+    // #1836 — the next value `__COUNTER__` expands to: 0 at the start of
+    // the translation unit, one more after every expansion (GCC / Clang /
+    // MSVC extension). Per Preprocessor, so per TU under `--program`.
+    std::uint64_t counter_ = 0;
 
     // L0 header token cache (may be external and shared across the per-TU
     // Preprocessors of one pipeline, or privately owned — see the

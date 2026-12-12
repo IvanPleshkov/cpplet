@@ -1,0 +1,48 @@
+// #1836 — `__COUNTER__` (GCC / Clang / MSVC extension): 0 at its first
+// expansion in the translation unit, one more at each later expansion,
+// wherever that expansion happens.
+
+#define CAT_(a, b) a##b
+#define CAT(a, b) CAT_(a, b)
+#define UNIQUE(base) CAT(base, __COUNTER__)
+#define STR_(x) #x
+#define STR(x) STR_(x)
+#define RAW(x) #x
+#define NEXT __COUNTER__
+
+static int eq(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+int main() {
+    int a = __COUNTER__;                  // 0
+    int b = __COUNTER__;                  // 1
+    if (a != 0) return 50;
+    if (b != a + 1) return 51;
+    // The unique-name idiom: an argument is macro-expanded before `##`.
+    int UNIQUE(v) = 10;                   // v2
+    int UNIQUE(v) = 20;                   // v3
+    if (v2 + v3 != 30) return 52;
+    // Through an object-like macro's body: one step per expansion.
+    int c = NEXT;                         // 4
+    int d = NEXT;                         // 5
+    if (c != 4 || d != 5) return 53;
+    // Stringified after expansion: "6". An operand of `#` is NOT
+    // expanded, so RAW spells the name and does not advance the counter.
+    if (!eq(STR(__COUNTER__), "6")) return 54;
+    if (!eq(RAW(__COUNTER__), "__COUNTER__")) return 55;
+    // Defined for `#ifdef` / `defined`, and advanced by an `#if`.
+#ifndef __COUNTER__
+    return 56;
+#endif
+#if !defined(__COUNTER__)
+    return 57;
+#endif
+#if __COUNTER__ != 7
+    return 58;
+#endif
+    int e = __COUNTER__;                  // 8
+    if (e != 8) return 59;
+    return 42;
+}
