@@ -271,86 +271,111 @@ inline long long atoll(const char* str) {
 // (strtod / strtof / strtold defined below alongside strtol family.)
 // https://en.cppreference.com/w/cpp/string/byte/strtol
 //
-// Parse leading whitespace, optional sign, optional 0x/0X prefix
-// (for base 16 or base 0), then digits in the requested base. base
-// of 0 auto-detects: leading 0x/0X → 16, leading 0 → 8, else 10.
-// Stops at the first invalid char and writes its address to
-// `*str_end` if non-null. No range/overflow detection (errno
-// behaviour omitted — cpplet's strtol target is parsing, not
-// validation).
-inline long long strtoll(const char* str, char** str_end, int base) {
+// C 7.24.1.7 (strtol / strtoll / strtoul / strtoull), [cstdlib.syn]:
+// leading white space, an optional sign, then an integer in `base`
+// (0: a `0x`/`0X` prefix selects 16, a leading `0` selects 8, else 10;
+// 16 also accepts the prefix). `*str_end` is the first unconverted
+// character — `str` itself when no conversion is performed (no digit,
+// or a base outside 0 and 2..36), and the `0` of a `0x` that no hex
+// digit follows. A value outside the result type's range returns the
+// type's limit (LONG_MAX / LONG_MIN / ULONG_MAX ...) and sets `errno`
+// to ERANGE (#762); for strtoul / strtoull a `-` negates the magnitude
+// in the unsigned type when the magnitude itself is in range.
+namespace __strtoi_detail {
+struct __scan_result {
+    unsigned long long mag;  // the digits' value, saturated
+    bool neg;
+    bool overflow;           // the magnitude exceeds unsigned long long
+    bool any;                // a subject sequence was converted
+    size_t end;              // index of the first unconverted character
+};
+inline int __digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return 99;
+}
+inline __scan_result __scan(const char* str, int base) {
+    __scan_result r{0, false, false, false, 0};
+    if (base != 0 && (base < 2 || base > 36)) return r;
     size_t i = 0;
     while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
            str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
-    bool neg = false;
     if (str[i] == '+') ++i;
-    else if (str[i] == '-') { neg = true; ++i; }
-    // Detect 0x prefix and auto-base.
-    if ((base == 0 || base == 16) && str[i] == '0' && (str[i+1] == 'x' || str[i+1] == 'X')) {
+    else if (str[i] == '-') { r.neg = true; ++i; }
+    if ((base == 0 || base == 16) && str[i] == '0'
+        && (str[i + 1] == 'x' || str[i + 1] == 'X')
+        && __digit(str[i + 2]) < 16) {
         i += 2;
         base = 16;
-    } else if (base == 0 && str[i] == '0') {
-        base = 8;
-        // Leave the leading 0 to be consumed as a digit.
     } else if (base == 0) {
-        base = 10;
+        base = str[i] == '0' ? 8 : 10;
     }
-    long long n = 0;
-    while (true) {
-        char c = str[i];
-        int d = -1;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
-        if (d < 0 || d >= base) break;
-        n = n * (long long)base + (long long)d;
+    const unsigned long long ub = (unsigned long long)base;
+    const unsigned long long cap = ~0ull;
+    while (__digit(str[i]) < base) {
+        const unsigned long long d = (unsigned long long)__digit(str[i]);
+        if (r.mag > (cap - d) / ub) { r.overflow = true; r.mag = cap; }
+        else r.mag = r.mag * ub + d;
+        r.any = true;
         ++i;
     }
-    if (str_end != nullptr) {
-        char* tail = const_cast<char*>(str) + i;
-        *str_end = tail;
+    r.end = r.any ? i : 0;
+    return r;
+}
+inline void __set_end(const char* str, char** str_end, const __scan_result& r) {
+    if (str_end != nullptr) *str_end = const_cast<char*>(str) + r.end;
+}
+// A signed result type whose largest value is `max`.
+inline unsigned long long __to_signed(const __scan_result& r, unsigned long long max,
+                                      bool& range) {
+    const unsigned long long limit = r.neg ? max + 1 : max;
+    if (r.overflow || r.mag > limit) {
+        range = true;
+        return r.neg ? (unsigned long long)0 - (max + 1) : max;
     }
-    return neg ? -n : n;
+    return r.neg ? (unsigned long long)0 - r.mag : r.mag;
+}
+// An unsigned result type whose largest value is `max`.
+inline unsigned long long __to_unsigned(const __scan_result& r, unsigned long long max,
+                                        bool& range) {
+    if (r.overflow || r.mag > max) { range = true; return max; }
+    return r.neg ? (unsigned long long)0 - r.mag : r.mag;
+}
+}  // namespace __strtoi_detail
+inline long long strtoll(const char* str, char** str_end, int base) {
+    __strtoi_detail::__scan_result r = __strtoi_detail::__scan(str, base);
+    __strtoi_detail::__set_end(str, str_end, r);
+    bool range = false;
+    unsigned long long v = __strtoi_detail::__to_signed(r, ~0ull >> 1, range);
+    if (range) errno = ERANGE;
+    return (long long)v;
 }
 inline long strtol(const char* str, char** str_end, int base) {
-    return (long)strtoll(str, str_end, base);
+    __strtoi_detail::__scan_result r = __strtoi_detail::__scan(str, base);
+    __strtoi_detail::__set_end(str, str_end, r);
+    bool range = false;
+    unsigned long long v = __strtoi_detail::__to_signed(
+        r, (unsigned long long)(~0ul >> 1), range);
+    if (range) errno = ERANGE;
+    return (long)v;
 }
 inline unsigned long long strtoull(const char* str, char** str_end, int base) {
-    size_t i = 0;
-    while (str[i] == ' ' || str[i] == '\t' || str[i] == '\n' ||
-           str[i] == '\v' || str[i] == '\f' || str[i] == '\r') ++i;
-    // Per spec: optional sign is accepted; negative gets wrapped via
-    // unsigned negate.
-    bool neg = false;
-    if (str[i] == '+') ++i;
-    else if (str[i] == '-') { neg = true; ++i; }
-    if ((base == 0 || base == 16) && str[i] == '0' && (str[i+1] == 'x' || str[i+1] == 'X')) {
-        i += 2;
-        base = 16;
-    } else if (base == 0 && str[i] == '0') {
-        base = 8;
-    } else if (base == 0) {
-        base = 10;
-    }
-    unsigned long long n = 0;
-    while (true) {
-        char c = str[i];
-        int d = -1;
-        if (c >= '0' && c <= '9') d = c - '0';
-        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
-        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
-        if (d < 0 || d >= base) break;
-        n = n * (unsigned long long)base + (unsigned long long)d;
-        ++i;
-    }
-    if (str_end != nullptr) {
-        char* tail = const_cast<char*>(str) + i;
-        *str_end = tail;
-    }
-    return neg ? (unsigned long long)0 - n : n;
+    __strtoi_detail::__scan_result r = __strtoi_detail::__scan(str, base);
+    __strtoi_detail::__set_end(str, str_end, r);
+    bool range = false;
+    unsigned long long v = __strtoi_detail::__to_unsigned(r, ~0ull, range);
+    if (range) errno = ERANGE;
+    return v;
 }
 inline unsigned long strtoul(const char* str, char** str_end, int base) {
-    return (unsigned long)strtoull(str, str_end, base);
+    __strtoi_detail::__scan_result r = __strtoi_detail::__scan(str, base);
+    __strtoi_detail::__set_end(str, str_end, r);
+    bool range = false;
+    unsigned long long v = __strtoi_detail::__to_unsigned(
+        r, (unsigned long long)~0ul, range);
+    if (range) errno = ERANGE;
+    return (unsigned long)v;
 }
 // https://en.cppreference.com/w/cpp/string/byte/strtof
 // C 7.24.1.5 (strtod / strtof / strtold), [cstdlib.syn]. ONE correctly

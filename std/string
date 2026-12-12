@@ -1307,42 +1307,46 @@ using u32string = basic_string<char32_t>;
 using wstring = basic_string<wchar_t>;
 
 // https://en.cppreference.com/w/cpp/string/basic_string/stol
-// Wrap the cstdlib strtoX family — write the parsed-prefix length
-// to `*pos` when non-null.
-inline long stol(const string& s, size_t* pos, int base) {
+// [string.conversions]/1-3: stoi / stol / stoll / stoul / stoull call
+// strtol / strtol / strtoll / strtoul / strtoull on `s.c_str()` with
+// `base`; no conversion → `invalid_argument`, errno set to ERANGE (or,
+// for stoi, a value outside `int`) → `out_of_range`; `*pos` = the index
+// of the first unconverted character. errno is restored when the call
+// succeeds, as stod does (#762).
+namespace __stoi_detail {
+template<class R, class F>
+inline R __sto(const string& s, size_t* pos, int base, F conv, const char* name) {
     const char* begin = s.c_str();
-    char* end;
-    long n = strtol(begin, &end, base);
+    char* end = nullptr;
+    const int saved = errno;
+    errno = 0;
+    R n = conv(begin, &end, base);
+    const bool range = (errno == ERANGE);
+    if (!range) errno = saved;
+    if (end == begin) throw invalid_argument(name);
+    if (range) throw out_of_range(name);
     if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
     return n;
 }
-inline long stol(const string& s, size_t* pos) { return stol(s, pos, 10); }
-inline long stol(const string& s) { return stol(s, nullptr, 10); }
-inline int stoi(const string& s, size_t* pos, int base) {
-    return (int)stol(s, pos, base);
+}  // namespace __stoi_detail
+inline long stol(const string& s, size_t* pos = nullptr, int base = 10) {
+    return __stoi_detail::__sto<long>(s, pos, base, strtol, "stol");
 }
-inline int stoi(const string& s, size_t* pos) { return stoi(s, pos, 10); }
-inline int stoi(const string& s) { return stoi(s, nullptr, 10); }
+inline int stoi(const string& s, size_t* pos = nullptr, int base = 10) {
+    size_t p = 0;
+    long n = __stoi_detail::__sto<long>(s, &p, base, strtol, "stoi");
+    if (n < -__INT_MAX__ - 1 || n > __INT_MAX__) throw out_of_range("stoi");
+    if (pos) *pos = p;
+    return (int)n;
+}
 inline long long stoll(const string& s, size_t* pos = nullptr, int base = 10) {
-    const char* begin = s.c_str();
-    char* end;
-    long long n = strtoll(begin, &end, base);
-    if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
-    return n;
+    return __stoi_detail::__sto<long long>(s, pos, base, strtoll, "stoll");
 }
 inline unsigned long stoul(const string& s, size_t* pos = nullptr, int base = 10) {
-    const char* begin = s.c_str();
-    char* end;
-    unsigned long n = strtoul(begin, &end, base);
-    if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
-    return n;
+    return __stoi_detail::__sto<unsigned long>(s, pos, base, strtoul, "stoul");
 }
 inline unsigned long long stoull(const string& s, size_t* pos = nullptr, int base = 10) {
-    const char* begin = s.c_str();
-    char* end;
-    unsigned long long n = strtoull(begin, &end, base);
-    if (pos) { ptrdiff_t diff = end - begin; *pos = static_cast<size_t>(diff); }
-    return n;
+    return __stoi_detail::__sto<unsigned long long>(s, pos, base, strtoull, "stoull");
 }
 // [string.conversions]/5-6: stof / stod / stold call strtof / strtod /
 // strtold on `s.c_str()`; no conversion → `invalid_argument`, errno set
