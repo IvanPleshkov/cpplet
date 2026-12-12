@@ -1,0 +1,39 @@
+// #2805 — an init-capture's initializer may be `= e`, `{e}` or `(e)`
+// ([expr.prim.lambda.capture]/1). Only `= e` folded: `[v{e}]` / `[q(e)]`
+// / `[&r{e}]` left the capture list unreduced, the lambda and the
+// declaration holding it were lost, and every later use was an
+// undeclared identifier.
+struct P { int x, y; P(int a, int b) : x(a), y(b) {} };
+template <typename T> int tf(T t) { auto l = [u{t}, w(t + 1)] { return u + w; }; return l(); }
+int main() {
+  {
+    int e0 = 40;
+    auto a0 = [v{e0}] { return v; };
+    auto b0 = [q(e0)] { return q + 2; };
+    if (a0() != 40) return 61;
+    if (b0() != 42) return 62;
+  }
+  int e = 40;
+  auto c = [&r{e}] { r += 2; };
+  c(); if (e != 42) return 50;
+  auto c2 = [&r2(e)] { r2 -= 2; };
+  c2(); if (e != 40) return 51;
+  auto d = [p(P(40, 2))] { return p.x + p.y; };
+  if (d() != 42) return 52;
+  auto f = [v = e, w{2}] { return v + w; };
+  if (f() != 42) return 53;
+  auto g = [&s(e), t{e}, u(e)] { return s + t + u; };
+  if (g() != 120) return 54;
+  auto h = [=, z{e}] { return z + e; };
+  if (h() != 80) return 55;
+  auto m = [&, z{1}] { e += z; };
+  m(); if (e != 41) return 56;
+  auto cnt = [n{0}]() mutable { return ++n; };
+  cnt(); if (cnt() != 2) return 57;
+  auto nested = [a{e}] { int k = a; return [b(k)] { return b + 1; }(); };
+  if (nested() != 42) return 58;
+  if (tf(20) != 41) return 59;
+  auto dbl = [x{2.5}] { return x * 2; };
+  if (dbl() != 5.0) return 60;
+  return 42;
+}

@@ -8,6 +8,33 @@ using namespace rules;
 
 namespace {
 
+// #2805 — an init-capture's initializer may be `= e`, `{e}` or `(e)`
+// ([expr.prim.lambda.capture]/1). The two direct forms reach the
+// capture list already folded as a call, `CallExpr(NameRef v,
+// InitList(e))` / `CallExpr(NameRef q, ArgList(e))` — a capture list
+// holds no expressions, so inside it that silhouette can only be an
+// init-capture. Returns the captured name and sets `*init` to `e`;
+// nullptr for any other shape. Exactly one element: `auto v{a, b}`,
+// `auto v{}`, `auto v{{e}}` and `auto q(a, b)` deduce nothing, so those
+// stay unfolded and loud. The element is handed on bare, the node an
+// `= e` capture carries: the capture's type is deduced from it the same
+// way for all three forms ([dcl.type.auto.deduct]/2).
+const Node* direct_init_capture(const Node* x, const Node** init) {
+    if (!x || x->kind != NodeKind::CallExpr || x->children.size() != 2)
+        return nullptr;
+    const Node* name = x->children[0].get();
+    const Node* list = x->children[1].get();
+    if (!name || name->kind != NodeKind::NameRef || !list) return nullptr;
+    if (list->kind != NodeKind::InitList && list->kind != NodeKind::ArgList)
+        return nullptr;
+    if (list->children.size() != 1 || !list->children[0]) return nullptr;
+    const Node* e = list->children[0].get();
+    if (!is_expr_kind(e->kind) || e->kind == NodeKind::InitList
+        || e->kind == NodeKind::PackExpansion) return nullptr;
+    *init = e;
+    return name;
+}
+
 // #723 — decode the "vexing parse" silhouette a lambda's SINGLE
 // parameter collapses into when its type is a bare class name:
 // `[&](N* p) {…}` reaches us as `ParenGroup{BinaryOp(*, N, p)}`
@@ -354,6 +381,17 @@ public:
                               *bg_children[entry_start],
                               *x);
             cap->is_pack = by_ref;
+            // `v{e}` / `q(e)` and their by-ref `&r{e}` spelling (#2805).
+            const Node* direct_init = nullptr;
+            const Node* direct_name = direct_init_capture(x, &direct_init);
+            const Node* ref_direct_init = nullptr;
+            const Node* ref_direct_name = nullptr;
+            if (x->kind == NodeKind::UnaryOp
+                && x->punct_id == PunctuatorId::Amp
+                && x->children.size() == 1) {
+                ref_direct_name = direct_init_capture(x->children[0].get(),
+                                                      &ref_direct_init);
+            }
             if (is_kw(x, KeywordId::This)
                 || x->kind == NodeKind::ThisExpr) {
                 // The leaf `this-expr` rule may already have folded
@@ -462,6 +500,19 @@ public:
                 cap->children.push_back(
                     deep_copy(*x->children[0]->children[0]));
                 cap->children.push_back(deep_copy(*x->children[1]));
+                ++k;
+            } else if (direct_name) {
+                // `v{e}` / `q(e)`, or by-ref `& r{e}` with a loose `&`
+                // (`by_ref` already set) — #2805.
+                cap->children.push_back(deep_copy(*direct_name));
+                cap->children.push_back(deep_copy(*direct_init));
+                ++k;
+            } else if (ref_direct_name) {
+                // By-ref `&r{e}` / `&r(e)`: unary-prefix folded the `&`
+                // onto the call, as it does for `&a = e` — #2805.
+                cap->is_pack = true;   // by-ref marker
+                cap->children.push_back(deep_copy(*ref_direct_name));
+                cap->children.push_back(deep_copy(*ref_direct_init));
                 ++k;
             } else if (x->kind == NodeKind::UnaryOp
                        && x->punct_id == PunctuatorId::Amp

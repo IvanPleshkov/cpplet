@@ -1,0 +1,7 @@
+// #2805 — `[v{e}]`, `[q(e)]`, `[&r{e}]`, `[&s(e)]` are init-captures:
+// each folds to Capture(NameRef, e) like `[v = e]`, by-ref ones marked.
+void f(int e) {
+    auto a = [v{e}] { return v; };
+    auto b = [q(e)] { return q; };
+    auto c = [&r{e}, &s(e), t = e] { return r + s + t; };
+}
