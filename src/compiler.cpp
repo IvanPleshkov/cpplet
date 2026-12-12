@@ -309,7 +309,60 @@ constexpr const char* kLibraryBuiltinSupport =
     "extern \"C\" void __cpplet_memmove(void*, const void*, decltype(sizeof 0));\n"
     "extern \"C\" void __cpplet_memset(void*, int, decltype(sizeof 0));\n";
 
+// #1773 — the GCC / Clang bit-scan builtins, one row each, at every width
+// they come in. They are no library function, but they are called the
+// same way and need the same thing: a definition the TU need not
+// declare. Each is a `constexpr` loop over the operand's own bits, so it
+// folds where a constant expression needs it and runs in the interpreter
+// otherwise. The widths are the C types the builtins are declared over
+// (`unsigned long` is 32 bits on i386). `ctz` / `clz` of 0 is undefined
+// ([gcc] "the result is undefined"; Clang rejects it in a constant
+// expression), so it reaches `__builtin_trap()` instead of returning a
+// width; `ffs` / `popcount` / `parity` / `clrsb` are defined at 0.
+#define CPPLET_BITSCAN_WIDTH(UT) "int(sizeof(" UT ") * __CHAR_BIT__)"
+#define CPPLET_BITSCAN_CTZ_CLZ(SUF, UT)                                       \
+    {"__builtin_ctz" SUF,                                                      \
+     "constexpr int __builtin_ctz" SUF "(" UT " __x) {"                        \
+     " if (__x == 0) __builtin_trap(); int __n = 0;"                           \
+     " while ((__x & 1u) == 0) { __x = __x >> 1; ++__n; } return __n; }\n"},  \
+    {"__builtin_clz" SUF,                                                      \
+     "constexpr int __builtin_clz" SUF "(" UT " __x) {"                        \
+     " if (__x == 0) __builtin_trap();"                                        \
+     " const " UT " __top = (" UT ")1 << (" CPPLET_BITSCAN_WIDTH(UT) " - 1);"   \
+     " int __n = 0;"                                                           \
+     " while ((__x & __top) == 0) { __x = __x << 1; ++__n; } return __n; }\n"}
+#define CPPLET_BITSCAN(SUF, UT, ST)                                            \
+    CPPLET_BITSCAN_CTZ_CLZ(SUF, UT),                                           \
+    {"__builtin_popcount" SUF,                                                 \
+     "constexpr int __builtin_popcount" SUF "(" UT " __x) {"                   \
+     " int __n = 0;"                                                           \
+     " while (__x != 0) { __n += int(__x & 1u); __x = __x >> 1; }"             \
+     " return __n; }\n"},                                                      \
+    {"__builtin_parity" SUF,                                                   \
+     "constexpr int __builtin_parity" SUF "(" UT " __x) {"                     \
+     " int __n = 0;"                                                           \
+     " while (__x != 0) { __n ^= int(__x & 1u); __x = __x >> 1; }"             \
+     " return __n; }\n"},                                                      \
+    {"__builtin_ffs" SUF,                                                      \
+     "constexpr int __builtin_ffs" SUF "(" ST " __v) {"                        \
+     " " UT " __x = (" UT ")__v; if (__x == 0) return 0; int __n = 1;"         \
+     " while ((__x & 1u) == 0) { __x = __x >> 1; ++__n; } return __n; }\n"},  \
+    {"__builtin_clrsb" SUF,                                                    \
+     "constexpr int __builtin_clrsb" SUF "(" ST " __v) {"                      \
+     " " UT " __x = __v < 0 ? (" UT ")~__v : (" UT ")__v;"                     \
+     " const int __w = " CPPLET_BITSCAN_WIDTH(UT) ";"                          \
+     " const " UT " __top = (" UT ")1 << (__w - 1);"                           \
+     " int __n = 0;"                                                           \
+     " while (__n < __w && (__x & __top) == 0) { __x = __x << 1; ++__n; }"     \
+     " return __n - 1; }\n"}
+
 constexpr LibraryBuiltin kLibraryBuiltins[] = {
+    CPPLET_BITSCAN("", "unsigned int", "int"),
+    CPPLET_BITSCAN("l", "unsigned long", "long"),
+    CPPLET_BITSCAN("ll", "unsigned long long", "long long"),
+    // Clang's `unsigned short` ctz / clz (no ffs / popcount / parity /
+    // clrsb at that width in either compiler).
+    CPPLET_BITSCAN_CTZ_CLZ("s", "unsigned short"),
     {"__builtin_memcpy",
      "inline void* __builtin_memcpy(void* __d, const void* __s, decltype(sizeof 0) __n)"
      " { __cpplet_memcpy(__d, __s, __n); return __d; }\n"},
@@ -402,6 +455,10 @@ std::string library_builtin_prelude(const std::vector<Token>& tokens) {
         if (named[i]) src += kLibraryBuiltins[i].definition;
     return src;
 }
+
+#undef CPPLET_BITSCAN
+#undef CPPLET_BITSCAN_CTZ_CLZ
+#undef CPPLET_BITSCAN_WIDTH
 
 }  // namespace
 

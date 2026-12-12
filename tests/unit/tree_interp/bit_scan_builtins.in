@@ -1,0 +1,56 @@
+// #1773 — the GCC / Clang bit-scan builtins at every width: `ctz`, `clz`,
+// `popcount`, `parity`, `ffs`, `clrsb` with the `` / `l` / `ll` suffixes
+// (`unsigned int` / `unsigned long` / `unsigned long long`, or the signed
+// type for `ffs` / `clrsb`) and Clang's `unsigned short` `ctzs` / `clzs`.
+// `long` is 32 bits on i386 and 64 on x86_64 / aarch64, so the `l`
+// checks are written against its width `WL`.
+
+constexpr int WI = int(sizeof(unsigned) * 8);
+constexpr int WL = int(sizeof(unsigned long) * 8);
+constexpr int WLL = int(sizeof(unsigned long long) * 8);
+
+// They are constant expressions.
+static_assert(__builtin_ctzll(0x10ULL) == 4, "ctzll");
+static_assert(__builtin_clz(1u) == WI - 1, "clz");
+static_assert(__builtin_popcountll(~0ULL) == WLL, "popcountll");
+static_assert(__builtin_ffs(0) == 0, "ffs 0");
+static_assert(__builtin_clrsbl(-1L) == WL - 1, "clrsbl -1");
+constexpr int kPop = __builtin_popcount(0xF0u);
+
+template<class T> int run_ctz(T v) { return __builtin_ctzll(v); }
+
+int main() {
+    unsigned long long m = 0x10ULL;              // the issue's repro
+    if (__builtin_ctzll(m) != 4) return 50;
+    // ctz: the lowest set bit, at each width and at the top bit.
+    unsigned u = 0x80000000u;
+    unsigned long ul = 1UL << (WL - 1);
+    unsigned long long ull = 1ULL << 63;
+    if (__builtin_ctz(u) != 31 || __builtin_ctz(12u) != 2) return 51;
+    if (__builtin_ctzl(ul) != WL - 1 || __builtin_ctzl(6UL) != 1) return 52;
+    if (__builtin_ctzll(ull) != 63 || run_ctz(40) != 3) return 53;
+    unsigned short us = 0x8000;
+    if (__builtin_ctzs(us) != 15 || __builtin_clzs(us) != 0) return 54;
+    if (__builtin_clzs((unsigned short)1) != 15) return 55;
+    // clz: leading zeros counted in the operand's own width.
+    if (__builtin_clz(1u) != 31 || __builtin_clz(u) != 0) return 56;
+    if (__builtin_clzl(1UL) != WL - 1 || __builtin_clzl(ul) != 0) return 57;
+    if (__builtin_clzll(1ULL) != 63 || __builtin_clzll(0xFFULL) != 56) return 58;
+    // popcount / parity, defined at 0; a negative int converts.
+    if (__builtin_popcount(0u) != 0 || __builtin_popcount(-1) != WI) return 59;
+    if (__builtin_popcountl(~0UL) != WL || __builtin_popcountll(0xF0F0ULL) != 8) return 60;
+    if (__builtin_parity(7u) != 1 || __builtin_parity(0u) != 0) return 61;
+    if (__builtin_parityl(3UL) != 0 || __builtin_parityll(1ULL << 40) != 1) return 62;
+    // ffs: one past the lowest set bit, 0 for 0, over the signed type.
+    if (__builtin_ffs(0) != 0 || __builtin_ffs(8) != 4 || __builtin_ffs(-1) != 1) return 63;
+    long lmin = -1L - (long)(~0UL >> 1);         // LONG_MIN at this width
+    if (__builtin_ffsl(0L) != 0 || __builtin_ffsl(lmin) != WL) return 64;
+    if (__builtin_ffsll(1LL << 40) != 41) return 65;
+    // clrsb: redundant sign bits; 0 and -1 give width - 1.
+    if (__builtin_clrsb(0) != 31 || __builtin_clrsb(-1) != 31) return 66;
+    if (__builtin_clrsb(1) != 30 || __builtin_clrsb(-2) != 30) return 67;
+    if (__builtin_clrsbl(0L) != WL - 1 || __builtin_clrsbl(1L) != WL - 2) return 68;
+    if (__builtin_clrsbll(-1LL) != 63 || __builtin_clrsbll(0x7FFFLL) != 48) return 69;
+    if (kPop != 4) return 70;
+    return 42;
+}

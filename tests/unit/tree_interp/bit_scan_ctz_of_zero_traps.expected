@@ -1,0 +1,4 @@
+cpplet: cps-interp: __builtin_trap() reached (near 0:0)
+  #0 __builtin_ctz called from 4:33
+  #1 lowest called from 7:12
+  #2 main called from <entry>

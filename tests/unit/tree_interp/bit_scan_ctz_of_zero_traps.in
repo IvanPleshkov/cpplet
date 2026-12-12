@@ -1,0 +1,8 @@
+// #1773 — `__builtin_ctz(0)` / `__builtin_clz(0)` are undefined (GCC:
+// "the result is undefined"; Clang rejects them in a constant
+// expression). cpplet traps instead of returning a width.
+int lowest(unsigned x) { return __builtin_ctz(x); }
+int main() {
+    if (lowest(8u) != 3) return 50;
+    return lowest(0u);       // traps
+}
