@@ -325,7 +325,8 @@ public:
                     only = c.get();
                 }
                 if (alive == 1 && only && is_type_kind(only->kind)
-                    && paren_group_may_start_cast(peek(p, i, -2))) {
+                    && paren_group_may_start_cast(
+                           p, index_alive_offset(p, i, -1))) {
                     ok_prev = true;
                 }
             }

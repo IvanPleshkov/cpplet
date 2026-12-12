@@ -1,0 +1,66 @@
+// #2499: a C-style cast statement right after a statement that ends in a
+// `}` — a compound statement, an `if` / `else` / `for` / `while` /
+// `switch` / `try` body, a labelled block. The cast must fold with its
+// whole operand (`(void)S{}`, `(S)s`, `(long)S{}.v`) as it does after a
+// `;`, while a lambda or a brace-init before a parenthesised argument
+// stays a call.
+struct S {
+    int v = 1;
+    S() = default;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v) { ++copies; }
+    static int copies;
+};
+int S::copies = 0;
+constexpr int seven = 7;
+struct C { int operator()(int a) const { return a * 10; } };
+
+int main() {
+    int k = 0;
+    S s{7};
+    // 50: the issue's shape — after a compound statement (a trap
+    // before the fix); a discarded prvalue copies nothing.
+    { }
+    (void)S{};
+    if (S::copies != 0) return 50;
+    // 51: after an `if` body, a class-typed C-style cast copies.
+    if (k) { k = 9; }
+    (S)s;
+    if (S::copies != 1) return 51;
+    // 52: after a `for` body, the operand is the brace-init's member.
+    for (int i = 0; i < 2; ++i) { k += i; }
+    long w = (long)S{5}.v;
+    if (w != 5 || k != 1) return 52;
+    { }
+    (long)S{3}.v;
+    // 53: after `else`, `while`, `switch`, `try` / `catch` bodies and a
+    // labelled block; `(S)S{4}` initialises from the prvalue, no copy.
+    if (k) { } else { }
+    (void)S{};
+    while (k > 5) { }
+    (void)S{2};
+    switch (k) { default: break; }
+    (S)S{4};
+    try { } catch (...) { }
+    (void)S{};
+L:  { }
+    (void)S{};
+    if (S::copies != 1) return 53;
+    // 54: a lambda / temporary call after a Block is still a call.
+    int r1 = [](int v) { return v; }(k) + 1;
+    int r2 = C{}(k) - 1;
+    int sum = 0;
+    [&](int a) { sum += a; }(k);
+    if (r1 != 2 || r2 != 9 || sum != 1) return 54;
+    // 55: a lambda body whose left neighbour is a specifier — `consteval`
+    // (also the `if consteval` keyword), `mutable`, `constexpr`,
+    // `noexcept` — is an operand, so `(seven) - 1` / `(k) + 1` stay calls.
+    int c1 = [](int x) consteval { return x; }(seven) - 1;
+    int c2 = [](int x) consteval { return x; }(seven) + 1;
+    int c3 = [](int x) mutable { return x; }(k) - 1;
+    int c4 = [](int x) constexpr { return x; }(k) + 1;
+    int c5 = [](int x) noexcept { return x; }(k) - 1;
+    int c6 = [](int x) noexcept(true) { return x; }(k) + 1;
+    if (c1 != 6 || c2 != 8 || c3 != 0 || c4 != 2 || c5 != 0 || c6 != 2) return 55;
+    return 42;
+}

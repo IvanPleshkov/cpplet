@@ -79,7 +79,7 @@ bool rule_would_match(const Node& p, std::size_t i) {
     }
 
     // See `paren_group_may_start_cast` above.
-    if (i > 0 && !paren_group_may_start_cast(peek(p, i, -1))) return false;
+    if (i > 0 && !paren_group_may_start_cast(p, i)) return false;
     return true;
 }
 
@@ -226,7 +226,7 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
         && (rhs->children[0]->kind == NodeKind::BuiltinType
             || is_named_type_spelling(rhs->children[0]->kind))
         && after_rhs && is_expr_kind(after_rhs->kind)) {
-        return i == 0 || paren_group_may_start_cast(peek(p, i, -1));
+        return i == 0 || paren_group_may_start_cast(p, i);
     }
 
     if (!is_expr_kind(rhs->kind)) return false;
@@ -246,7 +246,7 @@ bool cast_named_primary_defers_to_pending_call(const Node& p,
             && after_rhs->kind != NodeKind::ParenExpr)) {
         return false;
     }
-    return i == 0 || paren_group_may_start_cast(peek(p, i, -1));
+    return i == 0 || paren_group_may_start_cast(p, i);
 }
 
 // #1282 — the typedef-name half of expr-stmt's "pending C-style cast"
@@ -281,5 +281,5 @@ bool cast_named_primary_group_in_cast_position(const Node& p,
     if (!g || g->kind != NodeKind::ParenGroup) return false;
     if (g->children.size() != 1 || !g->children[0]) return false;
     if (!is_named_type_spelling(g->children[0]->kind)) return false;
-    return i == 0 || paren_group_may_start_cast(peek(p, i, -1));
+    return i == 0 || paren_group_may_start_cast(p, i);
 }

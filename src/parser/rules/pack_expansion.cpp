@@ -134,7 +134,8 @@ public:
                     group->children.size() == 1 && group->children[0]
                     && group->children[0]->kind == NodeKind::BuiltinType;
                 if (!owned_by_keyword
-                    && (builtin_spec || paren_group_may_start_cast(before))) {
+                    && (builtin_spec || paren_group_may_start_cast(
+                                            p, index_alive_offset(p, i, -1)))) {
                     return {};
                 }
             }

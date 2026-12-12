@@ -106,12 +106,13 @@ bool sign_operand_tail_pending(const Node& p, std::size_t i, bool binary_tail = 
 // half of the same position. The widening is kept LOCAL to the sign arm
 // rather than put in the shared table, which `cast-builtin`,
 // `cast-named-primary-ambig` and `brace-construct-expr` also read.
-bool sign_group_left_context_ok(const Node* before) {
+bool sign_group_left_context_ok(const Node& p, std::size_t g) {
+    const Node* before = peek(p, g, -1);
     if (before && before->kind == NodeKind::TokenKw
         && before->keyword_id == KeywordId::Case) {
         return true;
     }
-    return paren_group_may_start_cast(before);
+    return paren_group_may_start_cast(p, g);
 }
 
 // The shape both new arms share: a `( Name )` ParenGroup sitting in a
@@ -164,7 +165,7 @@ bool named_type_group_before_prefix(const Node& p, std::size_t i,
     }
     if (i > 0) {
         const Node* before = peek(p, i, -1);
-        if (!sign_group_left_context_ok(before)) return false;
+        if (!sign_group_left_context_ok(p, i)) return false;
         // `paren_group_may_start_cast`'s ONE permissive arm is a
         // ParenGroup to the left — #1282's nested `(u64)(uint)x`, where
         // the outer group really is a cast type. It is too permissive
@@ -552,5 +553,5 @@ bool prefix_sign_defers_to_pending_named_cast(const Node& p,
     // whatever it will not claim, this must not hold back.
     if (before && before->kind == NodeKind::ParenGroup) return false;
     if (sign_operand_unusable(rhs)) return false;
-    return sign_group_left_context_ok(before);
+    return sign_group_left_context_ok(p, index_alive_offset(p, i, -1));
 }

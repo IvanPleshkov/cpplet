@@ -2596,6 +2596,69 @@ inline bool colon_closes_label(const Node& p, std::size_t colon) {
         || is_stmt_kind(before->kind);
 }
 
+// #2499 — does the Block at alive index `b` of `p` close a STATEMENT —
+// a compound statement, or the braced body of an `if` / `else` /
+// `for` / `while` / `do` / `switch` / `try` / `catch`? Decided by what
+// sits to its left: nothing, a `;` / `{` / `}`, a label's `:`, a folded
+// statement, the keyword that owns a body, or the parens of a
+// control-flow header. Every expression reading of a Block has
+// something else there — a lambda's `]` / parameter list / specifiers,
+// a brace-init's type or name, an `=` / `,` / `(` / `return` — so those
+// all answer no. A Block after a Block (`{ } { }`) asks the question of
+// the one before it.
+inline bool block_ends_statement(const Node& p, std::size_t b) {
+    while (b != static_cast<std::size_t>(-1)) {
+        const std::size_t li = index_alive_offset(p, b, -1);
+        if (li == static_cast<std::size_t>(-1)) return true;
+        const Node* l = p.children[li].get();
+        if (is_punct(l, PunctuatorId::Semicolon)
+            || is_punct(l, PunctuatorId::LeftBrace)
+            || is_punct(l, PunctuatorId::RightBrace))
+            return true;
+        if (is_punct(l, PunctuatorId::Colon)) return colon_closes_label(p, li);
+        if (l->kind == NodeKind::Block) { b = li; continue; }
+        if (is_stmt_kind(l->kind)) return true;
+        // `else { }`, `do { } while`, `try { }`.
+        if (is_kw(l, KeywordId::Else) || is_kw(l, KeywordId::Do)
+            || is_kw(l, KeywordId::Try))
+            return true;
+        // `if consteval { }` / `if !consteval { }` — but `consteval` is
+        // also a LAMBDA specifier (`[](int x) consteval { … }(k) - 1`),
+        // whose body is an operand, so only the `if` form counts.
+        if (is_kw(l, KeywordId::Consteval)) {
+            const Node* k = peek(p, li, -1);
+            if (is_punct(k, PunctuatorId::LogicalNot)) k = peek(p, li, -2);
+            return is_kw(k, KeywordId::If);
+        }
+        if (l->kind != NodeKind::ParenGroup) return false;
+        const Node* k = peek(p, li, -1);
+        if (is_kw(k, KeywordId::Constexpr)) k = peek(p, li, -2);  // if constexpr
+        return is_kw(k, KeywordId::If) || is_kw(k, KeywordId::While)
+            || is_kw(k, KeywordId::For) || is_kw(k, KeywordId::Switch)
+            || is_kw(k, KeywordId::Catch);
+    }
+    return false;
+}
+
+// The POSITION form of `paren_group_may_start_cast`: is the ParenGroup
+// at alive index `g` of `p` in C-style cast position? The node table
+// above decides everything but the one left neighbour it cannot judge
+// alone. A folded STATEMENT to the left (an `if` / `for` / an
+// `ExprStmt`, …) ends the previous statement just as its `;` did, so
+// the group starts a new one. A `Block` to the left is either such a
+// statement end or an expression's braces (a lambda body, a
+// brace-init), and `block_ends_statement` tells which. Before #2499 both
+// read as "a folded callee": `{ } (void)S{};` and `if (k) { } (S)s;`
+// left the cast unfolded and lowered to a Placeholder.
+inline bool paren_group_may_start_cast(const Node& p, std::size_t g) {
+    const std::size_t bi = index_alive_offset(p, g, -1);
+    if (bi == static_cast<std::size_t>(-1)) return true;
+    const Node* before = p.children[bi].get();
+    if (before->kind == NodeKind::Block) return block_ends_statement(p, bi);
+    if (is_stmt_kind(before->kind)) return true;
+    return paren_group_may_start_cast(before);
+}
+
 // Does the type-shaped node at `t` START a statement — past any
 // decl-specifier keywords and `typedef` — so that a parenthesised
 // declarator after it is a declaration by [stmt.ambig]? A container

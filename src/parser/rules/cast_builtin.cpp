@@ -109,7 +109,7 @@ public:
         // The named-leaf form needs the extra left-context gate; the
         // pure-builtin form is safe anywhere and keeps its historical
         // (unguarded) reach.
-        if (!pure_builtin && i > 0 && !paren_group_may_start_cast(peek(p, i, -1))) return {};
+        if (!pure_builtin && i > 0 && !paren_group_may_start_cast(p, i)) return {};
         // `auto` is never a valid cast destination — leaves room for
         // `decltype(auto)` to form via decltype-expr instead of being
         // mis-claimed as a `(auto) operand` cast.
