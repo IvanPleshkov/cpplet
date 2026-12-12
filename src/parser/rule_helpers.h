@@ -2255,6 +2255,54 @@ inline bool at_member_decl_start(const Node& p, std::size_t i) {
     return true;
 }
 
+// #655 / #1794 — the punctuators that, immediately before an `operator`
+// keyword, pin it as a CALLEE in an expression: no declarator can follow
+// them. `=` `,` `;` `==` `!=` `!` (#655), and the binary / compound
+// operators an operand of which the explicit call can be
+// (`a + operator[](2)`, `c ? operator()(1) : 0`, `r += operator()(x)`).
+// Deliberately NOT here: `*` `&` `&&` (a declarator's ptr-operators and a
+// return type's), `<` `>` `>>` (a template-argument list around a type),
+// `::` (a qualifier — judged by what precedes it) and `:` (an access
+// specifier or a label opens a member declaration: `public: operator
+// bool()`). Shared by close_frame's argument-group pin (parser.cpp
+// `operator_kw_is_expression_pinned`) and the operator-name rule's
+// `explicit_call_pin`, which must agree.
+inline bool punct_pins_operator_call(PunctuatorId p) {
+    switch (p) {
+        case PunctuatorId::Assign:
+        case PunctuatorId::Comma:
+        case PunctuatorId::Semicolon:
+        case PunctuatorId::Equal:
+        case PunctuatorId::NotEqual:
+        case PunctuatorId::LogicalNot:
+        case PunctuatorId::Plus:
+        case PunctuatorId::Minus:
+        case PunctuatorId::Slash:
+        case PunctuatorId::Percent:
+        case PunctuatorId::Caret:
+        case PunctuatorId::Pipe:
+        case PunctuatorId::LogicalOr:
+        case PunctuatorId::LessEqual:
+        case PunctuatorId::GreaterEqual:
+        case PunctuatorId::Spaceship:
+        case PunctuatorId::LeftShift:
+        case PunctuatorId::Question:
+        case PunctuatorId::PlusAssign:
+        case PunctuatorId::MinusAssign:
+        case PunctuatorId::StarAssign:
+        case PunctuatorId::SlashAssign:
+        case PunctuatorId::PercentAssign:
+        case PunctuatorId::AmpAssign:
+        case PunctuatorId::PipeAssign:
+        case PunctuatorId::CaretAssign:
+        case PunctuatorId::LeftShiftAssign:
+        case PunctuatorId::RightShiftAssign:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // The NameRef spelling of a punctuator operator (`"operator+"`, …).
 // Shared by member-access (#622, `obj.operator@(args)`) and
 // operator-name (#655, free `operator@(args)`): scope-builder registers

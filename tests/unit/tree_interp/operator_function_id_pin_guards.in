@@ -1,0 +1,53 @@
+// #1794 — the left pin that turns an unqualified `operator@` followed by
+// `(` into a CALL (after `=` `,` `;` `!` `return`, and now also after a
+// binary / compound / conditional operator) must leave every declarator
+// spelling alone: conversion functions (also after an access specifier's
+// `:`), a conversion template, an out-of-line `C::operator long`,
+// `using Base::operator()` / `operator[]` / `operator+`, a hidden friend,
+// and the qualified / member call spellings. 50-56 check those still
+// work (59: the out-of-line conversion); 57-58 are calls the wider pin
+// newly accepts (`x - operator[](1) | operator()(1)`, `1 <= operator+(…) ? …`).
+struct V { int v; };
+int operator+(V a, V b) { return a.v + b.v; }
+bool operator<(V a, V b) { return a.v < b.v; }
+struct Base {
+    int k = 2;
+    int operator()(int x) const { return x * k; }
+    int operator[](int i) const { return i + k; }
+    int operator+(int x) const { return x - k; }
+};
+struct A : Base {
+    int v = 5;
+public:
+    operator bool() const { return v != 0; }
+    explicit operator int() const { return v; }
+    template <class T> operator T*() const { return nullptr; }
+    using Base::operator();
+    using Base::operator[];
+    using Base::operator+;
+    friend bool operator==(const A& a, const A& b) { return a.v == b.v; }
+    int self() const { return int(*this) + (v != 0 ? 1 : 0); }
+    int mix(int x) const { return x - operator[](1) | operator()(1); }
+};
+struct C { int c = 1; operator long() const; };
+C::operator long() const { return c + 9; }
+int main() {
+    A a;
+    if (!a || static_cast<int>(a) != 5) return 50;
+    if (a(3) != 6 || a[3] != 5 || a + 7 != 5) return 51;
+    if (!(a == a)) return 52;
+    if (a.self() != 6) return 53;
+    if (a.mix(10) != (10 - 3 | 2)) return 57;
+    C c;
+    if (long(c) != 10) return 59;
+    int* np = a;
+    if (np != nullptr) return 54;
+    int s = a.operator int() + a.operator()(1) - a.Base::operator[](0);
+    if (s != 5) return 55;
+    V x{1}, y{2};
+    bool b = operator<(x, y) && !operator<(y, x);
+    if (!b) return 56;
+    int t = 1 <= operator+(x, y) ? operator+(x, y) % 2 : 0;
+    if (t != 1) return 58;
+    return 42;
+}

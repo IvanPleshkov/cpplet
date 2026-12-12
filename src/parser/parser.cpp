@@ -270,14 +270,8 @@ bool operator_kw_is_expression_pinned(
         const Node* s = sibs[k].get();
         if (!s) continue;
         if (s->kind == NodeKind::TokenPunct) {
+            if (rules::punct_pins_operator_call(s->punct_id)) return true;
             switch (s->punct_id) {
-                case PunctuatorId::Assign:
-                case PunctuatorId::Comma:
-                case PunctuatorId::Semicolon:
-                case PunctuatorId::Equal:
-                case PunctuatorId::NotEqual:
-                case PunctuatorId::LogicalNot:
-                    return true;
                 case PunctuatorId::ScopeResolution:
                     // #2300 T7d-2b review r1 B2 — `::operator new(n)`:
                     // a GLOBAL qualifier is pinned by what precedes it,
@@ -540,10 +534,15 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                 // hold arguments.
                 const bool in_decl_scope = stack.back().opener == nullptr
                     || stack.back().is_decl_body;
+                // #1794 — an operator-function-id named in EXPRESSION
+                // position (`return operator()(1);`, `{ operator()(x); }`)
+                // is a callee, so its second group holds arguments: the
+                // same left pin the CB-191 scan below applies.
                 if (pre_prev
                     && pre_prev->kind == NodeKind::TokenKw
                     && pre_prev->keyword_id == KeywordId::Operator
                     && !operator_kw_is_member_spelling(sibs, pre_prev_k)
+                    && !operator_kw_is_expression_pinned(sibs, pre_prev_k)
                     && (in_decl_scope
                         || !operator_kw_is_qualified(sibs, pre_prev_k))) {
                     decl_context = true;

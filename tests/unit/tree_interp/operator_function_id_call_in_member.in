@@ -1,0 +1,54 @@
+// #1794 — an operator-function-id called by its UNQUALIFIED name in an
+// expression: a member `operator()` / `operator[]` inside another member
+// (an implicit `this->`), and a free operator function as the operand of
+// a binary / compound / conditional operator. Each used to strand the
+// `operator` keyword (Placeholder "unsupported statement kind: TokenKw")
+// or lose the enclosing declaration.
+struct F {
+    int a[3] = {5, 6, 7};
+    int n = 0;
+    int operator()(int x) { return x + 41; }
+    int operator()() { return ++n; }
+    int operator()(int x, int y) const { return x * y; }
+    int& operator[](int i) { return a[i]; }
+    int call_one() { return operator()(1); }
+    int call_none() { operator()(); operator()(); return operator()(); }
+    int call_two() const { int r = operator()(6, 7); return r; }
+    int sub() { operator[](0) = 9; return operator[](0) + operator[](2); }
+    int nested() { return operator()(operator()(0, 3)) - operator[](1); }
+    int cond(bool b) { if (b) return operator()(0); else return operator()(2, 2); }
+};
+struct G : F {
+    int via_base() { return operator()(10) + F::operator()(1); }
+};
+template <class T> struct H {
+    T v;
+    T operator()(T x) const { return v + x; }
+    T operator[](T k) const { return v * k; }
+    T both() const { return operator()(2) + operator[](3); }
+};
+struct V { int v; };
+int operator+(V a, V b) { return a.v + b.v; }
+int operator-(V a) { return -a.v; }
+int main() {
+    F f;
+    if (f.call_one() != 42) return 50;              // 50: return operator()(1)
+    if (f.call_none() != 3) return 51;              // 51: operator()() as a statement
+    if (f.call_two() != 42) return 52;              // 52: int r = operator()(6, 7)
+    if (f.sub() != 16) return 53;                   // 53: operator[] as lvalue and after `+`
+    if (f.nested() != 35) return 54;                // 54: nested, after `-`
+    if (f.cond(true) != 41 || f.cond(false) != 4) return 55;  // 55: substatements
+    G g;
+    if (g.via_base() != 93) return 56;              // 56: inherited, beside the qualified call
+    H<int> h{10};
+    if (h.both() != 42) return 57;                  // 57: in a class template
+    V a{3};
+    int r = 1 + operator-(a) * 2;
+    if (r != -5) return 58;                         // 58: free operator after `+`
+    int s = 0;
+    s += operator+(a, a);
+    if (s != 6) return 59;                          // 59: after `+=`
+    int t = s > 0 ? operator+(a, a) | operator-(a) : 0;
+    if (t != (6 | -3)) return 60;                   // 60: after `?` and `|`
+    return 42;
+}

@@ -108,14 +108,8 @@ static bool explicit_call_pin(const Node& p, std::size_t i, int back = 1) {
             || p.kind == NodeKind::ArgList || p.kind == NodeKind::InitList
             || p.kind == NodeKind::Block;
     if (prev->kind == NodeKind::TokenPunct) {
+        if (punct_pins_operator_call(prev->punct_id)) return true;
         switch (prev->punct_id) {
-            case PunctuatorId::Assign:
-            case PunctuatorId::Comma:
-            case PunctuatorId::Semicolon:
-            case PunctuatorId::Equal:
-            case PunctuatorId::NotEqual:
-            case PunctuatorId::LogicalNot:
-                return true;
             case PunctuatorId::ScopeResolution:
                 return back == 1 && explicit_call_pin(p, i, 2);
             default:
@@ -193,12 +187,30 @@ public:
                     }
                 }
             }
-        } else if (arg->kind == NodeKind::ParenGroup
+        } else if ((arg->kind == NodeKind::ParenGroup
+                     || arg->kind == NodeKind::BracketGroup)
                     && arg->children.empty()) {
-            rep->punct_id = PunctuatorId::LeftParen;
-        } else if (arg->kind == NodeKind::BracketGroup
-                    && arg->children.empty()) {
-            rep->punct_id = PunctuatorId::LeftBracket;
+            rep->punct_id = arg->kind == NodeKind::ParenGroup
+                                ? PunctuatorId::LeftParen
+                                : PunctuatorId::LeftBracket;
+            // #1794 — an explicit call by the unqualified name of a
+            // member `operator()` / `operator[]` (`return operator()(1);`,
+            // [over.call]/[over.sub] via [class.mfct.non.static]/2: an
+            // implicit `this->`): the #655 NameRef spelling under the
+            // same left pin and call tail the punctuator operators use.
+            // A declarator keeps the OperatorName — it always has a
+            // return type or a qualifier to its left.
+            const Node* tail = peek(p, i, 2);
+            if (tail && (tail->kind == NodeKind::ParenGroup
+                          || tail->kind == NodeKind::ParenExpr
+                          || is_punct(tail, PunctuatorId::LeftParen))
+                && explicit_call_pin(p, i)) {
+                auto nr = fresh(NodeKind::NameRef, *kw, *arg);
+                nr->text = spell_operator_punct(rep->punct_id);
+                const std::size_t span = raw_span(p, i, 2);
+                if (!span) return {};
+                return {span, std::move(nr)};
+            }
         } else if (is_kw(arg, KeywordId::New) || is_kw(arg, KeywordId::Delete)) {
             rep->keyword_id = arg->keyword_id;
             // Array form: `operator new[]` / `operator delete[]`. The
