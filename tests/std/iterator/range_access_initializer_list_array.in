@@ -1,0 +1,67 @@
+// #1824 — [iterator.range]: every range-access function over an
+// initializer_list and a built-in array, called through namespace std.
+// `rbegin` / `rend` of an initializer_list (/16-17) were declared with no
+// body; the rest of the family is pinned alongside them. `cbegin` /
+// `cend` / `crbegin` / `crend` of an ARRAY are left out: deducing
+// `T (&)[N]` from a `const C&` with `C` = `int[4]` is a compiler gap
+// (the call has no type), not a std/ one. The const array is named
+// `ca`, not `c`: a caller local named like `ssize`'s parameter `c`
+// leaves `std::ssize(il)` unresolved (a separate compiler gap).
+#include <initializer_list>
+#include <iterator>
+#include <type_traits>
+
+// Counts by `++` (the difference of two reverse_iterators is #1348).
+template<class It>
+int steps(It first, It last) {
+    int n = 0;
+    for (; first != last; ++first) ++n;
+    return n;
+}
+
+int main() {
+    std::initializer_list<int> il = {4, 5, 6};
+    // rbegin / rend / crbegin / crend over an initializer_list.
+    if (*std::rbegin(il) != 6) return 50;                              // 50
+    if (*(std::rend(il) - 1) != 4) return 51;                          // 51
+    if (steps(std::rbegin(il), std::rend(il)) != 3) return 52;         // 52
+    if (*std::crbegin(il) != 6) return 53;                             // 53
+    if (*(std::crend(il) - 1) != 4) return 54;                         // 54
+    if (!std::is_same_v<decltype(std::rbegin(il)),
+                        std::reverse_iterator<const int*>>) return 55; // 55
+    if (!std::is_same_v<decltype(std::rend(il)),
+                        std::reverse_iterator<const int*>>) return 56; // 56
+    int sum = 0, place = 1;
+    for (auto it = std::rbegin(il); it != std::rend(il); ++it) {
+        sum += *it * place;
+        place *= 10;
+    }
+    if (sum != 456) return 57;                                         // 57 (6 + 50 + 400)
+    // begin / end / cbegin / cend / size / ssize / empty / data.
+    if (*std::begin(il) != 4 || *(std::end(il) - 1) != 6) return 58;   // 58
+    if (*std::cbegin(il) != 4 || std::cend(il) - std::cbegin(il) != 3) return 59; // 59
+    if (std::size(il) != 3) return 60;                                 // 60
+    if (std::ssize(il) != 3) return 61;                                // 61
+    if (std::empty(il)) return 62;                                     // 62
+    if (std::data(il) != il.begin() || std::data(il)[2] != 6) return 63; // 63
+    std::initializer_list<int> none = {};
+    if (!std::empty(none) || std::size(none) != 0) return 64;          // 64
+    if (std::rbegin(none) != std::rend(none)) return 65;               // 65
+
+    // The same family over a built-in array and a const one.
+    int a[4] = {1, 2, 3, 4};
+    if (*std::rbegin(a) != 4 || *(std::rend(a) - 1) != 1) return 66;   // 66
+    *std::rbegin(a) = 9;
+    if (a[3] != 9) return 67;                                          // 67
+    if (steps(std::rbegin(a), std::rend(a)) != 4) return 68;           // 68
+    if (std::size(a) != 4 || std::ssize(a) != 4 || std::empty(a)) return 69; // 69
+    if (std::data(a) != a || std::begin(a) != a || std::end(a) != a + 4) return 70; // 70
+    if (*(std::rbegin(a) + 3) != 1) return 71;                         // 71
+    if (!std::is_same_v<decltype(std::ssize(a)), std::ptrdiff_t>) return 72; // 72
+    const int ca[2] = {7, 8};
+    if (*std::rbegin(ca) != 8 || *(std::rend(ca) - 1) != 7) return 73;   // 73
+    if (!std::is_same_v<decltype(std::rbegin(ca)),
+                        std::reverse_iterator<const int*>>) return 74; // 74
+    if (std::data(ca) != ca || std::size(ca) != 2) return 75;             // 75
+    return 42;
+}
