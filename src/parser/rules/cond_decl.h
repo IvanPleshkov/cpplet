@@ -24,6 +24,11 @@
 // existing expression-condition branch takes) does not match, and the
 // statement waits or stays as it was.
 //
+// The braced form is a declaration with or without an init-statement:
+// `param-list` never claims `[Type, NameRef, InitList]`, so the plain
+// `if (T x{e})` / `switch (T x{e})` / `while (T x{e})` header matches
+// here too (#2686).
+//
 // The one decl-specifier a condition takes besides its type-specifiers
 // is `constexpr` ([stmt.pre]/5) — #1801. It stays a raw keyword in
 // front of the type (decl-modifier only wraps a folded VarDecl, and a
@@ -75,10 +80,14 @@ inline bool match_init_then_cond_decl(const Node& g, InitThenCondDecl& out) {
         is_cx = true;
         ++first;
     }
-    // Without an init-statement only the `constexpr` form is claimed
-    // here; the plain `T name = init` is param-list's (see above).
-    if (n_init == 0 && !is_cx) return false;
     const std::size_t tail = alive.size() - first;
+    // Without an init-statement only the `constexpr` form and the
+    // braced form are claimed here; the plain `T name = init` is
+    // param-list's (see above). The braced `T name { … }` (#2686,
+    // `if (int c{3})`, `while (D w{k})`) is nobody else's: param-list
+    // takes no brace initializer, so the three operands stayed loose
+    // and the name was declared in no scope.
+    if (n_init == 0 && !is_cx && tail != 3) return false;
     if (tail != 2 && tail != 3) return false;
     const Node* t = g.children[alive[first]].get();
     if (!is_type_kind(t->kind)) return false;

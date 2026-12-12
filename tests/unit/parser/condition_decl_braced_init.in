@@ -1,0 +1,10 @@
+// #2686 — a condition declaration with a braced initializer and no
+// init-statement folds into the statement's condition slot as
+// VarDecl(Type, Name, InitList), like `if (T x = e)` does.
+struct D { int v; explicit operator bool() const { return v != 0; } };
+void f(int k) {
+    if (int c{3}) k += c;
+    if (D d{4}) k += d.v;
+    while (D w{k}) --k;
+    switch (int s{2}) { default: break; }
+}

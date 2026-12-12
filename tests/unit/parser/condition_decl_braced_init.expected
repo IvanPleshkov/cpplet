@@ -1,0 +1,67 @@
+(Root
+  (ClassDecl struct
+    (NameRef D)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))
+      (DeclModifierList
+        (TokenKw explicit)
+        (FuncDef const
+          (BuiltinType bool)
+          (OperatorName operator
+            (BuiltinType bool))
+          (ParamList)
+          (Block
+            (ReturnStmt
+              (BinaryOp !=
+                (NameRef v)
+                (IntegerLit 0))))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef k)))
+    (Block
+      (IfStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef c)
+          (InitList
+            (IntegerLit 3)))
+        (ExprStmt
+          (BinaryOp +=
+            (NameRef k)
+            (NameRef c))))
+      (IfStmt
+        (VarDecl
+          (NameRef D)
+          (NameRef d)
+          (InitList
+            (IntegerLit 4)))
+        (ExprStmt
+          (BinaryOp +=
+            (NameRef k)
+            (MemberAccess .
+              (NameRef d)
+              (NameRef v)))))
+      (WhileStmt
+        (VarDecl
+          (NameRef D)
+          (NameRef w)
+          (InitList
+            (NameRef k)))
+        (ExprStmt
+          (UnaryOp --
+            (NameRef k))))
+      (SwitchStmt
+        (VarDecl
+          (BuiltinType int)
+          (NameRef s)
+          (InitList
+            (IntegerLit 2)))
+        (Block
+          (DefaultLabel)
+          (BreakStmt))))))

@@ -1,0 +1,67 @@
+// #2686 — a condition declaration with a BRACED initializer
+// ([stmt.pre]/1: `condition: ... decl-specifier-seq declarator
+// brace-or-equal-initializer`) is a declaration: `if (int c{3})`,
+// `while (D w{k})`, `switch (int s{2})`. The header group held the
+// three juxtaposed operands `[Type, Name, InitList]` and nothing folded
+// it, so every use of the name was an undeclared identifier.
+struct D {
+    int v;
+    explicit operator bool() const { return v != 0; }
+};
+namespace q { struct D { int v; explicit operator bool() const { return v != 0; } }; }
+struct E { int v = 5; explicit operator bool() const { return v != 0; } };
+
+template <typename T>
+int tsum(T a) {
+    int r = 0;
+    if (T x{a}) r += x;
+    return r;
+}
+
+int main() {
+    int r = 0;
+    if (int c{3}) r += c;
+    if (r != 3) return 50;
+
+    if (D d{4}) r += d.v;
+    if (r != 7) return 51;
+
+    if (D z{0}) return 52; else r += 1;     // false arm, z in scope
+    if (r != 8) return 53;
+
+    int k = 2;
+    while (D w{k}) { r += 10; --k; }
+    if (r != 28) return 54;
+
+    switch (int s{2}) {
+        case 2: r += s; break;
+        default: return 55;
+    }
+    if (r != 30) return 56;
+
+    if (int e{}) return 57;                 // value-initialised: 0
+    if (bool b{true}) r += b;
+    if (r != 31) return 58;
+
+    if (tsum(11) != 11) return 59;
+
+    int n = 0;
+    for (int i = 0; int left{3 - i}; ++i) n += left;
+    if (n != 6) return 60;
+
+    int s2 = 0, x = 7, m = 3;
+    if (auto a{5}) s2 += a;
+    if (const int c{3}) s2 += c;
+    if (int* p{&x}) s2 += *p;
+    if (q::D d{2}) s2 += d.v;
+    if (E e{}) s2 += e.v;
+    if (s2 != 22) return 61;
+    if (int z{0}) return 62; else if (int w{4}) s2 += w + z;
+    while (int left{m--}) s2 += left;       // 3 + 2 + 1
+    if (s2 != 32) return 63;
+    if (int i = 1; int j{i + 1}) s2 += j;   // init-statement form (#2833)
+    if (int c{3}; c > 2) s2 += 8;           // braced init-statement
+    if (s2 != 42) return 64;
+
+    return 42;
+}

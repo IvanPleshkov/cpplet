@@ -34,8 +34,10 @@ public:
             && cond->children[0]->children[0]
             && cond->children[0]->children[0]->kind == NodeKind::ParamDecl);
         // `while (constexpr T name = expr)` (#1801, cond_decl.h): the
-        // keyword keeps param-list off the declaration. `while` takes
-        // no init-statement, so a match that has one is refused.
+        // keyword keeps param-list off the declaration. The braced
+        // `while (T name{expr})` (#2686) is never param-list's either.
+        // `while` takes no init-statement, so a match that has one is
+        // refused.
         InitThenCondDecl cx_decl;
         const bool cx_decl_form = !decl_form
             && match_init_then_cond_decl(*cond, cx_decl)
