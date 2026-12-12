@@ -321,7 +321,40 @@ template<> struct add_rvalue_reference<const void> { using type = const void; };
 template<class T> using add_rvalue_reference_t = typename add_rvalue_reference<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/make_signed
-template<class T> struct make_signed;
+// [meta.trans.sign] (#1824): the standard integer types are spelled out
+// below; a cv-qualified T keeps its cv; an enumeration and char8_t /
+// char16_t / char32_t / wchar_t map to "the signed integer type with
+// smallest rank for which sizeof(T) == sizeof(type)" (unsigned for
+// make_unsigned). Rank order is signed char < short < int < long < long
+// long, so the first size match wins: `int` for a 4-byte T on every
+// target, `long` (LP64) or `long long` (ILP32) for an 8-byte one. wchar_t
+// needs no per-target row: its signedness does not enter the rule, only
+// its sizeof. Any other T (cv bool, a floating, pointer or class type)
+// reaches the undefined false arm of __make_signed_enum: ill-formed, as
+// "Mandates: T is an integral or enumeration type other than cv bool".
+template<size_t N, bool = sizeof(signed char) == N, bool = sizeof(short) == N,
+         bool = sizeof(int) == N, bool = sizeof(long) == N, bool = sizeof(long long) == N>
+struct __int_of_size {};
+template<size_t N, bool B2, bool B4, bool B8, bool B16>
+struct __int_of_size<N, true, B2, B4, B8, B16> { using signed_type = signed char; using unsigned_type = unsigned char; };
+template<size_t N, bool B4, bool B8, bool B16>
+struct __int_of_size<N, false, true, B4, B8, B16> { using signed_type = short; using unsigned_type = unsigned short; };
+template<size_t N, bool B8, bool B16>
+struct __int_of_size<N, false, false, true, B8, B16> { using signed_type = int; using unsigned_type = unsigned int; };
+template<size_t N, bool B16>
+struct __int_of_size<N, false, false, false, true, B16> { using signed_type = long; using unsigned_type = unsigned long; };
+template<size_t N>
+struct __int_of_size<N, false, false, false, false, true> { using signed_type = long long; using unsigned_type = unsigned long long; };
+template<class T> struct __make_signed_by_size { using type = typename __int_of_size<sizeof(T)>::signed_type; };
+template<class T> struct __make_unsigned_by_size { using type = typename __int_of_size<sizeof(T)>::unsigned_type; };
+template<class T, bool = __is_enum(T)> struct __make_signed_enum;
+template<class T> struct __make_signed_enum<T, true> : __make_signed_by_size<T> {};
+template<class T, bool = __is_enum(T)> struct __make_unsigned_enum;
+template<class T> struct __make_unsigned_enum<T, true> : __make_unsigned_by_size<T> {};
+template<class T> struct make_signed : __make_signed_enum<T> {};
+template<class T> struct make_signed<const T> { using type = const typename make_signed<T>::type; };
+template<class T> struct make_signed<volatile T> { using type = volatile typename make_signed<T>::type; };
+template<class T> struct make_signed<const volatile T> { using type = const volatile typename make_signed<T>::type; };
 template<> struct make_signed<char> { using type = signed char; };
 template<> struct make_signed<signed char> { using type = signed char; };
 template<> struct make_signed<unsigned char> { using type = signed char; };
@@ -333,10 +366,18 @@ template<> struct make_signed<long> { using type = long; };
 template<> struct make_signed<unsigned long> { using type = long; };
 template<> struct make_signed<long long> { using type = long long; };
 template<> struct make_signed<unsigned long long> { using type = long long; };
+template<> struct make_signed<char8_t> : __make_signed_by_size<char8_t> {};
+template<> struct make_signed<char16_t> : __make_signed_by_size<char16_t> {};
+template<> struct make_signed<char32_t> : __make_signed_by_size<char32_t> {};
+template<> struct make_signed<wchar_t> : __make_signed_by_size<wchar_t> {};
 template<class T> using make_signed_t = typename make_signed<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/make_unsigned
-template<class T> struct make_unsigned;
+// [meta.trans.sign]: the same rows as make_signed, unsigned (#1824).
+template<class T> struct make_unsigned : __make_unsigned_enum<T> {};
+template<class T> struct make_unsigned<const T> { using type = const typename make_unsigned<T>::type; };
+template<class T> struct make_unsigned<volatile T> { using type = volatile typename make_unsigned<T>::type; };
+template<class T> struct make_unsigned<const volatile T> { using type = const volatile typename make_unsigned<T>::type; };
 template<> struct make_unsigned<char> { using type = unsigned char; };
 template<> struct make_unsigned<signed char> { using type = unsigned char; };
 template<> struct make_unsigned<unsigned char> { using type = unsigned char; };
@@ -348,6 +389,10 @@ template<> struct make_unsigned<long> { using type = unsigned long; };
 template<> struct make_unsigned<unsigned long> { using type = unsigned long; };
 template<> struct make_unsigned<long long> { using type = unsigned long long; };
 template<> struct make_unsigned<unsigned long long> { using type = unsigned long long; };
+template<> struct make_unsigned<char8_t> : __make_unsigned_by_size<char8_t> {};
+template<> struct make_unsigned<char16_t> : __make_unsigned_by_size<char16_t> {};
+template<> struct make_unsigned<char32_t> : __make_unsigned_by_size<char32_t> {};
+template<> struct make_unsigned<wchar_t> : __make_unsigned_by_size<wchar_t> {};
 template<class T> using make_unsigned_t = typename make_unsigned<T>::type;
 
 // https://en.cppreference.com/w/cpp/types/remove_extent

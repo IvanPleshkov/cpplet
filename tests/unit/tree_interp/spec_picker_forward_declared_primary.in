@@ -1,0 +1,18 @@
+// CB-52 shape, without std/: a class template whose PRIMARY is an empty
+// forward declaration and whose `using type` lives only in explicit
+// specializations, read through an alias template. spec_picker_via_class_
+// templates_fallback pinned this through std::make_signed, whose primary
+// is a definition since #1824 (enumerations need it), so the shape is
+// pinned here on its own.
+template<class T> struct ms;
+template<> struct ms<unsigned int> { using type = int; };
+template<> struct ms<unsigned char> { using type = signed char; };
+template<class T> using ms_t = typename ms<T>::type;
+
+int main() {
+    if (!__is_same(ms_t<unsigned int>, int)) return 50;                // 50
+    if (!__is_same(ms_t<unsigned char>, signed char)) return 51;       // 51
+    ms_t<unsigned int> v = -3;
+    if (v != -3) return 52;                                            // 52
+    return 42;
+}

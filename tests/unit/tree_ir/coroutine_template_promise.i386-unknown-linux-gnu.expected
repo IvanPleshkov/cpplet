@@ -76,6 +76,26 @@
     (Methods ~std::make_signed<long long int>))
   (Class std::make_signed<unsigned long long int>
     (Methods ~std::make_signed<unsigned long long int>))
+  (Class std::make_signed<char8_t>
+    (Field std::__make_signed_by_size<char8_t> (Struct std::__make_signed_by_size<char8_t>))
+    (Methods ~std::__make_signed_by_size<char8_t> ~std::make_signed<char8_t>))
+  (Class std::__make_signed_by_size<char8_t>
+    (Methods ~std::__make_signed_by_size<char8_t>))
+  (Class std::make_signed<char16_t>
+    (Field std::__make_signed_by_size<char16_t> (Struct std::__make_signed_by_size<char16_t>))
+    (Methods ~std::__make_signed_by_size<char16_t> ~std::make_signed<char16_t>))
+  (Class std::__make_signed_by_size<char16_t>
+    (Methods ~std::__make_signed_by_size<char16_t>))
+  (Class std::make_signed<char32_t>
+    (Field std::__make_signed_by_size<char32_t> (Struct std::__make_signed_by_size<char32_t>))
+    (Methods ~std::__make_signed_by_size<char32_t> ~std::make_signed<char32_t>))
+  (Class std::__make_signed_by_size<char32_t>
+    (Methods ~std::__make_signed_by_size<char32_t>))
+  (Class std::make_signed<wchar_t>
+    (Field std::__make_signed_by_size<wchar_t> (Struct std::__make_signed_by_size<wchar_t>))
+    (Methods ~std::__make_signed_by_size<wchar_t> ~std::make_signed<wchar_t>))
+  (Class std::__make_signed_by_size<wchar_t>
+    (Methods ~std::__make_signed_by_size<wchar_t>))
   (Class std::make_unsigned<char>
     (Methods ~std::make_unsigned<char>))
   (Class std::make_unsigned<signed char>
@@ -98,6 +118,26 @@
     (Methods ~std::make_unsigned<long long int>))
   (Class std::make_unsigned<unsigned long long int>
     (Methods ~std::make_unsigned<unsigned long long int>))
+  (Class std::make_unsigned<char8_t>
+    (Field std::__make_unsigned_by_size<char8_t> (Struct std::__make_unsigned_by_size<char8_t>))
+    (Methods ~std::__make_unsigned_by_size<char8_t> ~std::make_unsigned<char8_t>))
+  (Class std::__make_unsigned_by_size<char8_t>
+    (Methods ~std::__make_unsigned_by_size<char8_t>))
+  (Class std::make_unsigned<char16_t>
+    (Field std::__make_unsigned_by_size<char16_t> (Struct std::__make_unsigned_by_size<char16_t>))
+    (Methods ~std::__make_unsigned_by_size<char16_t> ~std::make_unsigned<char16_t>))
+  (Class std::__make_unsigned_by_size<char16_t>
+    (Methods ~std::__make_unsigned_by_size<char16_t>))
+  (Class std::make_unsigned<char32_t>
+    (Field std::__make_unsigned_by_size<char32_t> (Struct std::__make_unsigned_by_size<char32_t>))
+    (Methods ~std::__make_unsigned_by_size<char32_t> ~std::make_unsigned<char32_t>))
+  (Class std::__make_unsigned_by_size<char32_t>
+    (Methods ~std::__make_unsigned_by_size<char32_t>))
+  (Class std::make_unsigned<wchar_t>
+    (Field std::__make_unsigned_by_size<wchar_t> (Struct std::__make_unsigned_by_size<wchar_t>))
+    (Methods ~std::__make_unsigned_by_size<wchar_t> ~std::make_unsigned<wchar_t>))
+  (Class std::__make_unsigned_by_size<wchar_t>
+    (Methods ~std::__make_unsigned_by_size<wchar_t>))
   (Class std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>
     (Methods ~std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>))
   (Class std::__cmp_detail::__weaker<std::strong_ordering, std::weak_ordering>
@@ -125,6 +165,12 @@
     (Methods ~task<int>))
   (Class task<int>::promise_type
     (Methods get_return_object initial_suspend final_suspend return_void unhandled_exception ~promise_type))
+  (Class std::__int_of_size<1, true, false, false, false, false>
+    (Methods ~std::__int_of_size<1, true, false, false, false, false>))
+  (Class std::__int_of_size<2, false, true, false, false, false>
+    (Methods ~std::__int_of_size<2, false, true, false, false, false>))
+  (Class std::__int_of_size<4, false, false, true, true, false>
+    (Methods ~std::__int_of_size<4, false, false, true, true, false>))
   (Function operator|= constexpr
     (Returns (Reference (Int unsigned char)))
     (Param l (Reference (Int unsigned char)))
@@ -1744,6 +1790,70 @@
     (Param this (Pointer (Struct std::make_signed<unsigned long long int>)))
     (Body
       (Block)))
+  (Function std::make_signed<char8_t>::~std::make_signed<char8_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<char8_t>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~std::__make_signed_by_size<char8_t>
+            (UnaryOp AddrOf
+              (FieldAccess std::make_signed<char8_t>.std::__make_signed_by_size<char8_t>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::__make_signed_by_size<char8_t>::~std::__make_signed_by_size<char8_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__make_signed_by_size<char8_t>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<char16_t>::~std::make_signed<char16_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<char16_t>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~std::__make_signed_by_size<char16_t>
+            (UnaryOp AddrOf
+              (FieldAccess std::make_signed<char16_t>.std::__make_signed_by_size<char16_t>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::__make_signed_by_size<char16_t>::~std::__make_signed_by_size<char16_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__make_signed_by_size<char16_t>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<char32_t>::~std::make_signed<char32_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<char32_t>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~std::__make_signed_by_size<char32_t>
+            (UnaryOp AddrOf
+              (FieldAccess std::make_signed<char32_t>.std::__make_signed_by_size<char32_t>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::__make_signed_by_size<char32_t>::~std::__make_signed_by_size<char32_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__make_signed_by_size<char32_t>)))
+    (Body
+      (Block)))
+  (Function std::make_signed<wchar_t>::~std::make_signed<wchar_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_signed<wchar_t>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~std::__make_signed_by_size<wchar_t>
+            (UnaryOp AddrOf
+              (FieldAccess std::make_signed<wchar_t>.std::__make_signed_by_size<wchar_t>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::__make_signed_by_size<wchar_t>::~std::__make_signed_by_size<wchar_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__make_signed_by_size<wchar_t>)))
+    (Body
+      (Block)))
   (Function std::make_unsigned<char>::~std::make_unsigned<char>
     (Returns (Void))
     (Param this (Pointer (Struct std::make_unsigned<char>)))
@@ -1797,6 +1907,70 @@
   (Function std::make_unsigned<unsigned long long int>::~std::make_unsigned<unsigned long long int>
     (Returns (Void))
     (Param this (Pointer (Struct std::make_unsigned<unsigned long long int>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<char8_t>::~std::make_unsigned<char8_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<char8_t>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~std::__make_unsigned_by_size<char8_t>
+            (UnaryOp AddrOf
+              (FieldAccess std::make_unsigned<char8_t>.std::__make_unsigned_by_size<char8_t>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::__make_unsigned_by_size<char8_t>::~std::__make_unsigned_by_size<char8_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__make_unsigned_by_size<char8_t>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<char16_t>::~std::make_unsigned<char16_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<char16_t>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~std::__make_unsigned_by_size<char16_t>
+            (UnaryOp AddrOf
+              (FieldAccess std::make_unsigned<char16_t>.std::__make_unsigned_by_size<char16_t>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::__make_unsigned_by_size<char16_t>::~std::__make_unsigned_by_size<char16_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__make_unsigned_by_size<char16_t>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<char32_t>::~std::make_unsigned<char32_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<char32_t>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~std::__make_unsigned_by_size<char32_t>
+            (UnaryOp AddrOf
+              (FieldAccess std::make_unsigned<char32_t>.std::__make_unsigned_by_size<char32_t>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::__make_unsigned_by_size<char32_t>::~std::__make_unsigned_by_size<char32_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__make_unsigned_by_size<char32_t>)))
+    (Body
+      (Block)))
+  (Function std::make_unsigned<wchar_t>::~std::make_unsigned<wchar_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::make_unsigned<wchar_t>)))
+    (Body
+      (Block
+        (ExprStmt
+          (Call ~std::__make_unsigned_by_size<wchar_t>
+            (UnaryOp AddrOf
+              (FieldAccess std::make_unsigned<wchar_t>.std::__make_unsigned_by_size<wchar_t>
+                (UnaryOp Deref
+                  (VarRef this)))))))))
+  (Function std::__make_unsigned_by_size<wchar_t>::~std::__make_unsigned_by_size<wchar_t>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__make_unsigned_by_size<wchar_t>)))
     (Body
       (Block)))
   (Function std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>::~std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>
@@ -1862,6 +2036,21 @@
   (Function task<int>::promise_type::~promise_type
     (Returns (Void))
     (Param this (Pointer (Struct task<int>::promise_type)))
+    (Body
+      (Block)))
+  (Function std::__int_of_size<1, true, false, false, false, false>::~std::__int_of_size<1, true, false, false, false, false>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__int_of_size<1, true, false, false, false, false>)))
+    (Body
+      (Block)))
+  (Function std::__int_of_size<2, false, true, false, false, false>::~std::__int_of_size<2, false, true, false, false, false>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__int_of_size<2, false, true, false, false, false>)))
+    (Body
+      (Block)))
+  (Function std::__int_of_size<4, false, false, true, true, false>::~std::__int_of_size<4, false, false, true, true, false>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__int_of_size<4, false, false, true, true, false>)))
     (Body
       (Block)))
   (GlobalVar less (Struct std::partial_ordering)

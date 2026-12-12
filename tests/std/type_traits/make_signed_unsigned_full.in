@@ -1,0 +1,85 @@
+// #1824 — [meta.trans.sign]: make_signed / make_unsigned over every row of
+// the rule, not only the standard integer types: a cv-qualified T keeps its
+// cv; char8_t / char16_t / char32_t / wchar_t and enumerations map to the
+// integer type of smallest rank with the same sizeof. Then
+// [iterator.range]/18 `std::ssize`, which is signed through make_signed_t
+// of the size type, over size() types of those rows.
+#include <cstddef>
+#include <initializer_list>
+#include <iterator>
+#include <type_traits>
+
+enum E1 : unsigned char { e1 };
+enum class E2 : short { e2 };
+enum E4 { e4a, e4b };                 // no fixed type: 4-byte underlying
+enum class E8 : unsigned long long { e8 };
+
+// [iterator.range]/18 shapes: size() of a const-qualified or char16_t type.
+struct CU { const unsigned size() const { return 3; } };
+struct V { std::size_t n = 4; const std::size_t size() const { return n; } };
+struct W { char16_t size() const { return 6; } };
+
+template<class A, class B> constexpr bool same = std::is_same_v<A, B>;
+// The signed / unsigned type of smallest rank with sizeof 8.
+using L8 = std::conditional_t<sizeof(long) == 8, long, long long>;
+using UL8 = std::conditional_t<sizeof(long) == 8, unsigned long, unsigned long long>;
+
+int main() {
+    // Standard integer types, both directions.
+    if (!same<std::make_signed_t<unsigned long>, long>) return 50;              // 50
+    if (!same<std::make_unsigned_t<short>, unsigned short>) return 51;          // 51
+    if (!same<std::make_signed_t<char>, signed char>) return 52;                // 52
+    if (!same<std::make_unsigned_t<char>, unsigned char>) return 53;            // 53
+    if (!same<std::make_signed_t<long long>, long long>) return 54;             // 54
+    // cv-qualified T: the cv is carried over.
+    if (!same<std::make_signed_t<const unsigned>, const int>) return 55;        // 55
+    if (!same<std::make_unsigned_t<volatile int>, volatile unsigned>) return 56; // 56
+    if (!same<std::make_signed_t<const volatile unsigned long>,
+              const volatile long>) return 57;                                  // 57
+    if (!same<std::make_unsigned_t<const char>, const unsigned char>) return 58; // 58
+    if (!same<std::make_signed_t<const std::size_t>,
+              const std::make_signed_t<std::size_t>>) return 59;                 // 59
+    // Character types: by sizeof (wchar_t's signedness does not enter).
+    if (!same<std::make_signed_t<char8_t>, signed char>) return 60;             // 60
+    if (!same<std::make_unsigned_t<char8_t>, unsigned char>) return 61;         // 61
+    if (!same<std::make_signed_t<char16_t>, short>) return 62;                  // 62
+    if (!same<std::make_unsigned_t<char16_t>, unsigned short>) return 63;       // 63
+    if (!same<std::make_signed_t<char32_t>, int>) return 64;                    // 64
+    if (!same<std::make_unsigned_t<char32_t>, unsigned>) return 65;             // 65
+    if (!same<std::make_signed_t<wchar_t>, int>) return 66;                     // 66
+    if (!same<std::make_unsigned_t<wchar_t>, unsigned>) return 67;              // 67
+    if (!same<std::make_unsigned_t<const char16_t>, const unsigned short>) return 68; // 68
+    // Enumerations: by sizeof of the enumeration.
+    if (!same<std::make_signed_t<E1>, signed char>) return 69;                  // 69
+    if (!same<std::make_unsigned_t<E1>, unsigned char>) return 70;              // 70
+    if (!same<std::make_signed_t<E2>, short>) return 71;                        // 71
+    if (!same<std::make_unsigned_t<E2>, unsigned short>) return 72;             // 72
+    if (!same<std::make_signed_t<E4>, int>) return 73;                          // 73
+    if (!same<std::make_unsigned_t<E4>, unsigned>) return 74;                   // 74
+    if (!same<std::make_signed_t<E8>, L8>) return 75;                           // 75
+    if (!same<std::make_unsigned_t<E8>, UL8>) return 76;                        // 76
+    if (!same<std::make_signed_t<const E2>, const short>) return 77;            // 77
+    if (!same<std::make_unsigned_t<volatile E4>, volatile unsigned>) return 78; // 78
+    // The struct forms agree with the aliases.
+    if (!same<std::make_signed<E8>::type, L8>) return 79;                       // 79
+    if (!same<std::make_unsigned<char32_t>::type, unsigned>) return 80;         // 80
+    // A converted value round-trips through the selected type.
+    std::make_signed_t<char16_t> s16 = static_cast<std::make_signed_t<char16_t>>(u'\xFFFF');
+    if (s16 != -1) return 81;                                                   // 81
+    std::make_unsigned_t<E2> u2 = static_cast<std::make_unsigned_t<E2>>(-1);
+    if (u2 != 65535) return 82;                                                 // 82
+
+    // [iterator.range]/18: ssize is common_type_t<ptrdiff_t,
+    // make_signed_t<decltype(c.size())>>.
+    std::initializer_list<int> il = {1, 2, 3};
+    if (!same<decltype(std::ssize(il)), std::ptrdiff_t>) return 83;             // 83
+    std::initializer_list<int> none = {};
+    if (std::ssize(none) - 1 >= 0) return 84;                                   // 84
+    auto n = std::ssize(CU{});
+    if (!same<decltype(n), std::ptrdiff_t> || n != 3) return 85;                // 85
+    if (std::ssize(V{}) != 4) return 86;                                        // 86
+    if (!same<decltype(std::ssize(V{})), std::ptrdiff_t>) return 87;            // 87
+    if (std::ssize(W{}) != 6) return 88;                                        // 88
+    if (!same<decltype(std::ssize(W{})), std::ptrdiff_t>) return 89;            // 89
+    return 42;
+}

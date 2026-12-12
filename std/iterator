@@ -801,8 +801,10 @@ template<class C> constexpr auto crend(const C& c) -> decltype(std::rend(c)) { r
 template<class C> constexpr auto size(const C& c) -> decltype(c.size()) { return c.size(); }
 template<class T, size_t N> constexpr size_t size(const T (&)[N]) noexcept { return N; }
 // https://en.cppreference.com/w/cpp/iterator/size (ssize)
-template<class C> constexpr auto ssize(const C& c) -> common_type_t<ptrdiff_t, decltype(c.size())> {
-    using R = common_type_t<ptrdiff_t, decltype(c.size())>;
+// [iterator.range]/18: signed — `make_signed_t` of the size type (#1824;
+// without it `ssize` of a `size_t`-sized container was unsigned).
+template<class C> constexpr auto ssize(const C& c) -> common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>> {
+    using R = common_type_t<ptrdiff_t, make_signed_t<decltype(c.size())>>;
     return static_cast<R>(c.size());
 }
 template<class T, ptrdiff_t N> constexpr ptrdiff_t ssize(const T (&)[N]) noexcept { return N; }

@@ -2517,10 +2517,351 @@
             (NameRef type))))
       (TemplateDecl
         (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef N))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef __nttp1)
+            (BinaryOp ==
+              (SizeofType
+                (BuiltinType signed char))
+              (NameRef N)))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef __nttp2)
+            (BinaryOp ==
+              (SizeofType
+                (BuiltinType short int))
+              (NameRef N)))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef __nttp3)
+            (BinaryOp ==
+              (SizeofType
+                (BuiltinType int))
+              (NameRef N)))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef __nttp4)
+            (BinaryOp ==
+              (SizeofType
+                (BuiltinType long int))
+              (NameRef N)))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef __nttp5)
+            (BinaryOp ==
+              (SizeofType
+                (BuiltinType long long int))
+              (NameRef N))))
+        (ClassDecl struct
+          (NameRef __int_of_size)
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef N))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B2))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B4))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B8))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B16)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __int_of_size)
+            (TemplateArgList
+              (NameRef N)
+              (BoolLit true)
+              (NameRef B2)
+              (NameRef B4)
+              (NameRef B8)
+              (NameRef B16)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef signed_type)
+              (BuiltinType signed char))
+            (UsingAliasDecl
+              (NameRef unsigned_type)
+              (BuiltinType unsigned char)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef N))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B4))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B8))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B16)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __int_of_size)
+            (TemplateArgList
+              (NameRef N)
+              (BoolLit false)
+              (BoolLit true)
+              (NameRef B4)
+              (NameRef B8)
+              (NameRef B16)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef signed_type)
+              (BuiltinType short int))
+            (UsingAliasDecl
+              (NameRef unsigned_type)
+              (BuiltinType unsigned short int)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef N))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B8))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B16)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __int_of_size)
+            (TemplateArgList
+              (NameRef N)
+              (BoolLit false)
+              (BoolLit false)
+              (BoolLit true)
+              (NameRef B8)
+              (NameRef B16)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef signed_type)
+              (BuiltinType int))
+            (UsingAliasDecl
+              (NameRef unsigned_type)
+              (BuiltinType unsigned int)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef N))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef B16)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __int_of_size)
+            (TemplateArgList
+              (NameRef N)
+              (BoolLit false)
+              (BoolLit false)
+              (BoolLit false)
+              (BoolLit true)
+              (NameRef B16)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef signed_type)
+              (BuiltinType long int))
+            (UsingAliasDecl
+              (NameRef unsigned_type)
+              (BuiltinType unsigned long int)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef N)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __int_of_size)
+            (TemplateArgList
+              (NameRef N)
+              (BoolLit false)
+              (BoolLit false)
+              (BoolLit false)
+              (BoolLit false)
+              (BoolLit true)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef signed_type)
+              (BuiltinType long long int))
+            (UsingAliasDecl
+              (NameRef unsigned_type)
+              (BuiltinType unsigned long long int)))))
+      (TemplateDecl
+        (TemplateParamList
           (TemplateTypeParam class
             (NameRef T)))
         (ClassDecl struct
-          (NameRef make_signed)))
+          (NameRef __make_signed_by_size)
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedName
+                (TemplateId
+                  (NameRef __int_of_size)
+                  (TemplateArgList
+                    (SizeofExpr
+                      (NameRef T))))
+                (NameRef signed_type))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (NameRef __make_unsigned_by_size)
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedName
+                (TemplateId
+                  (NameRef __int_of_size)
+                  (TemplateArgList
+                    (SizeofExpr
+                      (NameRef T))))
+                (NameRef unsigned_type))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef __nttp1)
+            (CallExpr
+              (NameRef __is_enum)
+              (ArgList
+                (NameRef T)))))
+        (ClassDecl struct
+          (NameRef __make_signed_enum)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __make_signed_enum)
+            (TemplateArgList
+              (NameRef T)
+              (BoolLit true)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_signed_by_size)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateNonTypeParam
+            (BuiltinType bool)
+            (NameRef __nttp1)
+            (CallExpr
+              (NameRef __is_enum)
+              (ArgList
+                (NameRef T)))))
+        (ClassDecl struct
+          (NameRef __make_unsigned_enum)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef __make_unsigned_enum)
+            (TemplateArgList
+              (NameRef T)
+              (BoolLit true)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_unsigned_by_size)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (NameRef make_signed)
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_signed_enum)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_signed)
+            (TemplateArgList
+              (QualifiedType const
+                (NameRef T))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType const
+                (QualifiedName
+                  (TemplateId
+                    (NameRef make_signed)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (NameRef type)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_signed)
+            (TemplateArgList
+              (QualifiedType volatile
+                (NameRef T))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType volatile
+                (QualifiedName
+                  (TemplateId
+                    (NameRef make_signed)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (NameRef type)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_signed)
+            (TemplateArgList
+              (QualifiedType const
+                (QualifiedType volatile
+                  (NameRef T)))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType const
+                (QualifiedType volatile
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef make_signed)
+                      (TemplateArgList
+                        (NameRef T)))
+                    (NameRef type))))))))
       (TemplateDecl
         (TemplateParamList)
         (ClassDecl struct
@@ -2642,6 +2983,58 @@
             (UsingAliasDecl
               (NameRef type)
               (BuiltinType long long int)))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_signed)
+            (TemplateArgList
+              (BuiltinType char8_t)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_signed_by_size)
+              (TemplateArgList
+                (BuiltinType char8_t))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_signed)
+            (TemplateArgList
+              (BuiltinType char16_t)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_signed_by_size)
+              (TemplateArgList
+                (BuiltinType char16_t))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_signed)
+            (TemplateArgList
+              (BuiltinType char32_t)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_signed_by_size)
+              (TemplateArgList
+                (BuiltinType char32_t))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_signed)
+            (TemplateArgList
+              (BuiltinType wchar_t)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_signed_by_size)
+              (TemplateArgList
+                (BuiltinType wchar_t))))
+          (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -2659,7 +3052,75 @@
           (TemplateTypeParam class
             (NameRef T)))
         (ClassDecl struct
-          (NameRef make_unsigned)))
+          (NameRef make_unsigned)
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_unsigned_enum)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_unsigned)
+            (TemplateArgList
+              (QualifiedType const
+                (NameRef T))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType const
+                (QualifiedName
+                  (TemplateId
+                    (NameRef make_unsigned)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (NameRef type)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_unsigned)
+            (TemplateArgList
+              (QualifiedType volatile
+                (NameRef T))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType volatile
+                (QualifiedName
+                  (TemplateId
+                    (NameRef make_unsigned)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (NameRef type)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_unsigned)
+            (TemplateArgList
+              (QualifiedType const
+                (QualifiedType volatile
+                  (NameRef T)))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType const
+                (QualifiedType volatile
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef make_unsigned)
+                      (TemplateArgList
+                        (NameRef T)))
+                    (NameRef type))))))))
       (TemplateDecl
         (TemplateParamList)
         (ClassDecl struct
@@ -2781,6 +3242,58 @@
             (UsingAliasDecl
               (NameRef type)
               (BuiltinType unsigned long long int)))))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_unsigned)
+            (TemplateArgList
+              (BuiltinType char8_t)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_unsigned_by_size)
+              (TemplateArgList
+                (BuiltinType char8_t))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_unsigned)
+            (TemplateArgList
+              (BuiltinType char16_t)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_unsigned_by_size)
+              (TemplateArgList
+                (BuiltinType char16_t))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_unsigned)
+            (TemplateArgList
+              (BuiltinType char32_t)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_unsigned_by_size)
+              (TemplateArgList
+                (BuiltinType char32_t))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList)
+        (ClassDecl struct
+          (TemplateId
+            (NameRef make_unsigned)
+            (TemplateArgList
+              (BuiltinType wchar_t)))
+          (BaseSpec
+            (TemplateId
+              (NameRef __make_unsigned_by_size)
+              (TemplateArgList
+                (BuiltinType wchar_t))))
+          (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
