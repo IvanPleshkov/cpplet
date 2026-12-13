@@ -2385,6 +2385,45 @@ inline std::string_view spell_operator_function_id(const Node& op) {
     return spell_operator_punct(op.punct_id);
 }
 
+// #655 — a LEFT PIN for an explicit call of a free operator function:
+// only anchors that cannot open a declarator convert — `=` `,` `;` `==`
+// `!=` `!` `return`, or the head position of an argument/init slot.
+// #2300 T7d-2b review r1 B2 — a `::` in front (`::operator new(n)`)
+// is pinned by what precedes the `::`: a nested-name-specifier's `::`
+// follows a name, never one of these anchors.
+inline bool explicit_call_pin(const Node& p, std::size_t i, int back = 1) {
+    const Node* prev = peek(p, i, -back);
+    if (!prev)
+        return p.kind == NodeKind::ParenGroup || p.kind == NodeKind::ParenExpr
+            || p.kind == NodeKind::ArgList || p.kind == NodeKind::InitList
+            || p.kind == NodeKind::Block;
+    if (prev->kind == NodeKind::TokenPunct) {
+        if (punct_pins_operator_call(prev->punct_id)) return true;
+        switch (prev->punct_id) {
+            case PunctuatorId::ScopeResolution:
+                return back == 1 && explicit_call_pin(p, i, 2);
+            default:
+                return false;
+        }
+    }
+    // A statement's head inside a block: the statement before it is
+    // already folded (`void* v = ::operator new(8); ::operator delete(v);`).
+    if (p.kind == NodeKind::Block && is_substatement(prev)) return true;
+    // A substatement's head: after `else` / `do`, or after the closing
+    // paren of an `if` / `while` / `for` / `switch` header
+    // (`if constexpr (c) ::operator delete(p); else ::operator delete(p, n);`).
+    if (is_kw(prev, KeywordId::Else) || is_kw(prev, KeywordId::Do)) return true;
+    if (prev->kind == NodeKind::ParenGroup) {
+        const Node* kw = peek(p, i, -back - 1);
+        if (is_kw(kw, KeywordId::Constexpr) || is_kw(kw, KeywordId::Consteval))
+            kw = peek(p, i, -back - 2);
+        if (is_kw(kw, KeywordId::If) || is_kw(kw, KeywordId::While)
+            || is_kw(kw, KeywordId::For) || is_kw(kw, KeywordId::Switch))
+            return true;
+    }
+    return is_kw(prev, KeywordId::Return) || is_kw(prev, KeywordId::CoReturn);
+}
+
 // [dcl.spec]/[dcl.stc] #1828 — in `static struct { … } v;` /
 // `static const enum { A } e;` the storage-class, cv and constexpr
 // specifiers written BEFORE a class- / enum-specifier belong to the

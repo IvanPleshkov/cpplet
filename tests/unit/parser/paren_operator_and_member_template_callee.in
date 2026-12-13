@@ -1,0 +1,11 @@
+// #2659 — a parenthesised operator-function-id / member template-id
+// callee folds to CallExpr(ParenExpr(NameRef operator+ | MemberAccess),
+// ArgList), the bare call's shape inside the parentheses.
+struct V { int k; };
+V operator+(V a, V b);
+struct Tm { template <class T> T t(T x); };
+int f(V x, V y, Tm tm) {
+    V r = (operator+)(x, y);
+    int b = (tm.template t<int>)(21);
+    return (tm.t<long>)(b);
+}

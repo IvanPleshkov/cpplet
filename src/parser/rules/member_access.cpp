@@ -100,9 +100,19 @@ public:
         if (member->kind == NodeKind::TemplateId
             || member->kind == NodeKind::OperatorName) {
             const Node* after_member = peek(p, i, member_off + 1);
-            if (!after_member
-                || (after_member->kind != NodeKind::ParenGroup
-                     && after_member->kind != NodeKind::ParenExpr)) {
+            // #2659 — or the triple is the WHOLE content of a paren
+            // group: `(tm.t<long>)(21)` / `(tm.template t<int>)(21)` /
+            // `(s.operator+)(t)`. Parentheses around an id-expression
+            // change nothing about it, the call tail sits outside the
+            // group where we cannot see it, and a group holding only
+            // `obj . member` is no declarator.
+            const bool whole_paren_group =
+                !after_member && p.kind == NodeKind::ParenGroup
+                && !peek(p, i, -1);
+            if (!whole_paren_group
+                && (!after_member
+                    || (after_member->kind != NodeKind::ParenGroup
+                         && after_member->kind != NodeKind::ParenExpr))) {
                 return {};
             }
         }

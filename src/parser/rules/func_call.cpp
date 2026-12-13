@@ -28,6 +28,12 @@ namespace {
 // operator.
 void spell_qualified_operator_callee(Node& callee) {
     Node* qn = &callee;
+    // #2659 — `(N::operator+)(a, b)`: the parentheses change nothing
+    // about the id-expression they hold.
+    while (qn->kind == NodeKind::ParenExpr && qn->children.size() == 1
+           && qn->children[0]) {
+        qn = qn->children[0].get();
+    }
     if (qn->kind == NodeKind::MemberAccess && qn->children.size() == 2
         && qn->children[1]) {
         qn = qn->children[1].get();

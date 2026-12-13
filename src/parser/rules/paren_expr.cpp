@@ -59,6 +59,31 @@ public:
         const Node* g = peek(p, i);
         if (!g || g->kind != NodeKind::ParenGroup) return {};
         if (g->children.size() != 1) return {};
+        // #2659 — `(operator+)(a, b)`: a parenthesised operator-
+        // function-id is the same callee as the bare one ([expr.prim.
+        // paren]; the parentheses only turn ADL off). `operator-name`
+        // spells the bare call as a NameRef (#655), but inside the
+        // parentheses it sees no call tail, so the group held a lone
+        // OperatorName and never lifted. Spell it here under the same
+        // two pins: a call tail after the group, and a left anchor that
+        // cannot open a declarator — `V (operator+)(V, V);` declares.
+        if (g->children[0]
+            && g->children[0]->kind == NodeKind::OperatorName) {
+            const std::string_view sp =
+                spell_operator_function_id(*g->children[0]);
+            if (sp.empty()) return {};
+            const Node* tail = peek(p, i, 1);
+            if (!tail || (tail->kind != NodeKind::ParenGroup
+                          && tail->kind != NodeKind::ParenExpr
+                          && !is_punct(tail, PunctuatorId::LeftParen)))
+                return {};
+            if (!explicit_call_pin(p, i)) return {};
+            auto nr = fresh(NodeKind::NameRef, *g->children[0], *g->children[0]);
+            nr->text = sp;
+            auto rep = fresh(NodeKind::ParenExpr, *g, *g);
+            rep->children.push_back(std::move(nr));
+            return {1, std::move(rep), {}, {}};
+        }
         if (!is_expr_kind(g->children[0]->kind)) return {};
         // #728 — a lambda's declarator parens are a param list, not an
         // expression; leave them for `lambda-expr` however many passes

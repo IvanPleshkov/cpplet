@@ -1,0 +1,38 @@
+// #2659 — a parenthesised operator-function-id or member template-id is
+// the same callee as the bare one: `(operator+)(x, y)`,
+// `(tm.t<long>)(21)`, `(tm.template t<int>)(21)`. The three stayed raw
+// tokens (a `TokenKw` Placeholder trap in a return, a lost variable in
+// a declaration).
+namespace N { struct W { int k; }; W operator+(W a, W b) { return W{a.k + b.k}; } }
+struct V { int k; bool operator==(const V& o) const { return k == o.k; }
+           V operator+(const V& o) const { return V{k + o.k}; } };
+V operator-(V a, V b) { return V{a.k - b.k}; }
+V operator+(V a, V b) { return V{a.k + b.k}; }
+struct Tm { template <class T> T t(T x) { return x * 2; } };
+template <class T> int g(T& o) { return (o.template t<int>)(21); }
+int take(int v) { return v; }
+int main() {
+    {
+        V p{40}, q{2};
+        if ((operator+)(p, q).k != 42) return 59;
+        Tm t0;
+        int bb = (t0.template t<int>)(21);
+        if (bb != 42) return 60;
+        if ((t0.t<long>)(21) != 42) return 61;
+    }
+    V x{40}, y{2};
+    V r = (operator-)(x, y);                       // 38
+    if (r.k != 38) return 50;
+    if (take((operator-)(x, y).k) != 38) return 51;
+    if (!(x.operator==)(x)) return 52;             // member operator, parenthesised
+    if ((x.operator+)(y).k != 42) return 53;
+    Tm tm; Tm* pt = &tm;
+    if ((pt->t<long>)(21) != 42) return 54;
+    if ((pt->template t<int>)(20) != 40) return 55;
+    if (g(tm) != 42) return 56;
+    N::W a{40}, b{2};
+    if ((N::operator+)(a, b).k != 42) return 57;
+    int z = (tm.t<int>)(1) + (tm.t<int>)(2);
+    if (z != 6) return 58;
+    return 42;
+}
