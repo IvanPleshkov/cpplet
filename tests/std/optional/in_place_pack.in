@@ -1,0 +1,37 @@
+// #1857 — optional's in_place constructors take a PACK ([optional.ctor]
+// /16-22): `optional<S> o(in_place, 1, 2)` direct-initialises the held
+// S from the forwarded arguments. Only a one- and a two-argument
+// stand-in existed, so three-argument and initializer_list forms had no
+// constructor.
+#include <optional>
+#include <string>
+#include <vector>
+#include <memory>
+struct S { int a, b; S(int x, int y) : a(x), b(y) {} };
+struct T3 { int s; T3(int x, int y, int z) : s(x + 10 * y + 100 * z) {} };
+struct D { int v = 7; };
+struct R { int* p; explicit R(int& r) : p(&r) {} };
+struct M { std::unique_ptr<int> p; int n; M(std::unique_ptr<int> q, int k) : p(static_cast<std::unique_ptr<int>&&>(q)), n(k) {} };
+struct L { int sum; L(std::initializer_list<int> il, int mul) : sum(0) { for (int x : il) sum += x * mul; } };
+int main() {
+  std::optional<S> o2(std::in_place, 1, 2);
+  if (!o2 || o2->a + o2->b != 3) return 50;                    // the issue's shape
+  std::optional<T3> o3(std::in_place, 1, 2, 3);
+  if (o3->s != 321) return 51;                                 // three arguments
+  std::optional<D> o0(std::in_place);
+  if (!o0.has_value() || o0->v != 7) return 52;                // empty pack: value-initialised
+  int x = 5;
+  std::optional<R> r(std::in_place, x);
+  if (r->p != &x) return 53;                                   // lvalue forwarded as lvalue
+  std::optional<M> m(std::in_place, std::make_unique<int>(9), 4);
+  if (!m->p || *m->p != 9 || m->n != 4) return 54;             // move-only rvalue forwarded
+  std::optional<std::vector<int>> v(std::in_place, {1, 2, 3});
+  if (v->size() != 3 || (*v)[2] != 3) return 55;               // initializer_list form
+  std::optional<L> l(std::in_place, {1, 2, 3}, 2);
+  if (l->sum != 12) return 56;                                 // initializer_list + args
+  std::optional<std::string> s(std::in_place, 3, 'z');
+  if (*s != "zzz") return 57;                                  // string(count, ch)
+  std::optional<int> i(std::in_place, 41);
+  if (*i + 1 != 42) return 58;                                 // scalar
+  return 42;
+}

@@ -97,15 +97,19 @@ public:
     explicit(!is_convertible_v<U, T>)
     constexpr optional(U&& v) : has_value_(true), storage_(static_cast<U&&>(v)) {}
     // https://en.cppreference.com/w/cpp/utility/optional/optional
-    // `(in_place_t, args...)` — direct-init the held T with args.
-    // Variadic forwarding `Args&&...` doesn't fold (parser rescues
-    // the pack-expansion in the param list); use one-arg / two-arg
-    // overloads instead, covering the common idioms. CB-103.
-    constexpr explicit optional(in_place_t)
-        : has_value_(true), storage_() {}
-    template<class U>
-    constexpr explicit optional(in_place_t tag, U&& u)
-        : has_value_(true), storage_(static_cast<U&&>(u)) {}
+    // [optional.ctor]/16-22: `(in_place_t, args...)` and
+    // `(in_place_t, il, args...)` direct-non-list-initialise the held T
+    // from the forwarded arguments (#1857 — a one-/two-argument pair
+    // stood in for the pack, so `optional<S> o(in_place, 1, 2)` had no
+    // constructor).
+    template<class... Args>
+        requires is_constructible_v<T, Args...>
+    constexpr explicit optional(in_place_t, Args&&... args)
+        : has_value_(true), storage_(static_cast<Args&&>(args)...) {}
+    template<class U, class... Args>
+        requires is_constructible_v<T, initializer_list<U>&, Args...>
+    constexpr explicit optional(in_place_t, initializer_list<U> il, Args&&... args)
+        : has_value_(true), storage_(il, static_cast<Args&&>(args)...) {}
 
     constexpr optional& operator=(nullopt_t) noexcept { has_value_ = false; return *this; }
     // [optional.assign]/7 — the copy assignment is defined as deleted
