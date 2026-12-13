@@ -949,6 +949,37 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             TargetTypeScope cast_target(*this, target_type);
             IrNodePtr inner = lower_expr(*n.children[1]);
+            // #1328 — a cast to `void` DISCARDS its operand
+            // ([expr.static.cast]/6, [expr.cast]/4 → [expr.context]/2):
+            // a class prvalue operand materialises a temporary destroyed
+            // at the end of the full-expression ([class.temporary]/4),
+            // exactly as the expression statement `L{};` does. The
+            // restamp below relabelled the class value as `void`, so
+            // nothing owned it: `static_cast<void>(L{})` and
+            // `(void)make_L()` never ran `~L`. The one discarded-value
+            // entry (`own_discarded_value`, the ExprStmt's and the comma
+            // operator's) decides it. When it materialises, the
+            // class-typed temporary is kept under a `void` `Convert`, the
+            // cast-to-void shape `discarded_value_operand` (ir.h) names.
+            // When it declines — a glvalue (`(void)l;`), a trivially
+            // destructible class, a prvalue that already owns its slot —
+            // it hands back the node it was given, and the restamp below
+            // stays as it was.
+            if (inner && inner->type && target_type
+                && target_type->kind == TypeKind::Void && n.int_value != 1) {
+                const IrNode* given = inner.get();
+                IrNodePtr owned =
+                    own_discarded_value(std::move(inner), *n.children[1]);
+                if (!owned)
+                    return placeholder(n, "cast: operand didn't lower");
+                if (owned.get() != given) {
+                    auto cv = make_node(IrKind::Convert, n);
+                    cv->type = target_type;
+                    cv->children.push_back(std::move(owned));
+                    return cv;
+                }
+                inner = std::move(owned);
+            }
             // #3008 — a cast to a class type from an operand of that
             // class (or of a class derived from it) is the
             // direct-initialisation `T t(e);` ([expr.static.cast]/4,

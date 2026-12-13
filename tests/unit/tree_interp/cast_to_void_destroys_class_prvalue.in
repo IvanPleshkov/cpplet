@@ -1,0 +1,43 @@
+// #1328 — a cast to `void` discards its operand ([expr.static.cast]/6,
+// [expr.cast]/4, [expr.context]/2): a class prvalue operand materialises a
+// temporary that is destroyed at the end of the full-expression
+// ([class.temporary]/4), as the expression statement `L{};` does. The cast
+// used to relabel the class value as `void`, so `~L` never ran.
+int ctor = 0, dtor = 0;
+struct A { int v = 1; ~A() { ++dtor; } };              // aggregate, no ctor
+struct L { int v = 1; L() { ++ctor; } L(int x) : v(x) { ++ctor; }
+           L(const L& o) : v(o.v) { ++ctor; } ~L() { ++dtor; }
+           L get() const { return L(v + 1); } };
+struct C { int n; C(int x) : n(x) { ++ctor; } };       // ctor, no dtor
+struct T { int v = 1; };                                // trivial
+L make_L() { return L(5); }
+A make_A() { return A{}; }
+void sink() { return (void)make_A(); }
+int main() {
+  static_cast<void>(A{});            if (dtor != 1) return 50;            // 50
+  (void)(A{});                       if (dtor != 2) return 51;            // 51
+  (void)A{};                         if (dtor != 3) return 52;            // 52
+  (void)make_A();                    if (dtor != 4) return 53;            // 53
+  static_cast<void>(C{7});           if (ctor != 1) return 54;            // 54
+  ctor = dtor = 0;
+  static_cast<void>(L{});            if (ctor != 1 || dtor != 1) return 55; // 55
+  (void)L(3);                        if (ctor != 2 || dtor != 2) return 56; // 56
+  (void)make_L();                    if (ctor != 3 || dtor != 3) return 57; // 57
+  L l;                               if (ctor != 4 || dtor != 3) return 58; // 58
+  static_cast<void>(l.get());        if (ctor != 5 || dtor != 4) return 59; // 59: method result
+  (void)l;                           if (ctor != 5 || dtor != 4) return 60; // 60: lvalue, no temp
+  (void)static_cast<L&&>(l);         if (ctor != 5 || dtor != 4) return 61; // 61: xvalue, no temp
+  for (int i = 0; i < 3; ++i) (void)L(i);
+                                     if (ctor != 8 || dtor != 7) return 62; // 62: loop
+  static_cast<const void>(L{});      if (ctor != 9 || dtor != 8) return 63; // 63: cv void
+  int r = ((void)make_L(), 5);       if (r != 5 || dtor != 9) return 64;    // 64: comma operand
+  bool b = true;
+  b ? (void)make_L() : (void)0;      if (dtor != 10) return 65;             // 65: conditional arm
+  dtor = 0;
+  sink();                            if (dtor != 1) return 66;              // 66: return of void
+  for (int i = 0; i < 3; (void)make_A(), ++i) { }
+                                     if (dtor != 4) return 67;              // 67: for step
+  (void)T{};  static_cast<void>(T{4});
+  const A& cr = A{};  (void)cr;      if (dtor != 4) return 68;              // 68: bound ref
+  return 42;
+}
