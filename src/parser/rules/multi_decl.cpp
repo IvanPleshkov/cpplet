@@ -19,6 +19,17 @@ namespace {
 // and `q` is still a plain `int`. Only a QualifiedType wrapping a
 // PointerType is peeled — `const int *p` is `PointerType(QualifiedType
 // (int))`, whose inner `const` is the decl-specifier's and stays.
+// #2806 — the ptr-operator's cv-qualifier-SEQ is the declarator's as a
+// whole: `int *const volatile p, q;` arrives as `QualifiedType(volatile,
+// QualifiedType(const, PointerType(int)))`, so a QualifiedType is peeled
+// when its chain of QualifiedTypes ends at the PointerType.
+bool qualifies_pointer(const Node* t) {
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t && t->kind == NodeKind::PointerType;
+}
+
 const Node* peel_declarator_layers(const Node* t) {
     while (t && !t->children.empty() && t->children[0]
            && (t->kind == NodeKind::PointerType
@@ -26,7 +37,7 @@ const Node* peel_declarator_layers(const Node* t) {
                || t->kind == NodeKind::ArrayType
                || t->kind == NodeKind::FunctionType
                || (t->kind == NodeKind::QualifiedType
-                   && t->children[0]->kind == NodeKind::PointerType))) {
+                   && qualifies_pointer(t)))) {
         t = t->children[0].get();
     }
     return t;

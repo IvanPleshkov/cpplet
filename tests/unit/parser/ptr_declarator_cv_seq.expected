@@ -1,0 +1,48 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (NameRef W)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T)
+          (NameRef v)))))
+  (VarDecl
+    (QualifiedType volatile
+      (QualifiedType const
+        (PointerType
+          (BuiltinType int))))
+    (NameRef p)
+    (NullPtrLit))
+  (VarDecl
+    (BuiltinType int)
+    (NameRef q))
+  (VarDecl
+    (QualifiedType const
+      (QualifiedType volatile
+        (PointerType
+          (BuiltinType int))))
+    (NameRef r)
+    (NullPtrLit))
+  (VarDecl
+    (QualifiedType volatile
+      (QualifiedType const
+        (TemplateId
+          (NameRef W)
+          (TemplateArgList
+            (BuiltinType int)))))
+    (NameRef s)
+    (InitList
+      (IntegerLit 1)))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (QualifiedType volatile
+          (QualifiedType const
+            (PointerType
+              (BuiltinType int))))
+        (NameRef a)))))

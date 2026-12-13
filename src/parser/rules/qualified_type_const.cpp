@@ -37,11 +37,22 @@ public:
         };
         // Prefix `const T` / `volatile T`.
         if (is_cv_kw(a) && is_type_kind(b->kind)) {
-            // Guard against `T * const Name` shape: when prev sibling
-            // is a bare `*` punctuator, the `const` is trailing
+            // The left-context guards below look at what precedes the
+            // WHOLE cv-qualifier-seq `a` ends, not at `a`'s immediate
+            // neighbour (#2806): a seq is one unit ([dcl.decl.general]/4,
+            // [dcl.type.general]), so in `int *const volatile p` the
+            // `volatile` stands where the `const` does — after a `*` —
+            // and in `W<int> const volatile s` after a `>`. Testing the
+            // neighbour alone saw a cv keyword, folded `volatile p` into
+            // a type and dropped the declaration.
+            long lk = -1;
+            while (is_cv_kw(peek(p, i, lk))) --lk;
+            const Node* left = peek(p, i, lk);
+            // Guard against `T * const Name` shape: when the seq follows
+            // a bare `*` punctuator, the `const` is trailing
             // pointer-qualifier (handled by pointer-type), not a
             // prefix qualifier of the following NameRef-as-Type.
-            if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Star)) {
+            if (is_punct(left, PunctuatorId::Star)) {
                 return {};
             }
             // East-cv guard: in `int const y` / `int volatile y` the
@@ -54,8 +65,7 @@ public:
             // `[int, const]`. A cv-qualifier can never legally follow a
             // complete type without qualifying it, so the deferral needs
             // no further context.
-            if (i > 0 && peek(p, i, -1)
-                && is_type_kind(peek(p, i, -1)->kind)) {
+            if (left && is_type_kind(left->kind)) {
                 return {};
             }
             // Same guard, one fold earlier: a template-id head that
@@ -79,12 +89,10 @@ public:
             // const T& f(const T& t)`): no later fold turns it into a
             // type, and a cv-qualifier there is the prefix of the
             // declaration's type.
-            if (i > 0
-                && (is_punct(peek(p, i, -1), PunctuatorId::Greater)
-                    || is_punct(peek(p, i, -1),
-                                PunctuatorId::RightShift))
+            if ((is_punct(left, PunctuatorId::Greater)
+                 || is_punct(left, PunctuatorId::RightShift))
                 && !angle::closes_template_head(
-                       p, index_alive_offset(p, i, -1))) {
+                       p, index_alive_offset(p, i, lk))) {
                 return {};
             }
             // Method-trailing pseudo-keyword guard: in
@@ -104,9 +112,8 @@ public:
             // variable decls in other scopes.
             if (b->kind == NodeKind::NameRef
                 && (b->text == "override" || b->text == "final")
-                && i > 0
-                && peek(p, i, -1)
-                && peek(p, i, -1)->kind == NodeKind::ParenGroup) {
+                && left
+                && left->kind == NodeKind::ParenGroup) {
                 return {};
             }
             // #2873 — `const __underlying_type(S)`: the NameRef is an

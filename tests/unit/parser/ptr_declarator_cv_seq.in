@@ -1,0 +1,8 @@
+// #2806 — a cv-qualifier-seq after `*` (or after a template-id) belongs
+// to the declarator's type as a whole; only the first declarator of a
+// list carries the pointer layer.
+template<class T> struct W { T v; };
+int *const volatile p = nullptr, q;
+int *volatile const r = nullptr;
+W<int> const volatile s{1};
+int f(int *const volatile a);

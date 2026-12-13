@@ -1,0 +1,57 @@
+// #2806 — a ptr-operator takes a cv-qualifier-SEQ ([dcl.decl.general]/4):
+// `int *const volatile p` is a const volatile pointer to int. Two
+// qualifiers after the `*` (either order) used to fold the second one
+// onto the declarator NAME as a type, dropping the declaration; the same
+// held for a second east qualifier after a template-id
+// (`W<int> const volatile s`). A cv-seq on the FIRST declarator of a
+// list also leaked into the following declarators' type.
+template<class T> struct W { T v; };
+struct S { int m = 40; int g() const { return 2; } };
+struct A { int *volatile const p; int *const volatile q; };
+struct B { virtual int h() const volatile { return 1; } };
+struct D : B { int h() const volatile override { return 2; } };
+
+int q0 = 42;
+int *const volatile gp = &q0;
+int take(int *const volatile p) { return *p; }
+template<class T> int deref(T *const volatile p) { return *p; }
+int inc(int x) { return x + 1; }
+using P = int *volatile const;
+
+int main() {
+  int q = 42;
+  int *const volatile p = &q;
+  int *volatile const r = &q;
+  int *const volatile *const volatile pp = &p;
+  int w = 1, *const volatile wp = &w;
+  int *const volatile cvp = &q, n = 7;
+  int S::* const volatile mp = &S::m;
+  int (S::* volatile const mf)() const = &S::g;
+  int (* const volatile fp)(int) = inc;
+  int (*tf)(int *const volatile) = take;
+  int *const volatile &rp = p;
+  int *const volatile *hp = new int *const volatile(&q);
+  auto c = (int *const volatile)&q;
+  auto sc = static_cast<int *volatile const>(&q);
+  A a{&q, &q};
+  W<int> const volatile cw{3};
+  D d;
+  const volatile B &br = d;
+  P alias = &q;
+  S s;
+  if (*p != 42 || *r != 42) return 50;
+  if (take(gp) != 42) return 51;
+  if (**pp != 42) return 52;
+  if (*wp != 1) return 53;
+  if (*cvp != 42 || n != 7 || sizeof(n) != sizeof(int)) return 54;
+  if (s.*mp != 40 || (s.*mf)() != 2) return 55;
+  if (fp(41) != 42 || tf(&q) != 42) return 56;
+  if (*rp != 42 || **hp != 42) return 57;
+  if (*c != 42 || *sc != 42) return 58;
+  if (*a.p != 42 || *a.q != 42) return 59;
+  if (cw.v != 3 || br.h() != 2) return 60;
+  if (deref(&q) != 42 || *alias != 42) return 61;
+  if (sizeof(int *const volatile) != sizeof(int *)) return 62;
+  delete hp;
+  return 42;
+}
