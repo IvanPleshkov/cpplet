@@ -376,6 +376,47 @@ bool try_functype_template_arg(Node& call, Scope* current,
     return true;
 }
 
+// #1578 — the same [temp.arg]/3 rule for an ARRAY type-id whose element
+// is a class NAME: `Id<P[5]>` / `f2<P[2], int>(1)`. The parser has no
+// symbol table, so `P[5]` after a template name's `<` is a subscript as
+// far as it can tell; array-type only takes the type reading where the
+// slot proves it (a decl-scope parent, an alias right-hand side, an
+// empty bound), and inside an expression paren — `if (Id<P[5]>::value
+// != 5)` — `<` is as often a comparison, so subscript-expr folds
+// `SubscriptExpr(P, 5)`. As a template argument that is the value of
+// subscripting a TYPE, which no expression can be: the instance silently
+// became the primary's (or the call target went unresolved).
+//
+// Here the scopes exist. A subscript chain whose base names a TYPE (a
+// class, an alias, a type template parameter, a class template-id) can
+// only be the array type-id, so it is rewritten IN PLACE to the
+// `ArrayType` chain array-type builds. The subscript chain nests its
+// FIRST bracket innermost (`P[2][3]` = `SubscriptExpr(SubscriptExpr(P,
+// 2), 3)`), the array type nests it OUTERMOST (`ArrayType(ArrayType(P,
+// 3), 2)`: an array of 2 arrays of 3), so the bounds swap end-for-end
+// along the chain; every node keeps its identity. A base naming a
+// variable / function, or one lookup cannot pin, keeps the subscript.
+bool try_array_type_template_arg(Node& arg, Scope* current,
+                                 const SymbolTable& st) {
+    if (arg.kind != NodeKind::SubscriptExpr) return false;
+    std::vector<Node*> layers;   // outermost (last bracket) first
+    Node* base = &arg;
+    while (base && base->kind == NodeKind::SubscriptExpr) {
+        if (base->children.size() != 2 || !base->children[0]
+            || !base->children[1]) return false;
+        // A braced subscript (`a[{1, 2}]`, [expr.sub]/1) is no bound.
+        if (base->children[1]->kind == NodeKind::InitList) return false;
+        layers.push_back(base);
+        base = base->children[0].get();
+    }
+    if (!base || !names_type_only(*base, current, st)) return false;
+    for (std::size_t lo = 0, hi = layers.size() - 1; lo < hi; ++lo, --hi) {
+        std::swap(layers[lo]->children[1], layers[hi]->children[1]);
+    }
+    for (Node* layer : layers) layer->kind = NodeKind::ArrayType;
+    return true;
+}
+
 // ---- #2055 — re-associating a relational `template-id-ambig` collapse.
 //
 // `template-id-ambig` folds `nm < arg > ( tail )` into ONE node in the
@@ -831,6 +872,7 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     if (node.kind == NodeKind::TemplateArgList) {
         for (auto& c : node.children) {
             if (c) try_functype_template_arg(*c, here, st);
+            if (c) try_array_type_template_arg(*c, here, st);
         }
     }
 
