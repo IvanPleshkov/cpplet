@@ -1,0 +1,35 @@
+// #3041 — the operand-typing pick of an operator call agrees with the
+// call resolution: `m["b"]` over `operator[](const K&)` /
+// `operator[](K&&)` converts the literal through ONE constructor in
+// both candidates, so [over.ics.rank]/3.3 compares the second standard
+// conversion and /3.2.3 prefers binding the prvalue to `K&&`. The type
+// pick recorded no sequence for the literal (its value category was not
+// proven), had no winner, and left `m["b"] != "r"` untyped — lowered as
+// a built-in comparison of the wrong operands.
+struct K { int v; K(const char* p) : v(p[0]) {} };
+struct V { int x; };
+bool operator!=(const V& a, const char* b) { return a.x != b[0]; }
+struct M {
+  V cv{'c'}; V rv{'r'};
+  V& operator[](const K&) { return cv; }
+  V& operator[](K&&) { return rv; }
+  V& at(int, const K&) { return cv; }
+  V& at(int, K&&) { return rv; }
+};
+template <class T> struct W {
+  T t;
+  V& operator()(const K&) { return t.cv; }
+  V& operator()(K&&) { return t.rv; }
+};
+int main() {
+  M m;
+  if (m["b"] != "r") return 50;
+  if (m.at(1, "b") != "r") return 51;
+  W<M> w;
+  if (w("b") != "r") return 52;
+  auto& z = m["q"];
+  if (&z != &m.rv) return 53;
+  bool c = false;
+  if (m[c ? "a" : "b"] != "r") return 54;
+  return 42;
+}

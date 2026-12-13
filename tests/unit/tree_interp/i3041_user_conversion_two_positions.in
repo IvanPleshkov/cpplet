@@ -1,0 +1,51 @@
+// #3041 — [over.ics.rank]/3.3 + /3.2.3 at TWO user-defined-conversion positions:
+// the first argument converts through the same constructor in both
+// candidates (a tie), the second through the same constructor too, so
+// the second standard conversion — binding the prvalue result to `T&&`
+// rather than `const T&` — decides. cpplet recorded no sequence for an
+// argument whose value category it could not prove (a string literal, a
+// conditional) and called every such call ambiguous.
+struct S { int v; S(const char* p) : v(p[0]) {} S(int i) : v(i) {} };
+template <class T> struct It { int i; };
+template <class T> struct CI { int i; CI(const It<T>& x) : i(x.i) {} };
+template <class T> struct Q {
+  using const_iterator = CI<T>;
+  int ins(const_iterator, const T&) { return 1; }
+  int ins(const_iterator, T&&) { return 2; }
+  It<T> begin() { return It<T>{0}; }
+};
+struct P {
+  int ins(CI<S>, const S&) { return 1; }
+  int ins(CI<S>, S&&) { return 2; }
+  int rev(const S&, CI<S>) { return 1; }
+  int rev(S&&, CI<S>) { return 2; }
+};
+struct N { int v; operator int() const { return v; } };
+struct R {
+  int f(CI<S>, int) { return 1; }
+  int f(CI<S>, long) { return 2; }
+};
+int main() {
+  Q<S> q;
+  P p;
+  bool c = true;
+  const char* s = "s";
+  if (q.ins(q.begin(), "a") != 2) return 50;
+  if (p.ins(q.begin(), "a") != 2) return 51;
+  if (p.rev("a", q.begin()) != 2) return 52;
+  if (p.ins(q.begin(), c ? "a" : "b") != 2) return 53;
+  if (p.ins(q.begin(), c ? s : "b") != 2) return 54;
+  if (p.ins(q.begin(), 7) != 2) return 55;
+  if (p.ins(q.begin(), s) != 2) return 56;
+  It<S> it{3};
+  if (p.ins(it, S("z")) != 2) return 57;
+  S named("n");
+  if (p.ins(it, named) != 1) return 58;
+  // Same conversion function, different second standard conversions:
+  // N -> int exact beats N -> int -> long.
+  R r;
+  N n{4};
+  if (r.f(it, n) != 1) return 59;
+  if (r.f(it, c ? n : n) != 1) return 60;
+  return 42;
+}

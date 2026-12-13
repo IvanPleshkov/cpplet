@@ -8415,15 +8415,44 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             const Declaration* from = class_decl_for_type(at, st, scope, registry);
             const Declaration* to = class_decl_for_type(*pt, st, c.decl->owning_scope, registry);
             const auto cat = arg_category(*args[i], &at, st, scope);
-            if (cat == refbind::Category::Unknown) continue;
             UserSequence& seq = user_sequences[k][i + object_offset];
             const ProbeRefShape ps = probe_ref_shape(*pt);
+            const bool src_const = (top_cv_quals(at) & kCvConst) != 0;
+            const bool to_lref = ps.is_ref && !ps.is_rvalue_ref && !ps.is_const;
+            (void)user_conversion_exists(at, from, *pt, to, st, scope,
+                cat == refbind::Category::LValue, src_const, to_lref, false,
+                &seq.conversion, false, &seq.second_rank, &seq.result_type, &seq.specialization);
+            if (cat == refbind::Category::Unknown) {
+                // #3041 — [over.ics.rank]/3.3 compares two
+                // user-defined sequences through the conversion each one
+                // uses, and with the same conversion goes on to the
+                // second standard conversion — /3.2.3's rvalue binding
+                // among it. An unrecorded sequence ties every pair, so
+                // `q.insert(q.begin(), "s")` over `(const_iterator,
+                // const T&)` / `(const_iterator, T&&)` was ambiguous and
+                // the operand-type pick of `m["k"]` had no winner. An
+                // argument whose value category is not proven (a string
+                // literal, a conditional) still has a known sequence
+                // when the category cannot change it: the lvalue reading
+                // selects the same conversion, with the same second
+                // standard conversion, as the rvalue one.
+                if (!seq.conversion) {
+                    seq = UserSequence{};
+                    continue;
+                }
+                UserSequence other;
+                (void)user_conversion_exists(at, from, *pt, to, st, scope,
+                    true, src_const, to_lref, false, &other.conversion, false,
+                    &other.second_rank, &other.result_type, &other.specialization);
+                if (other.conversion != seq.conversion
+                    || other.second_rank != seq.second_rank
+                    || other.specialization != seq.specialization) {
+                    seq = UserSequence{};
+                    continue;
+                }
+            }
             seq.target_class = to;
             seq.target_reference = ps.is_ref;
-            (void)user_conversion_exists(at, from, *pt, to, st, scope,
-                cat == refbind::Category::LValue, (top_cv_quals(at) & kCvConst) != 0,
-                ps.is_ref && !ps.is_rvalue_ref && !ps.is_const, false,
-                &seq.conversion, false, &seq.second_rank, &seq.result_type, &seq.specialization);
             if (seq.conversion && seq.conversion->ast_node && !seq.result_type) {
                 const Node& conv = *seq.conversion->ast_node;
                 const Node* result = (conv.kind == NodeKind::CtorDef || conv.kind == NodeKind::CtorDecl)
