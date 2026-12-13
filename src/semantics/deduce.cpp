@@ -10422,6 +10422,54 @@ bool is_non_deduced_context(
     return qualified_pattern_is_dependent(*probe, type_param_names);
 }
 
+// The argument `arg` with ONE top-level cv-qualifier `kw` removed, or
+// nullptr when `arg`'s top-level cv-qualifier-seq does not contain it.
+//
+// A cv-qualifier-seq is a SET ([dcl.type.cv]/1: "const volatile" and
+// "volatile const" name the same type), but the AST stores it as a
+// chain of QualifiedType nodes in SPELLING order: `const volatile int`
+// is `QualifiedType(const, QualifiedType(volatile, int))` while
+// `volatile const int` / `int const volatile` nest the other way. A
+// matcher that compares only the outermost node therefore lets the
+// order decide whether `X<volatile const int>` matches a
+// `X<const volatile T>` partial specialisation — it silently picked
+// `X<volatile T>` (with `T = const int`) instead. This helper finds `kw`
+// anywhere in the top-level chain, so `deduce_pattern`'s cv arm peels
+// the qualifier the PATTERN names whatever its position in the
+// argument. The common case — `kw` outermost — returns the child
+// itself, untouched; otherwise the chain above `kw` is rebuilt (each
+// wrapper a payload copy of the original) over a copy of what lies
+// below it, kept alive in `owned_storage`.
+static const Node* strip_top_level_cv(const Node& arg, KeywordId kw,
+                                      std::vector<NodePtr>& owned_storage) {
+    std::vector<const Node*> above;  // cv nodes outside `kw`, outermost first
+    const Node* q = &arg;
+    while (q && q->kind == NodeKind::QualifiedType && !q->children.empty()
+           && q->children[0]
+           && (q->keyword_id == KeywordId::Const
+               || q->keyword_id == KeywordId::Volatile)) {
+        if (q->keyword_id == kw) {
+            const Node* below = q->children[0].get();
+            if (above.empty()) return below;
+            NodePtr out = deep_copy(*below);
+            for (std::size_t k = above.size(); k-- > 0;) {
+                // The rebuilt wrapper is a copy of the original one, so it
+                // carries its whole payload (#472) — `is_dependent` and
+                // every other NodePayload field, not just kind / keyword.
+                auto w = std::make_unique<Node>();
+                copy_node_payload(*w, *above[k]);
+                w->children.push_back(std::move(out));
+                out = std::move(w);
+            }
+            owned_storage.push_back(std::move(out));
+            return owned_storage.back().get();
+        }
+        above.push_back(q);
+        q = q->children[0].get();
+    }
+    return nullptr;
+}
+
 // Recursively match a parameter-type *pattern* against an inferred
 // argument type, populating `mapping` whenever a template parameter
 // appears in the pattern. Supported shapes:
@@ -10909,10 +10957,12 @@ bool deduce_pattern(const Node& pattern,
         && (pattern.keyword_id == KeywordId::Const
             || pattern.keyword_id == KeywordId::Volatile)) {
         if (pattern.children.empty()) return false;
-        if (arg.kind == NodeKind::QualifiedType
-            && arg.keyword_id == pattern.keyword_id
-            && !arg.children.empty()) {
-            return deduce_pattern(*pattern.children[0], *arg.children[0],
+        // The qualifier may sit anywhere in the argument's top-level
+        // cv chain — `volatile const int` against `const volatile T`
+        // — because a cv-qualifier-seq is a set, not an order.
+        if (const Node* rest = strip_top_level_cv(arg, pattern.keyword_id,
+                                                  owned_storage)) {
+            return deduce_pattern(*pattern.children[0], *rest,
                                    type_param_names, mapping, owned_storage, ti,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
                                    under_reference, pack_mapping);

@@ -1,0 +1,44 @@
+// A cv-qualifier-seq is a set ([dcl.type.cv]/1): `volatile const int`,
+// `int const volatile` and `const volatile int` are one type. The AST
+// keeps the qualifiers as a QualifiedType chain in SPELLING order, and
+// deduction peeled only the outermost one, so a `<const volatile T>`
+// partial specialisation silently lost to `<volatile T>` (with
+// T = const int) for the other spellings — a wrong value, no diagnostic.
+template<class T> constexpr int cvk = 0;
+template<class T> constexpr int cvk<const T> = 1;
+template<class T> constexpr int cvk<volatile T> = 2;
+template<class T> constexpr int cvk<const volatile T> = 3;
+template<class T> constexpr int vck = 0;
+template<class T> constexpr int vck<volatile const T> = 3;
+
+template<class T> struct C { static constexpr int v = 0; };
+template<class T> struct C<const T> { static constexpr int v = 1; };
+template<class T> struct C<volatile T> { static constexpr int v = 2; };
+template<class T> struct C<const volatile T> { static constexpr int v = 3; };
+
+template<class T> struct K { static constexpr int v = 0; };
+template<class T> struct K<const T*> { static constexpr int v = 1; };
+template<class T> struct K<volatile const T*> { static constexpr int v = 3; };
+
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> struct strip_const { using type = T; };
+template<class T> struct strip_const<const T> { using type = T; };
+
+template<class T> int r(const T&) { return 1; }
+template<class T> int r(const volatile T&) { return 2; }
+
+int main() {
+  if (cvk<const volatile int> != 3 || cvk<int volatile const> != 3) return 50;
+  if (cvk<volatile const int> != 3) return 51;
+  if (cvk<int const volatile> != 3) return 52;
+  if (vck<const volatile int> != 3 || vck<volatile const int> != 3) return 53;
+  if (C<volatile const int>::v != 3 || C<int const volatile>::v != 3) return 54;
+  if (C<const int>::v != 1 || C<volatile int>::v != 2 || C<int>::v != 0) return 55;
+  if (K<const volatile int*>::v != 3 || K<int volatile const*>::v != 3) return 56;
+  if (K<const int*>::v != 1) return 57;
+  if (!same<strip_const<volatile const int>::type, volatile int>::v) return 58;
+  volatile const int a = 0;
+  if (r(a) != 2) return 59;
+  return 42;
+}
