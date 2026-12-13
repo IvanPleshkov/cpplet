@@ -1,0 +1,46 @@
+// #1555 — [class.conv.fct]/1: a conversion function is never used to
+// convert an object to its own class or to a BASE class of it. Copying a
+// derived object into a base (`B b = d;`, `b = d;`, a by-value argument,
+// a return, a member, an array element, `new B(d)`) slices through B's
+// copy constructor / assignment; `D::operator B` must not run.
+struct B { int v = 1; };
+struct D : B { int w = 0; operator B() const { B b; b.v = 99; return b; } };
+struct E : D { };                                   // B is an indirect base
+struct V : virtual B { operator B() const { B b; b.v = 99; return b; } };
+struct M { int m = 5; };
+struct DM : M, B {
+  operator B() const { B b; b.v = 99; return b; }
+  operator M() const { M x; x.m = 99; return x; }
+};
+struct Q { int v = 7; operator Q() const { Q q; q.v = 99; return q; } };
+struct H { B b; };
+struct K { B b; K(const D& d) : b(d) {} };
+int take(B b) { return b.v; }
+B ret(const D& d) { return d; }
+int main() {
+  D dd; dd.v = 42;
+  E ee; ee.v = 42;
+  V vv; vv.v = 42;
+  DM dm; dm.v = 42; dm.m = 42;
+  B b1(dd);               if (b1.v != 42) return 50;   // 50: direct-init
+  B b2 = dd;              if (b2.v != 42) return 51;   // 51: copy-init
+  B b3; b3 = dd;          if (b3.v != 42) return 52;   // 52: assignment
+  B b4{dd};               if (b4.v != 42) return 53;   // 53: list-init
+  B b5 = static_cast<B>(dd); if (b5.v != 42) return 54; // 54: cast
+  B a1 = ee;              if (a1.v != 42) return 55;   // 55: indirect base
+  B a2 = vv;              if (a2.v != 42) return 56;   // 56: virtual base
+  B a3 = dm;              if (a3.v != 42) return 57;   // 57: second base
+  M a4 = dm;              if (a4.m != 42) return 58;   // 58: first base
+  if (take(dd) != 42) return 59;                       // 59: by-value argument
+  if (ret(dd).v != 42) return 60;                      // 60: return
+  H h{dd};                if (h.b.v != 42) return 61;  // 61: aggregate member
+  K k(dd);                if (k.b.v != 42) return 62;  // 62: mem-initializer
+  B arr[2] = {dd, ee};    if (arr[0].v != 42 || arr[1].v != 42) return 63; // 63
+  B* p = new B(dd);       if (p->v != 42) return 64;   // 64: new-initializer
+  delete p;
+  B a5 = true ? dd : dd;  if (a5.v != 42) return 65;   // 65: conditional
+  Q q; q.v = 42;
+  Q q2(q);                if (q2.v != 42) return 66;   // 66: own class, direct
+  Q q3 = q;               if (q3.v != 42) return 67;   // 67: own class, copy
+  return 42;
+}

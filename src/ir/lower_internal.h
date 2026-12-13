@@ -6535,6 +6535,22 @@ private:
             // Same class is a plain copy; base/derived slicing and
             // up-casts are handled elsewhere.
             Class* dst_cls = dst->class_def;
+            // #1555 — [class.conv.fct]/1: a conversion function is never
+            // used to convert an object to a BASE class of its own (nor to
+            // its own class, excluded above). `B b = d;` / `b = d;` over
+            // `struct D : B { operator B() const; }` copy the `B`
+            // subobject through B's copy constructor / assignment (the
+            // caller's derived-to-base route), never `D::operator B`. An
+            // ambiguous base is no candidate either: that copy is
+            // ill-formed, and it is the caller's to refuse.
+            {
+                std::vector<std::size_t> base_path;
+                bool base_ambiguous = false;
+                if (path_to_subobject(cls, dst_cls, base_path, base_ambiguous)
+                    || base_ambiguous) {
+                    return expr;
+                }
+            }
             // Identity is the RETURN TYPE, not the spelling. #494: the
             // operator is written with whatever name is in scope at the
             // declaration — `operator sys_days()` for a class whose own
