@@ -280,6 +280,21 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         specifier_end = s_idx;
         s_idx = index_alive_offset(p, s_idx, 1);
     }
+    // #1858 — the decl-specifier-seq goes on after the class-specifier
+    // ([dcl.spec]/1: decl-specifiers come in any order), so
+    // `struct S { … } const a{1}, b{1};` and `struct { … } static s;`
+    // carry cv / storage keywords BETWEEN the body and the first
+    // declarator. Step over that run; the declarator form below moves
+    // it in front of the type name together with the leading run
+    // (#1828), so the rest reads `const S a{1}, b{1};` and every
+    // declarator keeps it.
+    std::vector<std::size_t> post_specs;
+    while (s_idx != SIZE_MAX
+           && (is_declarator_specifier_kw(p.children[s_idx].get())
+               || is_kw(p.children[s_idx].get(), KeywordId::Typedef))) {
+        post_specs.push_back(s_idx);
+        s_idx = index_alive_offset(p, s_idx, 1);
+    }
     const Node* s = (s_idx == static_cast<std::size_t>(-1))
                       ? nullptr : p.children[s_idx].get();
     if (!b || b->kind != NodeKind::ClassBody) return std::nullopt;
@@ -309,6 +324,9 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
                            : starts_declarator(s));
     if (!plain_definition && !declarator_form) return std::nullopt;
     if (before_compose && !declarator_form) return std::nullopt;
+    // `struct S { … } const;` declares nothing with the `const`; keep the
+    // pre-#1858 answer (no fold) rather than drop the keyword silently.
+    if (!declarator_form && !post_specs.empty()) return std::nullopt;
 
     if (declarator_form && is_assign_declarator(s)) {
         // Unfold the pre-folded `s = Init` back into raw `s`, `=`,
@@ -397,10 +415,15 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         }
     }
     rep->children.push_back(std::move(p.children[body_idx]));  // ClassBody
+    if (!post_specs.empty()) specifier_end = post_specs.back();
     const std::size_t consumed =
         (declarator_form ? specifier_end : s_idx) + 1 - i;
     std::vector<NodePtr> lead;
     if (declarator_form) lead = take_leading_declarator_specifiers(p, i);
+    // #1858 — the specifiers after the body follow the leading ones. Their
+    // slots lie inside the consumed window, so the commit tombstones them;
+    // only the nodes move here.
+    for (std::size_t idx : post_specs) lead.push_back(std::move(p.children[idx]));
     return Match{std::move(rep), consumed, std::move(type_ref),
                  std::move(lead)};
 }

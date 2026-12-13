@@ -68,6 +68,17 @@ public:
             if (left && is_type_kind(left->kind)) {
                 return {};
             }
+            // #1858 — the same deferral after a class-specifier: in
+            // `struct D : B { … } const d{…};` the cv-qualifier-seq
+            // continues the decl-specifier-seq the class-specifier
+            // opened, and `d` is the declarator. Folded here,
+            // `QualifiedType(const, d)` sat where class-decl looks for
+            // the declarator name and the declaration was dropped (the
+            // shapes the before-compose split cannot read — a base
+            // clause — reach class-decl only after this pass).
+            if (left && left->kind == NodeKind::ClassBody) {
+                return {};
+            }
             // Same guard, one fold earlier: a template-id head that
             // hasn't composed yet presents a bare `>` on the left, not
             // a type (#699). In `void f(S<int> const s)` the run is

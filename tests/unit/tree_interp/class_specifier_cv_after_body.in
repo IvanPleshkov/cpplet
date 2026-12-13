@@ -1,0 +1,46 @@
+// #1858 — the decl-specifier-seq goes on after a class-specifier: a cv /
+// storage keyword between the closing brace and the first declarator
+// (`struct S { … } const a{1}, b{2};`) used to drop the whole
+// declaration ("use of undeclared identifier"). Also the base-clause
+// shape, where `const d` was folded into a type before class-decl ran.
+template <class T> struct is_c { static constexpr bool v = false; };
+template <class T> struct is_c<const T> { static constexpr bool v = true; };
+template <class T> struct is_v { static constexpr bool v = false; };
+template <class T> struct is_v<volatile T> { static constexpr bool v = true; };
+
+struct S2 { int a; } const s2c{1}, s2d{2};
+struct { int a; } static sa{3};
+struct P { int a; } volatile pv{4};
+struct Q { int a; } constexpr qc{5};
+struct R { int a; } typedef RT, *RP;
+struct B1 { int b; };
+struct D : B1 { int d; } const dd{{6}, 7};
+struct H { int h; } const *hp = nullptr, hv{8};
+int pc(const H*) { return 1; }
+int pc(H*) { return 0; }
+const struct { int a; } arr[2] = {{1}, {1}};
+struct Outer {
+    struct In { int i; } const m{13}, n{14};
+};
+
+int main() {
+    struct L { int a; } const l1{9}, l2{10};
+    struct { int x; } static const ls{11};
+    Outer o;
+    if (!is_c<decltype(s2c)>::v || !is_c<decltype(s2d)>::v) return 50;  // 50: const on both declarators
+    if (s2c.a + s2d.a != 3) return 51;                                   // 51: their initializers
+    if (sa.a != 3) return 52;                                            // 52: static after the body
+    if (!is_v<decltype(pv)>::v || pv.a != 4) return 53;                  // 53: volatile after the body
+    static_assert(qc.a == 5);                                            // constexpr after the body
+    RT rt{12};
+    RP rp = &rt;
+    if (rp->a != 12) return 54;                                          // 54: typedef after the body
+    if (!is_c<decltype(dd)>::v || dd.b + dd.d != 13) return 55;          // 55: base clause + const
+    if (hp != nullptr || hv.h != 8) return 56;                           // 56: pointer + plain declarator
+    if (pc(hp) != 1) return 57;                                          // 57: const pointee
+    if (!is_c<decltype(l1)>::v || l1.a + l2.a != 19) return 58;          // 58: block scope
+    if (!is_c<decltype(ls)>::v || ls.x != 11) return 59;                 // 59: block-scope static const
+    if (arr[0].a + arr[1].a != 2) return 60;                             // 60: leading const + array
+    if (o.m.i + o.n.i != 27) return 61;                                  // 61: member declarators
+    return 42;
+}
