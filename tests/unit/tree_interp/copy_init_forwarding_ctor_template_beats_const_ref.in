@@ -1,0 +1,52 @@
+// #2089 — [over.ics.rank]/3.2.3: in a COPY-initialisation from an rvalue
+// of another class, a forwarding constructor template `W(U&&)` (U = X)
+// binds the argument better than `W(const X&)`, and wins
+// ([over.match.best]/2.1 comes before the non-template tiebreak /2.4).
+// The copy-init route (`W w = std::move(x);`, an argument, a return)
+// crowned `W(const X&)`; direct-init already picked the template.
+template<class T> struct isref { static constexpr bool value = false; };
+template<class T> struct isref<T&> { static constexpr bool value = true; };
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+struct X { int v = 3; };
+template<class T> struct W {
+  int how;
+  W() : how(0) {}
+  template<class U> requires (!isref<U>::value) W(U&& u) : how(u.v) {}
+  W(const X&) : how(7) {}
+};
+struct F {                                   // unconstrained template
+  int how;
+  template<class U> F(U&& u) : how(u.v + 10) {}
+  F(const X&) : how(7) {}
+};
+struct R {                                   // constraint refuses an rvalue
+  int how;
+  template<class U> requires (isref<U>::value) R(U&& u) : how(u.v) {}
+  R(const X&) : how(7) {}
+};
+struct E {                                   // explicit: no copy-init candidate
+  int how;
+  template<class U> explicit E(U&& u) : how(u.v) {}
+  E(const X&) : how(7) {}
+};
+X mk() { return X{}; }
+int take(W<int> w) { return w.how; }
+W<int> ret(X& x) { return mv(x); }
+int main() {
+  X x;
+  W<int> b = x;                    if (b.how != 7) return 50;    // 50: lvalue, U = X& refused
+  W<int> a = mv(x);                if (a.how != 3) return 51;    // 51: xvalue
+  W<int> c = static_cast<X&&>(x);  if (c.how != 3) return 52;    // 52: cast xvalue
+  W<int> d = mk();                 if (d.how != 3) return 53;    // 53: prvalue
+  W<int> e = X{};                  if (e.how != 3) return 54;    // 54: prvalue
+  if (take(mv(x)) != 3) return 55;                               // 55: argument
+  if (ret(x).how != 3) return 56;                                // 56: return
+  W<int> g(mv(x));                 if (g.how != 3) return 57;    // 57: direct-init
+  F f = mv(x);                     if (f.how != 13) return 58;   // 58: unconstrained
+  const X cx;
+  F f2 = cx;                       if (f2.how != 7) return 59;   // 59: tie -> non-template
+  R r = mv(x);                     if (r.how != 7) return 60;    // 60: constraint fails
+  E e2 = mv(x);                    if (e2.how != 7) return 61;   // 61: explicit excluded
+  E e3(mv(x));                     if (e3.how != 3) return 62;   // 62: direct-init admits it
+  return 42;
+}

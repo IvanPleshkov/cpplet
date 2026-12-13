@@ -6025,6 +6025,17 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         ctor_args.start_loc = src.start_loc;
         ctor_args.end_loc = src.end_loc;
         ctor_args.children.push_back(deep_copy(deduce_src));
+        // #2089 — and the [over.ics.rank]/3.2.3 leg every other ctor
+        // pick runs first (`select_init_ctor`, the new / placement-new
+        // routes): an rvalue class argument binds a forwarding
+        // template's `U&&` better than the crowned `C(const X&)`.
+        // `prefer_better_ctor_template` below leaves class positions to
+        // this leg, so without it `W w = std::move(x);` (and `W w =
+        // X{}`) ran `W(const X&)` beside `template<class U> W(U&&)`.
+        const std::vector<const Node*> fwd_asts{&deduce_src};
+        ctor = prefer_forwarding_ctor_template(
+            class_t->class_def, ctor, {pick_probe_t}, &fwd_asts, ctor_args,
+            deduce_src, allow_explicit);
         ctor = prefer_better_ctor_template(class_t->class_def, ctor,
                                            {pick_probe_t}, &null_args,
                                            ctor_args, deduce_src,
