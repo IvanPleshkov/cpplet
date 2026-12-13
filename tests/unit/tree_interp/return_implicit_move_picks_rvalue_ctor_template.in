@@ -1,0 +1,45 @@
+// #2087 — [class.copy.elision]/3: a returned implicitly movable entity
+// is an rvalue for the converting-constructor-template pick as well, so
+// `template<class U> W(W<U>&&)` beats `template<class U> W(const W<U>&)`
+// ([over.ics.rank]/3.2.3). The ranking pass used to read the operand as
+// the NAME it is spelled as (an lvalue) and ran the copy form.
+struct B { virtual ~B() {} };
+struct D : B {};
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+template<class T> struct W {
+  T* p; int how;
+  explicit W(T* q) : p(q), how(0) {}
+  W(W&& o) : p(o.p), how(9) { o.p = nullptr; }
+  template<class U> W(W<U>&& o) : p(o.p), how(1) { o.p = nullptr; }
+  template<class U> W(const W<U>& o) : p(nullptr), how(2) {}
+  ~W() { delete p; }
+};
+template<class T> W<B> ft(T&& r) { return r; }        // forwarding ref
+W<B> f_rref(W<D>&& r) { return r; }                   // rvalue-ref param
+template<class T> W<B> g(W<T>&& r) { return r; }      // deduced W<T>&&
+W<B> f_val(W<D> r) { return r; }                      // by-value param
+W<B> f_local() { W<D> r(new D); return r; }           // local
+W<B> f_lref(W<D>& r) { return r; }                    // lvalue ref: copy
+W<B> f_const() { const W<D> r(new D); return r; }     // const: copy
+W<B> f_try(W<D>&& r) { try { return r; } catch (...) {} return W<B>(nullptr); }
+int main() {
+  { W<D> d(new D); W<B> a = ft(mv(d));
+    if (a.how != 1 || d.p) return 50; }                // T = W<D>: move
+  { W<D> d(new D); W<B> a = ft(d);
+    if (a.how != 2 || !d.p) return 51; }               // T = W<D>&: copy
+  { W<D> d(new D); W<B> a = f_rref(mv(d));
+    if (a.how != 1 || d.p) return 52; }
+  { W<D> d(new D); W<B> a = g(mv(d));
+    if (a.how != 1 || d.p) return 53; }
+  { W<D> d(new D); W<B> a = f_val(mv(d));
+    if (a.how != 1 || d.p) return 54; }
+  { W<B> a = f_local();
+    if (a.how != 1 || !a.p) return 55; }
+  { W<D> d(new D); W<B> a = f_lref(d);
+    if (a.how != 2 || !d.p) return 56; }
+  { W<B> a = f_const();
+    if (a.how != 2 || a.p) return 57; }
+  { W<D> d(new D); W<B> a = f_try(mv(d));
+    if (a.how != 1 || d.p) return 58; }
+  return 42;
+}

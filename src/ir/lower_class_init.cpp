@@ -5127,9 +5127,13 @@ Function* Lowerer::try_instantiate_own_ctor_template(
             group.push_back(d);
         }
         if (group.size() < 2) return nullptr;
+        // #2087 — the DEDUCTION arguments (`synth_args`), not the
+        // caller's: a first argument vouched for as an rvalue is spelled
+        // there as the xvalue it is (#2712), so `W(W<U>&&)` outranks
+        // `W(const W<U>&)` for `return r;` of an implicitly movable `r`.
         std::vector<const Node*> call_args;
-        call_args.reserve(args_holder.children.size());
-        for (const auto& c : args_holder.children) {
+        call_args.reserve(synth_args.children.size());
+        for (const auto& c : synth_args.children) {
             if (c) call_args.push_back(c.get());
         }
         const ::Declaration* win = pick_ctor_template(
