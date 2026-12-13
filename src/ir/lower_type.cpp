@@ -2153,7 +2153,13 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                             req.from_scope = stamp->owning_scope;
                         }
                     }
-                    LookupResult res = lookup(st_, req);
+                    // [basic.scope.pdecl]/1 — the name means what is
+                    // declared at the point it is WRITTEN: a same-named
+                    // namespace member declared later does not exist
+                    // there yet (`using str = R; namespace N { str v;
+                    // using str = P; }` — `v` is an R). The resolver's
+                    // pin asks the same predicate.
+                    LookupResult res = lookup_visible_at(st_, req, cur->tu_order);
                     const Declaration* alias = nullptr;
                     if (res.found_any() && !res.is_ambiguous) {
                         for (const Declaration* dd : res.candidates) {

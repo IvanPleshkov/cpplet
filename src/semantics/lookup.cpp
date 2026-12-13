@@ -1753,6 +1753,15 @@ bool using_origin_visible(const Scope* s, const Declaration* declaration,
     return !recorded;
 }
 
+// [basic.scope.pdecl] — where `d` is declared: its FIRST declaration's
+// position. A forward-declared class and an `extern` variable are
+// declared there, not at the body / definition `ast_node` was re-pointed
+// to (#2612, `Declaration::first_decl_order`). 0 = unpositioned.
+std::uint32_t point_of_declaration(const Declaration* d) {
+    if (d->first_decl_order) return d->first_decl_order;
+    return d->ast_node ? d->ast_node->tu_order : 0;
+}
+
 // #2612 — the block-scope half of the same question: a block or
 // function-scope declaration made AFTER the asking point
 // ([basic.scope.pdecl]/1: its point of declaration follows its complete
@@ -1779,10 +1788,7 @@ bool declared_in_block_after(const Scope* s, const Declaration* d,
     // given up is only `void f(decltype(b) a, int b)` (the historical
     // answer).
     if (d->ast_node->kind == NodeKind::ParamDecl) return false;
-    // A forward-declared local class is declared at its FIRST
-    // declaration, not at the body `ast_node` was re-pointed to.
-    const std::uint32_t pos = d->first_decl_order ? d->first_decl_order
-                                                  : d->ast_node->tu_order;
+    const std::uint32_t pos = point_of_declaration(d);
     return pos != 0 && pos > order;
 }
 
@@ -2810,7 +2816,7 @@ LookupResult lookup_visible_at(const SymbolTable& st,
             if (k != ScopeKind::Global && k != ScopeKind::Namespace) {
                 return cur;                       // exempt → keep
             }
-            const std::uint32_t pos = d->ast_node->tu_order;
+            const std::uint32_t pos = point_of_declaration(d);
             if (pos == 0 || pos < at_order) return cur;  // visible
             if (home && home != d->owning_scope) return res;
             home = d->owning_scope;
@@ -2820,10 +2826,24 @@ LookupResult lookup_visible_at(const SymbolTable& st,
         // walk goes on outward — only when `home` is on the asking
         // scope's own chain (a using-directive that nominated `home`
         // from elsewhere is not climbed through).
-        bool on_chain = false;
-        for (const Scope* s = up.from_scope; s; s = s->parent) {
-            if (s == home) { on_chain = true; break; }
+        auto on_asking_chain = [&](const Scope* h) {
+            for (const Scope* s = up.from_scope; s; s = s->parent) {
+                if (s == h) return true;
+            }
+            return false;
+        };
+        // A member of an inline (or unnamed) namespace reached from
+        // OUTSIDE it is a member of its enclosing namespace for this
+        // question ([namespace.def]/8): fold it outward only up to the
+        // first scope on the asking chain, and climb from THAT scope's
+        // parent. A use INSIDE it (the inline namespace is on the chain
+        // itself) climbs from the inline namespace's own parent, whose
+        // earlier declarations it sees.
+        while (!on_asking_chain(home) && home->is_inline_namespace
+               && home->parent) {
+            home = home->parent;
         }
+        const bool on_chain = on_asking_chain(home);
         if (!on_chain || !home->parent) return res;
         up.from_scope = home->parent;
         cur = lookup(st, up);

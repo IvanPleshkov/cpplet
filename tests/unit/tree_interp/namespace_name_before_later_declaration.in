@@ -1,0 +1,122 @@
+// [basic.scope.pdecl]/1, [basic.lookup.unqual]: an unqualified name used
+// in a namespace BEFORE a same-named declaration of that namespace means
+// what is visible at the point of use — the outer entity — and not the
+// later member. A class member body still sees later MEMBERS (complete-
+// class context), a reopened namespace sees its earlier blocks, a
+// forward / `extern` declaration declares the entity at its first
+// declaration, and an inline or unnamed namespace member counts as a
+// member of the enclosing namespace.
+struct R { char c[4]; };
+struct P { char c[8]; };
+using str = R;
+struct S { char c[4]; };
+int x = 1;
+int y = 1;
+enum { K = 1 };
+int g() { return 1; }
+
+namespace A {
+int f() { return sizeof(str); }          // type in a body
+str v;                                   // type of a variable
+int h(str s) { return sizeof(s); }       // parameter type
+auto mk() { str s; return s; }           // deduced from a local
+struct H { str m; };                     // member type
+template <class T> int t(T) { return sizeof(str) + sizeof(T); }
+template <class T> struct B { str m; T t; };
+int cls() { return sizeof(S); }          // class name
+int var() { return x; }                  // variable
+int en() { return K; }                   // enumerator
+int fn() { return g(); }                 // function
+int early = x;                           // namespace-scope initialiser
+using str = P;
+struct S { char c[8]; };
+int x = 2;
+enum { K = 2 };
+int g() { return 2; }
+int after(str s) { return sizeof(s); }
+}
+
+namespace Bk {
+struct M { int f() { return sizeof(str); } using str = P; };   // later member
+struct O { int f() { return sizeof(str); } };                  // later ns name
+using str = P;
+}
+
+namespace Cr { using str = P; }
+namespace Cr { int f() { return sizeof(str); } }               // reopened
+
+namespace D {
+int f() { return sizeof(str); }
+inline namespace I { using str = P; }
+int u() { return y; }
+namespace { int y = 2; }
+}
+
+namespace E {
+extern int x;
+int f() { return x; }                    // declared at the `extern`
+int x = 3;
+struct S;
+int sz();
+struct S { char c[8]; };
+int sz() { return sizeof(S); }
+}
+
+// A use INSIDE an inline / unnamed namespace, the same name declared later
+// in it: the ENCLOSING namespace's earlier declaration answers, not the
+// global one.
+struct Q { char c[2]; };
+int z = 1;
+namespace F {
+int z = 3;
+using str = Q;
+inline namespace I {
+int f() { return z; }
+int s() { return sizeof(str); }
+int z = 2;
+using str = P;
+}
+}
+namespace G {
+int z = 5;
+namespace {
+int g() { return z; }
+int z = 6;
+}
+}
+namespace H { inline namespace I { int f() { return z; } int z = 2; } }
+namespace J {
+int z = 7;
+inline namespace K { inline namespace L { int g() { return z; } int z = 8; } }
+}
+namespace O { namespace { int h() { return z; } } int z = 9; }
+
+int main() {
+    if (A::f() != 4) return 50;
+    if (sizeof(A::v) != 4) return 51;
+    if (A::h(R{}) != 4) return 52;
+    if (sizeof(A::mk()) != 4) return 53;
+    if (sizeof(A::H) != 4) return 54;
+    if (A::t('a') != 5) return 55;
+    if (sizeof(A::B<char>) != 5) return 56;
+    if (A::cls() != 4) return 57;
+    if (A::var() != 1) return 58;
+    if (A::en() != 1) return 59;
+    if (A::fn() != 1) return 60;
+    if (A::early != 1) return 61;
+    if (A::after(P{}) != 8) return 62;
+    if (Bk::M().f() != 8) return 63;
+    if (Bk::O().f() != 4) return 64;
+    if (Cr::f() != 8) return 65;
+    if (D::f() != 4) return 66;
+    if (D::u() != 1) return 67;
+    if (E::f() != 3) return 68;
+    if (E::sz() != 8) return 69;
+    if (F::f() != 3) return 70;
+    if (F::s() != 2) return 71;
+    if (G::g() != 5) return 72;
+    if (H::f() != 1) return 73;
+    if (J::g() != 7) return 74;
+    if (O::h() != 1) return 75;
+    return 42;
+}

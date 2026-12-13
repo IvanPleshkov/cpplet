@@ -115,10 +115,11 @@ LookupResult lookup_visible_at(const SymbolTable& st,
 // leaves NOTHING, the unfiltered result is returned. A caller-set
 // `declared_before_order`, a qualified path or `at_order == 0` is plain
 // `lookup`. The ONE predicate for "what is declared at this point"
-// (lookup.cpp `visible_before`): `lookup_visible_at` starts from it, and
-// the resolver's phase-1 binding (resolver.cpp) and
-// validate_ambiguous_calls ask it, so a pin, the picker's candidate set
-// and the validator agree.
+// (lookup.cpp `visible_before`): `lookup_visible_at` starts from it —
+// and the resolver's phase-1 binding (resolver.cpp) asks
+// `lookup_visible_at`, so a later NAMESPACE member is not pinned either —
+// and validate_ambiguous_calls asks it, so a pin, the picker's candidate
+// set and the validator agree.
 LookupResult lookup_declared_before(const SymbolTable& st,
                                     const LookupRequest& req,
                                     std::uint32_t at_order);

@@ -1168,9 +1168,12 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // is not visible to it: the phase-1 pin must not bind it (a
         // block's `using a::f;` after `f(x)` used to pin `a::f`, and the
         // picker's #1601 pin rescue then trusted it; `int r = x; long
-        // x;` pinned the later `long x`).
+        // x;` pinned the later `long x`). Nor is a namespace member
+        // declared after it ([basic.scope.pdecl]/1): `using str = R;
+        // namespace N { str v; using str = P; }` pinned `v`'s `str` to
+        // the later `N::str` — `lookup_visible_at` climbs past it.
         LookupResult res = lookup_before_enumerator(
-            st, req, lookup_declared_before(st, req, node.tu_order));
+            st, req, lookup_visible_at(st, req, node.tu_order));
         if (res.found_any() && !res.is_ambiguous) {
             if (!defining && !wrong_scope_for_this_name)
                 node.unqualified_lookup_bound_at_definition = true;
