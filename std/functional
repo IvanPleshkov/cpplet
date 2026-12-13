@@ -26,18 +26,20 @@ namespace std {
 // [func.invoke] dispatcher further down, added with #856) would only
 // move the gap. `std::function` DOES go through the dispatcher and
 // therefore accepts `&C::m`. Extending `invoke`/`invoke_r`/`mem_fn`
-// is #780's slice.
+// is #780's slice. The callable and the arguments are FORWARDED
+// ([func.invoke]: std::forward<F>(f), std::forward<Args>(args)...) —
+// `f(args...)` read every one as an lvalue (#1544).
 template<class F, class... Args>
 constexpr invoke_result_t<F, Args...> invoke(F&& f, Args&&... args)
     noexcept(is_nothrow_invocable_v<F, Args...>) {
-    return f(args...);
+    return static_cast<F&&>(f)(static_cast<Args&&>(args)...);
 }
 
 // https://en.cppreference.com/w/cpp/utility/functional/invoke_r
 template<class R, class F, class... Args>
 constexpr R invoke_r(F&& f, Args&&... args)
     noexcept(is_nothrow_invocable_r_v<R, F, Args...>) {
-    return static_cast<R>(f(args...));
+    return static_cast<R>(static_cast<F&&>(f)(static_cast<Args&&>(args)...));
 }
 
 // https://en.cppreference.com/w/cpp/utility/functional/plus
@@ -137,8 +139,12 @@ public:
     constexpr reference_wrapper& operator=(const reference_wrapper& x) noexcept = default;
     constexpr operator T&() const noexcept { return *ptr_; }
     constexpr T& get() const noexcept { return *ptr_; }
+    // [refwrap.invoke]: INVOKE(get(), std::forward<ArgTypes>(args)...)
+    // (#1544 — this was a `throw 0;` stub).
     template<class... ArgTypes>
-    constexpr invoke_result_t<T&, ArgTypes...> operator()(ArgTypes&&... args) const { throw 0; }
+    constexpr invoke_result_t<T&, ArgTypes...> operator()(ArgTypes&&... args) const {
+        return std::invoke(get(), static_cast<ArgTypes&&>(args)...);
+    }
 };
 template<class T> reference_wrapper(T&) -> reference_wrapper<T>;
 

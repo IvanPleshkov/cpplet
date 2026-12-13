@@ -1,0 +1,37 @@
+// #1544 — reference_wrapper<T>::operator() is [refwrap.invoke]'s
+// INVOKE(get(), std::forward<ArgTypes>(args)...); it was a `throw 0;`
+// stub, so `std::for_each(b, e, std::ref(functor))` terminated.
+#include <algorithm>
+#include <functional>
+#include <vector>
+struct Adder { int total = 0; void operator()(int x) { total += x; } };
+struct Mul { int k; int operator()(int a, int b) const { return k * a * b; } };
+struct Sink {
+  int got = 0;
+  int operator()(int& r) { r += 1; return 1; }
+  int operator()(int&& r) { got = r; return 2; }
+};
+int twice(int x) { return 2 * x; }
+int main() {
+  std::vector<int> v{1, 2, 3};
+  Adder a;
+  std::for_each(v.begin(), v.end(), std::ref(a));
+  if (a.total != 6) return 50;                       // stateful functor, by reference
+  auto r = std::ref(a);
+  r(10);
+  if (a.total != 16) return 51;                      // direct call mutates the referent
+  const Mul m{3};
+  if (std::cref(m)(2, 5) != 30) return 52;           // const functor, returns a value
+  if (std::ref(twice)(21) != 42) return 53;          // function reference
+  int n = 4;
+  int c = 0;
+  auto lam = [&c](int x) { c += x; return c; };
+  if (std::ref(lam)(n) != 4 || std::ref(lam)(3) != 7) return 54;  // lambda
+  Sink s;
+  int i = 9;
+  if (std::ref(s)(i) != 1 || i != 10) return 55;     // lvalue forwarded as lvalue
+  if (std::ref(s)(5) != 2 || s.got != 5) return 56;  // rvalue forwarded as rvalue
+  std::function<int(int)> f = twice;
+  if (std::ref(f)(8) != 16) return 57;               // a std::function referent
+  return 42;
+}

@@ -1,0 +1,23 @@
+// #1544 — std::invoke / std::invoke_r forward the callable and every
+// argument ([func.invoke]: INVOKE(std::forward<F>(f),
+// std::forward<Args>(args)...)). They called `f(args...)` with every
+// name an lvalue, so an rvalue argument picked the `int&` overload and
+// an rvalue callable its `&`-qualified call operator.
+#include <functional>
+struct Sink {
+  int operator()(int&) { return 1; }
+  int operator()(int&&) { return 2; }
+};
+struct Q { int operator()() & { return 3; } int operator()() && { return 4; } };
+int main() {
+  Sink s;
+  int i = 0;
+  if (std::invoke(s, i) != 1) return 50;            // lvalue stays an lvalue
+  if (std::invoke(s, 5) != 2) return 51;            // rvalue forwarded as rvalue
+  if (std::invoke(Q{}) != 4) return 52;             // rvalue callable: && operator()
+  Q q;
+  if (std::invoke(q) != 3) return 53;               // lvalue callable: & operator()
+  if (std::invoke_r<long>(s, 7) != 2) return 54;    // invoke_r forwards too
+  if (std::invoke_r<long>(Q{}) != 4) return 55;
+  return 42;
+}
