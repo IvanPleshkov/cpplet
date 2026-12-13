@@ -1,0 +1,7 @@
+// #2751 — a comma expression is a label's statement.
+void f(int x, int y) {
+  L: x = 1, y = 2;
+  A: B: x += 1, y += 1;
+  if (x) C: x = 0, y = 0;
+  x ? y : x, y = 3;
+}

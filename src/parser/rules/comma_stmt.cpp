@@ -64,12 +64,17 @@ public:
         // `delete` / `co_await` are deliberately NOT in the helper's
         // table — their operand is narrower than `expression`, so their
         // top-level comma is not theirs to take.
+        // Exception (#2751): a label's statement — `L: x = 1, x += 41;`.
+        // The `:` of `L :` is no statement either, and the same
+        // stranding followed; `closes_label_head` (rule_helpers.h) is
+        // the shared predicate.
         const bool operand_of_return =
             i > 0 && opens_full_expression(p, i, -1);
         if (i > 0 && !operand_of_return) {
             const Node* prev = peek(p, i, -1);
             if (prev && !is_stmt_kind(prev->kind)
-                && !opens_braceless_body(p, i, -1)) return {};
+                && !opens_braceless_body(p, i, -1)
+                && !closes_label_head(p, i, -1)) return {};
         }
 
         // Operand positions, as RAW indices of the live siblings at

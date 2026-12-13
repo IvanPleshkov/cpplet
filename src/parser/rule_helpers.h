@@ -693,6 +693,42 @@ inline bool opens_braceless_body(const Node& parent,
     return condition_keyword_before(parent, i, off - 1) != nullptr;
 }
 
+// Does the live sibling at offset `off` from `i` END the head of an
+// identifier label — `L :` — so that whatever starts at `off + 1` is
+// the label's statement? (#2751)
+//
+// `[stmt.label]`: `identifier : statement`, the statement any
+// statement at all, so the same anti-greedy guards as above meet a
+// left context that is no finished statement and that nothing further
+// left will ever claim: `L: x = 1, x += 41;` deferred `comma-stmt`
+// forever, `expr-stmt` took the last operand alone, and `label-stmt`
+// never saw a statement after the colon. The label itself must sit at
+// a statement boundary — nothing to its left, a finished statement, a
+// control-flow head (`if (c) L: …`) or another label (`A: B: …`) —
+// which is what tells it from a `?:` whose middle operand is a name
+// (`c ? a : b, d;`). Labels live only in a Block, as `label-stmt`
+// takes them; a ParenGroup's `:` (a range-for) never qualifies.
+inline bool closes_label_head(const Node& parent,
+                              std::size_t i,
+                              long off) {
+    if (parent.kind != NodeKind::Block) return false;
+    for (;;) {
+        const Node* colon = peek(parent, i, off);
+        if (!colon || colon->kind != NodeKind::TokenPunct
+            || colon->punct_id != PunctuatorId::Colon) {
+            return false;
+        }
+        const Node* name = peek(parent, i, off - 1);
+        if (!name || name->kind != NodeKind::NameRef) return false;
+        const Node* before = peek(parent, i, off - 2);
+        if (!before || is_stmt_kind(before->kind)
+            || opens_braceless_body(parent, i, off - 2)) {
+            return true;
+        }
+        off -= 2;  // `A: B: …` — the label before must hold as well
+    }
+}
+
 // Does the live sibling at offset `off` from `i` open the operand of a
 // keyword that takes a FULL expression — i.e. one whose grammar
 // operand is `expression`, so a top-level comma belongs to it? (#1085)
