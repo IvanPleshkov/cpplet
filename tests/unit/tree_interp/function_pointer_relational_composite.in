@@ -1,0 +1,40 @@
+// #2514 — relational comparisons of function pointers whose types reach
+// one composite pointer type ([expr.type]/4): a noexcept function, a
+// const parameter and an array parameter (both adjusted away, [dcl.fct]/5),
+// a static member function, a converted lambda. Each must be ordered,
+// never refused as two pointers to functions of different types.
+
+void a(int) noexcept {}
+void b(int) {}
+void c(const int) {}
+void d(int* p) {}
+void ee(int p[]) {}
+using FP = void(*)(int);
+int sum(int, int) { return 0; }
+int other(int, int) { return 1; }
+template <class T> T tf(T x) { return x; }
+template <class T> T tg(T x) { return x + 1; }
+struct S { static void m(int) {} };
+int main() {
+    void (*pa)(int) noexcept = a;
+    void (*pb)(int) = b;
+    bool r1 = pa < pb || pb < pa;          // noexcept vs plain: composite void(*)(int)
+    if (!r1) return 50;
+    FP pc = c;
+    bool r2 = pc < pb || pb < pc;          // const param dropped
+    if (!r2) return 51;
+    void (*pd)(int*) = d;
+    bool r3 = ((&ee) < pd) || (pd < &ee);      // array param adjusted
+    if (!r3) return 52;
+    bool r4 = ((&sum) < (&other)) != ((&other) < (&sum));
+    if (!r4) return 53;
+    int (*t1)(int) = tf<int>;
+    int (*t2)(int) = tg<int>;
+    if (!((t1 < t2) || (t2 < t1))) return 54;
+    if (!(((&S::m) < pb) || (pb < &S::m))) return 55;
+    auto l = +[](int) {};
+    if (!((l < pb) || (pb < l))) return 56;
+    if (!(((&a) <= (&a)) && ((&a) >= (&a)))) return 57;
+    if (!(pa == a)) return 58;
+    return 42;
+}

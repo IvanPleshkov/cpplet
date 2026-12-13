@@ -5968,6 +5968,43 @@ private:
         const bool lt_ = lf < rf || (lf == rf && la < ra);
         const bool gt_ = rf < lf || (lf == rf && ra < la);
         const bool eq_ = !lt_ && !gt_;
+        // #2514 — the order of two different functions (or of a function
+        // and the null pointer) is unspecified ([expr.rel]/4-5), so such a
+        // relational comparison is no core constant expression
+        // ([expr.const]/5); a function compared with itself is ordered.
+        const bool relational = op == BinOp::Lt || op == BinOp::Le
+                                || op == BinOp::Gt || op == BinOp::Ge;
+        if (relational && !eq_ && const_eval_
+            && (ir::holds_alternative<Function*>(l.payload)
+                || ir::holds_alternative<Function*>(r.payload)))
+            boom("relational comparison of pointers to different functions"
+                 " has an unspecified result, so it is not a constant"
+                 " expression ([expr.rel]/4, [expr.const]/5)");
+        // #2514 — two pointers to functions of DIFFERENT types
+        // (`int(*)()` and `long(*)()`) have no composite pointer type
+        // ([expr.type]/4), so the program is ill-formed ([expr.rel]/2):
+        // refused, never ordered. The function types are interned, so a
+        // pointer inequality is a type inequality; the noexcept bit is
+        // ignored, a function pointer conversion reaching the composite
+        // type ([expr.type]/4.4). Equality keeps its old silence.
+        auto fn_type = [](TypePtr t) -> TypePtr {
+            if (t && t->kind == TypeKind::Reference) t = t->pointee;
+            return t && t->kind == TypeKind::Pointer && t->pointee
+                    && t->pointee->kind == TypeKind::Function
+                ? t->pointee : nullptr;
+        };
+        if (relational && ir::holds_alternative<Function*>(l.payload)
+            && ir::holds_alternative<Function*>(r.payload)) {
+            const TypePtr lf_t = fn_type(lt), rf_t = fn_type(rt);
+            constexpr std::uint8_t kNx = ir::kFnQualNoexcept;
+            if (lf_t && rf_t && lf_t != rf_t
+                && (lf_t->return_type != rf_t->return_type
+                    || lf_t->param_types != rf_t->param_types
+                    || (lf_t->fn_quals & ~kNx) != (rf_t->fn_quals & ~kNx)))
+                boom("relational comparison of pointers to functions of "
+                     "different types: no composite pointer type "
+                     "([expr.rel]/2, [expr.type]/4)");
+        }
         switch (op) {
             case BinOp::Eq: out.payload = eq_; return out;
             case BinOp::Ne: out.payload = !eq_; return out;
@@ -7939,8 +7976,15 @@ private:
                     // #2300 T7a — a data pointer (T7e: the null one too;
                     // a member pointer compared with the null pointer
                     // constant is the arithmetic core's, [expr.eq]/4).
-                    if ((ir::holds_alternative<GuestAddr>(c.held.payload)
-                         || ir::holds_alternative<GuestAddr>(reg_.payload))
+                    // #2514 — a function pointer too: two of them
+                    // compare by their code addresses ([expr.rel]/4-5,
+                    // the implementation's strict total order), which
+                    // only the executor knows.
+                    const auto is_addr = [](const Value& v) {
+                        return ir::holds_alternative<GuestAddr>(v.payload)
+                            || ir::holds_alternative<Function*>(v.payload);
+                    };
+                    if ((is_addr(c.held) || is_addr(reg_))
                         && !ir::holds_alternative<MemberPtr>(c.held.payload)
                         && !ir::holds_alternative<MemberPtr>(reg_.payload)) {
                         reg_ = gptr_bin_op(c.binop, c.held, reg_, lt, rt, c.type);

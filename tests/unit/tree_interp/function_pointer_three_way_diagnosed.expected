@@ -1,0 +1,2 @@
+<unknown>:10:14: error: invalid operands to built-in operator<=>: a pointer to function is not an object pointer
+<unknown>:12:14: error: invalid operands to built-in operator<=>: a pointer to function is not an object pointer

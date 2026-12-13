@@ -1,0 +1,50 @@
+// #2514 — two function pointers compare by the implementation's strict
+// total order ([expr.rel]/4-5): the result is unspecified but the program
+// is valid, so `a < b` orders the functions (by code address here) and
+// every relational operator, std::less and the associative containers agree.
+// A function compared with itself is ordered even in a constant expression.
+#include <set>
+#include <map>
+#include <functional>
+#include <algorithm>
+#include <vector>
+#include <cstdint>
+int f1() { return 1; }
+int f2() { return 2; }
+int f3() { return 3; }
+using F = int(*)();
+using V = void(*)();
+static_assert(&f1 != &f2, "eq const");
+constexpr F cf = &f1;
+static_assert(cf <= cf && cf >= cf && !(cf < cf) && !(cf > cf), "self order const");
+int main() {
+    F a = &f1, b = &f2, c = &f3, n = nullptr;
+    // a strict total order: exactly one of <, ==, > and transitive.
+    int k = (a < b) + (a > b) + (a == b);
+    if (k != 1) return 50;
+    if ((a < b) != (b > a) || (a <= b) != !(a > b)) return 51;
+    if ((a < b && b < c) && !(a < c)) return 52;
+    if ((c < b && b < a) && !(c < a)) return 53;
+    // null sorts consistently against any function.
+    if ((n < a) == (n > a)) return 54;
+    if (!(n <= n) || n < n) return 55;
+    // std::less / std::set / std::map / std::sort on function pointers.
+    std::set<F> s{c, a, b, a};
+    if (s.size() != 3) return 56;
+    std::map<F, int> m; m[a] = 1; m[b] = 2; m[c] = 3;
+    if (m[b] != 2 || m.size() != 3) return 57;
+    std::vector<F> v{c, b, a};
+    std::sort(v.begin(), v.end());
+    if (!(v[0] < v[1] && v[1] < v[2])) return 58;
+    if (std::less<F>()(a, b) != (a < b)) return 59;
+    // casted function pointer types and captureless lambdas.
+    V va = (V)a, vb = (V)b;
+    if ((va < vb) != (a < b)) return 60;
+    int (*l1)() = +[] { return 4; };
+    int (*l2)() = +[] { return 5; };
+    if ((l1 < l2) == (l1 > l2)) return 61;
+    // the order agrees with the addresses as integers.
+    if (((std::uintptr_t)a < (std::uintptr_t)b) != (a < b)) return 62;
+    if (a() + b() + c() != 6) return 63;
+    return 42;
+}

@@ -1,0 +1,8 @@
+// #2514 — `int(*)()` and `long(*)()` have no composite pointer type
+// ([expr.type]/4), so their relational comparison is ill-formed
+// ([expr.rel]/2). It is refused when it executes, never ordered.
+int f1() { return 1; }
+long f2() { return 2; }
+int main() {
+    return ((&f1) < (&f2)) ? 42 : 43;
+}

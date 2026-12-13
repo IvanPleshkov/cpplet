@@ -2679,6 +2679,26 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             }
             return placeholder(n, "spaceship: invalid nullptr_t operand");
         }
+        // #2514 — [expr.spaceship]/8: two pointer operands are compared
+        // only when their composite pointer type is an OBJECT pointer
+        // type, so a pointer to function (whose relational order the
+        // `<`/`>` family does define, [expr.rel]/4-5) is no operand of
+        // the built-in `<=>`. Refused here, from the operand types, so
+        // the program never runs instead of computing an order.
+        auto is_function_pointer = [](TypePtr t) {
+            const Type* p = t;
+            if (p && p->kind == TypeKind::Reference) p = p->pointee;
+            return p && p->kind == TypeKind::Pointer && p->pointee
+                && p->pointee->kind == TypeKind::Function;
+        };
+        if (both_ptr && (is_function_pointer(lhs_rv->type)
+                         || is_function_pointer(rhs_rv->type))) {
+            if (deleted_call_reported_.insert(NodeKey{&n}).second) {
+                report_lowering_error(diag_loc(n),
+                    "invalid operands to built-in operator<=>: a pointer to function is not an object pointer");
+            }
+            return placeholder(n, "spaceship: pointer-to-function operand");
+        }
         if (both_arith || both_ptr) {
             // [expr.spaceship]/4: floating after the usual arithmetic
             // conversions iff either operand is floating.

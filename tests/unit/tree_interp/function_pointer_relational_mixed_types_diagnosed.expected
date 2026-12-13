@@ -1,0 +1,2 @@
+cpplet: cps-interp: relational comparison of pointers to functions of different types: no composite pointer type ([expr.rel]/2, [expr.type]/4) (near 7:23)
+  #0 main called from <entry>

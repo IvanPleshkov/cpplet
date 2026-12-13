@@ -1,0 +1,1 @@
+cpplet: cps-interp: relational comparison of pointers to different functions has an unspecified result, so it is not a constant expression ([expr.rel]/4, [expr.const]/5) (near 9:25)

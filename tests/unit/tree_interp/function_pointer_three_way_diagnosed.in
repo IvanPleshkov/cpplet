@@ -1,0 +1,14 @@
+// #2514 — [expr.spaceship]/8: the built-in `<=>` compares two pointers
+// only when their composite pointer type is an OBJECT pointer type, so
+// a pointer to function is no operand of it, even compared with itself
+// (the `<`/`>` family does order function pointers, [expr.rel]/4-5).
+// Rejected at compile time; the program never runs.
+#include <compare>
+int f1() { return 1; }
+int f2() { return 2; }
+int main() {
+    auto c = (&f1) <=> (&f2);
+    int (*p)() = f1;
+    auto d = p <=> p;
+    return (c < 0 && d == 0) ? 42 : 43;
+}

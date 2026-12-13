@@ -1,0 +1,10 @@
+// #2514 — the order of two DIFFERENT functions is unspecified
+// ([expr.rel]/4-5), so their relational comparison is no core constant
+// expression ([expr.const]/5): the constexpr initializer is rejected
+// (clang: "must be initialized by a constant expression").
+int f1() { return 1; }
+int f2() { return 2; }
+using F = int(*)();
+constexpr F a = &f1, b = &f2;
+constexpr bool lt = a < b;
+int main() { return lt ? 50 : 51; }
