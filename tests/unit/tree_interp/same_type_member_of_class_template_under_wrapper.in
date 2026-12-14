@@ -1,0 +1,23 @@
+// #1604 — one type spelled two ways under a reference / pointer / cv
+// wrapper, whose named core is a member of a class-template instance:
+// every `O<T>::I` shares the primary's member declaration, so identity
+// must come from the instance spelling, and distinct instances stay
+// distinct.
+template<class T> struct O { struct I { T v; }; using P = I*; using CR = const I&; };
+int f(const O<int>::I&) { return 1; }
+int f(const O<long>::I&) { return 2; }
+int g(O<int>::I*) { return 3; }
+int g(O<long>::I*) { return 4; }
+int main() {
+  if (!__is_same(O<int>::P, O<int>::I*)) return 50;          // 50: same type
+  if (__is_same(O<int>::P, O<long>::I*)) return 51;          // 51: other instance
+  if (!__is_same(O<int>::CR, const O<int>::I&)) return 52;   // 52: const ref, same
+  if (__is_same(O<int>::CR, const O<long>::I&)) return 53;   // 53: other instance
+  if (__is_same(const O<int>::I&, O<int>::I&)) return 54;    // 54: cv differs
+  if (__is_same(O<int>::I&&, O<int>::I&)) return 55;         // 55: & vs &&
+  O<int>::I a{1};
+  O<long>::I b{2};
+  if (f(a) != 1 || f(b) != 2) return 56;                     // 56: overloads stay apart
+  if (g(&a) != 3 || g(&b) != 4) return 57;                   // 57: likewise for pointers
+  return 42;
+}

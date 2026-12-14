@@ -1,0 +1,62 @@
+// #1604 — a friend function declared in a NESTED class is a member of the
+// innermost enclosing namespace, not of the enclosing class
+// ([dcl.meaning]/2, [namespace.memdef]/3); a call from outside that
+// namespace reaches its namespace-scope definition through ADL.
+namespace n {
+template<class T> struct O {
+  struct I { T v; friend int f(const I& i); };
+};
+int f(const O<int>::I& i) { return i.v + 1; }
+int f(const O<long>::I& i) { return (int)i.v + 2; }
+
+struct P {
+  struct J { int v; friend int g(const J& j); };
+};
+int g(const P::J& j) { return j.v * 2; }
+
+struct Q {
+  struct K { int v; friend int h(const K& k); };
+};
+int h(const Q::K& k);
+
+struct R {
+  struct S {
+    struct T { int v; friend int deep(const T& t); };
+  };
+};
+int deep(const R::S::T& t) { return t.v + 100; }
+
+struct U {
+  int m(int x) const { return x; }
+  struct V { int v; friend int m(const V& w); };
+};
+int m(const U::V& w) { return w.v - 1; }
+
+struct W {
+  struct X { int v; friend int inl(const X& x) { return x.v * 3; } };
+};
+
+int inside() { P::J j{4}; return g(j); }
+}
+int n::h(const Q::K& k) { return k.v + 7; }
+
+int main() {
+  n::O<int>::I i{1};
+  if (f(i) != 2) return 50;           // 50: class-template nested friend via ADL
+  n::P::J j{5};
+  if (g(j) != 10) return 51;          // 51: non-template nested friend via ADL
+  n::Q::K k{3};
+  if (h(k) != 10) return 52;          // 52: defined out of the namespace
+  n::R::S::T t{1};
+  if (deep(t) != 101) return 53;      // 53: two levels of nesting
+  n::U::V w{9};
+  if (m(w) != 8) return 54;           // 54: enclosing class has a member `m`
+  if (n::U{}.m(6) != 6) return 55;    // 55: ...which stays a member
+  n::W::X x{2};
+  if (inl(x) != 6) return 56;         // 56: hidden friend in a nested class
+  if (n::inside() != 8) return 57;    // 57: call from inside the namespace
+  if (n::f(i) != 2) return 58;        // 58: qualified call
+  n::O<long>::I l{20};
+  if (f(l) != 22) return 59;          // 59: the other instance's friend
+  return 42;
+}

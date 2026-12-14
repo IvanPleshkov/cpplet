@@ -686,7 +686,21 @@ private:
         const MemberOfInstance ma = member_of_instance(a);
         const MemberOfInstance mb = member_of_instance(b);
         if (ma.owner || mb.owner) {
-            if (!ma.owner || !mb.owner) return false;
+            if (!ma.owner || !mb.owner) {
+                // #1604 — one side written as a member of an instance
+                // (`O<int>::I`), the other a bare name inside that
+                // instance (`I` in `O<int>`'s friend declaration): both
+                // pin the INSTANCE's own member declaration, which is one
+                // type. The declaration rule below refuses a member of
+                // the primary template (shared by every instance) and
+                // any member template-id.
+                if (ma.args || mb.args) return false;
+                const Declaration* da = leaf_decl(a);
+                const Declaration* db = leaf_decl(b);
+                return one_decl(da, db) && class_or_enum(*da)
+                       && !da->is_template && !da->template_decl_node
+                       && !decl_in_template(*da);
+            }
             if (ma.name->text != mb.name->text) return false;
             if (!ma.args != !mb.args) return false;
             if (!same_class_template_id(*ma.owner, *mb.owner, depth)) {
@@ -12685,7 +12699,10 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
             // is reachable by both ordinary lookup and ADL). Re-run the
             // redeclaration collapse so a forward-decl + definition pair
             // doesn't tie the picker into an ambiguity. CB-167.
-            drop_forward_redeclarations(functions);
+            // #1604 — with the target, so a declaration spelling its
+            // parameter `const I&` collapses onto a definition spelling
+            // it `const O::I&` (one canonical identity in one namespace).
+            drop_forward_redeclarations(functions, &st.target_info());
         }
     }
 
@@ -16270,7 +16287,7 @@ std::vector<const Declaration*> operator_non_member_candidates(
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
-            drop_forward_redeclarations(functions);
+            drop_forward_redeclarations(functions, &st.target_info());
         }
     }
     return functions;
@@ -17183,7 +17200,7 @@ void resolve_operator(SymbolTable& st,
     // The collapse runs once, over the merged set: ADL can re-add a
     // friend forward-declaration (or any free forward decl), re-tying
     // the picker against the body-bearing definition. CB-167.
-    drop_forward_redeclarations(functions);
+    drop_forward_redeclarations(functions, &st.target_info());
 
     // [over.match.oper]/3.2: when no operand is a class, an enum-only
     // nonmember candidate must take the corresponding enumeration (or
@@ -17321,7 +17338,7 @@ void resolve_operator(SymbolTable& st,
                                              assoc.classes);
             if (!adl.empty()) {
                 t_fns = dedupe_by_ast_node(t_fns, adl);
-                drop_forward_redeclarations(t_fns);
+                drop_forward_redeclarations(t_fns, &st.target_info());
             }
         }
         if (t_fns.empty()) return rc;

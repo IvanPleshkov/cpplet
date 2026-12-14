@@ -4772,8 +4772,24 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 reroute_friend ? class_body_enclosing_scope(current) : nullptr;
             if (reroute_friend) {
                 // Skip the class scope: register at the enclosing
-                // namespace / global scope instead.
-                visit_target = class_enclosing;
+                // namespace / global scope instead. #1604 — skip EVERY
+                // enclosing class, not just the befriending one: a friend
+                // declared in a NESTED class (`struct O { struct I {
+                // friend int f(const I&); }; };`) targets the innermost
+                // enclosing namespace ([dcl.meaning]/2), or the innermost
+                // enclosing block for a local class ([class.friend]/11).
+                // Registered in `O`'s scope it was a member of no
+                // namespace: `int f(const O::I&) {…}` in that namespace
+                // never merged with it, and ADL from outside saw two
+                // candidates — a bodyless one among them — and left the
+                // call unresolved.
+                Scope* target = class_enclosing;
+                while (target && target->kind == ScopeKind::Class) {
+                    Scope* outer = class_body_enclosing_scope(target);
+                    if (!outer) break;
+                    target = outer;
+                }
+                visit_target = target;
             }
             // `friend class X;` / `friend struct X;` — an elaborated-type-
             // specifier friend declaration ([class.friend]/3,
