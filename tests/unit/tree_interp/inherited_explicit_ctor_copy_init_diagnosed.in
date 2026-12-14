@@ -1,0 +1,10 @@
+// #3124 — an inherited constructor is as `explicit` as the base
+// constructor it names ([namespace.udecl]/16), so copy-initialisation
+// has no candidate for `D d = 5;` ([over.match.copy]/1): ill-formed,
+// as g++ and clang say. cpplet ran `B(int)`.
+struct B { int how; explicit B(int k) : how(k) {} };
+struct D : B { using B::B; };
+int main() {
+    D d = 5;
+    return d.how == 5 ? 42 : 50;
+}

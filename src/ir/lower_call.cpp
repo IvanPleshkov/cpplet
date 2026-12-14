@@ -5963,20 +5963,8 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     const bool arg_is_null_constant = is_nullptr_argument(*arg, &deduce_src);
     // The conversion route has the same inherited-template candidates
     // as direct initialization. Its cheap gate must see using B::B too.
-    std::function<bool(Class*)> has_ctor_template = [&](Class* cls) {
-        if (!cls || !cls->ast_back) return false;
-        if (callable_select::class_declares_ctor_template(cls)) return true;
-        for (const auto& child : cls->ast_back->children) {
-            if (!child || child->kind != NodeKind::ClassBody) continue;
-            for (const auto& member : child->children) {
-                if (!member || member->kind != NodeKind::UsingDecl) continue;
-                Class* base = inherited_ctor_base(cls, *member);
-                if (base && base != cls && has_ctor_template(base)) return true;
-            }
-        }
-        return false;
-    };
-    const bool ctor_template_candidates = has_ctor_template(class_t->class_def);
+    const bool ctor_template_candidates =
+        class_has_ctor_template_candidates(class_t->class_def);
     // w21 r3 — under the probe a class that declares a constructor
     // TEMPLATE is Unknown unless a non-template ctor below proves the
     // sequence: a gate rejecting the non-template pick says nothing

@@ -5215,6 +5215,24 @@ Function* Lowerer::try_instantiate_own_ctor_template(
     return instantiate_member(*chosen);
 }
 
+// #3124 — contract in lower_internal.h.
+bool Lowerer::class_has_ctor_template_candidates(Class* cls) {
+    if (!cls || !cls->ast_back) return false;
+    if (callable_select::class_declares_ctor_template(cls)) return true;
+    for (const auto& child : cls->ast_back->children) {
+        if (!child || child->kind != NodeKind::ClassBody) continue;
+        for (const auto& member : child->children) {
+            if (!member || member->kind != NodeKind::UsingDecl) continue;
+            Class* base = inherited_ctor_base(cls, *member);
+            if (base && base != cls
+                && class_has_ctor_template_candidates(base)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // #1128 / #1265 — [over.ics.rank]/3.2.3, extracted from
 // `select_init_ctor` so the placement-new route asks the same question
 // (contract and the narrowness argument in lower_internal.h). Hands
@@ -5226,8 +5244,13 @@ Function* Lowerer::prefer_forwarding_ctor_template(
         const std::vector<const Node*>* arg_asts,
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit) {
+    // #3124 — an INHERITED template is a candidate as well
+    // ([namespace.udecl]/13): `try_instantiate_ctor_template` below
+    // deduces it on the base and hands back `cls`'s forwarder. Gating on
+    // `cls`'s own body left `D : B { using B::B; }` with the inherited
+    // `B(const X&)` for `D e(X{});` beside `template<class U> B(U&&)`.
     if (!crowned || !cls || !cls->ast_back
-        || !callable_select::class_declares_ctor_template(cls)) {
+        || !class_has_ctor_template_candidates(cls)) {
         return crowned;
     }
     // The var-decl / prvalue callers build `arg_types` from the
@@ -5284,7 +5307,8 @@ Function* Lowerer::prefer_forwarding_ctor_template(
     // The template is a candidate only if it survives the same two
     // filters the concrete pick ran: [over.match.copy]/1's `explicit`
     // exclusion, and (in `try_instantiate_ctor_template` itself, #1128)
-    // its own requires-clause.
+    // its own requires-clause (an inherited template's forwarder
+    // carries its base constructor's `explicit`).
     if (tf == crowned || (!allow_explicit && tf->is_explicit)) {
         return crowned;
     }
@@ -5600,8 +5624,11 @@ Function* Lowerer::prefer_better_ctor_template(
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit,
         const callable_select::BindingVeto* veto) {
+    // #3124 — an inherited template competes too (`using B::B;` with
+    // B's `template<class T> B(const T&)` against an inherited
+    // `B(const bool&)` for `D d(5)`); see `prefer_forwarding_ctor_template`.
     if (!crowned || !cls || !cls->ast_back || crowned->is_template_instance
-        || !callable_select::class_declares_ctor_template(cls)) {
+        || !class_has_ctor_template_candidates(cls)) {
         return crowned;
     }
     // Narrow on purpose (the [over.match.best]/2.1-vs-2.4 question for
@@ -5649,7 +5676,11 @@ Function* Lowerer::prefer_better_ctor_template(
         // !is_base_of_v<B, decay_t<U>>, int> = 0> B(U&&)` was RUN for a
         // `D` (g++ copies). Any guard keeps the concrete pick — the
         // pre-S5 answer for a class argument.
-        if (!callable_select::ctor_templates_provably_unguarded(cls)
+        // #3124 — both guard scans read `cls`'s own body, so they
+        // vouch for no INHERITED template: a class position keeps the
+        // concrete pick there.
+        if (!callable_select::class_declares_ctor_template(cls)
+            || !callable_select::ctor_templates_provably_unguarded(cls)
             || class_declares_constrained_ctor(st_, *cls)) {
             return crowned;
         }

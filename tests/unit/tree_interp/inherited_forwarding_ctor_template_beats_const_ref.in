@@ -1,0 +1,95 @@
+// #3124 — an INHERITED constructor template is a candidate of the
+// derived class ([namespace.udecl]/13), so it takes part in the
+// [over.ics.rank]/3.2.3 ranking (an rvalue binds `U&&` better than
+// `const X&`) and in the [over.match.best]/2.1 one (an exact template
+// beats a converting non-template), exactly as for the base itself.
+struct X { int v = 3; };
+struct B {
+    int how;
+    template <class U> B(U&& u) : how(u.v) {}
+    B(const X&) : how(7) {}
+};
+struct D : B { using B::B; };
+struct E : D { using D::D; };                    // inherited twice
+
+// The derived class's own `const X&` constructor loses too: the
+// better conversion sequence decides before /2.7's tie-breaker.
+struct F : B {
+    using B::B;
+    F(const X& x) : B(x) { how = 8; }
+};
+
+// An explicit template is no candidate in copy-initialisation.
+struct BE {
+    int how;
+    template <class U> explicit BE(U&& u) : how(u.v) {}
+    BE(const X&) : how(7) {}
+};
+struct DE : BE { using BE::BE; };
+
+// A constraint the template does not satisfy keeps the concrete one.
+struct BC {
+    int how;
+    template <class U> requires (sizeof(U) > 64) BC(U&& u) : how(u.v) {}
+    BC(const X&) : how(7) {}
+};
+struct DC : BC { using BC::BC; };
+
+// A non-template pair inherited the same way was already right.
+struct BN {
+    int how;
+    BN(X&&) : how(3) {}
+    BN(const X&) : how(7) {}
+};
+struct DN : BN { using BN::BN; };
+
+// The scalar leg: an exact template against a converting `const bool&`.
+struct BS {
+    int how;
+    template <class T> BS(const T&) : how(3) {}
+    BS(const bool&) : how(7) {}
+};
+struct DS : BS { using BS::BS; };
+
+X make() { return X{}; }
+
+int main() {
+    B b(X{});
+    if (b.how != 3) return 50;
+    D e(X{});
+    if (e.how != 3) return 51;
+    D d = X{};
+    if (d.how != 3) return 52;
+    D m(make());
+    if (m.how != 3) return 53;
+    const X cx{};
+    D c(cx);                                     // const lvalue: the tie
+    if (c.how != 7) return 54;                   // goes to the non-template
+    E ee(X{});
+    if (ee.how != 3) return 55;
+    E ec = X{};
+    if (ec.how != 3) return 56;
+    F f(X{});
+    if (f.how != 3) return 57;
+    F fc(cx);
+    if (fc.how != 8) return 58;
+    DE de = X{};
+    if (de.how != 7) return 59;
+    DC dc(X{});
+    if (dc.how != 7) return 60;
+    DC dc2 = X{};
+    if (dc2.how != 7) return 61;
+    DN dn(X{});
+    if (dn.how != 3) return 62;
+    DN dn2(cx);
+    if (dn2.how != 7) return 63;
+    DS ds(5);
+    if (ds.how != 3) return 64;
+    DS ds2 = 5;
+    if (ds2.how != 3) return 65;
+    DS ds3(true);
+    if (ds3.how != 7) return 66;
+    DE de2(X{});                                 // direct-init: explicit is fine
+    if (de2.how != 3) return 67;
+    return 42;
+}

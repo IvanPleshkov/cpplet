@@ -7065,6 +7065,19 @@ void Lowerer::synthesize_implicit_constructors() {
                 fn->return_type = module_->types.void_t();
                 fn->is_constructor = true;
                 fn->inherited_from = bc;   // #2927
+                // #3124 — the candidate a using-declarator adds IS the
+                // base constructor ([namespace.udecl]/16), so the
+                // forwarder answers the pickers' two questions about
+                // it as the base constructor does: `explicit` (every
+                // copy-initialisation picker reads the forwarder's
+                // flag — `D d = 5;` with an inherited `explicit
+                // B(int)` ran it), and whether it is a template
+                // specialisation (exact-match only, and a tie goes to
+                // the non-template — a forwarder of `B(U&&)` [U = X]
+                // that one initialisation materialised and refused
+                // was the next one's concrete pick).
+                fn->is_explicit = bc->is_explicit;
+                fn->is_template_instance = bc->is_template_instance;
                 fn->owning_class = c;
                 fn->start_loc = c->start_loc;
                 fn->ast_back = anchor;

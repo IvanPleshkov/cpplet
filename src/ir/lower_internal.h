@@ -3097,12 +3097,22 @@ private:
     // #1116 — ONE argument of `cls` itself against a crowned copy / move
     // constructor is `prefer_self_ctor_template`'s question first (an
     // lvalue too: `B(U&&)` [U = B&] beats `B(const B&)` by /3.2.6).
+    // #3124 — an inherited constructor template takes part as well
+    // ([namespace.udecl]/13): `D : B { using B::B; }` with B's
+    // `template<class U> B(U&&)` against an inherited `B(const X&)`.
     Function* prefer_forwarding_ctor_template(
         Class* cls, Function* crowned,
         const std::vector<TypePtr>& arg_types,
         const std::vector<const Node*>* arg_asts,
         const Node& args_holder, const Node& loc_src,
         bool allow_explicit);
+    // #3124 — does `cls` have a constructor TEMPLATE among its
+    // candidates: one it declares, or one a `using B::B;` inherits from
+    // a base, transitively ([namespace.udecl]/13, what
+    // `try_instantiate_inherited_ctor_template` deduces). The cheap gate
+    // of a ctor-template leg that must see inherited templates too;
+    // `class_declares_ctor_template` alone answers for `cls`'s own body.
+    bool class_has_ctor_template_candidates(Class* cls);
     // #1944 — [over.match.best]/2: a constructor TEMPLATE whose
     // conversion sequences are BETTER than the crowned concrete ctor's
     // wins; the non-template preference (/2.4) only breaks a TIE. The

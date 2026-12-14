@@ -1,0 +1,60 @@
+// #3124 — the constructor a using-declarator adds IS the base
+// constructor ([namespace.udecl]/16): it is `explicit` when the base's
+// is ([over.match.copy]/1, [over.match.list]), and a specialisation of
+// the base's constructor template is still a template specialisation,
+// which loses a tie to a non-template ([over.match.best]/2.4) however
+// many earlier initialisations materialised it.
+struct X { int v = 3; };
+struct B {
+    int how;
+    explicit B(int k) : how(k) {}
+    B(double) : how(9) {}
+    template <class U> explicit B(U&& u) : how(u.v) {}
+    B(const X&) : how(7) {}
+};
+struct D : B { using B::B; };
+
+// A refused explicit template is no candidate the next time either.
+struct BE {
+    int how;
+    template <class U> explicit BE(U&& u) : how(u.v) {}
+    BE(const X&) : how(7) {}
+};
+struct DE : BE { using BE::BE; };
+
+// An earlier initialisation materialises `BT(int&&)` [U = int]; a later
+// `{3}` still ties it with `BT(int)` and the non-template wins.
+struct BT {
+    int how;
+    explicit BT(int k) : how(k) {}
+    BT(double) : how(9) {}
+    template <class U> explicit BT(U&& u) : how(int(u) + 100) {}
+};
+struct DT : BT { using BT::BT; };
+
+D make() { return D(4); }
+
+int main() {
+    D a(5);                     // direct: explicit B(int)
+    if (a.how != 5) return 50;
+    D b = 5;                    // copy: B(int) is out, B(double) converts
+    if (b.how != 9) return 51;
+    D e(X{});                   // direct: the explicit template [U = X]
+    if (e.how != 3) return 52;
+    D d = X{};                  // copy: the template is out, B(const X&)
+    if (d.how != 7) return 53;
+    D f{6};                     // direct-list: B(int)
+    if (f.how != 6) return 54;
+    if (make().how != 4) return 55;
+    DE d1 = X{};
+    if (d1.how != 7) return 56;
+    DE d2 = X{};
+    if (d2.how != 7) return 57;
+    DT y = 2;                   // BT(double); BT(int&&) materialised
+    if (y.how != 9) return 58;
+    DT z{3};
+    if (z.how != 3) return 59;
+    DT w(4);
+    if (w.how != 4) return 60;
+    return 42;
+}
