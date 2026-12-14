@@ -1,0 +1,36 @@
+// [cpp.subst]/3: the content of an active `__VA_OPT__` is substituted
+// and pasted on its own, as if it were the replacement list, and only the
+// result meets the `##` around it. So a parameter inside it is the
+// macro-replaced argument even next to an outer `##`: with `#define E 5`,
+// `a ## __VA_OPT__(x)` for `x` = `E` is `a5` (cpplet pasted the raw
+// argument, `aE`). Every expectation is clang++ / g++ -std=c++23.
+#define STR(...) #__VA_ARGS__
+#define XSTR(...) STR(__VA_ARGS__)
+#define E 5
+#define P(x, ...) a ## __VA_OPT__(x)
+#define Q(x, ...) __VA_OPT__(x) ## b
+#define H4(X, ...) __VA_OPT__(a X ## X) ## b
+#define P2(x, y, ...) __VA_OPT__(x) y
+#define K(x, ...) __VA_OPT__(x ## x) ## __VA_ARGS__
+#define R(x, ...) [__VA_OPT__(x, x ## 1,) x]
+#define EMPTY
+
+constexpr bool same(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+int main() {
+    int a5 = 7, aE = 8, b = 9;
+    if (P(E, 1) != 7) return 50;
+    if (!same(XSTR(P(E, 1)), "a5")) return 51;
+    if (!same(XSTR(Q(E, 1)), "5b")) return 52;
+    if (!same(XSTR(P(E)), "a")) return 53;
+    if (!same(XSTR(H4(, 1)), "a b")) return 54;
+    if (!same(XSTR(P2(y, 2, 1)), "y 2")) return 55;
+    if (!same(XSTR(K(a, E)), "aaE")) return 56;
+    if (!same(XSTR(R(E, 1)), "[5, E1, 5]")) return 57;
+    if (!same(XSTR(R(E, EMPTY)), "[ 5]")) return 58;
+    (void)aE; (void)b;
+    return 42;
+}

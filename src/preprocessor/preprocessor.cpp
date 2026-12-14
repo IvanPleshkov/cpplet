@@ -2139,10 +2139,17 @@ void Preprocessor::expand_at_to_pp(
     // becomes a placemarker ([cpp.subst]/2), which the paste pass turns
     // into its other operand: `x ## y ## z` with `y` empty is `x ## z`
     // (#3078 — dropping both `##` left `6 7` for `t(6,,7)`).
-    const auto substitute = [&](const std::vector<PreprocessingToken>& body) {
+    // `done` (when given) marks tokens a `__VA_OPT__` already substituted
+    // as a unit; they are copied as they are.
+    const auto substitute = [&](const std::vector<PreprocessingToken>& body,
+                                const std::vector<bool>* done) {
         std::vector<PreprocessingToken> substituted;
         for (std::size_t i = 0; i < body.size(); ++i) {
             const PreprocessingToken& bt = body[i];
+            if (done && (*done)[i]) {
+                substituted.push_back(bt);
+                continue;
+            }
 
             // `# <param>` or `# __VA_ARGS__` -> stringified literal.
             if (is_punct_token(bt, "#") && i + 1 < body.size()
@@ -2242,11 +2249,15 @@ void Preprocessor::expand_at_to_pp(
     // `content` when the expanded variadic arguments hold at least one
     // pp-token (`va_opt_active` above), and by a placemarker otherwise
     // ([cpp.subst]/3: `a ## __VA_OPT__(b)` with no variable arguments is
-    // `a`). The inner content still goes through the normal parameter
-    // substitution that follows. `# __VA_OPT__(content)` stringizes the
-    // content's substitution, placemarkers removed ([cpp.stringize]/2;
-    // `""` when inactive).
+    // `a`). The content is substituted and pasted on its own, as if it
+    // were the replacement list, before the `##` around it applies
+    // ([cpp.subst]/3), so a parameter in it is the macro-replaced argument
+    // even next to an outer `##` (`a ## __VA_OPT__(x)` with `x` = `E`,
+    // `#define E 5`, is `a5`); `done` marks those tokens for pass 1.
+    // `# __VA_OPT__(content)` stringizes the same substitution,
+    // placemarkers removed ([cpp.stringize]/2; `""` when inactive).
     std::vector<PreprocessingToken> rewritten_body;
+    std::vector<bool> done;
     {
         const auto& body_in = definition.replacement;
         rewritten_body.reserve(body_in.size());
@@ -2282,40 +2293,44 @@ void Preprocessor::expand_at_to_pp(
                 break;
             }
             const bool active = va_opt_active(body_in, i);
+            std::vector<PreprocessingToken> unit;
+            if (active) {
+                std::vector<PreprocessingToken> content(
+                    body_in.begin() + i + 2, body_in.begin() + j);
+                for (auto& token : content) {
+                    token.location = trigger.location;
+                }
+                unit = apply_pastes(substitute(content, nullptr));
+            }
             if (!rewritten_body.empty()
                 && is_punct_token(rewritten_body.back(), "#")) {
                 rewritten_body.pop_back();
-                std::vector<PreprocessingToken> spelled;
-                if (active) {
-                    std::vector<PreprocessingToken> content(
-                        body_in.begin() + i + 2, body_in.begin() + j);
-                    for (auto& token : content) {
-                        token.location = trigger.location;
-                    }
-                    spelled = apply_pastes(substitute(content));
-                    erase_placemarkers(spelled);
-                }
-                rewritten_body.push_back(
-                    stringify(spelled, trigger.location));
-            } else if (active) {
+                erase_placemarkers(unit);
+                rewritten_body.push_back(stringify(unit, trigger.location));
+            } else if (!unit.empty()) {
+                done.resize(rewritten_body.size(), false);
                 rewritten_body.insert(rewritten_body.end(),
-                                       body_in.begin() + i + 2,
-                                       body_in.begin() + j);
+                                      unit.begin(), unit.end());
+                done.resize(rewritten_body.size(), true);
             } else {
                 rewritten_body.push_back(make_placemarker(trigger.location));
             }
+            done.resize(std::min(done.size(), rewritten_body.size()));
             i = j + 1;
         }
     }
+    done.resize(rewritten_body.size(), false);
 
     // Only replacement-list tokens get the invocation location. Parameter
     // substitution below retains the locations of the caller's arguments.
-    for (auto& token : rewritten_body) token.location = trigger.location;
+    for (std::size_t k = 0; k < rewritten_body.size(); ++k) {
+        if (!done[k]) rewritten_body[k].location = trigger.location;
+    }
 
     // Pass 2: process `##` pastes, chaining left-associatively, then drop
     // the placemarkers no paste consumed ([cpp.concat]/3).
     std::vector<PreprocessingToken> pasted_result =
-        apply_pastes(substitute(rewritten_body));
+        apply_pastes(substitute(rewritten_body, &done));
     erase_placemarkers(pasted_result);
     // As in the object-like path: the expansion takes the name's spacing.
     if (!pasted_result.empty()) {
