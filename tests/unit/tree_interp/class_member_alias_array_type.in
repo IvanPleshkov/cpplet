@@ -1,0 +1,22 @@
+// #3046 guard: a class body admits a subscript only inside a member's
+// initializer, so an array TYPE after `=` in an alias-declaration or in
+// a `sizeof` operand (`using A = T[3];`, `sizeof(T[2])`) stays a type.
+struct E { int e; };
+template<class T> struct S {
+    using A = T[3];
+    using B = E[2];
+    A a;
+    static constexpr int n = sizeof(T[2]);
+    static constexpr int m = sizeof(A) / sizeof(T);
+    B b;
+};
+using G = E[4];
+int main() {
+    S<int> s;
+    if (sizeof(s.a) != 3 * sizeof(int)) return 50;
+    if (S<int>::n != 2 * sizeof(int)) return 51;
+    if (S<int>::m != 3) return 52;
+    if (sizeof(s.b) != 2 * sizeof(E)) return 53;
+    if (sizeof(G) != 4 * sizeof(E)) return 54;
+    return 42;
+}
