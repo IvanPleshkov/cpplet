@@ -1,0 +1,68 @@
+// #3119 — a template argument designates a TYPE, not a spelling
+// ([temp.type]/1): `pointee<const int*>::type` IS `const int` (the
+// `pointee<T*>` partial specialisation's alias with `T = const int`), so
+// `is_c<pointee<const int*>::type>` must match `is_c<const T>` exactly as
+// `is_c<const int>` does. The member alias of a class-template
+// specialisation carries no declaration pin for the specialisation
+// matcher's alias peel, so a pattern that destructures its argument
+// (`const T`, `T*`) saw an unreduced name and the primary was taken
+// silently; a whole-type pattern (`same<A, A>`) and a member alias of a
+// non-template class (`H::type`) were already right.
+// Checks 61-66 (review of the first draft): the chase may only answer for
+// a non-type argument it reads as a VALUE — a subscript of a constexpr
+// array (`cond<kArr[0], …>`), a member of a constexpr object (`kp->f`
+// was read as selecting the primary), a `noexcept` — and must never take
+// the primary's arm for an argument it could not evaluate.
+// Returns 42 on success, 50+ names the failing check.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template <class T> struct is_c { static constexpr bool v = false; };
+template <class T> struct is_c<const T> { static constexpr bool v = true; };
+template <class T> struct is_p { static constexpr bool v = false; };
+template <class T> struct is_p<T*> { static constexpr bool v = true; };
+template <class T> struct pointee;
+template <class T> struct pointee<T*> { using type = T; };
+template <class T> struct id { using type = T; };
+struct H { using type = int*; };
+template <class T> struct rm_c { using type = T; };
+template <class T> struct rm_c<const T> { using type = T; };
+template<bool B, class T, class F> struct cond { using type = T; };
+template<class T, class F> struct cond<false, T, F> { using type = F; };
+template<int N, class T> struct sel { using type = T; };
+template<class T> struct sel<0, T> { using type = long; };
+constexpr bool kArr[] = {false, true};
+constexpr int kz[] = {0, 1};
+struct KO { bool f; };
+constexpr KO kobj{false};
+constexpr const KO* kp = &kobj;
+constexpr int zero() { return 0; }
+constexpr int one() { return 1; }
+void nf();
+template <class T> int pick() { return is_c<typename pointee<T>::type>::v ? 1 : 9; }
+int main() {
+  if (!is_c<const int>::v) return 50;
+  if (!is_c<pointee<const int*>::type>::v) return 51;
+  using T = pointee<const int*>::type;
+  if (!is_c<T>::v) return 52;
+  if (is_c<pointee<int*>::type>::v) return 53;
+  if (!is_p<id<int*>::type>::v) return 54;
+  using P = id<int*>::type;
+  if (!is_p<P>::v) return 55;
+  if (!is_p<H::type>::v) return 56;
+  if (!same<rm_c<pointee<const int*>::type>::type, int>::v) return 57;
+  if (pick<const int*>() != 1) return 58;
+  if (pick<int*>() != 9) return 59;
+  const int* p = nullptr;
+  if (!is_c<pointee<decltype(p)>::type>::v) return 60;
+  if (is_c<cond<kArr[0], const int, long>::type>::v) return 61;
+  if (!is_c<cond<kArr[1], const int, long>::type>::v) return 62;
+  if (is_c<sel<kz[0], const int>::type>::v) return 63;
+  if (!is_c<sel<kz[1], const int>::type>::v) return 64;
+  if (is_c<cond<kobj.f, const int, long>::type>::v) return 65;
+  if (is_c<cond<noexcept(nf()), const int, long>::type>::v) return 66;
+  if (is_c<cond<kp->f, const int, long>::type>::v) return 67;
+  if (is_c<cond<kArr[zero()], const int, long>::type>::v) return 68;
+  if (!is_c<cond<kArr[one()], const int, long>::type>::v) return 69;
+  if (is_c<cond<static_cast<bool>(kArr[0]), const int, long>::type>::v) return 70;
+  return 42;
+}

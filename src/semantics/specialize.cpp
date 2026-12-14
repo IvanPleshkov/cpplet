@@ -1127,6 +1127,103 @@ bool try_match_spec_list(SymbolTable& st,
     // `peel_alias_target` legs and `alias_reduce_hook`. Key and spec
     // pick previously disagreed, which is why a missed spec was
     // silent rather than a missing symbol.
+    // #3119 — a member alias of a class-template SPECIALISATION
+    // (`pointee<const int*>::type`, `id<int*>::type`) names the type its
+    // instance's alias denotes ([dcl.typedef]/2, [temp.type]/1), but
+    // the QualifiedName carries no pin for `peel_alias_once` to follow
+    // (the member lives in the pattern the arguments select, not in a
+    // declaration the resolver could stamp), and the key's hook reduces
+    // only an alias naming a class template-id. So a pattern that
+    // destructures its argument (`is_c<const T>`, `is_p<T*>`) saw an
+    // unreduced name and the primary was taken silently, while a
+    // whole-type pattern (`same<A, A>`) matched through the speller.
+    // THE engine's chase (`canonical::peel_alias_target`, whose
+    // QualifiedName leg reduces `Head::member` through the
+    // specialisation the head names) answers it; the tree it returns is
+    // the engine's, released at the pass boundary, so the match keeps a
+    // copy. It refuses a target still carrying an unbound parameter.
+    //
+    // The match must never come from a GUESSED arm (#2171's
+    // evaluate-first rule): a non-type argument the chase cannot read
+    // as a value is taken by it as if it selected the primary
+    // (`cond<fls(3), int, long>::type`, tests/unit/tree_interp/
+    // trait_fold_type_arg_member_alias_nttp; `cond<kArr[0], const int,
+    // long>::type` before #3106 folded a subscript). Two checks, both
+    // required:
+    // - an ALLOW-list over every template argument in the name: a type
+    //   (its own template arguments checked the same way; `decltype(p)`
+    //   is one), a literal, or
+    //   an expression the constant folder evaluates exactly
+    //   (`try_fold_constant`: `kArr[0]`, `N + 1`, a constexpr name).
+    //   Anything else — a constexpr call, a member access the folder
+    //   does not read — refuses the chase.
+    // - the pick the chase makes was DECIDED: an argument that wanted a
+    //   value and got none marks the walk (`undecided_alias_pick_count`,
+    //   #2172), and such an answer is refused rather than trusted.
+    const auto& fold_ti = st.target_info();
+    auto names_a_type = [](const Node& n) -> bool {
+        const Declaration* d = n.resolved_decl;
+        if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
+            && n.children.back()) {
+            d = n.children.back()->resolved_decl;
+        }
+        if (!d) {
+            // An unpinned `Head<args>::member` is the member-alias shape
+            // this chase exists for; its value reading, if it is one, is
+            // left to the decided-pick check.
+            return n.kind == NodeKind::QualifiedName;
+        }
+        return d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias;
+    };
+    std::function<bool(const Node&)> args_have_values;
+    auto arg_is_type_or_value = [&](const Node& c) -> bool {
+        switch (c.kind) {
+            case NodeKind::BuiltinType:
+            case NodeKind::PointerType:
+            case NodeKind::ReferenceType:
+            case NodeKind::QualifiedType:
+            case NodeKind::ArrayType:
+            case NodeKind::FunctionType:
+            case NodeKind::MemberPointerType:
+            case NodeKind::TemplateId:
+            case NodeKind::DecltypeExpr:
+                return args_have_values(c);
+            case NodeKind::IntegerLit:
+            case NodeKind::BoolLit:
+            case NodeKind::CharLit:
+            case NodeKind::FloatLit:
+            case NodeKind::NullPtrLit:
+                return true;
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
+                if (names_a_type(c)) return args_have_values(c);
+                break;
+            default:
+                break;
+        }
+        return semantics::try_fold_constant(c, fold_ti) != nullptr;
+    };
+    args_have_values = [&](const Node& n) -> bool {
+        for (const auto& c : n.children) {
+            if (!c) continue;
+            if (n.kind == NodeKind::TemplateArgList) {
+                if (!arg_is_type_or_value(*c)) return false;
+            } else if (!args_have_values(*c)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    auto peel_member_alias = [&](const Node& a) -> const Node* {
+        if (a.kind != NodeKind::QualifiedName) return nullptr;
+        if (!args_have_values(a)) return nullptr;
+        const long undecided_before = undecided_alias_pick_count();
+        const Node* t = canonical::peel_alias_target(a);
+        if (undecided_alias_pick_count() != undecided_before) return nullptr;
+        if (!t || t == &a) return nullptr;
+        out.mapping_storage.push_back(deep_copy(*t));
+        return out.mapping_storage.back().get();
+    };
     // H3 root 1 — whether the last hop `reduce_arg_once` made was a TYPE
     // reduction (the hook, `decltype`, the alias peel) rather than a
     // value fold or the default strip; `match_at` keeps the end of the
@@ -1156,6 +1253,7 @@ bool try_match_spec_list(SymbolTable& st,
         }
         if (const Node* t = decltype_declared_type(a)) return t;
         if (const Node* t = peel_alias_once(a)) return t;
+        if (const Node* t = peel_member_alias(a)) return t;
         last_hop_typed = false;
         // A non-type argument written as a constant EXPRESSION.
         // Routed through the pipeline's own evaluator — the very
@@ -1346,7 +1444,8 @@ bool try_match_spec_list(SymbolTable& st,
             return raw;
         }
         if (const Node* t = decltype_declared_type(a)) return t;
-        return peel_alias_once(a);
+        if (const Node* t = peel_alias_once(a)) return t;
+        return peel_member_alias(a);
     };
     std::function<NodePtr(const Node&, int)> reduce_deep =
         [&](const Node& a, int depth) -> NodePtr {
