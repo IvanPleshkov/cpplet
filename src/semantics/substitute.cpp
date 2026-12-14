@@ -93,6 +93,22 @@ bool has_unbound_pack(const Node& n, const SubstitutionMap& mapping,
     return false;
 }
 
+// #3043 — [basic.type.qualifier]/3, [dcl.array]/6: a cv-qualifier
+// applied to an ARRAY type applies to its element type. `q` is a
+// QualifiedType (const / volatile) over an ArrayType; the result is that
+// array with the qualifier moved onto its element, recursively for an
+// array of arrays (`const (int[2][3])` is `const int[2][3]`).
+NodePtr push_cv_into_array_element(NodePtr q) {
+    NodePtr arr = std::move(q->children[0]);
+    q->children[0] = std::move(arr->children[0]);
+    if (q->children[0]->kind == NodeKind::ArrayType
+        && !q->children[0]->children.empty() && q->children[0]->children[0]) {
+        q = push_cv_into_array_element(std::move(q));
+    }
+    arr->children[0] = std::move(q);
+    return arr;
+}
+
 // Walker returns a NodePtr and flips `ok` when it detects an ill-
 // formed shape produced by substitution. Two detectors active:
 //   - `QualifiedName` whose first child is not name-like.
@@ -799,6 +815,27 @@ NodePtr walk(const Node& subtree,
         && out->children[0]
         && out->children[0]->kind == NodeKind::ReferenceType) {
         out = std::move(out->children[0]);
+    }
+
+    // #3043 — [basic.type.qualifier]/3: a cv-qualifier applied to an
+    // array type through a template type argument attaches to the
+    // element type, so `const C` with C = `int[4]` is `const int[4]`,
+    // the very shape a declared `const int a[4]` has. Left as
+    // `const (int[4])`, `const C&` deduced `T (&)[N]` by stripping the
+    // `const` (the reference arm's outer-`const` peel) and asked for an
+    // `int (&)[4]` no `const` array binds: `n(c)` was "call target
+    // unresolved". Type identity does not move: the canonical speller
+    // already spells cv on an array as its element's
+    // (`apply_cv_to_spelling`).
+    if (out->kind == NodeKind::QualifiedType
+        && (out->keyword_id == KeywordId::Const
+            || out->keyword_id == KeywordId::Volatile)
+        && out->children.size() == 1
+        && out->children[0]
+        && out->children[0]->kind == NodeKind::ArrayType
+        && !out->children[0]->children.empty()
+        && out->children[0]->children[0]) {
+        out = push_cv_into_array_element(std::move(out));
     }
 
     // Reference collapsing per [dcl.ref]/6: substituting a reference

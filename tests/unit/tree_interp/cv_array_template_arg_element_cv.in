@@ -1,0 +1,55 @@
+// #3043 — a cv-qualifier applied to an array type applies to its
+// element type ([basic.type.qualifier]/3, [dcl.array]/6), so `const C&`
+// with `C = int[4]` is `const int (&)[4]`, and `T (&)[N]` deduces
+// `T = const int`, `N = 4` from it ([temp.deduct.call]/1) exactly as
+// from a declared `const int a[4]`. Substitution left the shape
+// `const (int[4])`; deduction stripped the `const` and asked for an
+// `int (&)[4]` the argument cannot bind: "call target unresolved", and
+// in a trailing `decltype` return the function had no type. Also the
+// `std::begin(const C&)` shape over a C array. With the cv on the
+// element, `rm_c<const T>` must find it under every bound of an array
+// of arrays, and in either order of a cv chain.
+// Returns 42 on success, 50+ names the failing check.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> struct is_c { static constexpr bool v = false; };
+template<class T> struct is_c<const T> { static constexpr bool v = true; };
+template<class T, unsigned long N> unsigned long n(T (&)[N]) { return N; }
+template<class T, unsigned long N> int elem_const(T (&)[N]) { return same<T, const int>::v ? 1 : 9; }
+template<class C> unsigned long cb(const C& c) { return n(c); }
+template<class C> int ec(const C& c) { return elem_const(c); }
+template<class C> auto b2(const C& c) -> decltype(n(c)) { return n(c); }
+template<class C> int sum(const C& c) { int s = 0; for (int x : c) s += x; return s; }
+template<class C> int first(const C& c) { return c[0]; }
+template<class C> int dim2(const C& c) { return n(c[1]) * 10 + c[1][2]; }
+template<class C> int isc() { return is_c<const C>::v ? 1 : 9; }
+template<class C> int sz(const C& c) { return sizeof(c); }
+template<class C> int ptr(const C& c) { const int* p = c; return p[3]; }
+template<class C> int vol(volatile C& c) { return same<decltype(c[0]), volatile int&>::v ? 1 : 9; }
+template<class T> struct rm_c { using type = T; };
+template<class T> struct rm_c<const T> { using type = T; };
+template<class T> struct add_c { using type = const T; };
+template<class C> int rmcv() {
+    return same<typename rm_c<volatile const C>::type, volatile C>::v ? 1 : 9;
+}
+template<class C> int isv() { return is_c<volatile C>::v ? 9 : 1; }
+int main() {
+    int a[4] = {1, 2, 3, 4};
+    int m[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    if (cb(a) != 4) return 50;
+    if (ec(a) != 1) return 51;
+    if (b2(a) != 4) return 52;
+    if (sum(a) != 10) return 53;
+    if (first(a) != 1) return 54;
+    if (dim2(m) != 36) return 55;
+    if (isc<int[4]>() != 1) return 56;
+    if (sz(a) != 16) return 57;
+    if (ptr(a) != 4) return 58;
+    if (vol(a) != 1) return 59;
+    if (!same<rm_c<add_c<int[2][3]>::type>::type, int[2][3]>::v) return 60;
+    if (!same<add_c<int[4]>::type, const int[4]>::v) return 61;
+    if (isc<int[2][3]>() != 1) return 62;
+    if (rmcv<int[4]>() != 1) return 63;
+    if (isv<int[4]>() != 1) return 64;
+    return 42;
+}

@@ -10989,28 +10989,49 @@ bool deduce_pattern(const Node& pattern,
         // `std::size(const C&)`) needs to see the cv as top-level so
         // `const C&` can absorb `const T (&)[N]` — the C deduction
         // binds against the un-cv'd `Array(T_opaque, N_opaque)`.
-        if (arg.kind == NodeKind::ArrayType
-            && !arg.children.empty()
-            && arg.children[0]
-            && arg.children[0]->kind == NodeKind::QualifiedType
-            && arg.children[0]->keyword_id == pattern.keyword_id
-            && !arg.children[0]->children.empty()) {
-            auto stripped = std::make_unique<Node>();
-            stripped->kind = NodeKind::ArrayType;
-            stripped->start_loc = arg.start_loc;
-            stripped->end_loc = arg.end_loc;
-            stripped->children.push_back(deep_copy(*arg.children[0]->children[0]));
-            for (std::size_t k = 1; k < arg.children.size(); ++k) {
-                if (arg.children[k]) {
-                    stripped->children.push_back(deep_copy(*arg.children[k]));
+        //
+        // #3043 — through every array level: substitution now keeps cv
+        // on the ELEMENT (`const C` with C = `int[2][3]` is
+        // `const int[2][3]`, an array of arrays of const int), so
+        // `remove_cv<const T>` must find the qualifier under both
+        // bounds; and anywhere in the element's cv chain, as
+        // `strip_top_level_cv` does at the top.
+        if (arg.kind == NodeKind::ArrayType) {
+            std::function<NodePtr(const Node&)> strip_elem =
+                [&](const Node& a) -> NodePtr {
+                if (a.kind != NodeKind::ArrayType || a.children.empty()
+                    || !a.children[0]) {
+                    return nullptr;
                 }
+                NodePtr elem;
+                if (a.children[0]->kind == NodeKind::ArrayType) {
+                    elem = strip_elem(*a.children[0]);
+                } else if (const Node* rest = strip_top_level_cv(
+                               *a.children[0], pattern.keyword_id,
+                               owned_storage)) {
+                    elem = deep_copy(*rest);
+                }
+                if (!elem) return nullptr;
+                auto stripped = std::make_unique<Node>();
+                stripped->kind = NodeKind::ArrayType;
+                stripped->start_loc = a.start_loc;
+                stripped->end_loc = a.end_loc;
+                stripped->children.push_back(std::move(elem));
+                for (std::size_t k = 1; k < a.children.size(); ++k) {
+                    if (a.children[k]) {
+                        stripped->children.push_back(deep_copy(*a.children[k]));
+                    }
+                }
+                return stripped;
+            };
+            if (NodePtr stripped = strip_elem(arg)) {
+                owned_storage.push_back(std::move(stripped));
+                return deduce_pattern(*pattern.children[0],
+                                       *owned_storage.back(),
+                                       type_param_names, mapping, owned_storage, ti,
+                                       /*arg_is_lvalue=*/false, strict_partial_spec,
+                                       under_reference, pack_mapping);
             }
-            owned_storage.push_back(std::move(stripped));
-            return deduce_pattern(*pattern.children[0],
-                                   *owned_storage.back(),
-                                   type_param_names, mapping, owned_storage, ti,
-                                   /*arg_is_lvalue=*/false, strict_partial_spec,
-                                   under_reference, pack_mapping);
         }
         // Partial-spec mode: a `const T` / `volatile T` pattern
         // requires the arg to be top-level qualified the same way.
