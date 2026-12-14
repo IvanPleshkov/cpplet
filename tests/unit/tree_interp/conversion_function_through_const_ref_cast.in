@@ -1,0 +1,40 @@
+// #3077 — `static_cast<const Q&>(q)` and `(const Q&)q` are lvalues of
+// type `const Q` ([expr.static.cast]/4, [expr.cast]/4), so only a
+// conversion function whose implicit object parameter accepts a const
+// object is a candidate ([over.match.conv]/1, [over.match.funcs]/4-5):
+// the non-const `operator int()` is not viable.
+struct Q {
+    operator int() { return 1; }
+    operator long() const { return 3; }
+};
+struct R {
+    operator int() & { return 1; }
+    operator long() const& { return 3; }
+};
+struct P {
+    int f() { return 1; }
+    int f() const { return 3; }
+};
+int main() {
+    Q q;
+    long d = static_cast<const Q&>(q);
+    if (d != 3) return 50;
+    long e = (const Q&)q;
+    if (e != 3) return 51;
+    long c = q;                                  // non-const: both viable,
+    if (c != 1) return 52;                       // `int` wins the object arg
+    const Q& cq = q;
+    long m = const_cast<Q&>(cq);                 // const cast away again
+    if (m != 1) return 53;
+    R r;
+    long rr = static_cast<const R&>(r);
+    if (rr != 3) return 54;
+    long rc = (const R&)r;
+    if (rc != 3) return 55;
+    P p;
+    if (static_cast<const P&>(p).f() != 3) return 56;
+    if (((const P&)p).f() != 3) return 57;
+    long dq = static_cast<const Q>(q);           // a const prvalue
+    if (dq != 3) return 58;
+    return 42;
+}

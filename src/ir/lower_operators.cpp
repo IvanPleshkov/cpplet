@@ -4493,6 +4493,16 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
             }
             return false;
         }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
+            // #3077 — `static_cast<const Q&>(q)` / `(const Q&)q` is an
+            // lvalue of type `const Q` ([expr.static.cast]/4,
+            // [expr.cast]/4), whatever `q` is: the cast's written type
+            // (children[0], through one reference layer) decides, as a
+            // declaration's does. `long d = static_cast<const Q&>(q);`
+            // ran the non-const `operator int()` beside `operator
+            // long() const`.
+            return decl_ast_type_is_const(expr);
         default:
             return false;
     }
