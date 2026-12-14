@@ -1,0 +1,45 @@
+// #3053 — a pointer glvalue is not reference-related to `bool`, so a
+// `const bool&` / `bool&&` it initialises binds a TEMPORARY `bool`
+// copy-initialised from it ([dcl.init.ref]/5.4.2) — the boolean
+// conversion of [conv.bool], `p != nullptr`, never the address bytes —
+// after the array-to-pointer conversion for an array.
+int g;
+struct S { int m; int f() { return 1; } };
+int bycref(const bool& b) { return (int)b; }
+int byrref(bool&& b) { return (int)b; }
+int* gp = &g;
+int*& refp() { return gp; }
+int arr[3];
+struct H { int* p; };
+int main() {
+    int* p = &g;
+    if (bycref(p) != 1) return 50;
+    if (byrref(p) != 1) return 51;
+    if (bycref((int*)nullptr) != 0) return 52;
+    const bool& cr = p;
+    if ((int)cr != 1) return 53;
+    p = nullptr;                                 // the temporary is a copy
+    if ((int)cr != 1) return 54;
+    if (bycref(p) != 0) return 55;
+    int* const& pr = gp;                         // a reference to a pointer
+    if (bycref(pr) != 1) return 56;
+    if (bycref(refp()) != 1) return 57;          // a call returning `int*&`
+    const char* s = "x";
+    if (byrref(s) != 1) return 58;
+    int (S::*pmf)() = &S::f;
+    if (bycref(pmf) != 1) return 59;
+    pmf = nullptr;
+    if (bycref(pmf) != 0) return 60;
+    bool&& rr = static_cast<int*&&>(gp);         // an xvalue pointer
+    if ((int)rr != 1) return 61;
+    if (bycref(arr) != 1) return 62;             // an array lvalue
+    const bool& ab = arr;
+    if (!ab) return 63;
+    H h{nullptr};
+    if (bycref(h.p) != 0) return 64;             // a member
+    h.p = arr;
+    if (bycref(h.p) != 1) return 65;
+    int* ps[2] = {nullptr, arr};
+    if (bycref(ps[0]) != 0 || bycref(ps[1]) != 1) return 66;
+    return 42;
+}

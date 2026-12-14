@@ -5365,9 +5365,13 @@ private:
             expr = promote_integral_if_needed(
                 ref_type->pointee, to_rvalue(std::move(expr)), src);
         }
+        // #3053 — and at a `bool` referent the decayed pointer is a
+        // prvalue the temporary below converts ([conv.bool]): `const
+        // bool& b = arr;` bound the array's first bytes as the `bool`.
         if (how == RefBind::Initialise && ref_type
             && ref_type->kind == TypeKind::Reference && ref_type->pointee
-            && ref_type->pointee->kind == TypeKind::Pointer
+            && (ref_type->pointee->kind == TypeKind::Pointer
+                || ref_type->pointee->kind == TypeKind::Bool)
             && source_type && source_type->kind == TypeKind::Array) {
             return bind_ref(decay_array_to_pointer(std::move(expr)),
                             ref_type, src, how, dest_type_ast);
@@ -5454,12 +5458,24 @@ private:
             return hard_placeholder(src,
                 "non-const lvalue reference to a bit-field (ill-formed)");
         }
+        // #3053 — and a POINTER glvalue bound to `const bool&` / `bool&&`:
+        // not reference-related to `bool`, so 5.4.2 binds a temporary
+        // `bool` copy-initialised from it — [conv.bool]'s `p != nullptr`,
+        // which `promote_integral_if_needed` below emits. Bound directly,
+        // the callee read the address's low byte as a `bool`.
+        auto pointer_glvalue_to_bool = [&] {
+            TypePtr from = expr->type;
+            if (from && from->kind == TypeKind::Reference) from = from->pointee;
+            return from && from->kind == TypeKind::Pointer
+                && ref_type->pointee->kind == TypeKind::Bool;
+        };
         if ((is_lv || ref_glv) && how == RefBind::Initialise
             && ref_type && ref_type->kind == TypeKind::Reference
             && ref_type->pointee
             && (arithmetic_lvalue_needs_temporary(module_->target.info,
                                                   expr->type, ref_type)
-                || designates_bit_field(*expr))) {
+                || designates_bit_field(*expr)
+                || pointer_glvalue_to_bool())) {
             IrNodePtr rv = promote_integral_if_needed(
                 ref_type->pointee,
                 is_lv ? to_rvalue(std::move(expr))
