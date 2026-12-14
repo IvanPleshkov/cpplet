@@ -4948,6 +4948,27 @@ private:
                 && is_scalar_kind(expr->type->pointee)) {
                 return referent_value(std::move(expr));
             }
+            // #3114 — the same cast to a reference to ARRAY
+            // (`static_cast<const char (&)[3]>(r)`, the
+            // `static_cast<A&&>(a)` of a forwarded string literal) is an
+            // lvalue of the array type, so a value position takes its
+            // [conv.array] decay: the address of the referent's first
+            // element, exactly what `to_rvalue` gives the uncast `r`
+            // below. Returned as is, the carrier — the address of the
+            // array OBJECT — was stored as the pointer, and
+            // `const char* s(static_cast<const char (&)[3]>(r));` read
+            // null.
+            if (expr->kind == IrKind::UnaryOp && expr->un_op == UnOp::AddrOf
+                && expr->type && expr->type->kind == TypeKind::Reference
+                && expr->type->pointee
+                && expr->type->pointee->kind == TypeKind::Array
+                && expr->children.size() == 1 && expr->children[0]) {
+                TypePtr ot = expr->children[0]->type;
+                if (ot && ot->kind == TypeKind::Reference) ot = ot->pointee;
+                if (ot && ot->kind == TypeKind::Array) {
+                    return decay_array_to_pointer(std::move(expr->children[0]));
+                }
+            }
             return expr;
         }
         // Array-to-pointer decay: an array lvalue used in an

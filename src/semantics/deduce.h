@@ -499,12 +499,13 @@ bool alias_decls_equivalent(const Node& a, const Node& b);
 // either its written or substituted form); nullptr otherwise, meaning
 // the caller keeps `infer_type`'s answer.
 //
-// Scope note: a bare `const T&` parameter deduces `T = charT[N]` under
-// the same rule, but substituting an array into a bare T yields the
-// `const (charT[N]) &` spelling, and cv-on-array is not yet normalised
-// to `const charT (&)[N]` downstream — such calls then lower to a
-// Placeholder. Widening this to every reference parameter is gated on
-// that normalisation, not on the deduction rule. #353.
+// Scope note: a reference to a bare (possibly cv-qualified) parameter —
+// `T&`, `const T&`, `T&&` — un-decays the literal too, but in
+// `adjust_arg_for_param` (deduce.cpp, #3114), which knows the
+// template's own parameter names; this predicate stays the
+// array-reference-pattern half. `const T&` deducing `T = charT[N]` was
+// gated on cv-on-array normalisation (#353): substitute.cpp now pushes
+// the `const` of `const (charT[N]) &` onto the element (#3043).
 NodePtr undecayed_string_literal_arg(const Node& arg,
                                       const Node& param_type);
 

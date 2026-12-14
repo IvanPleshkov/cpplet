@@ -1,0 +1,50 @@
+// #3114 (review) — a cast to a reference to ARRAY is an lvalue of the
+// array type ([expr.static.cast]/1, [expr.type]/1), and a value position
+// takes its array-to-pointer conversion ([conv.array]): the address of
+// the first element. `const char* s(static_cast<const char (&)[3]>(r));`
+// stored the address of the array OBJECT instead and read null. A string
+// literal forwarded through `A&&` (`A = const char (&)[3]`) reaches every
+// `T(static_cast<A&&>(a))` of a perfect-forwarding wrapper exactly so:
+// `vector<const char*>::emplace_back("xy")`, `optional::emplace`,
+// `make_unique<const char*>`, `construct_at`.
+// Returns 42 on success, 50+ names the failing check.
+#include <cstring>
+#include <memory>
+#include <optional>
+#include <vector>
+const char (&get())[3] { return "ab"; }
+template<class A> const char* f0(A&& a) { const char* p(a); return p; }
+template<class A> const char* f1(A&& a) { const char* p(static_cast<A&&>(a)); return p; }
+template<class A> const char* f2(A&& a) { const char* p = static_cast<A&&>(a); return p; }
+template<class A> const char* f4(A&& a) {
+  const char** q = new const char*(static_cast<A&&>(a));
+  const char* r = *q; delete q; return r;
+}
+template<class A> const char* f5(A&& a) { const char* p{a}; return p; }
+template<class T> T&& fwd(T& t) { return static_cast<T&&>(t); }
+template<class T, class... A> T* mk(A&&... a) { return new T(fwd<A>(a)...); }
+int main() {
+  const char (&r)[3] = "ab";
+  const char* p(r);                                   if (!p || p[1] != 'b') return 50;
+  const char* q(get());                               if (!q || q[1] != 'b') return 51;
+  const char* s(static_cast<const char (&)[3]>(r));   if (!s || s[1] != 'b') return 52;
+  const char* t = static_cast<const char (&&)[3]>(r); if (!t || t[1] != 'b') return 53;
+  if (!f0("ab") || f0("ab")[1] != 'b') return 54;
+  if (!f1("ab") || f1("ab")[1] != 'b') return 55;
+  if (!f2("ab") || f2("ab")[1] != 'b') return 56;
+  if (!f4("ab") || f4("ab")[1] != 'b') return 57;
+  if (!f5("ab") || f5("ab")[1] != 'b') return 58;
+  const char** m = mk<const char*>("abc");
+  if (!*m || (*m)[1] != 'b') return 59;
+  delete m;
+  std::vector<const char*> vp; vp.emplace_back("xy");
+  if (!vp[0] || std::strlen(vp[0]) != 2) return 60;
+  std::optional<const char*> op; op.emplace("xyz");
+  if (!*op || std::strlen(*op) != 3) return 61;
+  auto up = std::make_unique<const char*>("wxyz");
+  if (!*up || std::strlen(*up) != 4) return 62;
+  const char* slot = nullptr;
+  std::construct_at(&slot, "v");
+  if (!slot || slot[0] != 'v') return 63;
+  return 42;
+}

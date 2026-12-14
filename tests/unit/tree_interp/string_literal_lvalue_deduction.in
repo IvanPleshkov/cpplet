@@ -1,0 +1,77 @@
+// #3114 — a string literal is an LVALUE of type `const charT[N]`
+// ([expr.prim.literal]/1, [lex.string]/6). For a forwarding reference
+// `T&&` deduction gives `T = const char (&)[N]` ([temp.deduct.call]/3),
+// `T&` gives `T = const char[N]`, and of `h(const char (&)[2])` and
+// `h(const char (&&)[2])` an lvalue binds only the first
+// ([dcl.init.ref]/5). cpplet deduced from the decayed `const char*` as
+// an rvalue: `T` was a non-reference, `T&` had no viable candidate, and
+// `h("a")` silently called the rvalue overload. Once decayed the literal
+// is the pointer prvalue, so `pp(const char*&&)` still binds and a
+// by-value `T` is `const char*`. A forwarded literal then reaches a
+// converting constructor as a glvalue of array type, which decays
+// ([conv.array]) at a copy-initialisation too (`SV s = fwd<T>(t);`),
+// and a forwarding constructor template binds the literal itself
+// (`FB b = "hello";`, `T = const char (&)[6]`), as a non-template
+// `AR(const char (&)[6])` does (`AR a = "hello";`); an array argument
+// reaches a by-value class parameter through its `const char*`
+// converting constructor (`new RP(1, buf)`, a forwarded literal).
+// Returns 42 on success, 50+ names the failing check.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> struct is_lref { static constexpr bool v = false; };
+template<class T> struct is_lref<T&> { static constexpr bool v = true; };
+template <class T> int g(T&&) { return is_lref<T>::v ? 1 : 2; }
+template <class T> int gs(T&&) { return same<T, const char (&)[3]>::v ? 1 : 2; }
+template <class T> int r(T&) { return same<T, const char[3]>::v ? 1 : 2; }
+template <class T> int rv(T) { return same<T, const char*>::v ? 1 : 2; }
+template <class T, unsigned long N> int ar(const T (&)[N]) { return N; }
+template <class... A> int pk(A&&...) { return (0 + ... + (is_lref<A>::v ? 1 : 0)); }
+template <class T> int len(T&& t) { const char* p = t; int n = 0; while (p[n]) ++n; return n; }
+template <class T> int sz(T&&) { return sizeof(T); }
+struct SV { const char* p; SV(const char* q) : p(q) {} };
+template <class T> T&& fwd(T& t) { return static_cast<T&&>(t); }
+template <class T> int sv(T&& t) { SV s = fwd<T>(t); return s.p[1]; }
+int take(SV s) { return s.p[0]; }
+template <class T> int tk(T&& t) { return take(fwd<T>(t)); }
+const char (&get())[4] { return "abc"; }
+struct FB { int n; template <class T> FB(T&& s) : n(sizeof(s)) {} };
+struct AR { int n; AR(const char (&s)[6]) : n(sizeof(s)) {} };
+struct HC { int k; HC(const char (&)[2]) : k(1) {} HC(const char (&&)[2]) : k(2) {} };
+struct RP { int n; SV s; RP(int k, SV v) : n(k), s(v) {} };
+template <class T, class... A> T* mk(A&&... a) { return new T(static_cast<A&&>(a)...); }
+int h(const char (&)[2]) { return 1; }
+int h(const char (&&)[2]) { return 2; }
+int pp(const char*&&) { return 1; }
+int main() {
+  if (g("a") != 1) return 50;
+  if (h("a") != 1) return 51;
+  if (gs("ab") != 1) return 52;
+  if (r("ab") != 1) return 53;
+  if (rv("ab") != 1) return 54;
+  if (ar("abc") != 4) return 55;
+  if (pk("a", 1, "bc") != 2) return 56;
+  if (len("hello") != 5) return 57;
+  if (pp("x") != 1) return 58;
+  if (g(u8"a") != 1) return 59;
+  if (sz("abcd") != 5) return 60;
+  if (sv("xy") != 'y') return 61;
+  if (tk("q") != 'q') return 62;
+  SV c = get();
+  if (c.p[2] != 'c') return 63;
+  FB fb("hello");
+  if (fb.n != 6) return 64;
+  FB fb2 = "hello";
+  if (fb2.n != 6) return 65;
+  AR ar = "hello";
+  if (ar.n != 6) return 66;
+  RP* rp = mk<RP>(1, "main");
+  if (rp->s.p[1] != 'a') return 67;
+  char buf[5] = "buff";
+  RP* rq = new RP(2, buf);
+  if (rq->s.p[0] != 'b') return 68;
+  HC hc("a");
+  if (hc.k != 1) return 69;
+  delete rp;
+  delete rq;
+  return 42;
+}

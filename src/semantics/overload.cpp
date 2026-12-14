@@ -5276,9 +5276,15 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     }
     // Only pointer / member-pointer to bool has the boolean-conversion
     // penalty. Arithmetic-to-bool ties other arithmetic conversions.
+    // #3114 — an ARRAY argument reaches `bool` the same way, through its
+    // [conv.array] decay ([conv.bool]: one standard conversion sequence,
+    // an lvalue transformation then the boolean conversion), so
+    // `o7(static_cast<A&&>(a))` for a forwarded literal takes `o7(bool)`
+    // over `o7(std::string)`, as `o7("ab")` does.
     if (is_bool_builtin(p)
         && (a.kind == NodeKind::PointerType
-             || a.kind == NodeKind::MemberPointerType)) {
+             || a.kind == NodeKind::MemberPointerType
+             || a.kind == NodeKind::ArrayType)) {
         return kRankConversion + kSubConvBoolean;
     }
     if (p.kind == NodeKind::ReferenceType && !p.children.empty()) {
@@ -5552,6 +5558,17 @@ bool arg_is_lvalue(const Node& arg, const Node* inferred) {
     while (x->kind == NodeKind::ParenExpr && !x->children.empty()
            && x->children[0]) {
         x = x->children[0].get();
+    }
+    // #3114 — a string literal is an LVALUE of array type
+    // ([expr.prim.literal]/1). The ranker sees that array exactly when an
+    // array-reference parameter un-decayed it (`undecayed_string_literal_
+    // arg`); then `h(const char (&&)[2])` must refuse it and `h(const char
+    // (&)[2])` win. Ranked as the decayed `const char*`, the argument is
+    // the array-to-pointer conversion's prvalue, which a `const char*&&`
+    // binds — so only the array answers "lvalue". (The shared shape rule
+    // stays silent: the IR lowers a literal as its decayed pointer.)
+    if (x->kind == NodeKind::StringLit) {
+        return inferred && inferred->kind == NodeKind::ArrayType;
     }
     if (x->kind != NodeKind::CallExpr || !inferred) return false;
     // Only a call NOTHING pins: where the shape rule had the callee's

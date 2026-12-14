@@ -1,0 +1,47 @@
+// #3114 (review) — a string literal is an lvalue of type `const charT[N]`
+// to EVERY reference parameter ([temp.deduct.call]/2: a reference P keeps
+// the array), so `const T&` deduces `T = charT[N]` as `T&` deduces
+// `T = const charT[N]` and `T&&` deduces `T = const charT (&)[N]`. With
+// `const T&` still decayed (the old #353 scope) the three no longer
+// bound the same type, and the pair `o12(T&)` / `o12(const T&)` was
+// decided by the binding instead of by partial ordering, which takes
+// the more specialised `const T&` ([temp.deduct.partial]/9), as for a
+// named `const char[3]`. An array argument reaches `bool` through its
+// decay (a standard conversion), so `o7(bool)` beats `o7(std::string)`
+// for a forwarded literal too.
+// Returns 42 on success, 50+ names the failing check.
+#include <algorithm>
+#include <string>
+#include <vector>
+template<class T> int o12(T&) { return 1; }
+template<class T> int o12(const T&) { return 2; }
+template<class T> int o13(T&&) { return 1; }
+template<class T> int o13(const T&) { return 2; }
+template<class T> int sz(const T&) { return sizeof(T); }
+template<class T> const T& id(const T& t) { return t; }
+template<class T> int cv(const volatile T&) { return sizeof(T); }
+template<class T> bool same_len(const T&, const T&) { return true; }
+template<class T> const char* p(const T& t) { return t; }
+int o7(bool) { return 1; }
+int o7(std::string) { return 2; }
+template<class T> int w7(T&& t) { return o7(static_cast<T&&>(t)); }
+int main() {
+  const char a[3] = "ab";
+  if (o12(a) != 2) return 50;
+  if (o12("ab") != 2) return 51;
+  if (o13("ab") != 2) return 52;
+  if (sz("abc") != 4) return 53;
+  if (id("xy")[1] != 'y') return 54;
+  if (cv("abcd") != 5) return 55;
+  if (!same_len("ab", "cd")) return 56;
+  if (p("q")[0] != 'q') return 57;
+  std::vector<std::string> v{"a", "bc"};
+  if (std::find(v.begin(), v.end(), "bc") - v.begin() != 1) return 58;
+  if (std::count(v.begin(), v.end(), "a") != 1) return 59;
+  const char (&r)[3] = "ab";
+  if (o7(static_cast<const char (&)[3]>(r)) != 1) return 60;
+  if (o7(r) != 1) return 61;
+  if (o7(a) != 1) return 62;
+  if (w7("ab") != 1) return 63;
+  return 42;
+}

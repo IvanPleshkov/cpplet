@@ -285,6 +285,22 @@ value_category::MemberProof Lowerer::member_proof_of(const IrNode* v) const {
 
 TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast, TypePtr ir_type,
                                     value_category::MemberProof proof) {
+    // #3114 — a string literal is an lvalue of ARRAY type
+    // ([expr.prim.literal]/1, [lex.string]/10); its IR operand is the
+    // decayed `StringConst : Pointer(charT)`. A constructor template
+    // `template<class U> P(U&&)` deduces `U = const char (&)[N]` from
+    // it, and the scorer must see the array to rank that parameter as
+    // the identity binding it is (`pass_arg` binds it, #1696); a
+    // pointer parameter takes it through [conv.array]
+    // (`ctor_param_score`).
+    if (arg_ast.kind == NodeKind::StringLit && ir_type
+        && ir_type->kind == TypeKind::Pointer && ir_type->pointee
+        && ir_type->pointee->kind == TypeKind::Int) {
+        return module_->types.array_of(
+            ir_type->pointee,
+            static_cast<std::uint32_t>(
+                string_lit_units(module_->target.info, arg_ast) + 1));
+    }
     // Structural lvalue test on the ARGUMENT AST, shared with the
     // semantics side (#526). The private copy this used to keep
     // lacked the CallExpr and cast cases, so `S a(get());` with

@@ -1,0 +1,48 @@
+// #3114 (review) — an array argument (a string literal, a forwarded
+// `const char (&)[N]`, a named array) at a constructor taking a pointer:
+// the decay to a pointer to its own element is an Exact Match
+// ([over.ics.scs]/3, array-to-pointer is an lvalue transformation), the
+// conversion to `const void*` a pointer conversion ([conv.ptr]/2,
+// Conversion rank), and a pointer to an unrelated element type is no
+// conversion at all. So `VC(const char*)` beats `VC(const void*)` — `new
+// VC(static_cast<A&&>(a))` was "ambiguous" — and `SC(const signed
+// char*)` is no candidate for `"ab"`, leaving `SC(std::string)`.
+// Returns 42 on success, 50+ names the failing check.
+#include <cstddef>
+#include <memory>
+#include <string>
+struct S2 { S2(const char*, int) {} };
+struct U { int k; U(S2) : k(1) {} U(std::string) : k(2) {} };
+struct N { int k; N(std::nullptr_t) : k(1) {} N(const char*) : k(2) {} };
+struct VC { int k; VC(const void*) : k(1) {} VC(const char*) : k(2) {} };
+struct VB { int k; VB(const void*) : k(1) {} VB(bool) : k(2) {} };
+struct CB { int k; CB(char) : k(1) {} CB(const char*) : k(2) {} };
+struct SC { int k; SC(const signed char*) : k(1) {} SC(std::string) : k(2) {} };
+template<class A> VC* mk(A&& a) { return new VC(static_cast<A&&>(a)); }
+template<class A> int loc(A&& a) { VC v(static_cast<A&&>(a)); return v.k; }
+int byref(const char (&a)[3]) { VC v(a); return v.k; }
+int main() {
+  VC* p = mk("ab");
+  if (p->k != 2) return 50;
+  delete p;
+  if (loc("ab") != 2) return 51;
+  const char cbuf[3] = "ab";
+  VC v(cbuf);                                if (v.k != 2) return 52;
+  if (byref(cbuf) != 2) return 53;
+  char buf[4] = "abc";
+  U u(buf);                                  if (u.k != 2) return 54;
+  if (std::make_unique<U>(buf)->k != 2) return 55;
+  if (std::make_unique<U>("abc")->k != 2) return 56;
+  N n("ab");                                 if (n.k != 2) return 57;
+  VC vc("ab");                               if (vc.k != 2) return 58;
+  if (std::make_unique<VC>("ab")->k != 2) return 59;
+  VB vb("ab");                               if (vb.k != 1) return 60;
+  if (std::make_unique<VB>("ab")->k != 1) return 61;
+  CB cb("ab");                               if (cb.k != 2) return 62;
+  if (std::make_unique<CB>("ab")->k != 2) return 63;
+  SC sc("ab");                               if (sc.k != 2) return 64;
+  if (std::make_unique<SC>("ab")->k != 2) return 65;
+  VB vb2(buf);                               if (vb2.k != 1) return 66;
+  if (std::make_unique<VB>(buf)->k != 1) return 67;
+  return 42;
+}

@@ -11908,6 +11908,8 @@ bool deduce_from_derived_base(
 
 }  // namespace
 
+static NodePtr string_literal_array_type(const Node& arg);
+
 // Declared in deduce.h, which carries the rule and the scope note.
 NodePtr undecayed_string_literal_arg(const Node& arg,
                                       const Node& param_type) {
@@ -11926,7 +11928,12 @@ NodePtr undecayed_string_literal_arg(const Node& arg,
         inner = inner->children[0].get();
     }
     if (!inner || inner->kind != NodeKind::ArrayType) return nullptr;
+    return string_literal_array_type(arg);
+}
 
+// The type of the string literal `arg` itself, before any decay:
+// `const charT[N]` ([lex.string]/6-10).
+static NodePtr string_literal_array_type(const Node& arg) {
     // The encoding prefix is stashed on `keyword_id`; `text` holds the
     // lex-decoded bytes (escapes resolved, adjacent literals
     // concatenated), so the element count is bytes / code-unit width.
@@ -11979,15 +11986,50 @@ NodePtr undecayed_string_literal_arg(const Node& arg,
 // string-literal un-decay (`undecayed_string_literal_arg`, documented
 // in deduce.h); their deduce_pattern branch performs the
 // reference-collapsing / cv handling.
-static NodePtr adjust_arg_for_param(const Node& arg,
-                                    NodePtr inferred,
-                                    const Node* param_type,
-                                    SymbolTable& st,
-                                    const Scope* scope) {
+//
+// #3114 — with `type_param_names` (the template's own parameters), a
+// FORWARDING reference `T&&` and an lvalue reference to a bare,
+// possibly cv-qualified parameter (`T&`, `const T&`) un-decay a string
+// literal too: the literal is an LVALUE of type `const charT[N]`
+// ([expr.prim.literal]/1, [lex.string]/6), so `T&&` deduces
+// `T = const charT (&)[N]`, `T&` deduces `T = const charT[N]` and
+// `const T&` deduces `T = charT[N]` ([temp.deduct.call]/3; a reference
+// P suppresses the decay, /2). The decayed `const charT*` deduced a
+// non-reference `T` for `T&&` and a `const charT*&` parameter, which no
+// literal binds, for `T&`; and un-decaying `T&` alone left `o12(T&)` /
+// `o12(const T&)` binding two different types, so the pair was decided
+// by the binding instead of by partial ordering (which takes
+// `const T&`). The caller reads the lvalue off the result
+// (`literal_is_array_lvalue`).
+static NodePtr adjust_arg_for_param(
+        const Node& arg, NodePtr inferred, const Node* param_type,
+        SymbolTable& st, const Scope* scope,
+        const std::unordered_set<std::string_view>* type_param_names = nullptr) {
     if (param_type && param_type->kind == NodeKind::ReferenceType) {
         if (NodePtr undecayed =
                 undecayed_string_literal_arg(arg, *param_type)) {
             return undecayed;
+        }
+        if (type_param_names && arg.kind == NodeKind::StringLit) {
+            std::vector<NodePtr> storage;
+            const Node* fwd = nullptr;
+            const ReferenceParamKind k = classify_reference_param(
+                *param_type, *type_param_names, storage, &fwd);
+            const Node* referent = param_type->children.empty()
+                ? nullptr : param_type->children[0].get();
+            while (referent && referent->kind == NodeKind::QualifiedType
+                   && (referent->keyword_id == KeywordId::Const
+                       || referent->keyword_id == KeywordId::Volatile)
+                   && !referent->children.empty()) {
+                referent = referent->children[0].get();
+            }
+            const bool bare_lvalue_ref =
+                k == ReferenceParamKind::LValue && referent
+                && deducible_parameter_name(*referent, *type_param_names);
+            if ((k == ReferenceParamKind::Forwarding && fwd)
+                || bare_lvalue_ref) {
+                return string_literal_array_type(arg);
+            }
         }
         return inferred;
     }
@@ -12053,6 +12095,15 @@ static NodePtr adjust_arg_for_param(const Node& arg,
         inferred = deep_copy(*q);
     }
     return inferred;
+}
+
+// #3114 — a string literal whose adjusted argument type is its own
+// ARRAY (`adjust_arg_for_param` un-decayed it for a reference P) is an
+// lvalue ([expr.prim.literal]/1). Decayed, it is the pointer prvalue the
+// array-to-pointer conversion yields, and the shape rule's answer stands.
+static bool literal_is_array_lvalue(const Node& arg, const Node* adjusted) {
+    return arg.kind == NodeKind::StringLit && adjusted
+        && adjusted->kind == NodeKind::ArrayType;
 }
 
 // c2-r2 — [expr.type] / [over.match.viable]: an expression of type
@@ -12745,12 +12796,15 @@ bool deduce_template_args(const Node& template_decl,
         NodePtr inferred = infer_operand_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
         if (arg_type_is_void(inferred.get())) return false;
-        const bool arg_is_lvalue =
+        bool arg_is_lvalue =
             arg_is_lvalue_for_deduction(*call_args.children[i], *inferred,
                                         st, scope);
         inferred = adjust_arg_for_param(
             *call_args.children[i], std::move(inferred), &param_type,
-            st, scope);
+            st, scope, &type_param_names);
+        if (literal_is_array_lvalue(*call_args.children[i], inferred.get())) {
+            arg_is_lvalue = true;
+        }
         const DerivedBaseCtx derived_ctx{
             derived_base_top_pattern(&param_type), &st, scope};
         DerivedBaseCtxScope derived_scope(&derived_ctx);
@@ -12888,16 +12942,21 @@ bool deduce_template_args(const Node& template_decl,
             NodePtr inferred = infer_operand_type(call_arg, st, scope);
             if (!inferred) return false;
             if (arg_type_is_void(inferred.get())) return false;
-            const bool elem_is_lvalue =
+            bool elem_is_lvalue =
                 arg_is_lvalue_for_deduction(call_arg, *inferred, st, scope);
             // `pd.children[0]` is the pack's written parameter type —
             // `Args...` / `Args&&...` / `const Args&...`. Its referent
             // is always the pack's template NameRef, never an array
-            // pattern, so the string-literal un-decay never fires here;
-            // the reference forms keep the arg type as-is and the bare
+            // pattern, so only #3114's un-decay fires here: `Args&&...`
+            // and `Args&...` see a string literal as the lvalue array it
+            // is; `const Args&...` keeps the arg type as-is and the bare
             // form takes the by-value adjustment, exactly as before.
             inferred = adjust_arg_for_param(call_arg, std::move(inferred),
-                                            pd.children[0].get(), st, scope);
+                                            pd.children[0].get(), st, scope,
+                                            &type_param_names);
+            if (literal_is_array_lvalue(call_arg, inferred.get())) {
+                elem_is_lvalue = true;
+            }
             if (pack_via_pointer) {
                 // Ts*&... deduces the pointee Ts, not the whole C*
                 // argument. Use the ordinary structural deduction for

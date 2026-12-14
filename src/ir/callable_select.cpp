@@ -539,9 +539,31 @@ static bool has_converting_ctor(const ::target::TargetInfo& ti, Class* cls,
         case TypeKind::Float:
         case TypeKind::Pointer:
             break;
+        case TypeKind::Array: {
+            // #3114 — [conv.array]: an array argument reaches the class
+            // through a converting constructor taking a pointer to its
+            // element (`string_view(const char*)` for a forwarded
+            // `const char (&)[N]`, `SV(const char*)` for `char buf[5]`).
+            // The arena interns, so such a parameter's type IS the
+            // decayed argument type; probe with it.
+            TypePtr decayed = nullptr;
+            for (Function* m : cls->methods) {
+                if (!m || !m->is_constructor || m->params.size() < 2
+                    || !m->params[1] || !m->params[1]->type) continue;
+                TypePtr p = m->params[1]->type;
+                if (p->kind == TypeKind::Reference) p = p->pointee;
+                if (p && p->kind == TypeKind::Pointer
+                    && p->pointee == probe->array.elem) {
+                    decayed = p;
+                    break;
+                }
+            }
+            if (!decayed) return false;
+            probe = decayed;
+            break;
+        }
         default:
-            // Array decay is handled by the caller's own type slot
-            // (`ctor_pick_arg_type`); everything else stays rejected.
+            // Everything else stays rejected.
             return false;
     }
     ++g_udc_probe_depth;
@@ -1534,6 +1556,37 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
     if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
     TypePtr at = arg_type;
     if (at && at->kind == TypeKind::Reference) at = at->pointee;
+    // #3114 — [conv.array]: an ARRAY argument (a string literal, which
+    // `ctor_pick_arg_type` reports as its array; a forwarded `const
+    // char (&)[N]`) meets a parameter that is not an array decayed to a
+    // pointer to its first element, and is scored exactly as that
+    // pointer would be. The arena interns, so a `Pointer(elem)`
+    // parameter IS the decayed type; any other parameter compares
+    // against a local pointer of the same pointee (nothing below keeps
+    // `at`). A class parameter keeps the array: `has_converting_ctor`
+    // decays it against the class's own constructors.
+    // An array argument handed over BARE is an lvalue (the
+    // `ctor_pick_arg_type` convention: an xvalue array arrives as a
+    // `Reference`), and an rvalue reference never binds an lvalue
+    // ([dcl.init.ref]/5.4.4): of `H(const char (&)[2])` and
+    // `H(const char (&&)[2])`, `H h("a");` takes the first.
+    if (arg_type && arg_type->kind == TypeKind::Array && pt
+        && pt->kind == TypeKind::Array && param_is_rvalue_ref(pv)) {
+        return -1;
+    }
+    Type decayed_arg;
+    bool array_pointer_conversion = false;
+    if (at && at->kind == TypeKind::Array && at->array.elem && pt
+        && pt->kind != TypeKind::Array && pt->kind != TypeKind::Struct) {
+        if (pt->kind == TypeKind::Pointer && pt->pointee == at->array.elem) {
+            at = pt;
+        } else {
+            decayed_arg.kind = TypeKind::Pointer;
+            decayed_arg.pointee = at->array.elem;
+            at = &decayed_arg;
+            array_pointer_conversion = pt->kind == TypeKind::Pointer;
+        }
+    }
     // #1314 — a `nullptr_t` parameter is decided by the SPELLING, ahead
     // of every IR-type comparison, because the carrier it lowers to
     // (`Pointer(Void)`) is also a real `void*`'s type. See
@@ -1568,6 +1621,34 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
             return 70;
         }
         // Any other arg type fails to bind to nullptr_t.
+        return -1;
+    }
+    // #3114 — the decayed array reaching a pointer to ANOTHER pointee
+    // (`const void*`, a base class) is a pointer conversion
+    // ([conv.ptr], Conversion rank), while the decay to a pointer to
+    // its own element is an Exact Match ([over.ics.scs]/3: array-to-
+    // pointer is an lvalue transformation). The pointer band below is
+    // one number for both, and the tie-breaker that orders two pointer
+    // parameters (`BindingVeto::standard_rank`) cannot rank an array
+    // glvalue such as the `static_cast<A&&>(a)` of a forwarded literal,
+    // so `VC(const void*)` and `VC(const char*)` tied and `new
+    // VC(static_cast<A&&>(a))` was "ambiguous" ([over.ics.rank]/4).
+    // One below the band: still viable, never level with the exact
+    // decay. (The decay and a reference to the array itself stay level:
+    // the lvalue transformation is not counted, /3.2.1.) Any other
+    // pointee is no conversion at all ([conv.ptr]/2-3: only to `void*`
+    // or to a base class): `SC(const signed char*)` is not a candidate
+    // for a `const char[3]`, and `SC(std::string)` is taken.
+    if (array_pointer_conversion) {
+        const TypePtr to = pt->pointee;
+        const TypePtr from = at->pointee;
+        if (to && to->kind == TypeKind::Void) return 59;
+        if (to && from && to->kind == TypeKind::Struct
+            && from->kind == TypeKind::Struct && to->class_def
+            && from->class_def
+            && class_has_base(from->class_def, to->class_def)) {
+            return 59;
+        }
         return -1;
     }
     // The param type didn't lower (carries the class instance's

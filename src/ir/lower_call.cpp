@@ -5930,6 +5930,19 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                     case TypeKind::Pointer:
                         probe_t = referent;
                         break;
+                    case TypeKind::Array:
+                        // #3114 — a glvalue of array type (a call
+                        // returning `const char (&)[4]`, the
+                        // `std::forward<T>(t)` of a forwarded string
+                        // literal) decays like a plain array operand
+                        // ([conv.array]), and `pass_arg` -> `to_rvalue`
+                        // emits that decay for the argument itself
+                        // (#1612's Reference-to-array arm) — the
+                        // follow-up the note below asked for.
+                        if (!referent->array.elem) return false;
+                        probe_t = module_->types.pointer_to(
+                            referent->array.elem);
+                        break;
                     default:
                         // A reference to an ARRAY is NOT decayed here
                         // (#1269 review, REJECT r1): decaying only the
@@ -6490,8 +6503,17 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
                                                 path, ambig)
                 && !ambig;
         }
+        // #3114 — a string literal (still the decayed `StringConst`
+        // pointer) at a reference-to-ARRAY parameter binds as the lvalue
+        // array it is (#1696, `string_literal_binds_as_array`, which
+        // `pass_arg`'s reference binding applies): the forwarding
+        // constructor template `template<class T> V(T&&)` deduces
+        // `T = const char (&)[6]` for `V x = "hello";`.
+        const bool literal_array_ref =
+            string_literal_binds_as_array(module_->target.info, arg.get(),
+                                          ctor_param_t);
         if (pp != probe_t && !function_conversion && !to_void_ptr
-            && !derived_to_base
+            && !derived_to_base && !literal_array_ref
             && !callable_select::ctor_param_takes_pointer_as_bool(pp)) {
             return false;
         }
