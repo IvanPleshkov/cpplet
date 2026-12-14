@@ -1,0 +1,42 @@
+// #3056: the for-range-initializer is an expr-or-braced-init-list
+// ([stmt.ranged]/1), so a braced functional cast of a class type
+// ([expr.type.conv]/1) is the range — `for (int x : V{1, 2, 3})` declared
+// nothing, the `V {…}` pair stayed raw.
+struct V {
+    int a[3];
+    const int* begin() const { return a; }
+    const int* end() const { return a + 3; }
+};
+template<class T> struct A3 {
+    T a[3];
+    const T* begin() const { return a; }
+    const T* end() const { return a + 3; }
+};
+struct P { int x, y; };
+struct PS {
+    P p[2];
+    const P* begin() const { return p; }
+    const P* end() const { return p + 2; }
+};
+int main() {
+    int t = 0;
+    for (int x : V{1, 2, 3}) t += x;
+    if (t != 6) return 50;
+    for (int x : A3<int>{1, 2, 3}) t += x;
+    if (t != 12) return 51;
+    for (int x : V{{1, 2, 3}}) t += x;
+    if (t != 18) return 52;
+    for (int x : (V{1, 2, 3})) t += x;
+    if (t != 24) return 53;
+    for (auto [a, b] : PS{{{1, 2}, {3, 4}}}) t += a * b;
+    if (t != 38) return 54;
+    bool c = true;
+    for (int x : c ? V{1, 1, 1} : V{2, 2, 2}) t += x;
+    if (t != 41) return 55;
+    int arr[2] = {1, 2};
+    for (int x : arr) t += x;
+    if (t != 44) return 56;
+    for (const auto& x : A3<V>{V{1, 0, 0}, V{2, 0, 0}, V{3, 0, 0}}) t += x.a[0];
+    if (t != 50) return 57;
+    return 42;
+}

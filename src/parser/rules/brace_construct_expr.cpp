@@ -275,6 +275,16 @@ public:
             // boundary): only a ternary pairs `?` with `:`. Without this
             // `c ? P{1,2} : P{3,4}` parses the else as a bare `P` and
             // strands `{3,4}` as a Block.
+            // #3056 — inside a paren group, the one other `:` is that
+            // of a range-based `for` header, whose for-range-
+            // initializer is an expr-or-braced-init-list
+            // ([stmt.ranged]/1): `for (int x : V{1, 2, 3})` builds the
+            // functional cast. None of the declaration colons above
+            // can sit directly in a paren group.
+            if (!ok_prev && is_punct(prev, PunctuatorId::Colon)
+                && p.kind == NodeKind::ParenGroup) {
+                ok_prev = true;
+            }
             if (!ok_prev && is_punct(prev, PunctuatorId::Colon)) {
                 for (std::size_t back = 2; ; ++back) {
                     const Node* x = peek(p, i, -static_cast<long>(back));
