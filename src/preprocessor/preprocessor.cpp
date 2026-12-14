@@ -1615,10 +1615,40 @@ PreprocessingToken Preprocessor::stringify(
     return token;
 }
 
+namespace {
+
+// [cpp.subst]/2, [cpp.concat]/2: an argument with no pp-tokens that is an
+// operand of `##` (and an inactive `__VA_OPT__`) is a PLACEMARKER. It
+// carries no spelling, so `paste` below yields the other operand, and the
+// placemarkers left after the paste pass are removed before the rescan.
+PreprocessingToken make_placemarker(SourceLocation location) {
+    PreprocessingToken token;
+    token.kind = PreprocessingTokenKind::Invalid;
+    token.location = location;
+    return token;
+}
+
+bool is_placemarker(const PreprocessingToken& token) {
+    return token.kind == PreprocessingTokenKind::Invalid
+        && token.lexeme.empty();
+}
+
+void erase_placemarkers(std::vector<PreprocessingToken>& tokens) {
+    tokens.erase(std::remove_if(tokens.begin(), tokens.end(), is_placemarker),
+                 tokens.end());
+}
+
+bool is_punct_token(const PreprocessingToken& token, std::string_view spelling) {
+    return token.kind == PreprocessingTokenKind::Punctuator
+        && token.lexeme == spelling;
+}
+
+}  // namespace
+
 PreprocessingToken Preprocessor::paste(const PreprocessingToken& left,
                                        const PreprocessingToken& right) {
-    // Treat an empty operand as a placemarker: pasting with it yields the
-    // other operand unchanged.
+    // An empty operand is a placemarker: pasting with it yields the other
+    // operand unchanged ([cpp.concat]/2).
     if (left.lexeme.empty()) return right;
     if (right.lexeme.empty()) return left;
 
@@ -2043,10 +2073,120 @@ void Preprocessor::expand_at_to_pp(
             return va_opt_nonempty;
         };
 
+    // Pass 1: substitute parameters into a replacement list, handling
+    // `# param` for stringification along the way. A lambda, because a
+    // `# __VA_OPT__(content)` runs it on the content alone (pre-pass
+    // below). An argument with no pp-tokens that is an operand of `##`
+    // becomes a placemarker ([cpp.subst]/2), which the paste pass turns
+    // into its other operand: `x ## y ## z` with `y` empty is `x ## z`
+    // (#3078 — dropping both `##` left `6 7` for `t(6,,7)`).
+    const auto substitute = [&](const std::vector<PreprocessingToken>& body) {
+        std::vector<PreprocessingToken> substituted;
+        for (std::size_t i = 0; i < body.size(); ++i) {
+            const PreprocessingToken& bt = body[i];
+
+            // `# <param>` or `# __VA_ARGS__` -> stringified literal.
+            if (is_punct_token(bt, "#") && i + 1 < body.size()
+                && body[i + 1].kind == PreprocessingTokenKind::Identifier) {
+                const std::string_view target = body[i + 1].lexeme;
+                if (definition.is_variadic && target == "__VA_ARGS__") {
+                    substituted.push_back(
+                        stringify(va_args_raw, bt.location));
+                    ++i;
+                    continue;
+                }
+                const std::size_t idx = find_parameter_index(target);
+                if (idx < definition.parameters.size()) {
+                    substituted.push_back(
+                        stringify(raw_args[idx], bt.location));
+                    ++i;
+                    continue;
+                }
+            }
+
+            if (bt.kind == PreprocessingTokenKind::Identifier) {
+                // Common handling for parameters AND __VA_ARGS__.
+                const bool is_va_args = definition.is_variadic
+                                        && bt.lexeme == "__VA_ARGS__";
+                const std::size_t idx = is_va_args
+                    ? definition.parameters.size()
+                    : find_parameter_index(bt.lexeme);
+                const bool matched =
+                    is_va_args || idx < definition.parameters.size();
+                if (matched) {
+                    const bool adj_paste_left =
+                        i > 0 && is_punct_token(body[i - 1], "##");
+                    const bool adj_paste_right = i + 1 < body.size()
+                        && is_punct_token(body[i + 1], "##");
+                    // [cpp.subst]/1, per occurrence: an operand of `##` is
+                    // the raw argument, a plain occurrence the expanded one.
+                    const bool raw_occurrence =
+                        adj_paste_left || adj_paste_right;
+                    const std::vector<PreprocessingToken>* source = nullptr;
+                    if (is_va_args) {
+                        source = raw_occurrence ? &va_args_raw
+                                                : &expanded_va_args();
+                    } else {
+                        source = raw_occurrence ? &raw_args[idx]
+                                                : &expanded_arg(idx);
+                    }
+                    // The GNU `, ## __VA_ARGS__` extension: the `##` between a
+                    // comma and `__VA_ARGS__` never pastes. When the variable
+                    // arguments are ABSENT (`DBG(fmt)`, or `()` for a macro
+                    // with no named parameter) the comma goes too; an empty
+                    // but present one (`DBG(fmt,)`) keeps it, as in GCC and
+                    // Clang. Any other left operand pastes normally (#3078:
+                    // `a ## __VA_ARGS__` is `v2` for `CAT(v, 2)` and `v` for
+                    // `CAT(v)`).
+                    const bool gnu_comma = is_va_args && adj_paste_left
+                        && substituted.size() >= 2
+                        && is_punct_token(substituted.back(), "##")
+                        && is_punct_token(substituted[substituted.size() - 2],
+                                          ",");
+                    if (gnu_comma) {
+                        substituted.pop_back();
+                        if (raw_args.size() <= named_count) {
+                            substituted.pop_back();
+                            if (adj_paste_right) {
+                                substituted.push_back(
+                                    make_placemarker(bt.location));
+                            }
+                            continue;
+                        }
+                    }
+                    if (source->empty()) {
+                        if (raw_occurrence) {
+                            substituted.push_back(
+                                make_placemarker(bt.location));
+                        }
+                        continue;
+                    }
+                    // The substitution sits where the parameter was: its
+                    // first token takes the parameter's spacing, which a
+                    // `#` over it spells (`# __VA_OPT__(y __VA_ARGS__)`
+                    // is `"y 1"`, not `"y1"`).
+                    const std::size_t first = substituted.size();
+                    substituted.insert(substituted.end(),
+                                       source->begin(), source->end());
+                    substituted[first].has_leading_space =
+                        bt.has_leading_space;
+                    continue;
+                }
+            }
+
+            substituted.push_back(bt);
+        }
+        return substituted;
+    };
+
     // Pre-pass: resolve `__VA_OPT__(content)`. The construct is replaced by
     // `content` when the expanded variadic arguments hold at least one
-    // pp-token (`va_opt_active` above), and by nothing otherwise. The inner content still goes through the
-    // normal parameter substitution that follows.
+    // pp-token (`va_opt_active` above), and by a placemarker otherwise
+    // ([cpp.subst]/3: `a ## __VA_OPT__(b)` with no variable arguments is
+    // `a`). The inner content still goes through the normal parameter
+    // substitution that follows. `# __VA_OPT__(content)` stringizes the
+    // content's substitution, placemarkers removed ([cpp.stringize]/2;
+    // `""` when inactive).
     std::vector<PreprocessingToken> rewritten_body;
     {
         const auto& body_in = definition.replacement;
@@ -2082,10 +2222,28 @@ void Preprocessor::expand_at_to_pp(
                                        body_in.begin() + i, body_in.end());
                 break;
             }
-            if (va_opt_active(body_in, i)) {
+            const bool active = va_opt_active(body_in, i);
+            if (!rewritten_body.empty()
+                && is_punct_token(rewritten_body.back(), "#")) {
+                rewritten_body.pop_back();
+                std::vector<PreprocessingToken> spelled;
+                if (active) {
+                    std::vector<PreprocessingToken> content(
+                        body_in.begin() + i + 2, body_in.begin() + j);
+                    for (auto& token : content) {
+                        token.location = trigger.location;
+                    }
+                    spelled = apply_pastes(substitute(content));
+                    erase_placemarkers(spelled);
+                }
+                rewritten_body.push_back(
+                    stringify(spelled, trigger.location));
+            } else if (active) {
                 rewritten_body.insert(rewritten_body.end(),
                                        body_in.begin() + i + 2,
                                        body_in.begin() + j);
+            } else {
+                rewritten_body.push_back(make_placemarker(trigger.location));
             }
             i = j + 1;
         }
@@ -2095,104 +2253,11 @@ void Preprocessor::expand_at_to_pp(
     // substitution below retains the locations of the caller's arguments.
     for (auto& token : rewritten_body) token.location = trigger.location;
 
-    // Pass 1: substitute parameters into the body, handling `# param` for
-    // stringification along the way. An empty argument adjacent to `##`
-    // collapses the `##` (placemarker-equivalent behaviour for our subset).
-    std::vector<PreprocessingToken> substituted;
-    const auto& body = rewritten_body;
-    for (std::size_t i = 0; i < body.size(); ++i) {
-        const PreprocessingToken& bt = body[i];
-
-        // `# <param>` or `# __VA_ARGS__` -> stringified literal.
-        if (bt.kind == PreprocessingTokenKind::Punctuator && bt.lexeme == "#"
-            && i + 1 < body.size()
-            && body[i + 1].kind == PreprocessingTokenKind::Identifier) {
-            const std::string_view target = body[i + 1].lexeme;
-            if (definition.is_variadic && target == "__VA_ARGS__") {
-                substituted.push_back(stringify(va_args_raw, bt.location));
-                ++i;
-                continue;
-            }
-            const std::size_t idx = find_parameter_index(target);
-            if (idx < definition.parameters.size()) {
-                substituted.push_back(stringify(raw_args[idx], bt.location));
-                ++i;
-                continue;
-            }
-        }
-
-        if (bt.kind == PreprocessingTokenKind::Identifier) {
-            // Common handling for parameters AND __VA_ARGS__.
-            const bool is_va_args = definition.is_variadic
-                                    && bt.lexeme == "__VA_ARGS__";
-            const std::size_t idx = is_va_args
-                ? definition.parameters.size()
-                : find_parameter_index(bt.lexeme);
-            const bool matched =
-                is_va_args || idx < definition.parameters.size();
-            if (matched) {
-                const bool adj_paste_left =
-                    (i > 0
-                     && body[i - 1].kind == PreprocessingTokenKind::Punctuator
-                     && body[i - 1].lexeme == "##");
-                const bool adj_paste_right =
-                    (i + 1 < body.size()
-                     && body[i + 1].kind == PreprocessingTokenKind::Punctuator
-                     && body[i + 1].lexeme == "##");
-                // [cpp.subst]/1, per occurrence: an operand of `##` is
-                // the raw argument, a plain occurrence the expanded one.
-                const bool raw_occurrence = adj_paste_left || adj_paste_right;
-                const std::vector<PreprocessingToken>* source = nullptr;
-                if (is_va_args) {
-                    source = raw_occurrence ? &va_args_raw
-                                            : &expanded_va_args();
-                } else {
-                    source = raw_occurrence ? &raw_args[idx]
-                                            : &expanded_arg(idx);
-                }
-                if (source->empty()) {
-                    if (adj_paste_left && !substituted.empty()
-                        && substituted.back().kind
-                               == PreprocessingTokenKind::Punctuator
-                        && substituted.back().lexeme == "##") {
-                        substituted.pop_back();
-                        // GCC `, ##__VA_ARGS__` extension: when an empty
-                        // __VA_ARGS__ follows `## `, also drop the token
-                        // preceding the `##` (typically a stray comma).
-                        // This matches what pre-C++20 code expects and is
-                        // the same effect C++20 `__VA_OPT__(,) __VA_ARGS__`
-                        // produces.
-                        if (is_va_args && !substituted.empty()) {
-                            substituted.pop_back();
-                        }
-                    }
-                    if (adj_paste_right) {
-                        ++i;
-                    }
-                    continue;
-                }
-                // GCC extension (continued): when `## __VA_ARGS__` is
-                // non-empty, suppress the paste rather than letting it
-                // produce an ill-formed token like `,x`. The `,` (or any
-                // leading punctuation) is preserved as-is.
-                if (is_va_args && adj_paste_left && !substituted.empty()
-                    && substituted.back().kind
-                           == PreprocessingTokenKind::Punctuator
-                    && substituted.back().lexeme == "##") {
-                    substituted.pop_back();
-                }
-                substituted.insert(substituted.end(),
-                                   source->begin(), source->end());
-                continue;
-            }
-        }
-
-        substituted.push_back(bt);
-    }
-
-    // Pass 2: process `##` pastes, chaining left-associatively.
-    const std::vector<PreprocessingToken> pasted_result =
-        apply_pastes(substituted);
+    // Pass 2: process `##` pastes, chaining left-associatively, then drop
+    // the placemarkers no paste consumed ([cpp.concat]/3).
+    std::vector<PreprocessingToken> pasted_result =
+        apply_pastes(substitute(rewritten_body));
+    erase_placemarkers(pasted_result);
 
     // Rescan with the macro's name in the hide set.
     const std::size_t out_base = out.size();

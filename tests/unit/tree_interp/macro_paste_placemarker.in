@@ -1,0 +1,84 @@
+// #3078: an empty argument that is an operand of `##` is a placemarker
+// ([cpp.subst]/2, [cpp.concat]/2-3), so `x ## y ## z` with `y` empty
+// pastes `x` and `z`; `__VA_ARGS__` is an operand like any other
+// parameter; an inactive `__VA_OPT__` is a placemarker too ([cpp.subst]/3)
+// and `# __VA_OPT__(...)` stringizes its content. The GNU
+// `, ## __VA_ARGS__` comma is dropped only when the variable arguments
+// are absent. Every expectation is clang++ / g++ -std=c++23.
+#define t(x, y, z) x ## y ## z
+#define CAT(a, ...) a ## __VA_ARGS__
+#define PASTE_L(a, ...) a ## __VA_OPT__(b)
+#define SV(...) #__VA_OPT__(x y)
+#define H2(X, Y, ...) __VA_OPT__(X ## Y,) __VA_ARGS__
+#define H3(X, ...) #__VA_OPT__(X##X X##X)
+#define H4(X, ...) __VA_OPT__(a X ## X) ## b
+#define S(X, ...) #__VA_OPT__(X)
+#define S3(...) # __VA_OPT__( x  y __VA_ARGS__ )
+#define K(x, ...) __VA_OPT__(x ## x) ## __VA_ARGS__
+#define CM(f, ...) f(1 , ## __VA_ARGS__)
+#define CM2(...) cnt(1 , ## __VA_ARGS__)
+#define STR(s) #s
+#define XSTR(s) STR(s)
+#define W(x) XSTR(a x)
+#define W3(x, y) XSTR(x+y)
+#define EMPTY
+#define FIVE 5
+
+constexpr bool same(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+int cnt(int) { return 1; }
+int cnt(int, int) { return 2; }
+int cnt(int, int, int) { return 3; }
+
+int main() {
+    int a[] = { t(6,,7) };
+    if (a[0] != 67) return 50;
+    int s[] = { t(1,2,3), t(,4,5), t(8,9,), t(10,,), t(,11,), t(,,12) t(,,) };
+    if (s[0] != 123 || s[1] != 45 || s[2] != 89) return 51;
+    if (s[3] != 10 || s[4] != 11 || s[5] != 12) return 52;
+    if (sizeof(s) != 6 * sizeof(int)) return 53;
+
+    int v2 = 20, v = 22, v23 = 23;
+    if (CAT(v, 2) != 20) return 54;
+    if (CAT(v) != 22) return 55;
+    if (CAT(v,) != 22) return 56;
+    if (CAT(v2, 3) != 23) return 57;
+    if (v23 != 23) return 58;
+
+    int ab = 9;
+    if (PASTE_L(a, EMPTY)[0] != 67) return 59;
+    if (PASTE_L(a)[0] != 67) return 60;
+    if (PASTE_L(a, 1) != 9) return 61;
+
+    if (!same(SV(), "")) return 62;
+    if (!same(SV(1), "x y")) return 63;
+    if (!same(H3(, 0), "")) return 64;
+    if (!same(XSTR(H4(, 1)), "a b")) return 65;
+    int H2s[] = { H2(a, b, 7, 8) };
+    if (H2s[0] != 9 || H2s[1] != 7 || H2s[2] != 8) return 66;
+    if (!same(S(FIVE, 1), "5")) return 67;
+    if (!same(S(FIVE), "")) return 68;
+    if (!same(S3(1 2), "x y 1 2")) return 69;
+    if (!same(S3(FIVE), "x y 5")) return 70;
+
+    int aa = 1, aab = 2, aaFIVE = 3;
+    if (!same(XSTR(x K(a) y), "x y")) return 71;
+    if (K(a, b) != 2) return 72;
+    if (K(a, FIVE) != 3) return 73;
+    (void)aa;
+
+    if (CM(cnt) != 1) return 74;
+    if (CM(cnt, 2) != 2) return 75;
+    if (CM(cnt, 2, 3) != 3) return 76;
+    if (CM2() != 1) return 77;
+    if (CM2(2) != 2) return 78;
+    if (!same(XSTR(CM(f,)), "f(1 ,)")) return 79;
+    if (!same(XSTR(CM(f)), "f(1)")) return 80;
+
+    if (!same(W(1), "a 1")) return 81;
+    if (!same(W3(p, q), "p+q")) return 82;
+    return 42;
+}
