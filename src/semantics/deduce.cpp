@@ -6961,6 +6961,25 @@ NodePtr infer_type(const Node& expr,
                 if (NodePtr ret = infer_type(member_call, st, scope, registry)) {
                     return ret;
                 }
+                // #3116 — a LONE member template `operator()`
+                // (`template<class A> int& operator()(A&&) const`, the
+                // shape of `std::reference_wrapper`'s) is no candidate
+                // of the arm's guess (it takes concrete members only)
+                // and fewer than two are not ranked, so the call had no
+                // type wherever no pin answered it — a class-scope alias
+                // (`invoke_result`'s `type`) kept the `decltype` as
+                // written and its key named a different type. Ask again
+                // as the synthesised operator member call
+                // (`t_operator_member_call`), which ranks a lone member
+                // too — deducing the template's arguments — and answers
+                // nothing for a non-viable set.
+                {
+                    const Node* saved_op_call = t_operator_member_call;
+                    t_operator_member_call = member_call.children[1].get();
+                    NodePtr ret = infer_type(member_call, st, scope, registry);
+                    t_operator_member_call = saved_op_call;
+                    if (ret) return ret;
+                }
             }
             // Built-in subscript: `arr[i]` / `ptr[i]` yields the
             // element type of the array / pointer's pointee. Used by

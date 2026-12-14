@@ -1,0 +1,39 @@
+// #3116 — [expr.call]/14, [dcl.type.decltype]/1.5: the type of an object
+// call is the return type of the selected `operator()`, a member function
+// TEMPLATE included. In an unevaluated operand nothing pins the call, and
+// a LONE member template was neither the guessed candidate (concrete
+// members only) nor ranked (fewer than two), so a class-scope alias such
+// as `invoke_result`'s kept the `decltype` as written and its key named
+// another type.
+template <class T> T&& declv();
+struct N1 { template <class A> int& operator()(A&&) const; };
+struct N2 { template <class A> int& operator()(A) const; };
+struct N3 { template <class A> int& operator()(A&&); };
+struct NT { int& operator()(int) const; };
+struct NW { template <class... A> int& operator()(A&&...) const; };
+struct ND { template <class A> A operator()(A) const; };
+struct NP { template <class A> int& operator()(A*) const; };
+template <class X, class Y> struct Same { static constexpr bool v = false; };
+template <class X> struct Same<X, X> { static constexpr bool v = true; };
+template <class F, class A> struct IR1 { using type = decltype(declv<F>()(declv<A>())); };
+template <class F, class... A> struct IR { using type = decltype(declv<F>()(declv<A>()...)); };
+template <class F> struct IRL { using type = decltype(declv<F>()(1)); };
+struct IRX { using type = decltype(declv<N1>()(declv<int>())); };
+template <class F, class A, class = decltype(declv<F>()(declv<A>()))>
+constexpr int callable(int) { return 1; }
+template <class F, class A> constexpr int callable(long) { return 2; }
+int main() {
+  using T0 = decltype(declv<N1>()(declv<int>()));
+  if (!Same<T0, int&>::v) return 50;
+  if (!Same<IR1<NT, int>::type, int&>::v) return 51;
+  if (!Same<IR1<N1, int>::type, int&>::v) return 52;
+  if (!Same<IR1<N2, int>::type, int&>::v) return 53;
+  if (!Same<IR1<N3, int>::type, int&>::v) return 54;
+  if (!Same<IRX::type, int&>::v) return 55;
+  if (!Same<IRL<N1>::type, int&>::v) return 56;
+  if (!Same<IR<NW, int*, int>::type, int&>::v) return 57;
+  if (!Same<IR1<ND, long>::type, long>::v) return 58;
+  if (!Same<IR1<NP, int*>::type, int&>::v) return 59;
+  if (callable<NP, int*>(0) != 1) return 60;
+  return 42;
+}
