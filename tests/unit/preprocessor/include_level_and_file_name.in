@@ -1,0 +1,10 @@
+// #3064: the GCC / Clang extensions `__INCLUDE_LEVEL__` (the #include
+// depth), `__FILE_NAME__` (the last component of `__FILE__`) and
+// `__BASE_FILE__` (the primary source file, as GCC: `#line` does not
+// change it). Token-identical to `g++ -std=c++23 -E`.
+#include "include_level_and_file_name_inc/outer.h"
+#if defined(__INCLUDE_LEVEL__) && defined(__FILE_NAME__) && defined(__BASE_FILE__) && __INCLUDE_LEVEL__ == 0
+main __INCLUDE_LEVEL__ __FILE_NAME__ __BASE_FILE__
+#endif
+#line 100 "dir/other.cpp"
+moved __FILE_NAME__ __BASE_FILE__ __FILE__

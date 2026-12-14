@@ -71,9 +71,10 @@ public:
     // `--dump-predefined-macros` (#2300): every object-like and
     // function-like macro currently defined, one `#define NAME BODY` line
     // each, sorted by name — `-dM -E` on an empty input, the oracle's
-    // format. Call it before `run()` for the predefined set. The five
-    // dynamic built-ins (`__FILE__`, `__LINE__`, `__DATE__`, `__TIME__`,
-    // `__COUNTER__`) are left out, as the oracles leave them out.
+    // format. Call it before `run()` for the predefined set. The dynamic
+    // built-ins (`__FILE__`, `__LINE__`, `__DATE__`, `__TIME__`,
+    // `__COUNTER__`, `__FILE_NAME__`, `__BASE_FILE__`,
+    // `__INCLUDE_LEVEL__`) are left out, as the oracles leave them out.
     void print_macro_definitions(std::ostream& out) const;
 
 private:

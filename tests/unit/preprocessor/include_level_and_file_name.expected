@@ -1,0 +1,16 @@
+Identifier "outer" 1:1
+PreprocessingNumber "1" 1:7
+StringLiteral "\"outer.h\"" 1:25
+StringLiteral "\"tests/unit/preprocessor/include_level_and_file_name.in\"" 1:39
+Identifier "inner" 1:1
+PreprocessingNumber "2" 1:7
+StringLiteral "\"inner.h\"" 1:25
+Identifier "main" 7:1
+PreprocessingNumber "0" 7:6
+StringLiteral "\"include_level_and_file_name.in\"" 7:24
+StringLiteral "\"tests/unit/preprocessor/include_level_and_file_name.in\"" 7:38
+Identifier "moved" 10:1
+StringLiteral "\"other.cpp\"" 10:7
+StringLiteral "\"tests/unit/preprocessor/include_level_and_file_name.in\"" 10:21
+StringLiteral "\"dir/other.cpp\"" 10:35
+EndOfFile "" 11:1

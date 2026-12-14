@@ -93,7 +93,9 @@ void Preprocessor::print_macro_definitions(std::ostream& out) const {
     for (const auto& entry : macros_) {
         const std::string_view name = entry.first;
         if (name == "__FILE__" || name == "__LINE__" || name == "__DATE__"
-            || name == "__TIME__" || name == "__COUNTER__")
+            || name == "__TIME__" || name == "__COUNTER__"
+            || name == "__FILE_NAME__" || name == "__BASE_FILE__"
+            || name == "__INCLUDE_LEVEL__")
             continue;
         const MacroDefinition& def = entry.second;
         std::string line = "#define ";
@@ -197,13 +199,17 @@ void Preprocessor::init_predefined_macros(const target::Target& target) {
             PreprocessingTokenKind::StringLiteral);
     }
 
-    // __LINE__, __FILE__ and __COUNTER__ are emitted directly by
-    // `expand_at_to_pp` so they pick up the *use-site* location (or, for
-    // __COUNTER__, the use-site ORDER). Insert empty MacroDefinitions here
-    // just so `defined(__LINE__)` / `#ifdef __COUNTER__` report true.
+    // __LINE__, __FILE__, __COUNTER__ and the #3064 extensions are
+    // emitted directly by `expand_at_to_pp` so they pick up the *use-site*
+    // location (or, for __COUNTER__, the use-site ORDER). Insert empty
+    // MacroDefinitions here just so `defined(__LINE__)` / `#ifdef
+    // __COUNTER__` report true.
     macros_[stable("__LINE__")] = MacroDefinition{};
     macros_[stable("__FILE__")] = MacroDefinition{};
     macros_[stable("__COUNTER__")] = MacroDefinition{};
+    macros_[stable("__FILE_NAME__")] = MacroDefinition{};
+    macros_[stable("__BASE_FILE__")] = MacroDefinition{};
+    macros_[stable("__INCLUDE_LEVEL__")] = MacroDefinition{};
 }
 
 Preprocessor::Source& Preprocessor::top() {
@@ -1824,10 +1830,26 @@ void Preprocessor::expand_at_to_pp(
         ++position;
         return;
     }
-    if (trigger.lexeme == "__FILE__") {
-        const std::string_view name = top().file_override.empty()
+    // #3064 — beside `__FILE__`, the GCC / Clang extensions
+    // `__FILE_NAME__` (its last path component), `__BASE_FILE__` (the
+    // primary source file, whatever `#line` says) and `__INCLUDE_LEVEL__`
+    // (the `#include` depth, 0 in the primary file). The last two depend
+    // on where the header that names them is included from, so, like
+    // `__COUNTER__`, they make a header span unreplayable from the L0
+    // header cache.
+    const bool file_macro = trigger.lexeme == "__FILE__"
+        || trigger.lexeme == "__FILE_NAME__";
+    if (file_macro || trigger.lexeme == "__BASE_FILE__") {
+        std::string_view name = top().file_override.empty()
             ? std::string_view(top().path)
             : top().file_override;
+        if (trigger.lexeme == "__FILE_NAME__") {
+            const std::size_t slash = name.rfind('/');
+            if (slash != std::string_view::npos) name.remove_prefix(slash + 1);
+        } else if (!file_macro) {
+            name = all_sources_[active_stack_.front()].path;
+            poison_record_frames();
+        }
         std::string lit = "\"";
         for (char c : name) {
             if (c == '\\' || c == '"') lit += '\\';
@@ -1839,6 +1861,17 @@ void Preprocessor::expand_at_to_pp(
         replacement.kind = PreprocessingTokenKind::StringLiteral;
         replacement.lexeme = synthetic_lexeme_storage_.back();
         out.push_back(replacement);
+        ++position;
+        return;
+    }
+    if (trigger.lexeme == "__INCLUDE_LEVEL__") {
+        synthetic_lexeme_storage_.emplace_back(
+            std::to_string(active_stack_.size() - 1));
+        PreprocessingToken replacement = trigger;
+        replacement.kind = PreprocessingTokenKind::PreprocessingNumber;
+        replacement.lexeme = synthetic_lexeme_storage_.back();
+        out.push_back(replacement);
+        poison_record_frames();
         ++position;
         return;
     }

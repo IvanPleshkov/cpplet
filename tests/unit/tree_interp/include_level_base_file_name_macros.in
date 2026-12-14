@@ -1,0 +1,29 @@
+// #3064: `__INCLUDE_LEVEL__`, `__BASE_FILE__` and `__FILE_NAME__` (GCC /
+// Clang extensions) are defined: 0 in the primary file, the primary
+// file's name, and the last path component of `__FILE__`.
+constexpr bool same(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+constexpr const char* last_component(const char* p) {
+    const char* r = p;
+    for (; *p; ++p) if (*p == '/') r = p + 1;
+    return r;
+}
+int main() {
+    int lvl = __INCLUDE_LEVEL__;
+    const char* b = __BASE_FILE__;
+    const char* n = __FILE_NAME__;
+    if (lvl != 0) return 50;
+    if (!b[0] || !n[0]) return 51;
+    if (!same(b, __FILE__)) return 52;
+    if (!same(n, last_component(__FILE__))) return 53;
+    if (!same(n, "include_level_base_file_name_macros.in")) return 54;
+#if !defined(__INCLUDE_LEVEL__) || !defined(__BASE_FILE__) || !defined(__FILE_NAME__)
+    return 55;
+#endif
+#if __INCLUDE_LEVEL__ != 0
+    return 56;
+#endif
+    return 42;
+}
