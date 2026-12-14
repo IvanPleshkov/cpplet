@@ -1,0 +1,44 @@
+// #3106 — `I<carr[1]>` outside a paren: the parser takes the array type-id
+// reading after a template name's `<` (a partial-specialisation head
+// `W<T[N]>` needs it), but a name that denotes a VARIABLE cannot be a
+// type-specifier, so the argument is the subscript expression. A class
+// static and a default member initializer read the primary's value
+// silently; at block scope the program trapped. Types keep the array
+// reading: `W<S[3]>`, `W<N::Tp[2]>`, `W<T[3]>`, `W<int[2][3]>`.
+template <int N> struct I { static constexpr int v = N; };
+template <class T> struct W { static constexpr int v = 1; };
+template <class T, int K> struct W<T[K]> { static constexpr int v = 100 + K; };
+namespace N { struct Tp {}; constexpr int na[2] = {20, 21}; }
+struct S { int s; };
+constexpr int carr[3] = {4, 5, 6};
+constexpr int m2[2][3] = {{1, 2, 3}, {4, 5, 6}};
+struct C {
+  static constexpr int k = I<carr[0]>::v;
+  int x = I<carr[2]>::v;
+  using A = W<S[3]>;
+  static constexpr int q = I<N::na[1]>::v;
+  static constexpr int r = I<m2[1][2]>::v;
+};
+template <class T> int tt() { return W<T[3]>::v + I<carr[1]>::v; }
+template <class T> struct D { static constexpr int k = I<carr[2]>::v + W<T[2]>::v; };
+int main() {
+  C c;
+  if (C::k != 4) return 50;
+  if (c.x != 6) return 51;
+  if (C::q != 21) return 52;
+  if (C::A::v != 103) return 53;
+  int x = I<carr[2]>::v;
+  if (x != 6) return 54;
+  I<carr[1]> w;
+  if (w.v != 5) return 55;
+  constexpr int loc[2] = {7, 8};
+  if (I<loc[1]>::v != 8) return 56;
+  if (W<N::Tp[2]>::v != 102) return 57;
+  if (W<S[4]>::v != 104) return 58;
+  if (W<int[2][3]>::v != 102) return 59;
+  if (tt<int>() != 108) return 60;
+  if (D<char>::k != 108) return 61;
+  if (C::r != 6) return 62;
+  if (I<m2[0][1]>::v != 2) return 63;
+  return 42;
+}

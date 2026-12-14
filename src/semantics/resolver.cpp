@@ -417,6 +417,53 @@ bool try_array_type_template_arg(Node& arg, Scope* current,
     return true;
 }
 
+// #3106 — the converse of #1578: a template argument the parser folded
+// as an ARRAY type-id whose element NAMES AN OBJECT is the subscript
+// expression. Outside a paren array-type takes the type reading after a
+// template name's `<` (`prev_is_template_lt`, the partial-spec head
+// `Foo<T[N]>`), so `I<carr[1]>::v` in a class body, a default member
+// initializer or a block became `I<ArrayType(carr, 1)>`: the instance
+// was keyed on a non-type (`C::k` read the primary's value silently, a
+// block-scope `int x = I<carr[2]>::v;` trapped). A name every candidate
+// of whose ordinary lookup is a VARIABLE cannot be a type-specifier, so
+// there is no [temp.arg]/3 ambiguity to resolve toward the type: the
+// chain is rewritten IN PLACE to the `SubscriptExpr` chain, bounds
+// reversed end-for-end as in #1578. An empty bound (`a[]`, no
+// subscript), a type, a template parameter or a name lookup cannot pin
+// keeps the array type.
+bool try_subscript_template_arg(Node& arg, Scope* current,
+                                const SymbolTable& st) {
+    if (arg.kind != NodeKind::ArrayType) return false;
+    std::vector<Node*> layers;   // outermost (first bracket) first
+    Node* base = &arg;
+    while (base && base->kind == NodeKind::ArrayType) {
+        if (base->children.size() != 2 || !base->children[0]
+            || !base->children[1]) return false;
+        layers.push_back(base);
+        base = base->children[0].get();
+    }
+    if (!base || (base->kind != NodeKind::NameRef
+                  && base->kind != NodeKind::QualifiedName)) return false;
+    auto path = path_of(*base);
+    if (path.empty()) return false;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = base->tu_index;
+    apply_global_qualifier(st, *base, req);
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return false;
+    for (const Declaration* d : res.candidates) {
+        if (!d || d->kind != DeclKind::Variable) return false;
+    }
+    for (std::size_t lo = 0, hi = layers.size() - 1; lo < hi; ++lo, --hi) {
+        std::swap(layers[lo]->children[1], layers[hi]->children[1]);
+    }
+    for (Node* layer : layers) layer->kind = NodeKind::SubscriptExpr;
+    return true;
+}
+
 // ---- #2055 — re-associating a relational `template-id-ambig` collapse.
 //
 // `template-id-ambig` folds `nm < arg > ( tail )` into ONE node in the
@@ -873,6 +920,7 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
         for (auto& c : node.children) {
             if (c) try_functype_template_arg(*c, here, st);
             if (c) try_array_type_template_arg(*c, here, st);
+            if (c) try_subscript_template_arg(*c, here, st);
         }
     }
 

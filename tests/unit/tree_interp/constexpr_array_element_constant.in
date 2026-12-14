@@ -1,0 +1,53 @@
+// #3106 — an element of a constexpr array is a core constant expression
+// ([expr.const]/5, [expr.sub]/1): a non-type template argument, an array
+// bound and an enumerator value may read it. A specialisation keyed on one
+// used to be skipped silently (the primary ran).
+template <int N> struct Q { static int f() { return 0; } };
+constexpr int k = 5;
+constexpr int arr[3] = {4, 5, 6};
+template <> struct Q<k> { static int f() { return 77; } };
+template <> struct Q<(arr[2])> { static int f() { return 66; } };
+template <int A, int B> struct P { static int f() { return 0; } };
+template <int B> struct P<(arr[0]), B> { static int f() { return B; } };
+template <int N> int g() { return N; }
+struct Pt { int x, y; };
+constexpr Pt pts[2] = {{1, 2}, {3, 4}};
+constexpr int m2[2][3] = {{1, 2, 3}, {4, 5, 6}};
+struct H { int a[3]; };
+constexpr H h = {{7, 8, 9}};
+constexpr int unbounded[] = {10, 11, 12};
+constexpr int tail[5] = {1, 2};
+constexpr int tail2[2][3] = {{1}, {4, 5, 6}};
+template <int N> struct Val { static constexpr int value = N; };
+int amb() { constexpr int L[2] = {1, 2}; return (Val<L[1]>::value) + (3); }
+template <class U> struct Id { static constexpr int value = 0; };
+template <class U, int N> struct Id<U[N]> { static constexpr int value = N; };
+template <class U> int amb2() {
+  constexpr int L[2] = {1, 2};
+  return (Val<L[1]>::value) + (Id<U[3]>::value);
+}
+int main() {
+  if (Q<5>::f() != 77) return 50;
+  if (Q<6>::f() != 66) return 51;
+  if (Q<4>::f() != 0) return 52;
+  if (P<4, 9>::f() != 9) return 53;
+  if (P<5, 9>::f() != 0) return 54;
+  if (g<(arr[0])>() != 4) return 55;
+  int buf[arr[1]];
+  if (sizeof(buf) != 5 * sizeof(int)) return 56;
+  enum { K = arr[2] };
+  if (K != 6) return 57;
+  if (g<(pts[1].y)>() != 4) return 58;
+  if (g<(m2[1][2])>() != 6) return 59;
+  if (g<(h.a[1])>() != 8) return 60;
+  if (g<(arr[arr[0] - 3])>() != 5) return 61;
+  if (g<(arr[true])>() != 5) return 62;
+  if (g<(unbounded[2])>() != 12) return 63;
+  if (amb() != 5) return 64;
+  if (amb2<int>() != 5) return 65;
+  if (g<(tail[3])>() != 0) return 66;
+  if (g<(tail[1])>() != 2) return 67;
+  if (g<(tail2[0][2])>() != 0) return 68;
+  if (Q<(tail[4] + 6)>::f() != 66) return 69;
+  return 42;
+}

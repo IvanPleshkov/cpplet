@@ -961,6 +961,31 @@ bool constant_aggregate_initializer(const Node& declared_type, const Node& initi
         type = next;
     }
     if (!type) return false;
+    // #3106 — an ARRAY of constants, with explicit positional braces:
+    // every clause constant, at most `bound` of them, and an element of
+    // compound type braced on its own (brace elision would move every
+    // later clause's index, so it is refused, never guessed).
+    if (type->kind == NodeKind::ArrayType) {
+        if (type->children.empty() || !type->children[0]
+            || initializer.kind != NodeKind::InitList) return false;
+        const Node& elem = *type->children[0];
+        if (type->children.size() >= 2 && type->children[1]) {
+            EvalCtx fresh(*ctx.ti);
+            fresh.leg = ctx.leg;
+            const FoldedValue bound = eval(*type->children[1], depth + 1, fresh);
+            if (bound.kind != FoldedValue::Int || bound.int_val < 0
+                || static_cast<std::uint64_t>(bound.int_val)
+                       < initializer.children.size()) return false;
+        }
+        const bool scalar = nttp_param_builtin(elem) != nullptr;
+        for (const auto& clause : initializer.children) {
+            if (!clause || clause->kind == NodeKind::DesignatedInit
+                || (!scalar && clause->kind != NodeKind::InitList)
+                || !constant_aggregate_initializer(elem, *clause, depth + 1, ctx))
+                return false;
+        }
+        return true;
+    }
     if (const auto kind = int_kind_of(*type)) {
         const Node* init = &initializer;
         while (init->kind == NodeKind::InitList && init->children.size() == 1
@@ -1009,6 +1034,56 @@ ConstantSubobject constant_subobject(const Node& expr, int depth, const EvalCtx&
             && constant_aggregate_initializer(*d->ast_node->children[0], *init, depth + 1, ctx)
             ? ConstantSubobject{d->ast_node->children[0].get(), init}
                     : ConstantSubobject{};
+    }
+    // #3106 — [expr.sub]/1, [expr.const]/5: an element of a constexpr
+    // array is the clause at its index. The index folds through `eval`
+    // (a constexpr function's parameter included); a negative index or
+    // one past the bound has no element and stays for the typed
+    // evaluator.
+    if (expr.kind == NodeKind::SubscriptExpr) {
+        if (expr.children.size() != 2 || !expr.children[0] || !expr.children[1])
+            return {};
+        const auto object = constant_subobject(*expr.children[0], depth + 1, ctx);
+        if (!object.type || !object.init || object.init->kind != NodeKind::InitList
+            || volatile_object_type(object.type)) return {};
+        const Node* type = object.type;
+        for (int hop = 0; type && hop < kMaxNameFoldDepth; ++hop) {
+            type = ast_helpers::peel_cv(type);
+            const Node* next = value_category::alias_hop_through_pin(type);
+            if (!next) break;
+            type = next;
+        }
+        if (!type || type->kind != NodeKind::ArrayType || type->children.empty()
+            || !type->children[0]) return {};
+        const FoldedValue index = eval(*expr.children[1], depth + 1, ctx);
+        std::int64_t i = -1;
+        if (index.kind == FoldedValue::Int) i = index.int_val;
+        else if (index.kind == FoldedValue::Bool) i = index.bool_val ? 1 : 0;
+        if (i < 0) return {};
+        const Node* elem = type->children[0].get();
+        if (static_cast<std::uint64_t>(i) >= object.init->children.size()) {
+            // [dcl.init.aggr]/5.2 — an element with no clause is
+            // copy-initialized from an empty initializer list: a scalar
+            // element is value-initialized, 0 ([dcl.init.list]/3.11).
+            // Past the bound there is no element at all.
+            if (type->children.size() < 2 || !type->children[1]
+                || !nttp_param_builtin(*elem) || volatile_object_type(elem))
+                return {};
+            const FoldedValue bound = eval(*type->children[1], depth + 1, ctx);
+            if (bound.kind != FoldedValue::Int || i >= bound.int_val) return {};
+            static const Node zero = [] {
+                Node z;
+                z.kind = NodeKind::IntegerLit;
+                z.text = "0";
+                z.int_value = 0;
+                return z;
+            }();
+            return {elem, &zero};
+        }
+        const Node* clause = object.init->children[static_cast<std::size_t>(i)].get();
+        if (!clause || clause->kind == NodeKind::DesignatedInit
+            || volatile_object_type(elem)) return {};
+        return {elem, clause};
     }
     if (expr.kind != NodeKind::MemberAccess || expr.punct_id == PunctuatorId::Arrow
         || expr.children.size() != 2 || !expr.children[0] || !expr.children[1]) return {};
@@ -1427,6 +1502,7 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             if (!init) return {};
             return read_integral_constant(*type, *init, depth, ctx);
         }
+        case NodeKind::SubscriptExpr:
         case NodeKind::MemberAccess: {
             const auto member = constant_subobject(expr, depth, ctx);
             const Node* type = member.type ? nttp_param_builtin(*member.type) : nullptr;
