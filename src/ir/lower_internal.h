@@ -3113,6 +3113,18 @@ private:
     // of a ctor-template leg that must see inherited templates too;
     // `class_declares_ctor_template` alone answers for `cls`'s own body.
     bool class_has_ctor_template_candidates(Class* cls);
+    // #3124 r2 — does the constructor-template INSTANCE `ctor` (or an
+    // inherited forwarder of one) need a user-defined conversion at a
+    // class-typed parameter: an argument of non-class type, or of a
+    // class that is neither the parameter's nor derived from it.
+    // Deduction accepts such a NON-DEDUCED parameter ([temp.arg.explicit]/7,
+    // [temp.deduct.call]/4), so the template legs crown the instance
+    // without the `allow_udc` retry that sets `needs_conversion` — the
+    // arg loops ask this instead, and run `convert_arg_for_udc_ctor`.
+    // Concrete constructors answer false: their pick already says.
+    // An argument of unknown type answers false (one-sided).
+    bool template_ctor_needs_arg_conversion(
+        const Function* ctor, const std::vector<TypePtr>& arg_types);
     // #1944 — [over.match.best]/2: a constructor TEMPLATE whose
     // conversion sequences are BETTER than the crowned concrete ctor's
     // wins; the non-template preference (/2.4) only breaks a TIE. The

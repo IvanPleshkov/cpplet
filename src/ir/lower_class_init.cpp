@@ -5233,6 +5233,34 @@ bool Lowerer::class_has_ctor_template_candidates(Class* cls) {
     return false;
 }
 
+// #3124 r2 — contract in lower_internal.h.
+bool Lowerer::template_ctor_needs_arg_conversion(
+    const Function* ctor, const std::vector<TypePtr>& arg_types) {
+    if (!ctor) return false;
+    const bool from_template = ctor->is_template_instance
+        || (ctor->inherited_from && ctor->inherited_from->is_template_instance);
+    if (!from_template) return false;
+    for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        const std::size_t pidx = i + 1;   // params[0] is `this`
+        if (pidx >= ctor->params.size()) break;
+        const Variable* pv = ctor->params[pidx].get();
+        TypePtr pt = pv ? pv->type : nullptr;
+        if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+        if (!pt || pt->kind != TypeKind::Struct || !pt->class_def) continue;
+        TypePtr at = arg_types[i];
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        if (!at) continue;
+        if (at->kind != TypeKind::Struct) return true;
+        if (!at->class_def) continue;
+        if (at->class_def != pt->class_def
+            && !callable_select::class_is_base_of(pt->class_def,
+                                                  at->class_def)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // #1128 / #1265 — [over.ics.rank]/3.2.3, extracted from
 // `select_init_ctor` so the placement-new route asks the same question
 // (contract and the narrowness argument in lower_internal.h). Hands
@@ -6300,6 +6328,15 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
                    "conversion ([over.best.ics]/4)";
             report_lowering_error(diag_loc(loc_src), std::move(msg));
         }
+    }
+    // #3124 r2 — a constructor-template instance crowned by a template
+    // leg with a NON-DEDUCED class parameter the argument reaches only
+    // through a user-defined conversion (`template<class U> B(U, Z)`
+    // from `(2.5, 8)`): the caller's arg loop must run it, as it does
+    // for the `allow_udc` retry's pick.
+    if (!out.needs_conversion
+        && template_ctor_needs_arg_conversion(out.ctor, arg_types)) {
+        out.needs_conversion = true;
     }
     if (!out.ctor && cls->has_unsatisfied_constructor) {
         report_lowering_error(diag_loc(loc_src),
@@ -7711,6 +7748,11 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
                                               init_list);
     }
     if (!ctor) return false;
+    // #3124 r2 — the shared rule of `select_init_ctor`'s tail.
+    if (!ctor_needs_conversion
+        && template_ctor_needs_arg_conversion(ctor, arg_types)) {
+        ctor_needs_conversion = true;
+    }
     if (check_access) report_inaccessible_ctor_pick(init_list, *ctor, member_cls);
     // Declared-only (`C();`) and body-less defaulted ctors have no
     // executable body — bail so the caller falls back. A `CtorDef`

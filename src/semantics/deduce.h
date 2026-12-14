@@ -556,6 +556,12 @@ bool deduce_template_args(const Node& template_decl,
 // relaxing it there lets a candidate whose non-deduced parameter is
 // not even convertible stay in the running (see
 // tests/unit/tree_interp/ctor_template_arithmetic_param_deduction).
+// The strict mode still admits such a parameter when the argument
+// PROVABLY reaches it (#3124 r2): through the `is_convertible`
+// user-defined leg (`user_conversion_exists`) or the derived-to-base
+// conversion — `template<class U> B(U, Z)` from `(2.5, 8)` with
+// `Z(int)` (tests/unit/tree_interp/
+// ctor_template_non_deduced_class_param_converts).
 // `braced_non_deduced_failure`, when supplied, is a one-sided proof:
 // a required binding is absent because a bare template parameter (or an
 // empty initializer_list parameter) cannot deduce from a braced list,

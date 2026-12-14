@@ -12448,6 +12448,84 @@ bool deduce_template_args(const Node& template_decl,
         };
         return walk(walk, t);
     };
+    // [temp.arg.explicit]/7, [temp.deduct.call]/4: a parameter whose type
+    // mentions no deducible template parameter takes no part in
+    // deduction — the argument only has to CONVERT to it, a user-defined
+    // conversion included. The structural match below (`deduce_pattern`)
+    // accepts identity and arithmetic only, so `template<class U> B(U,
+    // Z)` with `Z(int)` refused `B b(2.5, 8)` and every caller that
+    // reads deduction as its viability filter (the IR constructor
+    // pickers — see `ignore_non_deduced_params` in deduce.h) lost the
+    // candidate. Asked only after that match fails, and answered by the
+    // one `is_convertible` user-defined leg (`user_conversion_exists`:
+    // a non-explicit converting constructor of the parameter's class or
+    // conversion function of the argument's, a deleted or ambiguous best
+    // refusing), so a candidate whose parameter the argument cannot
+    // reach stays out.
+    auto non_deduced_user_conversion = [&](const Node& param_type,
+                                           const Node& arg_type,
+                                           bool arg_is_lvalue) {
+        if (mentions_deducible(param_type)) return false;
+        const Node* p = &param_type;
+        bool p_ref = false, p_rvalue = false, p_const = false;
+        if (p->kind == NodeKind::ReferenceType && !p->children.empty()
+            && p->children[0]) {
+            p_ref = true;
+            p_rvalue = p->punct_id == PunctuatorId::LogicalAnd;
+            p = p->children[0].get();
+        }
+        while (p->kind == NodeKind::QualifiedType && !p->children.empty()
+               && p->children[0]) {
+            if (p->keyword_id == KeywordId::Const) p_const = true;
+            p = p->children[0].get();
+        }
+        const Node* a = &arg_type;
+        bool a_const = false;
+        if (a->kind == NodeKind::ReferenceType && !a->children.empty()
+            && a->children[0]) {
+            a = a->children[0].get();
+        }
+        while (a->kind == NodeKind::QualifiedType && !a->children.empty()
+               && a->children[0]) {
+            if (a->keyword_id == KeywordId::Const) a_const = true;
+            a = a->children[0].get();
+        }
+        auto class_decl_of = [&](const Node& ty) -> const Declaration* {
+            if (ty.kind == NodeKind::BuiltinType
+                || ty.kind == NodeKind::PointerType
+                || ty.kind == NodeKind::MemberPointerType) {
+                return nullptr;
+            }
+            const Declaration* d = resolve_class_decl_for_type(
+                &ty, st, scope, st.instance_registry());
+            if (!d || d->kind != DeclKind::Type || !d->ast_node
+                || d->ast_node->kind != NodeKind::ClassDecl) {
+                return nullptr;
+            }
+            return d;
+        };
+        const Declaration* to_cls = class_decl_of(*p);
+        const Declaration* from_cls = class_decl_of(*a);
+        if (!to_cls && !from_cls) return false;
+        // The standard derived-to-base conversion ([over.best.ics]/6) —
+        // a `Z2 : Z` argument at a `Z` / `const Z&` parameter — under
+        // the reference-binding rules of [dcl.init.ref]/5: an rvalue
+        // reference binds no lvalue, a non-const lvalue reference no
+        // rvalue and no const object.
+        if (to_cls && from_cls && to_cls != from_cls
+            && semantics::derived_to_base_convertible(from_cls, to_cls)) {
+            if (!p_ref) return true;
+            if (p_rvalue) return !arg_is_lvalue;
+            return p_const || (arg_is_lvalue && !a_const);
+        }
+        // A non-const lvalue reference binds no converted temporary
+        // ([dcl.init.ref]/5.2): only a conversion function returning an
+        // lvalue reference reaches it.
+        return user_conversion_exists(*a, from_cls, *p, to_cls, st, scope,
+                                      arg_is_lvalue, a_const,
+                                      /*to_lvalue_ref=*/p_ref && !p_rvalue
+                                          && !p_const);
+    };
 
     // [temp.deduct.call]/1: a braced list has no expression type.
     // Nonempty std::initializer_list<P> parameters deduce P separately
@@ -12664,6 +12742,10 @@ bool deduce_template_args(const Node& template_decl,
                              /*under_reference=*/false,
                              &out_pack_mapping)
             || !merge_deductions(position_mapping)) {
+            if (non_deduced_user_conversion(param_type, *inferred,
+                                            arg_is_lvalue)) {
+                continue;
+            }
             return false;
         }
     }
@@ -12704,6 +12786,13 @@ bool deduce_template_args(const Node& template_decl,
                                  /*under_reference=*/false,
                                  &out_pack_mapping)
                 || !merge_deductions(position_mapping)) {
+                const Node& targ = *call_args.children[tail_arg_base + k];
+                if (non_deduced_user_conversion(
+                        param_type, *inferred,
+                        arg_is_lvalue_for_deduction(targ, *inferred, st,
+                                                    scope))) {
+                    continue;
+                }
                 return false;
             }
         }

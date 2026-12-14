@@ -1,0 +1,55 @@
+// #3124 r2 — a constructor TEMPLATE whose NON-DEDUCED class parameter
+// the argument reaches only through a user-defined conversion
+// ([temp.arg.explicit]/7, [temp.deduct.call]/4): `template<class U>
+// B(U, Z)` from `(2.5, 8)` deduces U = double and converts 8 -> Z.
+// Deduction refused the pair, so `B f(2.5, 8)` had no constructor at
+// all, and once #3124 gave an inherited forwarder the template's
+// identity `D f(2.5, 8)` lost it too ("unsupported expression kind").
+// Every route that picks a constructor: paren, brace, a by-value
+// parameter, `new`, a mem-initializer, an NSDMI, a reference
+// parameter, and the inherited constructor of each.
+struct Z { int v; Z(int k) : v(k) {} };
+struct Z2 : Z { Z2() : Z(11) {} };
+struct B {
+    int how;
+    template <class U> B(U u, Z z) : how(int(u) + z.v) {}
+};
+struct R {
+    int how;
+    template <class U> R(U u, const Z& z) : how(int(u) * 100 + z.v) {}
+};
+struct D : B { using B::B; };
+struct DR : R { using R::R; };
+struct H {
+    B m;
+    D d{3.5, 4};
+    H() : m(1.5, 2) {}
+};
+struct HB {
+    B m;
+    HB() : m{6.5, 1} {}
+};
+int take_b(B b) { return b.how; }
+int take_d(D d) { return d.how; }
+
+int main() {
+    B b1(1.5, Z(7));            if (b1.how != 8) return 50;
+    B b2(2.5, 8);               if (b2.how != 10) return 51;
+    B b3{2.5, 8};               if (b3.how != 10) return 52;
+    if (take_b({4.5, 1}) != 5) return 53;
+    B* bp = new B(2.5, 3);      if (bp->how != 5) { delete bp; return 54; }
+    delete bp;
+    D d1(1.5, Z(7));            if (d1.how != 8) return 55;
+    D d2(2.5, 8);               if (d2.how != 10) return 56;
+    D d3{2.5, 8};               if (d3.how != 10) return 57;
+    if (take_d({4.5, 1}) != 5) return 58;
+    D* dp = new D(2.5, 3);      if (dp->how != 5) { delete dp; return 59; }
+    delete dp;
+    H h;                        if (h.m.how != 3 || h.d.how != 7) return 60;
+    HB hb;                      if (hb.m.how != 7) return 61;
+    R r(2, 5);                  if (r.how != 205) return 62;
+    DR dr(3, 9);                if (dr.how != 309) return 63;
+    D d4(7, 1);                 if (d4.how != 8) return 64;   // U = int too
+    D d5(1.5, Z2());            if (d5.how != 12) return 65;  // derived: no UDC
+    return 42;
+}

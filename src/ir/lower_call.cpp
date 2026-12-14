@@ -983,6 +983,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                                        &arg_asts);
                 needs_conversion = ctor != nullptr;
             }
+            // #3124 r2 — a deduced ctor-template instance's
+            // non-deduced class parameter (`select_init_ctor`'s tail).
+            if (!needs_conversion
+                && template_ctor_needs_arg_conversion(ctor, arg_types)) {
+                needs_conversion = true;
+            }
             // #1488's direct-init leg, which `T(e)` / `T t(e)` already
             // take: when no constructor accepts the one operand, the
             // operand's own conversion function makes the object
@@ -1601,6 +1607,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 ctor = pick_constructor_via_conversion(cls, arg_types,
                                                        &arg_asts);
                 needs_conversion = ctor != nullptr;
+            }
+            // #3124 r2 — a deduced ctor-template instance's
+            // non-deduced class parameter (`select_init_ctor`'s tail).
+            if (!needs_conversion
+                && template_ctor_needs_arg_conversion(ctor, arg_types)) {
+                needs_conversion = true;
             }
             // #859 — [over.match.list]/1 for the heap spelling
             // `new T{a, b, …}`. It outranks the per-element ctor
