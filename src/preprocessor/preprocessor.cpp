@@ -1959,6 +1959,11 @@ void Preprocessor::expand_at_to_pp(
         std::vector<PreprocessingToken> body = definition.replacement;
         for (auto& token : body) token.location = trigger.location;
         if (definition.body_has_paste) body = apply_pastes(body);
+        // The replacement stands where the macro name stood: its first
+        // token takes the name's spacing, not the definition's, which a
+        // `#` over the expansion spells — `XSTR(V_MAJ.V_MIN)` is `"1.2"`,
+        // not `"1. 2"` (GCC and Clang alike).
+        if (!body.empty()) body[0].has_leading_space = trigger.has_leading_space;
         std::size_t bp = 0;
         while (bp < body.size()) {
             expand_at_to_pp(body, bp, disabled, out);
@@ -2309,6 +2314,10 @@ void Preprocessor::expand_at_to_pp(
     std::vector<PreprocessingToken> pasted_result =
         apply_pastes(substitute(rewritten_body));
     erase_placemarkers(pasted_result);
+    // As in the object-like path: the expansion takes the name's spacing.
+    if (!pasted_result.empty()) {
+        pasted_result[0].has_leading_space = trigger.has_leading_space;
+    }
 
     // Rescan with the macro's name in the hide set.
     const std::size_t out_base = out.size();

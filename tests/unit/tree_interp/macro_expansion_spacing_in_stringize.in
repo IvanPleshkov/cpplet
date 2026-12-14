@@ -1,0 +1,42 @@
+// A macro's expansion stands where its name stood, so its first token
+// takes the name's spacing, not the definition's; a substituted argument
+// likewise takes the parameter's. `#` spells that spacing
+// ([cpp.stringize]/2): `XSTR(V_MAJ.V_MIN)` is "1.2" (cpplet spelled
+// "1. 2": the `2` kept the space it has in `#define V_MIN 2`).
+// Every expectation is clang++ / g++ -std=c++23.
+#define STR(...) #__VA_ARGS__
+#define XSTR(...) STR(__VA_ARGS__)
+#define EMPTY
+#define ONE 1
+#define TWO ONE + ONE
+#define V_MAJ 1
+#define V_MIN 2
+#define F(a) a
+#define G(a, b) a b
+#define CAT(a, b) a ## b
+#define PAR (x)
+#define FN() f()
+
+constexpr bool same(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+int main() {
+    if (!same(XSTR(V_MAJ.V_MIN), "1.2")) return 50;
+    if (!same(XSTR(a EMPTY b), "a b")) return 51;
+    if (!same(XSTR(TWO), "1 + 1")) return 52;
+    if (!same(XSTR(-TWO*TWO), "-1 + 1*1 + 1")) return 53;
+    if (!same(XSTR(F(ONE)F(ONE)), "11")) return 54;
+    if (!same(XSTR(G(1,2)G( 3 , 4 )), "1 23 4")) return 55;
+    if (!same(XSTR(CAT(a,b)CAT( c , d )), "abcd")) return 56;
+    if (!same(XSTR(x PAR PAR), "x (x) (x)")) return 57;
+    if (!same(XSTR(x[ONE]), "x[1]")) return 58;
+    if (!same(XSTR(FN()FN()), "f()f()")) return 59;
+    if (!same(XSTR(ONE,ONE, ONE), "1,1, 1")) return 60;
+    if (!same(XSTR( ONE ), "1")) return 61;
+    if (!same(XSTR(<ONE>), "<1>")) return 62;
+    if (!same(XSTR(v V_MAJ), "v 1")) return 63;
+    if (!same(XSTR(x+F( 4)), "x+4")) return 64;
+    return 42;
+}
