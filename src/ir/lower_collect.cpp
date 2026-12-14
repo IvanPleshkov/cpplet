@@ -7116,6 +7116,30 @@ void Lowerer::synthesize_implicit_constructors() {
                                 RefBind::Initialise,
                                 /*a forwarded parameter: the same
                                   type*/ nullptr));
+                        } else if (pv->type
+                                   && pv->type->kind == TypeKind::Struct
+                                   && pv->type->class_def
+                                   && class_passed_by_address(
+                                          pv->type->class_def)) {
+                            // #3124 r2 — a by-value parameter of a class
+                            // passed BY ADDRESS (D2'): the forwarder's
+                            // slot holds the caller's parameter object,
+                            // and the base constructor takes THAT object
+                            // — [class.inhctor.init]/1 initialises the
+                            // base "as if" by the inherited constructor
+                            // itself, so the arguments are not copied
+                            // again (g++ and clang run no copy
+                            // constructor). Its address, as `pass_arg`
+                            // hands one over; `to_rvalue` here was a
+                            // bitwise image where an address belongs
+                            // ("bound to a value that is no address").
+                            call->children.push_back(bind_ref(
+                                std::move(ref),
+                                module_->types.reference_to(
+                                    pv->type, RefKind::LValue),
+                                *anchor, RefBind::Initialise,
+                                /*a class object, never a bit-field*/
+                                nullptr));
                         } else {
                             call->children.push_back(
                                 to_rvalue(std::move(ref)));

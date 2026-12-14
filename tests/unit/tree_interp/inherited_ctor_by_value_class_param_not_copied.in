@@ -1,0 +1,31 @@
+// #3124 r2 — an inherited constructor with a by-value parameter of a
+// class passed BY ADDRESS (a user-provided copy constructor and
+// destructor): the forwarder handed the base constructor a bitwise
+// image of its parameter where the address belongs, and the run
+// trapped ("`s` (a by-address parameter) bound to a value that is no
+// address"). [class.inhctor.init]/1 initialises the base as if by the
+// inherited constructor itself, so the argument is NOT copied again:
+// g++ and clang run one copy for an lvalue source and none for a
+// prvalue, and destroy the one parameter object once.
+int copies = 0, dtors = 0;
+struct S {
+    int n;
+    S(int k) : n(k) {}
+    S(const S& o) : n(o.n) { ++copies; }
+    ~S() { ++dtors; }
+};
+struct B { int how; B(S s) : how(s.n) {} };
+struct D : B { using B::B; };
+struct E : D { using D::D; };       // forwarded twice
+int main() {
+    { D e(S(2)); if (e.how != 2) return 50; }
+    if (copies != 0) return 51;
+    if (dtors != 1) return 52;
+    { S s(5); D f(s); if (f.how != 5) return 53; }
+    if (copies != 1) return 54;
+    if (dtors != 3) return 55;
+    { E g(S(7)); if (g.how != 7) return 56; }
+    if (copies != 1) return 57;
+    if (dtors != 4) return 58;
+    return 42;
+}
