@@ -1,0 +1,27 @@
+// #3055: the init-statement of `for` / `if` / `switch` is a
+// simple-declaration ([stmt.pre]/1), so the parenthesised reference- and
+// pointer-to-array declarators a block takes ([dcl.array], [dcl.ref])
+// declare there too. An expression of the same silhouette outside a
+// header (`h(0)[i]`) stays a call.
+int g[2] = {5, 6};
+int (&h(int))[2] { return g; }
+int main() {
+    int arr[2] = {7, 8};
+    int t = 0;
+    for (int (&r)[2] = arr; t < 1; ++t) t += r[1];
+    if (t != 9) return 50;
+    if (int (&q)[2] = arr; q[0] != 7) return 51;
+    int u = 0;
+    for (int (*p)[2] = &arr; u < 1; ++u) u += (*p)[0];
+    if (u != 8) return 52;
+    switch (int (&q)[2] = arr; q[1]) { case 8: break; default: return 53; }
+    if (const int (&cq)[2] = arr; cq[1] != 8) return 54;
+    int w = 0;
+    for (int (&r)[2] = g; w < 2; ++w) w += r[w];
+    if (w != 6) return 55;
+    int v = 0;
+    for (int i = 0; i < 2; ++i) v += h(0)[i];
+    if (v != 11) return 56;
+    if (h(0)[1] != 6) return 57;
+    return 42;
+}

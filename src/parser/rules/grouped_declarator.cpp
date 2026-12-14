@@ -425,7 +425,24 @@ public:
                 || is_kw(prev, KeywordId::Typedef) || (prev && prev->kind == NodeKind::AccessSpec);
             if (param_context) boundary = template_parameter || !prev
                 || is_punct(prev, PunctuatorId::Comma);
-            if (!boundary || (p.kind == NodeKind::ParenGroup && !param_context)) return {};
+            // #3055 — the init-statement of `for` / `if` / `switch` is a
+            // simple-declaration ([stmt.pre]/1), so a header group (a
+            // top-level `;`) declares too: `for (int (&r)[2] = arr; …)`.
+            // Any other paren group is an argument list, where `T(*p)` /
+            // `T(&r)` is an expression. In a header only a head no
+            // expression can spell declares — a builtin or cv-qualified
+            // type, or one after a decl-specifier keyword: a name may be
+            // a function or a callable object, and `h(&x)[1] = 3` /
+            // `N::h(*p)[1] = 3` there is then an assignment, which the
+            // parser cannot tell from a declaration without lookup.
+            const bool header = p.kind == NodeKind::ParenGroup && !param_context
+                && is_statement_header(p);
+            if (!boundary || (p.kind == NodeKind::ParenGroup && !param_context && !header))
+                return {};
+            if (header && base->kind != NodeKind::BuiltinType
+                && base->kind != NodeKind::QualifiedType
+                && !(prev && prev->kind == NodeKind::TokenKw))
+                return {};
             if (p.kind == NodeKind::Block && is_punct(term, PunctuatorId::Semicolon)
                 && (base->kind == NodeKind::NameRef || base->kind == NodeKind::QualifiedName)) {
                 bool type_evidence = false;
