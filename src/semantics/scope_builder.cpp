@@ -3037,8 +3037,12 @@ bool wrapped_template_id_head(const Node& wrapped,
     if (!head || head->kind != NodeKind::TemplateId) return false;
     if (head->children.size() < 2) return false;
     const Node& name = *head->children[0];
+    // #3065 — an operator-function-id (`operator< <long>`, the member
+    // `operator()<char>` moved into its class) specialises like a name;
+    // a conversion-function-id takes no template arguments.
     if (name.kind != NodeKind::NameRef
-        && !(name.kind == NodeKind::OperatorName && !name.ud_suffix.empty())) return false;
+        && !(name.kind == NodeKind::OperatorName
+             && !conv_target_of_operator_name(name))) return false;
     out_name = head->children[0].get();
     out_args = head->children[1].get();
     return true;

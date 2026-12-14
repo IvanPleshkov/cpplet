@@ -364,7 +364,19 @@ public:
                 || is_punct(before, PunctuatorId::Arrow))
                 member_operator = spell_operator_function_id(*nm);
         }
-        if (!literal_operator && member_operator.empty()
+        // #3065 — any other operator-function-id with a template-argument
+        // list: the explicit specialisation `template <> bool operator<
+        // <long>(V, long)` and the call `operator< <long>(x, 2L)`.
+        // [temp.names]/3: after an operator-function-id (not a
+        // conversion-function-id) the `<` delimits a template-argument-
+        // list — ordinary lookup of an operator name finds functions or
+        // nothing, and no comparison has a function name as its left
+        // operand. The head stays the OperatorName, as for a literal
+        // operator.
+        const bool free_operator = nm->kind == NodeKind::OperatorName
+            && nm->ud_suffix.empty() && member_operator.empty()
+            && !conv_target_of_operator_name(*nm);
+        if (!literal_operator && !free_operator && member_operator.empty()
             && nm->kind != NodeKind::NameRef
             && nm->kind != NodeKind::QualifiedName
             && nm->kind != NodeKind::SpliceExpr) return {};
@@ -832,7 +844,7 @@ public:
             }
         }
 
-        if (!literal_operator && member_operator.empty()
+        if (!literal_operator && !free_operator && member_operator.empty()
             && !has_unambig_type && !multiple_args && !empty_args
             && !unambig_trailing && !unambig_leading) {
             return {};

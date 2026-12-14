@@ -1,0 +1,58 @@
+// #3065 — [temp.expl.spec]/1: an explicit specialisation of an OPERATOR
+// function template, free (`operator< <long>`) or member
+// (`S::operator()<char>`), is used by a call whose deduced arguments match
+// it. The free form never folded its template-id (the declaration stayed
+// loose tokens) and the member form was not filed as a specialisation:
+// both ran the primary silently.
+struct V { int v; };
+template <class T> bool operator<(V a, T b) { return a.v < b; }
+template <> bool operator< <long>(V a, long b) { return a.v > b; }
+template <class T> int operator+(V a, T b) { return a.v + int(b); }
+template <> int operator+<char>(V a, char b) { return 1000; }
+template <class T> int operator<<(V a, T b) { return a.v + int(b); }
+template <> int operator<< <char>(V a, char) { return -a.v; }
+template <class T> int operator>(V a, T b) { return 1; }
+template <> int operator> <int>(V, int b) { return b; }
+template <class T> struct Box {
+  template <class U> int operator()(U u) const { return int(u) + 1; }
+};
+template <> template <> int Box<int>::operator()<char>(char u) const { return 77; }
+struct S { template <class T> int operator()(T v) const { return int(v) + 10; } };
+template <> int S::operator()<char>(char) const { return 99; }
+namespace ns {
+  struct W { int w; };
+  template <class T> bool operator==(W a, T b) { return a.w == b; }
+  template <> bool operator==<short>(W, short s) { return s == 9; }
+}
+template <class T> struct A;
+template <class T> bool operator==(const A<T>&, const A<T>&);
+template <class T> struct A { int v; friend bool operator== <>(const A&, const A&); };
+template <class T> bool operator==(const A<T>& a, const A<T>& b) { return a.v == b.v; }
+int main() {
+  V x{5};
+  if (!(x < 2L)) return 50;
+  if (x < 2) return 51;
+  if (!operator< <long>(x, 2L)) return 52;
+  if (x + 'a' != 1000) return 53;
+  if (x + 3 != 8) return 54;
+  S s;
+  if (s('a') != 99) return 55;
+  if (s(1) != 11) return 56;
+  Box<int> b;
+  if (b('a') != 77) return 57;
+  if (b(2) != 3) return 58;
+  Box<long> bl;
+  if (bl('a') != 98) return 59;
+  ns::W w{1};
+  if (!(w == short(9))) return 60;
+  if (w == 9) return 61;
+  if (s.operator()<char>(3) != 99) return 62;
+  if ((x << 'a') != -5) return 63;
+  if ((x << 2L) != 7) return 64;
+  if ((x > 7) != 7) return 65;
+  if (operator> <int>(x, 8) != 8) return 66;
+  if (operator<< <long>(x, 1L) != 6) return 67;
+  A<int> p{1}, q{1};
+  if (!(p == q)) return 68;
+  return 42;
+}
