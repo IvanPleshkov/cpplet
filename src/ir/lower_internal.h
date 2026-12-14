@@ -3125,6 +3125,31 @@ private:
     // An argument of unknown type answers false (one-sided).
     bool template_ctor_needs_arg_conversion(
         const Function* ctor, const std::vector<TypePtr>& arg_types);
+    // #3124 r3 — the same position test for ANY constructor: what the
+    // template RESCUE returned may be a non-template — the inherited
+    // forwarder of a concrete `C(double, Z)` that a deduced `C<double>`
+    // instance's identical signature resolves to — and it converts too.
+    bool ctor_args_need_udc(const Function* ctor,
+                            const std::vector<TypePtr>& arg_types);
+    // #3124 r3 — [over.match.best]/2 between `tf`, a constructor-template
+    // instance `template_ctor_needs_arg_conversion` says converts some
+    // argument through a user-defined conversion, and `concrete`, the
+    // non-template the `allow_udc` pick crowned for the same arguments.
+    // Every route crowned the template leg BEFORE that pick ran, so the
+    // template won unranked (`template<class U> C(U, Z)` over `C(double,
+    // Z)` for `(1.5, 8)`, a tie the non-template wins by /2.4; over
+    // `C(double, Z, int)` for `(1.5, 8, 9)`, which is better at the
+    // third argument). Position by position: a standard conversion
+    // sequence beats a user-defined one ([over.ics.rank]/2.1); two
+    // user-defined ones are compared only into the SAME class (else
+    // indistinguishable here: the non-template is kept); two standard
+    // ones by their arithmetic rank or a whole scorer band. `tf` wins
+    // only when it is better somewhere and worse nowhere; a tie or a
+    // mixed answer keeps `concrete`, the pre-#3124 pick.
+    Function* rank_udc_template_against_concrete(
+        Function* tf, Function* concrete,
+        const std::vector<TypePtr>& arg_types,
+        const std::vector<bool>* arg_is_null);
     // #1944 — [over.match.best]/2: a constructor TEMPLATE whose
     // conversion sequences are BETTER than the crowned concrete ctor's
     // wins; the non-template preference (/2.4) only breaks a TIE. The
@@ -4761,8 +4786,16 @@ private:
     // pattern — and deduction / its constraints just refused it. The
     // program is ill-formed ([over.match.ctor]: no viable constructor),
     // so say so instead of passing the raw object.
+    // #3124 r3 — `callee` / `param_index` (the crowned constructor and
+    // the parameter's index, `this` = 0) let the conversion-FUNCTION leg
+    // run here at a REFERENCE parameter: `pass_arg`, which the routes
+    // call without them, cannot prove the declared reference binds the
+    // function's result and so bound the SOURCE object (#2269 item 1 —
+    // `const Z&` from `A{}` with `A::operator Z()` read `A`'s bytes).
     void convert_arg_for_udc_ctor(IrNodePtr& arg, TypePtr param_t,
-                                  const Node& site, const Node* arg_ast);
+                                  const Node& site, const Node* arg_ast,
+                                  const Function* callee = nullptr,
+                                  std::size_t param_index = 0);
 
     // =========================================================================
     // Helpers

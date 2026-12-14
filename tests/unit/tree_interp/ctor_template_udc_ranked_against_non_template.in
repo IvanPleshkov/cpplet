@@ -1,0 +1,33 @@
+// #3124 r3 — a constructor template viable only through a user-defined
+// conversion at its NON-DEDUCED class parameter (`template<class U>
+// C(U, Z)` from `(1.5, 8)` with `Z(int)`) is RANKED against the
+// non-template that needs the same conversion ([over.match.best]/2).
+// The template rescue crowned it before the `allow_udc` pick of the
+// non-templates ever ran, so it won unranked: a tie, which /2.4 gives
+// to the non-template, and a non-template strictly better at another
+// argument both ran the template. Paren, brace, copy-list, `new`, a
+// reference parameter, and the template winning on its own merit.
+struct Z { int v; Z(int k) : v(k) {} };
+struct C { int how; template <class U> C(U, Z) : how(1) {} C(double, Z) : how(3) {} };
+struct R { int how; template <class U> R(U, const Z&) : how(1) {} R(double, const Z&) : how(3) {} };
+struct G { int how; template <class U> G(U, Z) : how(1) {} G(const double&, Z) : how(3) {} };
+struct W { int how; template <class U> W(U, Z, long) : how(1) {} W(double, Z, int) : how(3) {} };
+struct I { int how; template <class U> I(U, Z) : how(1) {} I(int, Z) : how(3) {} };
+struct DC : C { using C::C; };
+int main() {
+    C c1(1.5, 8);               if (c1.how != 3) return 50;   // tie -> non-template
+    C c2{1.5, 8};               if (c2.how != 3) return 51;
+    C c3 = {1.5, 8};            if (c3.how != 3) return 52;
+    C* p = new C(1.5, 8);       if (p->how != 3) { delete p; return 53; }
+    delete p;
+    R r(1.5, 8);                if (r.how != 3) return 54;
+    G g(1.5, 8);                if (g.how != 3) return 55;
+    double x = 2.5;
+    R r2(x, 8);                 if (r2.how != 3) return 56;
+    W w(1.5, 8, 9);             if (w.how != 3) return 57;    // int exact at arg 3
+    I i1(1.5, 8);               if (i1.how != 1) return 58;   // template exact at arg 1
+    I i2(1, 8);                 if (i2.how != 3) return 59;   // tie
+    I i3(1, Z(8));              if (i3.how != 3) return 60;
+    DC d(1.5, 8);               if (d.how != 3) return 61;    // inherited, same ranking
+    return 42;
+}

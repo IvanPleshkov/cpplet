@@ -1,0 +1,30 @@
+// #3124 r2 — the std::string spelling of
+// ctor_template_non_deduced_class_param_converts, plus the placement-new
+// route: the non-deduced
+// `std::string` parameter of `template<class U> B(U, std::string)` is
+// reached from `"abc"` through string's converting constructor
+// ([temp.arg.explicit]/7). Both B itself and an inheriting D.
+#include <new>
+#include <string>
+struct B {
+    int how;
+    template <class U> B(U u, std::string s) : how(int(u) + int(s.size())) {}
+};
+struct D : B { using B::B; };
+int main() {
+    B e(1, std::string("ab"));  if (e.how != 3) return 50;
+    B f(2, "abc");              if (f.how != 5) return 51;
+    B g{2.5, "abcd"};           if (g.how != 6) return 52;
+    D h(1, std::string("ab"));  if (h.how != 3) return 53;
+    D i(2, "abc");              if (i.how != 5) return 54;
+    D j{2.5, "abcd"};           if (j.how != 6) return 55;
+    // The placement-new route keeps its own `needs_conversion`.
+    // (heap storage: a local `alignas` buffer is #2386)
+    void* raw = ::operator new(sizeof(D));
+    D* p = ::new (raw) D(2.5, "ab");
+    const int ph = p->how;
+    p->~D();
+    ::operator delete(raw);
+    if (ph != 4) return 56;
+    return 42;
+}

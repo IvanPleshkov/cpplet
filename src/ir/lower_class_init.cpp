@@ -5233,6 +5233,33 @@ bool Lowerer::class_has_ctor_template_candidates(Class* cls) {
     return false;
 }
 
+namespace {
+
+// #3124 r2 — the parameter of `ctor` at argument `i` (references
+// peeled), or null past its end.
+TypePtr ctor_param_at(const Function& ctor, std::size_t i) {
+    const std::size_t pidx = i + 1;   // params[0] is `this`
+    if (pidx >= ctor.params.size() || !ctor.params[pidx]) return nullptr;
+    TypePtr pt = ctor.params[pidx]->type;
+    if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+    return pt;
+}
+
+// #3124 r2 — does argument type `at` reach class parameter `pt` only
+// through a user-defined conversion: a non-class source, or one of a
+// class that is neither `pt`'s nor derived from it. Unknown → false.
+bool position_needs_udc(TypePtr pt, TypePtr at) {
+    if (!pt || pt->kind != TypeKind::Struct || !pt->class_def) return false;
+    if (at && at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at) return false;
+    if (at->kind != TypeKind::Struct) return true;
+    if (!at->class_def) return false;
+    return at->class_def != pt->class_def
+        && !callable_select::class_is_base_of(pt->class_def, at->class_def);
+}
+
+}  // namespace
+
 // #3124 r2 — contract in lower_internal.h.
 bool Lowerer::template_ctor_needs_arg_conversion(
     const Function* ctor, const std::vector<TypePtr>& arg_types) {
@@ -5240,25 +5267,74 @@ bool Lowerer::template_ctor_needs_arg_conversion(
     const bool from_template = ctor->is_template_instance
         || (ctor->inherited_from && ctor->inherited_from->is_template_instance);
     if (!from_template) return false;
+    return ctor_args_need_udc(ctor, arg_types);
+}
+
+// #3124 r3 — contract in lower_internal.h.
+bool Lowerer::ctor_args_need_udc(const Function* ctor,
+                                 const std::vector<TypePtr>& arg_types) {
+    if (!ctor) return false;
     for (std::size_t i = 0; i < arg_types.size(); ++i) {
-        const std::size_t pidx = i + 1;   // params[0] is `this`
-        if (pidx >= ctor->params.size()) break;
-        const Variable* pv = ctor->params[pidx].get();
-        TypePtr pt = pv ? pv->type : nullptr;
-        if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
-        if (!pt || pt->kind != TypeKind::Struct || !pt->class_def) continue;
-        TypePtr at = arg_types[i];
-        if (at && at->kind == TypeKind::Reference) at = at->pointee;
-        if (!at) continue;
-        if (at->kind != TypeKind::Struct) return true;
-        if (!at->class_def) continue;
-        if (at->class_def != pt->class_def
-            && !callable_select::class_is_base_of(pt->class_def,
-                                                  at->class_def)) {
+        if (position_needs_udc(ctor_param_at(*ctor, i), arg_types[i])) {
             return true;
         }
     }
     return false;
+}
+
+// #3124 r3 — contract in lower_internal.h.
+Function* Lowerer::rank_udc_template_against_concrete(
+        Function* tf, Function* concrete,
+        const std::vector<TypePtr>& arg_types,
+        const std::vector<bool>* arg_is_null) {
+    if (!tf || !concrete || tf == concrete) return tf ? tf : concrete;
+    auto arith = [](const TypePtr& t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
+                     || t->kind == TypeKind::Bool);
+    };
+    // The scorer band that counts as a BETTER standard sequence, not a
+    // nuance — `prefer_better_ctor_template`'s margin.
+    constexpr int kBetterSequenceMargin = 10;
+    bool better = false, worse = false;
+    for (std::size_t i = 0; i < arg_types.size(); ++i) {
+        const TypePtr cp = ctor_param_at(*concrete, i);
+        const TypePtr tp = ctor_param_at(*tf, i);
+        if (!cp || !tp) return concrete;   // a default / ellipsis position
+        TypePtr at = arg_types[i];
+        if (at && at->kind == TypeKind::Reference) at = at->pointee;
+        const bool cu = position_needs_udc(cp, at);
+        const bool tu = position_needs_udc(tp, at);
+        if (cu && tu) {
+            // [over.ics.rank]/3.3: comparable only through the same
+            // conversion; the same target class is as far as this asks.
+            if (cp->class_def != tp->class_def) return concrete;
+            continue;
+        }
+        if (cu) { better = true; continue; }
+        if (tu) { worse = true; continue; }
+        if (arith(at) && arith(cp) && arith(tp)) {
+            const int rc = callable_select::second_standard_conversion_rank(
+                module_->target.info, at, cp);
+            const int rt = callable_select::second_standard_conversion_rank(
+                module_->target.info, at, tp);
+            if (rc <= 0 || rt <= 0) return concrete;
+            if (rt > rc) better = true;
+            if (rt < rc) worse = true;
+            continue;
+        }
+        const bool null_i = arg_is_null && i < arg_is_null->size()
+            && (*arg_is_null)[i];
+        const int sc = callable_select::ctor_param_score(
+            module_->target.info, *concrete, i, arg_types[i],
+            /*allow_udc=*/false, null_i);
+        const int st = callable_select::ctor_param_score(
+            module_->target.info, *tf, i, arg_types[i],
+            /*allow_udc=*/false, null_i);
+        if (sc < 0 || st < 0) return concrete;
+        if (st >= sc + kBetterSequenceMargin) better = true;
+        if (sc >= st + kBetterSequenceMargin) worse = true;
+    }
+    return better && !worse ? tf : concrete;
 }
 
 // #1128 / #1265 — [over.ics.rank]/3.2.3, extracted from
@@ -6216,6 +6292,21 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // shape `template<class U> refwrap(U&& u)`.
     if (!out.ctor && cls->ast_back) {
         out.ctor = try_instantiate_ctor_template(cls, args_holder, loc_src);
+        // #3124 r3 — a template the rescue crowned through a
+        // user-defined conversion meets the non-template the `allow_udc`
+        // retry below would crown, ranked ([over.match.best]/2).
+        if (out.ctor && ctor_args_need_udc(out.ctor, arg_types)) {
+            Function* concrete = callable_select::pick_constructor_by_types(
+                module_->target.info, cls, arg_types, /*allow_udc=*/true,
+                allow_explicit, &arg_is_null, brace_elems, arg_is_const,
+                veto, /*ambiguous=*/nullptr, brace1_kinds);
+            if (concrete && concrete != out.ctor
+                && !concrete->is_template_instance) {
+                out.ctor = rank_udc_template_against_concrete(
+                    out.ctor, concrete, arg_types, &arg_is_null);
+            }
+            out.needs_conversion = true;
+        }
     }
     // #2962 — a COPY-initialisation from one `cls` source whose copy
     // constructor is `explicit` (filtered out above): the rescue's
@@ -7345,7 +7436,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         // argument's own AST, not the declaration's.
         if (ctor_needs_conversion) {
             convert_arg_for_udc_ctor(arg_irs[i], param_type, var_decl_ast,
-                                     arg_asts[i]);
+                                     arg_asts[i], ctor, pidx);
         }
         // D3 (lower_byval.cpp) — one funnel. The `bind_ref` /
         // `slice_to_base_subobject` + `copy_construct_by_value_arg` +
@@ -7792,7 +7883,7 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         }
         if (ctor_needs_conversion) {                      // #1920
             convert_arg_for_udc_ctor(arg_irs[i], param_type, init_list,
-                                     arg_asts[i]);
+                                     arg_asts[i], ctor, pidx);
         }
         // D3 (lower_byval.cpp) — one funnel. `bind_ref` /
         // `slice_to_base_subobject` + `copy_construct_by_value_arg` +

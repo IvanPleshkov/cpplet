@@ -984,10 +984,18 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 needs_conversion = ctor != nullptr;
             }
             // #3124 r2 — a deduced ctor-template instance's
-            // non-deduced class parameter (`select_init_ctor`'s tail).
-            if (!needs_conversion
-                && template_ctor_needs_arg_conversion(ctor, arg_types)) {
+            // non-deduced class parameter (`select_init_ctor`'s tail);
+            // r3 — ranked against the non-template the conversion pick
+            // above crowns, which never ran because it had one.
+            if (!needs_conversion && ctor_args_need_udc(ctor, arg_types)) {
                 needs_conversion = true;
+                Function* concrete = pick_constructor_via_conversion(
+                    cls, arg_types, &arg_asts);
+                if (concrete && concrete != ctor
+                    && !concrete->is_template_instance) {
+                    ctor = rank_udc_template_against_concrete(
+                        ctor, concrete, arg_types, nullptr);
+                }
             }
             // #1488's direct-init leg, which `T(e)` / `T t(e)` already
             // take: when no constructor accepts the one operand, the
@@ -1084,7 +1092,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     // a ctor through the parameter class's converting
                     // ctor for one).
                     if (needs_conversion) {
-                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc);
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc, ctor, pidx);
                     }
                     out->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt, asrc));
@@ -1609,10 +1617,18 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 needs_conversion = ctor != nullptr;
             }
             // #3124 r2 — a deduced ctor-template instance's
-            // non-deduced class parameter (`select_init_ctor`'s tail).
-            if (!needs_conversion
-                && template_ctor_needs_arg_conversion(ctor, arg_types)) {
+            // non-deduced class parameter (`select_init_ctor`'s tail);
+            // r3 — ranked against the non-template the conversion pick
+            // above crowns, which never ran because it had one.
+            if (!needs_conversion && ctor_args_need_udc(ctor, arg_types)) {
                 needs_conversion = true;
+                Function* concrete = pick_constructor_via_conversion(
+                    cls, arg_types, &arg_asts);
+                if (concrete && concrete != ctor
+                    && !concrete->is_template_instance) {
+                    ctor = rank_udc_template_against_concrete(
+                        ctor, concrete, arg_types, nullptr);
+                }
             }
             // #859 — [over.match.list]/1 for the heap spelling
             // `new T{a, b, …}`. It outranks the per-element ctor
@@ -1838,7 +1854,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                             ? *arg_asts[i] : n;
                     // #544 / #983 / #1920 — see the placement twin above.
                     if (needs_conversion) {
-                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc);
+                        convert_arg_for_udc_ctor(arg_irs[i], pt, asrc, &asrc, ctor, pidx);
                     }
                     out->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt, asrc));
@@ -2070,7 +2086,7 @@ IrNodePtr Lowerer::emit_ctor_prvalue(const Node& n, TypePtr cls_type,
         // CLASS argument too, deduced from its own AST.
         if (needs_conversion) {
             convert_arg_for_udc_ctor(arg_irs[i], param_type, n,
-                                     &asrc);
+                                     &asrc, ctor, pidx);
         }
         // D3 (lower_byval.cpp) — the one funnel. The old
         // `if (ref_type) bind_ref else peel-AddrOf +
@@ -5810,7 +5826,9 @@ bool Lowerer::ctor_tmpl_source_denotes(const Node& src, TypePtr t) {
 }
 
 void Lowerer::convert_arg_for_udc_ctor(IrNodePtr& arg, TypePtr param_t,
-                                       const Node& site, const Node* arg_ast) {
+                                       const Node& site, const Node* arg_ast,
+                                       const Function* callee,
+                                       std::size_t param_index) {
     if (maybe_convert_arg_via_ctor(arg, param_t, site, /*bind_reference=*/true,
                                    /*allow_class_arg=*/true, ConvInit::Copy,
                                    arg_ast)) {
@@ -5821,6 +5839,25 @@ void Lowerer::convert_arg_for_udc_ctor(IrNodePtr& arg, TypePtr param_t,
     if (at->kind == TypeKind::Reference) at = at->pointee;
     TypePtr pt = param_t;
     if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+    // #3124 r3 — an UNRELATED class source at a REFERENCE parameter:
+    // its conversion function makes the object the reference binds
+    // ([dcl.init.ref]/5.2.1.2 — the temporary of a by-value result, or
+    // the lvalue a reference-returning one yields), run through the one
+    // argument funnel's class leg with the declared parameter as its
+    // binding proof (a refused binding is reported there). Without the
+    // callee that leg stays shut and the reference bound the source.
+    if (callee && param_t->kind == TypeKind::Reference && at && pt
+        && at->kind == TypeKind::Struct && pt->kind == TypeKind::Struct
+        && at->class_def && pt->class_def && at->class_def != pt->class_def
+        && !callable_select::class_is_base_of(at->class_def, pt->class_def)
+        && !callable_select::class_is_base_of(pt->class_def, at->class_def)
+        && callable_select::class_converts_to_class(at->class_def,
+                                                    pt->class_def)) {
+        arg = convert_argument_via_user_function(std::move(arg), param_t,
+                                                 arg_ast ? *arg_ast : site,
+                                                 callee, param_index);
+        return;
+    }
     if (!at || !pt || at->kind != TypeKind::Struct || pt->kind != TypeKind::Struct
         || !at->class_def || !pt->class_def || at->class_def == pt->class_def
         || callable_select::class_is_base_of(at->class_def, pt->class_def)

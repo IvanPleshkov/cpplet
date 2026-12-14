@@ -4004,7 +4004,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
         // temp in `Module::init_temps`, which nothing destroys today
         // (D5 §4) — a leak, not a use-after-free.
         if (pick.needs_conversion) {                      // #544 / #1873 / #1920
-            convert_arg_for_udc_ctor(arg_irs[i], pt, site, args[i]);
+            convert_arg_for_udc_ctor(arg_irs[i], pt, site, args[i], ctor, pidx);
         }
         cn->children.push_back(
             pass_arg(std::move(arg_irs[i]), pt,

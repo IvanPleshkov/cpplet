@@ -2041,7 +2041,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     if (mem_pick.needs_conversion) {      // #1920: class args too
                         convert_arg_for_udc_ctor(arg_irs[i], pt, *c,
                                                  i < arg_asts.size()
-                                                     ? arg_asts[i] : nullptr);
+                                                     ? arg_asts[i] : nullptr,
+                                                 fctor, pidx);
                     }
                     // D3 (lower_byval.cpp) — one funnel replacing the
                     // `bind_ref` / `to_rvalue` fork; the member ctor's
