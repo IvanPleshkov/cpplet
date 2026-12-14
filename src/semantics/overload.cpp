@@ -6201,6 +6201,12 @@ NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
 // #2138 — armed (depth counter) only while `used_template_default_prunes`
 // probes a USED default template argument; see leg 1 below.
 static thread_local int g_type_trait_default_probe = 0;
+// #3085 — the DEFINITION context of the template whose used default
+// `used_template_default_prunes` is probing (its template-parameter
+// scope): an unqualified call in a `decltype` default is looked up from
+// there ([temp.dep.candidate]), and without it the call oracle decides
+// qualified calls only.
+static thread_local const Scope* g_default_definition_scope = nullptr;
 
 // Does `d` (a class template primary or specialisation) derive from
 // anything? Read from both the semantic `bases` list and the class's own
@@ -6842,7 +6848,8 @@ bool signature_type_prunes(const Node& t,
             return !expression_well_formed(
                 *sub.tree, st, scope,
                 (param_list && subbed_params.ok) ? subbed_params.tree.get()
-                                                  : nullptr);
+                                                  : nullptr,
+                g_default_definition_scope);
         }
         case NodeKind::TemplateId: {
             // The alias-template spelling: `std::enable_if_t<P, int>`
@@ -6927,6 +6934,43 @@ static bool subtree_mentions_name(const Node& n, std::string_view name) {
     return false;
 }
 
+// #3085 — does the SUBSTITUTED default still depend on a template
+// parameter? `tree_has_dependent_name_ref`, except for the unqualified
+// callee of a call: `pc` in `pc(T())` is a dependent name only because
+// an argument is ([temp.dep.general]/2 — it is looked up again, by ADL,
+// once the arguments are known), and the parser's mark stays on the
+// unpinned name after substitution has made every argument concrete.
+// Read as dependent, it made every such default "still naming a
+// parameter", so `class = decltype(pc(T()))` with no viable `pc` never
+// pruned. The arguments are judged as before; a callee spelled like one
+// of the template's own parameters (`T()`, `F(x)`) is not skipped.
+static bool names_template_param(const Node& tparams, std::string_view name) {
+    for (const auto& p : tparams.children) {
+        if (!p) continue;
+        for (const auto& c : p->children) {
+            if (c && c->kind == NodeKind::NameRef && c->text == name) return true;
+        }
+    }
+    return false;
+}
+static bool default_still_dependent(const Node& n, const Node& tparams) {
+    if (n.kind == NodeKind::CallExpr && n.children.size() >= 2
+        && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+        && !n.children[0]->resolved_decl
+        && !names_template_param(tparams, n.children[0]->text)) {
+        for (std::size_t i = 1; i < n.children.size(); ++i) {
+            if (n.children[i] && default_still_dependent(*n.children[i], tparams))
+                return true;
+        }
+        return false;
+    }
+    if (n.kind == NodeKind::NameRef) return tree_has_dependent_name_ref(n);
+    for (const auto& c : n.children) {
+        if (c && default_still_dependent(*c, tparams)) return true;
+    }
+    return false;
+}
+
 bool used_template_default_prunes(const Node& template_decl,
                                   const SubstitutionMap& mapping,
                                   const SubstitutionPackMap& pack_mapping,
@@ -6989,12 +7033,16 @@ bool used_template_default_prunes(const Node& template_decl,
         // the tree, and the probe below decides what that shape means
         // (a scalar qualifier is ill-formed, `const C::x` is not), so a
         // marked tree is PROBED rather than skipped.
-        if (!sd.tree || tree_has_dependent_name_ref(*sd.tree)) {
+        if (!sd.tree
+            || default_still_dependent(*sd.tree, *template_decl.children[0])) {
             continue;
         }
         ++g_type_trait_default_probe;
+        const Scope* saved_definition_scope = g_default_definition_scope;
+        g_default_definition_scope = st.scope_for(&template_decl);
         const bool prunes = signature_type_prunes(
             *sd.tree, SubstitutionMap{}, SubstitutionPackMap{}, st, scope, pl);
+        g_default_definition_scope = saved_definition_scope;
         --g_type_trait_default_probe;
         if (prunes) return true;
     }

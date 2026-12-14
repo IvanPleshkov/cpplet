@@ -1,0 +1,43 @@
+// #3085 — [temp.deduct.general]/8: substituting a default template
+// argument `decltype(pc(T()))` that forms a call with no viable function is
+// a deduction failure in the immediate context, so the template leaves the
+// overload set. The probe skipped every unqualified callee (it was judged
+// "still dependent" by its stale mark, and its ordinary lookup had no
+// definition context to run from), kept the failed candidate, and the call
+// was unresolved at run time.
+int pc(unsigned) { return 1; }
+template <class T, class = decltype(pc(T()))> constexpr bool has_pc(int) { return true; }
+template <class T> constexpr bool has_pc(long) { return false; }
+template <class T, class = decltype(pc(T{}))> constexpr bool has_pc_brace(int) { return true; }
+template <class T> constexpr bool has_pc_brace(long) { return false; }
+template <class T, class = decltype(__builtin_popcount(T()))> constexpr bool has_bp(int) { return true; }
+template <class T> constexpr bool has_bp(long) { return false; }
+struct NoConv {};
+struct Conv { operator unsigned() const { return 3; } };
+namespace adl { struct Late {}; }
+template <class T, class = decltype(late(T()))> constexpr int has_late(int) { return 1; }
+template <class T> constexpr int has_late(long) { return 2; }
+namespace adl { int late(Late) { return 0; } }
+int pc2(int);
+int pc2(double);
+template <class T, class = decltype(pc2(T()))> constexpr int amb(int) { return 1; }
+template <class T> constexpr int amb(long) { return 2; }
+namespace q { int qf(int) { return 0; } }
+template <class T, class = decltype(q::qf(T()))> constexpr int has_qf(int) { return 1; }
+template <class T> constexpr int has_qf(long) { return 2; }
+int main() {
+  if (!has_pc<unsigned>(0)) return 50;
+  if (has_pc<NoConv>(0)) return 51;
+  if (!has_pc<Conv>(0)) return 52;
+  if (!has_pc<int>(0)) return 53;
+  if (has_pc_brace<NoConv>(0)) return 54;
+  if (!has_bp<unsigned>(0)) return 55;
+  if (has_bp<NoConv>(0)) return 56;
+  if (has_late<adl::Late>(0) != 1) return 57;
+  if (amb<int>(0) != 1) return 58;
+  if (amb<long>(0) != 2) return 59;
+  if (amb<NoConv>(0) != 2) return 60;
+  if (has_qf<int>(0) != 1) return 61;
+  if (has_qf<NoConv>(0) != 2) return 62;
+  return 42;
+}
