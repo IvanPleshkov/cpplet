@@ -24,7 +24,11 @@ public:
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::BracketGroup; }
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (!is_sequence_kind(p.kind)) return {};
+        // #3046 — in a class body only inside a member's initializer
+        // (`int q = arr[1];`), the same context func-call admits; at a
+        // member declarator `Name [N]` is an array declarator.
+        if (!is_sequence_kind(p.kind) && !in_class_member_initializer(p, i))
+            return {};
         const Node* callee = peek(p, i);
         const Node* tail = peek(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};
