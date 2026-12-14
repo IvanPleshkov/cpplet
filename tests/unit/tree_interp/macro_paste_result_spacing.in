@@ -1,0 +1,24 @@
+// A token formed by `##` stands where its left operand stood, spacing
+// included, which `#` spells ([cpp.stringize]/2): `[x a ## b]` is
+// "[x pq]" (cpplet spelled "[xpq]"). Every expectation is clang++ / g++
+// -std=c++23.
+#define STR(...) #__VA_ARGS__
+#define XSTR(...) STR(__VA_ARGS__)
+#define C(a, b) [x a ## b]
+#define D(a) [x a ## 1 y]
+#define G [x p ## q]
+
+constexpr bool same(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+int main() {
+    if (!same(XSTR(C(p, q)), "[x pq]")) return 50;
+    if (!same(XSTR(D(p)), "[x p1 y]")) return 51;
+    if (!same(XSTR(C(, q)), "[x q]")) return 52;
+    if (!same(XSTR(C(p, )), "[x p]")) return 53;
+    if (!same(XSTR(G), "[x pq]")) return 54;
+    if (!same(XSTR(<C(p,q)>), "<[x pq]>")) return 55;
+    return 42;
+}

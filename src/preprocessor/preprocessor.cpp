@@ -1668,6 +1668,9 @@ PreprocessingToken Preprocessor::paste(const PreprocessingToken& left,
     PreprocessingToken token;
     token.lexeme = stored;
     token.location = left.location;
+    // The pasted token stands where its left operand stood, spacing
+    // included: `#` spells `[x a ## b]` as `"[x pq]"`, not `"[xpq]"`.
+    token.has_leading_space = left.has_leading_space;
     const char first = stored[0];
     if ((first >= 'a' && first <= 'z')
         || (first >= 'A' && first <= 'Z')
