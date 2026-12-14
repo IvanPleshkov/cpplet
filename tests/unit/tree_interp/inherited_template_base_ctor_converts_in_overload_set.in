@@ -1,0 +1,52 @@
+// #3109 — `using S<char>::S;` makes the base INSTANCE's constructors
+// candidates of D2 ([namespace.udecl]/16), so a string literal converts
+// to `const D2&` through the inherited `S(const C*)` [C = char] while
+// the call's viable set is decided — beside a second, non-viable
+// candidate too ([over.match.viable], [dcl.init.ref]/5.4.1).
+template <class C> struct S { int n; S(const C*) : n(3) {} };
+struct Other { int x; };
+struct D2 : S<char> { using S<char>::S; };
+int f(const D2& d) { return d.n; }
+int f(const Other&) { return 100; }
+
+// A class-template base instantiated with another argument.
+template <class T> struct V { int n; V(T t) : n(int(t) + 1) {} };
+struct DI : V<int> { using V<int>::V; };
+int g(const DI& d) { return d.n; }
+int g(const Other&) { return 100; }
+
+// A by-value parameter converts the same way.
+int byval(D2 d) { return d.n + 20; }
+int byval(Other) { return 100; }
+
+// The constructor's own argument must still be convertible: an `int`
+// does not reach `S(const char*)`, so the Other overload is the one.
+struct FromInt { int x; FromInt(int) : x(5) {} };
+int k(const D2&) { return 100; }
+int k(const FromInt& o) { return o.x; }
+
+// A dependent base, inherited inside a class template.
+template <class C> struct S3 { int n; S3(const C*) : n(6) {} S3(int k) : n(k) {} };
+template <class T> struct DT : S3<T> { using S3<T>::S3; };
+int t(const DT<char>& d) { return d.n; }
+int t(const Other&) { return 100; }
+
+// A user-declared copy constructor of the base is no converting
+// constructor of the derived class ([over.match.funcs.general]/9).
+template <class C> struct S4 { int n; S4(const S4&) : n(9) {} S4(const C*) : n(4) {} };
+struct E4 : S4<char> { using S4<char>::S4; };
+int u(const E4& e) { return e.n; }
+int u(const Other&) { return 100; }
+
+int main() {
+    if (f("q") != 3) return 50;
+    if (g(4) != 5) return 51;
+    if (byval("q") != 23) return 52;
+    if (k(7) != 5) return 53;
+    D2 d = "q";
+    if (d.n != 3) return 54;
+    if (t("q") != 6) return 55;
+    if (t(8) != 8) return 56;
+    if (u("z") != 4) return 57;
+    return 42;
+}

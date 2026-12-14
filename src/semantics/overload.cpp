@@ -2271,7 +2271,10 @@ int probe_bind_score(const ProbeRefShape& p, const ProbeRefShape& a) {
 //     choice ([dcl.fct.def.delete]/2): true only when one usable
 //     candidate is strictly better than every other candidate, deleted
 //     or not (a tie is ambiguous — ill-formed — or not provable).
-std::vector<const Declaration*> class_constructor_candidates(const Declaration& cls);
+// #3109 — with `st`, an inherited constructor entry registered from a
+// class-template PATTERN denotes the named base instance's constructors.
+std::vector<const Declaration*> class_constructor_candidates(
+    const Declaration& cls, SymbolTable* st = nullptr, int depth = 0);
 
 bool converting_ctor_accepts(const Declaration& target_cls_ref,
                              const Node& arg_type,
@@ -2292,7 +2295,7 @@ bool converting_ctor_accepts(const Declaration& target_cls_ref,
         && src_cls->ast_node
         && src_cls->ast_node->kind == NodeKind::ClassDecl;
     {
-        for (const Declaration* d : class_constructor_candidates(*target_cls)) {
+        for (const Declaration* d : class_constructor_candidates(*target_cls, &st)) {
             if (d->is_explicit && !d->is_template) continue;
             if (!d->ast_node) continue;
             const Node& cd = *d->ast_node;
@@ -5450,23 +5453,73 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     SymbolTable& st, const Scope* scope, const Scope* target_scope,
     const InstanceRegistry* registry);
 
-std::vector<const Declaration*> class_constructor_candidates(const Declaration& cls) {
+std::vector<const Declaration*> class_constructor_candidates(
+        const Declaration& cls, SymbolTable* st, int depth) {
     std::vector<Declaration*> raw;
     const Scope* body = cls.introduced_scope;
     if (body && body->kind == ScopeKind::TemplateParams)
         for (const Scope* child : body->children)
             if (child && child->kind == ScopeKind::Class) { body = child; break; }
     if (!body) return {};
+    // #3109 — [namespace.udecl]/16: `using S<char>::S;` makes the base
+    // INSTANCE's constructors candidates. scope_builder registers the
+    // PRIMARY's (no instance exists at scope-build time), whose
+    // parameters are spelled in the template's own parameters
+    // (`S(const C*)`), so no argument converts to them and `f("q")`
+    // with `f(const D2&)` beside a second candidate found `f(const
+    // D2&)` not viable. Once the instance the using-declaration names
+    // is filed, its constructors stand in for the pattern's entries
+    // (lookup.cpp's `using_declared_instance_scopes`, the rule member
+    // names follow); unfiled (a dependent base, an early round), the
+    // entries stay as registered.
+    std::vector<const Declaration*> mapped;
+    std::vector<const Scope*> mapped_patterns;
     for (const auto& bucket : body->by_name) {
         for (Declaration* d : bucket.second) {
-            if (d && d->ast_node && semantics::is_ctor_node(*d->ast_node))
-                raw.push_back(d);
+            if (!d || !d->ast_node || !semantics::is_ctor_node(*d->ast_node))
+                continue;
+            const Scope* pattern = d->owning_scope;
+            const Declaration* od = pattern ? pattern->owning_decl : nullptr;
+            if (st && depth < 16 && pattern != body && od
+                && scope_pred::is_class(pattern)
+                && scope_pred::is_template_params(pattern->parent)) {
+                const Declaration* primary =
+                    od->is_specialization && od->specialization_of
+                        ? od->specialization_of : od;
+                if (std::find(mapped_patterns.begin(), mapped_patterns.end(),
+                              pattern) != mapped_patterns.end()) {
+                    continue;
+                }
+                std::vector<Scope*> insts;
+                using_declared_instance_scopes(*st, &cls, d->name, primary,
+                                               insts);
+                if (!insts.empty()) {
+                    mapped_patterns.push_back(pattern);
+                    for (const Scope* is : insts) {
+                        if (!is || !is->owning_decl) continue;
+                        for (const Declaration* e : class_constructor_candidates(
+                                 *is->owning_decl, st, depth + 1)) {
+                            if (std::find(mapped.begin(), mapped.end(), e)
+                                == mapped.end()) {
+                                mapped.push_back(e);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            raw.push_back(d);
         }
     }
     // A generated member-template specialisation is not an additional
     // overload. Use the ordinary member-call set's #1231 normalization,
     // so earlier constructor calls cannot change this call's candidates.
-    return member_call_candidates(raw, /*is_dtor_call=*/false);
+    std::vector<const Declaration*> out =
+        member_call_candidates(raw, /*is_dtor_call=*/false);
+    for (const Declaration* e : mapped) {
+        if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+    }
+    return out;
 }
 
 ListConversion list_conversion(const Node& list, const Node& target,
@@ -9493,7 +9546,7 @@ ListConversion list_conversion(const Node& list, const Node& target,
         }
         return result;
     }
-    const std::vector<const Declaration*> ctors = class_constructor_candidates(*cls);
+    const std::vector<const Declaration*> ctors = class_constructor_candidates(*cls, &st);
     std::vector<const Declaration*> list_ctors;
     bool has_default = false;
     for (const Declaration* ctor : ctors) {
@@ -9560,7 +9613,7 @@ ListConversion copy_class_conversion(const Node& arg, const Node& target,
     const Declaration* cls = class_decl_for_type(target, st, target_scope, registry);
     if (!cls || !cls->introduced_scope) { result.known = false; return result; }
     std::vector<const Declaration*> ctors;
-    for (const Declaration* d : class_constructor_candidates(*cls))
+    for (const Declaration* d : class_constructor_candidates(*cls, &st))
         if (!d->is_explicit) ctors.push_back(d);
     std::vector<const Node*> args{&arg};
     PickProbe probe;
@@ -21051,7 +21104,7 @@ bool probe_construct(const Node& target_type,
     // Instance declarations have qualified names (tuple<long>), while
     // their constructors retain the injected class name (tuple). Read
     // the constructor set by declaration kind, as ordinary overloads do.
-    auto ctor_set = class_constructor_candidates(*cls_decl);
+    auto ctor_set = class_constructor_candidates(*cls_decl, &st);
     drop_inherited_ctors_hidden_by_own(ctor_set, *cls_decl, st, arg_types.size());
     const auto* ctors = &ctor_set;
 
@@ -22406,7 +22459,7 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
             bool declared_ctor = false;
             bool defaulted_ctor = false;
             std::size_t usable_default = 0;
-            for (const Declaration* ctor : class_constructor_candidates(*target_class)) {
+            for (const Declaration* ctor : class_constructor_candidates(*target_class, &st)) {
                 if (!ctor || ctor->is_compiler_builtin) continue;
                 declared_ctor = true;
                 if (param_count_min(*ctor) != 0) continue;
@@ -23309,7 +23362,7 @@ bool class_arg_reaches_no_class_param(SymbolTable& st, const Node& pt,
         if (m && m->kind == NodeKind::UsingDecl) return false;   // inheriting
     }
     const std::vector<const Declaration*> ctors =
-        class_constructor_candidates(*pc);
+        class_constructor_candidates(*pc, &st);
     for (const Declaration* c : ctors) {
         if (!c || !c->ast_node) return false;
         if (c->is_explicit) continue;       // not a converting constructor
