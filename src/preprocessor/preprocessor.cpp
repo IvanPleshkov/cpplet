@@ -1963,6 +1963,13 @@ void Preprocessor::expand_at_to_pp(
     // (the named parameters); zero or more extra args become __VA_ARGS__.
     // Non-variadic macros need exactly `parameters.size()`.
     const std::size_t named_count = definition.parameters.size();
+    // [cpp.replace.general]/12: the arguments are the comma-separated
+    // pp-token sequences between the parentheses, and one may have no
+    // pp-tokens, so `()` is ONE empty argument to a macro with a named
+    // parameter (#3079: `str()` with `#define str(s) # s` is `""`, and
+    // `q()` with `#define q(x) x` is nothing). Only a macro without one
+    // (`M()`, `V(...)`) reads `()` as no argument at all.
+    if (raw_args.empty() && named_count > 0) raw_args.emplace_back();
     if (definition.is_variadic
             ? raw_args.size() < named_count
             : raw_args.size() != named_count) {

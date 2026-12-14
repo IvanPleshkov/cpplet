@@ -1,0 +1,50 @@
+// #3079: `()` is ONE empty argument to a function-like macro with a named
+// parameter ([cpp.replace.general]/4, /12), so `str()` with
+// `#define str(s) # s` is `""` and `q()` with `#define q(x) x` is
+// nothing; a macro without a named parameter (`Z()`, `VA(...)`) takes no
+// argument. Every expectation is clang++ / g++ -std=c++23.
+#define str(s) # s
+#define q(x) x
+#define H5A(...) __VA_OPT__()/**/__VA_OPT__()
+#define H5B(X) a ## X ## b
+#define H5C(X) H5B(X)
+#define V(a, ...) a __VA_OPT__(+) __VA_ARGS__ + 0
+#define D(a, ...) a , ## __VA_ARGS__
+#define Z() 5
+#define VA(...) __VA_OPT__(x) 7
+#define CNT(x) sizeof(#x)
+#define XSTR(s) STR(s)
+#define STR(s) #s
+
+constexpr bool same(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+int sum() { return 0; }
+int sum(int a) { return a; }
+
+int main() {
+    const char* s = str();
+    if (s[0] != 0) return 50;
+    int b = q() 7;
+    if (b != 7) return 51;
+    int ab = 9;
+    if (H5C(H5A()) != 9) return 52;
+    if (V() != 0) return 53;
+    if (V(1) != 1) return 54;
+    if (V(1, 2) != 3) return 55;
+    if (sum(D()) != 0) return 56;
+    if (sum(D(4)) != 4) return 57;
+    if (Z() != 5) return 58;
+    if (VA() != 7) return 59;
+    if (q(q()) 8 != 8) return 60;
+    if (CNT() != 1) return 61;
+    if (!same(str( ), "")) return 62;
+    if (!same(XSTR(q()), "")) return 63;
+    if (!same(XSTR(<q()>), "<>")) return 64;
+    int c = q(
+    ) 9;
+    if (c != 9) return 65;
+    return 42;
+}
