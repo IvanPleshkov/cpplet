@@ -1,0 +1,49 @@
+// #3100 — deducing `T` from a `volatile T&` (or `const T&`) parameter
+// peels only the qualifiers the PATTERN names; the argument's other
+// cv-qualifier stays in `T` ([temp.deduct.call]/3, [temp.deduct.type]/8).
+// The reference arm dropped the argument's outermost `const` before the
+// cv arm ran, so `volatile T&` against `const volatile int` deduced
+// `T = int`, the parameter `volatile int&` could not bind the argument,
+// and the call had no viable `k`.
+// Returns 42 on success, 50+ names the failing check.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> int k(volatile T&) { return same<T, const int>::v ? 1 : 9; }
+template<class T> int c(const T&) { return same<T, volatile int>::v ? 1 : 9; }
+template<class T> int ci(const T&) { return same<T, int>::v ? 1 : 9; }
+template<class T> int cv(const volatile T&) { return same<T, int>::v ? 1 : 9; }
+template<class T> int r(T&) { return same<T, const volatile int>::v ? 1 : 9; }
+template<class T> int ca(const T&) { return same<T, int[4]>::v ? 1 : 9; }
+template<class T> int f(const T&) { return 1; }
+template<class T> int f(volatile T&) { return 2; }
+template<class T> int g(const T&) { return 1; }
+template<class T> int g(const volatile T&) { return 2; }
+int main() {
+    const volatile int a = 3;
+    volatile const int b = 4;
+    int const volatile e = 5;
+    const int x = 1;
+    volatile int v = 2;
+    int i = 0;
+    const int arr[4] = {1, 2, 3, 4};
+    if (k(a) != 1) return 50;
+    if (k(b) != 1) return 51;
+    if (k(e) != 1) return 52;
+    if (c(a) != 1) return 53;
+    if (c(b) != 1) return 54;
+    if (ci(x) != 1) return 55;
+    if (ci(i) != 1) return 56;
+    if (cv(a) != 1) return 57;
+    if (cv(x) != 1) return 58;
+    if (cv(v) != 1) return 59;
+    if (r(a) != 1) return 60;
+    if (r(b) != 1) return 61;
+    if (ca(arr) != 1) return 62;
+    if (f(x) != 1) return 63;
+    if (f(v) != 2) return 64;
+    if (g(i) != 1) return 65;
+    if (g(x) != 1) return 66;
+    if (g(v) != 2) return 67;
+    if (g(a) != 2) return 68;
+    return 42;
+}

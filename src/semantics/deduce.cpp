@@ -10906,7 +10906,22 @@ bool deduce_pattern(const Node& pattern,
         // Mark `under_reference` so any inner bare-T branch skips the
         // array/function decay — the outer reference param prevents
         // the decay per [temp.deduct.call]/2.
-        if (arg.kind == NodeKind::QualifiedType
+        //
+        // #3100: a cv-QUALIFIED referent (`const T&`, `volatile T&`,
+        // `const volatile T&`) is not "anything else": the cv arm below
+        // peels exactly the qualifiers the pattern names, wherever they
+        // sit in the argument's chain, and the rest stays in `T`
+        // ([temp.deduct.call]/3, [temp.deduct.type]/8). Stripping the
+        // argument's outer `const` here first lost it whenever the
+        // pattern did not name it: `volatile T&` against `const volatile
+        // int` deduced `T = int` (no viable `k`) instead of `const int`.
+        const Node* ref_referent = pattern.children[0].get();
+        const bool referent_is_cv =
+            ref_referent && ref_referent->kind == NodeKind::QualifiedType
+            && (ref_referent->keyword_id == KeywordId::Const
+                || ref_referent->keyword_id == KeywordId::Volatile);
+        if (!referent_is_cv
+            && arg.kind == NodeKind::QualifiedType
             && arg.keyword_id == KeywordId::Const
             && !arg.children.empty()) {
             const Node* referent = pattern.children[0].get();
