@@ -4,7 +4,10 @@
 // type-specifier, so the argument is the subscript expression. A class
 // static and a default member initializer read the primary's value
 // silently; at block scope the program trapped. Types keep the array
-// reading: `W<S[3]>`, `W<N::Tp[2]>`, `W<T[3]>`, `W<int[2][3]>`.
+// reading: `W<S[3]>`, `W<N::Tp[2]>`, `W<T[3]>`, `W<int[2][3]>`. The
+// name is looked up at the argument's point ([basic.scope.pdecl]): a
+// variable `P` declared LATER in the block or the namespace does not turn
+// an earlier `f<P[2]>` with the type `::P` into a subscript (checks 64-66).
 template <int N> struct I { static constexpr int v = N; };
 template <class T> struct W { static constexpr int v = 1; };
 template <class T, int K> struct W<T[K]> { static constexpr int v = 100 + K; };
@@ -21,6 +24,20 @@ struct C {
 };
 template <class T> int tt() { return W<T[3]>::v + I<carr[1]>::v; }
 template <class T> struct D { static constexpr int k = I<carr[2]>::v + W<T[2]>::v; };
+template <class T> int f() { return 1; }
+template <int N> int f() { return 2; }
+struct P { char c[5]; };
+namespace X {
+int h() { return f<P[2]>() * 1000 + W<P[3]>::v; }
+constexpr int P[3] = {1, 2, 3};
+int g() { return I<P[1]>::v; }
+}
+int blk() {
+  int r = f<P[2]>();
+  int w = W<P[2]>::v;
+  constexpr int P[3] = {1, 2, 3};
+  return r * 1000 + w * 10 + I<P[2]>::v;
+}
 int main() {
   C c;
   if (C::k != 4) return 50;
@@ -40,5 +57,8 @@ int main() {
   if (D<char>::k != 108) return 61;
   if (C::r != 6) return 62;
   if (I<m2[0][1]>::v != 2) return 63;
+  if (X::h() != 1103) return 64;
+  if (X::g() != 2) return 65;
+  if (blk() != 2023) return 66;
   return 42;
 }

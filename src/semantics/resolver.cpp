@@ -425,7 +425,11 @@ bool try_array_type_template_arg(Node& arg, Scope* current,
 // initializer or a block became `I<ArrayType(carr, 1)>`: the instance
 // was keyed on a non-type (`C::k` read the primary's value silently, a
 // block-scope `int x = I<carr[2]>::v;` trapped). A name every candidate
-// of whose ordinary lookup is a VARIABLE cannot be a type-specifier, so
+// of whose ordinary lookup at the argument's point is a VARIABLE cannot
+// be a type-specifier (the point is the phase-1 binding's predicate,
+// `lookup_visible_at`, [basic.scope.pdecl]: a variable `S` declared
+// later in the block or namespace leaves an earlier `f<S[2]>` naming
+// the type `::S`), so
 // there is no [temp.arg]/3 ambiguity to resolve toward the type: the
 // chain is rewritten IN PLACE to the `SubscriptExpr` chain, bounds
 // reversed end-for-end as in #1578. An empty bound (`a[]`, no
@@ -452,7 +456,7 @@ bool try_subscript_template_arg(Node& arg, Scope* current,
     req.kind = LookupKind::Ordinary;
     req.tu = base->tu_index;
     apply_global_qualifier(st, *base, req);
-    LookupResult res = lookup(st, req);
+    LookupResult res = lookup_visible_at(st, req, base->tu_order);
     if (!res.found_any() || res.is_ambiguous) return false;
     for (const Declaration* d : res.candidates) {
         if (!d || d->kind != DeclKind::Variable) return false;
