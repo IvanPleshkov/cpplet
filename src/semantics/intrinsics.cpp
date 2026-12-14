@@ -3792,6 +3792,21 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 reduce_inferred_alias_ids(r, st);
                 stage(std::move(r));
             }
+            // #3050 — an alias template whose type-id is a member of a
+            // class template-id (`make_signed_t<T> = typename
+            // make_signed<T>::type`) reduces to that member's spelling,
+            // `make_signed<wchar_t>::type`, a name no pin answers (the
+            // resolver pins WRITTEN names only): the traits read it as a
+            // class name and folded a silent `false`. Reduce the member
+            // the way its registry key is reduced (the spelling `is_same`
+            // compares), as #2729 does for a member over a `decltype`.
+            if (a->kind == NodeKind::QualifiedName && !a->children.empty()
+                && a->children.back() && !a->children.back()->resolved_decl
+                && !any_dependent(*a)) {
+                if (NodePtr m = reduce_member_alias_for_key(*a, st)) {
+                    stage(std::move(m));
+                }
+            }
             if (a->kind != NodeKind::DecltypeExpr) continue;
             if (a->children.empty() || !a->children[0]) continue;
             // w118 (#2136, #1052) — the ONE answer to "what type does

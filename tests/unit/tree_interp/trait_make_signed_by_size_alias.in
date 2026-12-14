@@ -1,0 +1,21 @@
+// #3050 — [meta.trans.sign]: `make_signed_t<wchar_t>` is `int` here and
+// `is_signed_v` of it is true. The alias template reduces to the member
+// `make_signed<wchar_t>::type`, inherited from `__make_signed_by_size`
+// (the types std/type_traits maps by size); that spelling is pinned by no
+// lookup, so the traits read it as a class name and folded `false` where
+// `is_same_v<…, int>` held. The written member already worked.
+#include <type_traits>
+int main() {
+    if (!__is_signed(std::make_signed<wchar_t>::type)) return 50;
+    if (!std::is_same_v<std::make_signed_t<wchar_t>, int>) return 51;
+    if (!__is_signed(std::make_signed_t<wchar_t>)) return 52;
+    if (!std::is_signed_v<std::make_signed_t<wchar_t>>) return 53;
+    if (!std::is_signed_v<std::make_signed_t<char16_t>>) return 54;
+    if (!__is_unsigned(std::make_unsigned_t<wchar_t>)) return 55;
+    if (!std::is_unsigned_v<std::make_unsigned_t<char32_t>>) return 56;
+    if (__is_unsigned(std::make_signed_t<char16_t>)) return 57;
+    if (!__is_integral(std::make_signed_t<wchar_t>)) return 58;
+    if (!__is_signed(std::make_signed_t<unsigned>)) return 59;
+    if (sizeof(std::make_signed_t<char16_t>) != sizeof(char16_t)) return 60;
+    return 42;
+}
