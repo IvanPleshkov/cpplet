@@ -1,0 +1,47 @@
+// #3057 — inside a member of S, the qualified-id `S::nf` naming a
+// non-static data member is `(*this).S::nf` ([expr.prim.id.qual]/2,
+// [class.mfct.non.static]/2), so `S::nf(2)` calls `nf.operator()(2)`
+// ([over.call.object]) on THIS object's member — never receiver-less.
+struct Fn {
+    int bias = 40;
+    int operator()(int v) const { return v + bias; }
+};
+struct S {
+    Fn nf;
+    int g() { return S::nf(2); }
+    int h() const { return S::nf(1) + nf(0); }
+};
+struct SD : S {
+    int g2() { return SD::nf(2) + S::nf(0) - 40; }
+};
+// The qualifier selects the subobject when two classes name the member.
+struct T {
+    Fn nf;
+    T() { nf.bias = 100; }
+};
+struct U : S, T {
+    int pick() { return S::nf(0) + T::nf(0); }   // 40 + 100
+};
+// A reference member and a mutable call operator.
+struct Counter { int n = 0; int operator()(int k) { return n += k; } };
+struct W {
+    Counter& c;
+    explicit W(Counter& r) : c(r) {}
+    int bump() { return W::c(5); }
+};
+int main() {
+    S s;
+    if (s.g() != 42) return 50;
+    if (s.h() != 81) return 51;
+    s.nf.bias = 0;
+    if (s.g() != 2) return 52;
+    SD d;
+    if (d.g2() != 42) return 53;
+    U u;
+    if (u.pick() != 140) return 54;
+    Counter c;
+    W w(c);
+    w.bump();
+    if (w.bump() != 10 || c.n != 10) return 55;
+    return 42;
+}

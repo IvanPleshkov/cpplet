@@ -4147,6 +4147,49 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     }
                 }
             }
+            // #3057 — the QUALIFIED spelling of the same call, `S::nf(2)`
+            // (or `SD::nf` / `Base::nf`) inside a member of S: a
+            // qualified-id naming a non-static data member there is
+            // `(*this).S::nf` ([expr.prim.id.qual]/2,
+            // [class.mfct.non.static]/2), so `operator()` runs on that
+            // member ([over.call.object]). The arm above reads only a
+            // bare name, and this one went out receiver-less: the
+            // operator's `this` was the first argument. The member is
+            // looked up in the qualifier's subobject, as the qualified
+            // data-member read does (`qualified_member_path`, #627).
+            if (callee.kind == NodeKind::QualifiedName && !recv_var
+                && target && target->owning_class
+                && this_var_ && current_class_
+                && callee.children.size() >= 2 && callee.children.back()
+                && callee.children[callee.children.size() - 2]) {
+                std::vector<std::size_t> qpath;
+                bool qambig = false;
+                if (qualified_member_path(
+                        current_class_,
+                        *callee.children[callee.children.size() - 2],
+                        callee.children.back()->text, qpath, qambig)
+                    && !qambig && !qpath.empty()) {
+                    IrNodePtr fa = synthesize_this_field_access(n, qpath);
+                    TypePtr fv = fa ? fa->type : nullptr;
+                    if (fv && fv->kind == TypeKind::Reference
+                        && fv->pointee) {
+                        fv = fv->pointee;
+                    }
+                    if (fv && fv->kind == TypeKind::Struct
+                        && fv->class_def == target->owning_class) {
+                        auto this_addr = make_node(IrKind::UnaryOp, n);
+                        this_addr->un_op = UnOp::AddrOf;
+                        this_addr->type = module_->types.pointer_to(fv);
+                        this_addr->children.push_back(std::move(fa));
+                        auto out = make_node(IrKind::Call, n);
+                        out->callee = target;
+                        out->type = target->return_type;
+                        out->children.push_back(std::move(this_addr));
+                        lower_call_args(n, *out, /*this_arg=*/nullptr);
+                        return out;
+                    }
+                }
+            }
             // Implicit-`this` call from inside another method body:
             // `m()` resolves to a method of the enclosing class
             // and there's no shadowing variable in scope. The
