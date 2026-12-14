@@ -1797,9 +1797,14 @@ void Preprocessor::expand_at_to_pp(
         return;
     }
 
-    // Blue paint: an identifier currently being expanded is emitted as-is.
-    if (disabled.find(trigger.lexeme) != disabled.end()) {
+    // Blue paint: an identifier currently being expanded is emitted as-is,
+    // and PAINTED, so it stays unreplaced wherever it is examined again
+    // ([cpp.rescan]/2) — #3080: with `#define z z[0]`, the argument of
+    // `f(z)` is replaced to `z[0]` once, and the `z` in it must not be
+    // replaced again by the rescan of `f`'s replacement list.
+    if (trigger.painted || disabled.find(trigger.lexeme) != disabled.end()) {
         out.push_back(trigger);
+        out.back().painted = true;
         ++position;
         return;
     }
@@ -1987,19 +1992,26 @@ void Preprocessor::expand_at_to_pp(
     // argument no plain occurrence names is never expanded (#1836: a
     // `__COUNTER__` in it does not advance the counter), and the plain
     // copies of `#define F(a) #a, a, a` are one expansion, not a raw copy
-    // each rescanned on its own (`F(F(1))`, `F(__COUNTER__)`). Each named
-    // argument is expanded with a fresh hide set; the variadic tail is
-    // joined with the literal comma token, raw and expanded alike.
+    // each rescanned on its own (`F(F(1))`, `F(__COUNTER__)`). The variadic
+    // tail is joined with the literal comma token, raw and expanded alike.
+    //
+    // An argument is replaced in the context of the INVOCATION: under the
+    // hide set of the replacement lists being rescanned around it (not
+    // yet this macro's own name), because its tokens come from those
+    // lists ([cpp.rescan]/2: a nested replacement that meets the name of
+    // a macro being replaced leaves it alone). A fresh set forgot them,
+    // and `#define g f(g)` recursed without end on `g` (#3080).
+    // `expand_at_to_pp` restores `disabled` before it returns.
     std::vector<std::vector<PreprocessingToken>> expanded_args(named_count);
     std::vector<bool> expanded_ready(named_count, false);
     const auto expanded_arg =
         [&](std::size_t i) -> const std::vector<PreprocessingToken>& {
             if (!expanded_ready[i]) {
                 expanded_ready[i] = true;
-                std::unordered_set<std::string_view> fresh;
                 std::size_t p = 0;
                 while (p < raw_args[i].size()) {
-                    expand_at_to_pp(raw_args[i], p, fresh, expanded_args[i]);
+                    expand_at_to_pp(raw_args[i], p, disabled,
+                                    expanded_args[i]);
                 }
             }
             return expanded_args[i];
@@ -2025,10 +2037,9 @@ void Preprocessor::expand_at_to_pp(
                 va_args_expanded_ready = true;
                 for (std::size_t i = named_count; i < raw_args.size(); ++i) {
                     if (i > named_count) va_args_expanded.push_back(comma);
-                    std::unordered_set<std::string_view> fresh;
                     std::size_t p = 0;
                     while (p < raw_args[i].size()) {
-                        expand_at_to_pp(raw_args[i], p, fresh,
+                        expand_at_to_pp(raw_args[i], p, disabled,
                                         va_args_expanded);
                     }
                 }
@@ -2296,7 +2307,7 @@ void Preprocessor::splice_trailing_invocation(
         // verbatim because it was hidden must stay hidden. `just_expanded`
         // was erased from `disabled` by the caller, so test it separately —
         // otherwise `#define f(x) f` would re-enter itself on `f(1)(2)`.
-        if (pending.lexeme == just_expanded) return;
+        if (pending.painted || pending.lexeme == just_expanded) return;
         if (disabled.find(pending.lexeme) != disabled.end()) return;
         record_macro_query(pending.lexeme);
         const auto it = macros_.find(pending.lexeme);

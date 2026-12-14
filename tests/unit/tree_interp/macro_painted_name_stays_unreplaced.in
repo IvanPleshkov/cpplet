@@ -1,0 +1,58 @@
+// #3080: a macro name a rescan of its own replacement leaves unreplaced
+// is never replaced again, even when re-examined in another context
+// ([cpp.rescan]/2). `#define z z[0]` makes the argument of `f(z)`
+// `z[0]` once; the rescan of `f`'s replacement must not turn it into
+// `z[0][0]`. A nested replacement that meets the name of a macro being
+// replaced leaves it alone too: `#define gg f(gg)` is `gg` (it recursed
+// without end). The standard's [cpp.scope] examples, against clang++ /
+// g++ -std=c++23 -E.
+int z[1] = {7};
+#define z z[0]
+#define f(a) a
+#define STR(...) #__VA_ARGS__
+#define XSTR(...) STR(__VA_ARGS__)
+#define gg f(gg)
+#define REC(a) a REC
+#define K(a, b) a b
+#define h(x) x h
+#define AA BB
+#define BB AA
+#define obj(x) obj
+
+#define x 3
+#define f2(a) f2(x * (a))
+#undef x
+#define x 2
+#define g f2
+#define m(a) a(w)
+#define w 0,1
+#define t(a) a
+
+// Compares the spellings with the spaces left out: which tokens a
+// replacement produced is the question here, not their spacing.
+constexpr bool same(const char* a, const char* b) {
+    for (;; ++a, ++b) {
+        while (*a == ' ') ++a;
+        while (*b == ' ') ++b;
+        if (*a != *b) return false;
+        if (!*a) return true;
+    }
+}
+
+int main() {
+    if (z != 7) return 50;
+    if (f(z) != 7) return 51;
+    if (f(f(z)) != 7) return 52;
+    if (!same(XSTR(f(f(z))), "z[0]")) return 53;
+    if (!same(XSTR(gg), "gg")) return 54;
+    if (!same(XSTR(K(REC(1),(2))), "1 REC (2)")) return 55;
+    if (!same(XSTR(h(h(1))), "1 h h")) return 56;
+    if (!same(XSTR(AA BB f(AA) f(BB)), "AA BB AA BB")) return 57;
+    if (!same(XSTR(obj(1)(2)), "obj(2)")) return 58;
+    if (!same(XSTR(f2(y+1) + f2(f2(z)) % t(t(g)(0) + t)(1)),
+              "f2(2 * (y+1)) + f2(2 * (f2(2 * (z[0])))) % f2(2 * (0)) + t(1)"))
+        return 59;
+    if (!same(XSTR(g(x+(3,4)-w)), "f2(2 * (2+(3,4)-0,1))")) return 60;
+    if (!same(XSTR(m(f)^m(m)), "0,1^m(0,1)")) return 61;
+    return 42;
+}

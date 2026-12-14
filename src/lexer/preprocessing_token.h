@@ -22,4 +22,9 @@ struct PreprocessingToken {
     SourceLocation location;
     bool at_line_start = false;       // first non-whitespace token on its logical line
     bool has_leading_space = false;   // had whitespace immediately before it
+    // [cpp.rescan]/2: a macro name its own (or a nested) rescan left
+    // unreplaced. Such a token is never replaced again, even when it is
+    // re-examined later — as part of an argument substituted into
+    // another macro's replacement list (#3080).
+    bool painted = false;
 };
