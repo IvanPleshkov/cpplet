@@ -11967,15 +11967,35 @@ static NodePtr adjust_arg_for_param(const Node& arg,
             && probe->kind == NodeKind::ReferenceType
             && !probe->children.empty() && probe->children[0]) {
             inferred = deep_copy(*probe->children[0]);
+        } else if (probe && probe != inferred.get()
+                   && probe->kind == NodeKind::QualifiedType
+                   && (probe->keyword_id == KeywordId::Const
+                       || probe->keyword_id == KeywordId::Volatile)
+                   && !probe->children.empty() && probe->children[0]) {
+            // #3101: an alias to a cv-qualified type (`using CI = const
+            // int; CI d; vv(d)`) carries top-level cv too, and those are
+            // ignored like a spelled one's — the cv strip below then
+            // peels them off the alias's target.
+            inferred = deep_copy(*probe);
         }
     }
     if (inferred->kind == NodeKind::ReferenceType
         && !inferred->children.empty() && inferred->children[0]) {
         inferred = deep_copy(*inferred->children[0]);
     }
+    // ALL of A's top-level cv-qualifiers are ignored, and the AST keeps a
+    // cv-qualifier-seq as a QualifiedType CHAIN (one node per keyword,
+    // spelling order — see `strip_top_level_cv`): `const volatile int`
+    // is two nodes deep. #3101: peeling one node left `T = volatile int`
+    // (or `const int` for `volatile const int`).
     if (inferred && inferred->kind == NodeKind::QualifiedType
         && !inferred->children.empty() && inferred->children[0]) {
-        inferred = deep_copy(*inferred->children[0]);
+        const Node* q = inferred.get();
+        while (q->kind == NodeKind::QualifiedType && !q->children.empty()
+               && q->children[0]) {
+            q = q->children[0].get();
+        }
+        inferred = deep_copy(*q);
     }
     return inferred;
 }

@@ -1,0 +1,47 @@
+// #3101 — when P is not a reference, ALL top-level cv-qualifiers of the
+// argument type are ignored ([temp.deduct.call]/2.3), so a by-value `T`
+// is `int` for a `const volatile int` argument in every spelling order.
+// The AST keeps a cv-qualifier-seq as a chain of QualifiedType nodes
+// and the adjustment peeled one, so `T` kept the inner qualifier and
+// the body saw the wrong type silently. An alias to a cv type carries
+// top-level cv as well. Nested cv (a pointee's) is kept.
+// Returns 42 on success, 50+ names the failing check.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> int vv(T) { return same<T, int>::v ? 1 : 9; }
+template<class T> int vp(T) { return same<T, const volatile int*>::v ? 1 : 9; }
+template<class T> int vq(T) { return same<T, int*>::v ? 1 : 9; }
+template<class T> int fw(T&&) { return same<T, const volatile int&>::v ? 1 : 9; }
+template<class T> int sz(T) { return sizeof(T); }
+struct S { int a; };
+template<class T> int vs(T t) { return same<T, S>::v ? t.a : 9; }
+using CVI = const volatile int;
+using CI = const int;
+using CS = const S;
+int main() {
+    const int c = 1;
+    const volatile int b = 4;
+    volatile const int a = 3;
+    int const volatile e = 5;
+    const volatile int& rb = b;
+    CVI d = 6;
+    CI f = 7;
+    const volatile int* p = &b;
+    int* const volatile q = nullptr;
+    CS s{8};
+    volatile int v = 2;
+    if (vv(c) != 1) return 50;
+    if (vv(b) != 1) return 51;
+    if (vv(a) != 1) return 52;
+    if (vv(e) != 1) return 53;
+    if (vv(rb) != 1) return 54;
+    if (vv(d) != 1) return 55;
+    if (vv(f) != 1) return 56;
+    if (vp(p) != 1) return 57;
+    if (vq(q) != 1) return 58;
+    if (fw(b) != 1) return 59;
+    if (vs(s) != 8) return 60;
+    if (vv(v) != 1) return 61;
+    if (sz(b) != sizeof(int)) return 62;
+    return 42;
+}
