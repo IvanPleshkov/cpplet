@@ -1579,6 +1579,31 @@ NodePtr reduce_substituted_member_type(NodePtr t, SymbolTable& st) {
     if (t->kind == NodeKind::QualifiedName) {
         NodePtr r = try_reduce_qname_member(*t, st);
         if (r && tree_is_fully_reduced(*r, &st)) return r;
+        // #3150 — `typename T::In in;` read through `D<HL>` is `HL::In`,
+        // a member CLASS: nothing to reduce, but its leaf was never
+        // pinned (the resolver could not bind a member of a
+        // parameter), so it named no type. Pin it to the one class of
+        // that name declared directly in the (non-template) class the
+        // qualifier is pinned to; anything else stays unpinned.
+        if (t->children.size() == 2 && t->children[0] && t->children[1]
+            && t->children[0]->kind == NodeKind::NameRef
+            && t->children[1]->kind == NodeKind::NameRef
+            && !t->children[1]->resolved_decl) {
+            const Declaration* q = t->children[0]->resolved_decl;
+            const Scope* qs = q && q->kind == DeclKind::Type && !q->is_template
+                    && q->ast_node && q->ast_node->kind == NodeKind::ClassDecl
+                ? class_scope_of(*q) : nullptr;
+            const auto* hit = qs ? qs->find_direct(t->children[1]->text)
+                                 : nullptr;
+            const Declaration* leaf = hit && hit->size() == 1
+                ? hit->front() : nullptr;
+            if (leaf && leaf->kind == DeclKind::Type && !leaf->is_template
+                && leaf->owning_scope == qs && leaf->ast_node
+                && leaf->ast_node->kind == NodeKind::ClassDecl) {
+                t->children[1]->resolved_decl = leaf;
+                if (!t->resolved_decl) t->resolved_decl = leaf;
+            }
+        }
         return t;
     }
     for (auto& c : t->children) c = reduce_substituted_member_type(std::move(c), st);
@@ -1768,8 +1793,7 @@ void fold_member_decltypes_through_mapping(
                 && (fn->kind == NodeKind::FuncDecl
                     || fn->kind == NodeKind::FuncDef)
                 && !fn->children.empty() ? fn->children[0].get() : nullptr;
-        if (ret && ret->kind != NodeKind::QualifiedType
-            && !type_contains_auto_placeholder(*ret)) {
+        if (ret && !type_contains_auto_placeholder(*ret)) {
             SubstitutionResult sub = substitute(*ret, mapping, pack_mapping,
                                                 st.target_info());
             if (sub.ok) {
@@ -1777,6 +1801,29 @@ void fold_member_decltypes_through_mapping(
                     spell_injected_class_name(std::move(sub.tree), cls,
                                               mapping),
                     st);
+            }
+            // #3150 — `static const T f()`: the call is a prvalue, and
+            // a prvalue of a cv-qualified non-class type has the
+            // unqualified type ([expr.type]/2), so `CV<long>::A` is
+            // `long`. Dropped only over a substituted builtin or
+            // pointer; any other cv-qualified answer (a class, which
+            // keeps it, an enumeration, an alias) still declines below.
+            if (sub.ok && sub.tree
+                && sub.tree->kind == NodeKind::QualifiedType) {
+                const Node* core = sub.tree.get();
+                while (core && core->kind == NodeKind::QualifiedType
+                       && core->children.size() == 1
+                       && (core->keyword_id == KeywordId::Const
+                           || core->keyword_id == KeywordId::Volatile)) {
+                    core = core->children[0].get();
+                }
+                if (core && (core->kind == NodeKind::BuiltinType
+                             || core->kind == NodeKind::PointerType)) {
+                    while (sub.tree->kind == NodeKind::QualifiedType) {
+                        NodePtr inner = std::move(sub.tree->children[0]);
+                        sub.tree = std::move(inner);
+                    }
+                }
             }
             std::string spelled;
             if (sub.ok && sub.tree && !has_dependent(*sub.tree)

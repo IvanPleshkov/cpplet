@@ -1,0 +1,41 @@
+// #3150 (part) — a prvalue of a cv-qualified non-class type has the
+// unqualified type ([expr.type]/2), for a plain `decltype(g())` and for a
+// class template's member alias `decltype(f())` over `static const T f()`;
+// and a member alias `decltype(in)` of `typename T::In in;` read through
+// `D<HL>` is the member class `HL::In`.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+struct HL { struct In { int q; }; };
+struct S { int x; };
+template<class T> struct CV { static const T f(); using A = decltype(f()); };
+template<class T> struct CP { static T* const f(); using A = decltype(f()); };
+template<class T> struct CT { static T f(); using A = decltype(f()); };
+template<class T> struct D {
+    typename T::In in;      using IN = decltype(in);
+    typename T::In* pin;    using PIN = decltype(pin);
+};
+const long g();
+const volatile int gv();
+int* const gp();
+const S h();
+const int ci = 1;
+int main() {
+    if (!same<decltype(g()), long>::v) return 50;
+    if (!same<decltype(gv()), int>::v) return 51;
+    if (!same<decltype(gp()), int*>::v) return 52;
+    if (!same<decltype(h()), const S>::v) return 53;
+    if (!same<decltype(ci), const int>::v) return 54;
+    if (!same<decltype((ci)), const int&>::v) return 55;
+    if (!same<decltype(static_cast<const int>(ci)), int>::v) return 56;
+    if (!same<CV<long>::A, long>::v) return 57;
+    if (!same<CP<char>::A, char*>::v) return 58;
+    if (!same<CT<const int>::A, int>::v) return 59;
+    if (!same<CT<long>::A, long>::v) return 60;
+    if (!same<D<HL>::IN, HL::In>::v) return 61;
+    if (!same<D<HL>::PIN, HL::In*>::v) return 62;
+    D<HL> d;
+    d.in.q = 7;
+    decltype(d)::IN copy = d.in;
+    if (copy.q != 7) return 63;
+    return 42;
+}

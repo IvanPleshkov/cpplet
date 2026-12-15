@@ -766,6 +766,25 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
     } else if (is_lvalue_expr(e, ctx)) {
         spelling = PunctuatorId::Amp;
     } else {
+        // #3150 — [expr.type]/2: a prvalue of a cv-qualified
+        // NON-CLASS, non-array type has the unqualified type, so
+        // `decltype(g())` for `const long g();` is `long`. Only a
+        // provably non-class core (a builtin or a pointer) is
+        // stripped; a class, an enumeration or an alias keeps its cv.
+        const Node* core = inferred.get();
+        while (core && core->kind == NodeKind::QualifiedType
+               && core->children.size() == 1 && core->children[0]
+               && (core->keyword_id == KeywordId::Const
+                   || core->keyword_id == KeywordId::Volatile)) {
+            core = core->children[0].get();
+        }
+        if (core != inferred.get() && core
+            && (core->kind == NodeKind::BuiltinType
+                || core->kind == NodeKind::PointerType)) {
+            while (inferred->kind == NodeKind::QualifiedType) {
+                hoist_child(inferred, 0);
+            }
+        }
         return inferred;                       // prvalue
     }
     auto ref = std::make_unique<Node>();
