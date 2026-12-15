@@ -11613,9 +11613,21 @@ bool deduce_pattern(const Node& pattern,
                     if (pv && av) return *pv == *av;
                 }
             }
+            // A template argument is matched as a TYPE
+            // ([temp.deduct.type]/8 `TT<T>`): the array / function decay
+            // of [temp.deduct.call]/2 belongs to the call ARGUMENT and
+            // never reaches a slot of its template-argument list, so the
+            // slot passes `under_reference` (the flag that suppresses
+            // the bare-T decay), as the `P*` and `M C::*` arms do. It
+            // passed false, and `box<T>` against `box<int[]>` bound T to
+            // `int*`: the substituted parameter `box<int*>` ranked
+            // incompatible, `f(const box<T>&)` lost to `f(...)`, and an
+            // `operator==(const up<T, D>&, nullptr_t)` was never a
+            // candidate for `up<int[]>` (#3038 round 2).
             return deduce_pattern(*pp, *ap, type_param_names, mapping,
                                   owned_storage, ti, false,
-                                  strict_partial_spec, false, pack_mapping);
+                                  strict_partial_spec,
+                                  /*under_reference=*/true, pack_mapping);
         };
         const bool pattern_tail_is_pack = pn > 0
             && p_args.children[pn - 1]

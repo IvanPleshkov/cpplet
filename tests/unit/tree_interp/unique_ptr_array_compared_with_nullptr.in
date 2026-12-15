@@ -1,0 +1,52 @@
+// #3038 round 2: a class template's argument list is matched as types,
+// never decayed. `box<T>` against `box<int[]>` / `box<int[4]>` deduces
+// T = int[] / int[4] (it bound `int*`, and `f(const box<T>&)` silently
+// lost to `f(...)`), so a non-member `operator==(const unique_ptr<T, D>&,
+// nullptr_t)` is a candidate for `unique_ptr<int[]>`, whose
+// `operator bool` is explicit.
+#include <memory>
+#include <cstddef>
+
+template<class T> struct box { int v; };
+template<class T> int f(const box<T>&) { return 7; }
+int f(...) { return 3; }
+template<class T> int g(box<T>) { return 8; }
+int g(...) { return 4; }
+
+template<class T> struct H {
+    T* p;
+    explicit operator bool() const { return p != nullptr; }
+};
+template<class T> bool operator==(const H<T>& h, std::nullptr_t) { return !h.p; }
+
+template<class T> struct is_unbounded { static constexpr bool value = false; };
+template<class T> struct is_unbounded<T[]> { static constexpr bool value = true; };
+template<class T> constexpr bool unbounded_of(const box<T>&) { return is_unbounded<T>::value; }
+
+int main() {
+    box<int[]> a{1};
+    box<int[4]> b{1};
+    if (f(a) != 7) return 50;
+    if (f(b) != 7) return 51;
+    if (g(a) != 8) return 52;
+    if (!unbounded_of(a)) return 53;
+    if (unbounded_of(b)) return 54;
+
+    H<int[3]> h{nullptr};
+    if (!(h == nullptr)) return 55;
+    if (h != nullptr) return 56;
+    if (!(nullptr == h)) return 57;
+
+    std::unique_ptr<int[]> ua, ub(new int[2]);
+    if (ua != nullptr) return 58;
+    if (!(ua == nullptr)) return 59;
+    if (!(ub != nullptr)) return 60;
+    if (ub == nullptr) return 61;
+    if (!(nullptr == ua)) return 62;
+    if (nullptr == ub) return 63;
+    if (!(nullptr != ub)) return 64;
+    if (!ub || ua) return 65;
+    ub[1] = 9;
+    if (ub[1] != 9) return 66;
+    return 42;
+}
