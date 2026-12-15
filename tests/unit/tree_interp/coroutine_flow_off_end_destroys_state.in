@@ -1,0 +1,88 @@
+// #2992 — [dcl.fct.def.coroutine]/11: the coroutine state is destroyed
+// when control flows off the end of the coroutine, which it does when the
+// final awaiter does not suspend (`suspend_never`, or an `await_suspend`
+// that answers `false`); /13: the parameter copies end right after the
+// promise. Before: neither the promise nor the copies were destroyed
+// there, only by `destroy()` (#2688).
+#include <coroutine>
+
+int dtors = 0;
+long long order = 0;   // destructor ids, in the order they ran
+
+struct D {
+  int id = 0;
+  D(int i) : id(i) {}
+  D(D&& o) : id(o.id) { o.id = 0; }
+  ~D() { if (id) { ++dtors; order = order * 10 + id; } }
+};
+// The promise's member, destroyed with it.
+struct Tag {
+  int id = 9;
+  ~Tag() { ++dtors; order = order * 10 + id; }
+};
+struct NoSuspendBool {
+  bool await_ready() noexcept { return false; }
+  bool await_suspend(std::coroutine_handle<>) noexcept { return false; }
+  void await_resume() noexcept {}
+};
+
+// One return type per (initial, final) awaiter pair.
+#define GEN(Name, Init, Fin)                                              \
+  struct Name {                                                           \
+    struct promise_type {                                                 \
+      Tag tag;                                                            \
+      Name get_return_object() {                                          \
+        return Name{std::coroutine_handle<promise_type>::from_promise(*this)}; \
+      }                                                                   \
+      Init initial_suspend() noexcept { return {}; }                      \
+      Fin final_suspend() noexcept { return {}; }                         \
+      void return_void() {}                                               \
+      void unhandled_exception() {}                                       \
+    };                                                                    \
+    std::coroutine_handle<promise_type> h;                                \
+  };
+GEN(Eager, std::suspend_never, std::suspend_never)
+GEN(Lazy, std::suspend_always, std::suspend_never)
+GEN(LazyBool, std::suspend_always, NoSuspendBool)
+GEN(Keep, std::suspend_never, std::suspend_always)
+
+Eager eager(D a) { co_return; }
+Eager eager2(D a, int, D b) { co_return; }
+Lazy lazy(D a) {
+  D local(7);
+  co_await std::suspend_always{};
+  co_return;
+}
+LazyBool lazy_bool(D a) { co_return; }
+Keep keep(D a) { co_return; }
+
+int main() {
+  // Runs to the end inside the call: promise, then the copy.
+  eager(D(1));
+  if (dtors != 2 || order != 91) return 50;
+  // Two copies (their relative order is not pinned: g++ and clang differ).
+  dtors = 0; order = 0;
+  eager2(D(1), 0, D(2));
+  if (dtors != 3 || order / 100 != 9) return 51;
+
+  dtors = 0; order = 0;
+  Lazy l = lazy(D(3));
+  if (dtors != 0) return 52;
+  l.h.resume();                     // to the co_await
+  if (dtors != 0) return 53;
+  l.h.resume();                     // the local, then off the end
+  if (dtors != 3 || order != 793) return 54;
+
+  dtors = 0; order = 0;
+  LazyBool lb = lazy_bool(D(5));
+  lb.h.resume();                    // await_suspend answers false
+  if (dtors != 2 || order != 95) return 55;
+
+  // A suspending final awaiter keeps the state until destroy().
+  dtors = 0; order = 0;
+  Keep k = keep(D(6));
+  if (dtors != 0 || !k.h.done()) return 56;
+  k.h.destroy();
+  if (dtors != 2 || order != 96) return 57;
+  return 42;
+}

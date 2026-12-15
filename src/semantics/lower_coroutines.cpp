@@ -2820,6 +2820,26 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             const AwaitSuspend& final_kind) {
     auto out = make_block(src);
 
+    // `{ <promise ends>; <parameter copies end, in reverse order>; }` —
+    // the objects of the coroutine state itself ([dcl.fct.def.coroutine]
+    // /13: the copies' lifetime ends right after the promise's), which
+    // end when the state is destroyed: by `destroy()` (#2688) and when
+    // control flows off the end of the coroutine (#2992, /11).
+    auto state_objects_end = [&]() {
+        auto blk = make_block(src);
+        auto end_member = [&](std::string_view member) {
+            auto end = make_node(NodeKind::ExprStmt, src);
+            end->ends_spilled_local = true;
+            end->children.push_back(
+                make_arrow_access(frame_ref(frame_param, src), member, src));
+            blk->children.push_back(std::move(end));
+        };
+        end_member("promise");
+        for (auto it = param_fields.rbegin(); it != param_fields.rend(); ++it)
+            end_member(*it);
+        return blk;
+    };
+
     // `if (__frame->state == -1) return;` — resuming a coroutine
     // suspended at its final suspend point is UB ([expr.await]/4);
     // make it a harmless no-op instead of falling through the
@@ -2882,20 +2902,9 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
             body->children.push_back(std::move(if_alive));
         }
         {
-            auto state_end = make_block(src);
-            auto end_member = [&](std::string_view member) {
-                auto end = make_node(NodeKind::ExprStmt, src);
-                end->ends_spilled_local = true;
-                end->children.push_back(
-                    make_arrow_access(frame_ref(frame_param, src), member, src));
-                state_end->children.push_back(std::move(end));
-            };
-            end_member("promise");
-            for (auto it = param_fields.rbegin(); it != param_fields.rend(); ++it)
-                end_member(*it);
             auto if_destroy = make_node(NodeKind::IfStmt, src);
             if_destroy->children.push_back(state_is(coroutine_frame::kStateDestroy));
-            if_destroy->children.push_back(std::move(state_end));
+            if_destroy->children.push_back(state_objects_end());
             body->children.push_back(std::move(if_destroy));
         }
         body->children.push_back(make_return_stmt(nullptr, src));
@@ -3001,6 +3010,14 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
         }
         for (auto& s : fin_proto) out->children.push_back(std::move(s));
     }
+
+    // #2992 — [dcl.fct.def.coroutine]/11: a final awaiter that does not
+    // suspend (`suspend_never`, an `await_suspend` answering `false`)
+    // lets control flow off the end of the coroutine, which destroys
+    // the coroutine state. No local is alive here, so what ends is the
+    // promise and the parameter copies. A suspending final awaiter
+    // returned above, and leaves them to `destroy()`.
+    out->children.push_back(state_objects_end());
 
     return out;
 }

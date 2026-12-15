@@ -16,6 +16,12 @@ struct suspend_never {
     void await_resume() {}
 };
 
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend(void* h) {}
+    void await_resume() {}
+};
+
 struct Task {
     int* current_ptr;
     struct promise_type {
@@ -26,7 +32,10 @@ struct Task {
             return t;
         }
         suspend_never initial_suspend() { return {}; }
-        suspend_never final_suspend() { return {}; }
+        // #2992 — suspending at the final suspend point keeps the
+        // promise alive for main's read; `suspend_never` would destroy it
+        // when the body flows off its end ([dcl.fct.def.coroutine]/11).
+        suspend_always final_suspend() { return {}; }
         suspend_never yield_value(int v) { current = v; return {}; }
         void return_void() {}
         void unhandled_exception() {}

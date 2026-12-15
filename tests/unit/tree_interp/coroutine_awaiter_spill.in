@@ -40,7 +40,10 @@ struct Task {
             return t;
         }
         suspend_never initial_suspend() { return {}; }
-        suspend_never final_suspend() { return {}; }
+        // #2992 — suspending at the final suspend point keeps the
+        // promise alive for main's read; `suspend_never` would destroy it
+        // there ([dcl.fct.def.coroutine]/11).
+        suspend_always final_suspend() { return {}; }
         suspend_always yield_value(int) {
             yield_count = yield_count + 1;
             return {};
