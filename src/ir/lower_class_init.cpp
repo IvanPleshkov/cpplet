@@ -5337,10 +5337,18 @@ bool Lowerer::template_ctor_needs_arg_conversion(
 
 // #3124 r3 — contract in lower_internal.h.
 bool Lowerer::ctor_args_need_udc(const Function* ctor,
-                                 const std::vector<TypePtr>& arg_types) {
+                                 const std::vector<TypePtr>& arg_types,
+                                 const std::vector<const Node*>* arg_asts) {
     if (!ctor) return false;
+    const bool asts_line_up = arg_asts && arg_asts->size() == arg_types.size();
     for (std::size_t i = 0; i < arg_types.size(); ++i) {
-        if (position_needs_udc(ctor_param_at(*ctor, i), arg_types[i])) {
+        const TypePtr pt = ctor_param_at(*ctor, i);
+        if (asts_line_up && (*arg_asts)[i]
+            && (*arg_asts)[i]->kind == NodeKind::InitList
+            && callable_select::is_initializer_list_type(pt)) {
+            continue;
+        }
+        if (position_needs_udc(pt, arg_types[i])) {
             return true;
         }
     }

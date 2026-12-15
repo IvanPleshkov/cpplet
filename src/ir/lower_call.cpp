@@ -987,7 +987,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // non-deduced class parameter (`select_init_ctor`'s tail);
             // r3 — ranked against the non-template the conversion pick
             // above crowns, which never ran because it had one.
-            if (!needs_conversion && ctor_args_need_udc(ctor, arg_types)) {
+            if (!needs_conversion
+                && ctor_args_need_udc(ctor, arg_types, &arg_asts)) {
                 needs_conversion = true;
                 Function* concrete = pick_constructor_via_conversion(
                     cls, arg_types, &arg_asts);
@@ -1043,6 +1044,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                                   + ": call to a deleted constructor");
                     }
                 }
+                // #3149 — a braced argument is built against the picked
+                // parameter, as in the heap twin below: `::new (p)
+                // A({6})` over `A(initializer_list<int>)` passes a list
+                // of one 6, never the bare element.
+                build_deferred_brace_args(arg_irs, arg_asts, *ctor);
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
                 out->class_ref = cls;
@@ -1765,7 +1771,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // non-deduced class parameter (`select_init_ctor`'s tail);
             // r3 — ranked against the non-template the conversion pick
             // above crowns, which never ran because it had one.
-            if (!needs_conversion && ctor_args_need_udc(ctor, arg_types)) {
+            if (!needs_conversion
+                && ctor_args_need_udc(ctor, arg_types, &arg_asts)) {
                 needs_conversion = true;
                 Function* concrete = pick_constructor_via_conversion(
                     cls, arg_types, &arg_asts);

@@ -1,0 +1,102 @@
+// #3149 — `new A({5})` is direct-initialisation with the ONE argument
+// `{5}` ([expr.new]/24, [dcl.init.general]/16.6.2): it converts to
+// `std::initializer_list<int>` and to `int`, and [over.ics.rank]/3.1
+// prefers the initializer_list sequence, so `A(initializer_list<int>)`
+// runs — as for `A a({5})` and `A({5})` (#3034). The heap and the
+// placement new-expression used to call `A(int)`.
+#include <initializer_list>
+#include <new>
+#include <string>
+#include <vector>
+struct A {
+  int which;
+  A(std::initializer_list<int>) : which(1) {}
+  A(int) : which(2) {}
+};
+struct L {
+  int which; long v;
+  L(std::initializer_list<long> il) : which(1), v(*il.begin()) {}
+  L(int) : which(2), v(0) {}
+};
+enum Color { Red, Green, Blue };
+enum class S { a, b };
+struct C1 {
+  int which;
+  C1(std::initializer_list<int>) : which(1) {}
+  C1(S) : which(2) {}
+};
+struct C2 {
+  int which;
+  C2(std::initializer_list<Color>) : which(1) {}
+  C2(int) : which(2) {}
+};
+struct C4 {
+  int which;
+  C4(std::initializer_list<int>) : which(1) {}
+  C4(Color) : which(2) {}
+};
+struct X {
+  int which;
+  X(std::initializer_list<std::string>) : which(1) {}
+  X(int) : which(2) {}
+};
+struct W { int k; W(int k) : k(k) {} };
+struct Z {
+  int which;
+  Z(double, W w) : which(w.k) {}
+};
+struct T2 {
+  int which;
+  T2(std::initializer_list<int>) : which(1) {}
+  T2(const T2&) : which(3) {}
+};
+int main() {
+  A* pa = new A({5});
+  if (pa->which != 1) return 50;
+  delete pa;
+  L* pl = new L({7});                       // int element, list of long
+  if (pl->which != 1 || pl->v != 7) return 51;
+  delete pl;
+  void* mem = ::operator new(sizeof(A));
+  A* pp = ::new (mem) A({6});
+  if (pp->which != 1) return 52;
+  pp->~A();
+  ::operator delete(mem);
+  C1* c1 = new C1({S::b});                  // a scoped enumerator: not int
+  if (c1->which != 2) return 53;
+  delete c1;
+  C2* c2 = new C2({5});                     // int does not convert to Color
+  if (c2->which != 2) return 54;
+  delete c2;
+  C4* c4 = new C4({Green});                 // unscoped: promotes to int
+  if (c4->which != 1) return 55;
+  delete c4;
+  X* x = new X({5});                        // no int -> string
+  if (x->which != 2) return 56;
+  delete x;
+  std::vector<int>* v = new std::vector<int>({5});
+  if (v->size() != 1 || (*v)[0] != 5) return 57;
+  delete v;
+  std::vector<Color>* vc = new std::vector<Color>({3});
+  if (vc->size() != 3) return 58;
+  delete vc;
+  Z* z = new Z(1.5, {8});                   // {8} -> W through W(int)
+  if (z->which != 8) return 59;
+  delete z;
+  A* pi = new A(5);                         // no braces: A(int)
+  if (pi->which != 2) return 60;
+  delete pi;
+  int n = 9;
+  A* pv = new A({n});                       // a variable element
+  if (pv->which != 1) return 61;
+  delete pv;
+  T2* t2 = new T2({4});                     // not the copy constructor
+  if (t2->which != 1) return 62;
+  delete t2;
+  void* lmem = ::operator new(sizeof(L));
+  L* lp = ::new (lmem) L({11});
+  if (lp->which != 1 || lp->v != 11) return 63;
+  lp->~L();
+  ::operator delete(lmem);
+  return 42;
+}

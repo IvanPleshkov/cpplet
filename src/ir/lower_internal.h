@@ -3159,8 +3159,15 @@ private:
     // template RESCUE returned may be a non-template — the inherited
     // forwarder of a concrete `C(double, Z)` that a deduced `C<double>`
     // instance's identical signature resolves to — and it converts too.
+    // #3149 — `arg_asts`, when given and laid out like `arg_types`,
+    // exempts a braced-init-list argument at an `initializer_list`
+    // parameter: [over.ics.list]/5 converts it element by element (no
+    // constructor of the parameter class runs on the lowered element),
+    // and `build_deferred_brace_args` builds the list once the
+    // constructor is picked.
     bool ctor_args_need_udc(const Function* ctor,
-                            const std::vector<TypePtr>& arg_types);
+                            const std::vector<TypePtr>& arg_types,
+                            const std::vector<const Node*>* arg_asts = nullptr);
     // #3124 r3 — [over.match.best]/2 between `tf`, a constructor-template
     // instance `template_ctor_needs_arg_conversion` says converts some
     // argument through a user-defined conversion, and `concrete`, the
