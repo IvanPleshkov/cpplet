@@ -1,0 +1,33 @@
+// #2958 — a constructor template takes part in the copy / move pick:
+// it wins a strictly better reference binding ([over.ics.rank]/3.2.3,
+// /3.2.6) and loses a tie to the non-template ([over.match.best]/2.4).
+struct T1 { T1() = default; T1(const T1&) noexcept {} template<class U> T1(U&&) noexcept(false) {} };
+struct T4 { int x; T4() = default; template<class U> T4(U&) noexcept(false) {} };
+struct Mv { Mv() = default; Mv(const Mv&) noexcept {} Mv(Mv&&) noexcept {} template<class U> Mv(U&&) noexcept(false) {} };
+struct Dt { Dt() = default; Dt(const Dt&) = default; template<class U> Dt(U&&) = delete; };
+class Pt { template<class U> Pt(U&&) {} public: Pt() = default; Pt(const Pt&) = default; };
+struct Tr { Tr() = default; Tr(const Tr&) = default; template<class U> Tr(U&&) noexcept {} };
+struct Sf { Sf() = default; Sf(const Sf&) noexcept {} template<class U, class = typename U::nope> Sf(U&&) noexcept(false) {} };
+struct Nt { Nt() = default; Nt(const Nt&) noexcept(false) {} template<class U> Nt(U&&) noexcept {} };
+int main() {
+    if (__is_nothrow_constructible(T1, T1&)) return 50;
+    if (!__is_nothrow_constructible(T1, const T1&)) return 51;
+    if (__is_nothrow_constructible(T1, T1)) return 52;
+    if (!__is_constructible(T1, T1&)) return 53;
+    if (__is_nothrow_constructible(T4, T4&)) return 54;
+    if (!__is_nothrow_constructible(T4, const T4&)) return 55;
+    if (!__is_nothrow_constructible(T4, T4)) return 56;
+    if (__is_nothrow_constructible(Mv, Mv&)) return 57;
+    if (!__is_nothrow_constructible(Mv, Mv)) return 58;
+    if (!__is_nothrow_constructible(Mv, const Mv&)) return 59;
+    if (__is_constructible(Dt, Dt&)) return 60;
+    if (!__is_constructible(Dt, const Dt&)) return 61;
+    if (__is_constructible(Pt, Pt&)) return 62;
+    if (!__is_constructible(Pt, const Pt&)) return 63;
+    if (__is_trivially_constructible(Tr, Tr&)) return 64;
+    if (!__is_trivially_constructible(Tr, const Tr&)) return 65;
+    if (!__is_nothrow_constructible(Sf, Sf&)) return 66;
+    if (!__is_nothrow_constructible(Nt, Nt&)) return 67;
+    if (__is_nothrow_constructible(Nt, const Nt&)) return 68;
+    return 42;
+}

@@ -1,0 +1,29 @@
+// #2958 — an `operator=` template takes part in the copy / move
+// assignment pick: it wins a strictly better reference binding
+// ([over.ics.rank]/3.2.3, /3.2.6) and loses a tie to the non-template
+// ([over.match.best]/2.4).
+struct T3 { int x; template<class U> T3& operator=(U&) noexcept(false) { return *this; } };
+struct T5 { int x; template<class U> T5& operator=(const U&&) noexcept(false) { return *this; } };
+struct Da { int x; template<class U> Da& operator=(U&&) = delete; };
+class Pa { template<class U> Pa& operator=(U&&) { return *this; } public: int x; };
+struct Ta { int x; template<class U> Ta& operator=(U&&) noexcept { return *this; } };
+struct Na { Na& operator=(const Na&) noexcept(false) { return *this; }
+            template<class U> Na& operator=(U&&) noexcept { return *this; } };
+int main() {
+    if (__is_nothrow_assignable(T3&, T3&)) return 50;
+    if (!__is_nothrow_assignable(T3&, const T3&)) return 51;
+    if (!__is_nothrow_assignable(T3&, T3)) return 52;
+    if (__is_nothrow_assignable(T5&, const T5&&)) return 53;
+    if (!__is_nothrow_assignable(T5&, T5&&)) return 54;
+    if (!__is_nothrow_assignable(T5&, const T5&)) return 55;
+    if (__is_assignable(Da&, Da&)) return 56;
+    if (!__is_assignable(Da&, const Da&)) return 57;
+    if (__is_assignable(Pa&, Pa&)) return 58;
+    if (!__is_assignable(Pa&, const Pa&)) return 59;
+    if (__is_trivially_assignable(Ta&, Ta&)) return 60;
+    if (!__is_trivially_assignable(Ta&, const Ta&)) return 61;
+    if (!__is_nothrow_assignable(Na&, Na&)) return 62;
+    if (__is_nothrow_assignable(Na&, const Na&)) return 63;
+    if (!__is_assignable(T3&, T3&)) return 64;
+    return 42;
+}

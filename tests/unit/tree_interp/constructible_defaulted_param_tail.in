@@ -1,0 +1,34 @@
+// #2958 — [over.match.viable]/2.3: a constructor with a defaulted
+// parameter tail is a candidate for the shorter argument list.
+struct T2 { T2(int, int = 0) noexcept(false) {} T2(long) noexcept {} };
+struct D { D(int, int = 0) {} };
+struct D0 { D0(int = 0) {} };
+struct Amb { Amb(int) {} Amb(int, int = 0) {} };
+struct E { E(int, int) {} };
+struct N { N(int, double = 1.0, int = 2) noexcept {} };
+struct X { explicit X(int, int = 0) {} };
+struct M { M(int, int = 0) noexcept {} M(double) noexcept(false) {} };
+int main() {
+    if (__is_nothrow_constructible(T2, int)) return 50;
+    if (!__is_constructible(T2, int)) return 51;
+    if (!__is_nothrow_constructible(T2, long)) return 52;
+    if (!__is_constructible(D, int)) return 53;
+    if (!__is_constructible(D, int, int)) return 54;
+    if (__is_constructible(D, int, int, int)) return 55;
+    if (!__is_constructible(D0)) return 56;
+    if (!__is_constructible(D0, int)) return 57;
+    if (__is_constructible(Amb, int)) return 58;
+    if (!__is_constructible(Amb, int, int)) return 59;
+    if (__is_constructible(E, int)) return 60;
+    if (!__is_nothrow_constructible(N, int)) return 61;
+    if (!__is_nothrow_constructible(N, int, double)) return 62;
+    if (!__is_convertible(int, D)) return 63;
+    if (__is_convertible(int, X)) return 64;
+    if (!__is_constructible(X, int)) return 65;
+    if (!__is_nothrow_constructible(M, int)) return 66;
+    if (__is_nothrow_constructible(M, double)) return 67;
+    D d = 3;
+    D0 z;
+    (void)d; (void)z;
+    return 42;
+}
