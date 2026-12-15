@@ -833,6 +833,34 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                 }
                 continue;
             }
+            // #3094 — the restart abandons this scan, and the windows
+            // it was working through were MOVED out of
+            // `dirty_windows[ri]` above. The linear tail is safe
+            // (`scan_pos[ri]` keeps it), but what a dirty window still
+            // owed us below `scan_pos[ri]` — the rest of this interval
+            // and every later one — was silently dropped. A monotone
+            // firing inside a window (`multi-decl` splitting off
+            // `int a = c ? x : y,` and re-emitting `int` right after
+            // its VarDecl) then never saw its own trailing product
+            // again, and a later rule (`binary-op`'s `b = 1`) took the
+            // rest of the declaration apart. Hand the remainder back.
+            if (r_bounded) {
+                const std::size_t lin = ctx.scan_pos[ri];
+                auto keep = [&](std::size_t lo, std::size_t hi) {
+                    hi = std::min(hi, lin);
+                    if (lo < hi) {
+                        ctx.dirty_windows[ri].push_back({
+                            static_cast<std::uint32_t>(lo),
+                            static_cast<std::uint32_t>(hi)});
+                    }
+                };
+                keep(i + 1, scan_end);
+                for (std::size_t k = interval_idx + 1;
+                     k < ctx.intervals_to_scan.size(); ++k) {
+                    keep(ctx.intervals_to_scan[k].first,
+                         ctx.intervals_to_scan[k].second);
+                }
+            }
             need_restart_zero = true;
             break;
         }

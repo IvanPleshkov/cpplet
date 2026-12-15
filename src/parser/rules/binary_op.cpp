@@ -153,6 +153,21 @@ public:
             && pure_specifier_defers_to_param_rescue(p, i)) {
             return {};
         }
+        // #3094 — `int i = x ? y : z, j = 1;`: a `Name =` right after
+        // the comma of a declaration is the NEXT declarator and its
+        // initializer ([dcl.decl.general]/1), never an assignment.
+        // multi-decl outranks us and splits it off once the leading
+        // initializer is one node — but `ternary-expr` runs after us,
+        // so a conditional initializer was still raw when we reached
+        // `j = 1`, and folding it here left multi-decl a BinaryOp
+        // where it needs a declarator: the whole declaration was lost.
+        // Same question `func-call` / `subscript-expr` ask of a
+        // post-comma `b(…)` / `(*q)[3]`.
+        if (o->punct_id == PunctuatorId::Assign
+            && l->kind == NodeKind::NameRef
+            && comma_continues_declaration(p, i)) {
+            return {};
+        }
 
         // CB-147 — left-associativity guard for arithmetic /
         // shift / bitwise / logical same-precedence chains
