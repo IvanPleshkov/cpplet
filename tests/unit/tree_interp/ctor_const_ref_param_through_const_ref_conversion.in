@@ -1,0 +1,22 @@
+// `R r(a);` with `R(Z&)` and `R(const Z&)`, where the argument reaches `Z`
+// only through `A`'s conversion function: an `operator const Z&()`
+// result binds `const Z&` alone ([dcl.init.ref]/5), and an `operator Z()`
+// prvalue too, so `R(const Z&)` runs.
+struct Z { int z; };
+struct A { int k; operator const Z&() const { static Z s{77}; return s; } };
+struct B { int k; operator Z() const { return Z{k}; } };
+struct R { int t; R(Z& q) : t(q.z) {} R(const Z& q) : t(-q.z) {} };
+int main() {
+    A a{5};
+    R r(a);
+    if (r.t != -77) return 50;
+    B b{8};
+    R s(b);
+    if (s.t != -8) return 51;
+    if (R(b).t != -8) return 52;
+    R* p = new R(a);
+    int t = p->t;
+    delete p;
+    if (t != -77) return 53;
+    return 42;
+}

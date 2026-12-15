@@ -1556,6 +1556,38 @@ bool brace1_aggregate_initialises_param(const ::target::TargetInfo& ti,
 // index `param_idx` (skipping the synth `this`). Higher = better.
 // Returns -1 to reject (param's type is known and incompatible).
 // Scales documented at [P7].
+// Does `src` (or a base) declare a conversion function yielding a
+// NON-const lvalue reference to `dst` (`operator Z&()`)? Its result
+// binds a `Z&` parameter too, and [over.ics.rank]/3.3 + 3.2.6 then
+// prefer `R(Z&)` over `R(const Z&)`; the score cannot rank that pair
+// (both would read 0), so the `const Z&` admission below declines and
+// the constructor stays with the routes it had. The referent's cv is
+// read off the spelling: the IR type carries none.
+static bool class_yields_nonconst_lvalue_ref_to(const Class* src,
+                                               const Class* dst) {
+    for (Function* m : conversion_functions_in_hierarchy(src)) {
+        if (!m || !m->return_type
+            || m->return_type->kind != TypeKind::Reference
+            || m->return_type->ref_is_rvalue) {
+            continue;
+        }
+        const TypePtr& rt = m->return_type->pointee;
+        if (!rt || rt->kind != TypeKind::Struct || rt->class_def != dst) continue;
+        const Node* r = m->ret_type_ast;
+        if (!r) return true;   // unreadable spelling: decline
+        if (r->kind != NodeKind::ReferenceType || r->children.empty()
+            || !r->children[0]) {
+            return true;
+        }
+        const Node* q = r->children[0].get();
+        if (!(q->kind == NodeKind::QualifiedType
+              && q->keyword_id == KeywordId::Const)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
                      std::size_t param_idx,
                      const TypePtr& arg_type,
@@ -1993,7 +2025,9 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
         if (!nonconst_lvalue_ref && pv.type
             && pv.type->kind == TypeKind::Reference
             && pt->class_def != ctor.owning_class
-            && class_converts_to_class(at->class_def, pt->class_def)) {
+            && class_converts_to_class(at->class_def, pt->class_def)
+            && !class_yields_nonconst_lvalue_ref_to(at->class_def,
+                                                    pt->class_def)) {
             return 0;
         }
     }
