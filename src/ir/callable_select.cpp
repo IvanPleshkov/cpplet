@@ -2618,6 +2618,84 @@ static bool udc_ref_binding_better(const ::target::TargetInfo& ti,
     return better;
 }
 
+static const Type* il_element_type(const Type* t);
+
+// #3034 — [over.ics.list]/5: a one-element braced list `{x}` at an
+// `std::initializer_list<E>` parameter converts `x` to E, and
+// [over.ics.rank]/3.1 ranks that sequence above every sequence to a
+// parameter that is not an initializer_list (`U(initializer_list<int>)`
+// beats `U(int)` for `U u({5})`). The argument slot carries the
+// ELEMENT's type (the list's one element is lowered in its place),
+// which against the initializer_list class scored as no conversion at
+// all: `U u({5})` over `U(initializer_list<int>)` reached no
+// constructor, and the caller wrote the class member by member.
+// -2: not this arm's (the parameter is no initializer_list, or the
+// element or E is not arithmetic); otherwise 67..69 by the element's
+// conversion rank — above the 60..66 of every arithmetic match to a
+// parameter that is not a list. An element that is itself a braced
+// list (`m({{1, 2}})` over `unordered_map(initializer_list<value_type>)`)
+// has no type: at an initializer_list of a CLASS E it list-initialises
+// the E, and scores 67 — above the conservative 1 an untyped argument
+// gets at every other parameter. The argument itself is built as an
+// initializer_list of one E by `build_deferred_brace_args`.
+// Is `pv` spelled `[cv] [std::]initializer_list<E> [&|&&]` with E a
+// fundamental arithmetic type spelled as such (`int`, `unsigned char`,
+// `const double`) — never an enumeration, a class or an alias whose
+// target this does not chase?
+static bool il_param_elem_spelled_arithmetic(const Variable& pv) {
+    const Node* pty = param_type_ast_peeled(pv);
+    if (!pty || pty->kind != NodeKind::TemplateId || pty->children.size() < 2
+        || !pty->children[1]
+        || pty->children[1]->kind != NodeKind::TemplateArgList
+        || pty->children[1]->children.size() != 1)
+        return false;
+    const Node* a = pty->children[1]->children[0].get();
+    while (a && a->kind == NodeKind::QualifiedType && !a->children.empty())
+        a = a->children[0].get();
+    return a && a->kind == NodeKind::BuiltinType
+        && a->keyword_id != KeywordId::Void
+        && a->keyword_id != KeywordId::Nullptr
+        && a->keyword_id != KeywordId::Auto;
+}
+
+static int brace1_initializer_list_score(const ::target::TargetInfo& ti,
+                                         const Variable& pv,
+                                         TypePtr elem_type,
+                                         Brace1Elem elem_kind) {
+    if (!pv.type || !is_initializer_list_type(pv.type)) return -2;
+    const Type* et = il_element_type(pv.type);
+    if (elem_kind == Brace1Elem::BracedList && !elem_type) {
+        return et && et->kind == TypeKind::Struct && et->class_def ? 67 : -2;
+    }
+    // The IR types an enumeration as an Int, but no implicit conversion
+    // takes an `int` to an enumeration or a scoped enumeration to an
+    // `int` ([conv.integral], [dcl.enum]/10): `std::vector<Color>
+    // v({3})` is `vector(size_type)`, never the list. So the arithmetic
+    // arm needs both sides PROVEN non-enumeration arithmetic on the
+    // AST: the element by `brace1_elem_kind` (a literal, or a clause
+    // whose type spells a fundamental type), E by the parameter's
+    // spelling. Anything else is left to the other arms, as before.
+    // An enumerator of an UNSCOPED enumeration promotes or converts to
+    // an arithmetic E ([conv.prom]/3, [conv.integral]) — never exactly.
+    if ((elem_kind != Brace1Elem::Arithmetic
+         && elem_kind != Brace1Elem::UnscopedEnum)
+        || !il_param_elem_spelled_arithmetic(pv))
+        return -2;
+    if (elem_type && elem_type->kind == TypeKind::Reference)
+        elem_type = elem_type->pointee;
+    auto arithmetic = [](const Type* t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
+                     || t->kind == TypeKind::Bool);
+    };
+    if (!arithmetic(et) || !arithmetic(elem_type)) return -2;
+    const int r = second_standard_conversion_rank(ti, elem_type, et);
+    if (elem_kind == Brace1Elem::UnscopedEnum)
+        return r == kScalarConvConversion ? 67 : 68;
+    if (r == kScalarConvExact) return 69;
+    if (r == kScalarConvPromotion) return 68;
+    return 67;
+}
+
 // Type-aware ctor pick. Filters by arg count (with the
 // `ctor_trailing_defaults` window) then scores each candidate
 // against the supplied arg types; picks the strict best.
@@ -2740,7 +2818,17 @@ Function* pick_constructor_by_types(const ::target::TargetInfo& ti, Class* cls,
                        ti, *m->params[i + 1], arg_types[i],
                        brace1_elems && i < brace1_elems->size()
                            ? (*brace1_elems)[i] : Brace1Elem::Unknown);
-            int s = brace1_aggr
+            const int il1 =
+                arg_brace_elems && i < arg_brace_elems->size()
+                        && (*arg_brace_elems)[i] == 1 && i + 1 < m->params.size()
+                        && m->params[i + 1]
+                    ? brace1_initializer_list_score(
+                          ti, *m->params[i + 1], arg_types[i],
+                          brace1_elems && i < brace1_elems->size()
+                              ? (*brace1_elems)[i] : Brace1Elem::Unknown)
+                    : -2;
+            int s = il1 != -2 ? il1
+                : brace1_aggr
                 ? (allow_udc ? 0 : 1)
                       + (param_is_rvalue_ref(*m->params[i + 1]) ? 1 : 0)
                 : ctor_param_score(ti, *m, i, arg_types[i], allow_udc,

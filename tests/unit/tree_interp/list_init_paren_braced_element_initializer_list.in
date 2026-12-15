@@ -1,0 +1,36 @@
+// #3034 — a parenthesised one-element braced list whose element is
+// itself a braced list, `m({{1, 2}})`, initialises through the
+// `initializer_list<E>` constructor of a class E ([over.ics.list]/5:
+// the element list-initialises the E; [over.ics.rank]/3.1: that beats
+// every sequence to a parameter that is not an initializer_list).
+// Before: the element has no type, every one-argument constructor
+// scored alike, and the initialisation trapped "multi-element
+// brace-init not yet supported".
+#include <initializer_list>
+#include <map>
+#include <unordered_map>
+
+struct P { int k; int v; };
+struct T {
+  int which = 0;
+  int n = 0;
+  int k0 = 0;
+  T(std::initializer_list<P> il) : which(1), n((int)il.size()), k0(il.begin()->k) {}
+  T(const T&) = default;
+  T(unsigned long) : which(3) {}
+};
+
+int main() {
+  std::unordered_map<int, int> m({{1, 2}});
+  if (m.size() != 1 || m[1] != 2) return 50;
+  std::map<int, int> mm({{3, 4}});
+  if (mm.size() != 1 || mm[3] != 4) return 51;
+  T t({{5, 6}});
+  if (t.which != 1 || t.n != 1 || t.k0 != 5) return 52;
+  T* p = new T({{7, 8}});
+  if (p->which != 1 || p->k0 != 7) return 53;
+  delete p;
+  T u(9ul);
+  if (u.which != 3) return 54;
+  return 42;
+}

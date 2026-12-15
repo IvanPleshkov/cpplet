@@ -1,0 +1,88 @@
+// #3034 — [over.ics.list]/5: a parenthesised one-element braced list
+// `{x}` at an `std::initializer_list<E>` constructor parameter converts
+// `x` to E, and [over.ics.rank]/3.1 ranks that above every sequence to a
+// parameter that is not an initializer_list. Before: `U u({5})` over
+// `U(initializer_list<int>)` reached no constructor and was written
+// member by member (`which == 5`), silently.
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+struct U {
+  int which = 0;
+  int first = 0;
+  int n = 0;
+  U(std::initializer_list<int> il) : which(1), first(*il.begin()), n((int)il.size()) {}
+};
+// The initializer_list constructor beats an exact `int` one.
+struct V {
+  int which = 0;
+  V(std::initializer_list<long>) : which(1) {}
+  V(int) : which(2) {}
+};
+// The element converts to E.
+struct W {
+  int which = 0;
+  double d = 0;
+  W(std::initializer_list<double> il) : which(1), d(*il.begin()) {}
+};
+// An initializer_list of a class type: `{5}` is no list of strings.
+struct X {
+  int which = 0;
+  X(int) : which(2) {}
+  X(std::initializer_list<std::string>) : which(1) {}
+};
+// Enumerations: no `int` converts to one, and a scoped one converts to
+// no `int`, so the list constructor is not viable there; an enumerator
+// of an unscoped one promotes, and the list constructor wins.
+enum class S { a, b };
+enum Color { Red, Green, Blue };
+struct C1 { int which; C1(std::initializer_list<int>) : which(1) {} C1(S) : which(2) {} };
+struct C2 { int which; C2(std::initializer_list<Color>) : which(1) {} C2(int) : which(2) {} };
+struct C3 { int which; C3(std::initializer_list<S>) : which(1) {} C3(int) : which(2) {} };
+struct C4 { int which; C4(std::initializer_list<int>) : which(1) {} C4(Color) : which(2) {} };
+// No initializer_list constructor: `{7}` initialises the `int`.
+struct Y {
+  int which = 0;
+  int v = 0;
+  Y(int x) : which(2), v(x) {}
+};
+
+int main() {
+  U u({5});
+  if (u.which != 1 || u.first != 5 || u.n != 1) return 50;
+  V v({5});
+  if (v.which != 1) return 51;
+  W w({3});
+  if (w.which != 1 || w.d != 3.0) return 52;
+  Y y({7});
+  if (y.which != 2 || y.v != 7) return 53;
+  U* p = new U({9});
+  if (p->which != 1 || p->first != 9) return 54;
+  delete p;
+  U t = U({4});
+  if (t.which != 1 || t.first != 4) return 55;
+  int k = 6;
+  U q({k});
+  if (q.which != 1 || q.first != 6) return 56;
+  X x({5});
+  if (x.which != 2) return 57;
+  // The standard containers: one element, not a count.
+  std::vector<int> vi({5});
+  if (vi.size() != 1 || vi[0] != 5) return 58;
+  std::vector<double> vd({3});
+  if (vd.size() != 1 || vd[0] != 3.0) return 59;
+  std::vector<int> n5(5);
+  if (n5.size() != 5) return 60;
+  C1 c1({S::b});
+  if (c1.which != 2) return 61;
+  C2 c2({5});
+  if (c2.which != 2) return 62;
+  C3 c3({5});
+  if (c3.which != 2) return 63;
+  C4 c4({Green});
+  if (c4.which != 1) return 64;
+  std::vector<Color> vc({3});
+  if (vc.size() != 3) return 65;   // vector(size_type): no int is a Color
+  return 42;
+}

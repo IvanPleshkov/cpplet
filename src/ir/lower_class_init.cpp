@@ -1933,10 +1933,28 @@ callable_select::Brace1Elem Lowerer::brace1_elem_kind(const Node* arg) {
         case NodeKind::BoolLit:
             return Brace1Elem::Arithmetic;
         case NodeKind::InitList:
+            return Brace1Elem::BracedList;
         case NodeKind::DesignatedInit:
             return Brace1Elem::Unknown;
         default:
             break;
+    }
+    // #3034 — an enumerator: an enumeration is never `Arithmetic` here
+    // (an `int` does not convert to it, nor a scoped one to an `int`).
+    {
+        const Node* leaf = &clause;
+        if (clause.kind == NodeKind::QualifiedName && !clause.children.empty()
+            && clause.children.back())
+            leaf = clause.children.back().get();
+        const Declaration* d = leaf->resolved_decl ? leaf->resolved_decl
+                                                   : clause.resolved_decl;
+        if ((clause.kind == NodeKind::NameRef
+             || clause.kind == NodeKind::QualifiedName)
+            && d && d->kind == DeclKind::Enumerator) {
+            return d->enum_decl_node
+                    && d->enum_decl_node->keyword_id != KeywordId::Class
+                ? Brace1Elem::UnscopedEnum : Brace1Elem::Unknown;
+        }
     }
     NodePtr t = infer_type(clause, st_, current_scope_);
     const Node* n = t.get();

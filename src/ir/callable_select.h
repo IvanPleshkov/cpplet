@@ -638,7 +638,13 @@ std::size_t count_member_using_decls(
 // (`Lowerer::brace1_elem_kinds`): a non-enum arithmetic type, or a
 // pointer to a non-cv object. Anything it cannot prove is `Unknown`, and
 // an `Unknown` scalar clause never makes the aggregate slot viable.
-enum class Brace1Elem : signed char { Unknown = 0, Arithmetic = 1, PlainPointer = 2 };
+// BracedList (#3034): the one element is itself a braced-init-list
+// (`{{1, 2}}`), which has no type. UnscopedEnum (#3034): an enumerator
+// of an unscoped enumeration (the IR types it as a plain Int).
+enum class Brace1Elem : signed char {
+    Unknown = 0, Arithmetic = 1, PlainPointer = 2, BracedList = 3,
+    UnscopedEnum = 4
+};
 bool brace1_aggregate_initialises_param(const ::target::TargetInfo& ti,
                                         const Variable& pv,
                                         const TypePtr& elem_type,
