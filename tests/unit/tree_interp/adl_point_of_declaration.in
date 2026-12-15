@@ -1,0 +1,60 @@
+// #3127 — outside a template, argument-dependent lookup runs AT the
+// call ([basic.lookup.argdep]/4: each associated namespace is searched
+// as if by a qualified lookup there), so an associated-namespace
+// function declared after the call is not a candidate
+// ([basic.scope.pdecl]/1). Inside a template ADL is the
+// point-of-instantiation half ([temp.dep.candidate]) and still sees it.
+namespace M { struct X {}; int h(X) { return 2; } }
+int h(...) { return 1; }
+namespace N {
+struct Y {};
+int use() { return h(M::X{}); }     // M::h via ADL, declared before
+int use2() { return h(Y{}); }       // N::h(Y) comes later: ::h(...)
+int h(int) { return 3; }
+int h(Y) { return 4; }
+int use3() { return h(Y{}); }       // now N::h(Y) is visible
+}
+
+// A visible ADL candidate beside a later, better one in the same
+// namespace: the later one is not a candidate yet.
+namespace R {
+struct V {};
+int m(V, long) { return 7; }
+int use() { return m(V{}, 1); }
+int m(V, int) { return 8; }
+int use2() { return m(V{}, 1); }
+}
+
+// Declared before the call, defined after it: the forward declaration
+// is the visible one, and the call reaches the definition.
+namespace Q { struct W {}; int k(W); }
+int k(...) { return 1; }
+namespace Q {
+int use() { return k(W{}); }
+int k(W) { return 6; }
+}
+
+// Inside a template ADL still finds a function declared after the
+// template's definition (point of instantiation).
+int g(...) { return 1; }
+template <class T> int tcall(T t) { return g(t); }
+namespace P { struct Z {}; int g(Z) { return 5; } }
+
+// A hidden friend is found through its class, wherever the class is.
+namespace F {
+struct H { friend int f(H) { return 9; } };
+}
+int f(...) { return 1; }
+int usef() { return f(F::H{}); }
+
+int main() {
+    if (N::use() != 2) return 50;
+    if (N::use2() != 1) return 51;
+    if (N::use3() != 4) return 52;
+    if (R::use() != 7) return 53;
+    if (R::use2() != 8) return 54;
+    if (Q::use() != 6) return 55;
+    if (tcall(P::Z{}) != 5) return 56;
+    if (usef() != 9) return 57;
+    return 42;
+}

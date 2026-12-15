@@ -12668,6 +12668,13 @@ struct CallCandidates {
     std::vector<const Declaration*> functions;
     std::vector<const Node*> args_v;
     bool went_callable_object = false;
+    // INPUT, set by the picker (`resolve_callee`) only: run the ADL half
+    // at the call's position outside a template (#3127, below). The
+    // other callers rank substituted expressions (a requirement, a
+    // `decltype` / trait probe) whose nodes carry a TEMPLATE's
+    // `tu_order` under a scope that need not say so; they keep the
+    // whole associated set.
+    bool adl_at_call = false;
 };
 bool collect_call_candidates(SymbolTable& st, const Node& callee,
                              Scope* scope, const Node& args,
@@ -12761,9 +12768,10 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
     }
     if (res.is_ambiguous) return true;
     // #682: point-of-declaration filtering applies to unqualified
-    // ordinary lookup only. A qualified name names a scope, not a point
-    // in the TU, and the ADL merge below is the point-of-instantiation
-    // half of two-phase lookup — both stay unfiltered.
+    // ordinary lookup. A qualified name names a scope, not a point in
+    // the TU, and stays unfiltered; the ADL merge below is filtered at
+    // the call outside a template only (#3127) — inside one it is the
+    // point-of-instantiation half of two-phase lookup.
     auto& functions = out.functions;
     functions = filter_functions(res, path.size() == 1 ? &callee : nullptr,
                                  &st.target_info());
@@ -12853,6 +12861,47 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
         auto assoc = associated_entities(args_v, st, scope,
                                          adl_only ? registry : nullptr);
         auto adl = adl_lookup_functions(path[0], assoc.namespaces, assoc.classes);
+        // #3127 — outside a template, ADL runs AT the call: each
+        // associated namespace is searched as a qualified lookup at that
+        // point ([basic.lookup.argdep]/4), and a function declared after
+        // it is not in scope there ([basic.scope.pdecl]/1), so a later
+        // `N::h(Y)` must not beat an earlier `::h(...)`. The #682 rule is
+        // applied to ordinary ∪ ADL, the RAW ordinary set (its forward
+        // declarations prove a late definition visible) with the same
+        // `NoneVisible::KeepAll` policy, and only the ADL survivors are
+        // merged. Inside a template — the primary's body, or an
+        // instance's copy carrying the DEFINITION's `tu_order` — the ADL
+        // half is the point-of-instantiation lookup of
+        // [temp.dep.candidate] and stays whole, as in `resolve_operator`.
+        // So does a call CARRIED out of a template into the scope it is
+        // resolved in — an alias template's type-id expanded at its use
+        // (`E::K<N::S>` = `decltype(k(T()))` in `main`): its nodes keep
+        // the definition's `tu_order`, which precedes the scope's own.
+        bool carried = false;
+        for (const Scope* s = scope; s; s = s->parent) {
+            if (s->ast_node && s->ast_node->tu_order) {
+                carried = callee.tu_order < s->ast_node->tu_order;
+                break;
+            }
+        }
+        if (!adl.empty() && out.adl_at_call && callee.tu_order && !carried
+            && g_instance_body_depth == 0 && g_template_body_depth == 0
+            && !scope_inside_template(scope)
+            && !scope_inside_template(lookup_name->ordinary_lookup_scope)) {
+            std::vector<const Declaration*> at_call =
+                dedupe_by_ast_node(function_decls_of(res), adl);
+            drop_declarations_after(at_call, callee);
+            std::unordered_set<const Node*> kept;
+            for (const Declaration* d : at_call) {
+                if (d && d->ast_node) kept.insert(d->ast_node);
+            }
+            adl.erase(std::remove_if(adl.begin(), adl.end(),
+                                     [&](const Declaration* d) {
+                                         return d && d->ast_node
+                                             && !kept.count(d->ast_node);
+                                     }),
+                      adl.end());
+        }
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
             // The ADL merge can re-introduce a forward declaration that
@@ -12878,6 +12927,7 @@ void resolve_callee(SymbolTable& st,
     callee.excess_template_args_accepted = 0;
     callee.call_proven_unviable = false;
     CallCandidates cc;
+    cc.adl_at_call = true;
     if (!collect_call_candidates(st, callee, scope, args, &registry, cc)) {
         return;
     }
