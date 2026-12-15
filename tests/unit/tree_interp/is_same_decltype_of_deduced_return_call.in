@@ -1,0 +1,42 @@
+// A decltype of a call to a function whose return type is deduced, read
+// through an alias as a template argument of a trait.
+struct S { int s = 4; };
+auto g(int) { return S{}; }
+auto gl(int k) { return k * 3L; }
+decltype(auto) ga(int& k) { return (k); }
+auto th(int) -> short { return 1; }
+long hl(int k) { return k; }
+using R = decltype(g(0));
+using RL = decltype(gl(0));
+using HL = decltype(hl(0));
+using TH = decltype(th(0));
+int x = 0;
+using GA = decltype(ga(x));
+template<class T> struct box { T t{}; };
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class T> int size_of_box() { return (int)sizeof(box<T>); }
+
+int main() {
+  if (!__is_same(box<RL>, box<long>)) return 50;
+  if (!__is_same(RL, long)) return 51;
+  if (!__is_same(R, S)) return 52;
+  if (!__is_same(box<R>, box<S>)) return 53;
+  if (__is_same(box<RL>, box<int>)) return 54;
+  if (__is_same(box<R>, box<long>)) return 55;
+  if (!__is_same(RL*, long*)) return 56;
+  if (!__is_same(const RL&, const long&)) return 57;
+  if (!__is_same(box<HL>, box<long>)) return 58;
+  if (!__is_same(box<TH>, box<short>)) return 59;
+  if (!__is_same(box<GA>, box<int&>)) return 60;
+  if (__is_same(box<GA>, box<int>)) return 61;
+  if (!__is_same(box<box<RL>>, box<box<long>>)) return 62;
+  if (!__is_same(box<decltype(gl(1))>, box<long>)) return 63;
+  if (!same<box<RL>, box<long>>::v) return 64;
+  if (size_of_box<RL>() != (int)sizeof(long)) return 65;
+  box<RL> b{};
+  b.t = 123456L;
+  if (b.t != 123456L) return 66;
+  static_assert(__is_same(box<RL>, box<long>));
+  return 42;
+}

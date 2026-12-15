@@ -446,6 +446,27 @@ bool holds_unanswered_member_decltype(
         return holds_unanswered_member_decltype(*ty, st, scope, seen,
                                                 depth + 1);
     }
+    // Wave d13 residue — `decltype(gl(0))` of a function whose return
+    // type is still to be deduced (`auto gl(int k) { return k * 3L; }`):
+    // its answer is that deduction's, which `resolve_auto_types` makes
+    // after every fold but the last; until then the declared `auto` is
+    // no type, and `__is_same(box<decltype(gl(0))>, box<long>)` (an
+    // alias `RL` of it, a template argument) compared the raw
+    // `DecltypeExpr` structurally and committed false.
+    if (t.kind == NodeKind::DecltypeExpr && t.children.size() == 1
+        && t.children[0]) {
+        const Node* op = t.children[0].get();
+        while (op->kind == NodeKind::ParenExpr && op->children.size() == 1
+               && op->children[0]) {
+            op = op->children[0].get();
+        }
+        if (op->kind == NodeKind::CallExpr && !op->children.empty()
+            && op->children[0] && !contains_dependent_node(*op)) {
+            const Node* ret = unique_callee_return_type(
+                *op->children[0], st, const_cast<Scope*>(scope));
+            if (ret && type_contains_auto_anchor(*ret)) return true;
+        }
+    }
     // `decltype(x)` for a variable declared `decltype(p.v) x;`: its
     // answer is that declared type, so the question is asked of it.
     if (t.kind == NodeKind::DecltypeExpr && t.children.size() == 1
