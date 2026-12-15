@@ -1759,6 +1759,10 @@ NodePtr infer_through_auto_init(const Declaration& d,
     // splice, the same two steps resolve_auto.cpp's
     // `wrapper_chain_has_reference` leg takes.
     if (type_contains_auto_anchor(*inferred)) return nullptr;
+    // #3134 — a reference placeholder binds a string literal's array
+    // lvalue, not the decayed pointer `infer_type` reports.
+    if (NodePtr lit = string_literal_lvalue_type(*vd->children[2]))
+        inferred = std::move(lit);
     // #2740 — `auto&& r = <lvalue>;` deduces `auto = A&` and reads `A&`,
     // the rule `resolve_var_decl` applies later (same predicate).
     const bool fwd_lvalue = forwarding_auto_deduces_lvalue_ref(
@@ -3948,6 +3952,11 @@ NodePtr infer_decltype_type(const Node& decltype_expr,
     const Node& operand = *decltype_expr.children[0];
     // `decltype(auto)` is a placeholder, not an operand to type.
     if (operand.kind == NodeKind::BuiltinType) return nullptr;
+    // #3134 — a string literal, parenthesised or not, is an lvalue of
+    // type `const charT[N]` and no id-expression: `decltype("a")` is
+    // `const char (&)[2]` ([dcl.type.decltype]/1.5). `infer_type`
+    // reports the decayed pointer.
+    if (NodePtr lit = string_literal_lvalue_type(operand)) return lit;
     // `infer_type` has no ParenExpr arm; peel every layer for the
     // INFERENCE only — `((x))` is still a parenthesised lvalue.
     const Node* inner = &operand;
@@ -12220,7 +12229,6 @@ bool deduce_from_derived_base(
 
 }  // namespace
 
-static NodePtr string_literal_array_type(const Node& arg);
 
 // Declared in deduce.h, which carries the rule and the scope note.
 NodePtr undecayed_string_literal_arg(const Node& arg,
@@ -12245,7 +12253,7 @@ NodePtr undecayed_string_literal_arg(const Node& arg,
 
 // The type of the string literal `arg` itself, before any decay:
 // `const charT[N]` ([lex.string]/6-10).
-static NodePtr string_literal_array_type(const Node& arg) {
+NodePtr string_literal_array_type(const Node& arg) {
     // The encoding prefix is stashed on `keyword_id`; `text` holds the
     // lex-decoded bytes (escapes resolved, adjacent literals
     // concatenated), so the element count is bytes / code-unit width.
@@ -12280,6 +12288,23 @@ static NodePtr string_literal_array_type(const Node& arg) {
     arr->children.push_back(std::move(cv));
     arr->children.push_back(std::move(size));
     return arr;
+}
+
+// #3134 — see deduce.h.
+NodePtr string_literal_lvalue_type(const Node& e) {
+    const Node* lit = &e;
+    while (lit->kind == NodeKind::ParenExpr && lit->children.size() == 1
+           && lit->children[0]) {
+        lit = lit->children[0].get();
+    }
+    if (lit->kind != NodeKind::StringLit) return nullptr;
+    auto ref = std::make_unique<Node>();
+    ref->kind = NodeKind::ReferenceType;
+    ref->punct_id = PunctuatorId::Amp;
+    ref->start_loc = lit->start_loc;
+    ref->end_loc = lit->end_loc;
+    ref->children.push_back(string_literal_array_type(*lit));
+    return ref;
 }
 
 // [temp.deduct.call]/2 argument-type adjustment, applied ONCE at the

@@ -1818,14 +1818,39 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 auto own_capture_value =
                     [&](IrNodePtr v, const Node& src) -> IrNodePtr {
                     TypePtr ft = own_field_type_at(out->children.size());
-                    if (v && v->kind == IrKind::VarRef && v->var_ref
-                        && array_needs_elements(ft) && v->type == ft) {
-                        Variable* outer = v->var_ref;
+                    // #3134 — an array captured by copy is copied element
+                    // by element ([expr.prim.lambda.capture]/15) from
+                    // whatever glvalue the capture's name denotes here: the
+                    // variable itself, a REFERENCE to an array (/10: the
+                    // field has the referenced array type — `const char
+                    // (&r)[6] = "hello"; [r]{…}`), or, inside an enclosing
+                    // lambda, that closure's own array or reference field
+                    // (`[r]{ [r]{…} }`, `[&]{ [r]{…} }`). Each element
+                    // reads a fresh clone of that lvalue chain. Handed to
+                    // `own_aggregate_element` instead, the field got the
+                    // decayed `&r[0]` and the executor refused it ("a char*
+                    // value stored into an array object"). Only a chain of
+                    // names, member accesses and dereferences is re-read
+                    // per element — what a capture's source lowers to.
+                    std::function<bool(const IrNode&)> pure_lvalue_chain =
+                        [&](const IrNode& x) -> bool {
+                        if (x.kind != IrKind::VarRef && x.kind != IrKind::FieldAccess
+                            && x.kind != IrKind::LValueToRValue
+                            && !(x.kind == IrKind::UnaryOp && x.un_op == UnOp::Deref))
+                            return false;
+                        for (const auto& c : x.children)
+                            if (!c || !pure_lvalue_chain(*c)) return false;
+                        return true;
+                    };
+                    const bool array_glvalue = v && v->type && array_needs_elements(ft)
+                        && (v->type == ft
+                            || (v->type->kind == TypeKind::Reference
+                                && v->type->pointee == ft));
+                    if (array_glvalue && v->kind != IrKind::LValueToRValue
+                        && pure_lvalue_chain(*v)) {
+                        const IrNode& source_lvalue = *v;
                         auto place = [&]() -> IrNodePtr {
-                            auto vr = make_node(IrKind::VarRef, n);
-                            vr->var_ref = outer;
-                            vr->type = outer->type;
-                            return vr;
+                            return clone_lvalue_ir(source_lvalue, n);
                         };
                         return own_array_elements(place, ft, src);
                     }

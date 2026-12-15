@@ -1240,6 +1240,13 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     // break condition counts that as forward motion forever (the
     // night-7 non-convergence). Leave the slot open for a later hop.
     if (contains_auto_anchor(*inferred)) return false;
+    // #3134 — a string literal is an lvalue of type `const charT[N]`
+    // ([expr.prim.literal]/1), which `infer_type` reports decayed: a
+    // reference placeholder or `decltype(auto)` deduces from the array
+    // lvalue itself (`auto&& r = "ab";` is `const char (&)[3]`).
+    if (is_decltype_auto(type) || wrapper_chain_has_reference(type)) {
+        if (NodePtr lit = string_literal_lvalue_type(init)) inferred = std::move(lit);
+    }
     bool fwd_slot = false;    // a cv-free `auto&&` (#2740)
     bool fwd_lvalue = false;  // ... over an lvalue: the slot became `&`
     // Template-style deduction per [dcl.spec.auto.deduct]:

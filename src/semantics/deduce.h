@@ -312,6 +312,16 @@ private:
 // `infer_type` of `expr` as an unevaluated operand (inside its own
 // `UnevaluatedOperandScope`) — for readers in other TUs, so the RAII
 // object stays in this one.
+// The type of the string literal `lit` itself, `const charT[N]`
+// ([lex.string]/6-10), before the array-to-pointer conversion
+// `infer_type` reports it after.
+NodePtr string_literal_array_type(const Node& lit);
+// #3134 — `const charT (&)[N]` when `e` (parentheses aside) is a string
+// literal — an lvalue of its array type ([expr.prim.literal]/1) — and
+// null otherwise: the type `decltype(e)` denotes, and the one a
+// reference placeholder (`auto&&`, `auto&`, `decltype(auto)`) deduces from.
+NodePtr string_literal_lvalue_type(const Node& e);
+
 NodePtr infer_unevaluated_type(const Node& expr, SymbolTable& st,
                                const Scope* scope);
 

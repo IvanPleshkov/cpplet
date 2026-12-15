@@ -1,0 +1,67 @@
+// #3134 — a string literal is an lvalue of type `const charT[N]`
+// ([expr.prim.literal]/1): `decltype("a")` is `const char (&)[2]`
+// ([dcl.type.decltype]/1.5), and a reference placeholder deduces from
+// the array lvalue (`auto&& r = "ab";` is `const char (&)[3]`), while a
+// plain `auto` still decays to `const char*`. Such a reference captured
+// by copy makes a closure member of the array type, copied element by
+// element ([expr.prim.lambda.capture]/10, /15), as an explicit
+// reference-to-array variable does — and so does a nested lambda's
+// capture of the enclosing closure's array or reference member.
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+struct K {
+  int arr[3] = {1, 2, 3};
+  int f() { auto l = [this] { return [a = arr] { return a[2]; }(); }; return l(); }
+  int g() { auto l = [*this] { return arr[1]; }; return l(); }
+};
+int main() {
+  if (!same<decltype("a"), const char (&)[2]>::v) return 50;
+  if (!same<decltype(("a")), const char (&)[2]>::v) return 51;
+  if (!same<decltype("a" "bc"), const char (&)[4]>::v) return 52;
+  if (!same<decltype("\n"), const char (&)[2]>::v) return 53;
+  if (!same<decltype(u"ab"), const char16_t (&)[3]>::v) return 54;
+  if (!same<decltype(U"ab"), const char32_t (&)[3]>::v) return 55;
+  if (!same<decltype(u8"ab"), const char8_t (&)[3]>::v) return 56;
+  auto&& r = "ab";
+  if (!same<decltype(r), const char (&)[3]>::v) return 57;
+  auto& s = "xyz";
+  if (!same<decltype(s), const char (&)[4]>::v) return 58;
+  const auto& cs = "xy";
+  if (!same<decltype(cs), const char (&)[3]>::v) return 59;
+  decltype(auto) q = "abcd";
+  if (!same<decltype(q), const char (&)[5]>::v) return 60;
+  auto p = "ab";
+  if (!same<decltype(p), const char*>::v) return 61;
+  // The references name the literals' own arrays.
+  if (sizeof(r) != 3 || sizeof(s) != 4 || sizeof(q) != 5) return 62;
+  if (r[1] != 'b' || s[2] != 'z' || q[3] != 'd' || cs[0] != 'x') return 63;
+  const char* d = r;
+  if (d[0] != 'a' || d[2] != 0) return 64;
+  auto&& h = "hello";
+  if ([h] { return h[1]; }() != 'e') return 65;
+  if ([h] { return sizeof(h); }() != 6) return 66;
+  const auto& h2 = "hello";
+  if ([=] { return h2[1] + h2[4]; }() != 'e' + 'o') return 67;
+  const char (&h3)[6] = "hello";
+  if ([h3] { return h3[4]; }() != 'o') return 68;
+  int a[3] = {1, 2, 3};
+  int (&ra)[3] = a;
+  auto byval = [ra] { return ra[0] + ra[2]; };
+  auto byref = [&ra] { return ra[0] + ra[2]; };
+  a[2] = 9;
+  if (byval() != 4) return 69;
+  if (byref() != 10) return 70;
+  if ([h] { return [h] { return h[0]; }(); }() != 'h') return 71;
+  if ([=] { return [=] { return h2[1]; }(); }() != 'e') return 72;
+  if ([&] { return [h] { return h[2]; }(); }() != 'l') return 73;
+  int b3[3] = {7, 8, 9};
+  auto nested = [b3]() mutable { b3[2] = 1; return [b3] { return b3[2]; }(); };
+  if (nested() != 1 || b3[2] != 9) return 74;
+  int x2[2] = {4, 5};
+  if ([&x2] { return [x2] { return x2[1]; }(); }() != 5) return 75;
+  K k;
+  if (k.f() != 3 || k.g() != 2) return 76;
+  struct HM { const char (&m)[6]; } hm{h3};
+  if ([&hm] { return [x = hm.m] { return x[1]; }(); }() != 'e') return 77;
+  return 42;
+}
