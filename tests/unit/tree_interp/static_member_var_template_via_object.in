@@ -12,6 +12,16 @@ struct O {
 };
 namespace ns { struct Q { template <int N> static constexpr int k = N + 1; }; }
 int via_param(O p) { return p.vt<3>; }
+// the object's class spelled where it is declared names the same class
+// where the member is read: a global object read in a namespace with no
+// `O` of its own (also spelled `::go`), a nested class read inside its own
+// class (a shadowed spelling is the _diagnosed pair next to this test)
+O go;
+namespace other { int f() { return go.vt<5>; } int g() { return ::go.vt<9>; } }
+struct H {
+    struct O { template <int N> static constexpr int vt = N * 1000; };
+    static int h() { O ho; return ho.vt<2>; }
+};
 int via_ref(const O& r) { return r.vt<4> + r.data; }
 int main() {
     O o;
@@ -27,5 +37,8 @@ int main() {
     if (o.data != 7 || O::vt<1> != 2) return 57;
     int s = o.vt<1> + o.vt<2>;
     if (s != 6) return 58;
+    if (other::f() != 10) return 59;
+    if (other::g() != 18) return 60;
+    if (H::h() != 2000) return 61;
     return 42;
 }

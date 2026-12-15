@@ -1,0 +1,23 @@
+// #3090 (review of cce9c203) — a parameter declared `::O o` names the
+// GLOBAL `O`; inside `H` or `in`, each with a nested `O` of its own,
+// `o.vt<2>` is `::O::vt<2>` ([expr.ref]/7.1). The rewrite to the
+// qualified spelling keeps the leading `::`, so it reads the global
+// class's member and never `H::O::vt` (2000) or `in::O::vt` (300). A
+// plain `O` inside `H` still names `H::O`.
+struct O { template <int N> static constexpr int vt = N; };
+struct H {
+    struct O { template <int N> static constexpr int vt = N * 1000; };
+    static int g(::O o) { return o.vt<2>; }
+    static int h(O o) { return o.vt<1>; }
+};
+namespace in {
+    struct O { template <int N> static constexpr int vt = N * 100; };
+    int f(::O o) { return o.vt<3>; }
+}
+int main() {
+    ::O o;
+    int b = H::g(o); if (b != 2) return b == 2000 ? 50 : 51;
+    int c = in::f(o); if (c != 3) return c == 300 ? 52 : 53;
+    if (H::h(H::O{}) != 1000) return 54;
+    return 42;
+}

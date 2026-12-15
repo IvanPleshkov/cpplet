@@ -1,0 +1,14 @@
+// #3090 (review of cce9c203) — `o` is declared with the GLOBAL `O`; the
+// namespace's own `O` is declared only after it, so `o.vt<1>` is
+// `::O::vt<1>` ([basic.lookup]/1, [expr.ref]/7.1) although `O` names
+// `N::O` at both the declaring scope and the use. The rewrite to the
+// qualified spelling declines when the type it pins is declared after
+// the object, so this traps LOUDLY instead of reading `N::O::vt` (100)
+// silently. (g++ and clang: 42.)
+struct O { template <int N> static constexpr int vt = N; };
+namespace N {
+    O o;
+    struct O { template <int N> static constexpr int vt = N * 100; };
+    int f() { return o.vt<1>; }
+}
+int main() { int a = N::f(); return a == 1 ? 42 : a == 100 ? 50 : 51; }

@@ -1,0 +1,17 @@
+// #3090 (review of cce9c203) — `go.vt<1>` names `O::vt` of the class
+// `go` was DECLARED with ([expr.ref]/7.1), not whatever `O` means where
+// the member is read. Rewriting the access to the `O::vt<1>` spelling is
+// only sound when `O` names the same class at the use: inside a
+// namespace or a class with its own `O` it names another one, so the
+// rewrite declines and the access traps LOUDLY. It must never read
+// `inner::O::vt` (100) silently. (g++ and clang return 42.)
+struct O { template <int N> static constexpr int vt = N; };
+O go;
+namespace inner {
+    struct O { template <int N> static constexpr int vt = N * 100; };
+    int f() { return go.vt<1>; }
+}
+int main() {
+    int a = inner::f(); if (a != 1) return a == 100 ? 50 : 51;
+    return 42;
+}

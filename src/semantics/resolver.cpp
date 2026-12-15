@@ -420,12 +420,42 @@ bool try_static_member_var_template(Node& ma, Scope* current,
                   && type->kind != NodeKind::QualifiedName)) return false;
     auto path = path_of(*type);
     if (path.empty()) return false;
+    // Review of cce9c203 — the rewrite re-spells the object's class at
+    // the USE site, so that spelling must name there the class it names
+    // where the object was DECLARED: `O go;` read as `go.vt<1>` inside a
+    // `namespace inner { struct O {…}; }` (or a member of a class with a
+    // nested `O`) would otherwise silently read `inner::O::vt`. The
+    // class is looked up from the declaration's own scope and again from
+    // here, a leading `::` rooting both at the global scope; any difference — or a spelling
+    // that does not pin one type — declines, leaving the node loud.
+    const bool global = is_global_qualified_name(*type);
+    const auto pin_type = [&](Scope* from) -> const Declaration* {
+        LookupRequest treq;
+        treq.path = path;
+        treq.from_scope = from;
+        treq.kind = LookupKind::Ordinary;
+        treq.tu = type->tu_index;
+        apply_global_qualifier(st, *type, treq);
+        LookupResult tres = lookup(st, treq);
+        if (tres.candidates.size() != 1 || tres.is_ambiguous) return nullptr;
+        const Declaration* td = tres.candidates[0];
+        return td && td->kind == DeclKind::Type ? td : nullptr;
+    };
+    if (!od->owning_scope) return false;
+    const Declaration* declared = pin_type(od->owning_scope);
+    if (!declared || pin_type(current) != declared) return false;
+    // A type the declaring scope only declares AFTER the object (`O o;
+    // struct O {…};` in one namespace) is not the one `O` meant there.
+    const Node* tdn = declared->ast_node;
+    if (tdn && tdn->tu_index == vd.tu_index && vd.tu_order != 0
+        && tdn->tu_order > vd.tu_order) return false;
     path.push_back(tid.children[0]->text);
     LookupRequest req;
-    req.path = std::move(path);
+    req.path = path;
     req.from_scope = current;
     req.kind = LookupKind::Ordinary;
     req.tu = tid.tu_index;
+    if (global) apply_global_qualifier(st, *type, req);
     LookupResult res = lookup(st, req);
     if (!res.found_any() || res.is_ambiguous) return false;
     for (const Declaration* c : res.candidates)
@@ -435,11 +465,15 @@ bool try_static_member_var_template(Node& ma, Scope* current,
     qn->start_loc = tid.start_loc;
     qn->end_loc = tid.children[0]->end_loc;
     qn->tu_index = tid.tu_index;
+    // `::O o` → `::O::vt`: the parser stamps a global qualifier on the
+    // QualifiedName itself, so the rewrite does too.
+    qn->is_global_qualified = global;
     if (type->kind == NodeKind::QualifiedName) {
         for (const auto& c : type->children) qn->children.push_back(deep_copy(*c));
     } else {
         qn->children.push_back(deep_copy(*type));
     }
+    if (global) qn->children[0]->is_global_qualified = false;
     qn->children.push_back(std::move(tid.children[0]));
     tid.children[0] = std::move(qn);
     collapse_to(ma, std::move(ma.children[1]));

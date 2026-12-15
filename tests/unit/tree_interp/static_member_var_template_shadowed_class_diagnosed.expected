@@ -1,0 +1,3 @@
+cpplet: cps-interp: expression kind not yet supported: Placeholder "member-access name not NameRef" (at 12:22)
+  #0 f called from 15:13
+  #1 main called from <entry>
