@@ -296,6 +296,26 @@ inline bool scope_inside_template(const Scope* s) {
     return false;
 }
 
+// #3071 r2 — the scope an UNQUALIFIED walk from `from` found `name` in:
+// the first scope on the walk (the parent edge, or a closure's
+// `lambda_enclosing`) whose own bucket holds the name — for a
+// using-declaration that is ITS scope, not the named declaration's own —
+// or, for a member a class inherits (`class_member_hit`), the first class
+// on the walk. nullptr when no bucket on the walk holds it (a
+// using-directive's nominee). The walk past a non-type an elaborated-
+// type-specifier ignores ([basic.lookup.elab]/1) resumes AFTER this scope.
+inline const Scope* scope_where_found(const Scope* from,
+                                      std::string_view name,
+                                      bool class_member_hit) {
+    for (const Scope* s = from; s;
+         s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        const auto* bucket = s->find_direct(name);
+        if (bucket && !bucket->empty()) return s;
+        if (class_member_hit && s->kind == ScopeKind::Class) return s;
+    }
+    return nullptr;
+}
+
 // The hop an UNQUALIFIED lookup takes after a scope (the `lambda_enclosing`
 // edge of a closure class, else `parent`) is NOT offered here on its own:
 // the edge carries three rules (template stop, capture filter,

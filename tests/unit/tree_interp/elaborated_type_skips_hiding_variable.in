@@ -14,7 +14,23 @@ enum E { A1 = 1, B1 = 41 };
 int G = 5;
 struct G* gp = nullptr;           // declares the class ::G
 
+// A using-declaration brings a variable `U` into `D`: the walk past it
+// resumes outside `D` (where the using-declaration found it), not
+// outside `A` (where the variable lives), and so reaches `C::U`.
+namespace A { int U = 1; }
+namespace C {
+struct U { int pad = 0; int v = 41; };
+U gu;
+namespace D {
+using A::U;
+struct U* gp = &gu;
+int f() { struct U* p = &gu; return p->v + U; }
+}
+}
+
 int main() {
+    if (C::D::gp->v + 1 != 42) return 57;
+    if (C::D::f() != 42) return 58;
     if (f() != 42) return 50;
     W w{41};
     auto l = [&] { int W = 1; struct W* p = &w; return p->v + W; };

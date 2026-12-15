@@ -444,8 +444,13 @@ void synthesize_elaborated_classes(SymbolTable& st, const Node& parent,
         // variable then hides it from a plain `W` ([basic.scope.hiding]
         // /2), which the resolver applies to a class + variable pair in
         // one scope since #3112 ([basic.lookup.general]/4).
+        // The walk resumes after the scope that FOUND the name — a
+        // using-declaration's, not the named declaration's own
+        // (`scope_where_found`); a hit no scope on the walk holds (a
+        // using-directive's nominee) stops it, declaring nothing.
         LookupResult res = lookup(st, req);
         bool has_type = false;
+        bool stuck = false;
         for (int hop = 0; hop < 64 && res.found_any() && !res.is_ambiguous;
              ++hop) {
             for (const Declaration* d : res.candidates) {
@@ -453,13 +458,18 @@ void synthesize_elaborated_classes(SymbolTable& st, const Node& parent,
             }
             if (has_type) break;
             const Declaration* hit = res.candidates.front();
-            if (!hit || !hit->owning_scope || !hit->owning_scope->parent) {
-                break;
-            }
-            req.from_scope = hit->owning_scope->parent;
+            const Scope* where = scope_where_found(
+                req.from_scope, nm->text,
+                hit && hit->owning_scope
+                    && hit->owning_scope->kind == ScopeKind::Class);
+            if (!where) { stuck = true; break; }
+            const Scope* next = where->lambda_enclosing
+                ? where->lambda_enclosing : where->parent;
+            if (!next) break;   // only non-types, up to the global scope
+            req.from_scope = const_cast<Scope*>(next);
             res = lookup(st, req);
         }
-        if (has_type || res.is_ambiguous) continue;
+        if (has_type || res.is_ambiguous || stuck) continue;
         // A block inside an inline member function: the enclosing
         // classes' LATER members are visible here too (see above).
         if (parent.kind == NodeKind::Block

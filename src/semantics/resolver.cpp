@@ -1284,6 +1284,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // stepped over, the walk going on from its parent.
         if (node.is_elaborated_type && !defining
             && !wrong_scope_for_this_name) {
+            const Scope* walk_from = req.from_scope;
             for (int hop = 0; hop < 64 && res.found_any()
                               && !res.is_ambiguous; ++hop) {
                 auto is_type = [](const Declaration* d) {
@@ -1300,13 +1301,22 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                         res.candidates.end());
                     break;
                 }
+                // Resume after the scope the walk FOUND the name in —
+                // a using-declaration's, not the declaration's own
+                // (`namespace D { using A::W; struct W* gp; }` must still
+                // reach `C::W` past `D`).
                 const Declaration* hit = res.candidates.front();
-                if (!hit || !hit->owning_scope
-                    || !hit->owning_scope->parent) {
-                    break;
-                }
+                const Scope* where = scope_where_found(
+                    walk_from, node.text,
+                    hit && hit->owning_scope
+                        && hit->owning_scope->kind == ScopeKind::Class);
+                const Scope* next = !where ? nullptr
+                    : where->lambda_enclosing ? where->lambda_enclosing
+                                              : where->parent;
+                if (!next) break;
                 LookupRequest outer = req;
-                outer.from_scope = hit->owning_scope->parent;
+                outer.from_scope = const_cast<Scope*>(next);
+                walk_from = next;
                 res = lookup_visible_at(st, outer, node.tu_order);
             }
         }
