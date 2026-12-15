@@ -1,0 +1,1 @@
+#3128 an object's static member variable template is not read when its class name is shadowed at the use or the class is declared later

@@ -3,8 +3,9 @@
 // `::O::vt<1>` ([basic.lookup]/1, [expr.ref]/7.1) although `O` names
 // `N::O` at both the declaring scope and the use. The rewrite to the
 // qualified spelling declines when the type it pins is declared after
-// the object, so this traps LOUDLY instead of reading `N::O::vt` (100)
-// silently. (g++ and clang: 42.)
+// the object, so this still traps (skipped on #3128) instead of reading
+// `N::O::vt` (100) silently: `--force` shows a trap, never 50. (g++ and
+// clang: 42.)
 struct O { template <int N> static constexpr int vt = N; };
 namespace N {
     O o;

@@ -3,8 +3,9 @@
 // the member is read. Rewriting the access to the `O::vt<1>` spelling is
 // only sound when `O` names the same class at the use: inside a
 // namespace or a class with its own `O` it names another one, so the
-// rewrite declines and the access traps LOUDLY. It must never read
-// `inner::O::vt` (100) silently. (g++ and clang return 42.)
+// rewrite declines and the access still traps (skipped on #3128). It
+// must never read `inner::O::vt` (100) silently: `--force` shows a
+// trap, never 50. (g++ and clang return 42.)
 struct O { template <int N> static constexpr int vt = N; };
 O go;
 namespace inner {
