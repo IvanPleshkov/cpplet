@@ -128,6 +128,8 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // temp's lifetime to the reference's. The declared
             // variable itself is re-registered with the enclosing
             // frame so its dtor stays a block-exit cleanup.
+            const bool static_decl = lowering_static_local_decl_;
+            lowering_static_local_decl_ = false;
             if (block_locals_.empty()) { out = lower_var_decl(n); break; }
             FullExprFrame frame(*this, FrameKind::FullExpr);
             out = lower_var_decl(n);
@@ -144,6 +146,20 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             if (out && !ref_decl) {
                 extend_aggregate_reference_member_temps(*out, n);   // #2504
                 extend_closure_reference_capture_temps(*out);       // #2743
+            }
+            // A temporary of a discarded comma operand is not extended by
+            // the reference (`ir.h` `discarded_operand_temp`) — except in
+            // a range-for's `__range_K` (desugar_range_for.cpp), whose
+            // for-range-initializer keeps EVERY temporary alive for the
+            // whole loop ([class.temporary]/5, the fourth context: P2718),
+            // and in a static local's declaration, whose temporaries
+            // `wrap_static_local_once` destroys at the end of its
+            // initialiser unless the reference binds them.
+            if (ref_decl && !block_locals_.empty()
+                && (static_decl
+                    || out->var_ref->name.substr(0, 8) == "__range_")) {
+                for (Variable* v : block_locals_.back())
+                    if (v) v->discarded_operand_temp = false;
             }
             out = frame.close_around(std::move(out), n, /*extend=*/ref_decl);
             break;
@@ -212,7 +228,10 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // temporary per arm).
                 const std::size_t locals_before =
                     fn_static ? current_fn_->locals.size() : 0;
+                const bool saved_static_decl = lowering_static_local_decl_;
+                lowering_static_local_decl_ = fn_static;
                 out = lower_stmt(*w);
+                lowering_static_local_decl_ = saved_static_decl;
                 std::vector<Variable*> decl_locals;
                 if (promo) decl_locals = promo->take();
                 std::vector<Variable*> init_temps;

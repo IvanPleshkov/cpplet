@@ -3329,12 +3329,24 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // loaded (#3121, [expr.context]/2: `x, 0` reads nothing,
                 // as the statement `x;` does), and the funnel declines it
                 // as it is; anything else goes through `to_rvalue` first.
+                const std::size_t temps_before = block_locals_.empty()
+                    ? 0 : block_locals_.back().size();
                 IrNodePtr opnd = lower_expr(*n.children[i]);
                 if (!opnd || !to_rvalue_wraps(*opnd))
                     opnd = to_rvalue(std::move(opnd));
                 stmt->children.push_back(own_discarded_value(
                     std::move(opnd), *n.children[i]));
                 eb->children.push_back(std::move(stmt));
+                // Nothing this operand materialised can be what a
+                // reference initialised by the whole expression binds
+                // (`ir.h` `discarded_operand_temp`).
+                if (!block_locals_.empty()) {
+                    auto& frame = block_locals_.back();
+                    for (std::size_t k = temps_before; k < frame.size(); ++k) {
+                        if (frame[k] && frame[k]->is_temp)
+                            frame[k]->discarded_operand_temp = true;
+                    }
+                }
             }
             auto value = lower_expr(*n.children[last]);
             if (value) eb->type = value->type;

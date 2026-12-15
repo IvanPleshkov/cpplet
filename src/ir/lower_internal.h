@@ -7670,6 +7670,12 @@ private:
     Scope*    current_scope_ = nullptr;
     // Type inspection must not odr-use a constexpr member.
     bool in_sizeof_operand_ = false;
+    // True while `lower_stmt`'s DeclModifierList arm lowers the
+    // declaration of a function-scope `static` / `thread_local`
+    // object: `wrap_static_local_once` decides when each temporary of
+    // its initialiser dies, so the VarDecl arm keeps them all (the
+    // `discarded_operand_temp` early destruction is not its call).
+    bool lowering_static_local_decl_ = false;
     // #1411 — the namespace scope the `collect_functions` walk is
     // currently INSIDE, which is where the free functions it collects
     // have their names. Unlike `current_scope_` (which the walk leaves

@@ -527,7 +527,8 @@ std::vector<Variable*> Lowerer::FullExprFrame::close(bool extend) {
     lw_.block_locals_.pop_back();
     for (Variable* v : frame) {
         if (!v) continue;
-        if (v->is_temp && !v->lives_with_declaration && !extend
+        if (v->is_temp && !v->lives_with_declaration
+            && (!extend || v->discarded_operand_temp)
             && kind_ == FrameKind::FullExpr) {
             temps.push_back(v);
         } else {

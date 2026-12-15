@@ -1573,6 +1573,13 @@ struct Variable {
     // static / thread_local promotion carries it along with the object
     // instead of destroying it at the end of the initializer.
     bool lives_with_declaration = false;
+    // A temporary materialised in a DISCARDED operand of a built-in comma
+    // (`int& r = (S(), x);`): the reference cannot be bound to it, so it
+    // is never one [class.temporary]/6 extends — a reference
+    // declaration's frame, which otherwise keeps every temporary of its
+    // initialiser alive with the reference, still destroys this one at
+    // the end of the full-expression ([class.temporary]/4).
+    bool discarded_operand_temp = false;
     // #2300 T7b — the executor's frame slot (docs/design/interp-byte-heap.md
     // §1.6): the byte offset of this automatic object in the frame block
     // of an activation of `frame_owner` (`Function::frame`). -1: not in a

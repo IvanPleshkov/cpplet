@@ -1,0 +1,83 @@
+// A reference initialised by a built-in comma expression binds the RIGHT
+// operand: a temporary of the discarded left operand is not one the
+// reference extends ([class.temporary]/6), so it dies at the end of the
+// full-expression ([class.temporary]/4) — `int& r = (S(), x);` destroyed
+// it only at the end of the block (wave d13 residue).
+int dtor = 0;
+int last = 0;
+struct S {
+  int id;
+  S(int i = 0) : id(i) {}
+  ~S() { ++dtor; last = id; }
+};
+struct D : S { D(int i) : S(i) {} };
+S mk(int i) { return S(i); }
+
+int gdtor = 0;
+struct G { ~G() { ++gdtor; } };
+int gx = 7;
+int dtor_at_global_init = -1;
+int& gr = (G(), gx);                       // namespace scope: same rule
+int probe() { dtor_at_global_init = gdtor; return 0; }
+int gp = probe();
+
+int static_local() {
+  static int& r = (S(20), gx);             // a static reference: same rule
+  return dtor * 10 + (&r == &gx ? 1 : 0);
+}
+
+int main() {
+  if (dtor_at_global_init != 1 || &gr != &gx) return 50;
+  dtor = 0;
+  int x = 0;
+  {
+    int& r = (S(1), x);
+    if (&r != &x) return 51;
+    if (dtor != 1 || last != 1) return 52;
+  }
+  if (dtor != 1) return 53;
+  dtor = 0;
+  {
+    const S& r = (S(2), S(3));             // the second IS bound: extended
+    if (dtor != 1 || last != 2) return 54;
+    if (r.id != 3) return 55;
+  }
+  if (dtor != 2 || last != 3) return 56;
+  dtor = 0;
+  {
+    const int& r = (mk(4), 5);             // the int temporary is extended
+    if (dtor != 1 || last != 4 || r != 5) return 57;
+  }
+  dtor = 0;
+  {
+    auto&& r = ((S(5), S(6)), x);
+    if (&r != &x || dtor != 2) return 58;
+  }
+  dtor = 0;
+  {
+    const S& r = x ? S(7) : (S(8), S(10)); // x == 0: the comma arm
+    if (dtor != 1 || last != 8 || r.id != 10) return 59;
+  }
+  if (dtor != 2 || last != 10) return 60;
+  dtor = 0;
+  {
+    const S& r = (D(11), D(12));           // derived temporaries
+    if (dtor != 1 || last != 11 || r.id != 12) return 61;
+  }
+  if (dtor != 2 || last != 12) return 62;
+  dtor = 0;
+  {
+    int y = (S(13), x);                    // not a reference: as before
+    if (dtor != 1 || y != 0) return 63;
+  }
+  dtor = 0;
+  {
+    const S& r = S(14);                    // plain binding: extended
+    if (dtor != 0 || r.id != 14) return 64;
+  }
+  if (dtor != 1) return 65;
+  dtor = 0;
+  if (static_local() != 11 || last != 20) return 66;
+  if (static_local() != 11) return 67;     // initialised once
+  return 42;
+}
