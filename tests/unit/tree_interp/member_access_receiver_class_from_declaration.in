@@ -1,0 +1,56 @@
+// #3161 — a member access on an object whose declared type is a bare class
+// name uses the class the declaration named, not a same-named class that
+// ordinary lookup from the USE site reaches.
+struct SV {
+    const char* p;
+    SV(const char* q) : p(q) {}
+    SV(decltype(nullptr)) = delete;
+    SV& operator=(const SV&) = default;
+};
+namespace d {
+struct Entry { char* name = nullptr; int v = 1; };
+inline Entry e;
+inline Entry table[4];
+}
+int pick(char*) { return 1; }
+int pick(SV) { return 2; }
+int pick(long) { return 3; }
+int pick(int) { return 4; }
+
+inline int f() {
+    d::e.name = nullptr;
+    d::table[2].name = nullptr;
+    return 0;
+}
+namespace q {
+inline int g() {
+    d::e.name = nullptr;
+    return pick(d::e.name) * 10 + pick(d::table[1].v);
+}
+}
+struct Entry { SV name; long v; };
+Entry ge{SV("x"), 7};
+struct R;
+struct R { int x = 5; };
+R r;
+namespace d {
+inline int h() { return pick(::ge.v) * 10 + int(sizeof(::ge.v)); }
+inline int k() { return pick(::r.x); }
+}
+
+int main() {
+    if (f() != 0) return 50;
+    if (d::e.name != nullptr) return 51;
+    if (q::g() != 14) return 52;
+    if (pick(d::e.name) != 1) return 53;
+    if (pick(d::e.v) != 4) return 54;
+    if (sizeof(d::e.v) != sizeof(int)) return 55;
+    if (pick(d::table[3].name) != 1) return 56;
+    if (d::h() != 30 + int(sizeof(long))) return 57;
+    if (pick(ge.v) != 3) return 58;
+    if (pick(ge.name) != 2) return 59;
+    if (d::k() != 4) return 60;
+    d::table[0].v = 9;
+    if (d::table[0].v + d::e.v != 10) return 61;
+    return 42;
+}

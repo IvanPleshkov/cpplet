@@ -9036,6 +9036,45 @@ NodePtr infer_type(const Node& expr,
                 res_pinned = true;
             }
             if (!res_pinned) res = try_lookup(unqualified);
+            // #3161 — the receiver's type is the DECLARED type of the
+            // object, copied out of its declaration (`inline Entry
+            // table[64];` inside `std::__env_detail`), so a bare class
+            // name in it was bound where it was WRITTEN, and its pin
+            // says to what. Looking the spelling up again from the USE
+            // site answers a different question: from `std::unsetenv`
+            // the walk reaches the global namespace, where a user's own
+            // `struct Entry { std::string_view name; };` lives, and
+            // `__env_detail::table[idx].name = nullptr` was typed as
+            // the user's `string_view` member — the copy assignment
+            // picked from it selected the deleted
+            // `basic_string_view(nullptr_t)` and rejected a program
+            // that never names `unsetenv` ([basic.lookup]/1: a name in
+            // a declaration is looked up where the declaration is).
+            // The pin wins only when it is a NAMESPACE-scope,
+            // non-template class and the use-site hit lives in another
+            // scope — a different entity by construction. A redeclared
+            // class (same scope), a class nested in a class or a block
+            // (whose pin may be a pattern's in an instantiated body),
+            // an alias hop, and a use-site miss keep today's answer.
+            if (!res_pinned && base->kind == NodeKind::NameRef
+                && chased_class && base->resolved_decl == chased_class
+                && !chased_class->is_template && chased_class->owning_scope
+                && (chased_class->owning_scope->kind == ScopeKind::Namespace
+                    || chased_class->owning_scope->kind == ScopeKind::Global)
+                && res.found_any() && !res.is_ambiguous) {
+                bool other_entity = false;
+                for (const Declaration* d : res.candidates) {
+                    if (d && d->owning_scope != chased_class->owning_scope) {
+                        other_entity = true;
+                        break;
+                    }
+                }
+                if (other_entity) {
+                    res = LookupResult{};
+                    res.candidates.push_back(chased_class);
+                    res_pinned = true;
+                }
+            }
             if ((!res.found_any() || res.is_ambiguous)
                 && base->kind == NodeKind::TemplateId
                 && !base->children.empty()

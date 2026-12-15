@@ -1,0 +1,13 @@
+// #3161 — a user class named like a class in a std/ detail namespace
+// (std/cstdlib's `__env_detail::Entry`) does not take over that class's
+// member accesses: `__env_detail::table[idx].name = nullptr;` stays a
+// `char*` store, so this program is not rejected.
+#include <string_view>
+struct Entry { std::string_view name; int n; };
+int main() {
+    Entry e{"abc", 2};
+    if (e.name.size() != 3) return 50;
+    e.name = "de";
+    if (e.name != "de" || e.n != 2) return 51;
+    return 42;
+}
