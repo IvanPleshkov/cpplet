@@ -3766,11 +3766,14 @@ void Lowerer::find_field_collect(Class* cls, std::string_view name,
 bool Lowerer::qualified_member_path(Class* recv_cls, const Node& qualifier,
                                     std::string_view name,
                                     std::vector<std::size_t>& out_path,
-                                    bool& out_ambiguous) {
+                                    bool& out_ambiguous,
+                                    bool member_qualified) {
     out_ambiguous = false;
     out_path.clear();
     if (!recv_cls) return false;
-    Class* qual_cls = class_for_qualifier(qualifier);
+    Class* qual_cls = member_qualified
+        ? member_qualifier_class(recv_cls, qualifier)
+        : class_for_qualifier(qualifier);
     if (!qual_cls) return false;
     std::vector<std::size_t> base_path;
     if (qual_cls != recv_cls
@@ -4747,8 +4750,12 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
     std::vector<std::size_t> path;
     bool ambiguous = false;
     if (qualifier) {
+        // #3164 — `obj.S::x`: a one-component, unqualified qualifier
+        // is member-qualified, looked up in the receiver's class first.
+        const bool member_qualified = field_ast.children.size() == 2
+            && !field_ast.is_global_qualified;
         if (qualified_member_path(cls, *qualifier, leaf->text,
-                                   path, ambiguous)) {
+                                   path, ambiguous, member_qualified)) {
             return build_field_chain(std::move(obj_ir), cls, path,
                                       /*subobj_after_first=*/true, n);
         }
@@ -4761,7 +4768,9 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
         // to find. Resolve it in the QUALIFIER's scope (and its
         // bases) — the qualifier is exactly the class the name is
         // looked up in ([basic.lookup.qual]).
-        if (Class* qual_cls = class_for_qualifier(*qualifier)) {
+        if (Class* qual_cls = member_qualified
+                ? member_qualifier_class(cls, *qualifier)
+                : class_for_qualifier(*qualifier)) {
             if (IrNodePtr sv = static_member_value_through_bases(
                     qual_cls, leaf->text, n)) {
                 return sequence_discarded(std::move(obj_ir),

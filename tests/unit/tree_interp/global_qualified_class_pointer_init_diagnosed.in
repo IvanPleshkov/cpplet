@@ -1,0 +1,9 @@
+// #3164 — `::S` names the global class even where a namespace class
+// `n::S` shadows it, so `&nobj` (an `n::S*`) does not convert to it.
+struct S { int f() { return 1; } };
+namespace n {
+  struct S { int f() { return 2; } };
+  S nobj;
+  int r() { ::S* p = &nobj; return p->f(); }
+}
+int main() { return n::r() == 1 ? 42 : 50; }

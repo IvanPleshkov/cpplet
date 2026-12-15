@@ -2976,6 +2976,16 @@ Class* Lowerer::class_for_qualifier(const Node& class_n) {
     return nullptr;
 }
 
+Class* Lowerer::member_qualifier_class(Class* recv_cls,
+                                       const Node& qualifier) {
+    if (recv_cls && qualifier.kind == NodeKind::NameRef
+        && !qualifier.is_global_qualified && !qualifier.text.empty()
+        && recv_cls->leaf == qualifier.text) {
+        return recv_cls;
+    }
+    return class_for_qualifier(qualifier);
+}
+
 Class* Lowerer::out_of_line_owner_class(const Node& def,
                                         const Node& class_n,
                                         const Node* qn) {

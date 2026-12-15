@@ -1306,6 +1306,14 @@ private:
     // built in Phase A. Returns nullptr for shapes we don't handle
     // (deeper qualifier paths, classes with no IR counterpart).
     Class* class_for_qualifier(const Node& class_n);
+    // #3164 — the class a MEMBER-QUALIFIED name's qualifier names
+    // (`obj.S::f()`, `obj.S::v`, `p->S::f()`): looked up in the class
+    // of the object expression first ([basic.lookup.qual.general]/2,
+    // C++20 [basic.lookup.classref]/4), where the receiver class's own
+    // name finds its injected-class-name. `recv_cls` when the qualifier
+    // is a bare, unqualified NameRef spelled as the receiver's source
+    // name; `class_for_qualifier`'s call-site answer otherwise.
+    Class* member_qualifier_class(Class* recv_cls, const Node& qualifier);
     // #1922 — the class an OUT-OF-LINE member definition belongs to
     // (`int O::F::g() {…}`, `O::F::F() {…}`, `O::F::~F() {…}`), for
     // every out-of-line route through ONE rule. `def` is the
@@ -3782,7 +3790,10 @@ private:
     // that base — which is what makes a name TWO bases declare
     // reachable at all. Returns a single field path in the same
     // layout `build_field_chain` walks.
-    bool qualified_member_path(Class* recv_cls, const Node& qualifier, std::string_view name, std::vector<std::size_t>& out_path, bool& out_ambiguous);
+    // `member_qualified` (#3164): `qualifier` is the WHOLE one-component
+    // qualifier of a class member access (`obj.S::x`), so it is looked
+    // up in the receiver's class first (`member_qualifier_class`).
+    bool qualified_member_path(Class* recv_cls, const Node& qualifier, std::string_view name, std::vector<std::size_t>& out_path, bool& out_ambiguous, bool member_qualified = false);
 
     // #815 — a STATIC data member reached through an instance
     // (`d.n`, `this->n`). Statics own no field slot, so `find_field`

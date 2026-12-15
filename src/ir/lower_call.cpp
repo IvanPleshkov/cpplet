@@ -5050,7 +5050,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // one reachable without a `using`-declaration.
         Class* lookup_cls = cls;
         if (method_qualifier) {
-            Class* qc = class_for_qualifier(*method_qualifier);
+            Class* qc = member_qualifier_class(cls, *method_qualifier);
             if (!qc) return placeholder(n, "member qualifier class unresolved");
             if (qc != cls && !callable_select::class_is_base_of(qc, cls)) {
                 report_lowering_error(diag_loc(callee),
@@ -5115,7 +5115,12 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // the derived override would silently undo the qualification,
         // which is the one thing `b.A::f(...)` is written to prevent;
         // drop it and let the find_method below search `lookup_cls`.
-        if (method && method_qualifier && lookup_cls != cls) {
+        // #3164 — checked when the qualifier names the receiver's own
+        // class too: the resolver may have pinned the member of the
+        // class the qualifier names at the CALL SITE (a same-named
+        // class shadowing the receiver's), which the member-qualified
+        // lookup above has just overruled.
+        if (method && method_qualifier) {
             bool pin_ok = (method->owning_class == lookup_cls);
             if (!pin_ok && method->owning_class) {
                 std::vector<std::size_t> probe;

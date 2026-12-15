@@ -77,6 +77,18 @@ const Declaration* class_definition(SymbolTable& st, std::string_view name,
     return cls;
 }
 
+// The class definition a written NameRef names: `class_definition`
+// from `from`, or from the global scope for a `::S` (#3164 — inside
+// `namespace n { struct S; }` the bare-name lookup of `::S`'s `S`
+// found `n::S`, and `::S* p = &gobj;` was refused "cannot convert
+// 'S*' to 'S*'").
+const Declaration* class_definition_of(SymbolTable& st, const Node& name,
+                                       Scope* from) {
+    return class_definition(st, name.text,
+                            name.is_global_qualified ? &st.root() : from,
+                            name.tu_order);
+}
+
 // Peel a written type slot into a `PtrSpell`. Returns false for every
 // shape the pass refuses to reason about: references, arrays, function
 // and member-pointer types, template-ids, qualified names, aliases,
@@ -106,7 +118,7 @@ bool spell_type(SymbolTable& st, const Node* type, Scope* from,
         return true;
     }
     if (t->kind == NodeKind::NameRef) {
-        out.cls = class_definition(st, t->text, from, t->tu_order);
+        out.cls = class_definition_of(st, *t, from);
         return out.cls != nullptr;
     }
     return false;
@@ -134,8 +146,7 @@ bool collect_bases(SymbolTable& st, const Declaration& cls,
                 const Node* nm = child_at(*b, b->children.size() - 1);
                 if (!nm || nm->kind != NodeKind::NameRef) return false;
                 const Declaration* base =
-                    class_definition(st, nm->text, cls.owning_scope,
-                                     nm->tu_order);
+                    class_definition_of(st, *nm, cls.owning_scope);
                 if (!base) return false;
                 if (!collect_bases(st, *base, out, depth + 1)) return false;
             }
@@ -146,8 +157,7 @@ bool collect_bases(SymbolTable& st, const Declaration& cls,
         const Node* nm = child_at(*spec, spec->children.size() - 1);
         if (!nm || nm->kind != NodeKind::NameRef) return false;
         const Declaration* base =
-            class_definition(st, nm->text, cls.owning_scope,
-                                     nm->tu_order);
+            class_definition_of(st, *nm, cls.owning_scope);
         if (!base) return false;
         if (!collect_bases(st, *base, out, depth + 1)) return false;
     }
@@ -192,7 +202,19 @@ bool provably_unrelated(SymbolTable& st, const PtrSpell& a,
 std::string spell_text(const PtrSpell& s) {
     std::string base;
     if (s.cls) {
+        // #3164 — qualified by its enclosing namespaces and classes, so
+        // `::S` and `n::S` do not both read `S`. A local class stays bare.
         base = std::string(s.cls->name);
+        for (const Scope* sc = s.cls->owning_scope; sc; sc = sc->parent) {
+            if (sc->kind == ScopeKind::Namespace && !sc->name.empty()) {
+                base = std::string(sc->name) + "::" + base;
+            } else if (sc->kind == ScopeKind::Class && sc->owning_decl
+                       && !sc->owning_decl->name.empty()) {
+                base = std::string(sc->owning_decl->name) + "::" + base;
+            } else if (sc->kind != ScopeKind::Namespace) {
+                break;
+            }
+        }
     } else {
         if (s.mods & kTypeModUnsigned) base += "unsigned ";
         else if (s.mods & kTypeModSigned) base += "signed ";

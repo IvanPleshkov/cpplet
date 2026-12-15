@@ -14449,6 +14449,30 @@ void resolve_member_call(SymbolTable& st,
         if (base_p->kind != NodeKind::PointerType) return;
         base_p = &strip_cv_ref(strip_pointer(*base_p));
     }
+    // #3164 — a member-qualified name ([basic.lookup.qual.general]/2,
+    // C++20 [basic.lookup.classref]/4): the `S` of `gobj.S::f()` is
+    // looked up in the class of the object expression FIRST, where a
+    // class's own name always finds its injected-class-name ([class.pre]/2;
+    // [class.mem.general] forbids any member of that name). So when the
+    // receiver's declared type is a NameRef pinned to a non-template
+    // class named exactly as a bare, unqualified one-component
+    // qualifier, the qualifier IS the receiver's class — whatever `S`
+    // means at the call site (inside `namespace n { struct S; }` it is
+    // `n::S`, which `gobj`, a `::S`, has no subobject of). Any other
+    // shape (a base's name, `::S::`, a template, a multi-component
+    // qualifier) keeps the call-site lookup below.
+    const Declaration* member_qualified_class = nullptr;
+    if (method_qualifier && method_qualifier->kind == NodeKind::NameRef
+        && !method_qualifier->is_global_qualified
+        && base_p->kind == NodeKind::NameRef) {
+        const Declaration* pin = base_p->resolved_decl;
+        if (pin && pin->kind == DeclKind::Type && !pin->is_template
+            && !pin->is_dependent && !pin->name.empty()
+            && pin->name == method_qualifier->text
+            && scope_pred::is_class(pin->introduced_scope)) {
+            member_qualified_class = pin;
+        }
+    }
     // An explicit base qualifier chooses the member lookup scope; the
     // implicit object argument still comes from the actual receiver below.
     // Lowering validates that this qualifier names a reachable subobject.
@@ -14601,6 +14625,12 @@ void resolve_member_call(SymbolTable& st,
                 class_path.push_back(pin->name);
             }
         }
+    }
+    // #3164 — the qualifier names the receiver's own class (above).
+    if (member_qualified_class) {
+        class_d = member_qualified_class;
+        class_path.clear();
+        class_path.push_back(member_qualified_class->name);
     }
     bool nested_template_receiver = has_nested_template_head(*base_p);
     // A qualified receiver may cross a template instance, e.g.

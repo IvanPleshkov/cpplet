@@ -1,0 +1,44 @@
+// #3164 — a global class shadowed by a same-named namespace class.
+// `::S` names the global class wherever it is written, and the `S` of
+// `obj.S::f()` is looked up in the class of the object expression first
+// ([basic.lookup.qual.general]/2, C++20 [basic.lookup.classref]/4), where
+// it finds the injected-class-name of the receiver's own class.
+struct S { int f() { return 1; } int v = 10; };
+S gobj;
+struct D : S { int f() { return 3; } };
+D dobj;
+
+namespace n {
+  struct S { int f() { return 2; } int v = 20; };
+  struct D2 : ::S { int g() { return 4; } };
+  S nobj;
+  D2 d2obj;
+
+  int r1() { ::S* p = &gobj; return p->f(); }
+  int r2() { return gobj.S::f(); }
+  int r3() { ::S* p = &gobj; return p->S::f(); }
+  int r4() { ::S& r = gobj; return r.S::f(); }
+  int r5() { return nobj.S::f(); }               // n::S's own
+  int r6() { ::S* q = &d2obj; return q->f(); }   // derived-to-base
+  int r7() { ::S* p = nullptr; p = &gobj; return p->v; }
+  int r8() { auto x = gobj.S::f(); return x; }
+  int r9() { return gobj.S::v; }
+  int r10() { S* p = &nobj; return p->S::f(); }
+  int r11() { return dobj.f(); }                  // D's own f
+}
+
+int main() {
+  if (n::r1() != 1) return 50;
+  if (n::r2() != 1) return 51;
+  if (n::r3() != 1) return 52;
+  if (n::r4() != 1) return 53;
+  if (n::r5() != 2) return 54;
+  if (n::r6() != 1) return 55;
+  if (n::r7() != 10) return 56;
+  if (n::r8() != 1) return 57;
+  if (n::r9() != 10) return 58;
+  if (n::r10() != 2) return 59;
+  if (n::r11() != 3) return 60;
+  if (gobj.S::f() != 1) return 61;
+  return 42;
+}
