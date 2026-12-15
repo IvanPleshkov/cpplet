@@ -1,0 +1,36 @@
+// #3071 / #3072 — the name in an elaborated-type-specifier is looked up
+// ignoring every name that is not a type ([basic.lookup.elab]/1): a
+// local `int W` hides the class `W` from a plain `W`, but `struct W`
+// still names the class (and `enum E` the enumeration). When no class is
+// found, `struct W` in a declaration declares one in the enclosing block
+// or namespace ([dcl.type.elab]/2, [basic.scope.pdecl]/7), and the
+// variable then hides it ([basic.scope.hiding]/2).
+struct W { int v; };
+W gw{41};
+auto f() { int W = 1; struct W* p = &gw; return p->v + W; }
+
+enum E { A1 = 1, B1 = 41 };
+
+int G = 5;
+struct G* gp = nullptr;           // declares the class ::G
+
+int main() {
+    if (f() != 42) return 50;
+    W w{41};
+    auto l = [&] { int W = 1; struct W* p = &w; return p->v + W; };
+    if (l() != 42) return 51;
+    E e = B1;
+    int E = 1;
+    enum E* ep = &e;
+    if (*ep + E != 42) return 52;
+    enum E x = B1;
+    if (x + E != 42) return 53;
+    int V = 1;
+    struct V* vp = nullptr;       // declares a block-scope class V
+    if (vp || V + 41 != 42) return 54;
+    if (gp || G != 5) return 55;
+    int W = 2;
+    struct W* wp = &gw;           // the global class, not a new one
+    if (wp->v + W != 43) return 56;
+    return 42;
+}

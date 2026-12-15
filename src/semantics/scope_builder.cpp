@@ -436,20 +436,30 @@ void synthesize_elaborated_classes(SymbolTable& st, const Node& parent,
         req.from_scope = current;
         req.kind = LookupKind::Ordinary;
         req.tu = decl->tu_index;
-        const LookupResult res = lookup(st, req);
+        // #3072 — the specifier's lookup ignores NON-type names
+        // ([basic.lookup.elab]/1): a scope whose only `W` is a variable
+        // (`int W = 1; struct W* p;`) is stepped over and the walk goes
+        // on outward, so an outer class `W` is found (and nothing is
+        // declared) while, with none, the class IS declared — the
+        // variable then hides it from a plain `W` ([basic.scope.hiding]
+        // /2), which the resolver applies to a class + variable pair in
+        // one scope since #3112 ([basic.lookup.general]/4).
+        LookupResult res = lookup(st, req);
         bool has_type = false;
-        for (const Declaration* d : res.candidates) {
-            if (d && d->kind == DeclKind::Type) { has_type = true; break; }
+        for (int hop = 0; hop < 64 && res.found_any() && !res.is_ambiguous;
+             ++hop) {
+            for (const Declaration* d : res.candidates) {
+                if (d && d->kind == DeclKind::Type) { has_type = true; break; }
+            }
+            if (has_type) break;
+            const Declaration* hit = res.candidates.front();
+            if (!hit || !hit->owning_scope || !hit->owning_scope->parent) {
+                break;
+            }
+            req.from_scope = hit->owning_scope->parent;
+            res = lookup(st, req);
         }
-        if (has_type) continue;
-        // A NON-type of that name is visible (`int W; … struct W*`):
-        // C++ would declare the class and let the variable hide it
-        // ([basic.scope.hiding]/2), but this tree's lookup reports a
-        // class + variable pair in one scope as ambiguous, so a
-        // synthesized class would break every later `W` (the variable).
-        // Declared nothing here — the pre-existing untyped behaviour —
-        // until lookup applies the hiding rule (see the w14 report).
-        if (res.found_any()) continue;
+        if (has_type || res.is_ambiguous) continue;
         // A block inside an inline member function: the enclosing
         // classes' LATER members are visible here too (see above).
         if (parent.kind == NodeKind::Block

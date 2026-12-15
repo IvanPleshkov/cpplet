@@ -1276,6 +1276,40 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         // the later `N::str` — `lookup_visible_at` climbs past it.
         LookupResult res = lookup_before_enumerator(
             st, req, lookup_visible_at(st, req, node.tu_order));
+        // #3071 / #3072 — an elaborated-type-specifier's name ignores
+        // every non-type name ([basic.lookup.elab]/1): `int W = 1;
+        // struct W* p = &gw;` names the class `W`, not the local
+        // variable that hides it from a plain `W`. Non-types beside a
+        // type are dropped; a scope whose only `W` is a non-type is
+        // stepped over, the walk going on from its parent.
+        if (node.is_elaborated_type && !defining
+            && !wrong_scope_for_this_name) {
+            for (int hop = 0; hop < 64 && res.found_any()
+                              && !res.is_ambiguous; ++hop) {
+                auto is_type = [](const Declaration* d) {
+                    return d && d->kind == DeclKind::Type;
+                };
+                if (std::any_of(res.candidates.begin(), res.candidates.end(),
+                                is_type)) {
+                    res.candidates.erase(
+                        std::remove_if(res.candidates.begin(),
+                                       res.candidates.end(),
+                                       [&](const Declaration* d) {
+                                           return !is_type(d);
+                                       }),
+                        res.candidates.end());
+                    break;
+                }
+                const Declaration* hit = res.candidates.front();
+                if (!hit || !hit->owning_scope
+                    || !hit->owning_scope->parent) {
+                    break;
+                }
+                LookupRequest outer = req;
+                outer.from_scope = hit->owning_scope->parent;
+                res = lookup_visible_at(st, outer, node.tu_order);
+            }
+        }
         if (res.found_any() && !res.is_ambiguous) {
             if (!defining && !wrong_scope_for_this_name)
                 node.unqualified_lookup_bound_at_definition = true;
@@ -1454,7 +1488,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 // class and enumeration declarations once another is
                 // found ([basic.lookup.general]/4), so `P[1]` after
                 // `struct P {…}; int P[3];` names the array.
-                const bool elaborated = node.keyword_id == KeywordId::Struct
+                const bool elaborated = node.is_elaborated_type
+                    || node.keyword_id == KeywordId::Struct
                     || node.keyword_id == KeywordId::Class
                     || node.keyword_id == KeywordId::Union;
                 auto is_tag = [](const Declaration* d) {

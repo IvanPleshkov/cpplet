@@ -1508,6 +1508,15 @@ struct NodePayload {
     // Read by `collect_call_candidates`, the one place a call's ADL set
     // is formed. Payload, so an instance copy of the body keeps it.
     bool is_adl_suppressed = false;
+    // #3071 — on the NameRef an elaborated-type-specifier folded out of
+    // `struct W` / `class W` / `union W` / `enum E`
+    // (rules/elaborated_type_spec.cpp). Unlike the #1825 class-key in
+    // `keyword_id`, which scope_builder CONSUMES when it decides whether
+    // the specifier declares a class, this one stays: lookup of the name
+    // ignores every non-type name ([basic.lookup.elab]/1), so a local
+    // `int W` cannot be what `struct W* p` names (resolver.cpp). Payload,
+    // so an instance copy keeps it.
+    bool is_elaborated_type = false;
     // #2235: a call through this template-id callee passes more explicit
     // template arguments than any candidate takes; set in INSTANCE bodies
     // (where the resolve walk records no verdict) and lowered as an error

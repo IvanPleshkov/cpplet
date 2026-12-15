@@ -180,6 +180,8 @@ public:
             && kw->keyword_id != KeywordId::Enum) {
             out->keyword_id = kw->keyword_id;
         }
+        // #3071 — the lasting marker, for `enum` too (NodePayload).
+        if (out->kind == NodeKind::NameRef) out->is_elaborated_type = true;
         return {name_idx + 1 - i, std::move(out)};
     }
 };

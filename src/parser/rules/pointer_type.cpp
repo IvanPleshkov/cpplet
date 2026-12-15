@@ -66,10 +66,13 @@ bool is_builtin_cast_head(const Node* pg) {
 // the variable `W` cannot make `W * p` a multiplication.
 bool declared_as_variable_earlier(const Node& p, std::size_t i,
                                   const Node& head) {
+    // #3072 — `enum E` as well (its NameRef carries no class-key, only
+    // the `is_elaborated_type` mark): `int E = 1; enum E* ep = &e;`.
     if (head.kind == NodeKind::NameRef
         && (head.keyword_id == KeywordId::Struct
             || head.keyword_id == KeywordId::Class
-            || head.keyword_id == KeywordId::Union)) {
+            || head.keyword_id == KeywordId::Union
+            || head.is_elaborated_type)) {
         return false;
     }
     const std::string_view n = head.text;
