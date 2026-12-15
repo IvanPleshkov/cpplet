@@ -1,0 +1,59 @@
+// An alias of an explicitly specialised member class, read as a template argument.
+template<class X> struct Tag { static constexpr int v = 9; };
+template<> struct Tag<int> { static constexpr int v = 1; };
+template<> struct Tag<long> { static constexpr int v = 2; };
+template<> struct Tag<char> { static constexpr int v = 3; };
+template<> struct Tag<short> { static constexpr int v = 4; };
+struct K { };
+template<> struct Tag<K> { static constexpr int v = 5; };
+
+template<class T> struct O { struct I { using type = T; struct J { using deep = T; }; }; };
+template<> struct O<long>::I { using type = int; struct J { using deep = char; }; };
+
+namespace n {
+template<class T> struct P { struct I { using type = T; }; };
+template<> struct P<char>::I { using type = short; };
+}
+template<> struct n::P<int>::I { using type = long; };
+
+template<class T, class U = int> struct Q { struct I { using type = T; }; };
+template<> struct Q<long>::I { using type = char; };
+
+// Specialisation bodies whose member is another member, a nested class of
+// their own (not the global K), or a member of a non-specialised instance.
+template<> struct O<short>::I { using a = int; using type = a; };
+template<> struct O<unsigned>::I { struct K { }; using type = K; };
+template<> struct O<bool>::I { using type = O<int>::I::type; };
+
+using OL = O<long>;
+using OI = O<int>;
+template<class T> using OA = O<T>;
+
+template<class T> int pick(T) { return Tag<T>::v; }
+
+int main() {
+  if (Tag<O<long>::I::type>::v != 1) return 50;
+  if (Tag<O<int>::I::type>::v != 1) return 51;
+  if (Tag<O<char>::I::type>::v != 3) return 52;
+  if (Tag<O<long>::I::J::deep>::v != 3) return 53;
+  if (Tag<O<int>::I::J::deep>::v != 1) return 54;
+  if (Tag<OL::I::type>::v != 1) return 55;
+  if (Tag<OI::I::type>::v != 1) return 56;
+  if (Tag<OA<long>::I::type>::v != 1) return 57;
+  if (Tag<OL::I::J::deep>::v != 3) return 58;
+  if (Tag<n::P<char>::I::type>::v != 4) return 59;
+  if (Tag<n::P<int>::I::type>::v != 2) return 60;
+  if (Tag<n::P<long>::I::type>::v != 2) return 61;
+  if (Tag<Q<long>::I::type>::v != 3) return 62;
+  if (Tag<Q<long, int>::I::type>::v != 3) return 63;
+  if (Tag<Q<long, char>::I::type>::v != 2) return 64;
+  if (Tag<Q<int>::I::type>::v != 1) return 65;
+  O<long>::I::type a = 7;
+  if (pick(a) != 1 || sizeof(a) != sizeof(int)) return 66;
+  if (pick(O<long>::I::J::deep{}) != 3) return 67;
+  if (pick(Q<long>::I::type{}) != 3) return 68;
+  if (Tag<O<short>::I::type>::v != 1) return 69;
+  if (Tag<O<unsigned>::I::type>::v != 9) return 70;
+  if (Tag<O<bool>::I::type>::v != 1) return 71;
+  return 42;
+}

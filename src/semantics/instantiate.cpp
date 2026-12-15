@@ -1901,6 +1901,138 @@ bool nested_class_member_specialized(SymbolTable& st,
     return false;
 }
 
+// Wave d13 residue — the explicit specialisation of the member class
+// `name` of `primary` (`template <> struct O<long>::I { … };`) that the
+// head `primary<requested…>` provably names, or null. Proven means: every
+// explicit specialisation of a member class `name` in the TU is a
+// non-template member of a template-id pinned to a class template, and
+// exactly one of those pinned to `primary` has an owner whose argument
+// list, completed with the defaults ([temp.arg]/9), spells argument by
+// argument as the head's completed list does — the key speller's identity
+// (`spell_with_st`, which `apply_member_specializations` also spells the
+// specialisation's qualifier with). Returns whether that
+// question is DECIDED: `out` is the specialisation's ClassDecl, or null
+// when provably none of them is named (the member class is the
+// primary's). Anything else (an owner not pinned, a member template, a
+// declaration without a body, an argument that does not spell) is no
+// proof — false, and the caller keeps declining.
+bool explicit_member_class_spec_for(
+        SymbolTable& st, const Declaration& primary, const Node& head,
+        const std::vector<const Node*>& requested_args,
+        std::string_view name, const Node*& out) {
+    out = nullptr;
+    const Node* root = st.tu_root();
+    if (!root || head.children.empty() || !head.children[0]) return false;
+    auto spelled_args = [&](const Node& tid,
+                            std::vector<std::string>& out) -> bool {
+        NodePtr completed = complete_defaulted_template_args(tid,
+                                                             st.target_info());
+        const Node& full = completed ? *completed : tid;
+        if (full.children.size() < 2 || !full.children[1]
+            || full.children[1]->kind != NodeKind::TemplateArgList) {
+            return false;
+        }
+        for (const auto& a : full.children[1]->children) {
+            std::string sp;
+            if (!a || a->kind == NodeKind::PackExpansion
+                || !spell_with_st(*a, sp, st) || sp.empty()) {
+                return false;
+            }
+            out.push_back(std::move(sp));
+        }
+        return true;
+    };
+    Node probe;
+    probe.kind = NodeKind::TemplateId;
+    probe.children.push_back(deep_copy(*head.children[0]));
+    auto list = std::make_unique<Node>();
+    list->kind = NodeKind::TemplateArgList;
+    for (const Node* a : requested_args) {
+        if (!a) return false;
+        list->children.push_back(deep_copy(*a));
+    }
+    probe.children.push_back(std::move(list));
+    std::vector<std::string> want;
+    if (!spelled_args(probe, want)) return false;
+    const Node* found = nullptr;
+    bool proof = true;
+    std::function<void(const Node&)> walk = [&](const Node& n) {
+        if (!proof) return;
+        if (n.kind == NodeKind::TemplateDecl) {
+            // The same shapes `collect_member_class_specs` files: through
+            // every template header to a ClassDecl named `A<…>::name`
+            // (or `A<…>::name<…>`). Only the plain one — one empty
+            // header over a non-template `name` with a body — is read;
+            // any other declaration of a member class `name` undecides.
+            const Node* d = n.children.size() >= 2 ? n.children[1].get()
+                                                   : nullptr;
+            int headers = 1;
+            while (d && d->kind == NodeKind::TemplateDecl
+                   && d->children.size() >= 2) {
+                d = d->children[1].get();
+                ++headers;
+            }
+            if (!d || d->kind != NodeKind::ClassDecl || d->children.empty()
+                || !d->children[0]) {
+                return;
+            }
+            const Node* nm = d->children[0].get();
+            const bool leaf_is_tid = nm->kind == NodeKind::TemplateId;
+            if (leaf_is_tid && !nm->children.empty()) {
+                nm = nm->children[0].get();
+            }
+            if (!nm || nm->kind != NodeKind::QualifiedName
+                || nm->children.size() < 2) {
+                return;
+            }
+            const Node* leaf = nm->children.back().get();
+            bool templ_leaf = leaf_is_tid;
+            if (leaf && leaf->kind == NodeKind::TemplateId
+                && !leaf->children.empty()) {
+                leaf = leaf->children[0].get();
+                templ_leaf = true;
+            }
+            if (!leaf || leaf->kind != NodeKind::NameRef || leaf->text != name)
+                return;
+            if (headers != 1 || templ_leaf || !n.children[0]
+                || n.children[0]->kind != NodeKind::TemplateParamList
+                || !n.children[0]->children.empty()) {
+                proof = false;
+                return;
+            }
+            const Node* owner = nm->children[nm->children.size() - 2].get();
+            const Declaration* tmpl = owner && owner->kind == NodeKind::TemplateId
+                ? pinned_class_template(*owner) : nullptr;
+            if (!tmpl) { proof = false; return; }
+            if (tmpl != &primary) return;
+            bool has_body = false;
+            for (const auto& c : d->children) {
+                if (c && c->kind == NodeKind::ClassBody) has_body = true;
+            }
+            std::vector<std::string> got;
+            if (!has_body || !spelled_args(*owner, got)) {
+                proof = false;
+                return;
+            }
+            if (got != want) return;
+            if (found) { proof = false; return; }
+            found = d;
+            return;
+        }
+        if (n.kind != NodeKind::Root && n.kind != NodeKind::NamespaceDecl
+            && n.kind != NodeKind::NamespaceBody) {
+            return;
+        }
+        for (const auto& c : n.children) {
+            if (c) walk(*c);
+        }
+    };
+    walk(*root);
+    if (!proof) return false;
+    out = found;
+    return true;
+}
+
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
@@ -1966,6 +2098,29 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
                 nested_path.push_back(qname.children[j]->text);
             }
             head_p = outer;
+        } else if (k == 0 && outer && outer->kind == NodeKind::NameRef
+                   && qname.children[1]) {
+            // Wave d13 residue — `OL::I::type` over `using OL =
+            // O<long>;` beside an explicit specialisation of a member
+            // class `I` of `O`: read it as `O<long>::I::type`, so the
+            // specialisation is decided below as for the written
+            // template-id. Only then — every other alias head keeps its
+            // own route.
+            const Node* tgt = canonical::peel_alias_target(*outer);
+            const Declaration* tmpl =
+                tgt && tgt->kind == NodeKind::TemplateId
+                    ? pinned_class_template(*tgt) : nullptr;
+            if (tmpl && nested_class_member_specialized(
+                            st, tmpl, qname.children[1]->text)) {
+                NodePtr joined = deep_copy(qname);
+                joined->resolved_decl = nullptr;
+                joined->children[0] = deep_copy(*tgt);
+                for (std::size_t j = 1; j < joined->children.size(); ++j) {
+                    if (joined->children[j])
+                        joined->children[j]->resolved_decl = nullptr;
+                }
+                return try_reduce_qname_member(*joined, st);
+            }
         }
     }
     // A NameRef head naming a plain (non-template) alias whose chain
@@ -2354,7 +2509,101 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         const std::string_view nm = nested_path[step];
         if (nested_class_member_specialized(st, step == 0 ? primary : nullptr,
                                             nm)) {
-            return nullptr;
+            // Wave d13 residue — `O<long>::I::type` beside `template <>
+            // struct O<long>::I { using type = int; };`: the instance's
+            // `I` IS that specialisation (the splice in
+            // `apply_member_specializations`), a class with no
+            // parameters, so its member is read from its own body with
+            // no mapping when the head provably names it.
+            // A head none of them names (`O<int>::I::type`) reads the
+            // primary's member class, as without them.
+            const Node* spec_class = nullptr;
+            const bool decided = step == 0 && body_decl == primary
+                && explicit_member_class_spec_for(st, *primary, head,
+                                                  requested_args, nm,
+                                                  spec_class);
+            if (!decided) return nullptr;
+            if (spec_class) {
+                // The specialisation has no class scope of its own, so
+                // its members are found by name in its body: a nested
+                // class by its ClassDecl (`O<long>::I::J::deep`), and the
+                // member read must name nothing that body declares — a
+                // name of it would not be re-homed (no scope to judge it
+                // by), and the bare spelling would be another type.
+                std::unordered_set<std::string_view> declared;
+                auto body_of = [](const Node& cls) -> const Node* {
+                    for (const auto& c : cls.children) {
+                        if (c && c->kind == NodeKind::ClassBody) return c.get();
+                    }
+                    return nullptr;
+                };
+                std::function<void(const Node&)> collect =
+                    [&](const Node& cls) {
+                    const Node* b = body_of(cls);
+                    if (!b) return;
+                    for (const auto& m : b->children) {
+                        const Node* d = m.get();
+                        if (d && d->kind == NodeKind::DeclModifierList
+                            && !d->children.empty()) {
+                            d = d->children.back().get();
+                        }
+                        if (!d) continue;
+                        for (const auto& c : d->children) {
+                            if (c && c->kind == NodeKind::NameRef
+                                && !c->text.empty()) {
+                                declared.insert(c->text);
+                            }
+                        }
+                        if (d->kind == NodeKind::ClassDecl) collect(*d);
+                    }
+                };
+                const Node* cls = spec_class;
+                collect(*cls);
+                for (std::size_t j = 1; j < nested_path.size(); ++j) {
+                    if (nested_class_member_specialized(st, nullptr,
+                                                        nested_path[j])) {
+                        return nullptr;
+                    }
+                    const Node* b = body_of(*cls);
+                    if (!b) return nullptr;
+                    const Node* next = nullptr;
+                    for (const auto& m : b->children) {
+                        const Node* d = m.get();
+                        if (d && d->kind == NodeKind::ClassDecl
+                            && !d->children.empty() && d->children[0]
+                            && d->children[0]->kind == NodeKind::NameRef
+                            && d->children[0]->text == nested_path[j]
+                            && body_of(*d)) {
+                            if (next) return nullptr;
+                            next = d;
+                        }
+                    }
+                    if (!next) return nullptr;
+                    cls = next;
+                }
+                Declaration spec_view;
+                spec_view.name = nested_path.back();
+                spec_view.kind = DeclKind::Type;
+                spec_view.ast_node = cls;
+                NodePtr r = reduce_member_in_class_body(
+                    qname, leaf, &spec_view, /*plain_body=*/true,
+                    SubstitutionMap{}, SubstitutionPackMap{}, st);
+                bool names_own = false;
+                std::function<void(const Node&)> scan = [&](const Node& x) {
+                    if (x.kind == NodeKind::NameRef && declared.count(x.text))
+                        names_own = true;
+                    for (const auto& c : x.children) {
+                        if (c) scan(*c);
+                    }
+                };
+                if (r) scan(*r);
+                std::string spelled;
+                if (r && !names_own && tree_is_fully_reduced(*r, &st)
+                    && spell_with_st(*r, spelled, st) && !spelled.empty()) {
+                    return r;
+                }
+                return nullptr;
+            }
         }
         const Scope* cs = class_scope_of(*body_decl);
         const auto* hit = cs ? cs->find_direct(nm) : nullptr;
