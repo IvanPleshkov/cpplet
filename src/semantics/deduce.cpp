@@ -10141,12 +10141,106 @@ NodePtr answer_instance_member_alias_leaf(const Node& t, SymbolTable& st,
     return out;
 }
 
+// An operand whose type is a `decltype` — written as the variable's
+// declared type (`decltype(q::S{}) b;`), or reached through plain
+// aliases (`using V1 = decltype(std::string{}); V1 a;`), a member alias
+// or an alias template's reduction — has the type that `decltype`
+// denotes ([dcl.type.decltype]/1). Left as the specifier, the operator
+// site read it as no class: `a != "x"` lost `std::operator!=` and
+// lowered to a built-in compare (silently true; a trap for a user
+// struct), while the lowering — which does evaluate the specifier —
+// gave `a` its class type. Every `decltype` reached is answered —
+// through reference / cv wrappers, through aliases whose targets carry
+// their own wrappers (`using CDM = const DM;`), and again inside an
+// answer (`decltype(cd)` for `const DM cd;` answers `const DM`, whose
+// `DM` is itself a `decltype`) — each read in the scope of the alias
+// that names it (its operand was written there), the wrappers kept: cv
+// over a reference answer is dropped ([dcl.ref]/1) and a reference to
+// a reference collapses ([dcl.ref]/6). Null when no `decltype` is
+// reached or one has no concrete answer: the caller keeps its type.
+NodePtr answer_operand_decltype_leaf(const Node& t, SymbolTable& st,
+                                     const Scope* scope,
+                                     const InstanceRegistry* registry,
+                                     int depth = 0) {
+    if (depth > 16) return nullptr;
+    if (t.kind == NodeKind::ReferenceType
+        || t.kind == NodeKind::QualifiedType) {
+        if (t.children.empty() || !t.children[0]) return nullptr;
+        NodePtr inner = answer_operand_decltype_leaf(*t.children[0], st,
+                                                     scope, registry,
+                                                     depth + 1);
+        if (!inner) return nullptr;
+        if (inner->kind == NodeKind::ReferenceType) {
+            if (t.kind == NodeKind::QualifiedType) return inner;
+            const bool rvalue = t.punct_id == PunctuatorId::LogicalAnd
+                                && inner->punct_id == PunctuatorId::LogicalAnd;
+            inner->punct_id = rvalue ? PunctuatorId::LogicalAnd
+                                     : PunctuatorId::Amp;
+            return inner;
+        }
+        NodePtr out = deep_copy(t);
+        inner->start_loc = out->children[0]->start_loc;
+        inner->end_loc = out->children[0]->end_loc;
+        out->children[0] = std::move(inner);
+        return out;
+    }
+    if (t.kind == NodeKind::DecltypeExpr) {
+        if (t.is_dependent || tree_has_dependent_name_ref(t)) return nullptr;
+        NodePtr answer = infer_decltype_type(t, st, scope, registry);
+        if (!answer || answer->kind == NodeKind::DecltypeExpr
+            || type_contains_auto_anchor(*answer)
+            || tree_has_dependent_name_ref(*answer)) {
+            return nullptr;
+        }
+        if (NodePtr again = answer_operand_decltype_leaf(*answer, st, scope,
+                                                         registry,
+                                                         depth + 1)) {
+            return again;
+        }
+        return answer;
+    }
+    if (t.kind == NodeKind::NameRef || t.kind == NodeKind::QualifiedName) {
+        const Declaration* d = t.resolved_decl;
+        if (!d && t.kind == NodeKind::QualifiedName && !t.children.empty()
+            && t.children.back()) {
+            d = t.children.back()->resolved_decl;
+        }
+        if (!d || !d->ast_node) return nullptr;
+        const Node* tgt = ast_helpers::alias_target_of(*d->ast_node);
+        if (!tgt) return nullptr;
+        return answer_operand_decltype_leaf(
+            *tgt, st, d->owning_scope ? d->owning_scope : scope, registry,
+            depth + 1);
+    }
+    return nullptr;
+}
+
+NodePtr infer_operand_type_core(const Node& expr,
+                                SymbolTable& st,
+                                const Scope* scope,
+                                const InstanceRegistry* registry);
+
 }  // namespace
 
 NodePtr infer_operand_type(const Node& expr,
                            SymbolTable& st,
                            const Scope* scope,
                            const InstanceRegistry* registry) {
+    NodePtr t = infer_operand_type_core(expr, st, scope, registry);
+    if (!t) return t;
+    if (NodePtr answered = answer_operand_decltype_leaf(*t, st, scope,
+                                                        registry)) {
+        return answered;
+    }
+    return t;
+}
+
+namespace {
+
+NodePtr infer_operand_type_core(const Node& expr,
+                                SymbolTable& st,
+                                const Scope* scope,
+                                const InstanceRegistry* registry) {
     NodePtr t = infer_type(expr, st, scope, registry);
     if (!t) return t;
     // #2586 / #2593 — an OPERAND's type is the expression's: a class
@@ -10220,6 +10314,8 @@ NodePtr infer_operand_type(const Node& expr,
     }
     return t;
 }
+
+}  // namespace
 
 const Node* infer_type_memo(const Node& expr, SymbolTable& st,
                             const Scope* scope,

@@ -1,0 +1,82 @@
+// An operand whose type is a `decltype` of a class-typed expression —
+// written as the declared type, through plain aliases, an alias
+// template or a member alias — finds the class's operators, member and
+// non-member: `using DStr = decltype(std::string{}); DStr s = "x";
+// s != "x"` is false. Before, the operator site read the specifier as
+// no class, so `!=` lowered to a built-in compare (silently true for
+// `std::string`, a trap for a user struct). A `decltype` of a builtin
+// type stays a builtin. The const of a `decltype` of a const object,
+// or of a `const` alias of such a type, is kept: the operator for
+// `const C&` is picked, not the one for `C&`. Checked against g++ and
+// clang++.
+#include <string>
+namespace q {
+struct S {
+    int v;
+    int operator[](int i) const { return v + i; }
+    bool operator==(const S& o) const { return v == o.v; }
+};
+bool operator!=(const S& a, int b) { return a.v != b; }
+S operator+(const S& a, const S& b) { return S{a.v + b.v}; }
+int operator<<(const S& a, int k) { return a.v * 100 + k; }
+}
+q::S make_s(int v) { return q::S{v}; }
+using DS = decltype(q::S{});
+using DS2 = DS;
+using DStr = decltype(std::string{});
+template <class T> using DT = decltype(T{});
+struct M {
+    q::S s;
+    using D = decltype(s);
+    using E = decltype(make_s(0));
+};
+using DI = decltype(1 + 1);
+using DL = decltype(2L * 3);
+struct C { int v; };
+int operator*(C&, int) { return 30; }
+int operator*(const C&, int) { return 31; }
+
+int main() {
+    DS a{3};
+    if (a != 3) return 50;
+    if (!(a != 4)) return 51;
+    DS2 b{3};
+    if (!(a == b)) return 52;
+    DS c = a + b;
+    if (c.v != 6) return 53;
+    if (a[2] != 5) return 54;
+    if ((a << 7) != 307) return 55;
+    decltype(q::S{}) d{9};
+    if (d != 9) return 56;
+    DStr s = "x";
+    if (s != "x") return 57;
+    if (!(s == "x")) return 58;
+    DStr t = s + "y";
+    if (t.size() != 2 || t[1] != 'y') return 59;
+    DT<q::S> e{4};
+    if (e != 4) return 60;
+    if (e[1] != 5) return 61;
+    DT<std::string> u = "ab";
+    if (u != "ab") return 62;
+    M::D f{5};
+    if (f != 5) return 63;
+    M::E g{6};
+    if ((g << 1) != 601) return 64;
+    DI i = 7;
+    if (i != 7) return 65;
+    if ((i << 2) != 28) return 66;
+    DL l = 5;
+    if (l + 1 != 6) return 67;
+    if (!__is_same(DI, int)) return 68;
+    C m0{1};
+    using DC = decltype(m0);
+    const DC cd{2};
+    decltype(cd) ce{3};
+    if (ce * 1 != 31) return 69;
+    using CDC = const DC;
+    CDC cf{4};
+    if (cf * 1 != 31) return 70;
+    DC mm{5};
+    if (mm * 1 != 30) return 71;
+    return 42;
+}
