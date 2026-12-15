@@ -1,0 +1,69 @@
+// #2985 — a hidden friend whose parameter names a NESTED class is not a
+// redeclaration of a namespace-scope function spelled the same way.
+struct Q {};
+int operator+(const Q&, int) { return 1; }
+struct G { struct Q {}; friend int operator+(const Q&, int) { return 42; } };
+struct H { struct Q {}; friend int operator+(const Q&, int) { return 43; } };
+
+enum class E { A };
+int operator-(E, int) { return 2; }
+struct K { enum class E { A }; friend int operator-(E, int) { return 44; } };
+
+// A real forward declaration and its definition stay one function.
+struct R;
+int f(const R&);
+struct R {};
+int f(const R&) { return 5; }
+
+// A friend declaration of a namespace-scope function names the same one.
+struct M;
+int h(const M&);
+struct M { friend int h(const M&); int v = 6; };
+int h(const M& m) { return m.v; }
+
+// An alias spelling of a forward-declared parameter.
+using RA = R;
+int g(RA);
+int g(R) { return 7; }
+
+// A friend DECLARATION of a namespace-scope function over the nested class,
+// defined outside (one function), a class template's hidden friend per
+// instance, a reopened namespace, and an elaborated-type-specifier in a
+// parameter that declares the class.
+struct GF { struct Q {}; friend int op(const Q&); };
+int op(const GF::Q&) { return 8; }
+template <class T> struct Outer { struct In { T v{}; }; friend int ff(const In&) { return (int)sizeof(T); } };
+namespace n { struct P; int gg(P*); }
+namespace n { struct P {}; int gg(P*) { return 3; } }
+int hh(struct Z*);
+struct Z {};
+int hh(Z*) { return 4; }
+
+int main() {
+    G::Q gq;
+    H::Q hq;
+    Q q;
+    if (gq + 0 != 42) return 50;
+    if (hq + 0 != 43) return 51;
+    if (q + 0 != 1) return 52;
+    auto a = gq;
+    if (a + 1 != 42) return 53;
+    if (K::E::A - 0 != 44) return 54;
+    if (E::A - 0 != 2) return 55;
+    R r;
+    if (f(r) != 5) return 56;
+    M m;
+    if (h(m) != 6) return 57;
+    if (g(r) != 7) return 58;
+    GF::Q fq;
+    if (op(fq) != 8) return 59;
+    Outer<int>::In oi;
+    Outer<char>::In oc;
+    if (ff(oi) != 4) return 60;
+    if (ff(oc) != 1) return 61;
+    n::P p;
+    if (n::gg(&p) != 3) return 62;
+    Z z;
+    if (hh(&z) != 4) return 63;
+    return 42;
+}

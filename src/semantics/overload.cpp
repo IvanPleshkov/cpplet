@@ -9949,6 +9949,55 @@ static std::optional<bool> builtin_param_types_same(const Node* a, const Node* b
     return sa == sb;
 }
 
+// #2985 — do two parameter types name DIFFERENT classes through the same
+// spelling? `const Q&` in a hidden friend of `G` names `G::Q`
+// ([class.friend]/6: lookup from the class), `const Q&` at namespace scope
+// names `::Q`; the spelling compare (`types_equal_modulo_tparams`) calls
+// them equal, and the forward-redeclaration collapse then dropped the
+// friend as a second definition of the namespace-scope function. The two
+// trees are walked in lockstep; a pair of names counts only when both are
+// pinned to a class or enumeration (never an alias, a template parameter
+// or an unpinned name) and the two entities are owned by different scopes
+// — a forward declaration and its definition share the owning scope, so
+// they are never told apart. One-sided: false = not shown distinct.
+static bool pinned_to_distinct_entities(const Node& a, const Node& b) {
+    if (a.kind == NodeKind::NameRef || a.kind == NodeKind::QualifiedName) {
+        auto pin = [](const Node& n) -> const Declaration* {
+            const Declaration* d = n.resolved_decl;
+            if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
+                && n.children.back()) {
+                d = n.children.back()->resolved_decl;
+            }
+            return d;
+        };
+        auto names_class = [](const Declaration* d) {
+            return d && d->kind == DeclKind::Type && d->ast_node
+                && (d->ast_node->kind == NodeKind::ClassDecl
+                    || d->ast_node->kind == NodeKind::EnumDecl);
+        };
+        auto owner = [](const Declaration* d) {
+            const Scope* s = d->owning_scope;
+            while (s && s->kind == ScopeKind::TemplateParams) s = s->parent;
+            return s;
+        };
+        const Declaration* da = pin(a);
+        const Declaration* db = pin(b);
+        if (b.kind == a.kind && da != db && names_class(da) && names_class(db)
+            && owner(da) && owner(db) && owner(da) != owner(db)) {
+            return true;
+        }
+        if (a.kind == NodeKind::NameRef) return false;
+    }
+    if (a.children.size() != b.children.size()) return false;
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        if (a.children[i] && b.children[i]
+            && pinned_to_distinct_entities(*a.children[i], *b.children[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool function_param_lists_equal(const Declaration* a, const Declaration* b,
                                 const target::TargetInfo* ti = nullptr) {
     if (!a || !b || !a->ast_node || !b->ast_node) return false;
@@ -10066,6 +10115,7 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b,
         const Node* ta = ast_helpers::peel_cv(xa->children[0].get());
         const Node* tb = ast_helpers::peel_cv(xb->children[0].get());
         if (!ta || !tb) return false;
+        if (pinned_to_distinct_entities(*ta, *tb)) return false;
         if (!types_equal_modulo_tparams(*ta, *tb, ma, mb)
             && !(ti && !a->is_template && !b->is_template
                  && (same_canonical_type(*ta, *tb, *ti)
