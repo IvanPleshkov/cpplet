@@ -1,0 +1,23 @@
+// A constructor parameter spelled through a QUALIFIED alias of
+// `decltype(nullptr)` (`std::nullptr_t`) binds only the null pointer
+// constant ([conv.ptr], [over.ics.scs]): a string literal decays to a
+// `const char*`, which does not convert to `std::nullptr_t`, so the
+// constructor reached through a user-defined conversion is taken.
+#include <cstddef>
+namespace n { using nullptr_t = decltype(nullptr); }
+struct S { int k; S(const char*) : k(7) {} };
+struct A { int k; A(std::nullptr_t) : k(1) {} A(S) : k(2) {} };
+struct B { int k; B(n::nullptr_t) : k(1) {} B(S) : k(2) {} };
+struct V { int k; V(n::nullptr_t) : k(1) {} V(void*) : k(3) {} };
+struct C { int k; C(::n::nullptr_t) : k(1) {} C(int*) : k(4) {} };
+int main() {
+  A a("ab"); if (a.k != 2) return 50;
+  A a0(nullptr); if (a0.k != 1) return 51;
+  B b("ab"); if (b.k != 2) return 52;
+  B b0(nullptr); if (b0.k != 1) return 53;
+  int x = 0; void* vp = &x;
+  V v(vp); if (v.k != 3) return 54;
+  C c0(nullptr); if (c0.k != 1) return 55;    // identity beats the pointer conversion
+  C c1(&x); if (c1.k != 4) return 56;
+  return 42;
+}

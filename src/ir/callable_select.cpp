@@ -783,6 +783,12 @@ static bool is_nullptr_t_type_ast(const Node* pty) {
     }
     if (!nr || nr->kind != NodeKind::NameRef) return false;
     const Declaration* d = nr->resolved_decl;
+    // A qualified spelling (`std::nullptr_t`) is pinned on the
+    // QualifiedName itself, not on its last component: unread, the
+    // parameter was a plain `void*` that every decayed string literal
+    // reached (`C(std::nullptr_t)` beside `C(std::string)` took
+    // `C("ab")`).
+    if (!d && pty != nr) d = pty->resolved_decl;
     if (!d || !d->ast_node) return false;
     if (d->ast_node->kind != NodeKind::UsingAliasDecl) return false;
     if (d->ast_node->children.size() < 2) return false;
