@@ -1,0 +1,104 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef A))
+      (TemplateTypeParam class
+        (NameRef B)))
+    (ClassDecl struct
+      (NameRef F)
+      (ClassBody struct)))
+  (ClassDecl struct
+    (NameRef A)
+    (ClassBody struct))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef q)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef g))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef r)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef k))
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef g))
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType long int))))))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef d)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList)))
+        (NameRef g)
+        (IntegerLit 0))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef t)
+    (ParamList
+      (ParamDecl
+        (TemplateId
+          (NameRef F)
+          (TemplateArgList
+            (FunctionType
+              (BuiltinType int)
+              (ParamList
+                (ParamDecl
+                  (BuiltinType int))))
+            (BuiltinType int)))
+        (NameRef f))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef s)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef g))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef e)
+    (ParamList
+      (ParamDecl
+        (NameRef A)
+        (NameRef a)
+        (CallExpr
+          (NameRef A)
+          (ArgList)))
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList)))
+        (NameRef h)
+        (NullPtrLit)))))

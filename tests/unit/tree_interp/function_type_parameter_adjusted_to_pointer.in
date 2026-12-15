@@ -1,0 +1,54 @@
+// #3151 — a parameter of FUNCTION type is adjusted to a pointer to
+// that function type ([dcl.fct]/5): `int q(int g(int))` declares
+// `q(int (*g)(int))`, named or abstract (`int (int)`).
+int sq(int x) { return x * x; }
+int add(int a, int b) { return a + b; }
+int seven() { return 7; }
+
+int q(int g(int)) { return g(3); }               // named
+int r(int k, int g(int)) { return g(k); }        // after another param
+int two(int h(int, int), int a) { return h(a, 10); }
+int z(int g()) { return g(); }                   // no parameters
+int d(int g(int) = sq) { return g(5); }          // default argument
+int s(int (int));                                // abstract declaration
+int s(int (*g)(int)) { return g(6) + 1; }        // ... the same function
+int ptr_t(int g(int)) {
+    int (*pp)(int) = g;                          // g is a pointer
+    if (sizeof(g) != sizeof(pp)) return -1;
+    return pp(2);
+}
+struct A {
+    int m(int g(int)) { return g(4); }
+};
+struct B {                                       // ctor and out-of-line
+    int k;
+    B(int g(int)) : k(g(3)) {}
+    int m(int g(int));
+};
+int B::m(int g(int)) { return g(5) + k; }
+template<class T> T tq(T g(T)) { return g(2); }  // P is T(*)(T)
+
+int main() {
+    if (q(sq) != 9) return 50;
+    if (r(4, sq) != 16) return 51;
+    if (two(add, 5) != 15) return 52;
+    if (z(seven) != 7) return 53;
+    if (d() != 25) return 54;
+    if (d(sq) != 25) return 55;
+    if (s(sq) != 37) return 56;
+    if (ptr_t(sq) != 4) return 57;
+    A a;
+    if (a.m(sq) != 16) return 58;
+    if (tq(sq) != 4) return 59;
+    int v(sq(2));                                // direct-init, not a param
+    if (v != 4) return 60;
+    int sum = 0;
+    for (int i(0); i < 3; ++i) sum += i;
+    if (sum != 3) return 61;
+    if (q(&sq) != 9) return 62;
+    B b(sq);
+    if (b.m(sq) != 34) return 63;
+    auto l = [](int g(int)) { return g(2); };    // a lambda's parameter
+    if (l(sq) != 4) return 64;
+    return 42;
+}

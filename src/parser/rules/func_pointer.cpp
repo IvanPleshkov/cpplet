@@ -1885,6 +1885,79 @@ public:
     }
 };
 
+// #3151 — is `pg` the parameter clause of a function declarator, in a
+// shape `take_param_list_from` reads whole: empty, or one child (no
+// tombstone) that is a folded ParamList, a single type, an ArgList of
+// types (#519) or the #713 vexing `N* n` silhouette. `allow_bare_name`
+// admits a lone NameRef / QualifiedName, which reads as a parameter
+// TYPE only after a declarator name (`int g(T)`); in the abstract
+// `int (x)` it may be a parenthesised declarator name instead
+// ([dcl.ambig.res]/3 needs lookup to decide), so that caller declines.
+bool is_function_type_param_clause(const Node* pg, bool allow_bare_name) {
+    if (!pg || pg->kind != NodeKind::ParenGroup) return false;
+    if (pg->children.empty()) return true;
+    if (pg->children.size() != 1 || !pg->children[0]) return false;
+    const Node* only = pg->children[0].get();
+    if (only->kind == NodeKind::ParamList) return true;
+    if (only->kind == NodeKind::NameRef
+        || only->kind == NodeKind::QualifiedName) {
+        return allow_bare_name;
+    }
+    if (only->kind == NodeKind::PackExpansion) return false;
+    if (is_type_kind(only->kind)) return true;
+    if (only->kind == NodeKind::ArgList && !only->children.empty()) {
+        for (const auto& a : only->children) {
+            if (!a || !is_type_kind(a->kind)) return false;
+        }
+        return allow_bare_name;
+    }
+    return is_vexing_param_binop(only);
+}
+
+// #3151 — `Type Name(Params)` / `Type (Params)` as a PARAMETER (see
+// `FuncPointerParamRule`): `ParamDecl(PointerType(FunctionType(Type,
+// Params)) [, Name])`, the [dcl.fct]/5 adjusted type. `name_at` is the
+// declarator name's slot, or npos for the abstract form. The
+// declarator must end at the group: a `,`, a default argument's `=`,
+// or the end of the enclosing list. Anything else (a `noexcept`, a
+// trailing return) declines and leaves the tokens as they were.
+RuleResult fold_function_type_param(Node& p, std::size_t i,
+                                    std::size_t name_at,
+                                    std::size_t pg_at) {
+    constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    if (pg_at == npos) return {};
+    // The type must START a parameter-declaration: first in the list,
+    // or after a `,` / an attribute. After `=` it is a default
+    // argument's expression (`A = A()` is a value-initialised `A`).
+    for (std::size_t k = i; k > 0;) {
+        const Node* prev = p.children[--k].get();
+        if (!prev) continue;
+        if (!is_punct(prev, PunctuatorId::Comma)
+            && prev->kind != NodeKind::AttributeList) {
+            return {};
+        }
+        break;
+    }
+    // Inside an unfolded `F<int(int), int>` the `,` separates template
+    // arguments, not parameters (the #567 walk).
+    if (!comma_separates_declarators(p, i)) return {};
+    const std::size_t after = index_alive_offset(p, pg_at, 1);
+    if (after != npos) {
+        const Node* a = p.children[after].get();
+        if (!is_punct(a, PunctuatorId::Comma)
+            && !is_punct(a, PunctuatorId::Assign)) {
+            return {};
+        }
+    }
+    auto fn_type = build_function_type(std::move(p.children[i]),
+                                       *p.children[pg_at]);
+    auto ptr = wrap_in_pointer(std::move(fn_type));
+    auto pd = fresh(NodeKind::ParamDecl, *ptr, *p.children[pg_at]);
+    pd->children.push_back(std::move(ptr));
+    if (name_at != npos) pd->children.push_back(std::move(p.children[name_at]));
+    return {pg_at + 1 - i, std::move(pd)};
+}
+
 // `Type (*Name)(Params)` AS A FUNCTION PARAMETER — same declarator
 // shape as the top-level `func-pointer-decl` rule, but no
 // terminating `;` and lives inside a ParenGroup that the outer
@@ -1908,6 +1981,34 @@ public:
         if (!t || !is_type_kind(t->kind)) return {};
         const Node* declarator = peek(p, i, 1);
         if (!declarator) return {};
+        // #3151 — `Type Name(Params)`: a parameter of FUNCTION type,
+        // which [dcl.fct]/5 adjusts to "pointer to" that function type
+        // (`int q(int g(int))` declares `q(int (*g)(int))`). Left
+        // unfolded, `param-list` met the trailing group after the name
+        // and gave up, so the whole definition stayed loose tokens and
+        // `q` was undeclared. Taken only where close_frame proved a
+        // parameter list (`is_pack`) — a `Type Name (` run is no
+        // expression, and a direct-initialiser has no place in a
+        // parameter — and only when the group is shaped like a
+        // parameter clause and the declarator ends there.
+        if (p.is_pack && declarator->kind == NodeKind::NameRef) {
+            const std::size_t pg_at = index_alive_offset(p, i, 2);
+            if (pg_at == static_cast<std::size_t>(-1)
+                || !is_function_type_param_clause(p.children[pg_at].get(),
+                                                  /*allow_bare_name=*/true)) {
+                return {};
+            }
+            return fold_function_type_param(
+                p, i, index_alive_offset(p, i, 1), pg_at);
+        }
+        // The abstract twin, `Type (Params)` (`int q(int (int))`),
+        // when the group can only be a parameter clause.
+        if (p.is_pack && is_function_type_param_clause(
+                             declarator, /*allow_bare_name=*/false)) {
+            return fold_function_type_param(
+                p, i, static_cast<std::size_t>(-1),
+                index_alive_offset(p, i, 1));
+        }
         // Three possible shapes the inner declarator `(*Name)` might
         // be in, depending on which earlier rules have settled:
         //   a) raw 2-child ParenGroup: `[TokenPunct(*), NameRef]`

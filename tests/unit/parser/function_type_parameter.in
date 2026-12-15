@@ -1,0 +1,10 @@
+// #3151 — a parameter declared with a function declarator is folded
+// with its [dcl.fct]/5 adjusted type, a pointer to the function type.
+template<class A, class B> struct F {};
+struct A {};
+int q(int g(int));
+int r(int k, int g(int, int), int (long));
+int d(int g() = 0);
+int t(F<int(int), int> f);
+int s(int (*g)(int));
+int e(A a = A(), int (*h)() = nullptr);   // `A()` after `=`: an expression
