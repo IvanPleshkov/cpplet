@@ -5507,6 +5507,24 @@ NodePtr infer_type(const Node& expr,
                     }
                 }
             }
+            // Wave d13 residue — a concept-id is an expression, a
+            // prvalue of type `bool` ([expr.prim.id]/4, [temp.names]/8),
+            // not a type: read as the type `Yes<int>` it deduced
+            // `T = Yes<int>` for a user `template <class T> bool
+            // operator!(T)` and `!Yes<int>` called it, where no operand
+            // of class or enumeration type means the built-in `!`
+            // ([over.match.oper]/1).
+            if (!expr.children.empty() && expr.children[0]) {
+                const Node& head = *expr.children[0];
+                const Declaration* hd = head.resolved_decl;
+                if (!hd && head.kind == NodeKind::QualifiedName
+                    && !head.children.empty() && head.children.back()) {
+                    hd = head.children.back()->resolved_decl;
+                }
+                if (hd && hd->kind == DeclKind::Concept) {
+                    return make_builtin(KeywordId::Bool, expr);
+                }
+            }
             // A TemplateId is already a type-shape node; deep-copy
             // so the caller's `owned_storage` retains lifetime.
             return deep_copy(expr);

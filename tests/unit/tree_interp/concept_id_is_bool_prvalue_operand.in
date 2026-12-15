@@ -1,0 +1,38 @@
+// A concept-id is a prvalue of type bool, never a type: operators on it are
+// the built-in ones, and it deduces and overloads as bool.
+namespace n { enum class E { A }; template <class T> concept Small = sizeof(T) <= 2; }
+template <class T> bool operator!(T) { return true; }
+template <class T> int operator-(T) { return 99; }
+template <class T> concept Yes = true;
+template <class T> concept No = false;
+template <class T> concept Not = requires(T t) { !t; };
+int pick(bool) { return 1; }
+int pick(int) { return 2; }
+template <class T> int size_of(T) { return (int)sizeof(T); }
+template <Yes T> int constrained(T v) { return (int)v + 1; }
+template <class T> requires Yes<T> && (!No<T>) int req(T v) { return (int)v + 2; }
+
+int main() {
+  if (!Yes<int>) return 50;
+  if (!(!No<int>)) return 51;
+  if (!n::Small<char>) return 52;
+  if (!(!n::Small<long long>)) return 53;
+  if (-Yes<int> != -1) return 54;
+  if (pick(Yes<int>) != 1) return 55;
+  if (size_of(Yes<int>) != (int)sizeof(bool)) return 56;
+  if (!__is_same(decltype(Yes<int>), bool)) return 57;
+  auto b = No<char>;
+  if (b || sizeof(b) != sizeof(bool)) return 58;
+  if (!Not<n::E>) return 59;
+  n::E e{};
+  if (!(!e)) return 60;
+  if (-e != 99) return 61;
+  Yes auto x = 5;
+  if (x != 5) return 62;
+  if (constrained(4) != 5) return 63;
+  if (req(4) != 6) return 64;
+  bool t = true;
+  if (!t) return 65;
+  if ((Yes<int> ? 1 : 2) != 1) return 66;
+  return 42;
+}
