@@ -28,6 +28,95 @@ bool is_pure_builtin_type_spec(const Node& n) {
     return false;
 }
 
+// #2986 — does the `<` at raw index `lt` open the template-argument
+// list of a DECLARATION, `X<1 && 2> x;`? Its head is a name that starts
+// a statement, and its matching `>` is followed by a declarator name
+// and a declaration terminator — the `Tmpl<args> name ;` silhouette
+// `template-id-typed` reads as a declaration. That rule needs every
+// argument folded to one node, and an argument with an operator looser
+// than `<` (`&&`, `||`, `==`, `&`, `?:`) only folds once binary-op stops
+// claiming `X < 1` and `2 > x` as comparisons. Without lookup the
+// parser cannot tell a class template `X` from a variable `a`, so the
+// silhouette is taken only where the comparison reading is impossible:
+//  * at namespace and class scope, where no expression statement
+//    exists, after any declaration terminator (`;` `,` `=` `{…}`);
+//  * in a block, only before `=`: `a < b && c > d = 5;` would assign to
+//    the prvalue of `&&`, which is ill-formed, while `a < b && f(5) > d;`,
+//    `a < b ? x : y > d, e;` and `a < b && c > D{};` (a functional cast)
+//    are valid expression statements and stay comparisons — so the
+//    block-scope `X<1 && 2> x;` / `x{}` / `x, y;` is left unfolded.
+// Not in a ParenGroup: a `for` condition (`i < n && j > k;`) follows a
+// `;` too. A nested list (`X<Y<1 && 2>> x;`) is not covered: its inner
+// head starts nothing.
+bool opens_declaration_template_list(const Node& p, std::size_t lt) {
+    if (lt == static_cast<std::size_t>(-1)) return false;
+    if (p.kind != NodeKind::Block && p.kind != NodeKind::Root
+        && p.kind != NodeKind::NamespaceBody
+        && p.kind != NodeKind::ClassBody) {
+        return false;
+    }
+    if (!is_punct(peek(p, lt), PunctuatorId::Less)) return false;
+    const std::size_t head_idx = index_alive_offset(p, lt, -1);
+    if (head_idx == static_cast<std::size_t>(-1)) return false;
+    const Node* head = p.children[head_idx].get();
+    if (!head || (head->kind != NodeKind::NameRef
+                  && head->kind != NodeKind::QualifiedName)
+        || !type_starts_statement(p, head_idx)) {
+        return false;
+    }
+    const angle::Match m =
+        angle::match_forward(p, lt, angle::kFwdTemplateIdClose);
+    if (!m.matched || m.split_close) return false;
+    const std::size_t name_idx = index_alive_offset(p, m.close_idx, 1);
+    if (name_idx == static_cast<std::size_t>(-1)) return false;
+    const Node* name = p.children[name_idx].get();
+    const Node* term = peek(p, name_idx, 1);
+    if (!name || name->kind != NodeKind::NameRef || !term) return false;
+    if (p.kind == NodeKind::Block) {
+        return is_punct(term, PunctuatorId::Assign);
+    }
+    return (is_punct(term, PunctuatorId::Semicolon)
+            || is_punct(term, PunctuatorId::Assign)
+            || is_punct(term, PunctuatorId::Comma)
+            || term->kind == NodeKind::InitList
+            || term->kind == NodeKind::Block);
+}
+
+// #2986 — is the NameRef at raw index `i` (followed by `=`) a declarator
+// of a statement `Head < … > name = …` whose list
+// `opens_declaration_template_list` claims — the name right after the
+// list's closer, or one after a top-level comma past it? The walk back
+// stops at the statement's start.
+bool declares_in_raw_template_declaration(const Node& p, std::size_t i) {
+    const std::size_t prev_idx = index_alive_offset(p, i, -1);
+    if (prev_idx == static_cast<std::size_t>(-1)) return false;
+    const Node* prev = p.children[prev_idx].get();
+    const bool after_close = is_punct(prev, PunctuatorId::Greater);
+    if (!after_close && !is_punct(prev, PunctuatorId::Comma)) return false;
+    for (long off = 2; ; ++off) {
+        const std::size_t idx = index_alive_offset(p, i, -off);
+        if (idx == static_cast<std::size_t>(-1)) return false;
+        const Node* c = p.children[idx].get();
+        if (is_punct(c, PunctuatorId::Semicolon)
+            || is_punct(c, PunctuatorId::LeftBrace)
+            || is_punct(c, PunctuatorId::RightBrace)) {
+            return false;
+        }
+        if ((c->kind == NodeKind::NameRef
+             || c->kind == NodeKind::QualifiedName)
+            && is_punct(peek(p, idx, 1), PunctuatorId::Less)
+            && type_starts_statement(p, idx)) {
+            const std::size_t lt = index_alive_offset(p, idx, 1);
+            if (!opens_declaration_template_list(p, lt)) return false;
+            const angle::Match m =
+                angle::match_forward(p, lt, angle::kFwdTemplateIdClose);
+            return after_close ? m.close_idx == prev_idx
+                               : m.close_idx < prev_idx;
+        }
+        if (type_starts_statement(p, idx)) return false;
+    }
+}
+
 // `Expr <op> Expr` → BinaryOp. Single generic rule for every binary
 // punctuator; precedence is honoured by deferring when the next
 // sibling is a binary op of strictly higher precedence.
@@ -56,6 +145,35 @@ public:
         // the whole function template was lost.
         if (o->punct_id == PunctuatorId::Greater
             && angle::closes_template_head(p, index_alive_offset(p, i, 1))) {
+            return {};
+        }
+        // #2986 — `X<1 && 2> x;`, `I<a != b ? 1 : 2> i;`: see
+        // `opens_declaration_template_list`. Neither the `<` nor its
+        // closing `>` is a comparison there; deferring both lets the
+        // looser operator inside fold first (its `> x` neighbour is the
+        // list closer, the W2 walk below), then template-id-typed takes
+        // the list.
+        if (o->punct_id == PunctuatorId::Less
+            && opens_declaration_template_list(p, index_alive_offset(p, i, 1))) {
+            return {};
+        }
+        if (o->punct_id == PunctuatorId::Greater) {
+            const angle::Enclosing e = angle::find_enclosing_angle(
+                p, i, angle::kBackBinaryOpPrecedence);
+            if (e.found && opens_declaration_template_list(p, e.lt_idx)
+                && angle::match_forward(p, e.lt_idx, angle::kFwdTemplateIdClose)
+                           .close_idx == index_alive_offset(p, i, 1)) {
+                return {};
+            }
+        }
+        // ... and a `name =` after that closer, or after a later
+        // top-level comma, is a declarator and its initializer.
+        // `ternary-expr` runs after us, so in `I<a != b ? 1 : 2> i = {},
+        // j = {};` the list is still raw when we reach `i = {}` and
+        // `j = {}`; folding either lost the declaration.
+        if (o->punct_id == PunctuatorId::Assign
+            && l->kind == NodeKind::NameRef
+            && declares_in_raw_template_declaration(p, i)) {
             return {};
         }
         // #896 — a stacked prefix-unary chain to our left is still

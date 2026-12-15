@@ -1,0 +1,73 @@
+// #2986: a template-argument list with an operator looser than `<`
+// (`&&`, `||`, `==`, `&`, `?:`) after a name that starts a declaration is
+// the template's, not a comparison chain — at namespace and class scope,
+// and at block scope when an initializer `=` follows the declarator
+// name. Every other block-scope `a < b <op> c > d …;` is a valid
+// expression statement and stays one.
+template<bool B> struct X { int v = B ? 42 : 50; };
+template<int N> struct I { int v = N; };
+constexpr int ka = 3, kb = 3;
+X<1 && 2> gx;
+I<ka == kb ? 7 : 8> gi;
+X<0 || 1> gy{};
+X<ka == kb> gz = {};
+I<ka != kb ? 1 : 2> gi2, gi3;
+struct H { X<0 || 1> hx; I<ka & 1> hi; };
+namespace ns { int a = 1; }
+int ga = 1, gb = 2, gc = 5, gd = 3;
+int cnt = 0;
+bool f(int v) { cnt += v; return true; }
+int fi(int v) { cnt += v; return v; }
+struct D { operator int() const { return 0; } };
+struct M {
+    int a = 1, b = 2, c = 5, d = 3;
+    int m() { a < b && c > d; d = d + 1; return d; }
+};
+int main() {
+    X<0 || 1> y = {};
+    if (y.v != 42) return 50;
+    X<ka == kb> z = X<true>{};
+    if (z.v != 42) return 51;
+    I<ka != kb ? 1 : 2> i2 = {}, i3 = {};
+    X<ka == kb> s = X<true>{}, t = s, u;
+    if (i2.v + i3.v != 4 || s.v + t.v + u.v != 126) return 52;
+    if (gx.v + gy.v + gz.v != 126 || gi.v != 7 || gi2.v + gi3.v != 4) return 53;
+    H h;
+    if (h.hx.v != 42 || h.hi.v != 1) return 54;
+    // Comparison chains that must stay expressions.
+    int a = 1, b = 2, c = 3, d = 0, e = 0, n = 0;
+    bool r = a < b && c > d;
+    if (!r) return 55;
+    r = a < b || c > d;
+    if (!r) return 56;
+    for (int k = 0; k < c && a > d; ++k) ++n;
+    if (n != 3) return 57;
+    while (n < c && a > d) ++n;
+    if (a < b && c > d) ++n;
+    if (n != 4) return 58;
+    // ... and expression statements of the declaration's silhouette.
+    {
+        a < b && f(5) > d;
+    }
+    if (cnt != 5) return 59;
+    a < b ? fi(1) : fi(2) > d;
+    if (cnt != 6) return 60;
+    {
+        a < b || c > d;
+        a < b == c > d;
+        a < b != c > d;
+        a < b & c > d;
+        a < b && D{} > d;
+        a < b && c > D{};
+    }
+    ns::a < b && c > d, e;
+    a < b && f(10) > d, ++e;
+    if (cnt != 16 || e != 1) return 61;
+    ga < gb && gc > gd;
+    switch (e) { case 1: a < b && f(100) > d; break; default: break; }
+    auto l = [&] { a < b && c > d; return d; };
+    if (cnt != 116 || l() != 0 || d != 0 || gd != 3) return 62;
+    M m;
+    if (m.m() != 4) return 63;
+    return a < b && c > d ? 42 : 64;
+}
