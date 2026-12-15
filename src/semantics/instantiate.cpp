@@ -8786,6 +8786,21 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         vd->kind = NodeKind::VarDecl;
         vd->start_loc = le.start_loc;
         vd->end_loc = le.end_loc;
+        // [dcl.fct]/5: a parameter declared with an array type (its
+        // DECLARED type, before `capture_field_type` peels a
+        // reference) is a pointer, and so is the closure member that
+        // copies or refers to it — as `bind_capture_types` types the
+        // primary closure's field.
+        NodePtr param_ptr_t;
+        if (src_is_entity_type && src_decl_real && src_decl_real->ast_node
+            && src_decl_real->ast_node->kind == NodeKind::ParamDecl) {
+            param_ptr_t = deep_copy(*src_type);
+            if (adjust_array_parameter_type(param_ptr_t, *src_decl_real, st,
+                                            class_scope->lambda_enclosing,
+                                            nullptr)) {
+                src_type = param_ptr_t.get();
+            }
+        }
         NodePtr field_t = src_is_entity_type
             ? capture_field_type(*src_type, e.by_ref)
             : deep_copy(*src_type);

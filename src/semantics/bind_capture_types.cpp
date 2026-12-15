@@ -69,30 +69,26 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
 // [dcl.fct]/5 — a captured PARAMETER declared `T a[N]` / `T a[]` is a
 // `T*` (one declared with a function type a pointer to it): the closure
 // member copies, or refers to, that pointer, never an array the caller
-// did not pass. `outer_type_for_name` hands back the declared type
-// node; when it needs the adjustment, the adjusted type is built into
-// `own` and returned in its place.
+// did not pass. `outer_type_for_name` hands back the DECLARED type
+// node — asked before the reference peel, so a reference to an array
+// (`int (&a)[10]`, `using RA = int(&)[10]; RA a`) keeps its array — and
+// the one adjustment, `adjust_array_parameter_type`, reads it through
+// aliases (`using A10 = int[10]; A10 a`). When it adjusts, the adjusted
+// type is built into `own` and returned in its place.
 const Node* adjust_captured_param_type(const Declaration* d,
-                                       const Node* t, NodePtr& own) {
-    if (!d || !t || d->synthesized_type || !d->ast_node
+                                       const Node* t, NodePtr& own,
+                                       SymbolTable& st,
+                                       const Scope* scope) {
+    if (!d || !t || !d->ast_node
         || d->ast_node->kind != NodeKind::ParamDecl) {
         return t;
     }
-    NodePtr target;
-    if (t->kind == NodeKind::ArrayType) {
-        if (t->children.empty() || !t->children[0]) return t;
-        target = deep_copy(*t->children[0]);
-    } else if (t->kind == NodeKind::FunctionType) {
-        target = deep_copy(*t);
-    } else {
-        return t;
+    own = deep_copy(*t);
+    if (adjust_array_parameter_type(own, *d, st, scope, nullptr)) {
+        return own.get();
     }
-    own = std::make_unique<Node>();
-    own->kind = NodeKind::PointerType;
-    own->start_loc = t->start_loc;
-    own->end_loc = t->end_loc;
-    own->children.push_back(std::move(target));
-    return own.get();
+    own.reset();
+    return t;
 }
 
 // Locate the synthesised closure class for a LambdaExpr by its
@@ -1979,7 +1975,8 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (!outer_t) continue;
         NodePtr adjusted_param_t;
         outer_t = adjust_captured_param_type(outer_d, outer_t,
-                                             adjusted_param_t);
+                                             adjusted_param_t, st,
+                                             enclosing);
         // A capture names the ENTITY, not the reference that denotes
         // it: for a captured variable of reference type the closure
         // member's type is the REFERENCED type for a by-copy capture,
@@ -2607,7 +2604,8 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
         if (!outer_t) continue;
         NodePtr adjusted_param_t;
         outer_t = adjust_captured_param_type(outer_d, outer_t,
-                                             adjusted_param_t);
+                                             adjusted_param_t, st,
+                                             enclosing);
         // [expr.prim.lambda.capture]/10, same peel as
         // `bind_capture_types` (#395): a capture names the ENTITY, so
         // a captured reference contributes its REFERENT type.

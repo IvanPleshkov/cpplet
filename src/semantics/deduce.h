@@ -266,6 +266,15 @@ void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
                               SymbolTable& st, const Scope* scope,
                               const InstanceRegistry* registry);
 
+// [dcl.fct]/5: `ty`, the DECLARED type of `d`, becomes "pointer to T"
+// when `d` is a function parameter declared with the type "array of
+// T" (and "pointer to F" for a function type F), read through cv and
+// aliases (a cv on an alias of an array type is the element's). A
+// reference to an array is not adjusted. True when it was.
+bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
+                                 SymbolTable& st, const Scope* scope,
+                                 const InstanceRegistry* registry);
+
 // Substitute an alias-template-id's written arguments into its target.
 // An owned result; null when the argument shape cannot be expanded.
 NodePtr expand_alias_template_pattern(const Node& pattern,

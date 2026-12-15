@@ -3840,6 +3840,81 @@ const Node* peel_type_alias_chain(const Node* t, SymbolTable& st,
     return peel_alias_by_name(t, st, scope, registry);
 }
 
+// [dcl.fct]/5 — see deduce.h. A parameter of type "array of T" is
+// adjusted to "pointer to T" and one of function type to "pointer to"
+// it. The declared type node keeps the written spelling, so the type of
+// the id-expression is adjusted here, read through cv and aliases
+// (`using A10 = int[10]; A10 a` is `int*`, `const A10 a` is `const
+// int*` — the cv of an array type is its element's,
+// [basic.type.qualifier]/3; `int a[3][4]` is `int (*)[4]`; a written
+// `T a[N]` in a template is `T*`). A REFERENCE to an array (`int
+// (&a)[10]`, or through `using RA = int(&)[10]`), a pack, or anything
+// not provably an array or function type — a dependent name, an alias
+// template — is left as written.
+bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
+                                 SymbolTable& st, const Scope* scope,
+                                 const InstanceRegistry* registry) {
+    if (!ty || d.kind != DeclKind::Variable || d.synthesized_type
+        || !d.ast_node || d.ast_node->kind != NodeKind::ParamDecl
+        || d.ast_node->is_pack) {
+        return false;
+    }
+    std::vector<KeywordId> quals;
+    const Node* t = ty.get();
+    for (int hop = 0; t && hop < 8; ++hop) {
+        while (t && t->kind == NodeKind::QualifiedType
+               && (t->keyword_id == KeywordId::Const
+                   || t->keyword_id == KeywordId::Volatile)
+               && !t->children.empty()) {
+            quals.push_back(t->keyword_id);
+            t = t->children[0].get();
+        }
+        if (!t || t->kind == NodeKind::ArrayType
+            || t->kind == NodeKind::FunctionType) {
+            break;
+        }
+        if (t->kind != NodeKind::NameRef
+            && t->kind != NodeKind::QualifiedName) {
+            return false;
+        }
+        const Node* next = peel_type_alias_chain(t, st, scope, registry);
+        if (!next || next == t) return false;
+        t = next;
+    }
+    if (!t) return false;
+    NodePtr target;
+    if (t->kind == NodeKind::FunctionType) {
+        // A cv on a function type is ignored ([dcl.fct]/9).
+        target = deep_copy(*t);
+    } else if (t->kind == NodeKind::ArrayType && !t->children.empty()
+               && t->children[0]) {
+        target = deep_copy(*t->children[0]);
+        for (auto q = quals.rbegin(); q != quals.rend(); ++q) {
+            NodePtr* slot = &target;
+            while ((*slot)->kind == NodeKind::ArrayType
+                   && !(*slot)->children.empty() && (*slot)->children[0]) {
+                slot = &(*slot)->children[0];
+            }
+            auto w = std::make_unique<Node>();
+            w->kind = NodeKind::QualifiedType;
+            w->keyword_id = *q;
+            w->start_loc = (*slot)->start_loc;
+            w->end_loc = (*slot)->end_loc;
+            w->children.push_back(std::move(*slot));
+            *slot = std::move(w);
+        }
+    } else {
+        return false;
+    }
+    auto ptr = std::make_unique<Node>();
+    ptr->kind = NodeKind::PointerType;
+    ptr->start_loc = ty->start_loc;
+    ptr->end_loc = ty->end_loc;
+    ptr->children.push_back(std::move(target));
+    ty = std::move(ptr);
+    return true;
+}
+
 // #3031 — see deduce.h.
 void qualify_constexpr_object(NodePtr& ty, const Declaration& d,
                               SymbolTable& st, const Scope* scope,
@@ -5626,26 +5701,14 @@ NodePtr infer_type(const Node& expr,
                     NodePtr ty = infer_through_auto_init(*d, st, scope);
                     if (!ty) ty = deep_copy(*t);
                     // [dcl.fct]/5: a PARAMETER declared `T a[N]` /
-                    // `T a[]` has type `T*`, and one declared with a
-                    // function type a pointer to it — `decltype(a)`,
-                    // `sizeof(a)` and deduction from `a` see the
-                    // adjusted type, which is the one its slot has.
-                    if (d->ast_node && !d->synthesized_type
-                        && d->ast_node->kind == NodeKind::ParamDecl
-                        && (ty->kind == NodeKind::ArrayType
-                            || ty->kind == NodeKind::FunctionType)) {
-                        NodePtr target = ty->kind == NodeKind::ArrayType
-                            ? (ty->children.empty() || !ty->children[0]
-                                   ? nullptr
-                                   : std::move(ty->children[0]))
-                            : std::move(ty);
-                        if (!target) return nullptr;
-                        auto ptr = std::make_unique<Node>();
-                        ptr->kind = NodeKind::PointerType;
-                        ptr->start_loc = expr.start_loc;
-                        ptr->end_loc = expr.end_loc;
-                        ptr->children.push_back(std::move(target));
-                        return ptr;
+                    // `T a[]` (directly or through an alias, `A10 a`)
+                    // has type `T*`, and one declared with a function
+                    // type a pointer to it — `decltype(a)`, `sizeof(a)`
+                    // and deduction from `a` see the adjusted type,
+                    // which is the one its slot has.
+                    if (adjust_array_parameter_type(ty, *d, st, scope,
+                                                    registry)) {
+                        return ty;
                     }
                     // #3031 — a constexpr variable is const.
                     qualify_constexpr_object(ty, *d, st, scope, registry);
