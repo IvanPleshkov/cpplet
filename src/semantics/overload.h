@@ -753,11 +753,19 @@ struct OperatorCandidates {
     bool any_non_member_viable = false;
     bool any() const { return !members.empty() || !non_members.empty(); }
 };
+// #2537 (f15) — `definition_point`: the operator expression as WRITTEN
+// in a template's definition (a requirement of a requires-expression).
+// The non-member half is then cut there as `resolve_operator` cuts an
+// operator inside a template: the unqualified lookup is made at that
+// point ([temp.res.general]/1, [basic.lookup.unqual]), and the ADL half,
+// the point-of-instantiation lookup of [temp.dep.candidate], is not cut.
+// Null (every other caller): the whole set, positions ignored.
 OperatorCandidates operator_candidates(SymbolTable& st,
                                        const std::vector<const Node*>& args,
                                        const Scope* scope,
                                        std::string_view name,
-                                       const InstanceRegistry* registry);
+                                       const InstanceRegistry* registry,
+                                       const Node* definition_point = nullptr);
 // #3037 — does the candidate set of `args[0] @ args[1]` as WRITTEN in
 // this operand order (`operator_candidates`: the members of the first
 // operand's class and its bases, the non-member lookup and ADL) PROVABLY
@@ -785,7 +793,8 @@ bool operator_template_provably_unviable(SymbolTable& st, const Declaration* d,
 std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,
-        const InstanceRegistry* registry);
+        const InstanceRegistry* registry,
+        const Node* definition_point = nullptr);
 // #3027 — the per-candidate half of `operator_candidates`' `any_viable`:
 // false only when the resolver's own argument ranking PROVES the
 // user-declared candidate `d` (a member of the first operand's class when

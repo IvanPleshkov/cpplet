@@ -107,10 +107,13 @@ bool tu_may_declare_nonmember_operator(const SymbolTable& st,
 // operator / conversion-function member set is not known. Shared by the
 // `!` verdict and the object-call verdict (#2790, overload.cpp).
 bool class_has_unfolded_operator_member(const Declaration* cls);
+// `definition_point` (#2537): `operator_candidates`' — the expression-
+// SFINAE oracle passes the requirement's own `!` node.
 LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                                       const Node& loc_src, SymbolTable& st,
                                       const Scope* scope,
-                                      const InstanceRegistry* registry);
+                                      const InstanceRegistry* registry,
+                                      const Node* definition_point = nullptr);
 
 // The type of a `[*this]` capture's closure member ([expr.prim.lambda.
 // capture]/10: the type of `*this`): `object` (the class, as the caller

@@ -1435,8 +1435,11 @@ ConstraintResult eval_requires_expr(const Node& re,
             && e.children[0] && e.punct_id == PunctuatorId::LogicalNot
             && !e.resolved_decl) {
             NodePtr ot = infer_type(*e.children[0], st, eval_scope);
+            // #2537 (f15) — the operator's unqualified lookup is made
+            // at the requirement's definition, ADL at instantiation.
             if (ot && logical_not_verdict(ot.get(), *e.children[0], e, st,
-                                          eval_scope, nullptr)
+                                          eval_scope, nullptr,
+                                          definition_scope ? &e : nullptr)
                           == LogicalNotVerdict::IllFormed)
                 return false;
         }
@@ -1465,7 +1468,8 @@ ConstraintResult eval_requires_expr(const Node& re,
                 // (members cannot apply: an enumeration has none).
                 const OperatorCandidates cands = operator_candidates(
                     st, std::vector<const Node*>{e.children[0].get()},
-                    eval_scope, key, nullptr);
+                    eval_scope, key, nullptr,
+                    definition_scope ? &e : nullptr);
                 const bool candidate = !cands.complete || cands.any_viable;
                 if (!candidate) return false;
             }

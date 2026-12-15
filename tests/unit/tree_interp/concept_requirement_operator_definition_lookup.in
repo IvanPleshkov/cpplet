@@ -1,0 +1,41 @@
+// #2537 (f15) — a requirement's operator: unqualified lookup at the
+// concept's definition, ADL at the use.
+namespace n { enum class E { A }; enum U { B }; enum class F { A }; enum class G { A }; enum class H { A }; }
+namespace m { enum class K { A }; }
+
+long operator!(n::F);                       // declared before, defined later
+template <class T> concept Not = requires(T t) { !t; };
+template <class T> concept Neg = requires(T t) { -t; };
+template <class T> concept Inv = requires(T t) { ~t; };
+long operator-(n::G) { return 1; }          // after the concepts, before the uses
+namespace n { long operator~(H) { return 2; } }   // associated: found by ADL
+
+template <class T> requires requires(T t) { !t; } int pick(T) { return 1; }
+template <class T> int pick(T) { return 2; }
+
+bool v1 = Not<n::E>;    // false: the later global `operator!` is not visible
+bool v2 = Not<n::U>;    // true: the built-in `!` on an unscoped enumeration
+bool v3 = Not<n::F>;    // true: declared before the concept
+bool v4 = Neg<n::G>;    // false: declared after the concept, global
+bool v5 = Inv<n::H>;    // true: ADL at the use
+bool v6 = Neg<m::K>;    // false
+
+long operator!(n::E) { return 7; }
+long operator!(n::F) { return 8; }
+long operator-(m::K) { return 3; }
+
+int main() {
+    if (v1) return 50;
+    if (!v2) return 51;
+    if (!v3) return 52;
+    if (v4) return 53;
+    if (!v5) return 54;
+    if (v6) return 55;
+    if (Not<n::E>) return 56;          // still cut at the definition
+    if (pick(n::E::A) != 2) return 57;
+    if (pick(n::F::A) != 1) return 58;
+    if (pick(n::U::B) != 1) return 59;
+    if (!n::F::A != 8) return 60;
+    if (!n::E::A != 7) return 61;
+    return 42;
+}

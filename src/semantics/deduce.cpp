@@ -4507,7 +4507,8 @@ bool class_has_unfolded_operator_member(const Declaration* cls) {
 LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
                                       const Node& loc_src, SymbolTable& st,
                                       const Scope* scope,
-                                      const InstanceRegistry* registry) {
+                                      const InstanceRegistry* registry,
+                                      const Node* definition_point) {
     using V = LogicalNotVerdict;
     if (!t) return V::Undecided;
     const target::TargetInfo& ti = st.target_info();
@@ -4541,7 +4542,8 @@ LogicalNotVerdict logical_not_verdict(const Node* t, const Node& operand,
         return V::Builtin;
     // A class or an enumeration: the operator resolution's own candidates.
     const OperatorCandidates cands = operator_candidates(
-        st, std::vector<const Node*>{&operand}, scope, "operator!", registry);
+        st, std::vector<const Node*>{&operand}, scope, "operator!", registry,
+        definition_point);
     if (!cands.complete || cands.any_viable) return V::Undecided;
     // An enumeration (the type, or the enumerator the operand names).
     const Declaration* ed = v->resolved_decl;

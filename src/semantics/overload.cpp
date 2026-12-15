@@ -16515,13 +16515,22 @@ static ReceiverSlot free_receiver_slot(
 std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,
-        const InstanceRegistry* registry) {
+        const InstanceRegistry* registry,
+        const Node* definition_point) {
     LookupRequest req;
     req.path = {name};
     req.from_scope = const_cast<Scope*>(scope);
     req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
-    auto functions = filter_functions(res);
+    // #2537 (f15) — a requirement's operator: the unqualified half at
+    // its definition, kept RAW until the position cut below, exactly as
+    // `resolve_operator` keeps it (the forward-redeclaration collapse
+    // would discard the early declaration a later definition is visible
+    // through).
+    const bool positioned = definition_point && definition_point->tu_order;
+    LookupResult res = positioned
+        ? lookup_visible_at(st, req, definition_point->tu_order)
+        : lookup(st, req);
+    auto functions = positioned ? function_decls_of(res) : filter_functions(res);
     functions.erase(
         std::remove_if(functions.begin(), functions.end(),
             [](const Declaration* d) {
@@ -16529,13 +16538,41 @@ std::vector<const Declaration*> operator_non_member_candidates(
                     && d->owning_scope->kind == ScopeKind::Class;
             }),
         functions.end());
+    std::unordered_set<const Node*> poi_exempt;
     if (adl_allowed(res)) {
         auto assoc = associated_entities(args, st, scope, registry);
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
+            if (positioned) {
+                for (const Declaration* d : adl) {
+                    if (d && d->ast_node) poi_exempt.insert(d->ast_node);
+                }
+            }
             functions = dedupe_by_ast_node(functions, adl);
-            drop_forward_redeclarations(functions, &st.target_info());
+            if (!positioned)
+                drop_forward_redeclarations(functions, &st.target_info());
         }
+    }
+    if (positioned) {
+        // `resolve_operator`'s own policy for "nothing visible": no user
+        // candidate when the operator has a built-in reading (the comma;
+        // no operand of class type), the #682 KeepAll otherwise.
+        bool builtin_reading = name == "operator,";
+        if (!builtin_reading) {
+            builtin_reading = true;
+            for (const Node* a : args) {
+                if (a && operand_is_class_typed(*a, st, scope, registry)
+                    && !operand_is_enum_typed(*a, st, scope, registry)) {
+                    builtin_reading = false;
+                    break;
+                }
+            }
+        }
+        drop_declarations_after(functions, *definition_point,
+                                builtin_reading ? NoneVisible::DropLate
+                                                : NoneVisible::KeepAll,
+                                poi_exempt.empty() ? nullptr : &poi_exempt);
+        drop_forward_redeclarations(functions, &st.target_info());
     }
     return functions;
 }
@@ -16683,7 +16720,8 @@ OperatorCandidates operator_candidates(SymbolTable& st,
                                        const std::vector<const Node*>& args,
                                        const Scope* scope,
                                        std::string_view name,
-                                       const InstanceRegistry* registry) {
+                                       const InstanceRegistry* registry,
+                                       const Node* definition_point) {
     OperatorCandidates out;
     if (args.empty() || !args[0]) { out.complete = false; return out; }
     for (const Node* a : args) {
@@ -16744,8 +16782,8 @@ OperatorCandidates operator_candidates(SymbolTable& st,
         }
     }
     if (scope) {
-        out.non_members =
-            operator_non_member_candidates(st, args, scope, name, registry);
+        out.non_members = operator_non_member_candidates(
+            st, args, scope, name, registry, definition_point);
     } else if (tu_may_declare_nonmember_operator(st, name, args.size())) {
         // No use site to look up from (a decltype typed before its scope
         // is known — the scope-less key hook): the non-member half is
