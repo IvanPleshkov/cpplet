@@ -964,6 +964,11 @@ NodePtr infer_operand_type(const Node& e, SymbolTable& st) {
 // above.
 const Declaration* coro_promise_cls = nullptr;
 AwaitSuspend yield_suspend;
+// #2993 — the declared return type of `yield_value`, when a selected
+// `operator co_await` makes the `co_yield` awaiter of its result
+// ([expr.yield]/1, [expr.await]/3.3); null otherwise. Set and cleared
+// with the above.
+const Node* yield_operator_operand = nullptr;
 
 const Node* promise_method_return_type(const Declaration* promise_cls,
                                           std::string_view name);
@@ -1117,7 +1122,8 @@ AwaitSuspend await_suspend_result(SymbolTable& st, const Node* awaiter_type,
 // awaiter; a non-member is not weighed against a member. On a selection
 // the awaiter's type becomes the operator's declared return type.
 NodePtr apply_operator_co_await(SymbolTable& st, NodePtr a,
-                                NodePtr& awaiter_type, const Node& src) {
+                                NodePtr& awaiter_type, const Node& src,
+                                const Scope* from = nullptr) {
     const Node* at = strip_ref_cv(awaiter_type.get());
     if (!at || !a) return a;
     const Declaration* cls = class_decl_for_type(*at, st, coro_user_body_scope,
@@ -1151,7 +1157,7 @@ NodePtr apply_operator_co_await(SymbolTable& st, NodePtr a,
         };
         LookupRequest req;
         req.path.push_back(kName);
-        req.from_scope = const_cast<Scope*>(coro_user_body_scope);
+        req.from_scope = const_cast<Scope*>(from ? from : coro_user_body_scope);
         if (req.from_scope) {
             for (const Declaration* d : lookup(st, req).candidates) consider(d);
         }
@@ -1213,10 +1219,16 @@ std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
         // The awaiter is the `promise.yield_value(V)` prvalue.
         std::vector<NodePtr> args;
         args.push_back(std::move(co.children[0]));
-        auto yield_call = make_call(
+        NodePtr yield_call = make_call(
             make_member_access(promise_ref(frame_decl, co),
                                 "yield_value", co),
             std::move(args), co);
+        // #2993 — [expr.yield]/1: `co_await promise.yield_value(V)`,
+        // so a selected `operator co_await` makes the awaiter.
+        if (yield_operator_operand) {
+            NodePtr t = deep_copy(*yield_operator_operand);
+            yield_call = apply_operator_co_await(st, std::move(yield_call), t, co);
+        }
         if (!yield_spill_field.empty()) {
             return build_spilled_protocol(st, std::move(yield_call),
                                              frame_decl, state_K,
@@ -2817,8 +2829,19 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             const std::vector<std::string_view>& unwind_fields,
                             const std::vector<std::string_view>& param_fields,
                             const AwaitSuspend& init_kind,
-                            const AwaitSuspend& final_kind) {
+                            const AwaitSuspend& final_kind,
+                            const Node* init_operator_operand,
+                            const Node* final_operator_operand,
+                            const Scope* operator_scope) {
     auto out = make_block(src);
+    // #2993 — a selected `operator co_await` applied to the initial /
+    // final awaitable (`process_funcdef` found it from the method's
+    // declared return type).
+    auto with_operator = [&](NodePtr call, const Node* operand) {
+        if (!operand) return call;
+        NodePtr t = deep_copy(*operand);
+        return apply_operator_co_await(st, std::move(call), t, src, operator_scope);
+    };
 
     // `{ <promise ends>; <parameter copies end, in reverse order>; }` —
     // the objects of the coroutine state itself ([dcl.fct.def.coroutine]
@@ -2938,10 +2961,10 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
     // Initial-suspend protocol — spilled when the field's type is
     // known (i.e. promise's `initial_suspend` return type resolved).
     {
-        auto init_call = make_call(
+        NodePtr init_call = with_operator(make_call(
             make_member_access(promise_ref(frame_param, src),
                                 "initial_suspend", src),
-            {}, src);
+            {}, src), init_operator_operand);
         std::vector<NodePtr> init_proto;
         if (!init_spill_field.empty()) {
             init_proto = build_spilled_protocol(st, std::move(init_call),
@@ -2987,10 +3010,10 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
 
     // Final-suspend protocol — spilled when available.
     {
-        auto fin_call = make_call(
+        NodePtr fin_call = with_operator(make_call(
             make_member_access(promise_ref(frame_param, src),
                                 "final_suspend", src),
-            {}, src);
+            {}, src), final_operator_operand);
         std::vector<NodePtr> fin_proto;
         // stored_state = -1: suspending HERE is what `done()` means.
         // The `state = -1` written at `__coro_final:` above must
@@ -3423,33 +3446,58 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     AwaitSuspend final_kind;
     AwaitSuspend yield_kind;
     const Scope* promise_scope = class_member_scope(st, promise_cls);
+    // #2993 — [dcl.fct.def.coroutine]/5 awaits `promise.initial_suspend()`
+    // and `promise.final_suspend()`, and [expr.yield]/1 `promise.
+    // yield_value(V)`, as `co_await` does ([expr.await]/3.3): a selected
+    // `operator co_await` applied to the result is the awaiter, and its
+    // declared return type the awaiter's type. `rt` is the method's
+    // declared return type; the operand `with_operator` records it for
+    // the protocol builders, which apply the operator to the call.
+    const Node* init_operator_operand = nullptr;
+    const Node* final_operator_operand = nullptr;
+    const Node* yield_operator_operand_local = nullptr;
+    std::vector<NodePtr> operator_awaiter_types;
+    auto awaiter_type_of = [&](const Node* rt, const Node*& with_operator) {
+        NodePtr t = deep_copy(*rt);
+        NodePtr call = make_name_ref(st.intern("__cpplet_awaitable"), fd);
+        NodePtr o = apply_operator_co_await(st, std::move(call), t, fd, func_scope);
+        if (!o || o->kind == NodeKind::NameRef) return rt;   // no operator
+        with_operator = rt;
+        if (!t) return static_cast<const Node*>(nullptr);
+        operator_awaiter_types.push_back(std::move(t));
+        return static_cast<const Node*>(operator_awaiter_types.back().get());
+    };
     if (promise_cls && frame_body) {
-        if (const Node* rt = promise_method_return_type(promise_cls,
+        if (const Node* rt0 = promise_method_return_type(promise_cls,
                                                           "initial_suspend")) {
+            const Node* rt = awaiter_type_of(rt0, init_operator_operand);
             std::string_view fld = st.intern("__awaiter_init");
-            if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
+            if (rt && add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 init_spill_field = fld;
                 init_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
-        if (const Node* rt = promise_method_return_type(promise_cls,
+        if (const Node* rt0 = promise_method_return_type(promise_cls,
                                                           "final_suspend")) {
+            const Node* rt = awaiter_type_of(rt0, final_operator_operand);
             std::string_view fld = st.intern("__awaiter_final");
-            if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
+            if (rt && add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 final_spill_field = fld;
                 final_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
-        if (const Node* rt = promise_method_return_type(promise_cls,
+        if (const Node* rt0 = promise_method_return_type(promise_cls,
                                                           "yield_value")) {
+            const Node* rt = awaiter_type_of(rt0, yield_operator_operand_local);
             std::string_view fld = st.intern("__awaiter_yield");
-            if (add_awaiter_field(st, frame_body, rt, fld, fd)) {
+            if (rt && add_awaiter_field(st, frame_body, rt, fld, fd)) {
                 yield_spill_field_local = fld;
                 yield_kind = await_suspend_result(st, rt, promise_scope);
             }
         }
     }
     yield_spill_field = yield_spill_field_local;
+    yield_operator_operand = yield_operator_operand_local;
     yield_suspend = yield_kind;
     coro_promise_cls = promise_cls;
     // Expose the frame's ClassBody so the walker can splice new
@@ -3509,6 +3557,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     int max_state = co_await_counter;
     yield_spill_field = {};
     yield_suspend = AwaitSuspend{};
+    yield_operator_operand = nullptr;
     coro_promise_cls = nullptr;
     coro_frame_body_for_spill = nullptr;
     coro_user_body_scope = nullptr;
@@ -3567,7 +3616,10 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
                                                  final_spill_field,
                                                  unwind_fields,
                                                  param_fields,
-                                                 init_kind, final_kind);
+                                                 init_kind, final_kind,
+                                                 init_operator_operand,
+                                                 final_operator_operand,
+                                                 func_scope);
     st.bind_node_scope(resume_fd.children[3].get(), resume_scope);
 
     // Original FuncDef body becomes the ramp; same scope-binding

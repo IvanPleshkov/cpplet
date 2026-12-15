@@ -1,0 +1,79 @@
+// #2993 — [dcl.fct.def.coroutine]/5 awaits `promise.initial_suspend()` and
+// `promise.final_suspend()`, and [expr.yield]/1 `promise.yield_value(V)`,
+// as `co_await` does: [expr.await]/3.3 applies a selected `operator
+// co_await` to each result, and the operator's result is the awaiter.
+// Before: the operator was applied to an explicit `co_await` only, so
+// the initial / final / yield results were used as awaiters themselves.
+#include <coroutine>
+
+long long order = 0;   // event ids, in the order they happened
+void note(int id) { order = order * 10 + id; }
+
+struct Aw {
+  int id;
+  bool suspend;
+  bool await_ready() noexcept { return !suspend; }
+  void await_suspend(std::coroutine_handle<>) noexcept { note(id); }
+  void await_resume() noexcept {}
+};
+// Not awaiters themselves: no await_* members.
+struct Tok { int id; bool suspend; };
+Aw operator co_await(Tok t) noexcept { return Aw{t.id, t.suspend}; }
+struct MTok {
+  int id;
+  Aw operator co_await() const noexcept { return Aw{id, true}; }
+};
+
+struct G {
+  struct promise_type {
+    int last = 0;
+    G get_return_object() { return G{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    Tok initial_suspend() noexcept { return Tok{1, true}; }
+    Tok final_suspend() noexcept { return Tok{3, true}; }
+    MTok yield_value(int v) { last = v; return MTok{2}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+};
+
+G gen() {
+  co_yield 7;
+  co_yield 8;
+}
+
+// Non-suspending awaiters the operator makes: the coroutine runs to its
+// end inside the call, through an explicit `co_await` of a `Tok` too,
+// and its promise is destroyed there (#2992).
+struct Tag { ~Tag() { note(9); } };
+struct Eager {
+  struct promise_type {
+    Tag tag;
+    Eager get_return_object() { return {}; }
+    Tok initial_suspend() noexcept { return Tok{4, false}; }
+    Tok final_suspend() noexcept { return Tok{6, false}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+};
+Eager eager() {
+  note(5);
+  co_await Tok{7, false};
+  note(8);
+}
+
+int main() {
+  G g = gen();
+  if (order != 1) return 50;            // suspended at the initial point
+  g.h.resume();
+  if (order != 12 || g.h.promise().last != 7) return 51;
+  g.h.resume();
+  if (order != 122 || g.h.promise().last != 8) return 52;
+  g.h.resume();
+  if (order != 1223 || !g.h.done()) return 53;   // final suspend point
+  g.h.destroy();
+  order = 0;
+  eager();
+  if (order != 589) return 54;
+  return 42;
+}
