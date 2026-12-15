@@ -1708,6 +1708,42 @@ const Node* peel_under(const Node& head, const Contract& c, Pos pos,
 // alias-template reductions inside one arg (`vector<remove_
 // cvref_t<int>>` inside `ref_view<remove_cvref_t<…>>`) keeps
 // reducing.
+// #2607 — an alias whose target is a non-dependent `decltype` the
+// reduce hook could not answer (`using R = decltype(g(0));` for `auto
+// g(int)`, asked by the first `instantiate_all` round, before the
+// resolver pins the call), directly or through an alias-template id
+// whose type-id is one (`using R = r<int>;` for `template<class T>
+// using r = decltype(f(T{}));`): the type has no identity YET.
+// Spelling the alias's NAME instead — the attempt-and-rollback
+// fallback — filed a decoy `sel<R>` from the primary, so `sel<R>::v`
+// read the primary while `sel<decltype(g(0))>` (whose spelling fails
+// the same way and is asked again once the call is pinned) read
+// `sel<S>`. In an argument position the alias is now spelled through
+// that `decltype` or not at all — no identity, exactly like the
+// `decltype` it names. Returns the `decltype` (the alias target, or the
+// alias-template id's reduction), null for any other target.
+//
+// Only an alias NAME takes this route: a directly written alias-
+// template id (`class = sel_t<U, Ts...>`, #2150) keeps its literal
+// fallback in `spell_arg_via_hook` — refusing it there left a SFINAE
+// default with no instance key, and its call unresolved.
+const Node* pending_decltype_target(const Node& tgt, Pos pos,
+                                    const Contract& c) {
+    if (pos != Pos::Arg) return nullptr;
+    const Node* t = &tgt;
+    if (t->kind == NodeKind::TemplateId) {
+        InstanceLookupState& env = instance_lookup();
+        if (!env.reduce_arg) return nullptr;
+        t = reduce_arg_memo(env, *t, *c.target_info);
+        if (!t) return nullptr;
+    }
+    if (t->kind != NodeKind::DecltypeExpr
+        || subtree_has_unbound_template_param(*t)) {
+        return nullptr;
+    }
+    return t;
+}
+
 bool spell_arg_via_hook(const Node& a, std::string& out,
                         const Contract& c, Pos pos = Pos::Arg) {
     // #1313 — the ENVIRONMENT's alias-template reduction, ahead of the
@@ -2492,10 +2528,14 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                         // chrono:337) landed nowhere. `spell_impl` alone
                         // never reduces an alias template — only the hook
                         // does — so the peel has to ask it.
-                        if (spell_arg_via_hook(*tgt, scratch, c, pos)) {
+                        const Node* pend =
+                            pending_decltype_target(*tgt, pos, c);
+                        if (spell_arg_via_hook(pend ? *pend : *tgt, scratch,
+                                               c, pos)) {
                             out += scratch;
                             return true;
                         }
+                        if (pend) return false;   // #2607
                     } else if (cut) {
                         // C-5 — the peel budget ran out with the chain
                         // still on an alias. Spelling the literal name
@@ -2572,10 +2612,14 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
                         // chrono:337) landed nowhere. `spell_impl` alone
                         // never reduces an alias template — only the hook
                         // does — so the peel has to ask it.
-                        if (spell_arg_via_hook(*tgt, scratch, c, pos)) {
+                        const Node* pend =
+                            pending_decltype_target(*tgt, pos, c);
+                        if (spell_arg_via_hook(pend ? *pend : *tgt, scratch,
+                                               c, pos)) {
                             out += scratch;
                             return true;
                         }
+                        if (pend) return false;   // #2607
                     } else if (cut) {
                         // C-5 — the peel budget ran out with the chain
                         // still on an alias. Spelling the literal name

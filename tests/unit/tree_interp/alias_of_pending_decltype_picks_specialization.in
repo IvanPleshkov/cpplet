@@ -1,0 +1,35 @@
+// #2607 — a non-template alias of a `decltype` of a call to a function
+// with a deduced return, directly or through an alias template, is the
+// type that call returns when it names a template argument: `sel<R>`
+// picks the explicit specialisation `sel<S>` exactly as `sel<r<int>>`
+// and `sel<decltype(f(int{}))>` do (it used to file a separate `sel<R>`
+// instance from the primary). Checked against g++.
+struct S {};
+struct U { int u = 7; };
+template<class T> auto f(T) { return S{}; }
+template<class T> auto fu(T) { return U{}; }
+auto g(int) { return S{}; }
+S h(int) { return S{}; }
+template<class T> using r = decltype(f(T{}));
+using R = r<int>;
+using R2 = decltype(f(int{}));
+using R3 = decltype(g(0));
+using R4 = decltype(h(0));
+using R5 = R3;
+namespace n { using RN = decltype(g(0)); }
+template<class X> struct sel { static constexpr int v = 1; };
+template<> struct sel<S> { static constexpr int v = 2; };
+template<class X> struct box { X x; };
+int main() {
+    if (sel<r<int>>::v != 2) return 50;
+    if (sel<R>::v != 2) return 51;
+    if (sel<R2>::v != 2) return 52;
+    if (sel<R3>::v != 2) return 53;
+    if (sel<R4>::v != 2) return 54;
+    if (sel<R5>::v != 2) return 55;
+    if (sel<n::RN>::v != 2) return 56;
+    if (sel<decltype(f(int{}))>::v != 2) return 57;
+    box<decltype(fu(0))> b;
+    if (b.x.u != 7) return 58;
+    return 42;
+}
