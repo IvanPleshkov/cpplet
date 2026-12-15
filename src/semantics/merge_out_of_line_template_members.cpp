@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 
 #include <cstddef>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -447,9 +448,14 @@ bool flatten_qualifier(const Node& q, std::vector<QualComp>& out) {
 // specialisation. `need_template` keeps a path of plain names out
 // (lower_collect binds those, and a template head that no component
 // consumed is not a class member definition this pass understands).
+// `inner_head` (#2989) is a member CLASS template's head stacked under
+// `head` (`template <class T> template <class U> int O<T>::I<U>::n`):
+// once `head` is consumed, a later template-id restating `inner_head`
+// names the member template's primary, and both must be consumed.
 bool find_owner_body(const std::vector<ChildList*>& scope,
                      const std::vector<QualComp>& comps,
-                     const HeadParams* head, bool need_template, Owner& out) {
+                     const HeadParams* head, bool need_template, Owner& out,
+                     const HeadParams* inner_head = nullptr) {
     if (comps.empty() || scope.empty()) return false;
     Owner acc;
     std::vector<ChildList*> cur = scope;
@@ -460,7 +466,8 @@ bool find_owner_body(const std::vector<ChildList*>& scope,
             saw_template = true;
             Node* hit = nullptr;
             if (head && step_template_id(cur, c.name, *c.args, head, acc, hit)) {
-                head = nullptr;               // consumed
+                head = inner_head;            // consumed; the member
+                inner_head = nullptr;         // template's head is next
             } else if (!step_template_id(cur, c.name, *c.args, nullptr, acc,
                                          hit)) {
                 return false;
@@ -474,7 +481,7 @@ bool find_owner_body(const std::vector<ChildList*>& scope,
         }
     }
     if (!body) return false;                  // the last component is a namespace
-    if (head) return false;                   // head never consumed
+    if (head || inner_head) return false;     // head never consumed
     if (need_template && !saw_template) return false;
     out = std::move(acc);
     out.body = body;
@@ -1094,7 +1101,8 @@ bool find_function_typed_member_target(Node& body, const Node& name,
 // An out-of-line definition of a STATIC DATA MEMBER whose owner is a
 // class template — the primary (`template <class T> int X<T>::n = 1;`),
 // a partial specialisation (`template <class T> int X<T*>::n = 2;`) —
-// NOT a class nested in either (see the r6 note below) — or an explicit
+// a class nested in either only when no member specialisation could
+// name it (the r6 and #2980 notes below) — or an explicit
 // class specialisation
 // (`int X<long>::n = 3;`, no head). The data-member twin of the
 // member-function splice below, through THE same owner walk: the
@@ -1111,7 +1119,9 @@ bool find_function_typed_member_target(Node& body, const Node& name,
 // same type ([basic.link]/11), and only the definition may complete an
 // array bound (`static int a[]; … int X<T>::a[3] = …;`).
 bool try_merge_static_member_def(const std::vector<ChildList*>& scope,
-                                 NodePtr& slot, const HeadParams* head) {
+                                 NodePtr& slot, const HeadParams* head,
+                                 const std::set<std::string>* spec_leaves,
+                                 const HeadParams* inner_head = nullptr) {
     Node& def = *slot;
     if (def.children.size() < 2 || !def.children[0] || !def.children[1]) {
         return false;
@@ -1134,7 +1144,33 @@ bool try_merge_static_member_def(const std::vector<ChildList*>& scope,
     // specialisation of it (`template <> int O<int>::J::n = 5;`, reached
     // through a base or an alias as often as not) would then lose to it
     // silently — five review rounds of that one edge.
-    if (comps.empty() || !comps.back().args) return false;
+    //
+    // #2980 — except when the TU holds no member specialisation that
+    // could be one: a specialisation of a static data member is a
+    // `template <>` definition ([temp.expl.spec]/1), whatever path —
+    // template-id, alias, base — its qualifier takes, so a TU with no
+    // `template <>` VarDecl of that member NAME has nothing for the
+    // splice to shadow, and every instance's J does carry the
+    // primary's definition. Without it the member had no storage at
+    // all (a Placeholder at the read). A TU that has one keeps the old
+    // route: loud, never the wrong value.
+    //
+    // #2989 — a static of a member CLASS template (`template <class T>
+    // template <class U> int O<T>::I<U>::n = 7;`, `inner_head` = U) is
+    // the same splice one head deeper, into the member template's own
+    // primary, and is gated the same way: a `template <> template <>
+    // int O<int>::I<char>::n` would lose to it.
+    if (comps.empty()) return false;
+    if (!comps.back().args || inner_head) {
+        bool templated_owner = false;
+        for (const QualComp& qc : comps) {
+            if (qc.args) templated_owner = true;
+        }
+        if (!templated_owner || !spec_leaves
+            || spec_leaves->count(std::string(member->text)) != 0) {
+            return false;
+        }
+    }
     // H11 r8 — and only a TEMPLATED owner (a definition with a head). A
     // static of an EXPLICIT class specialisation (`int X<long>::n =
     // next();`, no head) is no templated entity: it is an ordinary
@@ -1145,7 +1181,9 @@ bool try_merge_static_member_def(const std::vector<ChildList*>& scope,
     // stands, as for a plain class's `int S::n = …;`.
     if (!head) return false;
     Owner owner;
-    if (!find_owner_body(scope, comps, head, true, owner)) return false;
+    if (!find_owner_body(scope, comps, head, true, owner, inner_head)) {
+        return false;
+    }
     Slot target;
     if (!find_static_var_target(*owner.body, member->text, true, target)) {
         return false;
@@ -1201,8 +1239,24 @@ bool try_merge_static_member_def(const std::vector<ChildList*>& scope,
 // members are ordinary members even though the definition restates the
 // head.
 bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
-                          const HeadParams* head) {
+                          const HeadParams* head,
+                          const std::set<std::string>* spec_leaves = nullptr) {
     if (!src) return false;
+    // #2989 — a second (member class template) head under the class
+    // template's: `template <class T> template <class U> int
+    // O<T>::I<U>::n = 7;` reaches here as the inner TemplateDecl.
+    if (head && spec_leaves && src->kind == NodeKind::TemplateDecl) {
+        if (src->children.size() != 2 || !src->children[0]
+            || src->children[0]->kind != NodeKind::TemplateParamList
+            || src->children[0]->children.empty() || !src->children[1]
+            || src->children[1]->kind != NodeKind::VarDecl) {
+            return false;
+        }
+        HeadParams inner;
+        if (!head_params(*src->children[0], inner)) return false;
+        return try_merge_static_member_def(scope, src->children[1], head,
+                                           spec_leaves, &inner);
+    }
     // `constexpr` / `inline` / `consteval` on the definition wrap it in a
     // DeclModifierList (#1933: every such definition was skipped, at
     // namespace scope and under a template head alike). The in-class
@@ -1250,7 +1304,7 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
     }
 
     if (def.kind == NodeKind::VarDecl) {
-        return try_merge_static_member_def(scope, *slot, head);
+        return try_merge_static_member_def(scope, *slot, head, spec_leaves);
     }
 
     const bool is_ctor = def.kind == NodeKind::CtorDef;
@@ -1332,7 +1386,8 @@ bool try_merge_member_def(const std::vector<ChildList*>& scope, NodePtr& src,
 
 // One declaration list (Root or a NamespaceBody).
 void process_decl_list(ChildList& decls,
-                       const std::vector<ChildList*>& scope) {
+                       const std::vector<ChildList*>& scope,
+                       const std::set<std::string>& spec_leaves) {
     std::vector<std::size_t> merged;
     for (std::size_t i = 0; i < decls.size(); ++i) {
         NodePtr& d = decls[i];
@@ -1376,7 +1431,7 @@ void process_decl_list(ChildList& decls,
         // nested in either (`W<T>::In::g`, #1874).
         HeadParams hp;
         if (!head_params(*d->children[0], hp)) continue;
-        if (try_merge_member_def(scope, d->children[1], &hp)) {
+        if (try_merge_member_def(scope, d->children[1], &hp, &spec_leaves)) {
             merged.push_back(i);
         }
     }
@@ -1389,7 +1444,7 @@ void process_decl_list(ChildList& decls,
 // (all reopenings, found from the root by name); a namespace the walk
 // cannot name (an anonymous one) keeps just its own list.
 void walk(Node& n, Node& root, std::vector<std::string_view>& ns_path,
-          bool ns_named) {
+          bool ns_named, const std::set<std::string>& spec_leaves) {
     if (n.kind == NodeKind::Root || n.kind == NodeKind::NamespaceBody) {
         std::vector<ChildList*> scope{&root.children};
         for (std::string_view name : ns_path) {
@@ -1402,20 +1457,65 @@ void walk(Node& n, Node& root, std::vector<std::string_view>& ns_path,
             if (scope.empty()) break;
         }
         if (scope.empty()) scope = {&n.children};
-        process_decl_list(n.children, scope);
+        process_decl_list(n.children, scope, spec_leaves);
     }
     if (n.kind == NodeKind::NamespaceDecl) {
         const bool named = !n.children.empty() && n.children[0]
                            && n.children[0]->kind == NodeKind::NameRef;
         ns_path.push_back(named ? n.children[0]->text : std::string_view{});
         for (auto& c : n.children) {
-            if (c) walk(*c, root, ns_path, ns_named && named);
+            if (c) walk(*c, root, ns_path, ns_named && named, spec_leaves);
         }
         ns_path.pop_back();
         return;
     }
     for (auto& c : n.children) {
-        if (c) walk(*c, root, ns_path, ns_named);
+        if (c) walk(*c, root, ns_path, ns_named, spec_leaves);
+    }
+}
+
+// #2980 — the member NAME of every `template <>` definition of a
+// qualified static data member in the TU (`template <> int
+// O<int>::J::n = 5;` gives `n`), at any namespace depth. See
+// `try_merge_static_member_def`.
+void collect_specialized_static_leaves(const Node& n,
+                                       std::set<std::string>& out) {
+    if (n.kind == NodeKind::TemplateDecl) {
+        if (n.children.size() < 2 || !n.children[0]
+            || n.children[0]->kind != NodeKind::TemplateParamList
+            || !n.children[0]->children.empty()) {
+            return;
+        }
+        const Node* d = n.children[1].get();
+        while (d && d->kind == NodeKind::TemplateDecl
+               && d->children.size() >= 2) {
+            d = d->children[1].get();   // `template <> template <> …`
+        }
+        if (d && d->kind == NodeKind::DeclModifierList) {
+            const Node* inner = nullptr;
+            for (const auto& c : d->children) {
+                if (c && c->kind != NodeKind::TokenKw) inner = c.get();
+            }
+            d = inner;
+        }
+        if (!d || d->kind != NodeKind::VarDecl || d->children.size() < 2
+            || !d->children[1]
+            || d->children[1]->kind != NodeKind::QualifiedName
+            || d->children[1]->children.empty()) {
+            return;
+        }
+        const Node* leaf = d->children[1]->children.back().get();
+        if (leaf && leaf->kind == NodeKind::NameRef) {
+            out.insert(std::string(leaf->text));
+        }
+        return;
+    }
+    if (n.kind != NodeKind::Root && n.kind != NodeKind::NamespaceDecl
+        && n.kind != NodeKind::NamespaceBody) {
+        return;
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_specialized_static_leaves(*c, out);
     }
 }
 
@@ -1575,8 +1675,10 @@ void collect_walk(const Node& n, std::vector<MemberSpecialization>& out) {
 }  // namespace
 
 void merge_out_of_line_template_members(Node& root) {
+    std::set<std::string> spec_leaves;
+    collect_specialized_static_leaves(root, spec_leaves);
     std::vector<std::string_view> ns_path;
-    walk(root, root, ns_path, true);
+    walk(root, root, ns_path, true, spec_leaves);
 }
 
 void collect_member_specializations(const Node& root,

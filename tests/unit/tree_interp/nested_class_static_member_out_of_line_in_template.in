@@ -1,0 +1,72 @@
+// #2980 / #2989: an out-of-line definition of a static data member of a
+// class NESTED in a class template (`template<class T> int
+// TS<T>::Inner::n = 5;`), or of a member class template of one
+// (`template<class T> template<class U> int O<T>::I<U>::n = 7;`), gives
+// every instance its own storage, initialised from the substituted
+// definition. Before, the member had no storage at all and the read was
+// a Placeholder. Checked against g++ and clang++.
+
+template <class T> struct Fn { int v; };
+template <class T> struct TS { struct Inner { static Fn<T> deep; }; };
+template <class T> Fn<T> TS<T>::Inner::deep{5};
+
+template <class T> struct A {
+    struct B {
+        static int size;
+        static int n;
+        int get() const { return n; }
+    };
+};
+template <class T> int A<T>::B::size = sizeof(T);
+template <class T> int A<T>::B::n = 3;
+
+template <class T> struct P { struct Q { static int k; }; };
+template <class T> struct P<T*> { struct Q { static int k; }; };
+template <class T> int P<T>::Q::k = 1;
+template <class T> int P<T*>::Q::k = 2;
+
+template <class T> struct O { struct M { struct N { static long v; }; }; };
+template <class T> long O<T>::M::N::v = sizeof(T) * 10;
+
+template <class T> struct Z { struct In { static int z; }; };
+template <class T> int Z<T>::In::z;
+
+template <class T> struct C {
+    struct D {
+        static const int a = 4;
+        static int b;
+    };
+};
+template <class T> int C<T>::D::b = a + 1;
+
+template <class T> struct OM {
+    template <class U> struct I { static int n; static int s; };
+};
+template <class T> template <class U> int OM<T>::I<U>::n = 7;
+template <class X> template <class V> int OM<X>::I<V>::s =
+    sizeof(X) + sizeof(V);
+
+int main() {
+    if (TS<int>::Inner::deep.v != 5) return 50;
+    if (A<char>::B::size != 1) return 51;
+    if (A<double>::B::size != 8) return 52;
+    A<int>::B::n = 7;
+    if (A<long>::B::n != 3) return 53;
+    if (A<int>::B::n != 7) return 54;
+    A<int>::B b;
+    if (b.get() != 7) return 55;
+    if (P<int>::Q::k != 1) return 56;
+    if (P<int*>::Q::k != 2) return 57;
+    if (O<short>::M::N::v != 20) return 58;
+    if (Z<int>::In::z != 0) return 59;
+    if (&TS<int>::Inner::deep != &TS<int>::Inner::deep) return 60;
+    if (&TS<int>::Inner::deep == (void*)&TS<long>::Inner::deep) return 61;
+    if (C<int>::D::b != 5) return 62;
+    if (OM<int>::I<char>::n != 7) return 63;
+    if (OM<int>::I<char>::s != 5) return 64;
+    if (OM<char>::I<double>::s != 9) return 65;
+    OM<int>::I<char>::n = 1;
+    if (OM<int>::I<long>::n != 7) return 66;
+    if (OM<int>::I<char>::n != 1) return 67;
+    return 42;
+}
