@@ -1,0 +1,27 @@
+// #3143 (part) — a functional or static cast to an enumeration spelled
+// through an alias is the enumerator of that value as a non-type template
+// argument: `ebox<EA(1)>` with `using EA = E;` is `ebox<E::b>`.
+enum class E { a, b, c };
+enum U { u0, u1, u2 };
+using EA = E;
+using EB = EA;
+typedef U UT;
+namespace ns { using EN = E; }
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<E V> struct ebox { static constexpr int v = 0; };
+template<> struct ebox<E::b> { static constexpr int v = 1; };
+template<> struct ebox<E::c> { static constexpr int v = 2; };
+template<U V> struct ubox { static constexpr int v = 0; };
+template<> struct ubox<u2> { static constexpr int v = 3; };
+int main() {
+    if (ebox<E(1)>::v != 1) return 50;
+    if (ebox<EA(1)>::v != 1) return 51;
+    if (ebox<EB(2)>::v != 2) return 52;
+    if (ebox<ns::EN(2)>::v != 2) return 53;
+    if (ebox<static_cast<EA>(1)>::v != 1) return 54;
+    if (!same<ebox<EA(1)>, ebox<E::b>>::v) return 55;
+    if (ubox<UT(2)>::v != 3) return 56;
+    if (ebox<EA(0)>::v != 0) return 57;
+    return 42;
+}

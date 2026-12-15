@@ -920,19 +920,26 @@ FoldedValue cast_to_builtin(const target::TargetInfo& ti, const Node* t, const F
 // pinned to the enumeration, or a qualified name whose last component
 // is); null for anything else.
 const Node* enum_decl_of_type(const Node* t) {
-    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
-        t = t->children[0].get();
+    // #3143 — through PINNED alias hops too (`using EA = E;` makes
+    // `EA(1)` the cast to `E`); bounded, as a cyclic alias is malformed.
+    for (int hops = 0; t && hops < 16; ++hops) {
+        while (t && t->kind == NodeKind::QualifiedType
+               && !t->children.empty()) {
+            t = t->children[0].get();
+        }
+        if (!t) return nullptr;
+        const Declaration* d = t->resolved_decl;
+        if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
+            && t->children.back()) {
+            d = t->children.back()->resolved_decl;
+        }
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
+            return d->ast_node;
+        }
+        if (!d || d->kind != DeclKind::Type || !d->ast_node) return nullptr;
+        t = ast_helpers::alias_target_of(*d->ast_node);
     }
-    if (!t) return nullptr;
-    const Declaration* d = t->resolved_decl;
-    if (!d && t->kind == NodeKind::QualifiedName && !t->children.empty()
-        && t->children.back()) {
-        d = t->children.back()->resolved_decl;
-    }
-    if (!d || !d->ast_node || d->ast_node->kind != NodeKind::EnumDecl) {
-        return nullptr;
-    }
-    return d->ast_node;
+    return nullptr;
 }
 
 // Well-formed code never nests constant initializers this deep.
