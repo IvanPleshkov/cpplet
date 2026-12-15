@@ -8465,6 +8465,38 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         }
         return false;
     };
+    // Wave d13 residue — the `this` `le` captures as a pointer points
+    // to the copy of the nearest enclosing `[*this]` lambda, a `const`
+    // object when that lambda's call operator is const
+    // ([expr.prim.lambda.closure]/12): walked innermost-first along the
+    // instance's path to `le`, a lambda capturing the pointer passes
+    // the question on; a `mutable` `[*this]` (its copy keeps the
+    // member function's cv, which `infer_this_type` gives), the
+    // enclosing function or a class answers no.
+    auto this_points_to_const_copy = [&]() -> bool {
+        for (std::size_t i = le_path.size(); i-- > 0;) {
+            const Node& node = *le_path[i];
+            if (&node == &le) continue;
+            if (node.kind == NodeKind::FuncDef
+                || node.kind == NodeKind::CtorDef
+                || node.kind == NodeKind::ClassDecl
+                || node.kind == NodeKind::ClassBody) {
+                return false;
+            }
+            if (node.kind != NodeKind::LambdaExpr) continue;
+            if (node.children.empty() || !node.children[0]
+                || node.children[0]->kind != NodeKind::CaptureList) {
+                return false;
+            }
+            for (const auto& c : node.children[0]->children) {
+                if (c && c->kind == NodeKind::Capture
+                    && c->keyword_id == KeywordId::This && c->is_pack) {
+                    return lambda_call_operator_is_const(node);
+                }
+            }
+        }
+        return false;
+    };
     // Type slot of the primary closure class's field for `nm`, or
     // nullptr. `lower_lambdas` emits one field per named capture and
     // `bind_capture_types` splices the captured entity's real type in,
@@ -8574,6 +8606,31 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 // the primary capture and ordinary `this` inference do.
                 ftype = infer_this_type(le, class_scope->lambda_enclosing);
                 if (!ftype) return false;
+                if (this_points_to_const_copy()) {
+                    // Wave d13 residue — as `bind_capture_types` types
+                    // the primary closure's `__this`: the copy of an
+                    // enclosing non-`mutable` `[*this]` lambda is const.
+                    Node* pointee = ftype->kind == NodeKind::PointerType
+                            && !ftype->children.empty()
+                        ? ftype->children[0].get() : nullptr;
+                    bool has_const = false;
+                    for (const Node* q = pointee;
+                         q && q->kind == NodeKind::QualifiedType;
+                         q = q->children.empty()
+                             ? nullptr : q->children[0].get()) {
+                        if (q->keyword_id == KeywordId::Const)
+                            has_const = true;
+                    }
+                    if (pointee && !has_const) {
+                        auto q = std::make_unique<Node>();
+                        q->kind = NodeKind::QualifiedType;
+                        q->keyword_id = KeywordId::Const;
+                        q->start_loc = pointee->start_loc;
+                        q->end_loc = pointee->end_loc;
+                        q->children.push_back(std::move(ftype->children[0]));
+                        ftype->children[0] = std::move(q);
+                    }
+                }
             }
             auto vd = std::make_unique<Node>();
             vd->kind = NodeKind::VarDecl;

@@ -1,0 +1,61 @@
+// A member reached through the copy a non-mutable `[*this]` lambda holds
+// is const in nested lambdas too ([expr.prim.lambda.closure]/12).
+int g(int&) { return 1; }
+int g(const int&) { return 2; }
+struct C {
+  int m = 0;
+  int t1() { return [this] { return [&] { return g(m); }(); }(); }
+  int t2() const { return [this] { return [&] { return g(m); }(); }(); }
+  int t3() { return [*this] { return [&] { return g(m); }(); }(); }
+  int t4() { return [*this]() mutable { return [&] { return g(m); }(); }(); }
+  int t5() const { return [*this]() mutable { return [&] { return g(m); }(); }(); }
+  int t6() { return [=, *this] { return [&] { return g(m); }(); }(); }
+  int t7() { return [*this] { return [=, this] { return [&] { return g(m); }(); }(); }(); }
+  int t8() { return [this] { return [=, this]() { return [&] { return g(m); }(); }(); }(); }
+  int t9() { return [*this] { return [this] { return [&] { return g(m); }(); }(); }(); }
+  int t10() { return [this] { return [&b = m] { return g(b); }(); }(); }
+  int t11() { return [*this] { return [&b = m] { return g(b); }(); }(); }
+  int t12() { return [*this]() mutable { return [&b = m] { return g(b); }(); }(); }
+  template<class U> int t13(U) { return [*this] { return [&] { return g(m); }(); }(); }
+  template<class U> int t14(U) { return [this] { return [&] { return g(m); }(); }(); }
+  int t15() { return [*this] { return [this]() mutable { return g(m); }(); }(); }
+  int t16() { return [*this] { return [&]() mutable { return g(this->m); }(); }(); }
+  int t17() { return [*this]() mutable { return [=, this] { return g(m); }(); }(); }
+  int t18() { return [*this]() mutable { return [*this]() mutable { return g(m); }(); }(); }
+  template<class U> int t19(U) { return [*this]() mutable { return [&] { return g(m); }(); }(); }
+  int t20() { return [&] { return [*this] { return [&] { return g(m); }(); }(); }(); }
+};
+template<class T> struct D {
+  T m = 0;
+  int f() { return [*this] { return [&] { return g(m); }(); }(); }
+  int h() { return [*this]() mutable { return [&] { return g(m); }(); }(); }
+  int k() { return [this] { return [&] { return g(m); }(); }(); }
+};
+int main() {
+  C c; const C& k = c;
+  if (c.t1() != 1) return 50;
+  if (k.t2() != 2) return 51;
+  if (c.t3() != 2) return 52;
+  if (c.t4() != 1) return 53;
+  if (k.t5() != 2) return 54;
+  if (c.t6() != 2) return 55;
+  if (c.t7() != 2) return 56;
+  if (c.t8() != 1) return 57;
+  if (c.t9() != 2) return 58;
+  if (c.t10() != 1) return 59;
+  if (c.t11() != 2) return 60;
+  if (c.t12() != 1) return 61;
+  if (c.t13(1) != 2) return 62;
+  if (c.t14(1) != 1) return 63;
+  if (c.t15() != 2) return 64;
+  if (c.t16() != 2) return 65;
+  if (c.t17() != 1) return 66;
+  if (c.t18() != 1) return 67;
+  if (c.t19(1) != 1) return 68;
+  if (c.t20() != 2) return 69;
+  D<int> d;
+  if (d.f() != 2) return 70;
+  if (d.h() != 1) return 71;
+  if (d.k() != 1) return 72;
+  return 42;
+}

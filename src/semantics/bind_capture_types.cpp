@@ -1691,6 +1691,67 @@ void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
     align_captures_to_fields(le, classbody);
 }
 
+// Wave d13 residue — the `this` a lambda written at `scope` captures
+// (`[this]`, `[&]` / `[=]` implicitly) points to a `const` object
+// because the nearest enclosing lambda capturing `*this` has a const
+// call operator: inside it `this` is the address of that closure's
+// copy, a member read through the operator's const `this`
+// ([expr.prim.lambda.closure]/12, [expr.prim.lambda.capture]/11), so
+// `[*this] { [&] { g(m); } }` calls `g(const int&)` in a non-const
+// member function too. A lambda capturing the pointer (`[this]`, `[=]`,
+// `[&]`) passes the question outward. No: a `mutable` `[*this]` (its
+// copy keeps the member function's cv, which `infer_this_type` already
+// gives), the first real function, or a class.
+bool this_capture_points_to_const_copy(const Scope* scope, Node& root) {
+    for (const Scope* s = scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::Class) return false;
+        if (s->kind != ScopeKind::Function) continue;
+        const Node* fn = s->ast_node;
+        if (!fn || fn->kind != NodeKind::LambdaExpr) return false;
+        if (fn->children.empty() || !fn->children[0]
+            || fn->children[0]->kind != NodeKind::CaptureList) {
+            return false;
+        }
+        for (const auto& c : fn->children[0]->children) {
+            if (!c || c->kind != NodeKind::Capture
+                || c->keyword_id != KeywordId::This || !c->is_pack) {
+                continue;
+            }
+            Node* closure =
+                fn->text.empty() ? nullptr : find_closure_class(root, fn->text);
+            if (!closure || closure->children.size() < 2
+                || !closure->children[1]
+                || closure->children[1]->kind != NodeKind::ClassBody) {
+                return false;
+            }
+            const Node* op = find_operator_def(*closure->children[1]);
+            return op && op->keyword_id == KeywordId::Const;
+        }
+    }
+    return false;
+}
+
+// `ptr` (a `PointerType`) with its pointee made `const` unless some
+// qualifier on it already is.
+void const_qualify_pointee(Node& ptr) {
+    if (ptr.kind != NodeKind::PointerType || ptr.children.empty()
+        || !ptr.children[0]) {
+        return;
+    }
+    for (const Node* q = ptr.children[0].get();
+         q && q->kind == NodeKind::QualifiedType;
+         q = q->children.empty() ? nullptr : q->children[0].get()) {
+        if (q->keyword_id == KeywordId::Const) return;
+    }
+    auto q = std::make_unique<Node>();
+    q->kind = NodeKind::QualifiedType;
+    q->keyword_id = KeywordId::Const;
+    q->start_loc = ptr.children[0]->start_loc;
+    q->end_loc = ptr.children[0]->end_loc;
+    q->children.push_back(std::move(ptr.children[0]));
+    ptr.children[0] = std::move(q);
+}
+
 // Wave d13 residue — a by-REFERENCE capture of `name` (`[&e]`, or `e`
 // through `[&]`) of a lambda written at `enclosing` refers to a `const`
 // object when `name` there denotes the by-copy capture of an enclosing
@@ -1898,6 +1959,8 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
                 // #2195: the captured pointer retains the enclosing
                 // member's cv, independently of lambda mutability.
                 if (NodePtr ptr = infer_this_type(cap, enclosing)) {
+                    if (this_capture_points_to_const_copy(enclosing, root))
+                        const_qualify_pointee(*ptr);
                     field.children[0] = std::move(ptr);
                 }
             }
