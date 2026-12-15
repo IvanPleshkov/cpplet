@@ -3005,6 +3005,46 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
     return out;
 }
 
+// #2973 — a parameter's type after [dcl.fct]/5 adjustment: `T a[N]` (or
+// `cv T a[]`) is a `cv T*`, a function type `R f(A)` a pointer to it,
+// anything else itself. The type of the parameter's frame copy
+// ([dcl.fct.def.coroutine]/13 copies the PARAMETER, which is a pointer).
+// Mirrors deduce.cpp's adjustment of a deduced function type.
+NodePtr adjusted_param_type(const Node& type) {
+    const Node* t = &type;
+    std::vector<KeywordId> array_cv;
+    while (t->kind == NodeKind::QualifiedType && !t->children.empty()
+           && t->children[0]) {
+        array_cv.push_back(t->keyword_id);
+        t = t->children[0].get();
+    }
+    const bool array = t->kind == NodeKind::ArrayType && !t->children.empty()
+                       && t->children[0];
+    if (!array && t->kind != NodeKind::FunctionType) return deep_copy(type);
+    auto ptr = make_node(NodeKind::PointerType, type);
+    NodePtr pointee = deep_copy(array ? *t->children[0] : *t);
+    if (array) {
+        for (KeywordId cv : array_cv) {
+            auto q = make_node(NodeKind::QualifiedType, type);
+            q->keyword_id = cv;
+            q->children.push_back(std::move(pointee));
+            pointee = std::move(q);
+        }
+    }
+    ptr->children.push_back(std::move(pointee));
+    return ptr;
+}
+
+// Whether a parameter of this declared type is adjusted to a pointer.
+bool param_type_is_adjusted(const Node& type) {
+    const Node* t = &type;
+    while (t->kind == NodeKind::QualifiedType && !t->children.empty()
+           && t->children[0])
+        t = t->children[0].get();
+    return (t->kind == NodeKind::ArrayType && !t->children.empty() && t->children[0])
+           || t->kind == NodeKind::FunctionType;
+}
+
 // #2626 — [dcl.fct.def.coroutine]/5: the promise is initialised by
 // `promise_type(q1, …, qn)` — `*this` first for an implicit object
 // member function, then an lvalue naming each parameter's copy — when
@@ -3018,10 +3058,11 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
 // what clang and g++ ask: an AGGREGATE promise whose members take the
 // copies is initialised from them by parenthesized aggregate
 // initialization ([dcl.init.general]/16.6.2.2; clang 18 and g++ 13 give
-// `struct P { int cur = -1; … }` with `g(int n)` the value `n`). Not
-// handled (the default constructor, as before): an unnamed parameter (it
-// has no copy in the frame yet), an array or function parameter, and an
-// undecided probe.
+// `struct P { int cur = -1; … }` with `g(int n)` the value `n`). An
+// unnamed parameter has a copy too: `name_unnamed_coroutine_params` named
+// it before scopes were built (#2973). Not handled (the default
+// constructor, as before): a reference to an array or function, a pack,
+// and an undecided probe.
 bool promise_takes_parameter_copies(SymbolTable& st, const Node& fd,
                                     const Declaration& fn_decl,
                                     Scope* func_scope,
@@ -3066,10 +3107,14 @@ bool promise_takes_parameter_copies(SymbolTable& st, const Node& fd,
         if (t->kind == NodeKind::ReferenceType) {
             if (t->children.empty() || !t->children[0]) return false;
             t = t->children[0].get();
+            if (t->kind == NodeKind::ArrayType || t->kind == NodeKind::FunctionType)
+                return false;
+            lvalue_of(deep_copy(*t));
+            continue;
         }
-        if (t->kind == NodeKind::ArrayType || t->kind == NodeKind::FunctionType)
-            return false;
-        lvalue_of(deep_copy(*t));
+        // #2973 — the copy of an array or function parameter is the
+        // POINTER the parameter is ([dcl.fct]/5).
+        lvalue_of(adjusted_param_type(*t));
     }
     if (owned.empty()) return false;   // `promise_type()` either way
     std::vector<const Node*> arg_types;
@@ -3185,8 +3230,7 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
             // by the store (ir `lower_init_store`, #2505).
             const Node* ptype = p->children[0].get();
             if (ptype && ptype->kind != NodeKind::ReferenceType
-                && ptype->kind != NodeKind::ArrayType
-                && ptype->kind != NodeKind::FunctionType
+                && !param_type_is_adjusted(*ptype)
                 && !p->is_pack) {
                 auto rref = make_node(NodeKind::ReferenceType, src);
                 rref->punct_id = PunctuatorId::LogicalAnd;
@@ -3831,8 +3875,10 @@ NodePtr build_frame_class(SymbolTable& st, const Node& fd,
             // string_view stays valid past this stack frame.
             std::string fld_raw = "arg_" + std::string(pname.text);
             std::string_view fld = st.intern(fld_raw);
+            // #2973 — an array or function parameter's copy is the
+            // pointer the parameter is ([dcl.fct]/5).
             body->children.push_back(
-                make_field(deep_copy(ptype), fld));
+                make_field(adjusted_param_type(ptype), fld));
         }
     }
 
@@ -3931,6 +3977,50 @@ NodePtr build_resume_fn(const Node& fd, std::string_view fn_name,
     return out;
 }
 
+// #2973 — [dcl.fct.def.coroutine]/13: EVERY parameter of a coroutine is
+// copied into the coroutine state, an unnamed one included (an
+// `std::allocator_arg_t` tag is the usual way a promise constructor is
+// handed an allocator, /5). The frame field, the ramp's copy and the
+// promise's constructor argument are all keyed on the parameter's name,
+// so an unnamed parameter of a function whose body is a coroutine is
+// named here, before scopes are built: `__coro_param_<i>`, a reserved
+// spelling distinct per position. Every function definition is visited
+// — a function template's pattern included, so its instances inherit
+// the name. A pack (`Ts...`) is left alone: a pack parameter has no
+// frame copy either way.
+void name_unnamed_coroutine_params(SymbolTable& st, Node& n) {
+    for (NodePtr& c : n.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::FuncDef && c->children.size() >= 4
+            && c->children[2] && c->children[2]->kind == NodeKind::ParamList
+            && c->children[3] && body_has_co(*c->children[3])) {
+            std::size_t index = 0;
+            for (NodePtr& p : c->children[2]->children) {
+                if (!p || p->kind != NodeKind::ParamDecl) continue;
+                const std::size_t i = index++;
+                if (p->is_pack || p->children.empty() || !p->children[0]) continue;
+                const std::string_view name =
+                    st.intern("__coro_param_" + std::to_string(i));
+                // An unnamed parameter WITH a default argument holds an
+                // empty name slot: `(ParamDecl T (NameRef "") Default)`.
+                if (p->children.size() >= 2 && p->children[1]
+                    && p->children[1]->kind == NodeKind::NameRef) {
+                    if (p->children[1]->text.empty()) p->children[1]->text = name;
+                    continue;
+                }
+                // `R f(void)` — no parameter at all.
+                if (c->children[2]->children.size() == 1
+                    && p->children.size() == 1
+                    && p->children[0]->kind == NodeKind::BuiltinType
+                    && p->children[0]->keyword_id == KeywordId::Void)
+                    continue;
+                p->children.insert(p->children.begin() + 1, make_name_ref(name, *p));
+            }
+        }
+        name_unnamed_coroutine_params(st, *c);
+    }
+}
+
 // Walk root children, splicing a frame class + resume-fn pair right
 // before any coroutine FuncDef. Lambdas and templates are skipped per
 // Tier 2 scope. `owner_class` is the enclosing class name when
@@ -4013,5 +4103,6 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
 }  // namespace
 
 void synth_coroutine_frames(SymbolTable& st, Node& root) {
+    name_unnamed_coroutine_params(st, root);
     synth_walk(st, root, {});
 }

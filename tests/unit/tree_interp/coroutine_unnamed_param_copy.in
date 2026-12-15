@@ -1,0 +1,81 @@
+// #2973 — [dcl.fct.def.coroutine]/13: EVERY parameter of a coroutine is
+// copied into the coroutine state, an unnamed one too, and /5 hands the
+// promise constructor lvalues naming those copies. The copy of an array
+// parameter is the pointer the parameter is ([dcl.fct]/5).
+// Before: an unnamed parameter had no copy (the promise was
+// default-constructed and the parameter's object was never moved into the
+// frame), and an array parameter was not offered to the promise
+// constructor.
+#include <coroutine>
+
+struct tag_t {};
+struct O;
+
+int dtors = 0;
+struct D {
+  int id = 0;
+  D(int i) : id(i) {}
+  D(D&& o) : id(o.id) { o.id = 0; }
+  ~D() { if (id) ++dtors; }
+};
+
+struct R {
+  struct promise_type {
+    int got = 0;
+    promise_type() : got(1) {}
+    promise_type(tag_t&, int& k) : got(10 + k) {}
+    promise_type(int& k, tag_t&) : got(20 + k) {}
+    promise_type(int*& p) : got(100 + p[1]) {}
+    promise_type(const int*& p, tag_t&) : got(200 + p[0]) {}
+    promise_type(O&, tag_t&, int& k) : got(300 + k) {}
+    R get_return_object() { return R{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  int got() const { return h.promise().got; }
+};
+
+int seen = 0;
+R tag_first(tag_t, int k) { seen = k; co_return; }
+R tag_default(int k, tag_t = {}) { seen = k; co_return; }
+R no_ctor(double, int k) { seen = k; co_return; }
+R by_class(D) { co_return; }
+R arr(int a[3]) { seen = a[2]; co_return; }
+R carr(const int a[], tag_t) { seen = a[1]; co_return; }
+R none(void) { co_return; }
+template <class T> R templ(tag_t, T k) { seen = k; co_return; }
+struct O {
+  R m(tag_t, int k) { seen = k; co_return; }
+};
+
+int run(R r) {
+  int g = r.got();
+  r.h.resume();
+  r.h.destroy();
+  return g;
+}
+
+int main() {
+  if (run(tag_first(tag_t{}, 5)) != 15 || seen != 5) return 50;
+  if (run(tag_default(6)) != 26 || seen != 6) return 51;
+  if (run(no_ctor(1.5, 7)) != 1 || seen != 7) return 52;   // no viable ctor
+  {
+    R r = by_class(D(4));
+    // The unnamed parameter was moved into its frame copy, which lives
+    // until destroy().
+    if (dtors != 0) return 53;
+    r.h.destroy();
+    if (dtors != 1) return 54;
+  }
+  int a[3] = {7, 8, 9};
+  if (run(arr(a)) != 108 || seen != 9) return 55;
+  if (run(carr(a, tag_t{})) != 207 || seen != 8) return 56;
+  if (run(none()) != 1) return 57;
+  if (run(templ(tag_t{}, 3)) != 13 || seen != 3) return 58;
+  O o;
+  if (run(o.m(tag_t{}, 8)) != 308 || seen != 8) return 59;
+  return 42;
+}
