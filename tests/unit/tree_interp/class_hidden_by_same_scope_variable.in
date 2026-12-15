@@ -1,0 +1,45 @@
+// #3112 — a class (or enumeration) and a variable or enumerator of the
+// same name may be declared in one scope; the non-type name hides the
+// type ([basic.scope.hiding]/2). A plain name finds the variable (the
+// class declarations are discarded, [basic.lookup.general]/4), and an
+// elaborated-type-specifier still finds the class
+// ([basic.lookup.elab]/1) — the `struct stat` / `stat()` idiom.
+struct P { int x; };
+constexpr int P[3] = {4, 5, 6};
+
+struct Q { int x; long y; };
+int Q[3] = {1, 2, 3};
+
+struct st { int a; };
+int st = 9;
+
+struct E2 { int a; };
+enum { E2 = 5 };
+
+struct fn { int a; };
+int fn(int v) { return v + 1; }
+
+template <int N> struct Val { static constexpr int value = N; };
+
+int main() {
+    if (P[1] != 5) return 50;
+    if (sizeof(struct P) != sizeof(int)) return 51;
+    if (sizeof(P) != 3 * sizeof(int)) return 52;
+    Q[1] = 7;
+    if (Q[1] != 7 || Q[0] + Q[2] != 4) return 53;
+    if (sizeof(struct Q) != sizeof(long) * 2) return 54;
+    struct st s{3};
+    if (st != 9 || s.a != 3) return 55;
+    st = 11;
+    if (st != 11) return 56;
+    if (E2 != 5) return 57;
+    struct E2 e{8};
+    if (e.a != 8) return 58;
+    if (fn(4) != 5) return 59;
+    struct fn f{2};
+    if (f.a != 2) return 60;
+    if (Val<P[2]>::value != 6) return 61;
+    int P = 1;                      // a block-scope variable hides both
+    if (P != 1) return 62;
+    return 42;
+}

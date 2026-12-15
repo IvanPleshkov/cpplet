@@ -1436,6 +1436,41 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     }
                     if (one_ns && ns_pick) node.resolved_decl = ns_pick;
                 }
+            } else if (!defining && !wrong_scope_for_this_name) {
+                // #3112 — a class or enumeration and a variable (or
+                // enumerator) of the same name in one scope: the
+                // non-type name hides the type ([basic.scope.hiding]/2).
+                // An elaborated-type-specifier (`struct P` — the class-key
+                // #1825 leaves in `keyword_id`) finds the type alone
+                // ([basic.lookup.elab]/1); any other name discards the
+                // class and enumeration declarations once another is
+                // found ([basic.lookup.general]/4), so `P[1]` after
+                // `struct P {…}; int P[3];` names the array.
+                const bool elaborated = node.keyword_id == KeywordId::Struct
+                    || node.keyword_id == KeywordId::Class
+                    || node.keyword_id == KeywordId::Union;
+                auto is_tag = [](const Declaration* d) {
+                    return d && d->kind == DeclKind::Type && d->ast_node
+                        && (d->ast_node->kind == NodeKind::ClassDecl
+                            || d->ast_node->kind == NodeKind::EnumDecl);
+                };
+                const Declaration* tag = nullptr;
+                const Declaration* other = nullptr;
+                bool unique = true;
+                for (const Declaration* d : res.candidates) {
+                    if (!d || d->is_dependent || d->is_specialization) {
+                        unique = false;
+                        break;
+                    }
+                    const Declaration*& slot = is_tag(d) ? tag : other;
+                    if (slot && slot != d) { unique = false; break; }
+                    slot = d;
+                }
+                if (unique && tag && other
+                    && (other->kind == DeclKind::Variable
+                        || other->kind == DeclKind::Enumerator)) {
+                    node.resolved_decl = elaborated ? tag : other;
+                }
             }
         }
     } else if (node.kind == NodeKind::QualifiedName && !node.resolved_decl
