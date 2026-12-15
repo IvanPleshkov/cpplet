@@ -1,0 +1,71 @@
+// #3033 — [time.duration.comparisons] / [time.point.comparisons]:
+// `operator<=>` over durations (in their common type) and time_points,
+// next to the existing `<` / `==`; and the [cmp.concept] concepts over
+// them, which generic code branches on (`if constexpr` below).
+#include <chrono>
+#include <compare>
+#include <concepts>
+#include <type_traits>
+using namespace std::chrono;
+template<class T> int cmp(const T& a, const T& b) {
+    if constexpr (std::three_way_comparable<T>) {
+        auto r = a <=> b;
+        return r < 0 ? -1 : r > 0 ? 1 : 0;
+    } else {
+        return a < b ? -1 : b < a ? 1 : 0;
+    }
+}
+// Two different durations / time_points: `three_way_comparable_with`
+// asks `{ t <=> u }` through the operator template deduced with
+// Rep1/Period1 != Rep2/Period2 (#3037).
+template<class T, class U> int cmp2(const T& a, const U& b) {
+    if constexpr (std::three_way_comparable_with<T, U>) {
+        auto r = a <=> b;
+        return r < 0 ? -2 : r > 0 ? 2 : 0;
+    } else {
+        return a < b ? -1 : b < a ? 1 : 0;
+    }
+}
+int main() {
+    seconds a{1}, b{2};
+    if (!((a <=> b) < 0)) return 50;
+    if (!((b <=> a) > 0)) return 51;
+    if ((a <=> seconds{1}) != 0) return 52;
+    static_assert(std::is_same_v<decltype(a <=> b), std::strong_ordering>);
+    milliseconds ms{1500};
+    if (!((a <=> ms) < 0)) return 53;                   // 1000ms vs 1500ms
+    if (!((ms <=> b) < 0)) return 54;
+    if ((milliseconds{2000} <=> b) != 0) return 55;
+    duration<double> d{0.5};
+    if (!((d <=> a) < 0)) return 56;
+    static_assert(std::is_same_v<decltype(d <=> a), std::partial_ordering>);
+    // the existing relational / equality operators are unchanged
+    if (!(a < b) || a > b || !(a <= b) || a >= b) return 57;
+    if (!(a == seconds{1}) || a != seconds{1}) return 58;
+    if (!(a < ms) || !(milliseconds{1000} == a)) return 59;
+    using TP = time_point<system_clock, seconds>;
+    TP t1{seconds{10}}, t2{seconds{20}};
+    if (!((t1 <=> t2) < 0)) return 60;
+    if ((t1 <=> TP{seconds{10}}) != 0) return 61;
+    static_assert(std::is_same_v<decltype(t1 <=> t2), std::strong_ordering>);
+    time_point<system_clock, milliseconds> t3{milliseconds{15000}};
+    if (!((t1 <=> t3) < 0) || !((t3 <=> t2) < 0)) return 62;
+    if (!(t1 < t2) || !(t1 < t3) || t1 == t3) return 63;
+    static_assert(std::three_way_comparable<seconds>);
+    static_assert(std::three_way_comparable<seconds, std::strong_ordering>);
+    static_assert(std::three_way_comparable<duration<double>>);
+    static_assert(std::three_way_comparable<duration<double>, std::partial_ordering>);
+    static_assert(!std::three_way_comparable<duration<double>, std::weak_ordering>);
+    static_assert(std::three_way_comparable<TP>);
+    static_assert(std::totally_ordered<seconds>);
+    if (cmp(seconds{1}, seconds{2}) != -1) return 64;
+    if (cmp(milliseconds{5}, milliseconds{5}) != 0) return 65;
+    if (cmp(t2, t1) != 1) return 66;
+    static_assert(std::three_way_comparable_with<seconds, milliseconds>);
+    static_assert(std::three_way_comparable_with<seconds, milliseconds, std::strong_ordering>);
+    static_assert(std::three_way_comparable_with<TP, time_point<system_clock, milliseconds>>);
+    if (cmp2(seconds{1}, milliseconds{1500}) != -2) return 67;
+    if (cmp2(milliseconds{2000}, seconds{2}) != 0) return 68;
+    if (cmp2(t3, t1) != 2) return 69;
+    return 42;
+}
