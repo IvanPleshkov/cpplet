@@ -6343,8 +6343,11 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
                 || s->class_def == cls) {
                 return false;
             }
+            // A template that can only yield a POINTER (`template<class
+            // X> operator X*()`) is no [over.match.copy]/1.2 candidate
+            // for a class target, so it leaves the source modelled.
             if (callable_select::class_declares_conversion_template(
-                    s->class_def)) {
+                    s->class_def, 0, /*class_yielding_only=*/true)) {
                 return true;
             }
             for (Function* m :

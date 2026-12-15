@@ -577,7 +577,13 @@ ScalarConversionPick pick_scalar_conversion(const ::target::TargetInfo& ti,
 // class first, a base's function hidden by a nearer one to the same
 // destination type (`pick_scalar_conversion`'s hiding rule).
 std::vector<Function*> conversion_functions_in_hierarchy(const Class* cls);
-bool class_declares_conversion_template(const Class* cls, int depth = 0);
+// `class_yielding_only` (the copy-initialisation question of
+// [over.match.copy]/1.2 — can a template yield a CLASS?): a template
+// whose conversion-type-id carries a pointer declarator (`template<class
+// X> operator X*()`, `operator X*&()`) yields a pointer for every
+// deduction and is not counted.
+bool class_declares_conversion_template(const Class* cls, int depth = 0,
+                                        bool class_yielding_only = false);
 // Is `base` a (direct or indirect) base class of `derived`?
 bool class_is_base_of(const Class* base, const Class* derived);
 

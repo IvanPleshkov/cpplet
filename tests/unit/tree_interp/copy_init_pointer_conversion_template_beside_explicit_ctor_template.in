@@ -1,0 +1,23 @@
+// Copy-initialisation of T from a class whose only class-yielding
+// conversion function is `operator T()` ([over.match.copy]/1.2): an
+// explicit constructor template of T is no candidate ([over.match.copy]/1.1),
+// and a conversion function TEMPLATE whose conversion-type-id is a
+// pointer (`template<class X> operator X*()`) yields a pointer for every
+// deduction, so it is no candidate for a class target either.
+struct T { int k = 0; T() = default; T(const T& o) : k(o.k + 100) {} template <class R> explicit T(const R&) : k(-1) {} };
+struct O { operator T() const { T t; t.k = 9; return t; } template <class X> operator X*() const { return nullptr; } };
+struct PB { template <class X> operator X*() const { return nullptr; } };
+struct P : PB { operator T() const { T t; t.k = 8; return t; } };
+struct Q { operator T() const { T t; t.k = 7; return t; } template <class X> operator const X*&() const { static const X* p = nullptr; return p; } };
+int take(T t) { return t.k; }
+T ret(const O& o) { return o; }
+int main() {
+  O o; T a = o; if (a.k != 9) return 50;
+  P p; T b = p; if (b.k != 8) return 51;
+  Q q; T c = q; if (c.k != 7) return 52;
+  if (take(o) != 9) return 53;
+  if (ret(o).k != 9) return 54;
+  int* ip = o; if (ip) return 55;
+  T d(o); if (d.k != -1) return 56;   // direct-init: the explicit template, R = O, exact
+  return 42;
+}
