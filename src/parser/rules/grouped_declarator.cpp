@@ -153,7 +153,7 @@ bool decode(const Nodes& ns, std::size_t& at, Declarator& out, int depth,
     return true;
 }
 
-NodePtr parameters(const Node& source, bool type_id_only) {
+NodePtr parameters(const Node& source, bool sole_param_declares) {
     auto pg = deep_copy(source);
     pg->is_pack = true;
     // The enclosing declarator supplies the parameter context which
@@ -167,8 +167,10 @@ NodePtr parameters(const Node& source, bool type_id_only) {
     // #2925 — a lone `Name& p` / `Name&& p` / `Name* p` parameter: the
     // composers refuse it without a comma to its right (the #713
     // vexing silhouette). In an alias-declaration's type-id it can only
-    // be that parameter; decode it as func-param-rescue does.
-    if (type_id_only && pg->children.size() == 3
+    // be that parameter; decode it as func-param-rescue does. #3081 —
+    // so it can where `derive` proves the group a parameter clause
+    // (`sole_param_declares`).
+    if (sole_param_declares && pg->children.size() == 3
         && is_type_kind(pg->children[0]->kind) && ptr_op(pg->children[1].get())
         && pg->children[2]->kind == NodeKind::NameRef) {
         auto binop = fresh(NodeKind::BinaryOp, *pg->children[0], *pg->children[2]);
@@ -212,10 +214,25 @@ NodePtr noexcept_spec_of(const Node& group) {
 
 NodePtr derive(const Node& base, const Declarator& d, bool type_id_only = false) {
     NodePtr type = deep_copy(base);
-    for (const Step& s : d.steps) {
+    for (std::size_t at = 0; at < d.steps.size(); ++at) {
+        const Step& s = d.steps[at];
         auto next = fresh(s.kind, *type, *s.source);
         if (s.kind == NodeKind::FunctionType) {
-            auto params = parameters(*s.source, type_id_only);
+            // #3081 — a function step is a parameter clause, never a
+            // call's arguments, when a ptr-operator applies to the
+            // function it builds (`int (*const cf)(N* p)`, `int
+            // (*H::sf)(N* p)`), or when it is the NAMED function of a
+            // grouped declarator (`int (*get(N* p))(int)`): the caller
+            // has already proved the declaration. A lone `N* p` there
+            // is the parameter, as in an alias's type-id (#2925).
+            const bool wrapped = at + 1 < d.steps.size()
+                && (d.steps[at + 1].kind == NodeKind::PointerType
+                    || d.steps[at + 1].kind == NodeKind::ReferenceType
+                    || d.steps[at + 1].kind == NodeKind::MemberPointerType);
+            const bool named_grouped = at + 1 == d.steps.size() && d.name
+                && d.grouped;
+            auto params = parameters(*s.source,
+                                     type_id_only || wrapped || named_grouped);
             if (!params) return nullptr;
             next->children.push_back(s.trailing_return ? deep_copy(*s.trailing_return)
                                                        : std::move(type));

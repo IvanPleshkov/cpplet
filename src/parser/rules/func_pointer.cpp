@@ -2346,6 +2346,19 @@ public:
             attach_exception_condition(*fn_type, std::move(exception_condition));
             return {term_index - i, std::move(fn_type), {}, {}};
         }
+        // #3081 — `Fn<int(N* p)>`: a sole named pointer / reference
+        // parameter of a bare-name type arrives lifted to the #713
+        // vexing `ParenExpr(BinaryOp(*, N, p))`. In a template argument
+        // the type-id reading wins ([temp.arg]/2) and a named parameter
+        // does not change the function type ([dcl.fct]/5);
+        // `take_param_list_from` decodes exactly this shape (#2822).
+        if (is_vexing_param_paren_expr(pg)) {
+            auto fn_type = build_function_type(std::move(p.children[i]),
+                                                 *p.children[index_alive_offset(p, i, 1)]);
+            fn_type->is_noexcept = is_noexcept;
+            attach_exception_condition(*fn_type, std::move(exception_condition));
+            return {term_index - i, std::move(fn_type), {}, {}};
+        }
         // Single-arg case: `(SingleType)` got lifted by paren-expr to
         // `ParenExpr(NameRef/QualifiedName/…)`. If the wrapped operand
         // is type-shaped, treat it as one unnamed ParamDecl.

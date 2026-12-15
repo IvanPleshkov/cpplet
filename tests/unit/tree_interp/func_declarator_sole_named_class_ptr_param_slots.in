@@ -1,0 +1,41 @@
+// #3081 — a function declarator whose ONLY parameter is a named pointer
+// or reference to a class (`N* p`, `N& r`) may name it in every slot
+// ([dcl.fct]/3, /5: the name does not change the type). #2822 made the
+// plain `int (*fp)(N* p)` parse; a `*const` declarator, an out-of-line
+// static data member, a function returning a function pointer, a
+// function-pointer parameter and a function type as a template argument
+// still dropped the declaration (or left `H::sf` unresolved). Expression
+// calls through a pointer keep their product argument.
+struct N { int v; };
+int rd(N* p) { return p->v; }
+int rr(N& r) { return r.v + 1; }
+int add(int x) { return x + 2; }
+template<class F> struct Fn;
+template<class R, class A> struct Fn<R(A)> { R (*f)(A); };
+struct H { static int (*sf)(N* p); };
+int (*H::sf)(N* p) = rd;
+int (*get(N* p))(int) { return p ? add : nullptr; }
+int (*const gcf)(N* p) = rd;
+int take(int (*cb)(N* p), N* n) { return cb(n); }
+int twice(int k) { return 2 * k; }
+int main() {
+    N n{5};
+    int (*const cf)(N* p) = rd;
+    if (cf(&n) != 5) return 50;
+    int (&cr)(N& r) = rr;
+    if (cr(n) != 6) return 51;
+    if (H::sf(&n) != 5) return 52;
+    if (get(&n)(1) != 3) return 53;
+    if (gcf(&n) != 5) return 54;
+    Fn<int(N* p)> w{rd};
+    if (w.f(&n) != 5) return 55;
+    if (take(rd, &n) != 5) return 56;
+    int (*fp)(int) = twice;
+    int a = 3, b = 4;
+    int r = (*fp)(a * b);
+    if (r != 24) return 57;
+    int (*const cfp)(N*, int) = nullptr;
+    if (cfp) return 58;
+    if (sizeof(int (*)(N*)) != sizeof(void*)) return 59;
+    return 42;
+}
