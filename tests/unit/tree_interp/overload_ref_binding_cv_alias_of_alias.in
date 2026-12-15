@@ -1,0 +1,50 @@
+// An argument whose type is a cv-qualified alias of an alias keeps its
+// cv when the alias is read through to the class ([dcl.init.ref]/5).
+template<class C> struct BS { int v; BS(const C*) : v(1) {} int m() { return 1; } int m() const { return 2; } };
+struct P { int v; P(int v) : v(v) {} };
+using Str = BS<char>;
+using S1 = const Str;
+using S2 = const S1;
+typedef const Str TS1;
+using S0 = Str;
+using PA = P;
+using CP = const PA;
+using I = int;
+using CI = const I;
+int pick2(Str&) { return 3; }
+int pick2(const Str&) { return 4; }
+int pick3(Str&&) { return 5; }
+int pick3(const Str&) { return 6; }
+int pp(P&) { return 7; }
+int pp(const P&) { return 8; }
+int pi(int&) { return 9; }
+int pi(const int&) { return 10; }
+int byval(Str s) { return s.v; }
+template<class T> struct IC { static const int v = 0; };
+template<class T> struct IC<const T> { static const int v = 1; };
+template<class T> int tp(T&) { return IC<T>::v; }
+int main() {
+  S1 b = "y";
+  S2 a = "x";
+  TS1 t = "t";
+  S0 n = "n";
+  CP cp = 3;
+  CI ci = 4;
+  if (pick2(b) != 4) return 50;
+  if (pick2(a) != 4) return 51;
+  if (pick2(t) != 4) return 52;
+  if (pick2(n) != 3) return 53;
+  if (pick3(b) != 6) return 54;
+  if (pick3(static_cast<S1&&>(b)) != 6) return 55;
+  if (pick3(Str("z")) != 5) return 56;
+  if (pp(cp) != 8) return 57;
+  if (pi(ci) != 10) return 58;
+  if (byval(b) != 1) return 59;
+  if (tp(b) != 1) return 60;
+  if (tp(n) != 0) return 61;
+  if (b.m() != 2) return 62;
+  if (n.m() != 1) return 63;
+  const S0 cn = "c";
+  if (pick2(cn) != 4) return 64;
+  return 42;
+}

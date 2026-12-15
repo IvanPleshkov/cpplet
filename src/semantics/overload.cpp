@@ -4232,8 +4232,35 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (&a != &arg_type) {
             if (const Node* peeled_a = alias_target_type(a, st, scope)) {
                 if (progressed(a, *peeled_a)) {
+                    // Wave d13 residue — against a REFERENCE parameter
+                    // the argument's top-level cv is what the binding
+                    // decides on ([dcl.init.ref]/5): re-rank the peeled
+                    // type WITH it (`const Str` over `using Str = BS`
+                    // is `const BS`), or `BS&` scored kRankExact for a
+                    // `const BS` lvalue and beat `const BS&`.
+                    NodePtr cv_peeled;
+                    if (param_type.kind == NodeKind::ReferenceType) {
+                        cv_peeled = deep_copy(*peeled_a);
+                        std::vector<KeywordId> quals;
+                        for (const Node* x = &arg_type; x != &a;
+                             x = x->children[0].get()) {
+                            quals.push_back(x->keyword_id);
+                        }
+                        for (auto q = quals.rbegin(); q != quals.rend();
+                             ++q) {
+                            auto w = std::make_unique<Node>();
+                            w->kind = NodeKind::QualifiedType;
+                            w->keyword_id = *q;
+                            w->start_loc = cv_peeled->start_loc;
+                            w->end_loc = cv_peeled->end_loc;
+                            w->children.push_back(std::move(cv_peeled));
+                            cv_peeled = std::move(w);
+                        }
+                    }
                     ++peel_depth;
-                    int r = conversion_rank(*peeled_a, param_type, st, scope,
+                    int r = conversion_rank(cv_peeled ? *cv_peeled
+                                                      : *peeled_a,
+                                              param_type, st, scope,
                                               param_scope, allow_udc,
                                               arg_cat);
                     --peel_depth;
