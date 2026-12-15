@@ -2373,8 +2373,19 @@ ConstraintResult eval_requires_expr(const Node& re,
                     auto non_member_refused = [&](const Declaration* d,
                                                   const std::vector<const Node*>& args) {
                         if (!d) return false;
+                        // #3033 round 2 — a template deduction does not
+                        // refuse is still no candidate when the resolver's
+                        // own ranking proves it unviable: its `requires`
+                        // clause decided false for the deduced arguments
+                        // ([over.match.viable]/3) — `operator<=>(const
+                        // duration<R1, P1>&, const duration<R2, P2>&)
+                        // requires three_way_comparable<common_type_t<R1,
+                        // R2>>` over a rep without `<=>`.
                         const bool refused = d->is_template
-                            ? deduction_refuses(*d, args)
+                            ? (deduction_refuses(*d, args)
+                               || operator_template_provably_unviable(
+                                      st, d, args, eval_scope,
+                                      st.instance_registry()))
                             : params_refuse(*d, args, 0)
                                   || !operator_candidate_may_be_viable(
                                          st, d, false, args, eval_scope);

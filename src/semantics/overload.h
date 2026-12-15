@@ -771,6 +771,17 @@ bool operator_order_provably_unviable(SymbolTable& st,
                                       const Scope* scope,
                                       std::string_view name,
                                       const InstanceRegistry* registry);
+// #3033 round 2 — is the NON-MEMBER operator function template `d`
+// provably no viable candidate for the operands `args` (in this order)?
+// Asked of the resolver's own ranking (`pick_best`): deduction, the
+// substituted signature and the template's associated constraints — a
+// `requires` clause decided false refuses it ([over.match.viable]/3).
+// False when the operands are not fully typed, the pick is undecided, or
+// `d` is not a template.
+bool operator_template_provably_unviable(SymbolTable& st, const Declaration* d,
+                                         const std::vector<const Node*>& args,
+                                         const Scope* scope,
+                                         const InstanceRegistry* registry);
 std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,

@@ -16550,7 +16550,15 @@ std::vector<const Declaration*> operator_non_member_candidates(
 // name — `const BA&` with `using BA = B` read Incompat for a `D : B`).
 // Anything else keeps the candidate. Shared by `operator_candidates`
 // and the #2786 deleted-selection proof.
-static bool type_fully_read(const Node* n) {
+// `spec_args` (#3033 round 2): also read a class-template
+// specialization whose head is QUALIFIED (`std::chrono::duration<…>`,
+// the head pinned on the path or its leaf) and whose arguments may be
+// integer / bool constants (`ratio<1, 1>`) — the shape a substituted
+// operand carries. Only the template-candidate proof
+// (`operator_template_provably_unviable`, whose ranking deduces through
+// the argument) asks for it; the non-template rankers keep the narrow
+// reading.
+static bool type_fully_read(const Node* n, bool spec_args = false) {
     if (!n) return false;
     switch (n->kind) {
     case NodeKind::BuiltinType:
@@ -16567,13 +16575,24 @@ static bool type_fully_read(const Node* n) {
         // alias template) and every argument is a type read fully.
         if (!d && n->kind == NodeKind::TemplateId && n->children.size() == 2
             && n->children[0] && n->children[1]
-            && n->children[0]->kind == NodeKind::NameRef) {
-            const Declaration* h = n->children[0]->resolved_decl;
+            && (n->children[0]->kind == NodeKind::NameRef
+                || (spec_args
+                    && n->children[0]->kind == NodeKind::QualifiedName))) {
+            const Node& head = *n->children[0];
+            const Declaration* h = head.resolved_decl;
+            if (!h && spec_args && head.kind == NodeKind::QualifiedName
+                && !head.children.empty() && head.children.back())
+                h = head.children.back()->resolved_decl;
             if (!h || !h->is_template || !h->ast_node
                 || h->ast_node->kind != NodeKind::ClassDecl)
                 return false;
-            for (const auto& a : n->children[1]->children)
-                if (!type_fully_read(a.get())) return false;
+            for (const auto& a : n->children[1]->children) {
+                if (spec_args && a
+                    && (a->kind == NodeKind::IntegerLit
+                        || a->kind == NodeKind::BoolLit))
+                    continue;
+                if (!type_fully_read(a.get(), spec_args)) return false;
+            }
             return true;
         }
         return d && d->ast_node
@@ -16584,7 +16603,7 @@ static bool type_fully_read(const Node* n) {
     case NodeKind::ReferenceType:
     case NodeKind::PointerType:
         for (const auto& c : n->children)
-            if (!type_fully_read(c.get())) return false;
+            if (!type_fully_read(c.get(), spec_args)) return false;
         return !n->children.empty();
     default:
         return false;
@@ -16593,14 +16612,34 @@ static bool type_fully_read(const Node* n) {
 
 static bool operator_args_fully_read(SymbolTable& st,
                                      const std::vector<const Node*>& args,
-                                     const Scope* scope) {
+                                     const Scope* scope,
+                                     bool spec_args = false) {
     for (const Node* a : args) {
         // Residue 289 — the type the rankers read (`rank_args_vec` types
         // an argument through `infer_operand_type`, an alias-template
         // spelling reduced), not the raw spelling: `add_rvalue_reference_t<
         // const E&>` is `const E&`, fully read.
         NodePtr at = a ? infer_operand_type(*a, st, scope) : nullptr;
-        if (!type_fully_read(at.get())) return false;
+        // `spec_args`: an operand named through a type alias (`const
+        // DR&`, `using DR = duration<R>;`) is read as the type the
+        // alias stands for — the template ranking deduces through it.
+        if (spec_args && at) {
+            const Node* core = at.get();
+            while ((core->kind == NodeKind::QualifiedType
+                    || core->kind == NodeKind::ReferenceType)
+                   && !core->children.empty() && core->children[0])
+                core = core->children[0].get();
+            if (core->kind == NodeKind::NameRef
+                || core->kind == NodeKind::QualifiedName) {
+                const Node* target = peel_type_alias_chain(
+                    core, st, scope, st.instance_registry());
+                if (target && target != core) {
+                    if (!type_fully_read(target, spec_args)) return false;
+                    continue;
+                }
+            }
+        }
+        if (!type_fully_read(at.get(), spec_args)) return false;
     }
     return true;
 }
@@ -16763,13 +16802,24 @@ bool operator_order_provably_unviable(SymbolTable& st,
         }
         // A non-member template: the resolver's own ranking, deduction
         // and associated constraints included, refuses it or not.
-        if (!scope || !args_read) return false;
-        PickProbe probe;
-        (void)pick_best({d}, args, st, scope, nullptr, registry, &probe);
-        if (probe.undecided || probe.viable != 0 || probe.arity_matches == 0)
+        if (!args_read
+            || !operator_template_provably_unviable(st, d, args, scope, registry))
             return false;
     }
     return true;
+}
+
+// #3033 round 2 — see overload.h.
+bool operator_template_provably_unviable(SymbolTable& st, const Declaration* d,
+                                         const std::vector<const Node*>& args,
+                                         const Scope* scope,
+                                         const InstanceRegistry* registry) {
+    if (!d || !d->is_template || !scope) return false;
+    if (!operator_args_fully_read(st, args, scope, /*spec_args=*/true))
+        return false;
+    PickProbe probe;
+    (void)pick_best({d}, args, st, scope, nullptr, registry, &probe);
+    return !probe.undecided && probe.viable == 0 && probe.arity_matches > 0;
 }
 
 bool operator_returns_bool(const Declaration& d) {

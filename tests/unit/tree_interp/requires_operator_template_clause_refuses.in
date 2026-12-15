@@ -1,0 +1,59 @@
+// #3033 round 2: a requirement over a non-member operator TEMPLATE
+// reads the template's requires-clause — a candidate whose constraints
+// are not satisfied for the deduced arguments is no candidate
+// ([over.match.viable]/3), so `a <=> b` is ill-formed and the
+// requirement is false. It was read as satisfied (silently true), and
+// `std::three_way_comparable<duration<R>>` over a rep `R` without `<=>`
+// was undecided ("cannot determine the value of this concept-id").
+#include <chrono>
+#include <compare>
+#include <concepts>
+#include <type_traits>
+
+struct R {
+    int v;
+    bool operator<(const R& o) const { return v < o.v; }
+    bool operator==(const R& o) const { return v == o.v; }
+};
+template<class Rep> struct Dur { Rep r; };
+template<class T> concept Small = sizeof(T) == 1;
+
+template<class R1, class R2> requires Small<R1>
+constexpr int operator<=>(const Dur<R1>&, const Dur<R2>&) { return 0; }
+template<class R1> requires Small<R1>
+constexpr int operator+(const Dur<R1>&, const Dur<R1>&) { return 1; }
+template<class R1, class R2> requires std::three_way_comparable<std::common_type_t<R1, R2>>
+constexpr bool operator-(const Dur<R1>&, const Dur<R2>&) { return true; }
+
+template<class T> concept Spaceship = requires(const T& a) { a <=> a; };
+template<class T> concept SpaceshipC = requires(const T& a) { { a <=> a }; };
+template<class T> concept Plus = requires(const T& a) { a + a; };
+template<class T> concept Minus = requires(const T& a, const T& b) { { a - b } -> std::same_as<bool>; };
+
+template<class T> int probe(const T& a, const T& b) {
+    if constexpr (requires { a <=> b; }) return 1; else return 2;
+}
+
+using DR = std::chrono::duration<R>;
+
+int main() {
+    if (Spaceship<Dur<R>>) return 50;
+    if (!Spaceship<Dur<char>>) return 51;
+    if (SpaceshipC<Dur<R>>) return 52;
+    if (Plus<Dur<R>>) return 53;
+    if (!Plus<Dur<char>>) return 54;
+    if (Minus<Dur<R>>) return 55;
+    if (!Minus<Dur<int>>) return 56;
+    Dur<R> a{R{1}}, b{R{2}};
+    if (probe(a, b) != 2) return 57;
+    Dur<char> c{'x'};
+    if (probe(c, c) != 1) return 58;
+
+    DR x{R{1}}, y{R{2}};
+    if (!(x < y) || (y < x) || !(x == x)) return 59;
+    if (std::three_way_comparable<DR>) return 60;
+    if (probe(x, y) != 2) return 61;
+    if (!std::three_way_comparable<std::chrono::seconds>) return 62;
+    if (probe(std::chrono::seconds{1}, std::chrono::seconds{2}) != 1) return 63;
+    return 42;
+}
