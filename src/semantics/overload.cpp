@@ -6372,7 +6372,8 @@ static thread_local int g_concrete_tid_probe_depth = 0;
 static bool concrete_template_id_names_nothing(
         const Node& tid, const Declaration& prim, std::string_view leaf,
         const SubstitutionMap& mapping, const SubstitutionPackMap& pack_mapping,
-        SymbolTable& st, const Scope* scope, bool dbg) {
+        SymbolTable& st, const Scope* scope, bool dbg,
+        const Node* param_list = nullptr) {
     if (g_concrete_tid_probe_depth > 8) return false;
     struct DepthGuard {
         DepthGuard() { ++g_concrete_tid_probe_depth; }
@@ -6386,9 +6387,14 @@ static bool concrete_template_id_names_nothing(
     if (tid.children.size() >= 2 && tid.children[1]
         && tid.children[1]->kind == NodeKind::TemplateArgList) {
         for (const auto& a : tid.children[1]->children) {
+            // #3042 — with the signature's own parameter list: an
+            // argument `decltype(c.size())` names the function's
+            // parameter `c`, which the caller's scope does not see (a
+            // caller's local `c` answered instead, and the call lost its
+            // only candidate).
             if (a && a->kind != NodeKind::PackExpansion
                 && signature_type_prunes(*a, mapping, pack_mapping, st,
-                                         scope, nullptr)) {
+                                         scope, param_list)) {
                 if (dbg) {
                     std::fprintf(stderr, "sfinae-probe   an argument of %s "
                                  "is ill-formed: the template-id names "
@@ -6516,7 +6522,8 @@ bool qualified_member_provably_missing(const Node& qn,
                                        const SubstitutionMap& mapping,
                                        const SubstitutionPackMap& pack_mapping,
                                        SymbolTable& st,
-                                       const Scope* scope) {
+                                       const Scope* scope,
+                                       const Node* param_list = nullptr) {
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) {
         return false;
     }
@@ -6599,7 +6606,7 @@ bool qualified_member_provably_missing(const Node& qn,
         };
         if (concrete_template_id_names_nothing(tid, *prim, leaf->text,
                                                mapping, pack_mapping, st,
-                                               scope, dbg)) {
+                                               scope, dbg, param_list)) {
             return true;
         }
         if (!class_provably_lacks_leaf(prim)) return false;
@@ -6868,7 +6875,7 @@ bool signature_type_prunes(const Node& t,
     switch (t.kind) {
         case NodeKind::QualifiedName:
             return qualified_member_provably_missing(t, mapping, pack_mapping,
-                                                     st, scope);
+                                                     st, scope, param_list);
         case NodeKind::PointerType:
         case NodeKind::ReferenceType:
         case NodeKind::QualifiedType:

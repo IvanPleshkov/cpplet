@@ -1,0 +1,38 @@
+// #3042 — a function parameter is in scope in its own trailing return
+// type ([basic.scope.param]/1), so `c` in `decltype(c.size())` names the
+// parameter wherever the function is called from. Deduction's
+// return-type probe judged the template argument `decltype(c.size())`
+// of `CT<…>::type` without the function's parameters, so a CALLER's
+// local `c` (even one declared after the call) answered, `c.size()` was
+// ill-formed for `long` and the only candidate was dropped.
+#include <type_traits>
+template <class T> T declval();
+template <class A, class B> struct CT {
+    using type = decltype(true ? declval<A>() : declval<B>());
+};
+struct L { long size() const { return 3; } };
+template <class C>
+auto ssz(const C& c) -> typename CT<long, decltype(c.size())>::type {
+    return c.size();
+}
+template <class C>
+auto ssz2(const C& c) -> std::common_type_t<long, decltype(c.size())> {
+    return c.size() + 1;
+}
+// Still SFINAE: a type without `size()` drops the template.
+template <class C>
+auto ssz3(const C& c) -> typename CT<long, decltype(c.size())>::type {
+    return c.size();
+}
+int ssz3(...) { return 9; }
+int main() {
+    L il;
+    long c = 7;
+    if (ssz(il) != 3) return 50;
+    if (ssz2(il) != 4) return 51;
+    if (ssz3(il) != 3) return 52;
+    if (ssz3(5) != 9) return 53;
+    int d = 0;
+    if (d + c != 7) return 54;
+    return 42;
+}
