@@ -1566,6 +1566,25 @@ bool names_only_outside_class(const Node& t, const Scope* cs) {
     return true;
 }
 
+// Wave d13 residue — a member's declared type substituted by the head's
+// mapping can still be a member alias of the argument (`typename T::x
+// m;` read through `D1<HL>` is `HL::x`): its last component has no pin
+// (the resolver could not bind a member of a parameter), so it names no
+// type outside the class until reduced the way the key reduces it
+// (`try_reduce_qname_member`: `HL::x` -> `long`), wherever it sits
+// (`HL::x*`, `const HL::x&`). A name that does not reduce, fully, is
+// left as it was.
+NodePtr reduce_substituted_member_type(NodePtr t, SymbolTable& st) {
+    if (!t) return t;
+    if (t->kind == NodeKind::QualifiedName) {
+        NodePtr r = try_reduce_qname_member(*t, st);
+        if (r && tree_is_fully_reduced(*r, &st)) return r;
+        return t;
+    }
+    for (auto& c : t->children) c = reduce_substituted_member_type(std::move(c), st);
+    return t;
+}
+
 void fold_member_decltypes_through_mapping(
         NodePtr& slot, const Declaration& cls, const SubstitutionMap& mapping,
         const SubstitutionPackMap& pack_mapping, SymbolTable& st) {
@@ -1595,6 +1614,10 @@ void fold_member_decltypes_through_mapping(
                 SubstitutionResult sub = substitute(*declared, mapping,
                                                     pack_mapping,
                                                     st.target_info());
+                if (sub.ok) {
+                    sub.tree = reduce_substituted_member_type(
+                        std::move(sub.tree), st);
+                }
                 std::string spelled;
                 if (sub.ok && sub.tree && !has_dependent(*sub.tree)
                     && names_only_outside_class(*sub.tree, cs)
@@ -1651,6 +1674,10 @@ void fold_member_decltypes_through_mapping(
             && !type_contains_auto_placeholder(*ret)) {
             SubstitutionResult sub = substitute(*ret, mapping, pack_mapping,
                                                 st.target_info());
+            if (sub.ok) {
+                sub.tree = reduce_substituted_member_type(std::move(sub.tree),
+                                                          st);
+            }
             std::string spelled;
             if (sub.ok && sub.tree && !has_dependent(*sub.tree)
                 && sub.tree->kind != NodeKind::QualifiedType

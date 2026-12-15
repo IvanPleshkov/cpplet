@@ -1,0 +1,33 @@
+// A member alias `decltype(m)` of a class template whose member is declared
+// through a member of the template argument (`typename T::x m;`).
+template<class X> struct Tag { static constexpr int v = 0; };
+template<> struct Tag<int> { static constexpr int v = 1; };
+template<> struct Tag<long> { static constexpr int v = 5; };
+template<> struct Tag<long*> { static constexpr int v = 6; };
+template<> struct Tag<char> { static constexpr int v = 3; };
+template<> struct Tag<const char*> { static constexpr int v = 4; };
+struct HL { using x = long; };
+template<class U> struct W { using x = U; };
+namespace n { struct HN { typedef int x; }; }
+template<class T> struct D1 {
+  typename T::x m;
+  typename T::x* p;
+  static typename T::x g();
+  using M = decltype(m);
+  using P = decltype(p);
+  using G = decltype(g());
+};
+template<class T> struct D2 { const typename T::x* q; using Q = decltype(q); };
+
+int main() {
+  if (Tag<D1<HL>::M>::v != 5) return 50;
+  if (Tag<D1<HL>::P>::v != 6) return 51;
+  if (Tag<D1<HL>::G>::v != 5) return 52;
+  if (Tag<D1<W<char>>::M>::v != 3) return 53;
+  if (Tag<D1<W<long>>::P>::v != 6) return 54;
+  if (Tag<D1<n::HN>::M>::v != 1) return 55;
+  if (Tag<D2<W<char>>::Q>::v != 4) return 56;
+  D1<HL>::M a = 9;
+  if (sizeof(a) != sizeof(long) || a != 9) return 57;
+  return 42;
+}
