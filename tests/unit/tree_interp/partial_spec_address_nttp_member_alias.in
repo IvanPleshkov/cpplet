@@ -1,0 +1,36 @@
+// A member alias of a class template whose non-type argument is an
+// ADDRESS constant is chased like one with an integer argument: `&gobj`
+// is not the `nullptr` of `pp<nullptr, T>` and not the `&other` of
+// `pp<&other, T>` ([temp.type]/1.3), so `pp<&gobj, const int>::type` is
+// the primary's `const int`.
+template<class T> struct is_c { static constexpr bool v = false; };
+template<class T> struct is_c<const T> { static constexpr bool v = true; };
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+
+int gobj, other;
+int fn() { return 1; }
+int fn2() { return 2; }
+namespace n { int nobj; }
+
+template<int* P, class T> struct pp { using type = T; };
+template<class T> struct pp<nullptr, T> { using type = long; };
+template<class T> struct pp<&other, T> { using type = char; };
+template<int (*F)(), class T> struct pf { using type = T; };
+template<class T> struct pf<nullptr, T> { using type = long; };
+template<class T> struct pf<&fn2, T> { using type = char; };
+
+int main() {
+    if (!is_c<pp<&gobj, const int>::type>::v) return 50;
+    if (is_c<pp<nullptr, const int>::type>::v) return 51;
+    if (!same<pp<&other, const int>::type, char>::v) return 52;
+    if (!is_c<pp<&n::nobj, const int>::type>::v) return 53;
+    if (!is_c<pf<&fn, const int>::type>::v) return 54;
+    if (is_c<pf<nullptr, const int>::type>::v) return 55;
+    if (!same<pf<&fn2, const int>::type, char>::v) return 56;
+    using X = pp<&gobj, const short>::type;
+    if (!same<X, const short>::v) return 57;
+    pp<&gobj, const int>::type c = 9;
+    if (c != 9) return 58;
+    return 42;
+}

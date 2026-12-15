@@ -1212,6 +1212,24 @@ bool try_match_spec_list(SymbolTable& st,
                 if (d && d->kind == DeclKind::Enumerator) return true;
                 break;
             }
+            case NodeKind::UnaryOp: {
+                // An ADDRESS constant (`pp<&gobj, const int>::type`)
+                // is a value as well, compared as written by the pick;
+                // the folder has no literal for it.
+                const Node* o = c.punct_id == PunctuatorId::Amp
+                        && c.children.size() == 1 ? c.children[0].get()
+                                                  : nullptr;
+                const Declaration* d = o ? o->resolved_decl : nullptr;
+                if (o && !d && o->kind == NodeKind::QualifiedName
+                    && !o->children.empty() && o->children.back()) {
+                    d = o->children.back()->resolved_decl;
+                }
+                if (d && (d->kind == DeclKind::Variable
+                          || d->kind == DeclKind::Function)) {
+                    return true;
+                }
+                break;
+            }
             default:
                 break;
         }

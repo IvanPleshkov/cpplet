@@ -3929,6 +3929,21 @@ bool nttp_arg_needs_value_fold(const Node& a, const target::TargetInfo& ti) {
         }
         if (d && d->kind == DeclKind::Enumerator) return false;
     }
+    // So is an ADDRESS constant (`&gobj`, `&f`): no fold makes it a
+    // literal, and the pick compares it as written.
+    if (a.kind == NodeKind::UnaryOp && a.punct_id == PunctuatorId::Amp
+        && a.children.size() == 1 && a.children[0]) {
+        const Node& o = *a.children[0];
+        const Declaration* d = o.resolved_decl;
+        if (!d && o.kind == NodeKind::QualifiedName && !o.children.empty()
+            && o.children.back()) {
+            d = o.children.back()->resolved_decl;
+        }
+        if (d && (d->kind == DeclKind::Variable
+                  || d->kind == DeclKind::Function)) {
+            return false;
+        }
+    }
     switch (a.kind) {
         case NodeKind::QualifiedName:
         case NodeKind::TemplateId:
