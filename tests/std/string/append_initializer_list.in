@@ -1,0 +1,36 @@
+// #3070 — [string.append]/16 and [string.op.append]/7:
+// `append(initializer_list<charT>)` and
+// `operator+=(initializer_list<charT>)`. A braced list of characters
+// used to find no candidate ("ambiguous member 'append' …"); an empty
+// list prefers the initializer_list overload over `+=(charT)`
+// ([over.ics.rank]/3.1), and the neighbouring overloads keep their own
+// arguments.
+#include <string>
+#include <string_view>
+int main() {
+    std::string s = "a";
+    s.append({'!', '?'});
+    s += {'x'};
+    if (s != "a!?x") return 50;
+    s.append({});
+    s += {};
+    if (s != "a!?x") return 51;
+    std::string t = "T";
+    s.append(t);
+    s += t;
+    s.append("lit");
+    s += "L";
+    s += 'c';
+    s.append(2, 'z');
+    s.append("abc", 1);
+    s.append(t, 0, 1);
+    std::string_view sv = "sv";
+    s.append(sv);
+    s += sv;
+    if (s != "a!?xTTlitLczzaTsvsv") return 52;
+    std::wstring w = L"w";
+    w.append({L'1', L'2'});
+    w += {L'3'};
+    if (w != L"w123") return 53;
+    return 42;
+}

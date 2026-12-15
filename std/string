@@ -546,6 +546,10 @@ public:
     constexpr basic_string& operator+=(const basic_string& s) { return append(s); }
     constexpr basic_string& operator+=(const CharT* s) { return append(s); }
     constexpr basic_string& operator+=(CharT c) { push_back(c); return *this; }
+    // [string.op.append]/7 (#3070).
+    constexpr basic_string& operator+=(initializer_list<CharT> il) {
+        return append(il.begin(), il.size());
+    }
     template<class T>
         requires __string_view_like_v<T, CharT, Traits>
     constexpr basic_string& operator+=(const T& t) {
@@ -553,13 +557,16 @@ public:
         return append(sv.data(), sv.size());
     }
 
-    // append overloads. The InputIt+InputIt template form and the
-    // initializer_list form are dropped — picker treats them as
-    // viable for basic_string args, yielding "ambiguous member."
-    // Callers needing iterator-range append can roll a loop of
-    // push_back.
+    // append overloads. The InputIt+InputIt template form is dropped
+    // — picker treats it as viable for basic_string args, yielding
+    // "ambiguous member." Callers needing iterator-range append can
+    // roll a loop of push_back.
     constexpr basic_string& append(const basic_string& s) {
         return append(s._data, s._size);
+    }
+    // [string.append]/16 (#3070).
+    constexpr basic_string& append(initializer_list<CharT> il) {
+        return append(il.begin(), il.size());
     }
     // Substring form: append `n` chars of `s` starting at `pos`,
     // clamped to what `s` actually has ([string.append]/5).
