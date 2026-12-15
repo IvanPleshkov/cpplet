@@ -151,12 +151,39 @@ struct TraitArgSlot {
 // group (empty, a ParamList, an all-type ArgList, or one type) is a
 // function type. True only when at least one function type is there;
 // every other shape is left to `arg-list` / `param-list`.
+// #3081 — `__is_same(int(N* p), int(N*))`: a function type-id whose
+// only parameter is a NAMED pointer / reference to a bare-name class is
+// the #713 vexing silhouette, so nothing composes it as a type, and
+// `builtin-functional-cast` — which cannot see that its group is a
+// trait's argument list — folded it into the cast
+// `CallExpr(int, ArgList(BinaryOp(*, N, p)))` before we run. A trait's
+// argument is a type-id, never an expression, so that cast is read
+// back as the function type it spells ([dcl.fct]/3, /5: the parameter
+// name does not change the type).
+bool is_trait_vexing_function_cast(const Node& n) {
+    if (n.kind != NodeKind::CallExpr || n.children.size() != 2
+        || !n.children[0] || !n.children[1]) {
+        return false;
+    }
+    const NodeKind hk = n.children[0]->kind;
+    if (hk != NodeKind::BuiltinType && hk != NodeKind::QualifiedType) {
+        return false;
+    }
+    const Node& args = *n.children[1];
+    return args.kind == NodeKind::ArgList && args.children.size() == 1
+        && is_vexing_param_binop(args.children[0].get());
+}
+
 bool split_trait_function_type_args(const Node& group,
                                     std::vector<TraitArgSlot>& out) {
     out.clear();
     bool any_function_type = false;
     std::vector<std::size_t> cur;
     auto param_group = [](const Node& pg) {
+        // #3081 — `const int(N* p)`: the lone named class-pointer
+        // parameter, lifted to `ParenExpr(BinaryOp(*, N, p))`
+        // (`take_param_list_from` decodes it, #2822).
+        if (is_vexing_param_paren_expr(&pg)) return true;
         if (pg.kind != NodeKind::ParenGroup || pg.is_pack) return false;
         const Node* sole = nullptr;
         std::size_t alive = 0;
@@ -657,6 +684,21 @@ public:
             rep->children.push_back(fresh(NodeKind::ArgList, *tail, *tail));
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        }
+        // #3081 — whichever path built the argument list (the split
+        // above, `arg-list`, a lone `ParenExpr`), a trait's argument
+        // that arrived as the cast `int(N* p)` is the function type.
+        if (intrinsic_callee && is_type_trait_callee_name(callee->text)
+            && rep->children.size() == 2 && rep->children[1]
+            && rep->children[1]->kind == NodeKind::ArgList) {
+            for (auto& arg : rep->children[1]->children) {
+                if (!arg || !is_trait_vexing_function_cast(*arg)) continue;
+                auto fnt = fresh(NodeKind::FunctionType, *arg, *arg);
+                fnt->children.push_back(std::move(arg->children[0]));
+                fnt->children.push_back(
+                    make_vexing_param_list(*arg->children[1]->children[0]));
+                arg = std::move(fnt);
+            }
         }
         if (NodePtr assign = assignment_of_named_assign_call(rep->children[0],
                                                              rep->children[1])) {

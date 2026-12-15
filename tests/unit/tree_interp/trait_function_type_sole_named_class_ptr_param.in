@@ -1,0 +1,21 @@
+// #3081: a function type-id whose only parameter is a named class pointer
+// or reference, as a type-trait operand, is the function type.
+struct N { int v; };
+using F = int(N*);
+int twice(int x) { return 2 * x; }
+int main() {
+    if (!__is_same(int(N* p), int(N*))) return 50;
+    if (!__is_same(int(N* p), F)) return 51;
+    if (__is_same(F, long(N& r))) return 52;
+    if (!__is_same(void(N& r), void(N&))) return 53;
+    if (!__is_same(int(N&& r), int(N&&))) return 54;
+    if (__is_same(int(N* p), int(N&))) return 55;
+    if (!__is_same(const int(N* p), const int(N*))) return 56;
+    if (!__is_function(int(N* p))) return 57;
+    // Products in a functional cast stay expressions.
+    int a = 3, b = 4;
+    long r = long(a * b);
+    if (r != 12 || twice(int(a * b)) != 24) return 58;
+    if (!__is_same(decltype(int(a * b)), int)) return 59;
+    return 42;
+}
