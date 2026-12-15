@@ -365,6 +365,44 @@ void pad_requested_with_primary_defaults(
 // (`conditional<false, T, F>`) cannot match an unevaluated argument.
 // The callers decline the slot instead; the fold loop revisits it once
 // the argument is a value.
+const Node* class_template_decl_of(const Node& tid);   // below
+
+bool nttp_arg_not_yet_a_value(
+        const Node& primary_tdecl,
+        const std::vector<const Node*>& requested,
+        const std::function<bool(const Node&)>& fold_pending, const target::TargetInfo& ti);
+
+// #2848 — the same question one level down, for a TYPE argument: a
+// class template-id written inside it (`box<L<int>::n>` in `same<box<
+// L<int>::n>, box<3>>`) whose own non-type argument is not a value yet.
+// That argument decides which TYPE the outer argument is — `box<3>` —
+// so a pick that compares types (`same<A, A>`) is undecided until it
+// is a value, exactly as for a non-type slot of the pick itself.
+bool nested_nttp_arg_not_yet_a_value(
+        const Node& arg, const std::function<bool(const Node&)>& fold_pending,
+        const target::TargetInfo& ti, int depth = 0) {
+    if (depth > 8) return false;
+    if (arg.kind == NodeKind::DecltypeExpr) return false;
+    if (arg.kind == NodeKind::TemplateId) {
+        if (const Node* tdecl = class_template_decl_of(arg)) {
+            std::vector<const Node*> inner;
+            for (const auto& c : arg.children[1]->children) {
+                inner.push_back(c.get());
+            }
+            if (nttp_arg_not_yet_a_value(*tdecl, inner, fold_pending, ti)) {
+                return true;
+            }
+        }
+    }
+    for (const auto& c : arg.children) {
+        if (c && nested_nttp_arg_not_yet_a_value(*c, fold_pending, ti,
+                                                 depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool nttp_arg_not_yet_a_value(
         const Node& primary_tdecl,
         const std::vector<const Node*>& requested,
@@ -381,8 +419,12 @@ bool nttp_arg_not_yet_a_value(
         if (!a) continue;
         const std::size_t pi = std::min(i, params.children.size() - 1);
         const Node* p = params.children[pi].get();
+        if (i >= params.children.size() && !(p && p->is_pack)) continue;
+        if (p && p->kind == NodeKind::TemplateTypeParam
+            && nested_nttp_arg_not_yet_a_value(*a, fold_pending, ti)) {
+            return true;
+        }
         if (!p || p->kind != NodeKind::TemplateNonTypeParam) continue;
-        if (i >= params.children.size() && !p->is_pack) continue;
         if (a->kind == NodeKind::PackExpansion) continue;
         if (semantics::is_template_arg_literal(*a)
             || a->kind == NodeKind::NullPtrLit) {
@@ -5361,6 +5403,35 @@ void reset_evaluate_first_pick_memo() {
     evaluated_key_args_memo().clear();
 }
 
+namespace {
+// #2848 — a class template-id written inside the TYPE argument `arg`
+// (`box<L<int>::n>`) has a non-type argument that wants evaluation
+// (`nttp_arg_wants_evaluation`, one level down).
+bool nested_nttp_arg_wants_evaluation(const Node& arg,
+                                      const target::TargetInfo& ti,
+                                      int depth = 0) {
+    if (depth > 8 || arg.kind == NodeKind::DecltypeExpr) return false;
+    if (arg.kind == NodeKind::TemplateId) {
+        if (const Node* tdecl = class_template_decl_of(arg)) {
+            const Node& args = *arg.children[1];
+            for (std::size_t i = 0; i < args.children.size(); ++i) {
+                if (args.children[i]
+                    && nttp_arg_wants_evaluation(*args.children[i],
+                                                 *tdecl->children[0], i, ti)) {
+                    return true;
+                }
+            }
+        }
+    }
+    for (const auto& c : arg.children) {
+        if (c && nested_nttp_arg_wants_evaluation(*c, ti, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
 bool pick_specialization_evaluating_args(
         SymbolTable& st, const Declaration& primary,
         const std::vector<const Node*>& requested, SpecMatch& out,
@@ -5377,6 +5448,12 @@ bool pick_specialization_evaluating_args(
     for (std::size_t i = 0; i < requested.size() && !wants; ++i) {
         if (!requested[i]) return false;
         wants = nttp_arg_wants_evaluation(*requested[i], params, i, st.target_info());
+        // #2848 — or one level down, inside a type argument.
+        if (!wants && i < params.children.size() && params.children[i]
+            && params.children[i]->kind == NodeKind::TemplateTypeParam) {
+            wants = nested_nttp_arg_wants_evaluation(*requested[i],
+                                                     st.target_info());
+        }
     }
     if (!wants) return false;
     // #2172 — from here on a false answer is "undecided" unless the

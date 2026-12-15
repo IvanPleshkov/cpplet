@@ -1,0 +1,47 @@
+// #2848 — a class template-id written inside a TYPE argument whose own
+// non-type argument is a class-template static member (`box<L<int>::n>`)
+// is the template-id of that member's VALUE (`box<3>`, [temp.type]/1.2),
+// so a partial specialisation `same<A, A>` matches `same<box<L<int>::n>,
+// box<3>>` and an explicit `boxthree<box<3>>` is picked for
+// `boxthree<box<L<int>::n>>`. Checked against g++.
+template<int N> struct box { static constexpr int v = N; };
+template<class T> struct L { static constexpr int n = 3; };
+template<class T> struct LL { static constexpr long n = 3; };
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class A> struct boxthree { static constexpr bool value = false; };
+template<> struct boxthree<box<3>> { static constexpr bool value = true; };
+template<class A> struct wrap {};
+template<bool B, class Y> struct K { using type = void; };
+template<class Y> struct K<false, Y> { using type = Y; };
+template<class D> struct narrows { static constexpr bool value = false; };
+template<class T> struct M { static const int n; };
+template<class T> const int M<T>::n = 3;
+template<class T> constexpr int vt = 3;
+template<class... A> struct allsame { static constexpr bool value = false; };
+template<class A> struct allsame<A, A, A> { static constexpr bool value = true; };
+template<class T> bool t() { return same<box<L<T>::n>, box<3>>::value; }
+template<class T> struct H { static constexpr int n = sizeof(T); };
+template<class X> struct Q { static constexpr int v = 0; };
+template<> struct Q<box<4>> { static constexpr int v = 9; };
+int main() {
+    if (!same<box<L<int>::n>, box<3>>::value) return 50;
+    if (!same<box<3>, box<L<int>::n>>::value) return 51;
+    if (!same<box<LL<int>::n>, box<3>>::value) return 52;
+    if (!boxthree<box<L<int>::n>>::value) return 53;
+    if (same<box<L<int>::n>, box<4>>::value) return 54;
+    if (!same<wrap<box<L<char>::n>>, wrap<box<3>>>::value) return 55;
+    if (!same<K<narrows<int>::value, int>::type, int>::value) return 56;
+    if (box<L<int>::n>::v != 3) return 57;
+    constexpr bool b = same<box<L<long>::n>, box<3>>::value;
+    static_assert(same<box<L<short>::n>, box<3>>::value);
+    if (!b) return 58;
+    if (!same<box<M<int>::n>, box<3>>::value) return 59;
+    if (!same<box<vt<int>>, box<3>>::value) return 60;
+    if (!allsame<box<L<int>::n>, box<3>, box<L<char>::n>>::value) return 61;
+    if (!t<int>()) return 62;
+    if (Q<box<H<int>::n>>::v != 9) return 63;
+    if (Q<box<H<char>::n>>::v != 0) return 64;
+    if (same<box<H<char>::n>, box<4>>::value) return 65;
+    return 42;
+}
