@@ -1,0 +1,48 @@
+// A member alias `decltype(f())` of a class template, for a member function
+// `f` of that class, read through an instance as a template argument.
+template<class X> struct Tag { static constexpr int v = 0; };
+template<> struct Tag<int> { static constexpr int v = 1; };
+template<> struct Tag<long> { static constexpr int v = 5; };
+template<> struct Tag<long&> { static constexpr int v = 6; };
+template<> struct Tag<long&&> { static constexpr int v = 7; };
+template<> struct Tag<const long&> { static constexpr int v = 8; };
+template<> struct Tag<long*> { static constexpr int v = 9; };
+template<> struct Tag<char> { static constexpr int v = 3; };
+
+template<class T> struct F {
+  static T f();
+  static T& r();
+  static T&& rr();
+  static const T& cr();
+  static T* p(int);
+  static long fixed();
+  using A = decltype(f());
+  using R = decltype(r());
+  using RR = decltype(rr());
+  using CR = decltype(cr());
+  using P = decltype(p(1));
+  using L = decltype(fixed());
+  using PA = decltype((f()));
+};
+struct G { static long g(); using A = decltype(g()); };
+template<class T> struct H { static T f(); using A = decltype(f()); };
+template<> struct H<int> { static char f(); using A = decltype(f()); };
+template<class T> struct H<T*> { static long f(); using A = decltype(f()); };
+
+int main() {
+  if (Tag<F<long>::A>::v != 5) return 50;
+  if (Tag<F<int>::A>::v != 1) return 51;
+  if (Tag<F<long>::R>::v != 6) return 52;
+  if (Tag<F<long>::RR>::v != 7) return 53;
+  if (Tag<F<long>::CR>::v != 8) return 54;
+  if (Tag<F<long>::P>::v != 9) return 55;
+  if (Tag<F<char>::L>::v != 5) return 56;
+  if (Tag<F<long>::PA>::v != 5) return 57;
+  if (Tag<G::A>::v != 5) return 58;
+  if (Tag<H<int>::A>::v != 3) return 59;
+  if (Tag<H<char*>::A>::v != 5) return 60;
+  if (Tag<H<long>::A>::v != 5) return 61;
+  F<long>::A a = 7;
+  if (sizeof(a) != sizeof(long) || a != 7) return 62;
+  return 42;
+}

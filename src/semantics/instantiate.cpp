@@ -1608,6 +1608,62 @@ void fold_member_decltypes_through_mapping(
             }
         }
     }
+    // Wave d13 residue — `decltype(f())` for a member function `f` of
+    // the class (`template<class T> struct F { static T f(); using A =
+    // decltype(f()); };`): a call's type is the function's declared
+    // return type ([expr.call]/14, [dcl.type.decltype]/1.5), written in
+    // the class's parameters like a data member's, so `F<long>::A` is
+    // that return type substituted. Only for the class's ONE function of
+    // that name (no overload to resolve, no template to deduce) whose
+    // return type is written out: neither a placeholder, nor
+    // cv-qualified at the top (a non-class prvalue drops it,
+    // [expr.type]/2); and the substituted answer must be concrete,
+    // spellable and name nothing the class declares.
+    // Parentheses around a call change nothing (`decltype((f()))`: only
+    // an id-expression or a member access is read unparenthesized).
+    const Node* call = n.kind == NodeKind::DecltypeExpr
+            && n.children.size() == 1 ? n.children[0].get() : nullptr;
+    while (call && call->kind == NodeKind::ParenExpr
+           && call->children.size() == 1) {
+        call = call->children[0].get();
+    }
+    if (call && call->kind == NodeKind::CallExpr
+        && !call->children.empty() && call->children[0]
+        && call->children[0]->kind == NodeKind::NameRef
+        && !is_global_qualified_name(*call->children[0])) {
+        const Scope* cs = class_scope_of(cls);
+        const auto* hit =
+            cs ? cs->find_direct(call->children[0]->text) : nullptr;
+        const Declaration* fd = hit && hit->size() == 1 ? hit->front()
+                                                        : nullptr;
+        const Node* fn = fd && fd->kind == DeclKind::Function
+                && fd->owning_scope == cs && !fd->is_template
+                && !fd->template_decl_node ? fd->ast_node : nullptr;
+        if (fn && fn->kind == NodeKind::DeclModifierList
+            && !fn->children.empty()) {
+            fn = fn->children.back().get();
+        }
+        const Node* ret = fn
+                && (fn->kind == NodeKind::FuncDecl
+                    || fn->kind == NodeKind::FuncDef)
+                && !fn->children.empty() ? fn->children[0].get() : nullptr;
+        if (ret && ret->kind != NodeKind::QualifiedType
+            && !type_contains_auto_placeholder(*ret)) {
+            SubstitutionResult sub = substitute(*ret, mapping, pack_mapping,
+                                                st.target_info());
+            std::string spelled;
+            if (sub.ok && sub.tree && !has_dependent(*sub.tree)
+                && sub.tree->kind != NodeKind::QualifiedType
+                && names_only_outside_class(*sub.tree, cs)
+                && canonical::spell(*sub.tree, spelled, st.target_info())
+                && !spelled.empty()) {
+                sub.tree->start_loc = n.start_loc;
+                sub.tree->end_loc = n.end_loc;
+                slot = std::move(sub.tree);
+                return;
+            }
+        }
+    }
     for (auto& c : n.children) {
         fold_member_decltypes_through_mapping(c, cls, mapping, pack_mapping,
                                               st);
