@@ -12133,6 +12133,59 @@ static NodePtr adjust_arg_for_param(
         return inferred;
     }
     if (!inferred) return inferred;
+    // [temp.deduct.call]/2.1 — P is not a reference here, so an ARRAY
+    // argument is replaced by the pointer its array-to-pointer
+    // conversion yields, and only other types lose their top-level cv
+    // (/2.3). deduce_pattern decays a spelled `ArrayType`; an array
+    // named through an ALIAS (`using CA = const int[3]`, `const A3`
+    // with `using A3 = int[3]`, a typedef) reached it as the alias, so
+    // a by-value `T` deduced the array alias and the top-level cv strip
+    // below turned `const A3` into `A3`. cv on an array type is its
+    // elements' ([basic.type.qualifier]/3), so the cv met on the way
+    // wraps the pointee: `const A3` decays to `const int*`.
+    {
+        const Node* a = inferred.get();
+        std::vector<KeywordId> cv;
+        bool through = false;
+        for (int i = 0; i < 16 && a; ++i) {
+            if (a->kind == NodeKind::QualifiedType
+                && (a->keyword_id == KeywordId::Const
+                    || a->keyword_id == KeywordId::Volatile)
+                && a->children.size() == 1 && a->children[0]) {
+                cv.push_back(a->keyword_id);
+                a = a->children[0].get();
+                through = true;
+                continue;
+            }
+            if (a->kind != NodeKind::NameRef
+                && a->kind != NodeKind::QualifiedName) break;
+            const Node* u = unwrap_alias_step(a);
+            if (u == a && a->kind == NodeKind::NameRef)
+                u = peel_alias_by_name(a, st, scope);
+            if (!u || u == a) break;
+            a = u;
+            through = true;
+        }
+        if (through && a && a->kind == NodeKind::ArrayType
+            && !a->children.empty() && a->children[0]) {
+            NodePtr elem = deep_copy(*a->children[0]);
+            for (auto it = cv.rbegin(); it != cv.rend(); ++it) {
+                auto q = std::make_unique<Node>();
+                q->kind = NodeKind::QualifiedType;
+                q->keyword_id = *it;
+                q->start_loc = arg.start_loc;
+                q->end_loc = arg.end_loc;
+                q->children.push_back(std::move(elem));
+                elem = std::move(q);
+            }
+            auto decayed = std::make_unique<Node>();
+            decayed->kind = NodeKind::PointerType;
+            decayed->start_loc = arg.start_loc;
+            decayed->end_loc = arg.end_loc;
+            decayed->children.push_back(std::move(elem));
+            return decayed;
+        }
+    }
     // #949 — the argument's reference may be spelled through an ALIAS
     // (`using reference = T&;`, which is what `std::vector::front()`
     // returns), and then `inferred` is a NameRef: the ReferenceType

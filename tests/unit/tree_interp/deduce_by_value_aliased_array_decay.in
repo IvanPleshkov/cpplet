@@ -1,0 +1,66 @@
+// [temp.deduct.call]/2.1: a by-value parameter `T` deduced from an
+// ARRAY argument takes the pointer the array-to-pointer conversion
+// yields — also when the array type is spelled through an alias, and
+// cv on an array type is its elements' ([basic.type.qualifier]/3), so
+// `const A3` (with `using A3 = int[3]`) decays to `const int*`.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+
+template<class T> int kind(T) {
+    return same<T, int*>::v ? 1
+         : same<T, const int*>::v ? 2
+         : same<T, volatile int*>::v ? 3
+         : same<T, const volatile int*>::v ? 4 : 9;
+}
+template<class T> int second(T p) { return p[1]; }
+template<class T> int ptr(T* p) { return same<T, const int>::v ? p[1] : -1; }
+template<class T> int cval(const T p) { return same<T, const int*>::v ? p[1] : -1; }
+template<class T> struct W { T t; };
+template<class T> W<T> mk(T t) { return W<T>{t}; }
+template<class T> int by_ref(const T&) {
+    return same<T, int[3]>::v ? 1 : same<T, const int[3]>::v ? 2 : 9;
+}
+
+using A3 = int[3];
+using CA3 = const A3;
+using CA = const int[3];
+using CCA3 = CA3;
+typedef const A3 TCA3;
+using VA3 = volatile A3;
+using CVA3 = const VA3;
+namespace n { using CA3 = const ::A3; }
+
+int main() {
+    const int raw[3] = {1, 2, 3};
+    if (kind(raw) != 2) return 50;
+    CA a = {4, 5, 6};
+    if (kind(a) != 2) return 51;
+    CA3 b = {7, 8, 9};
+    if (kind(b) != 2) return 52;
+    if (second(b) != 8) return 53;
+    A3 c = {1, 2, 3};
+    if (kind(c) != 1) return 54;
+    CCA3 d = {1, 2, 3};
+    if (kind(d) != 2) return 55;
+    TCA3 e = {1, 2, 3};
+    if (kind(e) != 2) return 56;
+    VA3 f = {1, 2, 3};
+    if (kind(f) != 3) return 57;
+    CVA3 g = {1, 2, 3};
+    if (kind(g) != 4) return 58;
+    n::CA3 h = {1, 11, 3};
+    if (kind(h) != 2) return 59;
+    if (second(h) != 11) return 60;
+    if (by_ref(b) != 1) return 61;
+    if (by_ref(c) != 1) return 62;
+    auto w = mk(b);
+    if (w.t[2] != 9) return 63;
+    if (!same<decltype(w), W<const int*>>::v) return 64;
+    auto p = b;
+    if (kind(p) != 2) return 65;
+    if (ptr(b) != 8) return 66;
+    if (ptr(a) != 5) return 67;
+    if (cval(b) != 8) return 68;
+    if (cval(a) != 5) return 69;
+    return 42;
+}
