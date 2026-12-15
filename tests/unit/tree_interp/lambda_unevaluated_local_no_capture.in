@@ -1,0 +1,38 @@
+// #3073 — naming an enclosing automatic variable only in an UNEVALUATED
+// operand is no odr-use, so a capture-less lambda may do it
+// ([basic.def.odr]/4, [expr.prim.lambda.capture]/7-8): `sizeof(x)` is
+// the size of x's type and `decltype(x)` its declared type.
+template <class T> int tf() {
+    T x = 4;
+    auto a = [] { return (int)sizeof(x); };
+    auto b = [] { decltype(x) y = 7; return (int)y; };
+    return a() * 10 + b();
+}
+int par(short p) {
+    auto a = [] { return (int)sizeof(p); };
+    return a();
+}
+int main() {
+    long x = 4;
+    auto a = [] { return (int)sizeof(x); };
+    auto b = [] { decltype(x) y = 42; return (int)y; };
+    if (a() != (int)sizeof(long)) return 50;
+    if (b() != 42) return 51;
+    auto ax = 3.5;
+    auto c = [] { return (int)sizeof(ax); };
+    if (c() != (int)sizeof(double)) return 52;
+    char buf[3] = {1, 2, 3};
+    auto d = [] { return (int)sizeof(buf); };
+    if (d() != 3) return 53;
+    auto e = [] { return noexcept(x + 1); };
+    if (!e()) return 54;
+    auto f = [] { return [] { return (int)sizeof(x); }(); };
+    if (f() != (int)sizeof(long)) return 55;
+    if (tf<short>() != 27) return 56;
+    if (par(1) != 2) return 57;
+    int r = 0;
+    auto g = [&] { r = (int)sizeof(x); };   // a captured use is unchanged
+    g();
+    if (r != (int)sizeof(long)) return 58;
+    return 42;
+}

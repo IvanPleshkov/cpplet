@@ -1144,6 +1144,11 @@ bool parenthesized_declarator_shape(const Node& n, Scope* scope,
     }
 }
 
+// #3073 — depth of UNEVALUATED operands (`sizeof e`, `decltype(e)`,
+// `noexcept(e)`) around the node `mark_walk` is visiting; reset inside a
+// lambda's body, whose names are evaluated for the lambda.
+thread_local int g_unevaluated_operand_depth = 0;
+
 void mark_walk(SymbolTable& st, Node& node, Scope* current,
                NodeKind parent_kind, std::size_t index_in_parent,
                const Node* parent_node = nullptr,
@@ -1249,6 +1254,9 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
             ? const_cast<Scope*>(node.ordinary_lookup_scope) : here;
         req.kind = LookupKind::Ordinary;
         req.definition_context = !wrong_scope_for_this_name;
+        // #3073 — an enclosing local named only in an unevaluated
+        // operand needs no capture (lookup.h).
+        req.unevaluated_operand = g_unevaluated_operand_depth > 0;
         // #798: this NameRef's own TU is the asking TU — more precise
         // than the starting scope, which is 0 (shared) whenever the
         // name is spelled directly at namespace scope.
@@ -1634,6 +1642,18 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         }
     }
 
+    struct UnevaluatedDepth {
+        int saved = g_unevaluated_operand_depth;
+        explicit UnevaluatedDepth(NodeKind k) {
+            if (k == NodeKind::SizeofExpr || k == NodeKind::DecltypeExpr
+                || k == NodeKind::NoexceptExpr) {
+                ++g_unevaluated_operand_depth;
+            } else if (k == NodeKind::LambdaExpr) {
+                g_unevaluated_operand_depth = 0;
+            }
+        }
+        ~UnevaluatedDepth() { g_unevaluated_operand_depth = saved; }
+    } unevaluated_depth{node.kind};
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (node.children[i]) {
             const bool child_declaration_head = node.kind == NodeKind::ExprStmt

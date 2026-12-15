@@ -3037,15 +3037,24 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // an out-of-class definition may complete the type
                     // (`static int a[]; int S::a[3];`). Before, the
                     // extent kept a silent 0.
+                    //
+                    // #3073 — the same for an AUTOMATIC variable of an
+                    // enclosing function named in a lambda's body: the
+                    // name needs no capture there ([expr.prim.lambda.
+                    // capture]/7), and the closure's frame has no slot
+                    // for it, so only its declared type answers.
                     const Declaration* vd = type_decl_of(op);
                     if (!operand_type
                         && (op.kind == NodeKind::NameRef
                             || op.kind == NodeKind::QualifiedName)
                         && vd && vd->kind == DeclKind::Variable
                         && vd->owning_scope
-                        && vd->owning_scope->kind == ScopeKind::Class
+                        && (vd->owning_scope->kind == ScopeKind::Class
+                            || vd->owning_scope->kind == ScopeKind::Block
+                            || vd->owning_scope->kind == ScopeKind::Function)
                         && vd->ast_node
-                        && vd->ast_node->kind == NodeKind::VarDecl
+                        && (vd->ast_node->kind == NodeKind::VarDecl
+                            || vd->ast_node->kind == NodeKind::ParamDecl)
                         && !vd->ast_node->children.empty()
                         && vd->ast_node->children[0]) {
                         Scope* saved_scope = current_scope_;

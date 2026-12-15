@@ -55,6 +55,13 @@ struct LookupRequest {
     // template parameters and block names ARE in scope there
     // ([expr.prim.lambda.closure]/2). Rules 2 and 3 still apply.
     bool lambda_template_stop = true;
+    // #3073 — the name is in an UNEVALUATED operand (`sizeof(x)`,
+    // `decltype(x)`, `noexcept(…)`): naming an enclosing automatic
+    // variable there is no odr-use, so a lambda need not capture it
+    // ([basic.def.odr]/4, [expr.prim.lambda.capture]/7-8). Drops rule 2
+    // (the capture filter) of the `lambda_enclosing` edge; rules 1 and 3
+    // still apply.
+    bool unevaluated_operand = false;
 };
 
 struct LookupResult {
@@ -262,8 +269,9 @@ class LambdaEdgeWalk {
 public:
     // `template_stop = false` drops rule 1 alone (#1708,
     // `LookupRequest::lambda_template_stop`).
-    explicit LambdaEdgeWalk(bool template_stop = true)
-        : template_stop_(template_stop) {}
+    explicit LambdaEdgeWalk(bool template_stop = true,
+                            bool capture_filter = true)
+        : template_stop_(template_stop), capture_filter_(capture_filter) {}
     // The scope an unqualified lookup consults after `s`: its parent,
     // or — for a closure's class scope — the scope the lambda was
     // written in. Crossing records the lambda's position; innermost
@@ -292,6 +300,8 @@ public:
 
 private:
     bool template_stop_ = true;
+    // #3073 — false for a name in an unevaluated operand (rule 2 off).
+    bool capture_filter_ = true;
     bool crossed_ = false;
     SourceLocation at_{};
 };

@@ -110,6 +110,8 @@ struct WalkScratch {
     std::uint32_t declared_before_order = 0;
     // #1708 — `LookupRequest::lambda_template_stop`.
     bool lambda_template_stop = true;
+    // #3073 — `LookupRequest::unevaluated_operand`.
+    bool unevaluated_operand = false;
 };
 
 // #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
@@ -1892,7 +1894,8 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
     // without the stop tests/unit/tree_interp/lambda_alias_tparam_target
     // _not_rebound.in pinned the PRIMARY's `using Clock = T;` and
     // answered the global `::T` (99) instead of the template argument.
-    LambdaEdgeWalk edge(scratch.lambda_template_stop);
+    LambdaEdgeWalk edge(scratch.lambda_template_stop,
+                        !scratch.unevaluated_operand);
     scratch.ud_pending.clear();
     scratch.ud_seen.clear();
     scratch.tu = tu;
@@ -2240,7 +2243,8 @@ bool LambdaEdgeWalk::filters(const Scope* s) const {
 
 bool LambdaEdgeWalk::hides(const Scope* s, const Declaration* d) const {
     if (!filters(s)) return false;
-    return crossing_needs_capture(d) || declared_after(d, at_);
+    return (capture_filter_ && crossing_needs_capture(d))
+        || declared_after(d, at_);
 }
 
 bool LambdaEdgeWalk::pin_declared_after(const Scope* from,
@@ -2565,6 +2569,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
     WalkScratch scratch;
     scratch.declared_before_order = req.declared_before_order;
     scratch.lambda_template_stop = req.lambda_template_stop;
+    scratch.unevaluated_operand = req.unevaluated_operand;
     scratch.qualifiers_only = req.path.size() > 1;
     scratch.definition_st = (req.definition_context || scratch.qualifiers_only) ? &st : nullptr;
     for (const Scope* s = req.from_scope; s; s = s->parent) {
@@ -2580,6 +2585,7 @@ LookupResult lookup(const SymbolTable& st, const LookupRequest& req) {
             WalkScratch full;
             full.inspect_primary_members = true;
             full.lambda_template_stop = req.lambda_template_stop;
+            full.unevaluated_operand = req.unevaluated_operand;
             bool ambiguous = false;
             const auto* member = walk_chain(req.from_scope, req.path[0], ambiguous, full, tu);
             if (member && !ambiguous) {
