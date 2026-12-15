@@ -1,0 +1,83 @@
+// #3132: a parenthesised declarator after a type that starts a statement
+// declares ([stmt.ambig]/1); the parentheses do not change the type
+// ([dcl.meaning.general]/5) unless a suffix follows the group.
+struct C { int m; };
+struct H { int (hm); int (*hp); };
+int(gx);
+int(ga)[2] = {5, 6};
+int (*gp) = &gx;
+static int(gs) = 4;
+int g2() { return 7; }
+template<class T> T tf() { int(n) = 4; const int(*pn) = &n; return T(*pn) + 3; }
+typedef int (TI);
+typedef int (*TP);
+extern int (ex);
+int ex = 3;
+int main() {
+    int(x); x = 40;
+    int(a)[3] = {1, 1, 0};
+    if (x + a[0] + a[1] != 42) return 50;
+    int(*p)(); p = g2;
+    if (p() != 7) return 51;
+    int((y)); y = 4;
+    int(z) = 5;
+    int(&r) = z;
+    int(*q)[3] = &a;
+    int(arr[2]); arr[0] = 6; arr[1] = 0;
+    if (y != 4 || r != 5 || (*q)[1] != 1 || arr[0] != 6) return 52;
+    int(C::*pm) = &C::m;
+    C c{9};
+    if (c.*pm != 9) return 53;
+    int(w), v2 = 1;
+    w = 2;
+    if (w + v2 != 3) return 54;
+    long(lx) = 10;
+    const int(cx) = 11;
+    unsigned long(ul){12};
+    int *(pz) = &z;
+    if (lx != 10 || cx != 11 || ul != 12 || *pz != 5) return 55;
+    for (int(i) = 0; i < 2; ++i) x += i;
+    if (x != 41) return 56;
+    {
+        int(x) = 100;
+        if (x != 100) return 57;
+    }
+    if (x != 41) return 58;
+    switch (x) {
+    case 41: { int(k) = 2; x += k; break; }
+    default: break;
+    }
+    if (x != 43) return 59;
+    H h{1, &x};
+    if (h.hm != 1 || *h.hp != 43) return 60;
+    if (gx != 0 || ga[1] != 6 || gp != &gx || gs != 4) return 61;
+    if (tf<int>() != 7) return 62;
+    TI v = 3;
+    TP pv = &v;
+    typedef long (TL);
+    TL tw = 2;
+    if (v + *pv + tw + ex != 11) return 67;
+    int k = 0;
+    for (int(i) = 0, j = 1; i < 3; ++i) k += j;
+    if (int(q) = 5; q == 5) k += 30;
+    switch (int(s) = 2; s) { case 2: k += 1; }
+    if (k != 34) return 68;
+    int(C::*(pm2)) = &C::m;
+    int (m23)[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    int(*(pp2)) = &m23[1][2];
+    if (c.*pm2 != 9 || m23[1][0] != 4 || *pp2 != 6) return 69;
+    // Must stay expressions.
+    int e = 3, f2 = 0;
+    f2 = int(e), e = 4;
+    if (f2 != 3 || e != 4) return 63;
+    int g = int(e) * 2;
+    if (g != 8) return 64;
+    C* pc = &c;
+    int(pc->m);
+    void(0);
+    double d = double(e) / 8;
+    if (d != 0.5) return 65;
+    int h2 = (int(e)), h3 = int(e) - int(f2);
+    if (h2 != 4 || h3 != 1) return 66;
+    return 42;
+}

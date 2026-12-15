@@ -82,6 +82,7 @@ RulePtr make_func_type_template_arg_rule();
 // Strict variant for the skeleton composer — see func_pointer.cpp.
 RulePtr make_func_type_template_arg_composer_rule();
 RulePtr make_multi_decl_rule();
+RulePtr make_paren_declarator_rule();  // #3132
 RulePtr make_new_expr_rule();
 RulePtr make_global_new_prefix_rule();
 RulePtr make_delete_expr_rule();

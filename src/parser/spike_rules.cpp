@@ -400,6 +400,13 @@ RuleSet build_rules() {
     // `R(args)` as a template argument — `std::function<R(args)>`.
     // Must fire BEFORE template-id-typed validates args.
     rs.add(make_func_type_template_arg_rule());
+    // `Type (D)` at statement start — `int(x);`, `int(*p) = &y;`,
+    // `int(a)[3] = {…};` — is a declaration ([stmt.ambig]/1). Drops the
+    // redundant parentheses so `multi-decl` / `var-decl` below see the
+    // plain `T name …` silhouette; must outrank `binary-op` (`(y) = 5`)
+    // and `expr-stmt`, and sit below the `(…)[…]` / `(…)(…)` declarator
+    // owners above, whose parentheses DO change the binding. #3132.
+    rs.add(make_paren_declarator_rule());
     // `multi-decl` splits `T a, b = 1, c;` into successive VarDecls by
     // peeling the leading declarator each pass. Runs BEFORE var-decl so
     // var-decl sees the residue (just a `T x [= init] ;` shape) after

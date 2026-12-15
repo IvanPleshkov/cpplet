@@ -15,12 +15,10 @@
           (BuiltinType int)
           (ArgList
             (NameRef a))))
-      (BuiltinType int)
-      (ExprStmt
-        (BinaryOp =
-          (ParenExpr
-            (NameRef c))
-          (IntegerLit 7)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (IntegerLit 7))
       (VarDecl
         (BuiltinType int)
         (NameRef d)

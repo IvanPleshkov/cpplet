@@ -351,7 +351,26 @@ public:
             || pk == NodeKind::InitList
             || pk == NodeKind::TemplateArgList) {
             if (i == 0) {
-                ok_context = true;
+                // #3132 — the init-statement of a `for` / `if` /
+                // `switch` header starts a statement, so [stmt.ambig]/1
+                // reads `T(D)` followed by what only a declaration can
+                // continue with as a declaration: `for (int(i) = 0; …)`
+                // declares `i` (`paren-declarator` drops the group).
+                const Node* after = peek(p, i, 2);
+                const bool declares =
+                    pk == NodeKind::ParenGroup && is_statement_header(p)
+                    && !is_decltype
+                    && type_node->keyword_id != KeywordId::Auto
+                    && tail_is_paren_expr
+                    && tail->children.size() == 1
+                    && !never_a_declarator(tail->children[0].get())
+                    && after
+                    && (is_punct(after, PunctuatorId::Assign)
+                        || is_punct(after, PunctuatorId::Semicolon)
+                        || is_punct(after, PunctuatorId::Comma)
+                        || after->kind == NodeKind::InitList
+                        || after->kind == NodeKind::Block);
+                ok_context = !declares;
             } else {
                 const Node* prev = peek(p, i, -1);
                 // #2744 — `=`, `?` and `:` introduce an expression
