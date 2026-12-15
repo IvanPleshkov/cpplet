@@ -1,0 +1,63 @@
+// A cv-qualifier repeated through an alias is redundant ([dcl.type.cv]/1):
+// `using S2 = const S1;` with `using S1 = const B<int>;` IS `const B<int>`,
+// so `const B<T>&` / `const T&` / `volatile T&` deduce against it the same
+// way they do against the single-alias spelling (wave d13 residue: a
+// double-const `std::string` alias lost its `operator!=` template).
+#include <string>
+
+template<class T> struct B { T v; };
+template<class T> bool operator!=(const B<T>& a, int b) { return a.v != b; }
+template<class T> int h(const B<T>& b) { return b.v; }
+template<class T> int hv(B<T> b) { return b.v + 1; }
+template<class T> int hcv(const B<T> b) { return b.v + 2; }
+
+int cq(B<int>*) { return 1; }
+int cq(const B<int>*) { return 2; }
+template<class T> int ct(const T&) { T* p = nullptr; return cq(p); }
+
+int vq(int*) { return 1; }
+int vq(const int*) { return 2; }
+template<class T> int vt(volatile T&) { T* p = nullptr; return vq(p); }
+
+template<class T> struct RC { static constexpr int v = 0; };
+template<class T> struct RC<const T> { static constexpr int v = 1; };
+
+using S1 = const B<int>;
+using S2 = const S1;
+using S3 = S2;
+using S4 = const S3;
+using V1 = volatile int;
+using CV = const V1;
+using VC = volatile const int;
+using VC2 = volatile VC;
+
+using Str1 = const std::string;
+using Str2 = const Str1;
+
+int main() {
+  S2 a{3};
+  if (a != 3) return 50;
+  if (!(a != 4)) return 51;
+  if (h(a) != 3) return 52;
+  if (hv(a) != 4) return 53;
+  if (hcv(a) != 5) return 54;
+  if (ct(a) != 1) return 55;
+  S4 d{6};
+  if (h(d) != 6) return 56;
+  if (d != 6) return 57;
+  if (ct(d) != 1) return 58;
+  S1 one{7};                      // the single alias keeps working
+  if (h(one) != 7) return 59;
+  if (ct(one) != 1) return 60;
+  CV x = 1;                       // const volatile int via an alias chain
+  if (vt(x) != 2) return 61;      // T = const int
+  VC2 y = 2;
+  if (vt(y) != 2) return 62;
+  if (RC<S2>::v != 1) return 63;
+  if (RC<B<int>>::v != 0) return 64;
+  Str2 s = "x";
+  if (s != "x") return 65;
+  if (!(s != "y")) return 66;
+  if (s.size() != 1) return 67;
+  return 42;
+}

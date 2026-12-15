@@ -10697,16 +10697,38 @@ bool is_non_deduced_context(
 // itself, untouched; otherwise the chain above `kw` is rebuilt (each
 // wrapper a payload copy of the original) over a copy of what lies
 // below it, kept alive in `owned_storage`.
+//
+// The chain may also continue THROUGH an alias: `using S1 = const B<int>;
+// using S2 = const S1;` makes `S2` the chain `const (S1)`, whose second
+// link is only visible once `S1` is unwrapped. So the walk looks through
+// a type alias it meets in the chain, and once it has found `kw` it
+// drops a second `kw` reached that way too — [dcl.type.cv]/1: a
+// redundant cv-qualifier introduced through a typedef-name is ignored,
+// so `const S1` IS `const B<int>` and `const T` against it deduces
+// `T = B<int>` (wave d13 residue: `S2 a; a != "x"` with a
+// `const std::string` alias found no `operator!=` template). An alias
+// that hides no further qualifier is kept as spelled.
 static const Node* strip_top_level_cv(const Node& arg, KeywordId kw,
                                       std::vector<NodePtr>& owned_storage) {
     std::vector<const Node*> above;  // cv nodes outside `kw`, outermost first
     const Node* q = &arg;
-    while (q && q->kind == NodeKind::QualifiedType && !q->children.empty()
-           && q->children[0]
-           && (q->keyword_id == KeywordId::Const
-               || q->keyword_id == KeywordId::Volatile)) {
+    for (int hop = 0; q && hop < 16; ++hop) {
+        if (const Node* u = unwrap_alias(q); u && u != q) {
+            q = u;
+            continue;
+        }
+        if (q->kind != NodeKind::QualifiedType || q->children.empty()
+            || !q->children[0]
+            || (q->keyword_id != KeywordId::Const
+                && q->keyword_id != KeywordId::Volatile)) {
+            break;
+        }
         if (q->keyword_id == kw) {
             const Node* below = q->children[0].get();
+            if (const Node* again = strip_top_level_cv(*below, kw,
+                                                       owned_storage)) {
+                below = again;
+            }
             if (above.empty()) return below;
             NodePtr out = deep_copy(*below);
             for (std::size_t k = above.size(); k-- > 0;) {
@@ -12388,12 +12410,32 @@ static NodePtr adjust_arg_for_param(
     // spelling order — see `strip_top_level_cv`): `const volatile int`
     // is two nodes deep. #3101: peeling one node left `T = volatile int`
     // (or `const int` for `volatile const int`).
+    // The chain may continue through an alias to a cv-qualified type
+    // (`const S1` with `using S1 = const B<int>;`, a redundant `const`,
+    // [dcl.type.cv]/1): its cv is top-level too, so the walk looks
+    // through such an alias; one that names an unqualified type is kept
+    // as spelled.
     if (inferred && inferred->kind == NodeKind::QualifiedType
         && !inferred->children.empty() && inferred->children[0]) {
         const Node* q = inferred.get();
-        while (q->kind == NodeKind::QualifiedType && !q->children.empty()
-               && q->children[0]) {
-            q = q->children[0].get();
+        for (int i = 0; i < 32 && q; ++i) {
+            if (q->kind == NodeKind::QualifiedType && !q->children.empty()
+                && q->children[0]) {
+                q = q->children[0].get();
+                continue;
+            }
+            if (q->kind != NodeKind::NameRef
+                && q->kind != NodeKind::QualifiedName) break;
+            const Node* u = unwrap_alias(q);
+            if (u == q && q->kind == NodeKind::NameRef) {
+                u = peel_alias_by_name(q, st, scope);
+            }
+            if (!u || u == q || u->kind != NodeKind::QualifiedType
+                || (u->keyword_id != KeywordId::Const
+                    && u->keyword_id != KeywordId::Volatile)) {
+                break;
+            }
+            q = u;
         }
         inferred = deep_copy(*q);
     }
