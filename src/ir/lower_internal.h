@@ -7055,9 +7055,22 @@ private:
                 idx < src.children.size() && src.children[idx]
                 && source_is_volatile(*src.children[idx]);
             Function* volatile_blocked = nullptr;
+            // The operand's CONSTNESS too, read the same way: a const
+            // object (`cq + 0`, `r + 0` through a `const Q&`) is no
+            // implicit object argument for a non-const conversion
+            // function ([over.match.funcs]/5), so `operator int()`
+            // beside `operator long() const` is not a candidate and the
+            // `long` one converts — the copy-initialisation `long a =
+            // r;` already read it (`apply_user_conversion`'s
+            // `src_const`), this site passed false.
+            const Node* opnd_ast =
+                idx < src.children.size() && src.children[idx]
+                    ? src.children[idx].get() : nullptr;
+            const bool src_const =
+                opnd_ast && ast_receiver_is_const(*opnd_ast);
             TypePtr dst = pick_builtin_operand_conversion(
                 self->class_def, other, allow_explicit, &blocked,
-                /*src_const=*/false, src_volatile, &volatile_blocked);
+                src_const, src_volatile, &volatile_blocked);
             if (!dst) {
                 if (volatile_blocked && !blocked) {
                     report_cv_blocked_conversion(*src.children[idx],
@@ -7082,7 +7095,7 @@ private:
             // the `&&` / `||` contextual carve-out sets), so the
             // helper must not re-filter and undo it.
             side = apply_user_conversion(std::move(side), dst, src,
-                                         ConvInit::Direct);
+                                         ConvInit::Direct, opnd_ast);
         };
         conv(lhs, lt, rt, 0);
         conv(rhs, rt, lt, 1);

@@ -1,0 +1,21 @@
+// A class operand of a built-in operator is converted by the conversion
+// functions viable on ITS implicit object ([over.match.oper]/7,
+// [over.match.funcs]/5): a const operand — a const object, a `const Q&`,
+// a cast to `const Q&`, a call returning one — cannot call the non-const
+// `operator int()`, so `operator long() const` converts it.
+struct Q { operator int() { return 1; } operator long() const { return 3; } };
+const Q& id(const Q& x) { return x; }
+struct P { operator int() const { return 4; } operator long() { return 5; } };
+int main() {
+  Q q; const Q& r = q; const Q cq{};
+  { int e = r + 0; if (e != 3) return 50; }
+  { int e = cq + 0; if (e != 3) return 51; }
+  { int e = static_cast<const Q&>(q) + 0; if (e != 3) return 52; }
+  { int e = id(q) + 0; if (e != 3) return 53; }
+  { int e = 0 + r; if (e != 3) return 54; }
+  { bool b = r < 2; if (b) return 55; }
+  { int e = q + 0; if (e != 1) return 56; }      // non-const: `int` is exact
+  { long a = r; if (a != 3) return 57; }
+  { P p; const P& pr = p; if (pr + 0 != 4) return 58; }
+  return 42;
+}
