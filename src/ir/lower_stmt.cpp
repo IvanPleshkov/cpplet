@@ -2555,7 +2555,16 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // constructor claims the list it falls through to the same
             // `lower_class_construct` refusal, so an ill-formed program
             // stays loud.
-            if (brace_list_is_ctor_selection(ret_t->class_def, operand)) {
+            // #3034 — and a list an `initializer_list` constructor
+            // claims ([over.match.list] phase 1) whatever its elements
+            // are: `return {{1, 2}, {3, 4}};` into a class taking
+            // `initializer_list<P>` (nested brace elements, which the
+            // predicate above exempts) is that constructor's call, as
+            // the declaration `T t{{1, 2}, {3, 4}};` already is.
+            Class* ret_il_cls = nullptr;
+            if (brace_list_is_ctor_selection(ret_t->class_def, operand)
+                || select_il_ctor(ret_t->class_def, operand,
+                                  /*arg_types=*/nullptr, ret_il_cls)) {
                 expr = build_class_init_prvalue(operand, operand, ret_t);
             }
             if (!expr) {

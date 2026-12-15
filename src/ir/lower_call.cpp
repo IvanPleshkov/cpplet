@@ -2150,6 +2150,24 @@ void Lowerer::build_deferred_brace_args(
         }
         if (arg_asts[i]->children.size() == 1) {
             const std::size_t k = i + 1;
+            // #3034 — an `initializer_list<E>` parameter takes a
+            // one-element list as an initializer_list of ONE E
+            // ([over.ics.list]/4, [dcl.init.list]/5): `T b({{1, 2}})`
+            // and `T b({5})` over `T(initializer_list<…>)`, never the
+            // bare element.
+            if (k < ctor.params.size() && ctor.params[k]
+                && ctor.params[k]->type) {
+                TypePtr pt = ctor.params[k]->type;
+                if (pt->kind == TypeKind::Reference && pt->pointee)
+                    pt = pt->pointee;
+                if (callable_select::is_initializer_list_type(pt)) {
+                    if (IrNodePtr built = build_brace_list_for_param(
+                            *arg_asts[i], ctor.params[k]->type)) {
+                        arg_irs[i] = std::move(built);
+                    }
+                    continue;
+                }
+            }
             if (!arg_irs[i] || arg_irs[i]->kind == IrKind::Placeholder
                 || k >= ctor.params.size() || !ctor.params[k]
                 || !callable_select::brace1_aggregate_initialises_param(

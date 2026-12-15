@@ -1993,6 +1993,13 @@ Function* Lowerer::pick_il_constructor(Class* cls, Class*& out_il_cls) {
         Class* il_c = il_param->type->class_def;
         if (!il_c) continue;
         if (!callable_select::is_initializer_list_type(il_param->type)) continue;
+        // #3034 — [over.match.list]/1.1: the initializer-list
+        // constructors are tried with the braced list as the SINGLE
+        // argument, so one whose further parameters are not all
+        // defaulted (`T(initializer_list<P>, size_type, int = 0)`, the
+        // unordered containers' `(il, n)`) is not a candidate of this
+        // phase — not a rival that makes the pick ambiguous.
+        if (!callable_select::ctor_accepts_arity(*m, 1)) continue;
         if (match) return nullptr;  // ambiguous
         match = m;
         out_il_cls = il_c;
