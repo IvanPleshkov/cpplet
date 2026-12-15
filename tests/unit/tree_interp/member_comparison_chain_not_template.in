@@ -1,0 +1,38 @@
+// #3137: after `.` / `->`, a `<` whose `>` is followed by an operand is a
+// comparison chain, not a member template's argument list.
+struct A { int b; };
+struct M {
+    int n = 3;
+    template<int N> int get() const { return N + n; }
+    template<class T> int sz(int k) const { return int(sizeof(T)) + k; }
+    template<int N> int add(int k) const { return N + k; }
+};
+int main() {
+    A a{1};
+    A* pa = &a;
+    int c = 2, d = 0;
+    bool r = (a.b < c > d);
+    if (!r) return 50;
+    bool s = a.b < c > d;
+    if (!s) return 51;
+    bool u = (pa->b < c > d);
+    if (!u) return 52;
+    bool v = a.b < 2 > 0;
+    if (!v) return 53;
+    bool w = (pa->b > c < d);
+    if (w) return 54;
+    if (!(a.b < c > d)) return 55;
+    int e = (a.b < c > d) + 1;
+    if (e != 2) return 56;
+    // Member templates stay template-ids.
+    M m;
+    const M* pm = &m;
+    constexpr int K = 4;
+    if (m.get<5>() != 8 || (m.get<K>()) != 7) return 57;
+    if (pm->get<1>() != 4 || m.template get<2>() != 5) return 58;
+    if (m.sz<int>(1) != 5 || (pm->sz<char>(d)) != 1) return 59;
+    if (m.add<K>(d) != 4 || (m.add<1>(c)) != 3) return 60;
+    // Plain member comparisons.
+    if (!(a.b < c) || a.b > c || !(pa->b < c && d < 1)) return 61;
+    return 42;
+}

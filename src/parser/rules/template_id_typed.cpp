@@ -857,6 +857,33 @@ public:
             }
         }
 
+        // #3137 — `a.b < c > d`, `(p->n < k > m)`: after `.` / `->`
+        // the CB-138 signal above reads `<` as a template-argument
+        // list, yet [temp.names]/3 makes it one only when the member
+        // name is a template, which lookup alone can tell. An operand
+        // right after the `>` settles it without lookup: `x.f<A> d` is
+        // no expression (nothing joins the template-id to `d`) and no
+        // declaration (a class member access names no type), so the
+        // `<` and `>` are both comparisons. A type argument
+        // (`x.f<int> d`) has no comparison reading either way and
+        // keeps the template-id.
+        if (!has_unambig_type && !empty_args && after
+            && nm->kind == NodeKind::NameRef
+            && (after->kind == NodeKind::NameRef
+                || after->kind == NodeKind::QualifiedName
+                || after->kind == NodeKind::IntegerLit
+                || after->kind == NodeKind::FloatLit
+                || after->kind == NodeKind::CharLit
+                || after->kind == NodeKind::StringLit
+                || after->kind == NodeKind::BoolLit
+                || after->kind == NodeKind::NullPtrLit
+                || after->kind == NodeKind::ThisExpr)) {
+            const Node* before = i > 0 ? peek(p, i, -1) : nullptr;
+            if (is_punct(before, PunctuatorId::Dot)
+                || is_punct(before, PunctuatorId::Arrow)) {
+                return {};
+            }
+        }
         if (!literal_operator && !free_operator && member_operator.empty()
             && !has_unambig_type && !multiple_args && !empty_args
             && !unambig_trailing && !unambig_leading) {
