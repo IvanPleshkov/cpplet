@@ -4110,6 +4110,24 @@ private:
     // temporary ([class.temporary]/4), so only the `Prvalue` row of the
     // funnel may fire and every other shape declines untouched.
     IrNodePtr own_discarded_value(IrNodePtr val, const Node& src);
+    // The operand of a cast to `void` — `(void)e`, `static_cast<void>(e)`
+    // and the functional cast `void(e)`, which [expr.type.conv]/2 makes
+    // the same cast expression — is a discarded-value expression
+    // ([expr.static.cast]/6, [expr.cast]/4, [expr.context]/2), so it goes
+    // through `own_discarded_value` above:
+    //   * a class prvalue materialises a temporary destroyed at the end
+    //     of the full-expression (#1328: `static_cast<void>(L{})`, #3122:
+    //     `void(L{})`); it is kept, class-typed, under a `void` `Convert`;
+    //   * a glvalue (`to_rvalue_wraps`) is not loaded (#3121): it stays
+    //     unloaded under the `void` `Convert`, the expression statement's
+    //     shape, and the executor reads nothing (ir.h
+    //     `discarded_id_expression` / `discarded_place_expression`).
+    // Returns that `Convert` (or a Placeholder when the funnel loses the
+    // operand). Otherwise — a scalar prvalue, a class that needs no
+    // temporary — it returns null and hands `inner` back unchanged, and
+    // the caller's ordinary conversion path relabels it as `void`.
+    IrNodePtr discard_void_cast_operand(IrNodePtr& inner, const Node& operand,
+                                        const Node& cast, TypePtr void_t);
     // #1000 — the same D2 table for one ARM of a prvalue conditional
     // (`c ? a : C(9)`). [expr.cond]/4: when the arms disagree on value
     // category the conditional is a PRVALUE and a glvalue arm is

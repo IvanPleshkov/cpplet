@@ -393,6 +393,25 @@ bool Lowerer::cast_operand_proven_lvalue(const Node& e) {
     }
 }
 
+// #1328 / #3121 / #3122 — see lower_internal.h. The operand of a cast to
+// `void`, in every spelling.
+IrNodePtr Lowerer::discard_void_cast_operand(IrNodePtr& inner,
+                                             const Node& operand,
+                                             const Node& cast,
+                                             TypePtr void_t) {
+    const IrNode* given = inner.get();
+    IrNodePtr owned = own_discarded_value(std::move(inner), operand);
+    if (!owned) return placeholder(cast, "cast: operand didn't lower");
+    if (owned.get() != given || to_rvalue_wraps(*owned)) {
+        auto cv = make_node(IrKind::Convert, cast);
+        cv->type = void_t;
+        cv->children.push_back(std::move(owned));
+        return cv;
+    }
+    inner = std::move(owned);
+    return nullptr;
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
     // #2194 — stop before the legacy arrow loops, and use the normal
     // reachability-aware diagnostic funnel for eagerly created bodies.
@@ -949,51 +968,18 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             TargetTypeScope cast_target(*this, target_type);
             IrNodePtr inner = lower_expr(*n.children[1]);
-            // #1328 — a cast to `void` DISCARDS its operand
+            // #1328 / #3121 — a cast to `void` DISCARDS its operand
             // ([expr.static.cast]/6, [expr.cast]/4 → [expr.context]/2):
-            // a class prvalue operand materialises a temporary destroyed
-            // at the end of the full-expression ([class.temporary]/4),
-            // exactly as the expression statement `L{};` does. The
-            // restamp below relabelled the class value as `void`, so
-            // nothing owned it: `static_cast<void>(L{})` and
-            // `(void)make_L()` never ran `~L`. The one discarded-value
-            // entry (`own_discarded_value`, the ExprStmt's and the comma
-            // operator's) decides it. When it materialises, the
-            // class-typed temporary is kept under a `void` `Convert`, the
-            // cast-to-void shape `discarded_value_operand` (ir.h) names.
-            // When it declines — a glvalue (`(void)l;`), a trivially
-            // destructible class, a prvalue that already owns its slot —
-            // it hands back the node it was given, and the restamp below
-            // stays as it was.
+            // a class prvalue materialises a temporary destroyed at the
+            // end of the full-expression, and a glvalue is not loaded.
+            // `discard_void_cast_operand` (lower_internal.h) decides it,
+            // for this spelling and the functional `void(e)` alike. When
+            // it hands the operand back, the restamp below stays as it
+            // was.
             if (inner && inner->type && target_type
                 && target_type->kind == TypeKind::Void && n.int_value != 1) {
-                const IrNode* given = inner.get();
-                IrNodePtr owned =
-                    own_discarded_value(std::move(inner), *n.children[1]);
-                if (!owned)
-                    return placeholder(n, "cast: operand didn't lower");
-                if (owned.get() != given) {
-                    auto cv = make_node(IrKind::Convert, n);
-                    cv->type = target_type;
-                    cv->children.push_back(std::move(owned));
-                    return cv;
-                }
-                inner = std::move(owned);
-                // #3121 — a GLVALUE operand is not loaded: in a
-                // discarded-value expression the lvalue-to-rvalue
-                // conversion applies only to a volatile glvalue
-                // ([expr.context]/2; no volatile is modelled), and neither
-                // array-to-pointer nor function-to-pointer does. The
-                // `to_rvalue` below read `(void)x` / `(void)p->v` /
-                // `(void)a[1]`, which traps on an indeterminate `int`
-                // ([basic.indet]/2). The operand stays unloaded under the
-                // `void` `Convert`, the expression statement's shape; the
-                // executor evaluates its place and reads nothing
-                // (`discarded_id_expression` / `discarded_place_expression`).
-                if (to_rvalue_wraps(*inner)) {
-                    auto cv = make_node(IrKind::Convert, n);
-                    cv->type = target_type;
-                    cv->children.push_back(std::move(inner));
+                if (IrNodePtr cv = discard_void_cast_operand(
+                        inner, *n.children[1], n, target_type)) {
                     return cv;
                 }
             }

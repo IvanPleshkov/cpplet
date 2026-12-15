@@ -1,0 +1,54 @@
+// #3122 — `void(e)` is the cast expression `(void)e` ([expr.type.conv]/2),
+// so its operand is a discarded-value expression: a class prvalue
+// materialises a temporary destroyed at the end of the full-expression
+// ([class.temporary]/4), and a glvalue is not read ([expr.context]/2).
+// At the start of a statement `void(0);` / `void(L{});` cannot be a
+// declaration (the operand is no declarator), so it is an expression
+// statement ([stmt.ambig]/1).
+int d = 0;
+struct L { int v = 1; ~L() { ++d; } int get() { return v; } };
+struct P { int v; int w;
+    int m() { void(this->v); void(w + 1); return 3; } };
+
+int main() {
+    // In an expression.
+    int x = (void(L{}), 5);
+    if (x != 5) return 50;
+    if (d != 1) return 51;
+    P s; P* p = &s; int u;
+    int y = (void(p->v), void(u), void(0), 6);   // nothing read
+    if (y != 6) return 52;
+
+    // As a statement.
+    void(L{});
+    if (d != 2) return 53;
+    void(0);
+    void(p->v);
+    s.w = 1;
+    int(s.w);                   // a cast to int, read and discarded
+    if (x == 5) void(L{});
+    if (d != 3) return 54;
+    if (x != 5) void(0); else void(L{});
+    if (d != 4) return 55;
+    for (int k = 0; k < 2; ++k) void(L{});
+    if (d != 6) return 56;
+    switch (x) { case 5: void(L{}); break; default: break; }
+    if (d != 7) return 57;
+    int i = 0;
+    void(i++);
+    void(x = 7);
+    if (i != 1 || x != 7) return 58;
+    void(L{}), void(L{});
+    if (d != 9) return 59;
+    do void(L{}); while (false);
+    if (d != 10) return 60;
+    { void(L{}); }
+    if (d != 11) return 61;
+    long(1); unsigned(2); double(1.5);
+    if (s.m() != 3) return 62;
+    auto lam = [] { void(L{}); return 1; };
+    if (lam() != 1 || d != 12) return 63;
+    void(L{}.get());
+    if (d != 13) return 64;
+    return 42;
+}

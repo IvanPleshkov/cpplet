@@ -6,6 +6,56 @@ using namespace rules;
 
 namespace {
 
+// #3122 — an expression no declarator can spell. A declarator is a
+// declarator-id under `*` / `&` / `&&` / `C::*`, followed by `[…]` or
+// `(params)`, in parentheses ([dcl.decl.general]/4), so a literal, `this`,
+// a member access (`.` / `->`), a postfix or non-declarator prefix
+// operator, a binary / conditional / comma / cast / sizeof / new
+// expression, a lambda or a brace construction `L{}` is never one. A
+// name, `*p`, `&r`, `a[2]` and a call `g()` (a function declarator) may
+// be, and are refused: one-sided by construction.
+bool never_a_declarator(const Node* e) {
+    if (!e) return false;
+    switch (e->kind) {
+        case NodeKind::IntegerLit:
+        case NodeKind::FloatLit:
+        case NodeKind::StringLit:
+        case NodeKind::CharLit:
+        case NodeKind::BoolLit:
+        case NodeKind::NullPtrLit:
+        case NodeKind::ThisExpr:
+        case NodeKind::MemberAccess:
+        case NodeKind::PostfixUnaryOp:
+        case NodeKind::BinaryOp:
+        case NodeKind::TernaryExpr:
+        case NodeKind::CommaExpr:
+        case NodeKind::CastExpr:
+        case NodeKind::SizeofExpr:
+        case NodeKind::SizeofType:
+        case NodeKind::NewExpr:
+        case NodeKind::LambdaExpr:
+            return true;
+        case NodeKind::UnaryOp:
+            return e->punct_id != PunctuatorId::Star
+                && e->punct_id != PunctuatorId::Amp
+                && e->punct_id != PunctuatorId::LogicalAnd;
+        case NodeKind::CallExpr:
+            if (e->children.size() >= 2 && e->children[1]
+                && e->children[1]->kind == NodeKind::InitList) {
+                return true;
+            }
+            [[fallthrough]];
+        // `D(params)`, `D[n]` and `(D)` are declarators only when `D` is
+        // one: `L{}.get()`, `p->a[1]` and `(p->v)` are not.
+        case NodeKind::SubscriptExpr:
+        case NodeKind::ParenExpr:
+            return !e->children.empty()
+                && never_a_declarator(e->children[0].get());
+        default:
+            return false;
+    }
+}
+
 // `BuiltinType (args)` in expression position → `CallExpr(BuiltinType,
 // ArgList)`. The C++ functional-cast / value-init shape: `int(7)`,
 // `unsigned long()`, `bool(x)`, … all parse as the type followed by
@@ -378,6 +428,40 @@ public:
                     }
                 }
                 if (!statement_after) ok_context = true;
+            }
+            // #3122 — the START of a statement: [stmt.ambig]/1 makes
+            // `T(e);` a declaration only when it CAN be one, i.e. when
+            // `e` can be read as a declarator. `void(0);`,
+            // `void(L{});`, `int(p->v);` cannot, so each is an
+            // expression statement whose expression is the functional
+            // cast ([expr.type.conv]/2). Left unfolded, the type keyword
+            // stayed a loose statement (`unsupported statement kind:
+            // BuiltinType`). The operand must be PROVEN no declarator
+            // (`never_a_declarator`): `int(x);`, `void(*p);`,
+            // `void(g());` stay the declarations they are.
+            // The substatement of a still-loose `if (c)` / `while (c)` /
+            // `for (…)` / `switch (c)` starts one too.
+            auto after_control_header = [&]() {
+                if (!left || (left->kind != NodeKind::ParenExpr
+                              && left->kind != NodeKind::ParenGroup)) {
+                    return false;
+                }
+                const Node* kw = peek(p, i, -2);
+                if (is_kw(kw, KeywordId::Constexpr)) kw = peek(p, i, -3);
+                return is_kw(kw, KeywordId::If) || is_kw(kw, KeywordId::While)
+                    || is_kw(kw, KeywordId::For)
+                    || is_kw(kw, KeywordId::Switch);
+            };
+            if (!ok_context && pk == NodeKind::Block && !is_decltype
+                && tail_is_paren_expr && tail->children.size() == 1
+                && never_a_declarator(tail->children[0].get())
+                && (!left || is_punct(left, PunctuatorId::Semicolon)
+                    || left->kind == NodeKind::Block
+                    || is_substatement(left)
+                    || is_kw(left, KeywordId::Else)
+                    || is_kw(left, KeywordId::Do)
+                    || after_control_header())) {
+                ok_context = true;
             }
         }
         if (!ok_context) return {};

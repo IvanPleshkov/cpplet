@@ -4581,8 +4581,22 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 return z;
             }
             if (args.children.size() == 1 && args.children[0]) {
-                IrNodePtr inner =
-                    to_rvalue(lower_expr(*args.children[0]));
+                IrNodePtr inner = lower_expr(*args.children[0]);
+                // #3122 — `void(e)` IS the cast expression `(void)e`
+                // ([expr.type.conv]/2), so its operand is discarded the
+                // same way: `void(L{})` destroys the temporary, and
+                // `void(p->v)` reads nothing. Only the parenthesised
+                // spelling: `void{e}` is ill-formed ([expr.type.conv]/2
+                // allows only an empty braced list for `void`).
+                if (inner && inner->type && target_type
+                    && target_type->kind == TypeKind::Void
+                    && args.kind == NodeKind::ArgList) {
+                    if (IrNodePtr cv = discard_void_cast_operand(
+                            inner, *args.children[0], n, target_type)) {
+                        return cv;
+                    }
+                }
+                inner = to_rvalue(std::move(inner));
                 if (!inner) {
                     return placeholder(n,
                         "functional-cast operand didn't lower");
