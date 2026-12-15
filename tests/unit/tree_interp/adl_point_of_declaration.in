@@ -47,7 +47,49 @@ struct H { friend int f(H) { return 9; } };
 int f(...) { return 1; }
 int usef() { return f(F::H{}); }
 
+// A complete-class context ([class.mem.general]/7) — a member function
+// body, a default argument, a default member initializer, a member of a
+// nested class, a lambda in a member — sees a hidden friend declared
+// LATER in the class (ADL finds friends of an associated class). A
+// namespace function declared after the class is still not visible.
+namespace CC {
+int f(...) { return 50; }
+struct Y { int v = 0; };
+struct X;
+int gx(const X&, long) { return 12; }
+struct X {
+    int m() { return f(*this); }
+    int d(int v = f(X{})) { return v; }
+    struct In { int n() { return f(X{}); } };
+    int l() { return [this] { return f(*this); }(); }
+    int g2() const { return gx(*this, 1); }
+    friend int f(const X&) { return 10; }
+};
+int gx(const X&, int) { return 13; }    // after the class: not visible
+struct Z {
+    Y y{};
+    int w = f(y, *this);
+    friend int f(const Y&, const Z&) { return 11; }
+};
+}
+int fg(...) { return 50; }
+struct XG {
+    int m();
+    int k() { return fg(*this, 0); }
+    friend int fg(const XG&, int) { return 14; }
+};
+int XG::m() { return fg(*this, 0); }
+
 int main() {
+    CC::X cx;
+    if (cx.m() != 10) return 58;
+    if (cx.d() != 10) return 59;
+    if (CC::Z{}.w != 11) return 60;
+    if (CC::X::In{}.n() != 10) return 61;
+    if (cx.l() != 10) return 62;
+    if (cx.g2() != 12) return 63;
+    XG xg;
+    if (xg.k() != 14 || xg.m() != 14) return 64;
     if (N::use() != 2) return 50;
     if (N::use2() != 1) return 51;
     if (N::use3() != 4) return 52;

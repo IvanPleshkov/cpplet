@@ -12888,9 +12888,45 @@ bool collect_call_candidates(SymbolTable& st, const Node& callee,
             && g_instance_body_depth == 0 && g_template_body_depth == 0
             && !scope_inside_template(scope)
             && !scope_inside_template(lookup_name->ordinary_lookup_scope)) {
+            // In a complete-class context — a member function body, a
+            // default argument, a default member initializer, a member of
+            // a nested class ([class.mem.general]/7) — a hidden friend
+            // declared LATER in the class is visible to ADL
+            // ([basic.lookup.argdep]/4: friends of an associated class),
+            // so the cutoff is the END of the outermost enclosing class,
+            // never earlier than the call. A namespace function declared
+            // after the class still comes after it. A closure class is no
+            // such context; its lambda's enclosing scopes are followed.
+            const Node* outer_class = nullptr;
+            for (const Scope* s = scope; s;
+                 s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+                if (s->kind == ScopeKind::Class && !s->lambda_enclosing
+                    && s->ast_node
+                    && s->ast_node->kind == NodeKind::ClassDecl) {
+                    outer_class = s->ast_node;
+                }
+            }
+            Node cutoff;
+            cutoff.tu_order = callee.tu_order;
+            // The last node of a pre-order-numbered subtree is its
+            // rightmost-deepest one; the max along that path tolerates a
+            // node added after the numbering.
+            for (const Node* n = outer_class; n;) {
+                if (n->tu_order >= cutoff.tu_order) {
+                    cutoff.tu_order = n->tu_order + 1;
+                }
+                const Node* next = nullptr;
+                for (std::size_t k = n->children.size(); k > 0; --k) {
+                    if (n->children[k - 1]) {
+                        next = n->children[k - 1].get();
+                        break;
+                    }
+                }
+                n = next;
+            }
             std::vector<const Declaration*> at_call =
                 dedupe_by_ast_node(function_decls_of(res), adl);
-            drop_declarations_after(at_call, callee);
+            drop_declarations_after(at_call, cutoff);
             std::unordered_set<const Node*> kept;
             for (const Declaration* d : at_call) {
                 if (d && d->ast_node) kept.insert(d->ast_node);
