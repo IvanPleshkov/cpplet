@@ -3506,6 +3506,18 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
         operand->type = operand_t->pointee;
         return operand;
     }
+    // #3131 — `**fp`, `***fp`: the operand is already a function
+    // designator (the arm above, or a function name), which converts to
+    // its pointer ([conv.func]) and dereferences back to the same
+    // function ([expr.unary.op]/1). Its carrier IS that pointer value,
+    // so another `*` changes nothing; a generic Deref read through the
+    // function's address as if it were an object.
+    if (op == UnOp::Deref && operand_t
+        && operand_t->kind == TypeKind::Function) {
+        operand = to_rvalue(std::move(operand));
+        operand->type = operand_t;
+        return operand;
+    }
     if ((op == UnOp::Neg || op == UnOp::BitNot) && operand_t
         && promoted_int_type(module_->types, module_->target.info, operand_t)
                != operand_t) {

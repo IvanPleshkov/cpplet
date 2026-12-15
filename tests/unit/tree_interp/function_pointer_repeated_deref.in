@@ -1,0 +1,37 @@
+// #3131 — every `*` applied to a function pointer or a function yields
+// the function ([expr.unary.op]/1), which converts back to its pointer
+// ([conv.func]), so `***fp` is `fp`'s function however many stars are
+// written: a call through it and its value both work. The third `*`
+// used to read through the function's address and trap. (A call with
+// ARGUMENTS through three stars, `(***tp)(21)`, does not parse yet:
+// run/local/3131_parse_residue.cpp.)
+
+int hits = 0;
+void fn() { ++hits; }
+int twice(int x) { return 2 * x; }
+int apply(int (*f)(int), int v) { return f(v); }
+
+int main() {
+    void (*fp)() = fn;
+    (***fp)();
+    fp = ***fp;
+    if (hits != 1 || fp != fn) return 50;
+
+    (****fp)();
+    (*fp)();
+    (**fp)();
+    if (hits != 4) return 51;
+
+    // through a function name and a function reference
+    (***fn)();
+    void (&fr)() = fn;
+    (***fr)();
+    if (hits != 6) return 52;
+
+    int (*tp)(int) = twice;
+    if (apply(***tp, 4) != 8 || apply(**twice, 5) != 10) return 54;
+    if (&***tp != tp || &**twice != tp) return 55;
+    int (*tq)(int) = ***tp;
+    if (tq != twice || tq(3) != 6) return 56;
+    return 42;
+}
