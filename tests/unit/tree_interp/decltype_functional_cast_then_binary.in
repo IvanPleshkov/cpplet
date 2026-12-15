@@ -1,0 +1,24 @@
+// #3075 — `decltype(a)(b)` is an explicit type conversion in
+// functional notation ([expr.type.conv]/1; a decltype-specifier is a
+// simple-type-specifier, [dcl.type.simple]/1), so `decltype(a)(b) * 2`
+// is a multiplication. `(b) * 2` behind the still-unfolded
+// `decltype (a)` was read as a C-style cast of `*2` and the
+// declaration was lost. Guards: a decltype pointer / reference
+// declarator, and `decltype(a)(b)` followed by `+`, `-`, `&&`.
+int main() {
+  int a = 1, b = 21;
+  double d = 0.0;
+  int c = decltype(a)(b) * 2;
+  if (c != 42) return 50;
+  int e = decltype(a)(b) & 5;
+  double h = decltype(d)(b) * 0.5;
+  if (e != 5 || h != 10.5) return 51;
+  int f = decltype(a)(b) + 1, g = decltype(a)(b) - 1;
+  if (f != 22 || g != 20) return 52;
+  bool t = decltype(a)(b) && true;
+  if (!t) return 53;
+  decltype(a)* p = &a;
+  decltype(a)& r = b;
+  if (*p != 1 || r != 21) return 54;
+  return 42;
+}

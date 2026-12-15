@@ -6,6 +6,42 @@ using namespace rules;
 
 namespace {
 
+// #3051 — is the Block at alive offset -1 from `i` the body of a
+// still-raw lambda-expression (`[](int x) { … }`, `[] { … }`,
+// `[](int x) consteval -> int { … }`)? `lambda-expr` ranks below this
+// rule, so an immediately-invoked lambda reaches us as
+// `BracketGroup [ParenGroup] [specifiers] Block (k) * 2`. Walk left
+// over the lambda-declarator's parts to the capture list; an
+// attribute `[[…]]` is not one, and anything else (a statement
+// keyword, `;`, a declarator name's own `;`) ends the walk.
+bool block_closes_raw_lambda(const Node& p, std::size_t i) {
+    for (long off = -2; off > -16; --off) {
+        const Node* n = peek(p, i, off);
+        if (!n) return false;
+        if (n->kind == NodeKind::BracketGroup) {
+            return !(n->children.size() == 1 && n->children[0]
+                     && n->children[0]->kind == NodeKind::BracketGroup);
+        }
+        const bool part =
+            n->kind == NodeKind::ParenGroup
+            || n->kind == NodeKind::AttributeList
+            || is_type_kind(n->kind)
+            || is_punct(n, PunctuatorId::Arrow)
+            || is_punct(n, PunctuatorId::Less)
+            || is_punct(n, PunctuatorId::Greater)
+            || is_punct(n, PunctuatorId::Comma)
+            || is_kw(n, KeywordId::Mutable)
+            || is_kw(n, KeywordId::Constexpr)
+            || is_kw(n, KeywordId::Consteval)
+            || is_kw(n, KeywordId::Static)
+            || is_kw(n, KeywordId::Noexcept)
+            || is_kw(n, KeywordId::Class)
+            || is_kw(n, KeywordId::Typename);
+        if (!part) return false;
+    }
+    return false;
+}
+
 // The spellings a typedef-name cast type can take. The `*` / `&` arms
 // and SIGN arms share the same lookup-compatible spelling gate, because
 // `(char_traits<char16_t>::int_type)-1` — std/string:191's `eof()` —
@@ -319,14 +355,52 @@ public:
         // statement unfolded — the trailing-`*` half of #701, where a
         // cast whose LEFT context the functional-cast gate already
         // accepts still died on what followed it.
-        // (The `decltype(a)(y) * 10` spelling is NOT covered: at the
-        // time this rule runs the decltype is still `TokenKw` +
-        // `ParenGroup`, so our look-behind sees a ParenGroup, not a
-        // type. That is a rule-ordering gap of its own.)
+        // (The `decltype(a)(y) * 10` spelling reaches us with the
+        // decltype still `TokenKw` + `ParenGroup`, so our look-behind
+        // sees a ParenGroup, not a type: the raw-callee check below
+        // covers it, #3075.)
         if (i > 0) {
             const Node* before = peek(p, i, -1);
             if (before && is_type_kind(before->kind)) {
                 return {};
+            }
+            // #3051 / #3052 — the same after any other postfix-expression:
+            // `E (args)` is a call ([expr.call]/1), never a cast's
+            // parens. `mo.f(q) & mo.f(q)` (member-access folds ahead of
+            // us), `g(1)(q) * 2`, `a[0](q) * 2`, and an immediately-
+            // invoked lambda, folded or still raw: `[](int x) { … }(k) * 2`.
+            if (before
+                && (before->kind == NodeKind::MemberAccess
+                    || before->kind == NodeKind::CallExpr
+                    || before->kind == NodeKind::SubscriptExpr
+                    || before->kind == NodeKind::LambdaExpr)) {
+                return {};
+            }
+            if (before && before->kind == NodeKind::Block
+                && block_closes_raw_lambda(p, i)) {
+                return {};
+            }
+            // ... and a still-raw call or subscript of a name (its
+            // argument group possibly lifted to a ParenExpr already):
+            // `mk()(q) * 3`, `id(v)(q) * 3`, `arr[0](q) & 3`.
+            if (before
+                && (before->kind == NodeKind::ParenGroup
+                    || before->kind == NodeKind::ParenExpr
+                    || before->kind == NodeKind::BracketGroup)) {
+                const Node* callee = peek(p, i, -2);
+                if (callee
+                    && (callee->kind == NodeKind::NameRef
+                        || callee->kind == NodeKind::QualifiedName
+                        || callee->kind == NodeKind::TemplateId)) {
+                    return {};
+                }
+                // #3075 — `decltype(a)(b) * 2`: a decltype-specifier is a
+                // simple-type-specifier, so `(b)` is a functional cast's
+                // argument list ([expr.type.conv]/1).
+                if (before->kind != NodeKind::BracketGroup
+                    && is_kw(callee, KeywordId::Decltype)) {
+                    return {};
+                }
             }
             // #1985 — after `decltype` / `noexcept` / `sizeof` /
             // `alignof` / `typeid` / `alignas` the parens are that

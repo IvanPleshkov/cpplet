@@ -1,0 +1,45 @@
+// #3051 / #3052 — after a postfix-expression, `(args)` is a call
+// ([expr.call]/1), so `[](int x) { return x; }(k) * 2` and
+// `mo.f(q) & mo.f(q)` are binary expressions ([expr.mul],
+// [expr.bit.and]); the parenthesised NAME argument was read as a
+// C-style cast's parens (`(k) * 2` as a cast of `*2`) and the
+// declaration was lost. Immediately-invoked lambdas (plain, class-type
+// parameter, consteval, no parameter list), member calls, a call of a
+// call's result (with and without arguments), a call through an
+// array element. Guards: genuine casts `(T) * p` in an initializer and
+// `(void) * p;` as a statement right after a block.
+constexpr int k = 7;
+struct S { int v = 1; };
+struct M { int k = 1; int f(int x) { return x; } };
+int id(int x) { return x; }
+auto mk() { return &id; }
+auto mk2(int) { return &id; }
+using T = int;
+
+int main() {
+  int b = [](int x) { return x; }(k) * 2;
+  int d = [](int x) { return x * 2; }(k) & 6;
+  if (b != 14 || d != 6) return 50;
+  S s;
+  int r = [](S x) { return x.v; }(s) * 5;
+  int c = [](int x) consteval { return x; }(k) * 2;
+  int n = [] { return 3; }() * 2;
+  if (r != 5 || c != 14 || n != 6) return 51;
+  int q = 7; M mo;
+  int t = mo.f(q) & mo.f(q);
+  int u = mo.f(q) * mo.k;
+  if (t != 7 || u != 7) return 52;
+  int v0 = 0;
+  int w = mk()(q) * 3;
+  int (*arr[1])(int) = {id};
+  int z = arr[0](q) & 3;
+  int y = mk2(v0)(q) * 2;
+  if (w != 21 || z != 3 || y != 14) return 53;
+  int v = 6;
+  int* p = &v;
+  int e = (T) * p * 2;
+  if (v) { v = 7; } (void) * p;
+  int g = (T) * p;
+  if (e != 12 || g != 7) return 54;
+  return 42;
+}
