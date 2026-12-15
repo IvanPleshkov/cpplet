@@ -1,0 +1,94 @@
+// A by-reference capture inside a lambda refers to what the name denotes
+// there: an enclosing lambda's BY-COPY capture is a member of that closure,
+// read through its call operator's `this` — const unless that lambda is
+// `mutable` ([expr.prim.lambda.capture]/11, [expr.prim.lambda.closure]/6).
+// The same for an init-capture naming a data member through a `[this]` /
+// `[*this]` lambda of a const member function, and in instances of a
+// class template / member function template (wave d13 residues: all bound
+// `int&` and called `g(int&)`).
+int g(int&) { return 1; }
+int g(const int&) { return 2; }
+
+// What a lambda cannot capture is named directly even under `[=]`: a
+// `static` / `thread_local` / block-scope `extern` local, a namespace-scope
+// variable and a static data member stay non-const; a data member is read
+// through `this`, const only in a const member function.
+int gv = 0;
+namespace ns { int nv = 0; }
+struct SM {
+  static int sm;
+  int m = 0;
+  int nonconst() { return [=] { return [&] { return g(m); }(); }(); }
+  int isconst() const { return [=] { return [&] { return g(m); }(); }(); }
+};
+int SM::sm = 0;
+
+struct C {
+  int m = 3;
+  mutable int mm = 4;
+  int cf_in_lambda() const { return [this] { return [&b = m] { return g(b); }(); }(); }
+  int cf_in_mut_lambda() const { return [this]() mutable { return [&b = m] { return g(b); }(); }(); }
+  int nf_in_lambda() { return [this] { return [&b = m] { return g(b); }(); }(); }
+  int nf_in_lambda_cpy() { return [=] { return [&b = m] { return g(b); }(); }(); }
+  int cf_in_lambda_cpy() const { return [=] { return [&b = m] { return g(b); }(); }(); }
+  int cf_in_lambda_ref() const { return [&] { return [&b = m] { return g(b); }(); }(); }
+  int nf_star_this() { return [*this] { return [&b = m] { return g(b); }(); }(); }
+  int nf_star_this_mut() { return [*this]() mutable { return [&b = m] { return g(b); }(); }(); }
+  int cf_star_this_mut() const { return [*this]() mutable { return [&b = m] { return g(b); }(); }(); }
+  int cf_mutable_member() const { return [this] { return [&b = mm] { return g(b); }(); }(); }
+  int cf_two_levels() const { return [this] { return [this] { return [&b = m] { return g(b); }(); }(); }(); }
+  template<class U> int tm(U) const { return [&b = m] { return g(b); }(); }
+  template<class U> int tn(U) { return [&b = m] { return g(b); }(); }
+};
+
+template<class T> struct TC {
+  T m{};
+  int cf() const { return [&b = m] { return g(b); }(); }
+  int nf() { return [&b = m] { return g(b); }(); }
+};
+
+int main() {
+  int e = 41;
+  if ([e] { return [&] { return g(e); }(); }() != 2) return 50;
+  if ([a = e] { return [&] { return g(a); }(); }() != 2) return 51;
+  if ([e]() mutable { return [&] { return g(e); }(); }() != 1) return 52;
+  if ([&e] { return [&] { return g(e); }(); }() != 1) return 53;
+  if ([=] { return [&] { return g(e); }(); }() != 2) return 54;
+  if ([e] { return [&e] { return g(e); }(); }() != 2) return 55;
+  if ([e] { return [e] { return g(e); }(); }() != 2) return 56;
+  if ([e] { return [e]() mutable { return g(e); }(); }() != 1) return 57;
+  if ([&] { return [e] { return [&] { return g(e); }(); }(); }() != 2) return 58;
+  if ([e] { return [&] { return [&] { return g(e); }(); }(); }() != 2) return 59;
+  if ([=]() mutable { return [&] { return g(e); }(); }() != 1) return 60;
+  if ([=] { return [&e] { return g(e); }(); }() != 2) return 61;
+  C c;
+  if (c.cf_in_lambda() != 2) return 62;
+  if (c.cf_in_mut_lambda() != 2) return 63;
+  if (c.nf_in_lambda() != 1) return 64;
+  if (c.nf_in_lambda_cpy() != 1) return 65;
+  if (c.cf_in_lambda_cpy() != 2) return 66;
+  if (c.cf_in_lambda_ref() != 2) return 67;
+  if (c.nf_star_this() != 2) return 68;
+  if (c.nf_star_this_mut() != 1) return 69;
+  if (c.cf_star_this_mut() != 2) return 70;
+  if (c.cf_mutable_member() != 1) return 71;
+  if (c.cf_two_levels() != 2) return 72;
+  const C& cc = c;
+  if (cc.tm(0) != 2) return 73;
+  if (c.tn(0) != 1) return 74;
+  TC<int> t;
+  if (t.cf() != 2) return 75;
+  if (t.nf() != 1) return 76;
+  static int se = 0;
+  thread_local int te = 0;
+  extern int gv;
+  if ([=] { return [&] { return g(se); }(); }() != 1) return 77;
+  if ([=] { return [&] { return g(te); }(); }() != 1) return 78;
+  if ([=] { return [&] { return g(gv); }(); }() != 1) return 79;
+  if ([=] { return [&] { return g(ns::nv); }(); }() != 1) return 80;
+  if ([=] { return [&] { return g(SM::sm); }(); }() != 1) return 81;
+  SM sm;
+  if (sm.nonconst() != 1) return 82;
+  if (sm.isconst() != 2) return 83;
+  return 42;
+}

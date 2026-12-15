@@ -8432,6 +8432,23 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
                 NodePtr referent = std::move(t->children[0]);
                 t = std::move(referent);
+            } else if (t && !type_contains_auto_anchor(*t)
+                       && !(t->kind == NodeKind::QualifiedType
+                            && t->keyword_id == KeywordId::Const)
+                       && names_member_of_const_object(
+                              *e.init, class_scope->lambda_enclosing, root)) {
+                // Wave d13 residue — as `sync_for_lambda` deduces the
+                // primary closure's field: a member read through a
+                // `const` implicit object is a `const` lvalue
+                // (`[&b = m]` in a `const` member function of a class
+                // template, or in a `const` member function template).
+                auto q = std::make_unique<Node>();
+                q->kind = NodeKind::QualifiedType;
+                q->keyword_id = KeywordId::Const;
+                q->start_loc = t->start_loc;
+                q->end_loc = t->end_loc;
+                q->children.push_back(std::move(t));
+                t = std::move(q);
             }
             if (t && type_contains_auto_anchor(*t)) t.reset();
             if (t && e.by_ref) {

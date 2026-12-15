@@ -1691,6 +1691,118 @@ void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
     align_captures_to_fields(le, classbody);
 }
 
+// Wave d13 residue — a by-REFERENCE capture of `name` (`[&e]`, or `e`
+// through `[&]`) of a lambda written at `enclosing` refers to a `const`
+// object when `name` there denotes the by-copy capture of an enclosing
+// lambda whose `operator()` is const (not `mutable`): an id-expression
+// naming a by-copy capture is the closure's member, read through the
+// call operator's `this` ([expr.prim.lambda.capture]/11,
+// [expr.prim.lambda.closure]/6), so `[e] { [&] { g(e); } }` calls
+// `g(const int&)`. The walk goes out from `enclosing` to the scope
+// declaring `outer_d`: the nearest lambda capturing `name` BY COPY
+// (explicitly or by `[=]`) decides by its operator's `const`, one
+// capturing it by reference hands the question outward. Reaching a
+// real function first, `name` is the variable itself — unless it is a
+// non-reference field of a closure, which is how the copy of a nested
+// LambdaExpr inside an enclosing closure's hoisted `operator()` sees
+// the enclosing by-copy capture: then that function's `const` decides.
+// An init-capture's own declaration carries its const already
+// (`sync_for_lambda`), so the walk stops at the scope declaring it.
+bool by_ref_capture_names_const_copy(std::string_view name,
+                                     const Declaration* outer_d,
+                                     const Scope* enclosing, Node& root) {
+    // Only what a lambda can capture is ever a by-copy capture: a
+    // variable of automatic storage duration ([expr.prim.lambda.capture]/7
+    // — a local, a parameter, a structured binding), or the closure field
+    // a hoisted `operator()` sees (the real-function arm below). A
+    // `static` / `thread_local` / block-scope `extern` local, a
+    // namespace-scope variable and a class member are named directly
+    // even under `[=]`, so `[=] { [&] { g(se); } }` with a `static int
+    // se` calls `g(int&)`.
+    if (!outer_d || outer_d->kind != DeclKind::Variable
+        || !outer_d->owning_scope) {
+        return false;
+    }
+    const Scope* os = outer_d->owning_scope;
+    const bool automatic = (os->kind == ScopeKind::Function
+                            || os->kind == ScopeKind::Block)
+        && !outer_d->is_static_local;
+    const bool closure_field = os->kind == ScopeKind::Class
+        && os->ast_node && is_closure_class_decl(*os->ast_node)
+        && !outer_d->is_static_member;
+    if (!automatic && !closure_field) return false;
+    const Scope* stop = os;
+    for (const Scope* s = enclosing; s && s != stop; s = s->parent) {
+        if (s->kind != ScopeKind::Function) continue;
+        const Node* fn = s->ast_node;
+        if (fn && fn->kind == NodeKind::LambdaExpr && !fn->text.empty()
+            && !fn->children.empty() && fn->children[0]
+            && fn->children[0]->kind == NodeKind::CaptureList) {
+            const Node& caps = *fn->children[0];
+            int how = 0;  // 1: by copy, 2: by reference
+            for (const auto& c : caps.children) {
+                if (!c || c->kind != NodeKind::Capture
+                    || c->keyword_id == KeywordId::This
+                    || c->children.empty() || !c->children[0]
+                    || c->children[0]->kind != NodeKind::NameRef
+                    || c->children[0]->text != name) {
+                    continue;
+                }
+                how = c->is_pack ? 2 : 1;
+                break;
+            }
+            if (how == 0) {
+                how = caps.punct_id == PunctuatorId::Assign ? 1
+                    : caps.punct_id == PunctuatorId::Amp ? 2 : 0;
+            }
+            if (how != 1) continue;
+            Node* closure = find_closure_class(root, fn->text);
+            if (!closure || closure->children.size() < 2
+                || !closure->children[1]
+                || closure->children[1]->kind != NodeKind::ClassBody) {
+                return false;
+            }
+            const Node* op = find_operator_def(*closure->children[1]);
+            return op && op->keyword_id == KeywordId::Const;
+        }
+        // A real function: `name` is a closure's by-copy field only in
+        // a hoisted `operator()`, whose `const` then decides.
+        if (!fn || fn->kind != NodeKind::FuncDef || !outer_d
+            || outer_d->kind != DeclKind::Variable
+            || outer_d->is_static_member || outer_d->is_mutable_member
+            || !outer_d->owning_scope
+            || outer_d->owning_scope->kind != ScopeKind::Class
+            || !outer_d->owning_scope->ast_node
+            || !is_closure_class_decl(*outer_d->owning_scope->ast_node)) {
+            return false;
+        }
+        const Node* field = outer_d->ast_node;
+        if (!field || field->kind != NodeKind::VarDecl
+            || field->children.empty() || !field->children[0]
+            || field->children[0]->kind == NodeKind::ReferenceType) {
+            return false;
+        }
+        return fn->keyword_id == KeywordId::Const;
+    }
+    return false;
+}
+
+// A copy of `t` const-qualified at the top (`t` itself when it already
+// is), kept alive in `own`.
+const Node* const_qualified_copy(const Node* t, NodePtr& own) {
+    if (!t || (t->kind == NodeKind::QualifiedType
+               && t->keyword_id == KeywordId::Const)) {
+        return t;
+    }
+    own = std::make_unique<Node>();
+    own->kind = NodeKind::QualifiedType;
+    own->keyword_id = KeywordId::Const;
+    own->start_loc = t->start_loc;
+    own->end_loc = t->end_loc;
+    own->children.push_back(deep_copy(*t));
+    return own.get();
+}
+
 // Name of the closure field `lower_lambdas` synthesises for `cap`, or
 // an empty view when the capture gets no field (a pack expansion, or
 // any other non-NameRef name child).
@@ -1828,6 +1940,14 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             qualify_constexpr_object(constexpr_t, *outer_d, st, enclosing,
                                      nullptr);
             outer_t = constexpr_t.get();
+        }
+        NodePtr const_copy_t;
+        if (field.children[0]
+            && field.children[0]->kind == NodeKind::ReferenceType
+            && !is_auto_builtin(*outer_t)
+            && by_ref_capture_names_const_copy(cap_name.text, outer_d,
+                                               enclosing, root)) {
+            outer_t = const_qualified_copy(outer_t, const_copy_t);
         }
         Node& field_type = *field.children[0];
         if (is_auto_builtin(field_type)) {
@@ -2126,6 +2246,8 @@ NodePtr const_qualified(NodePtr t) {
     return q;
 }
 
+}  // namespace
+
 // #3088 r2 — the init-capture initializer `init` (evaluated in
 // `enclosing`) names a non-static, non-`mutable` data member through the
 // implicit object of a `const` member function — a non-mutable closure's
@@ -2135,7 +2257,16 @@ NodePtr const_qualified(NodePtr t) {
 // `g(const int&)`. Only the FIRST enclosing function scope decides (a
 // lambda's own scope — a LambdaExpr — answers no: its members are read
 // through a capture).
-bool names_member_of_const_object(const Node& init, const Scope* enclosing) {
+//
+// Wave d13 residue — a LAMBDA between the two reads the member through
+// its own `this` capture: `[this]` (or `[=]` / `[&]`) copies the
+// enclosing function's pointer, so the search goes on outward
+// (`[this] { [&b = m] … }` in a `const` member function binds
+// `const int&`); `[*this]` copies the object, which is const when that
+// lambda's `operator()` is (else its type, a copy of `*this`, keeps the
+// enclosing function's cv — the search goes on).
+bool names_member_of_const_object(const Node& init, const Scope* enclosing,
+                                  Node& root) {
     const Node* e = &init;
     while (e->kind == NodeKind::ParenExpr && !e->children.empty()
            && e->children[0]) {
@@ -2150,11 +2281,31 @@ bool names_member_of_const_object(const Node& init, const Scope* enclosing) {
     }
     for (const Scope* s = enclosing; s; s = s->parent) {
         if (s->kind != ScopeKind::Function) continue;
-        return s->ast_node && s->ast_node->kind == NodeKind::FuncDef
-            && s->ast_node->keyword_id == KeywordId::Const;
+        const Node* fn = s->ast_node;
+        if (fn && fn->kind == NodeKind::LambdaExpr && !fn->children.empty()
+            && fn->children[0]
+            && fn->children[0]->kind == NodeKind::CaptureList) {
+            for (const auto& c : fn->children[0]->children) {
+                if (!c || c->keyword_id != KeywordId::This || !c->is_pack)
+                    continue;
+                Node* closure = fn->text.empty()
+                    ? nullptr : find_closure_class(root, fn->text);
+                if (!closure || closure->children.size() < 2
+                    || !closure->children[1]
+                    || closure->children[1]->kind != NodeKind::ClassBody)
+                    return false;
+                const Node* op = find_operator_def(*closure->children[1]);
+                if (op && op->keyword_id == KeywordId::Const) return true;
+            }
+            continue;
+        }
+        return fn && fn->kind == NodeKind::FuncDef
+            && fn->keyword_id == KeywordId::Const;
     }
     return false;
 }
+
+namespace {
 
 void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
                        SymbolTable& st) {
@@ -2209,7 +2360,7 @@ void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
                 hoist_child(inferred, 0);
             } else if (!spells_auto(*inferred)
                        && names_member_of_const_object(*cap.children[1],
-                                                       enclosing)) {
+                                                       enclosing, root)) {
                 // #3088 r2 — a member read through a const `this`
                 // (a reference member is not: the branch above).
                 inferred = const_qualified(std::move(inferred));
@@ -2412,6 +2563,14 @@ int resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
             qualify_constexpr_object(constexpr_t, *outer_d, st, enclosing,
                                      nullptr);
             outer_t = constexpr_t.get();
+        }
+        // Wave d13 residue — as in `bind_capture_types`: a by-reference
+        // capture of an enclosing const lambda's by-copy capture.
+        NodePtr const_copy_t;
+        if (field.children[0]->kind == NodeKind::ReferenceType
+            && by_ref_capture_names_const_copy(cap_name.text, outer_d,
+                                               enclosing, root)) {
+            outer_t = const_qualified_copy(outer_t, const_copy_t);
         }
         // A by-REFERENCE capture wears a `ReferenceType` the peeled
         // outer type no longer has: that node is the CAPTURE's, not

@@ -26,6 +26,15 @@ struct Declaration;
 // handle from the initializer.
 void bind_capture_types(SymbolTable& st, Node& root);
 
+// #3088 r2 / wave d13 residue — the init-capture initializer `init`
+// (written at `enclosing`) names a non-static, non-`mutable`,
+// non-reference data member through a `const` implicit object: the
+// first enclosing member function is `const`, or a lambda between them
+// copies `*this` into a `const` call operator. `root` is the tree the
+// closure classes are hoisted into.
+bool names_member_of_const_object(const Node& init, const Scope* enclosing,
+                                  Node& root);
+
 // True for a hoisted closure ClassDecl (`__lambda_N` from
 // `lower_lambdas`, `__lambda_N_M` from the per-instance synthesis).
 bool is_closure_class_decl(const Node& cls);
