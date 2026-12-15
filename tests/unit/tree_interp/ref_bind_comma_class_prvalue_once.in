@@ -1,0 +1,49 @@
+// A reference bound to a built-in comma whose right operand is a class
+// prvalue binds THAT temporary ([expr.comma]/1: the result is the right
+// operand's prvalue; [class.temporary]/2 one object): it is built once and
+// destroyed once. The binding copied it into a second temporary and both
+// were destroyed (wave d13: `~S` ran twice for `const S& r = (S(2), S(3));`).
+int destroyed[32];
+int built = 0;
+struct S {
+  int id;
+  S(int i) : id(i) { ++built; }
+  S(const S& o) : id(o.id) { ++built; }
+  ~S() { ++destroyed[id]; }
+};
+int take(const S& s) { return s.id; }
+
+int main() {
+  int x = 0;
+  {
+    const S& r = (S(2), S(3));
+    if (r.id != 3 || destroyed[3] != 0) return 50;
+  }
+  if (destroyed[3] != 1 || destroyed[2] != 1) return 51;
+  {
+    const S& r = x ? S(7) : (S(8), S(10));
+    if (r.id != 10 || destroyed[10] != 0) return 52;
+  }
+  if (destroyed[10] != 1 || destroyed[7] != 0 || destroyed[8] != 1) return 53;
+  {
+    auto&& r = (S(4), S(5));
+    if (r.id != 5) return 54;
+  }
+  if (destroyed[5] != 1) return 55;
+  {
+    S&& r = (S(11), S(12));
+    r.id = 13;                         // writes the bound temporary
+  }
+  if (destroyed[12] != 0 || destroyed[13] != 1) return 56;
+  int t = take((S(1), S(6)));
+  if (t != 6 || destroyed[6] != 1) return 57;
+  {
+    const S& r = x ? (S(14), S(15)) : (S(16), S(17));
+    if (r.id != 17) return 58;
+  }
+  if (destroyed[17] != 1 || destroyed[15] != 0 || destroyed[16] != 1) return 59;
+  int sum = 0;
+  for (int k = 0; k < 32; ++k) sum += destroyed[k];
+  if (sum != built) return 60;         // every object destroyed exactly once
+  return 42;
+}

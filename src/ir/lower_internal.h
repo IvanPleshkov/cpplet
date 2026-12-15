@@ -5692,6 +5692,14 @@ private:
             if (string_literal_binds_as_array(module_->target.info, arm,
                                               ref_type))
                 return true;
+            // A comma arm whose right operand is such a prvalue
+            // (`c ? S(7) : (S(8), S(10))`) binds that operand's temp
+            // (the #965 comma arm below).
+            if (arm && arm->kind == IrKind::ExprBlock && !arm->children.empty()
+                && arm->children.back()
+                && arm->children.back()->kind == IrKind::Construct
+                && arm->children.back()->var_ref)
+                return true;
             return arm && arm->kind == IrKind::Construct && arm->var_ref;
         };
         if (expr->kind == IrKind::Ternary
@@ -5795,12 +5803,21 @@ private:
             // destroyed while `a` was still live, freeing `a`'s
             // buffers. Bind the tail instead, exactly as the
             // glvalue-ternary case distributes into its arms.
+            // A class PRVALUE tail that already owns its temporary
+            // (`(S(2), S(3))`: the #451 `Construct` with `var_ref`) is
+            // the result object itself — the comma's prvalue IS the
+            // right operand's — so it binds as the #451 arm binds it;
+            // the Materialize below copied it into a second temporary
+            // and both were destroyed (wave d13: `~S` ran twice for
+            // `const S& r = (S(2), S(3));`).
             if (tail && (is_lvalue_kind(tail->kind)
                          || (tail->kind == IrKind::UnaryOp
                              && tail->un_op == UnOp::Deref)
                          || yields_operand_lvalue(*tail)   // #2500: `x += 1`
                          || tail->kind == IrKind::Ternary
-                         || tail->kind == IrKind::ExprBlock)) {
+                         || tail->kind == IrKind::ExprBlock
+                         || (tail->kind == IrKind::Construct
+                             && tail->var_ref))) {
                 IrNodePtr bound = bind_ref(std::move(tail), ref_type, src, how,
                                            dest_type_ast);
                 const bool is_addr = bound && bound->type
