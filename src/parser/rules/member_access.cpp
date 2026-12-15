@@ -135,7 +135,13 @@ public:
             const bool whole_paren_group =
                 !after_member && p.kind == NodeKind::ParenGroup
                 && !peek(p, i, -1);
-            if (!whole_paren_group
+            // #3090 — `o.vt<21>`: a static member VARIABLE template
+            // named through an object ([expr.ref]/7.1) takes no call.
+            // The call-tail gate guards `->` against a deduction
+            // guide's trailing `-> S<T>`; nothing declares after `.`.
+            const bool dot_template_id = member->kind == NodeKind::TemplateId
+                && op->punct_id == PunctuatorId::Dot;
+            if (!whole_paren_group && !dot_template_id
                 && (!after_member
                     || (after_member->kind != NodeKind::ParenGroup
                          && after_member->kind != NodeKind::ParenExpr))) {

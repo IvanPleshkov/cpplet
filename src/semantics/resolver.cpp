@@ -376,6 +376,76 @@ bool try_functype_template_arg(Node& call, Scope* current,
     return true;
 }
 
+// #3090 — `o.vt<21>`: a static member VARIABLE template named through
+// an object. [expr.ref]/7.1: `E1.E2` where E2 is a static data member
+// designates that member. The parser has no lookup, so it folds
+// `MemberAccess(o, TemplateId(vt, args))`, which nothing downstream reads
+// as a variable ("member-access name not NameRef"). Here the scopes exist.
+// When the object is a plain name declared with a non-template class type
+// (`O o;`, `const O& r`), and `O::vt` names only variable templates, the
+// node is rewritten IN PLACE to the `O::vt<args>` spelling that
+// `fold_variable_templates` folds:
+// `TemplateId(QualifiedName(O, vt), args)`. Evaluating a plain name has
+// no effect, so dropping the object loses nothing. Any other object
+// (a call, a pointer, a dependent or template-id type) keeps the node.
+bool try_static_member_var_template(Node& ma, Scope* current,
+                                    const SymbolTable& st) {
+    if (ma.kind != NodeKind::MemberAccess || ma.punct_id != PunctuatorId::Dot
+        || ma.children.size() != 2 || !ma.children[0] || !ma.children[1])
+        return false;
+    const Node& obj = *ma.children[0];
+    Node& tid = *ma.children[1];
+    if (obj.kind != NodeKind::NameRef || tid.kind != NodeKind::TemplateId
+        || tid.children.size() != 2 || !tid.children[0] || !tid.children[1]
+        || tid.children[0]->kind != NodeKind::NameRef
+        || tid.children[1]->kind != NodeKind::TemplateArgList) return false;
+    LookupRequest oreq;
+    oreq.path = {obj.text};
+    oreq.from_scope = current;
+    oreq.kind = LookupKind::Ordinary;
+    oreq.tu = obj.tu_index;
+    LookupResult ores = lookup(st, oreq);
+    if (ores.candidates.size() != 1 || ores.is_ambiguous) return false;
+    const Declaration* od = ores.candidates[0];
+    if (!od || od->kind != DeclKind::Variable || !od->ast_node) return false;
+    const Node& vd = *od->ast_node;
+    if ((vd.kind != NodeKind::VarDecl && vd.kind != NodeKind::ParamDecl)
+        || vd.children.empty() || !vd.children[0]) return false;
+    const Node* type = vd.children[0].get();
+    while (type && (type->kind == NodeKind::QualifiedType
+                    || type->kind == NodeKind::ReferenceType)
+           && !type->children.empty())
+        type = type->children[0].get();
+    if (!type || (type->kind != NodeKind::NameRef
+                  && type->kind != NodeKind::QualifiedName)) return false;
+    auto path = path_of(*type);
+    if (path.empty()) return false;
+    path.push_back(tid.children[0]->text);
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    req.tu = tid.tu_index;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return false;
+    for (const Declaration* c : res.candidates)
+        if (!c || c->kind != DeclKind::Variable || !c->is_template) return false;
+    auto qn = std::make_unique<Node>();
+    qn->kind = NodeKind::QualifiedName;
+    qn->start_loc = tid.start_loc;
+    qn->end_loc = tid.children[0]->end_loc;
+    qn->tu_index = tid.tu_index;
+    if (type->kind == NodeKind::QualifiedName) {
+        for (const auto& c : type->children) qn->children.push_back(deep_copy(*c));
+    } else {
+        qn->children.push_back(deep_copy(*type));
+    }
+    qn->children.push_back(std::move(tid.children[0]));
+    tid.children[0] = std::move(qn);
+    collapse_to(ma, std::move(ma.children[1]));
+    return true;
+}
+
 // #1578 — the same [temp.arg]/3 rule for an ARRAY type-id whose element
 // is a class NAME: `Id<P[5]>` / `f2<P[2], int>(1)`. The parser has no
 // symbol table, so `P[5]` after a template name's `<` is a subscript as
@@ -920,6 +990,10 @@ void walk(SymbolTable& st, Node& node, Scope* current) {
     // slot where the parser had to guess. Scoped to a TemplateArgList's
     // own children: that IS the "template-argument" position the rule
     // names, and nothing outside it may be re-read as a type.
+    // #3090 — `o.vt<21>` names the static member variable template.
+    if (node.kind == NodeKind::MemberAccess) {
+        try_static_member_var_template(node, here, st);
+    }
     if (node.kind == NodeKind::TemplateArgList) {
         for (auto& c : node.children) {
             if (c) try_functype_template_arg(*c, here, st);

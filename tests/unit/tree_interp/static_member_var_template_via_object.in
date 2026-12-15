@@ -1,0 +1,31 @@
+// #3090 — a static member variable template named through an object
+// designates the member ([expr.ref]/7.1, [temp.pre]/1): `o.vt<21>` is
+// `O::vt<21>`. Before the fix the declaration holding `o.vt<21>` was
+// dropped and `(o.vt<10>)` trapped at run time. A member function
+// template call, a data member and the qualified spelling stay what
+// they were.
+struct O {
+    int data = 7;
+    template <int N> static constexpr int vt = N * 2;
+    template <class T> static constexpr int sz = (int)sizeof(T);
+    template <class T> int get() const { return (int)sizeof(T) + data; }
+};
+namespace ns { struct Q { template <int N> static constexpr int k = N + 1; }; }
+int via_param(O p) { return p.vt<3>; }
+int via_ref(const O& r) { return r.vt<4> + r.data; }
+int main() {
+    O o;
+    int a = o.vt<21>;
+    if (a != 42) return 50;
+    if ((o.vt<10>) != 20) return 51;
+    if (o.sz<long long> != 8) return 52;
+    if (via_param(o) != 6) return 53;
+    if (via_ref(o) != 15) return 54;
+    ns::Q q;
+    if (q.k<4> != 5) return 55;
+    if (o.get<int>() != 11) return 56;
+    if (o.data != 7 || O::vt<1> != 2) return 57;
+    int s = o.vt<1> + o.vt<2>;
+    if (s != 6) return 58;
+    return 42;
+}
