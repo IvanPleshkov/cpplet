@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -144,6 +145,21 @@ void walk_scope(SymbolTable& st, Scope* s, Diagnostics& diag) {
                 const Node* rt = unwrap_return_type(fd.children[0].get());
                 const Declaration* cls = class_decl_for_type(rt, st,
                                                               d->owning_scope);
+                // #3157 — the promise is `R::promise_type` for the TYPE R
+                // ([dcl.fct.def.coroutine]/4), however it is spelled: a
+                // typedef / alias-declaration (`using Eager =
+                // G<std::suspend_never>;`) hops to the type it names,
+                // through the declaration's own AST, from the scope the
+                // alias was declared in (bounded, like every alias peel).
+                for (int hop = 0; hop < 8 && cls && cls->ast_node
+                                  && !cls->introduced_scope;
+                     ++hop) {
+                    const Node* target =
+                        ast_helpers::alias_target_of(*cls->ast_node);
+                    if (!target) break;
+                    cls = class_decl_for_type(unwrap_return_type(target), st,
+                                              cls->owning_scope);
+                }
                 // For class templates, `introduced_scope` is the
                 // `TemplateParams` scope; the actual class body
                 // scope sits one level below as its single

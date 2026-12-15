@@ -1,0 +1,58 @@
+// #3157 — a coroutine's promise type is
+// `std::coroutine_traits<R, P...>::promise_type`, i.e. `R::promise_type`
+// ([dcl.fct.def.coroutine]/4, [coroutine.traits.primary]): R is the
+// return TYPE, so an alias-declaration or a typedef naming the class
+// names the same promise. cpplet rejected every such coroutine with
+// "coroutine return type has no nested 'promise_type'".
+#include <coroutine>
+int ran = 0;
+template <class Init>
+struct G {
+  struct promise_type {
+    G get_return_object() { return {}; }
+    Init initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+};
+struct P {
+  int v = 0;
+  struct promise_type {
+    int seen = 0;
+    P get_return_object() { return P{7}; }
+    std::suspend_never initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+};
+using Eager = G<std::suspend_never>;     // alias of a specialisation
+typedef G<std::suspend_never> Plain;     // typedef of a specialisation
+using PA = P;                            // alias of a plain class
+using PAA = PA;                          // alias of an alias
+namespace ns { using Task = P; }
+
+Eager eager() { ran += 1; co_return; }
+Plain plain() { ran += 10; co_return; }
+PA pa() { ran += 100; co_return; }
+PAA paa() { ran += 1000; co_return; }
+ns::Task task() { co_return; }
+struct Host {
+  using T = G<std::suspend_never>;
+  T member() { ran += 5; co_return; }
+};
+
+int main() {
+  eager();
+  if (ran != 1) return 50;
+  plain();
+  if (ran != 11) return 51;
+  if (pa().v != 7 || ran != 111) return 52;
+  if (paa().v != 7 || ran != 1111) return 53;
+  if (task().v != 7) return 54;
+  Host h;
+  h.member();
+  if (ran != 1116) return 55;
+  return 42;
+}
