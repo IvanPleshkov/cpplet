@@ -1,0 +1,25 @@
+// #2943 — the noexcept operator over a call of a function template reads
+// the SELECTED specialisation's exception specification with its
+// template arguments substituted ([expr.unary.noexcept]/3,
+// [except.spec]/13): a condition naming a member of the argument type
+// (`noexcept(T::value)`) and one that is itself a noexcept operator over
+// a dependent expression (`noexcept(noexcept(T()))`) are evaluated for
+// the deduced or explicit `T`. Pinned on main (fixed by fd6216d9 and
+// later); `noexcept(f<Yes>(Yes{}))` read false before.
+struct Yes { static constexpr bool value = true; };
+struct No { static constexpr bool value = false; };
+template <class T> void f(T) noexcept(T::value) {}
+
+struct Thr { Thr() {} };
+struct Nt { Nt() noexcept {} };
+template <class T> void h(T) noexcept(noexcept(T())) {}
+
+int main() {
+  if (!noexcept(f<Yes>(Yes{}))) return 50;
+  if (!noexcept(f(Yes{}))) return 51;
+  if (noexcept(f(No{}))) return 52;
+  if (noexcept(f<No>(No{}))) return 53;
+  if (noexcept(h(Thr{}))) return 54;
+  if (!noexcept(h(Nt{}))) return 55;
+  return 42;
+}
