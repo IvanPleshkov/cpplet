@@ -1,0 +1,65 @@
+// #3145 — a template-template parameter PACK (`template<class> class...
+// TTs`) is parsed, so inside `Node<T>` the injected-class-name given to
+// the TYPE parameter before the pack is `Node<T>` and the one given to the
+// pack stays the template ([temp.local]/1); explicit template arguments
+// bind to a FUNCTION template's template template parameter (pack or
+// not), so `cnt<Wa, Bag>()` runs `cnt<Box, Bag>`, not `cnt<>`.
+template<class T> struct Tag { static constexpr int v = 0; };
+template<class A, template<class> class... TTs> struct Mix {
+    static constexpr int n = sizeof...(TTs);
+};
+template<class A, template<class> class TT> struct Mix1 {};
+template<template<class> class... TTs> struct Many {
+    static constexpr int n = sizeof...(TTs);
+};
+template<class A, template<class> class...> struct Anon {};
+template<class U> struct Box { U u; };
+template<class T> struct Node;
+template<> struct Tag<Mix<Node<int>>> { static constexpr int v = 1; };
+template<> struct Tag<Mix<Node<int>, Node, Box>> { static constexpr int v = 2; };
+template<> struct Tag<Mix1<Node<int>, Node>> { static constexpr int v = 3; };
+template<class T> struct Node {
+    Mix<Node> e;            using E = decltype(e);
+    Mix<Node, Node, Box> c; using C = decltype(c);
+    Mix1<Node, Node> d;     using D = decltype(d);
+};
+template<class T> struct NodeA { Anon<NodeA, Box> a; using A = decltype(a); };
+template<> struct Tag<Anon<NodeA<int>, Box>> { static constexpr int v = 4; };
+template<class U> struct Wa { static constexpr int w = 1; };
+template<class U> struct Bag { static constexpr int w = 2; };
+template<template<class> class... TTs> int cnt() { return sizeof...(TTs); }
+template<template<class> class... TTs> int sumw() { return (0 + ... + TTs<int>::w); }
+template<class A, template<class> class... TTs> int mixf() { return sizeof...(TTs); }
+template<template<class> class TT> int one() { return TT<int>::w; }
+template<template<class> class TT, class V> int two(V v) { return TT<int>::w * 10 + v; }
+template<template<class> class TT> int h() { return 1000 + TT<int>::w; }
+template<class T> int h() { return 2000 + (int)sizeof(T); }
+template<template<class> class TT> int k(int) { return 1; }
+template<class T> int k(T) { return 2; }
+template<int N> int m() { return N; }
+template<class T> int m() { return 7; }
+template<template<class> class TT> int m() { return 8; }
+template<class T> int q() { return 7; }
+template<template<class> class TT> int q() { return 8; }
+template<class A, template<class> class... TTs>
+int count(Mix<A, TTs...>) { return sizeof...(TTs) + 10; }
+int main() {
+    if (Tag<Node<int>::E>::v != 1) return 50;
+    if (Tag<Node<int>::C>::v != 2) return 51;
+    if (Tag<Node<int>::D>::v != 3) return 52;
+    if (Tag<NodeA<int>::A>::v != 4) return 53;
+    if (Mix<int, Box, Node>::n != 2) return 54;
+    if (Many<>::n != 0 || Many<Box, Box, Node>::n != 3) return 55;
+    if (count(Mix<long, Box>{}) != 11) return 56;
+    if (count(Node<int>{}.c) != 12) return 57;
+    if (cnt<Wa, Bag>() != 2 || cnt<>() != 0) return 58;
+    if (sumw<Wa, Bag>() != 3 || sumw<Bag, Bag, Wa>() != 5) return 59;
+    if (mixf<int, Wa, Bag>() != 2 || mixf<long>() != 0) return 60;
+    if (one<Bag>() != 2 || one<Wa>() != 1) return 61;
+    if (two<Bag>(3) != 23) return 62;
+    if (h<int>() != 2000 + (int)sizeof(int) || h<Wa>() != 1001) return 63;
+    if (k<int>(1) != 2 || k<Wa>(1) != 1) return 64;
+    if (m<3>() != 3 || m<int>() != 7) return 65;
+    if (q<long>() != 7 || q<Wa>() != 8) return 66;
+    return 42;
+}

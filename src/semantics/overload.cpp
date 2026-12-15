@@ -7460,11 +7460,93 @@ int rank_template_candidate(const Declaration& cand,
                 (tp->kind == NodeKind::TemplateNonTypeParam);
             if (tp_is_type && !tp->children.empty()) {
                 name_node = tp->children[0].get();
-            } else if (tp_is_value && tp->children.size() >= 2) {
+            } else if ((tp_is_value
+                        || tp->kind == NodeKind::TemplateTemplateParam)
+                       && tp->children.size() >= 2) {
+                // #3145 r2 — a template template parameter names itself
+                // in its second slot too (after its own parameter
+                // list). Unnamed here, a PACK of them swallowed every
+                // explicit argument unbound below (`cnt<Box, Bag>()`
+                // ran `cnt<>`), and a single one was left to deduction.
                 name_node = tp->children[1].get();
             }
             const Node& arg =
                 *explicit_template_args->children[filled];
+            // #3145 r3 — a template template parameter takes only a
+            // TEMPLATE name ([temp.arg.template]/1): `k<int>(1)` beside
+            // `template<template<class> class TT> int k(int)` makes that
+            // candidate non-viable, and a pack takes every remaining
+            // argument only when each one is a template. A name whose
+            // kind is not pinned down (unpinned, a pack expansion)
+            // leaves the parameter unbound, as before.
+            enum class TemplArg { Template, NotTemplate, Unknown };
+            const auto template_arg_kind = [](const Node* a) {
+                if (!a) return TemplArg::Unknown;
+                // `f<TTs...>()`: the expansion's pattern decides.
+                if (a->kind == NodeKind::PackExpansion) {
+                    a = a->children.empty() ? nullptr : a->children[0].get();
+                    if (!a || a->kind == NodeKind::PackExpansion) {
+                        return TemplArg::Unknown;
+                    }
+                }
+                if (a->kind != NodeKind::NameRef
+                    && a->kind != NodeKind::QualifiedName) {
+                    return TemplArg::NotTemplate;
+                }
+                const Declaration* d = a->resolved_decl;
+                if (!d && a->kind == NodeKind::QualifiedName
+                    && !a->children.empty() && a->children.back()) {
+                    d = a->children.back()->resolved_decl;
+                }
+                if (!d) return TemplArg::Unknown;
+                if (d->kind == DeclKind::TemplateParam) {
+                    if (!d->ast_node) return TemplArg::Unknown;
+                    return d->ast_node->kind == NodeKind::TemplateTemplateParam
+                               ? TemplArg::Template : TemplArg::NotTemplate;
+                }
+                if (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias) {
+                    return d->is_template ? TemplArg::Template
+                                          : TemplArg::NotTemplate;
+                }
+                return TemplArg::NotTemplate;
+            };
+            if (tp->kind == NodeKind::TemplateTemplateParam) {
+                bool unknown = false;
+                const std::size_t last = tp->is_pack
+                    ? explicit_template_args->children.size() : filled + 1;
+                for (std::size_t k = filled; k < last; ++k) {
+                    switch (template_arg_kind(
+                                explicit_template_args->children[k].get())) {
+                        case TemplArg::NotTemplate: return kRankIncompat;
+                        case TemplArg::Unknown: unknown = true; break;
+                        case TemplArg::Template: break;
+                    }
+                }
+                if (unknown) {
+                    // The pre-#3145 handling: consumed, not bound.
+                    if (tp->is_pack) {
+                        filled = explicit_template_args->children.size();
+                        break;
+                    }
+                    ++filled;
+                    continue;
+                }
+            }
+            // ... and symmetrically a template's name is no VALUE, and
+            // an alias template's or a template template parameter's
+            // name no TYPE. (A class template's name stays as before: in
+            // its own scope it is the injected-class-name, a type.)
+            if ((tp_is_value || tp_is_type)
+                && template_arg_kind(&arg) == TemplArg::Template) {
+                const Declaration* d = arg.resolved_decl;
+                if (!d && arg.kind == NodeKind::QualifiedName
+                    && !arg.children.empty() && arg.children.back()) {
+                    d = arg.children.back()->resolved_decl;
+                }
+                const bool class_template = d && d->ast_node
+                    && d->ast_node->kind == NodeKind::ClassDecl;
+                if (tp_is_value || !class_template) return kRankIncompat;
+            }
             // Kind check: type slot wants a type-shaped node;
             // value slot wants an integer-literal-shaped node.
             if (tp_is_type) {

@@ -201,6 +201,15 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 && !is_kw(kw_cls, KeywordId::Typename)) return std::nullopt;
             s.kw_id = kw_cls->keyword_id;
             ++off;
+            // #3145 — the pack's ellipsis follows the key
+            // ([temp.param]/1: `template<class> class... TTs`, the
+            // name optional); without this arm the whole head stayed
+            // unparsed tokens and the class was no template at all.
+            if (!s.is_pack && k + off < gt_idx
+                && is_punct(peek(p, k + off), PunctuatorId::Ellipsis)) {
+                s.is_pack = true;
+                ++off;
+            }
             const Node* name = peek(p, k + off);
             std::size_t consume = off;
             if (name && name->kind == NodeKind::NameRef) {
