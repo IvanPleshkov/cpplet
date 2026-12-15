@@ -1037,28 +1037,79 @@ const Node* lambda_written_return(const Node& lam) {
     return ret;
 }
 
-// #2983 — every LambdaExpr in `n` that is IMMEDIATELY CALLED and whose
-// written trailing return type names one of `params` (`[]() -> T { … }()`),
+// #2983 — true when lambda `lam` has a DEDUCED return (no trailing
+// return type) and is neither generic (`auto` / `decltype` parameter
+// types, a written template-parameter list) nor `static` nor written
+// with an explicit object parameter: the shape whose immediate call
+// instantiate.cpp `stamp_closureless_iife_return` may type from the
+// substituted copy's `return`s.
+bool lambda_deduced_plain(const Node& lam) {
+    if (lam.keyword_id == KeywordId::Static || lam.children.size() < 3
+        || !lam.children[1]
+        || lam.children[1]->kind != NodeKind::ParamList) {
+        return false;
+    }
+    for (const auto& p : lam.children[1]->children) {
+        if (!p || p->kind != NodeKind::ParamDecl
+            || p->keyword_id == KeywordId::This) {
+            return false;
+        }
+        if (!p->children.empty() && p->children[0]
+            && lambda_type_needs_closure(*p->children[0])) {
+            return false;
+        }
+    }
+    for (std::size_t i = 2; i + 1 < lam.children.size(); ++i) {
+        const Node* k = lam.children[i].get();
+        if (k && k->kind != NodeKind::RequiresClause
+            && k->kind != NodeKind::NoexceptSpec) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// #2983 — every LambdaExpr in `n` that is IMMEDIATELY CALLED and has a
+// written trailing return type naming one of `params` (`[]() -> T { … }()`),
 // together with every lambda nested in one (its body is never lowered
 // once its closure is gone). Only there does the shared closure give
-// the call a WRONG type that the written return can replace. A deduced
-// return (`[] { return sizeof(T); }()`), a return that does not name a
-// parameter, or a lambda that is not called (`decltype([] { … })`, a
-// closure type) keeps its shared closure, as before.
+// the call a WRONG type: its `T` is whatever namespace entity is
+// spelled `T`, or nothing. The written return types the call from the
+// substituted copy (deduce.cpp `closureless_iife_written_return`).
+//
+// A DEDUCED return that names one of `params` anywhere in the lambda
+// (`[] { return T{}; }()`) is not collected: it is MARKED
+// (`iife_return_per_specialization`) and keeps its closure. Each alias
+// specialisation's copy has its return type written in from its own
+// `return`s at the alias's definition (instantiate.cpp
+// `stamp_closureless_iife_return`) and drops the closure only then;
+// a copy the stamp cannot type (a capture, a `return` reading a local,
+// disagreeing `return`s, …) keeps reading the closure, as before.
+// A return that names no parameter, a generic lambda, or a lambda that
+// is not called (`decltype([] { … })`, a closure type) keeps its shared
+// closure unmarked, as before.
 void collect_lambdas_naming(Node& n,
                             const std::vector<std::string_view>& params,
                             std::vector<Node*>& out) {
     if (n.kind == NodeKind::CallExpr && !n.children.empty() && n.children[0]) {
         const Node* callee = ast_helpers::peel_parens(n.children[0].get());
         if (callee && callee->kind == NodeKind::LambdaExpr) {
-            if (const Node* ret = lambda_written_return(*callee)) {
+            const Node* ret = lambda_written_return(*callee);
+            const bool deduced = !ret && lambda_deduced_plain(*callee);
+            if (deduced) ret = callee;
+            if (ret) {
                 std::vector<std::string_view> refs;
                 collect_name_refs(*ret, refs);
                 bool names_param = false;
                 for (std::string_view r : refs) {
                     if (has_name(params, r)) { names_param = true; break; }
                 }
-                if (names_param) {
+                if (names_param && deduced) {
+                    // Keeps its closure: only a copy whose `return`s
+                    // the stamp can type drops it.
+                    const_cast<Node&>(*callee).iife_return_per_specialization =
+                        true;
+                } else if (names_param) {
                     Node& lam = const_cast<Node&>(*callee);
                     std::vector<Node*> stack{&lam};
                     while (!stack.empty()) {
@@ -1097,9 +1148,9 @@ void collect_lambdas_naming(Node& n,
 // call operator — the struct, silently. An immediately-called lambda
 // whose WRITTEN return type names a parameter gets no shared closure
 // (`collect_lambdas_naming`): the call's type is what the substituted
-// copy's return type says (deduce.cpp `infer_type`). A DEDUCED return
-// still reads the shared closure (#2983's open half: it needs a closure
-// per specialization).
+// copy's return type says (deduce.cpp `infer_type`); a DEDUCED return
+// gets the type its `return` has in the substituted copy written in
+// (instantiate.cpp `stamp_closureless_iife_return`).
 void collect_alias_dependent_lambdas(Node& n, std::vector<Node*>& out) {
     if (n.kind == NodeKind::TemplateDecl) {
         const Node* params = nullptr;

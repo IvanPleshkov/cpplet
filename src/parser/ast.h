@@ -1480,6 +1480,14 @@ struct NodePayload {
     // member is an object (fold_variable_templates.cpp
     // `constant_static_data_member_decl`).
     bool is_out_of_line_static_def = false;
+    // #2983 — on a LambdaExpr: an immediately-invoked, deduced-return
+    // lambda in an alias template's type-id that names the alias's
+    // parameters (lower_lambdas.cpp `collect_lambdas_naming`). It keeps
+    // its shared closure, but each alias specialisation's copy first
+    // tries to type its call from its own `return`s (instantiate.cpp
+    // `stamp_closureless_iife_return`) and drops the closure only when
+    // that succeeds. A payload field: the alias expanders' copies carry it.
+    bool iife_return_per_specialization = false;
     // parser_rescue: namespace-scope `template class C<args>;`, without extern.
     bool is_explicit_class_instantiation = false;
     // #2194 — on MemberAccess(->); copied with the payload and consumed

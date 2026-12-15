@@ -1,0 +1,29 @@
+// #2983 — an alias template's immediately-invoked lambda with a deduced
+// return that names the alias's parameter, with NO namespace entity
+// spelled like the parameter. Each specialisation's copy is typed from
+// its own `return`s when every one of them can be typed at the alias's
+// definition (C5: the pattern's closure read `T*` wrong); any other
+// shape — a `return` reading the lambda's parameter or local through an
+// expression, a capture — keeps the pattern's closure, which types it
+// correctly whenever the type does not depend on the parameter (C1-C3),
+// and so do agreeing `return`s (C4). Checked against g++ and clang++.
+template<class T> using C1 = decltype([](int k) { (void)sizeof(T); return k + 1; }(1));
+template<class T> using C2 = decltype([] { int k = sizeof(T); return k * 2; }());
+template<class T> using C3 = decltype([v = T{}] { return v; }());
+template<class T> using C4 = decltype([] { if (sizeof(T) > 4) return 1; return 2; }());
+template<class T> using C5 = decltype([] { return (T*)nullptr; }());
+int main() {
+    if (!__is_same(C1<long>, int)) return 50;
+    C1<char> a = 41;
+    if (a + 1 != 42) return 51;
+    if (!__is_same(C2<long>, int)) return 52;
+    C2<char> b = 40;
+    if (b + 2 != 42) return 53;
+    if (!__is_same(C3<long>, long)) return 54;
+    C3<long> c = 5;
+    if (sizeof(c) != sizeof(long) || c + 37 != 42) return 55;
+    if (!__is_same(C4<char>, int)) return 56;
+    if (!__is_same(C5<long>, long*)) return 57;
+    if (!__is_same(C5<char>, char*)) return 58;
+    return 42;
+}

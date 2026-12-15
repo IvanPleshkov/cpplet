@@ -5073,6 +5073,29 @@ bool same_shape(const Node& a, const Node& b) {
     return true;
 }
 
+// #2983 — `same_shape` for two TYPES: `long` and `int` are one
+// BuiltinType keyword apart only in `type_modifiers`, and an array
+// bound lives in an IntegerLit's `int_value`.
+bool same_type_node(const Node& a, const Node& b) {
+    if (a.kind != b.kind || a.text != b.text || a.keyword_id != b.keyword_id
+        || a.punct_id != b.punct_id || a.type_modifiers != b.type_modifiers
+        || a.int_value != b.int_value
+        || a.is_global_qualified != b.is_global_qualified
+        || a.children.size() != b.children.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        const Node* x = a.children[i].get();
+        const Node* y = b.children[i].get();
+        if (!x || !y) {
+            if (x != y) return false;
+            continue;
+        }
+        if (!same_type_node(*x, *y)) return false;
+    }
+    return true;
+}
+
 // #1676 — the call operator of the closure behind the COPY `le` of an
 // immediately-invoked lambda that an alias expansion took out of its
 // definition, looked up by the closure tag from `def_scope` (the
@@ -5161,8 +5184,181 @@ const Declaration* iife_operator_at_definition(const Node& le,
     return op;
 }
 
+// #2983 — the names lambda `le` declares itself: its parameters and
+// every variable its body declares, each with its declaration. False
+// when the body declares anything else (a local class, alias, enum,
+// function, structured binding, using-declaration) or holds a nested
+// lambda — a name the deduction below cannot see past.
+using OwnNames = std::vector<std::pair<std::string_view, const Node*>>;
+bool collect_lambda_own_names(const Node& n, bool is_body, OwnNames& out) {
+    switch (n.kind) {
+    case NodeKind::LambdaExpr:
+    case NodeKind::ClassDecl:
+    case NodeKind::EnumDecl:
+    case NodeKind::UsingAliasDecl:
+    case NodeKind::TypedefDecl:
+    case NodeKind::UsingDecl:
+    case NodeKind::UsingDirective:
+    case NodeKind::StructuredBindingDecl:
+    case NodeKind::FuncDecl:
+        if (is_body) return false;
+        break;
+    case NodeKind::VarDecl:
+    case NodeKind::ParamDecl:
+        if (n.children.size() >= 2 && n.children[1]
+            && n.children[1]->kind == NodeKind::NameRef) {
+            out.emplace_back(n.children[1]->text, &n);
+        }
+        break;
+    default:
+        break;
+    }
+    for (const auto& c : n.children) {
+        if (c && !collect_lambda_own_names(*c, true, out)) return false;
+    }
+    return true;
+}
+
+bool names_any_of(const Node& n, const OwnNames& names) {
+    if (n.kind == NodeKind::NameRef) {
+        for (const auto& [name, decl] : names) {
+            if (name == n.text) return true;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && names_any_of(*c, names)) return true;
+    }
+    return false;
+}
+
+void collect_return_stmts(const Node& n, std::vector<const Node*>& out) {
+    if (n.kind == NodeKind::ReturnStmt) out.push_back(&n);
+    for (const auto& c : n.children) {
+        if (c) collect_return_stmts(*c, out);
+    }
+}
+
+// #2983 — an alias template's immediately-invoked lambda with a DEDUCED
+// return that names the alias's parameters (lower_lambdas.cpp
+// `collect_lambdas_naming` marks it `iife_return_per_specialization`):
+// every specialization has a closure type of its own ([temp.alias]/2),
+// and the one built from the pattern reads its `T` at namespace scope.
+// Its copy `le`, taken out of the alias's definition by substitution,
+// is typed here instead, in the definition's scope `def_scope`, and the
+// caller drops the copy's closure only when this returns true (the
+// type was written in): the call operator's return type
+// is deduced from its `return`s ([expr.prim.lambda.closure]/7,
+// [dcl.spec.auto.general]/3), so the type their operands agree on,
+// decayed as for `auto`, is written into the copy as its trailing
+// return type, which deduce.cpp
+// `closureless_iife_written_return` reads. `e` may not name anything the
+// lambda declares (its parameters, its body's variables) — the
+// definition's scope cannot see those — except when `e` IS such a name,
+// declared once with a written type that is not a placeholder: that type
+// is `e`'s ([expr.prim.id.unqual]/3) — or with a bare `auto` and an
+// initializer naming nothing the lambda declares, whose type it takes.
+// Any other shape (no `return`, a
+// bare `return;`, `return`s that disagree, a local class, a nested
+// lambda, a capture, a `return` reading a local) returns false and is
+// left as it was: with its closure, the pattern's answer, as before.
+bool stamp_closureless_iife_return(Node& le, const Scope* def_scope,
+                                   SymbolTable& st) {
+    if (le.keyword_id == KeywordId::Static
+        || le.children.size() < 3 || !le.children[0]
+        || le.children[0]->kind != NodeKind::CaptureList
+        || !le.children[0]->children.empty() || !le.children[1]
+        || le.children[1]->kind != NodeKind::ParamList
+        || !le.children.back()
+        || le.children.back()->kind != NodeKind::Block) {
+        return false;
+    }
+    for (std::size_t i = 2; i + 1 < le.children.size(); ++i) {
+        const Node* k = le.children[i].get();
+        if (!k || (k->kind != NodeKind::RequiresClause
+                   && k->kind != NodeKind::NoexceptSpec)) {
+            return false;  // a written return type, or an unknown shape
+        }
+    }
+    const Node& params = *le.children[1];
+    for (const auto& p : params.children) {
+        if (!p || p->kind != NodeKind::ParamDecl || p->children.empty()
+            || !p->children[0] || p->keyword_id == KeywordId::This
+            || type_contains_auto_anchor(*p->children[0])) {
+            return false;
+        }
+    }
+    const Node& body = *le.children.back();
+    OwnNames own;
+    if (!collect_lambda_own_names(params, false, own)
+        || !collect_lambda_own_names(body, true, own)) {
+        return false;
+    }
+    std::vector<const Node*> returns;
+    collect_return_stmts(body, returns);
+    NodePtr deduced;
+    for (const Node* r : returns) {
+        if (r->children.empty() || !r->children[0]) return false;
+        const Node& e = *r->children[0];
+        // Only the TYPE is asked, as of a `decltype` operand: an unpinned
+        // call (`h(long{})`) answers through the unevaluated ranker.
+        auto type_of = [&](const Node& x) -> NodePtr {
+            if (names_any_of(x, own)) return nullptr;
+            UnevaluatedOperandScope unevaluated(def_scope);
+            return infer_type(x, st, def_scope, nullptr);
+        };
+        NodePtr t;
+        if (e.kind == NodeKind::NameRef && names_any_of(e, own)) {
+            const Node* decl = nullptr;
+            int seen = 0;
+            for (const auto& [name, d] : own) {
+                if (name == e.text) {
+                    decl = d;
+                    ++seen;
+                }
+            }
+            const Node* written =
+                seen == 1 && decl && !decl->children.empty()
+                    ? decl->children[0].get() : nullptr;
+            const Node* bare = written;
+            if (bare && bare->kind == NodeKind::QualifiedType
+                && bare->children.size() == 1) {
+                bare = bare->children[0].get();
+            }
+            if (written && !type_contains_auto_anchor(*written)) {
+                t = deep_copy(*written);
+            } else if (bare && ast_helpers::is_auto_builtin(*bare)
+                       && decl->kind == NodeKind::VarDecl
+                       && decl->children.size() == 3 && decl->children[2]) {
+                // `auto v = init;` / `auto v{init};`: `v` has the type
+                // of `init`, decayed ([dcl.type.auto.deduct]/2) — and so
+                // does the `return v;`, decayed again.
+                const Node* init = decl->children[2].get();
+                if (init->kind == NodeKind::InitList) {
+                    init = init->children.size() == 1
+                        ? init->children[0].get() : nullptr;
+                }
+                if (init) t = type_of(*init);
+            }
+        } else {
+            t = type_of(e);
+        }
+        if (!t || type_contains_auto_anchor(*t)) return false;
+        t = decay_auto_inference(std::move(t));
+        if (!t || t->kind == NodeKind::DecltypeExpr) return false;
+        // [dcl.spec.auto.general]/12: every `return` deduces the same
+        // type; a disagreement (or an `if constexpr` this copy cannot
+        // decide between) leaves the call untyped.
+        if (deduced && !same_type_node(*deduced, *t)) return false;
+        if (!deduced) deduced = std::move(t);
+    }
+    if (!deduced) return false;
+    NodePtr t = std::move(deduced);
+    le.children.insert(le.children.begin() + 2, std::move(t));
+    return true;
+}
+
 void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
-                              const SymbolTable& st, bool unevaluated) {
+                              SymbolTable& st, bool unevaluated) {
     // #1601 — a `sizeof` operand is unevaluated too ([expr.sizeof]/1).
     const bool inner = unevaluated || n.kind == NodeKind::DecltypeExpr
                        || n.kind == NodeKind::SizeofExpr;
@@ -5190,6 +5386,14 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
     // arguments — a closure has one call operator.
     if (const Node* le = ast_helpers::peel_parens(n.children[0].get());
         le && le->kind == NodeKind::LambdaExpr) {
+        // #2983 — a marked copy is typed from its own `return`s and
+        // drops the pattern's closure only when that succeeds.
+        if (le->iife_return_per_specialization && !le->text.empty()
+            && stamp_closureless_iife_return(const_cast<Node&>(*le),
+                                             def_scope, st)) {
+            const_cast<Node&>(*le).text = {};
+            return;
+        }
         if (const Declaration* op = iife_operator_at_definition(*le, def_scope,
                                                                  st)) {
             n.resolved_decl = const_cast<Declaration*>(op);
@@ -5300,7 +5504,7 @@ void bind_zero_arg_calls_walk(Node& n, const Scope* def_scope,
 }  // namespace
 
 void bind_zero_arg_calls_at_definition(Node& n, const Scope* def_scope,
-                                       const SymbolTable& st) {
+                                       SymbolTable& st) {
     bind_zero_arg_calls_walk(n, def_scope, st, /*unevaluated=*/false);
 }
 

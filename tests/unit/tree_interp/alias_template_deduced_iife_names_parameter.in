@@ -1,0 +1,63 @@
+// #2983 — an alias template's immediately-invoked lambda with a DEDUCED
+// return that names the alias's parameter is typed per specialization:
+// a `struct T` beside `template<class T>` is never what `A1<long>` means
+// (it used to be, silently, through the one closure built from the
+// pattern). The type is the one the `return`s of the substituted copy
+// agree on, decayed as for `auto`. Checked against g++.
+struct T { int x = 7; char pad[20]; T() {} T(int) {} };
+long h(int) { return 0; }
+template<class U> struct Box { U u; };
+namespace n {
+template<class U> struct W { U u; };
+template<class T> using M = decltype([] { return W<T>{}; }());
+}
+template<class T> using A1 = decltype([] { return T{}; }());
+template<class T> using A2 = decltype([](T v) { return v; }(T{}));
+template<class T> using A3 = decltype([] { T t{}; return t; }());
+template<class T> using A4 = decltype([] { return sizeof(T); }());
+template<class T> using A5 = decltype([] { return (T*)nullptr; }());
+template<class T> using A6 = decltype([](const T& v) { return v; }(T{}));
+template<class T> using A7 = decltype([] { const T c{}; return c; }());
+template<class T> using A8 = decltype([] { return h(0) + T{}; }());
+template<class T> using A9 = decltype([] { return __is_same(T, long); }());
+template<class T> using A10 = decltype([] { T a[3]{}; return a; }());
+template<class T> using A11 = decltype([]() noexcept { return T{}; }());
+template<class T> using A12 = decltype([](auto v) { return v; }(T{}));
+template<class T> using A13 = decltype([] { return Box<T>{}; }());
+template<class T> using A14 = decltype([] { if (sizeof(T) > 4) return 1; return 2; }());
+template<class T> using A15 = decltype([] {
+    if constexpr (sizeof(T) > 4) return 1L; else return 2L;
+}());
+template<class T> using A16 = decltype([] { auto v = T{}; return v; }());
+template<class T> using A17 = decltype([] { const auto c{(T*)nullptr}; return c; }());
+template<class T> T make() { A1<T> r = 4; return r; }
+int main() {
+    if (!__is_same(A1<long>, long)) return 50;
+    if (!__is_same(A2<short>, short)) return 51;
+    if (!__is_same(A3<char>, char)) return 52;
+    if (!__is_same(A4<long>, decltype(sizeof(0)))) return 53;
+    if (!__is_same(A5<long>, long*)) return 54;
+    if (!__is_same(A6<int>, int)) return 55;
+    if (!__is_same(A7<int>, int)) return 56;
+    if (!__is_same(A8<char>, long)) return 57;
+    if (!__is_same(A9<long>, bool)) return 58;
+    if (!__is_same(A10<int>, int*)) return 59;
+    if (!__is_same(A11<long>, long)) return 60;
+    if (!__is_same(A12<double>, double)) return 61;
+    if (!__is_same(A13<int>, Box<int>)) return 62;
+    if (!__is_same(n::M<int>, n::W<int>)) return 63;
+    if (!__is_same(A1<T>, T)) return 65;
+    A1<long> a = 5;
+    if (sizeof(a) != sizeof(long) || a + 37 != 42) return 66;
+    A2<short> b = 3;
+    if (sizeof(b) != sizeof(short)) return 67;
+    if (make<long>() + 38 != 42) return 68;
+    if (sizeof(make<char>()) != 1) return 69;
+    if (!__is_same(A14<long>, int)) return 70;
+    if (!__is_same(A15<char>, long)) return 71;
+    if (!__is_same(A16<long>, long)) return 73;
+    if (!__is_same(A17<char>, char*)) return 74;
+    A14<T> z = 3;
+    if (z + 39 != 42) return 72;
+    return 42;
+}

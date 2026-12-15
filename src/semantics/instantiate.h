@@ -517,11 +517,14 @@ bool operand_leaf_spells_template_id_member(const Node& t);
 // ordinary lookup from `def_scope` resolves to exactly one function
 // template / function — no arguments, so ADL adds nothing and this is
 // the whole answer — within an unevaluated `decltype` operand, where
-// only its TYPE is asked. Everything else is left for the picker. Called by
+// only its TYPE is asked. Everything else is left for the picker. #2983:
+// a closure-less immediately-invoked lambda (an alias template's lambda
+// with a deduced return naming the alias's parameters) gets the type of
+// its one `return` written in as its trailing return type. Called by
 // both alias expanders (instantiate.cpp, fold_variable_templates.cpp).
 struct Scope;
 void bind_zero_arg_calls_at_definition(Node& n, const Scope* def_scope,
-                                       const SymbolTable& st);
+                                       SymbolTable& st);
 
 // Pretty-print the registry: `== Instance: <name> ==` for successful
 // instances, then `== Pruned: <name> ==` blocks for those rejected
