@@ -1,6 +1,9 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
+#include <deque>
+#include <string>
+
 using namespace rules;
 
 namespace {
@@ -84,6 +87,18 @@ bool spellable_conversion_target(const Node& t) {
     if (base->kind == NodeKind::NameRef) return !base->text.empty();
     std::string probe;
     return spell_conversion_target(*base, probe);
+}
+
+// #3089 — the NameRef text of a literal operator, `operator""_k`, the
+// key scope-builder's `operator_name_text` interns for its declaration.
+// The AST outlives the parse, so the storage is never cleared (the
+// `__anon_class_N` names in class_decl.cpp live the same way).
+std::string_view literal_operator_name_text(std::string_view suffix) {
+    static std::deque<std::string> storage;
+    std::string name = "operator\"\"";
+    name.append(suffix.data(), suffix.size());
+    storage.push_back(std::move(name));
+    return storage.back();
 }
 
 // `[operator, <op>]` → OperatorName. `<op>` is one of:
@@ -445,6 +460,22 @@ public:
                 access->children.push_back(std::move(self));
                 access->children.push_back(std::move(name));
                 return {consumed, std::move(access)};
+            }
+        }
+        // #3089 — an explicit call of a literal operator by its
+        // literal-operator-id (`operator""_k(21)`, [over.literal]/1): an
+        // ordinary function call, under the same pins as a punctuator
+        // operator's, so the callee takes the NameRef spelling
+        // `operator""_k` that scope-builder files the function under.
+        if (!rep->ud_suffix.empty()) {
+            const Node* call = peek(p, i, alive);
+            if (call && (call->kind == NodeKind::ParenGroup
+                          || call->kind == NodeKind::ParenExpr)
+                && (explicit_call_pin(p, i)
+                    || expression_frame_call_pin(p, i, call))) {
+                auto nr = fresh(NodeKind::NameRef, *kw, *rep);
+                nr->text = literal_operator_name_text(rep->ud_suffix);
+                return {consumed, std::move(nr)};
             }
         }
         return {consumed, std::move(rep)};

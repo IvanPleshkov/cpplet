@@ -1,0 +1,32 @@
+// #3089 — a literal operator is an ordinary function whose name is a
+// literal-operator-id ([over.literal]/1), so it can be called by name:
+// `operator""_k(21)` passes 21 to it. Before the fix the call stayed
+// raw tokens and the statement trapped. The declarations, the template
+// literal operator and the literal spellings `21_k` stay what they were.
+using size_t = decltype(sizeof 0);
+int operator""_k(unsigned long long v) { return int(v) * 2; }
+int operator"" _sp(unsigned long long v) { return int(v) + 1; }
+size_t operator""_s(const char* s, size_t n) { return n + (s[0] == 'a'); }
+int operator""_r(const char* s) { return s[0] - '0'; }
+template<char... C> int operator""_t() { return (int)sizeof...(C); }
+namespace lit { int operator""_m(unsigned long long v) { return int(v) * 3; } }
+int twice(int x) { return operator""_k(x); }
+int main() {
+    if (operator""_k(21) != 42) return 50;
+    int a = operator""_k(5);
+    if (a != 10) return 51;
+    if (twice(4) != 8) return 52;
+    if (operator""_s("abc", 3) != 4) return 53;
+    if (operator""_r("7") != 7) return 54;
+    if (operator "" _sp(2) != 3) return 55;
+    int x = 3;
+    int b = 1 + operator""_k(1) * x;
+    if (b != 7) return 56;
+    int c = x * operator""_k(2);
+    if (c != 12) return 57;
+    using namespace lit;
+    if (operator""_m(3) != 9) return 58;
+    if (21_k != 42 || 7_sp != 8 || "ab"_s != 3 || 123_r != 1 || 4567_t != 4)
+        return 59;
+    return 42;
+}
