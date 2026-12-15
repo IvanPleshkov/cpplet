@@ -18,6 +18,22 @@ struct O {
 struct D {                         // has data(): direct-init's template
     const char* data() const { return "d"; }
 };
+// #3069 round 2 — a conversion function to a class DERIVED from T is
+// a [over.match.copy]/1.2 candidate too; its result then
+// DIRECT-initialises T ([dcl.init]/17.6.3), where the explicit template
+// (R = TD, an exact match) beats T's copy constructor (a derived-to-
+// base conversion). Valid: it must not be rejected.
+struct T {
+    int k = 0;
+    T() = default;
+    template<class R> explicit T(const R&) : k(-1) {}
+};
+struct TD : T {
+    TD() { k = 5; }
+};
+struct O1 {
+    operator TD() const { return TD(); }
+};
 
 template<class T> int copy_init_in_template(const T& t) {
     V v = t;
@@ -44,5 +60,8 @@ int main() {
     if (e.p[0] != 'd' || e.via_template != 1) return 56;
     V f = V(d);
     if (f.p[0] != 'd' || f.via_template != 1) return 57;
+    O1 o1;
+    T t = o1;
+    if (t.k != -1) return 58;
     return 42;
 }

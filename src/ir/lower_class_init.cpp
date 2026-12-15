@@ -6318,7 +6318,49 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         // range constructor stood in for `operator string_view()`).
         // A refused template is not reported as `blocked_explicit`:
         // that report stays scalar-only, as above.
-        if (out.ctor && !allow_explicit && out.ctor->is_explicit) {
+        //
+        // One-sided (#3069 round 2): the conversion step the refusal
+        // hands over to (`apply_user_conversion`'s class arm) knows only
+        // a conversion function yielding `cls` itself or a reference to
+        // it. A source whose class (or a base) has a conversion
+        // function TEMPLATE, or one yielding a class DERIVED from
+        // `cls` (also [over.match.copy]/1.2 candidates), would be
+        // refused there and then diagnosed as "only constructor …
+        // explicit" — a false rejection of a valid program. Such a
+        // source keeps the pre-refusal pick.
+        auto source_conversion_unmodelled = [&]() {
+            if (arg_types.size() != 1 || !arg_types[0]) return false;
+            TypePtr s = arg_types[0];
+            if (s->kind == TypeKind::Reference && s->pointee) s = s->pointee;
+            if (!s || s->kind != TypeKind::Struct || !s->class_def
+                || s->class_def == cls) {
+                return false;
+            }
+            if (callable_select::class_declares_conversion_template(
+                    s->class_def)) {
+                return true;
+            }
+            for (Function* m :
+                 callable_select::conversion_functions_in_hierarchy(
+                     s->class_def)) {
+                if (!m) continue;
+                TypePtr rt = m->return_type;
+                if (!rt) return true;   // unknown: stay one-sided
+                if (!is_conversion_op(m)) continue;
+                if (rt->kind == TypeKind::Reference && rt->pointee) {
+                    rt = rt->pointee;
+                }
+                if (rt->kind == TypeKind::Struct && rt->class_def
+                    && rt->class_def != cls
+                    && callable_select::class_is_base_of(cls,
+                                                         rt->class_def)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (out.ctor && !allow_explicit && out.ctor->is_explicit
+            && !source_conversion_unmodelled()) {
             out.ctor = nullptr;
         }
         // #3124 r3 — a template the rescue crowned through a
