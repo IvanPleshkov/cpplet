@@ -1,0 +1,61 @@
+// #3038: the reversed candidate ([over.match.oper]/3.4.4) of a MEMBER
+// operator of a class template runs that instance's member: `nullptr ==
+// p`, `nullptr != p`, `nullptr < p` and `x == p` (through a converting
+// constructor) call `p.operator==(…)` / `p.operator<=>(…)`.
+#include <compare>
+#include <cstddef>
+
+template<class T> struct P {
+    T* p;
+    bool operator==(std::nullptr_t) const { return !p; }
+};
+
+// An implicit conversion to `int` that a built-in `==` must not use.
+template<class T> struct H {
+    T* p;
+    int id;
+    explicit operator bool() const { return p != nullptr; }
+    operator int() const { return id; }
+    bool operator==(std::nullptr_t) const { return p == nullptr; }
+};
+
+template<class T> struct O {
+    T* p;
+    std::strong_ordering operator<=>(std::nullptr_t) const {
+        return p ? std::strong_ordering::greater : std::strong_ordering::equal;
+    }
+    bool operator==(std::nullptr_t) const { return !p; }
+};
+
+// `x == c`: the reversed `c.operator==(C(x))` through a converting ctor.
+template<class T> struct C {
+    int v;
+    C(int x) : v(x) {}
+    bool operator==(const C& o) const { return v == o.v; }
+};
+
+template<class T> bool null_ne(const T& t) { return nullptr != t; }
+
+int x;
+int main() {
+    P<int> z{nullptr}, a{&x};
+    if (!(nullptr == z)) return 50;
+    if (nullptr == a) return 51;
+    if (!(nullptr != a)) return 52;
+    if (nullptr != z) return 53;
+    std::nullptr_t n = nullptr;
+    if (!(n == z) || n == a || !(n != a)) return 54;
+    H<int> ha{&x, 0}, hz{nullptr, 7};
+    if (!(hz == nullptr) || ha == nullptr) return 55;
+    if (!(nullptr == hz)) return 56;
+    if (nullptr == ha) return 57;
+    O<int> oa{&x}, oz{nullptr};
+    if (!(nullptr < oa)) return 58;
+    if (nullptr < oz) return 59;
+    if (!(oa > nullptr) || !(nullptr <= oz) || nullptr >= oa) return 60;
+    if (!((nullptr <=> oa) < 0)) return 61;
+    C<int> c{3};
+    if (!(3 == c) || 4 == c || !(4 != c)) return 62;
+    if (!null_ne(a) || null_ne(z)) return 63;
+    return 42;
+}

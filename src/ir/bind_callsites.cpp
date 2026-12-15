@@ -492,7 +492,31 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
     if (n.is_reversed_operands) {
         if (!n.resolved_decl || !n.resolved_decl->ast_node) return nullptr;
         auto rev = fn_ast_to_ir_.find(NodeKey{n.resolved_decl->ast_node});
-        return rev != fn_ast_to_ir_.end() ? rev->second : nullptr;
+        if (rev != fn_ast_to_ir_.end()) return rev->second;
+        // #3038 — a member of a class TEMPLATE: the resolver pins the
+        // PRIMARY's declaration, which has no Function; the call runs
+        // the receiver's instance clone of it (#1515), and the receiver
+        // of a reversed candidate is the RIGHT operand. The clone is
+        // matched exactly (`method_cloned_from`), never by the name /
+        // arity fallbacks the in-order path keeps.
+        if (n.resolved_decl->owning_scope
+            && n.resolved_decl->owning_scope->kind == ScopeKind::Class) {
+            NodePtr recv_t = infer_type(*n.children[1], st_, current_scope_);
+            const Node* probe = recv_t.get();
+            while (probe && (probe->kind == NodeKind::ReferenceType
+                             || probe->kind == NodeKind::QualifiedType)) {
+                probe = probe->children.empty() ? nullptr
+                                                : probe->children[0].get();
+            }
+            TypePtr recv_irt = probe ? lower_type(*probe) : TypePtr{};
+            if (recv_irt && recv_irt->kind == TypeKind::Struct
+                && recv_irt->class_def) {
+                return method_cloned_from(recv_irt->class_def,
+                                          n.resolved_decl->name,
+                                          *n.resolved_decl->ast_node);
+            }
+        }
+        return nullptr;
     }
     Function* target = nullptr;
     // Unresolved-decl fallback (CB-73): when `resolve_operator`

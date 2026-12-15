@@ -26,13 +26,8 @@ namespace builtin_operand_conversion {
 // ([over.match.oper]/7, [class.conv.fct]/2) — whatever the other
 // operand is (#3032: `p < q` over two classes with only `explicit
 // operator bool` and `p < &x` are ill-formed too).
-// TEMPORARY (#3038): a `std::nullptr_t` other operand still admits them,
-// because a class template's member `operator==(nullptr_t)` /
-// `operator<=>(nullptr_t)` is not found reversed for `nullptr == p`, and
-// the IR funnel's explicit-bool reading is what answers those today.
-// Drop `other_is_nullptr` when #3038 closes.
-inline bool allows_explicit(bool contextual, bool other_is_nullptr) {
-    return contextual || other_is_nullptr;
+inline bool allows_explicit(bool contextual) {
+    return contextual;
 }
 
 template <class Target, class Cand>

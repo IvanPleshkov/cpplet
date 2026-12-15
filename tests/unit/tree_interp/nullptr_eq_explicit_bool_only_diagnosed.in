@@ -1,0 +1,12 @@
+// #3038 / #3032: `nullptr == e` over a class whose only conversion is an
+// `explicit operator bool` and which declares no `operator==` has no
+// viable candidate: an explicit conversion function never makes a
+// built-in candidate viable ([over.match.oper]/7). g++ and clang reject
+// it ("no match for operator==").
+#include <cstddef>
+struct E { int* p; explicit operator bool() const { return p; } };
+int main() {
+    E e{nullptr};
+    if (nullptr == e) return 50;
+    return 42;
+}

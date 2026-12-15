@@ -6921,20 +6921,6 @@ private:
         // One "is explicit" error per operator: `p < q` over two such
         // classes is one ill-formed expression, not two.
         bool explicit_reported = false;
-        // TEMPORARY (#3038): an operand of type `std::nullptr_t` keeps the
-        // old explicit-conversion reading. `nullptr == p` / `nullptr < p`
-        // reach this tail when `p`'s user operator is a member of a class
-        // template, because the reversed candidate of that member is
-        // missed; reading `p` through its `explicit operator bool` gives
-        // the smart-pointer answer those programs expect. Drop this when
-        // #3038 closes.
-        auto null_operand = [&](const IrNodePtr& e, std::size_t idx) {
-            return e && is_nullptr_argument(
-                *e, idx < src.children.size() ? src.children[idx].get()
-                                              : nullptr);
-        };
-        const bool lhs_null = null_operand(lhs, 0);
-        const bool rhs_null = null_operand(rhs, 1);
         auto conv = [&](IrNodePtr& side, const TypePtr& self,
                         const TypePtr& other, std::size_t idx) {
             if (!self || self->kind != TypeKind::Struct
@@ -6960,35 +6946,16 @@ private:
                 if (!after || after->kind != TypeKind::Struct) return;
             }
             const bool allow_explicit =
-                builtin_operand_conversion::allows_explicit(
-                    contextual, /*other_is_nullptr=*/idx == 0 ? rhs_null
-                                                              : lhs_null);
+                builtin_operand_conversion::allows_explicit(contextual);
             Function* blocked = nullptr;
             // #2934 — the operand's volatility, read against its own AST.
             const bool src_volatile =
                 idx < src.children.size() && src.children[idx]
                 && source_is_volatile(*src.children[idx]);
             Function* volatile_blocked = nullptr;
-            // TEMPORARY (#3038): the `std::nullptr_t` exception is a
-            // fallback only — an implicit conversion (`operator int*`
-            // next to the explicit bool) is what `p == nullptr` uses,
-            // so it is tried first and the explicit one only when it
-            // finds nothing.
-            TypePtr dst;
-            if (allow_explicit && !contextual) {
-                dst = pick_builtin_operand_conversion(
-                    self->class_def, other, /*allow_explicit=*/false,
-                    &blocked, /*src_const=*/false, src_volatile,
-                    &volatile_blocked);
-                if (!dst) {
-                    blocked = nullptr;
-                    volatile_blocked = nullptr;
-                }
-            }
-            if (!dst)
-                dst = pick_builtin_operand_conversion(
-                    self->class_def, other, allow_explicit, &blocked,
-                    /*src_const=*/false, src_volatile, &volatile_blocked);
+            TypePtr dst = pick_builtin_operand_conversion(
+                self->class_def, other, allow_explicit, &blocked,
+                /*src_const=*/false, src_volatile, &volatile_blocked);
             if (!dst) {
                 if (volatile_blocked && !blocked) {
                     report_cv_blocked_conversion(*src.children[idx],
@@ -7017,27 +6984,6 @@ private:
         };
         conv(lhs, lt, rt, 0);
         conv(rhs, rt, lt, 1);
-        // TEMPORARY (#3038): when the explicit-bool reading above turned
-        // the class side into a `bool`, the `nullptr` side is that bool's
-        // `false` ([conv.bool]), so `nullptr == p` is `!bool(p)` and
-        // `nullptr < p` is `false < bool(p)` — the smart-pointer answer.
-        // Before #3039 the `bool` still carried the pointer's address
-        // bits and compared against the null pointer by accident; a
-        // normalised `true` does not. Drop with the exception above.
-        auto null_to_bool = [&](IrNodePtr& null_side, bool is_null,
-                                const IrNodePtr& other, const TypePtr& was) {
-            if (!is_null || !null_side || !other || !other->type
-                || other->type->kind != TypeKind::Bool
-                || !was || was->kind != TypeKind::Struct) return;
-            auto cv = make_node(IrKind::Convert, src);
-            cv->type = other->type;
-            cv->children.push_back(std::move(null_side));
-            null_side = std::move(cv);
-        };
-        if (!contextual) {
-            null_to_bool(lhs, lhs_null, rhs, rt);
-            null_to_bool(rhs, rhs_null, lhs, lt);
-        }
     }
 
     // Build a `Materialize(rvalue)` node backed by a freshly-

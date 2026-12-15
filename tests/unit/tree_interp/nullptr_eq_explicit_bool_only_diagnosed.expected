@@ -1,0 +1,1 @@
+<unknown>:10:9: error: no implicit conversion from 'E' to a built-in operand type: 'operator bool' is explicit
