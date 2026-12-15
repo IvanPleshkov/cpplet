@@ -1,0 +1,110 @@
+// #3147 / #3146: an lvalue whose cv comes from an alias keeps that cv
+// for reference binding ([dcl.init.ref]/5, [dcl.type.cv]/1).
+struct B { int v = 7; operator int() const { return v; } };
+struct M { int m() & { return 1; } int m() const& { return 2; } };
+using CB = const B;
+using CI = const int;
+typedef const int TCI;
+using CBR = const B&;
+using CIR = const int&;
+using VI = volatile int;
+using CVI = const VI;
+using CVI2 = const volatile int;
+using I = int;
+using CM = const M;
+using CP = int* const;
+template<class T> using C = const T;
+int b3(B&) { return 1; }
+int b3(int) { return 2; }
+int h(int&) { return 1; }
+int h(long) { return 2; }
+int k(int&) { return 1; }
+int k(const int&) { return 2; }
+int r(int&&) { return 1; }
+int r(const int&) { return 2; }
+int f(volatile int&) { return 1; }
+int f(const volatile int&) { return 2; }
+int pf(int*&) { return 1; }
+int pf(int* const&) { return 2; }
+template<class T> struct isc { static constexpr bool v = false; };
+template<class T> struct isc<const T> { static constexpr bool v = true; };
+template<class T> int tf(T&) { return isc<T>::v ? 2 : 1; }
+struct S { using CT = const int; CT m = 3; };
+// The PARAMETER's referent is read the same way: `CPS&` is `const PS&`.
+struct PS { int v; using CSelf = const PS; };
+namespace pn { using CS = const PS; }
+using CPS = const PS;
+using CCPS = const CPS;
+int pk(PS&) { return 1; }
+int pk(CPS&) { return 2; }
+int pq(PS&) { return 1; }
+int pq(PS::CSelf&) { return 2; }
+int pr(PS&) { return 1; }
+int pr(pn::CS&) { return 2; }
+int ps(PS&) { return 1; }
+int ps(CCPS&) { return 2; }
+int ip(int&) { return 1; }
+int ip(CI&) { return 2; }
+template<class T> struct BB { T v; };
+using V1 = volatile BB<int>;
+using CV1 = const V1;
+template<class T> int n2(T&) { return 13; }
+int main() {
+  CB x{};
+  if (b3(x) != 2) return 50;           // #3147
+  CI i = 0;
+  if (h(i) != 2) return 51;            // #3147 scalar
+  const B y{};
+  if (b3(y) != 2) return 52;           // const at the declaration
+  if (k(i) != 2) return 53;            // ranking: const int& only
+  TCI t = 1;
+  if (h(t) != 2) return 54;            // typedef
+  B bb;
+  CBR xr = bb;
+  if (b3(xr) != 2) return 55;          // reference alias
+  int ii = 0;
+  CIR ir = ii;
+  if (h(ir) != 2) return 56;
+  CVI c = 0;
+  if (f(c) != 2) return 57;            // #3146
+  const VI e = 0;
+  if (f(e) != 2) return 58;
+  CVI2 d = 0;
+  if (f(d) != 2) return 59;
+  VI vv = 0;
+  if (f(vv) != 1) return 60;           // no hidden const: volatile int&
+  I j = 0;
+  if (h(j) != 1) return 61;            // non-const alias: int&
+  if (k(j) != 1) return 62;
+  if (r(static_cast<CI&&>(i)) != 2) return 63;   // const xvalue
+  CM cm{};
+  if (cm.m() != 2) return 64;          // implicit object parameter
+  CP p = nullptr;
+  if (pf(p) != 2) return 65;           // const pointer through an alias
+  if (tf(i) != 2) return 66;           // T deduces const int
+  if (tf(j) != 1) return 67;
+  S s;
+  if (h(s.m) != 2) return 68;          // class-scope alias
+  C<int> z = 0;
+  if (h(z) != 2) return 69;            // alias template
+  const CI cc = 0;
+  if (h(cc) != 2) return 70;
+  CPS pa{1};
+  if (pk(pa) != 2) return 71;          // both sides spelled through the alias
+  PS pm{1};
+  if (pk(pm) != 1) return 72;
+  const PS pc{2};
+  if (pk(pc) != 2) return 73;          // const at the declaration vs `CPS&`
+  if (pq(pa) != 2) return 74;          // class-scope alias parameter
+  if (pr(pa) != 2) return 75;          // namespace alias parameter
+  if (ps(pa) != 2) return 76;          // alias of an alias parameter
+  CI ci2 = 1;
+  if (ip(ci2) != 2) return 77;
+  int pi = 0;
+  if (ip(pi) != 1) return 78;
+  CV1 vb{2};
+  if (n2(vb) != 13) return 79;         // `T&` deduces `const volatile BB<int>`
+  CPS& rr = pm;
+  if (pk(rr) != 2) return 80;
+  return 42;
+}

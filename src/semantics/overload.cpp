@@ -4015,6 +4015,78 @@ AliasedRefShape aliased_reference_shape(const Node& t, SymbolTable& st,
     return s;
 }
 
+// #3147 / #3146 — the ARGUMENT's cv as a reference binding must read it
+// ([dcl.init.ref]/5), when part of it lives inside an alias: `CI` with
+// `using CI = const int;`, `const VI` with `using VI = volatile int;`
+// (cv-qualifiers on an alias combine with the alias's own, [dcl.type.cv]
+// /1), `CR` with `using CR = const B&;`. `top_cv_quals` reads only the
+// qualifiers written on the node itself, so the reference branch handed
+// `refbind::ref_binding` a cv of 0 (or the outer level's alone) and
+// `int&` bound a `const int` lvalue. Walks the cv wrappers and the alias
+// hops `alias_target_type` reads, through at most one reference (whose
+// own cv is dropped, [dcl.ref]/1 — the referent's is what counts), and
+// answers the concrete type the chain ends at wrapped in EVERY qualifier
+// met on the way. Null — the caller keeps the written node — when no
+// alias was crossed, when the walk found no qualifier the written node
+// lacks, or when the end of the chain is not a concrete referent (a
+// dependent `const T` keeps the historical answer). The PARAMETER's
+// referent is read the same way (`CS&` with `using CS = const S;` is
+// `const S&`), so the two sides of the binding are compared alike; there
+// a reference in the chain declines (`R&&` over `using R = int&` is a
+// collapsed `int&`, not an rvalue reference).
+NodePtr alias_cv_exposed_type(const Node& arg_type, SymbolTable& st,
+                              const Scope* scope, bool through_reference) {
+    unsigned q = 0;
+    bool saw_alias = false;
+    bool saw_ref = false;
+    const Node* cur = &arg_type;
+    for (int hop = 0; cur && hop < 16; ++hop) {
+        if (cur->kind == NodeKind::QualifiedType && !cur->children.empty()
+            && cur->children[0]
+            && (cur->keyword_id == KeywordId::Const
+                || cur->keyword_id == KeywordId::Volatile)) {
+            q |= cur->keyword_id == KeywordId::Const ? kCvConst
+                                                     : kCvVolatile;
+            cur = cur->children[0].get();
+            continue;
+        }
+        if (cur->kind == NodeKind::ReferenceType) {
+            if (!through_reference || saw_ref || cur->children.empty()
+                || !cur->children[0]) {
+                return nullptr;
+            }
+            saw_ref = true;
+            q = 0;
+            cur = cur->children[0].get();
+            continue;
+        }
+        if (cur->kind != NodeKind::NameRef
+            && cur->kind != NodeKind::QualifiedName) {
+            break;
+        }
+        const Node* next = alias_target_type(*cur, st, scope);
+        if (!next || next == cur) break;
+        saw_alias = true;
+        cur = next;
+    }
+    if (!cur || !saw_alias) return nullptr;
+    if ((q & ~top_cv_quals(arg_type)) == 0) return nullptr;
+    if (!is_concrete_referent(*cur)) return nullptr;
+    NodePtr out = deep_copy(*cur);
+    for (unsigned bit : {kCvVolatile, kCvConst}) {
+        if ((q & bit) == 0) continue;
+        auto w = std::make_unique<Node>();
+        w->kind = NodeKind::QualifiedType;
+        w->keyword_id =
+            bit == kCvConst ? KeywordId::Const : KeywordId::Volatile;
+        w->start_loc = out->start_loc;
+        w->end_loc = out->end_loc;
+        w->children.push_back(std::move(out));
+        out = std::move(w);
+    }
+    return out;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
@@ -5360,10 +5432,27 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         //   * Unknown — the historical answer, verbatim (where the old
         //     rule distrusted the binding, `kSubRefBindInvalid` on it).
         // The arg type is passed UN-stripped: top-level const on the
-        // argument is meaningful when binding a reference.
+        // argument is meaningful when binding a reference — including a
+        // const an alias hides, on either side (#3147 / #3146,
+        // `alias_cv_exposed_type`).
+        const NodePtr exposed =
+            alias_cv_exposed_type(arg_type, st, scope, true);
+        const Node& bind_arg = exposed ? *exposed : arg_type;
+        NodePtr exposed_p;
+        if (NodePtr referent = alias_cv_exposed_type(
+                *p.children[0], st, param_scope ? param_scope : scope,
+                false)) {
+            exposed_p = std::make_unique<Node>();
+            exposed_p->kind = NodeKind::ReferenceType;
+            exposed_p->punct_id = p.punct_id;
+            exposed_p->start_loc = p.start_loc;
+            exposed_p->end_loc = p.end_loc;
+            exposed_p->children.push_back(std::move(referent));
+        }
         const refbind::Result bound = refbind::ref_binding(
-            arg_type, top_cv_quals(arg_type),
-            arg_cat, p, st, scope, param_scope, allow_udc);
+            bind_arg, top_cv_quals(bind_arg),
+            arg_cat, exposed_p ? *exposed_p : p, st, scope, param_scope,
+            allow_udc);
         switch (bound.verdict) {
         case refbind::Verdict::Direct:
         case refbind::Verdict::ViaTemporary:
