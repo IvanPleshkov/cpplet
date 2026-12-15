@@ -1759,9 +1759,25 @@ bool using_origin_visible(const Scope* s, const Declaration* declaration,
 // position. A forward-declared class and an `extern` variable are
 // declared there, not at the body / definition `ast_node` was re-pointed
 // to (#2612, `Declaration::first_decl_order`). 0 = unpositioned.
+//
+// #3076 — a VARIABLE's point of declaration follows its declarator
+// ([basic.scope.pdecl]/1), not the start of its declaration: the
+// decl-specifier of `decltype(b) b = 7;` numbers below the new `b`'s
+// name, so its operand still names an outer `b` (it bound the new one,
+// whose type was then defined in terms of itself, and lowering never
+// returned). The initializer numbers above the name, so `int x = x;`
+// still finds the new `x`.
 std::uint32_t point_of_declaration(const Declaration* d) {
     if (d->first_decl_order) return d->first_decl_order;
-    return d->ast_node ? d->ast_node->tu_order : 0;
+    if (!d->ast_node) return 0;
+    const Node& vd = *d->ast_node;
+    if (d->kind == DeclKind::Variable && vd.kind == NodeKind::VarDecl
+        && vd.children.size() >= 2 && vd.children[1]
+        && vd.children[1]->kind == NodeKind::NameRef
+        && vd.children[1]->tu_order > vd.tu_order) {
+        return vd.children[1]->tu_order;
+    }
+    return vd.tu_order;
 }
 
 // #2612 — the block-scope half of the same question: a block or
