@@ -1,0 +1,33 @@
+// #3142 — an explicit specialisation of the member class of one
+// specialisation (`template<> struct P<int>::I`) does not hide the member
+// class of a PARTIAL specialisation (`P<T*>::I`) from the front end.
+template<class T, class U> struct same { static constexpr bool v = false; };
+template<class T> struct same<T, T> { static constexpr bool v = true; };
+template<class T> struct P { struct I { using type = T; }; };
+template<class T> struct P<T*> { struct I { using type = long; using ptr = T; }; };
+template<> struct P<int>::I { using type = char; };
+template<class T, class U = int> struct Q { struct I { using type = U; }; };
+template<class T> struct Q<T, T> { struct I { using type = T*; }; };
+template<> struct Q<char>::I { using type = bool; };
+template<class T> struct Tag { static constexpr int v = 1; };
+template<> struct Tag<long> { static constexpr int v = 2; };
+template<> struct Tag<short> { static constexpr int v = 3; };
+using A = P<int*>::I::type;
+int main() {
+    if (!same<P<int>::I::type, char>::v) return 50;
+    if (!same<P<short>::I::type, short>::v) return 51;
+    if (!same<P<int*>::I::type, long>::v) return 52;
+    P<int*>::I::type x = 0;
+    if (!same<decltype(x), long>::v) return 53;
+    if (!same<A, long>::v) return 54;
+    if (!same<P<short*>::I::ptr, short>::v) return 55;
+    if (Tag<P<int*>::I::type>::v != 2) return 56;
+    if (Tag<P<short*>::I::ptr>::v != 3) return 57;
+    if (!same<Q<char>::I::type, bool>::v) return 58;
+    if (!same<Q<long, long>::I::type, long*>::v) return 59;
+    if (!same<Q<int, int>::I::type, int*>::v) return 60;
+    if (!same<Q<short>::I::type, int>::v) return 61;
+    P<short*>::I::ptr s = 7;
+    if (sizeof(s) != sizeof(short) || s != 7) return 62;
+    return 42;
+}

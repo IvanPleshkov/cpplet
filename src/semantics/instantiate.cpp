@@ -2701,11 +2701,20 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             // A head none of them names (`O<int>::I::type`) reads the
             // primary's member class, as without them.
             const Node* spec_class = nullptr;
-            const bool decided = step == 0 && body_decl == primary
+            const bool decided = step == 0 && primary
                 && explicit_member_class_spec_for(st, *primary, head,
                                                   requested_args, nm,
                                                   spec_class);
             if (!decided) return nullptr;
+            // #3142 — the head selected a PARTIAL specialisation
+            // (`P<int*>` from `P<T*>`): an explicit specialisation of
+            // the member class of some other specialisation
+            // (`template <> struct P<int>::I`) replaces only THAT
+            // specialisation's member ([temp.expl.spec]/16), so when
+            // none provably names this head, the member class is the
+            // partial specialisation's own, read below with its
+            // mapping. One that does name it is still not read here.
+            if (spec_class && body_decl != primary) return nullptr;
             if (spec_class) {
                 // The specialisation has no class scope of its own, so
                 // its members are found by name in its body: a nested
