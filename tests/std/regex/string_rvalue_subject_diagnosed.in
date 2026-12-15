@@ -1,0 +1,11 @@
+// #3067 — [re.alg.search]: the overload for an RVALUE `basic_string`
+// subject with match results is deleted (`m` would point into the
+// destroyed temporary), so this call is ill-formed (g++: "use of
+// deleted function").
+#include <regex>
+#include <string>
+int main() {
+    std::smatch m;
+    std::regex re("b");
+    return std::regex_search(std::string("abc"), m, re) ? 42 : 50;
+}

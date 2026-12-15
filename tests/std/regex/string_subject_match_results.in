@@ -1,0 +1,33 @@
+// #3067 — [re.alg.match]/[re.alg.search]: `regex_match` /
+// `regex_search` take a `const basic_string&` subject with a
+// `match_results<string::const_iterator>` (`std::smatch`), with and
+// without flags; the result is the iterator form over the string. The
+// call used to find no candidate ("call target unresolved"). The
+// rvalue-subject twins are deleted (string_rvalue_subject_diagnosed).
+#include <regex>
+#include <string>
+int main() {
+    std::string s = "abc";
+    std::smatch m; std::regex re("b");
+    if (!std::regex_search(s, m, re)) return 50;
+    if (m[0].compare("b") != 0) return 51;
+    if (m.position(0) != 1) return 52;
+    if (m.prefix().str() != "a" || m.suffix().str() != "c") return 53;
+    std::smatch m2;
+    if (!std::regex_match(s, m2, std::regex("a(b)c"))) return 54;
+    if (m2.size() != 2 || m2[1].str() != "b") return 55;
+    if (std::regex_match(s, m2, std::regex("b"))) return 56;
+    const std::string cs = "x12y";
+    std::smatch m3;
+    if (!std::regex_search(cs, m3, std::regex("[0-9]+"), std::regex_constants::match_default)) return 57;
+    if (m3.str(0) != "12") return 58;
+    if (!std::regex_match(cs, m3, std::regex("x([0-9]+)y"), std::regex_constants::match_default)) return 59;
+    if (m3[1].str() != "12") return 60;
+    if (std::regex_search(s, m, std::regex("z"))) return 61;
+    // The no-results overloads still work.
+    if (!std::regex_search(s, std::regex("c"))) return 62;
+    if (!std::regex_match(s, std::regex("abc"))) return 63;
+    std::cmatch cm;
+    if (!std::regex_search("hay", cm, std::regex("a"))) return 64;
+    return 42;
+}

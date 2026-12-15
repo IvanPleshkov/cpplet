@@ -1102,6 +1102,32 @@ bool regex_match(const basic_string<CharT, STraits, SAlloc>& s,
     vector<int> caps;
     return __regex_impl::__match_at(re.__compiled(), s.c_str(), 0, (int)s.size(), caps, true);
 }
+// [re.alg.match]: a `basic_string` subject with match results
+// is the iterator form over `[s.begin(), s.end())`; an rvalue string is
+// deleted, since `m` would hold iterators into a destroyed temporary
+// (#3067).
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_match(const basic_string<CharT, STraits, SAlloc>& s,
+                 match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>& m,
+                 const basic_regex<CharT, Traits>& re,
+                 regex_constants::match_flag_type flags) {
+    return regex_match(s.begin(), s.end(), m, re, flags);
+}
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_match(const basic_string<CharT, STraits, SAlloc>& s,
+                 match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>& m,
+                 const basic_regex<CharT, Traits>& re) {
+    return regex_match(s.begin(), s.end(), m, re);
+}
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_match(const basic_string<CharT, STraits, SAlloc>&&,
+                 match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>&,
+                 const basic_regex<CharT, Traits>&,
+                 regex_constants::match_flag_type) = delete;
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_match(const basic_string<CharT, STraits, SAlloc>&&,
+                 match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>&,
+                 const basic_regex<CharT, Traits>&) = delete;
 
 // https://en.cppreference.com/w/cpp/regex/regex_search
 template<class CharT, class Alloc, class Traits>
@@ -1211,6 +1237,32 @@ bool regex_search(const basic_string<CharT, STraits, SAlloc>& s,
     int start = -1;
     return __regex_impl::__search(re.__compiled(), s.c_str(), (int)s.size(), start, caps);
 }
+// [re.alg.search]: a `basic_string` subject with match results
+// is the iterator form over `[s.begin(), s.end())`; an rvalue string is
+// deleted, since `m` would hold iterators into a destroyed temporary
+// (#3067).
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_search(const basic_string<CharT, STraits, SAlloc>& s,
+                  match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>& m,
+                  const basic_regex<CharT, Traits>& re,
+                  regex_constants::match_flag_type flags) {
+    return regex_search(s.begin(), s.end(), m, re, flags);
+}
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_search(const basic_string<CharT, STraits, SAlloc>& s,
+                  match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>& m,
+                  const basic_regex<CharT, Traits>& re) {
+    return regex_search(s.begin(), s.end(), m, re);
+}
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_search(const basic_string<CharT, STraits, SAlloc>&&,
+                  match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>&,
+                  const basic_regex<CharT, Traits>&,
+                  regex_constants::match_flag_type) = delete;
+template<class STraits, class SAlloc, class Alloc, class CharT, class Traits>
+bool regex_search(const basic_string<CharT, STraits, SAlloc>&&,
+                  match_results<typename basic_string<CharT, STraits, SAlloc>::const_iterator, Alloc>&,
+                  const basic_regex<CharT, Traits>&) = delete;
 
 // https://en.cppreference.com/w/cpp/regex/regex_replace
 //
