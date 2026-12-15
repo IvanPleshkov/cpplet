@@ -210,18 +210,10 @@ struct pair {
         second = static_cast<T2&&>(p.second);
         return *this;
     }
-    // [pairs.pair]: each converting assignment takes part only
-    // when both members are assignable from the source's (#2958: an
-    // unconstrained `operator=(pair<U1, U2>&&)` is the best candidate for
-    // a `pair<const int, int>` xvalue, so `is_move_assignable` read true).
     template<class U1, class U2>
-    constexpr pair& operator=(const pair<U1, U2>& p)
-        requires (is_assignable_v<T1&, const U1&> && is_assignable_v<T2&, const U2&>)
-    { first = p.first; second = p.second; return *this; }
+    constexpr pair& operator=(const pair<U1, U2>& p) { first = p.first; second = p.second; return *this; }
     template<class U1, class U2>
-    constexpr pair& operator=(pair<U1, U2>&& p)
-        requires (is_assignable_v<T1&, U1> && is_assignable_v<T2&, U2>)
-    { first = static_cast<U1&&>(p.first); second = static_cast<U2&&>(p.second); return *this; }
+    constexpr pair& operator=(pair<U1, U2>&& p) { first = static_cast<U1&&>(p.first); second = static_cast<U2&&>(p.second); return *this; }
 
     // https://en.cppreference.com/w/cpp/utility/pair/swap
     constexpr void swap(pair& p) noexcept { std::swap(first, p.first); std::swap(second, p.second); }

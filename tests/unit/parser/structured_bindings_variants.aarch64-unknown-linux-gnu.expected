@@ -15737,26 +15737,7 @@
                           (NameRef second))))
                     (ReturnStmt
                       (UnaryOp *
-                        (ThisExpr))))
-                  (RequiresClause
-                    (ParenExpr
-                      (BinaryOp &&
-                        (TemplateId
-                          (NameRef is_assignable_v)
-                          (TemplateArgList
-                            (ReferenceType
-                              (NameRef T1))
-                            (ReferenceType
-                              (QualifiedType const
-                                (NameRef U1)))))
-                        (TemplateId
-                          (NameRef is_assignable_v)
-                          (TemplateArgList
-                            (ReferenceType
-                              (NameRef T2))
-                            (ReferenceType
-                              (QualifiedType const
-                                (NameRef U2)))))))))))
+                        (ThisExpr)))))))
             (TemplateDecl
               (TemplateParamList
                 (TemplateTypeParam class
@@ -15799,22 +15780,7 @@
                             (NameRef second)))))
                     (ReturnStmt
                       (UnaryOp *
-                        (ThisExpr))))
-                  (RequiresClause
-                    (ParenExpr
-                      (BinaryOp &&
-                        (TemplateId
-                          (NameRef is_assignable_v)
-                          (TemplateArgList
-                            (ReferenceType
-                              (NameRef T1))
-                            (NameRef U1)))
-                        (TemplateId
-                          (NameRef is_assignable_v)
-                          (TemplateArgList
-                            (ReferenceType
-                              (NameRef T2))
-                            (NameRef U2)))))))))
+                        (ThisExpr)))))))
             (DeclModifierList
               (TokenKw constexpr)
               (FuncDef
