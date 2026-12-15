@@ -1606,6 +1606,11 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
                 // call unknown, as does every other body. Recursion is
                 // bounded by `depth`.
                 const Declaration* d = callee->resolved_decl;
+                // #3139 — a qualified callee (`std::__ratio_gcd(N, D)`)
+                // carries its pin on the last component.
+                if (!d && callee->kind == NodeKind::QualifiedName
+                    && !callee->children.empty() && callee->children.back())
+                    d = callee->children.back()->resolved_decl;
                 if (!d || (!d->is_constexpr && !d->is_consteval) || d->is_template
                     || !d->ast_node || depth >= kMaxNameFoldDepth
                     || args.kind != NodeKind::ArgList
@@ -3353,6 +3358,14 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
     const ConstraintResult r = evaluate_constraint(condition, {}, {}, st, scope);
     if (r.undecided) return std::nullopt;
     return r.satisfied;
+}
+
+FoldCallArgumentsScope::FoldCallArgumentsScope()
+    : prev_(g_fold_call_arguments) {
+    g_fold_call_arguments = true;
+}
+FoldCallArgumentsScope::~FoldCallArgumentsScope() {
+    g_fold_call_arguments = prev_;
 }
 
 void fold_noexcept_operator(Node& root, const target::TargetInfo& ti) {

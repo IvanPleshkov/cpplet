@@ -391,6 +391,23 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
                                                  SymbolTable& st,
                                                  const Scope* scope);
 
+// #3139 — while one of these is alive, the folder binds a constexpr
+// function's parameters to its arguments (the #2945 CallExpr leg that
+// `evaluate_exception_condition` enables): a constraint atom's VALUE
+// ([temp.constr.atomic]/3) is a constant expression like a noexcept
+// condition, and `D / gcd(N, D)` behind `ratio<1, 1000>::den` is one.
+// Only around a VALUE question — never a template-argument key fold
+// (see `g_fold_call_arguments`).
+class FoldCallArgumentsScope {
+public:
+    FoldCallArgumentsScope();
+    ~FoldCallArgumentsScope();
+    FoldCallArgumentsScope(const FoldCallArgumentsScope&) = delete;
+    FoldCallArgumentsScope& operator=(const FoldCallArgumentsScope&) = delete;
+private:
+    bool prev_;
+};
+
 // Walks the AST and drops the dead branch of every `if constexpr`
 // whose condition folds to a literal. The IfStmt (marked at parse
 // time with `keyword_id == Constexpr`) is replaced in its parent's

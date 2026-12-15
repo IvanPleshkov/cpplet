@@ -3866,6 +3866,9 @@ ConstraintResult evaluate_constraint(const Node& expr,
             if (!fold_sizeof_in_place(*sub.tree, st, scope, mapping, pack_mapping))
                 return {false, &expr, false};
             fold_intrinsic_operands_in_place(*sub.tree, st, scope);
+            // #3139 — the atom's VALUE: a constexpr call with arguments
+            // folds (`D / gcd(N, D)` behind a `ratio`'s `den`).
+            const semantics::FoldCallArgumentsScope call_arguments;
             NodePtr folded = semantics::try_fold_constant(*sub.tree, st.target_info());
             if (!folded
                 && inline_static_member_constants(*sub.tree, st, scope, 0)) {

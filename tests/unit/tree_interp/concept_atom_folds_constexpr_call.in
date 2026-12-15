@@ -1,0 +1,50 @@
+// #3139 — a constraint atom's value folds a constexpr function call with
+// arguments, qualified or not: `ratio<1, 1000>::den` is `D / gcd(N, D)`,
+// so a converting constructor constrained on it is viable (or not), and
+// `convertible_to<const seconds&, milliseconds>` is decided instead of
+// "cannot determine the value of this concept-id".
+#include <chrono>
+#include <concepts>
+#include <type_traits>
+typedef long imax;
+namespace n {
+constexpr long g1(long a, long b) { return b == 0 ? a : g1(b, a % b); }
+constexpr imax g2(imax a, imax b) { return b == 0 ? a : g2(b, a % b); }
+}
+constexpr long g0(long a, long b) { return b == 0 ? a : g0(b, a % b); }
+template <long N, long D> struct r0 { static constexpr long den = D / g0(N, D); };
+template <long N, long D> struct r1 { static constexpr long den = D / n::g1(N, D); };
+template <long N, long D> struct r2 { static constexpr long den = D / n::g2(N, D); };
+template <class P> concept Milli = P::den == 1000;
+template <class P> requires (P::den == 1000) constexpr int pick(P) { return 1; }
+template <class P> constexpr int pick(P) { return 2; }
+
+template <class R, class P> struct dur {
+  R r;
+  constexpr dur() : r(0) {}
+  template <class R2, class P2> requires ((P2::den * 1) % P::den == 0)
+  constexpr dur(const dur<R2, P2>& d) : r(d.r) {}
+};
+using us = dur<long, r1<1, 1000000>>;
+using ms = dur<long, r1<1, 1000>>;
+
+int main() {
+  if (!Milli<r0<1, 1000>>) return 50;
+  if (!Milli<r1<3, 3000>>) return 51;
+  if (!Milli<r2<1, 1000>>) return 52;
+  if (Milli<r1<2, 1000>>) return 53;
+  if (pick(r1<1, 1000>{}) != 1) return 54;
+  if (pick(r1<1, 999>{}) != 2) return 55;
+  if (!std::is_convertible_v<const us&, ms>) return 56;
+  if (std::is_convertible_v<const ms&, us>) return 57;
+  using namespace std::chrono;
+  if (!std::is_convertible_v<const seconds&, milliseconds>) return 58;
+  if (!std::convertible_to<const seconds&, milliseconds>) return 59;
+  if (std::convertible_to<const milliseconds&, seconds>) return 60;
+  if (!std::is_constructible_v<milliseconds, const seconds&>) return 61;
+  if (!std::convertible_to<seconds, duration<double>>) return 62;
+  if (!std::convertible_to<milliseconds, duration<double>>) return 63;
+  milliseconds m = seconds(2);
+  if (m.count() != 2000) return 64;
+  return 42;
+}
