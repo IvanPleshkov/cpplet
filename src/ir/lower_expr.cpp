@@ -4068,6 +4068,39 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                 return out;
             }
             if (auto object = constexpr_member_object(*d, n)) return object;
+            // #3136 — an AUTOMATIC variable of an enclosing function,
+            // named in a lambda's body without a capture: the closure's
+            // frame has no slot for it (var_map_ missed above), and the
+            // lookup's capture filter (lookup.cpp `crossing_needs_capture`)
+            // lets it through only where no capture is needed. In an
+            // unevaluated operand (`sizeof(arr[0])`, [expr.prim.lambda.
+            // capture]/7) only its DECLARED type matters: a typed
+            // Placeholder that is never executed, like
+            // `constexpr_member_object`'s — so the operand's whole
+            // expression (`arr[0]`, `x + 1`) types, not just a bare name.
+            const bool enclosing_automatic = d->owning_scope
+                && (d->owning_scope->kind == ScopeKind::Block
+                    || d->owning_scope->kind == ScopeKind::Function)
+                && !d->is_static_local && d->ast_node
+                && (d->ast_node->kind == NodeKind::VarDecl
+                    || d->ast_node->kind == NodeKind::ParamDecl)
+                && !d->ast_node->children.empty()
+                && d->ast_node->children[0];
+            if (enclosing_automatic && in_sizeof_operand_) {
+                Scope* saved_scope = current_scope_;
+                current_scope_ = d->owning_scope;
+                TypePtr declared = lower_type(*d->ast_node->children[0]);
+                current_scope_ = saved_scope;
+                if (declared && declared->kind == TypeKind::Reference
+                    && declared->pointee) {
+                    declared = declared->pointee;
+                }
+                if (declared) {
+                    auto out = placeholder(n, "unevaluated enclosing local");
+                    out->type = declared;
+                    return out;
+                }
+            }
             // Class member found via ordinary lookup (own only).
             if (current_class_ && this_var_
                 && d->ast_node
@@ -4089,7 +4122,14 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             // and `find_field` skips statics (they don't occupy a
             // field slot in the layout). Same literal-init fold
             // the QualifiedName path uses for `X::npos`.
-            if (d->is_constexpr && d->ast_node) {
+            // #3136 — and the read of an enclosing `const int n = 36;`
+            // folds like a constexpr one: an lvalue-to-rvalue conversion
+            // of a variable usable in constant expressions is no odr-use
+            // ([basic.def.odr]/5), so the lambda holds no capture of it.
+            if ((d->is_constexpr
+                 || (enclosing_automatic
+                     && decl_usable_in_constant_expr(*d)))
+                && d->ast_node) {
                 const Node* vd = d->ast_node;
                 const Node* init = nullptr;
                 const Node* var_type = nullptr;

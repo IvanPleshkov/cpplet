@@ -1,0 +1,73 @@
+// #3136 — a capture-less lambda may name an enclosing array in
+// `sizeof(arr[0])` (an unevaluated operand) and read an enclosing
+// `const int` initialised by a constant (an lvalue-to-rvalue conversion
+// of a variable usable in constant expressions): neither is an odr-use
+// ([basic.def.odr]/5), so neither needs a capture
+// ([expr.prim.lambda.capture]/7). The neighbours that DO odr-use the
+// local (its address, a non-constant `const`, a non-const local, an
+// array element read) still capture it and read the live object.
+
+template <class T> int in_template() {
+    const int n = 7;
+    T arr[3] = {};
+    return [] { return n + (int)(sizeof(arr) / sizeof(arr[0])); }();
+}
+
+int with_param(int p) {
+    const int q = p * 2;                      // not a constant
+    int a = [&] { return q; }();
+    int b = [=] { return q; }();
+    int c = [q] { return q; }();
+    return a + b + c;
+}
+
+int main() {
+    int arr[6] = {};
+    auto l = [] { return (int)(sizeof(arr) / sizeof(arr[0])); };
+    const int n = 36;
+    auto m = [] { return n; };
+    if (l() + m() != 42) return 50;
+
+    long x = 4;
+    double d[2] = {1.0, 2.0};
+    if ([] { return (int)sizeof(x + 1); }() != (int)sizeof(long)) return 51;
+    if ([] { return (int)sizeof(d[1]); }() != (int)sizeof(double)) return 52;
+
+    const char c = 'A';
+    const bool b = true;
+    const unsigned u = 3u + 4u;
+    if ([] { return c + (b ? 1 : 0) + (int)u; }() != 'A' + 8) return 53;
+
+    // nested: the inner lambda reads the outer lambda's local constant
+    if ([] { const int k = 5; return [] { return k * 2; }(); }() != 10) return 54;
+
+    // the address IS an odr-use: captured by reference, same object
+    const int* pn = [&] { return &n; }();
+    if (pn != &n) return 55;
+    // by-copy capture of the constant: still 36
+    if ([=] { return n; }() != 36 || [n] { return n + 0; }() != 36) return 56;
+
+    // a non-constant `const` local and a parameter-derived value
+    if (with_param(5) != 30) return 57;
+
+    // an array element read IS an odr-use: the capture sees the update
+    arr[1] = 9;
+    auto r = [&] { return arr[1]; };
+    arr[1] = 11;
+    if (r() != 11) return 58;
+    auto v = [arr] { return arr[1]; };
+    arr[1] = 12;
+    if (v() != 11) return 59;
+
+    // a non-const local stays a capture
+    int w = 3;
+    auto ww = [&] { return w; };
+    w = 8;
+    if (ww() != 8) return 60;
+
+    // an init-capture with the constant's name shadows it
+    if ([n = 6] { return n; }() != 6) return 61;
+
+    if (in_template<short>() != 10) return 62;
+    return 42;
+}

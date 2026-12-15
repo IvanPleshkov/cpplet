@@ -1,6 +1,7 @@
 #include "semantics/lookup.h"
 
 #include "semantics/ast_helpers.h"
+#include "semantics/builtin_kinds.h"
 
 #include <algorithm>
 
@@ -1708,10 +1709,33 @@ bool is_invisible_dtor_entry(const Declaration* d) {
 // variable is also `DeclKind::Variable` and needs no capture, and
 // filtering it there would make every global unreachable from a
 // captureless lambda.
+//
+// #3136 — nor does a `const`, non-volatile variable of INTEGRAL type with
+// an initializer: it is usable in constant expressions ([expr.const]/4
+// when the initializer is constant), so reading it in the lambda is an
+// lvalue-to-rvalue conversion that is no odr-use ([basic.def.odr]/5) and
+// needs no capture ([expr.prim.lambda.capture]/7); the lowerer folds the
+// read to the initializer's value. A non-constant initializer makes the
+// use ill-formed, and the fold then fails loudly.
+bool const_integral_with_initializer(const Declaration* d) {
+    const Node* vd = d->ast_node;
+    if (!vd || vd->kind != NodeKind::VarDecl || vd->children.size() < 3
+        || !vd->children[0] || !vd->children[2]) return false;
+    bool is_const = false;
+    const Node* t = vd->children[0].get();
+    for (; t && t->kind == NodeKind::QualifiedType;
+         t = t->children.empty() ? nullptr : t->children[0].get()) {
+        if (t->keyword_id == KeywordId::Volatile) return false;
+        if (t->keyword_id == KeywordId::Const) is_const = true;
+    }
+    return is_const && t && semantics::int_kind_of(*t).has_value();
+}
+
 bool crossing_needs_capture(const Declaration* d) {
     if (!d) return false;
     if (d->kind != DeclKind::Variable) return false;
-    return !d->is_static_local && !d->is_constexpr;
+    return !d->is_static_local && !d->is_constexpr
+        && !const_integral_with_initializer(d);
 }
 
 // The scope kinds whose declarations a lambda would have to capture:
