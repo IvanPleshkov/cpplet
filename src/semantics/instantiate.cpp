@@ -1536,6 +1536,84 @@ void fold_decltypes_in_class_scope(NodePtr& slot, SymbolTable& st,
     for (auto& c : n.children) fold_decltypes_in_class_scope(c, st, scope);
 }
 
+// #2755 — a member alias of a class TEMPLATE whose target is
+// `decltype(m)` for a data member `m` of that class (`template<class T>
+// struct S { T a; using A = decltype(a); };`): an unparenthesized
+// id-expression naming a member denotes the member's DECLARED type
+// ([dcl.type.decltype]/1.3), which is written in the primary's (or the
+// selected partial specialization's) own parameters — exactly what the
+// head's `mapping` binds. So `S<int>::A` is the primary's answer for
+// `decltype(a)` (`T`) substituted (`int`). Before this the target was
+// carried out as `decltype(S<int>::a)` with the member name unpinned
+// (`rehome_class_member_names`), which nothing answered: a pick over it
+// (`Tag<S<int>::A>`) took the primary, silently. Declined — the target
+// stays as before — when the name is not the class's own single
+// variable (`decltype(::a)` names none), when the declared type still
+// needs deduction or holds a name the class declares (it would leave
+// its class unqualified), or when the substituted type is still
+// dependent or unspellable.
+bool names_only_outside_class(const Node& t, const Scope* cs) {
+    if (t.kind == NodeKind::NameRef) {
+        const Declaration* d = t.resolved_decl;
+        if (!d) return false;
+        for (const Scope* s = d->owning_scope; s; s = s->parent) {
+            if (s == cs) return false;
+        }
+    }
+    for (const auto& c : t.children) {
+        if (c && !names_only_outside_class(*c, cs)) return false;
+    }
+    return true;
+}
+
+void fold_member_decltypes_through_mapping(
+        NodePtr& slot, const Declaration& cls, const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping, SymbolTable& st) {
+    if (!slot) return;
+    Node& n = *slot;
+    if (n.kind == NodeKind::DecltypeExpr && n.children.size() == 1
+        && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+        && !is_global_qualified_name(*n.children[0])) {
+        const Scope* cs = class_scope_of(cls);
+        const auto* hit = cs ? cs->find_direct(n.children[0]->text) : nullptr;
+        if (hit && hit->size() == 1 && hit->front()
+            && hit->front()->kind == DeclKind::Variable
+            && hit->front()->owning_scope == cs) {
+            Node probe;
+            probe.kind = NodeKind::DecltypeExpr;
+            probe.start_loc = n.start_loc;
+            probe.end_loc = n.end_loc;
+            auto ref = std::make_unique<Node>();
+            ref->kind = NodeKind::NameRef;
+            ref->text = n.children[0]->text;
+            ref->start_loc = n.children[0]->start_loc;
+            ref->end_loc = n.children[0]->end_loc;
+            ref->resolved_decl = hit->front();
+            probe.children.push_back(std::move(ref));
+            NodePtr declared = infer_decltype_type(probe, st, cs);
+            if (declared && !type_contains_auto_placeholder(*declared)) {
+                SubstitutionResult sub = substitute(*declared, mapping,
+                                                    pack_mapping,
+                                                    st.target_info());
+                std::string spelled;
+                if (sub.ok && sub.tree && !has_dependent(*sub.tree)
+                    && names_only_outside_class(*sub.tree, cs)
+                    && canonical::spell(*sub.tree, spelled, st.target_info())
+                    && !spelled.empty()) {
+                    sub.tree->start_loc = n.start_loc;
+                    sub.tree->end_loc = n.end_loc;
+                    slot = std::move(sub.tree);
+                    return;
+                }
+            }
+        }
+    }
+    for (auto& c : n.children) {
+        fold_member_decltypes_through_mapping(c, cls, mapping, pack_mapping,
+                                              st);
+    }
+}
+
 // c6f1p — the MEMBER half of `Head::member`: find `leaf` among
 // `body_class`'s member aliases (or on a base, substituted), substitute
 // its target with the head's `mapping`, chase a bare member-alias chain
@@ -1643,6 +1721,8 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
         } else {
             r = substitute(t, mapping, pack_mapping, st.target_info());
             if (!r.ok || !r.tree) return r;
+            fold_member_decltypes_through_mapping(r.tree, *body_decl,
+                                                  mapping, pack_mapping, st);
         }
         fold_decltypes_in_class_scope(r.tree, st,
                                       class_scope_of(*body_decl));

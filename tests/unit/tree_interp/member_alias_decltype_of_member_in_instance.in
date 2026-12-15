@@ -1,0 +1,64 @@
+// #2755 — a member alias of a class-template specialisation whose target
+// is `decltype` of the class's own data member denotes the member's
+// declared type with the specialisation's arguments substituted
+// ([dcl.type.decltype]/1.3): `S<int>::A` is `int`, so a pick over it
+// (`Tag<S<int>::A>`) takes the `Tag<int>` specialisation. Checked
+// against g++.
+template<class X> struct Tag { static constexpr int v = 0; };
+template<> struct Tag<int> { static constexpr int v = 7; };
+template<> struct Tag<long&> { static constexpr int v = 8; };
+template<> struct Tag<const char> { static constexpr int v = 9; };
+template<class X> struct Id { using type = X; };
+template<class X> struct RC { using type = X; };
+template<class X> struct RC<const X> { using type = X; };
+template<class U> struct Box { U u; };
+template<class T> struct S {
+    T a;
+    using A = decltype(a);
+};
+template<class T> struct R {
+    T& r;
+    static T sv;
+    Box<T> b;
+    using RA = decltype(r);
+    using SA = decltype(sv);
+    using BA = decltype(b);
+    int a2;
+    using PA = decltype(a2) *;
+};
+template<class T> T R<T>::sv{};
+template<int N> struct Arr {
+    static constexpr int n = N;
+    static constexpr char c = 'x';
+    using NT = typename Id<decltype(n)>::type;
+    using NU = decltype(n);
+    using NC = decltype(c);
+};
+template<class T> struct S3 { T arr[3]; using A = decltype(arr); };
+template<int N> struct S4 { static constexpr auto n = N; using A = decltype(n); };
+template<class T> struct S5 { static const T s; using A = decltype(s); };
+long a = 0;
+template<class T> struct S8 { T a; using A = decltype(::a); };
+template<class T> struct P;
+template<class T> struct P<T*> { T m; using M = decltype(m); };
+int main() {
+    if (Tag<S<int>::A>::v != 7) return 50;
+    S<int>::A x = 3;
+    if (!__is_same(decltype(x), int)) return 51;
+    if (!__is_same(S<long>::A, long)) return 52;
+    if (Tag<R<long>::RA>::v != 8) return 53;
+    if (!__is_same(R<long>::SA, long)) return 54;
+    if (!__is_same(R<short>::BA, Box<short>)) return 55;
+    if (!__is_same(R<short>::PA, int*)) return 56;
+    if (Tag<Arr<3>::NU>::v != 0) return 57;
+    if (!__is_same(Arr<3>::NU, const int)) return 58;
+    if (!__is_same(typename RC<Arr<3>::NT>::type, int)) return 59;
+    if (!__is_same(const Arr<3>::NT, Arr<3>::NT)) return 60;
+    if (Tag<Arr<1>::NC>::v != 9) return 61;
+    if (Tag<P<int*>::M>::v != 7) return 62;
+    if (!__is_same(S3<int>::A, int[3])) return 63;
+    if (!__is_same(S4<1>::A, const int)) return 64;
+    if (!__is_same(S5<char>::A, const char)) return 65;
+    if (!__is_same(S8<int>::A, long)) return 66;
+    return 42;
+}
