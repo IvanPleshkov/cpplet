@@ -6308,6 +6308,19 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
     // shape `template<class U> refwrap(U&& u)`.
     if (!out.ctor && cls->ast_back) {
         out.ctor = try_instantiate_ctor_template(cls, args_holder, loc_src);
+        // [over.match.copy]/1 admits only CONVERTING constructors to a
+        // copy-initialisation, and the rescue deduces and instantiates
+        // directly, so an `explicit` template is refused here exactly as
+        // `convert_arg_via_ctor` refuses it (#1500): `V v = o;` with
+        // `template<class R> explicit V(R&&)` and `O::operator V()` must
+        // leave the conversion function to the caller instead of
+        // running the explicit template (#3069: std::string_view's
+        // range constructor stood in for `operator string_view()`).
+        // A refused template is not reported as `blocked_explicit`:
+        // that report stays scalar-only, as above.
+        if (out.ctor && !allow_explicit && out.ctor->is_explicit) {
+            out.ctor = nullptr;
+        }
         // #3124 r3 — a template the rescue crowned through a
         // user-defined conversion meets the non-template the `allow_udc`
         // retry below would crown, ranked ([over.match.best]/2).

@@ -1,0 +1,48 @@
+// [over.match.copy]/1: a copy-initialisation `T t = e;` considers only
+// the CONVERTING (non-explicit) constructors of T, plus the conversion
+// functions of e's class. An `explicit` constructor TEMPLATE that the
+// constructor-template rescue deduced used to win anyway, so `V v = o;`
+// ran `explicit V(R&&)` (and its body's `r.data()`) instead of
+// `O::operator V()` — the shape of std::string_view's range
+// constructor beside a user's `operator std::string_view()` (#3069).
+// Direct-initialisation still sees the explicit template.
+struct V {
+    const char* p;
+    int via_template = 0;
+    V(const char* q) : p(q) {}
+    template<class R> explicit V(R&& r) : p(r.data()), via_template(1) {}
+};
+struct O {
+    operator V() const { return V("x"); }
+};
+struct D {                         // has data(): direct-init's template
+    const char* data() const { return "d"; }
+};
+
+template<class T> int copy_init_in_template(const T& t) {
+    V v = t;
+    return v.p[0] == 'x' && v.via_template == 0 ? 1 : 0;
+}
+
+V make(const O& o) { return o; }   // copy-init of the return value
+int take(V v) { return v.p[0]; }   // copy-init of a parameter
+
+int main() {
+    O o;
+    V a = o;
+    if (a.p[0] != 'x' || a.via_template != 0) return 50;
+    const O& r = o;
+    V b = r;
+    if (b.p[0] != 'x' || b.via_template != 0) return 51;
+    V c = O{};
+    if (c.p[0] != 'x' || c.via_template != 0) return 52;
+    if (copy_init_in_template(o) != 1) return 53;
+    if (make(o).p[0] != 'x' || make(o).via_template != 0) return 54;
+    if (take(o) != 'x') return 55;
+    D d;
+    V e(d);                        // direct-init: the template is a candidate
+    if (e.p[0] != 'd' || e.via_template != 1) return 56;
+    V f = V(d);
+    if (f.p[0] != 'd' || f.via_template != 1) return 57;
+    return 42;
+}

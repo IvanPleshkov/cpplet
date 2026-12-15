@@ -1,0 +1,15 @@
+// [over.match.copy]/1: an `explicit` constructor template is not a
+// candidate for the copy-initialisation `W w = o;`, and O has no
+// conversion function, so the program is ill-formed (g++: "conversion
+// from 'O' to non-scalar type 'W' requested"). It used to run the
+// explicit template.
+struct O { int k = 3; };
+struct W {
+    int v;
+    template<class T> explicit W(const T& t) : v(t.k) {}
+};
+int main() {
+    O o;
+    W w = o;
+    return w.v;
+}
