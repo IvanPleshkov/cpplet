@@ -1,0 +1,70 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class pack
+        (NameRef A)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef f)
+      (ParamList
+        (ParamDecl pack
+          (NameRef A)
+          (NameRef args)))
+      (Block
+        (VarDecl
+          (BuiltinType int)
+          (NameRef k)
+          (IntegerLit 2))
+        (VarDecl
+          (BuiltinType auto)
+          (NameRef o)
+          (LambdaExpr
+            (CaptureList
+              (Capture
+                (NameRef k))
+              (Capture
+                (NameRef ws)
+                (PackExpansion
+                  (NameRef args))))
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (NameRef k)))))
+        (VarDecl
+          (BuiltinType auto)
+          (NameRef l)
+          (LambdaExpr
+            (CaptureList
+              (Capture
+                (NameRef xs)
+                (PackExpansion
+                  (NameRef args))))
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (IntegerLit 0)))))
+        (VarDecl
+          (BuiltinType auto)
+          (NameRef m)
+          (LambdaExpr
+            (CaptureList
+              (Capture
+                (NameRef ys)
+                (PackExpansion
+                  (NameRef args))))
+            (ParamList)
+            (Block
+              (ReturnStmt
+                (IntegerLit 0)))))
+        (ReturnStmt
+          (BinaryOp +
+            (BinaryOp +
+              (CallExpr
+                (NameRef o)
+                (ArgList))
+              (CallExpr
+                (NameRef l)
+                (ArgList)))
+            (CallExpr
+              (NameRef m)
+              (ArgList))))))))

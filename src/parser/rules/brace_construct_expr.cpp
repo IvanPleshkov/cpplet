@@ -160,6 +160,17 @@ public:
                 || is_kw(prev, KeywordId::CoAwait)
                 || is_kw(prev, KeywordId::CoYield)
                 || is_kw(prev, KeywordId::CoReturn);
+            // #3104 — a PACK init-capture `[...xs{args}]`
+            // ([expr.prim.lambda.capture]/1, `... identifier
+            // initializer`): the prefix `...` opens a capture entry of a
+            // bracket group, so `xs{args}` is its direct-initialiser,
+            // which lambda-expr reads as it reads `[v{e}]` (#2805).
+            // By-ref `[&...xs{e}]` stays out with lambda-expr's.
+            if (!ok_prev && p.kind == NodeKind::BracketGroup
+                && is_punct(prev, PunctuatorId::Ellipsis)) {
+                const Node* entry = peek(p, i, -2);
+                ok_prev = !entry || is_punct(entry, PunctuatorId::Comma);
+            }
             // Also accept binary-op punctuators as expression-position
             // introducers. `a + T{x}` is valid; without this the
             // brace-init for the RHS doesn't fold and the surrounding

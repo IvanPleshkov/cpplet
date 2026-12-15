@@ -1,0 +1,10 @@
+// #3104 — `[k, ...ws{args}]`: a braced pack init-capture after a comma
+// folds to the same Capture (Ellipsis, PackExpansion init) as
+// `[k, ...ws = args]`, and `[...xs{args}]` / `[...ys(args)]` alone too.
+template<class... A> int f(A... args) {
+  int k = 2;
+  auto o = [k, ...ws{args}] { return k; };
+  auto l = [...xs{args}] { return 0; };
+  auto m = [...ys(args)] { return 0; };
+  return o() + l() + m();
+}

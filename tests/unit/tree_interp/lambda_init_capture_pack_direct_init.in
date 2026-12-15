@@ -1,0 +1,31 @@
+// #3104 — a PACK init-capture may use any initializer form
+// ([expr.prim.lambda.capture]/1, `... identifier initializer`;
+// /17 for the expansion): `[...xs{args}]` and `[...ys(args)]` declare
+// one capture per element of `args`. Before the fix the braced form
+// left the lambda as raw tokens and the statement trapped. (A pack
+// capture next to another capture is a separate closure gap, so each
+// pack here is alone; tests/unit/parser/lambda_init_capture_pack_after_
+// capture pins the parse of `[k, ...ws{args}]`.)
+template<class... A> int f(A... args) {
+    auto l = [...xs{args}] { return (xs + ... + 0); };
+    auto m = [...ys(args)] { return (ys + ... + 0); };
+    auto n = [...zs = args] { return (zs + ... + 0); };
+    auto o = [...ws{args}] { return (ws + ... + 2) + 2; };
+    auto q = [...us{args}] { return (0 + ... + us) * 2; };
+    return l() + m() + n() + o() + q();
+}
+template<class... A> int count(A... args) {
+    auto c = [...cs{args}] { return (int)sizeof...(cs); };
+    return c();
+}
+int main() {
+    if (f(10, 11) != 21 * 3 + 25 + 42) return 50;
+    if (f() != 4) return 51;
+    if (count(1, 2, 3) != 3) return 52;
+    if (count() != 0) return 53;
+    int a[3] = {4, 5, 6};
+    int i = 1;
+    auto g = [v{a[i]}] { return v; };
+    if (g() != 5) return 54;
+    return 42;
+}
