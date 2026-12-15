@@ -1,0 +1,84 @@
+// #3037: a compound requirement `{ a <=> b } -> C` is decided when the
+// two operands have different class types (the written and the reversed
+// candidate sets are different sets) and when the selected `operator<=>`
+// is a template whose `auto` return type is deduced from its body.
+#include <compare>
+#include <concepts>
+
+template<class X, class Y> struct Same { static constexpr bool value = false; };
+template<class X> struct Same<X, X> { static constexpr bool value = true; };
+template<class T, class Cat> concept As = Same<T, Cat>::value;
+
+// 1. A non-template operator over two different classes.
+struct A { int v; };
+struct B { int v; };
+struct Ord { int v; };
+Ord operator<=>(const A&, const B&) { return Ord{1}; }
+template<class T, class U>
+concept OrdWith = requires(const T& t, const U& u) { { t <=> u } -> As<Ord>; };
+
+// 2. A category result reached through the reversed candidate.
+struct P { int v; };
+struct Q { int v; };
+std::strong_ordering operator<=>(const P& p, const Q& q) { return p.v <=> q.v; }
+template<class T, class U>
+concept StrongWith = requires(const T& t, const U& u) {
+    { t <=> u } -> std::same_as<std::strong_ordering>;
+};
+
+// 3. A template whose two parameters are deduced as different types.
+struct Base {};
+struct Derived : Base {};
+template<class T> struct W { T* p; };
+template<class T, class U>
+std::strong_ordering operator<=>(const W<T>& a, const W<U>& b) {
+    return (const void*)a.p <=> (const void*)b.p;
+}
+template<class T, class U>
+bool operator==(const W<T>& a, const W<U>& b) { return (const void*)a.p == (const void*)b.p; }
+
+// 4. An `auto` return deduced from the body, over one and two types.
+namespace N {
+template<class R> struct D { R r; };
+template<class R1, class R2>
+constexpr auto operator<=>(const D<R1>& a, const D<R2>& b) { return a.r <=> b.r; }
+template<class R1, class R2>
+constexpr bool operator==(const D<R1>& a, const D<R2>& b) { return a.r == b.r; }
+template<class R> struct E { R r; };
+template<class R1, class R2>
+    requires std::three_way_comparable<std::common_type_t<R1, R2>>
+constexpr auto operator<=>(const E<R1>& a, const E<R2>& b) { return a.r <=> b.r; }
+}
+template<class T>
+concept PartialSelf = requires(const T& a) {
+    { a <=> a } -> std::convertible_to<std::partial_ordering>;
+};
+template<class T>
+concept StrongSelf = requires(const T& a) {
+    { a <=> a } -> std::same_as<std::strong_ordering>;
+};
+
+// 5. A plain function template with a deduced return type.
+template<class T> auto first(const N::D<T>& d) { return d.r; }
+template<class T>
+concept FirstIsLong = requires(const T& t) { { first(t) } -> As<long>; };
+
+int main() {
+    if (!OrdWith<A, B>) return 50;
+    if (!StrongWith<P, Q>) return 51;
+    if (!StrongWith<Q, P>) return 52;
+    if (!std::three_way_comparable_with<W<Base>, W<Base>>) return 53;
+    if (!StrongWith<W<Base>, W<Derived>>) return 54;
+    if (!PartialSelf<N::D<long>>) return 55;
+    if (!PartialSelf<N::E<long>>) return 56;
+    if (!StrongSelf<N::D<long>>) return 57;
+    if (StrongSelf<N::D<double>>) return 58;
+    if (!StrongWith<N::D<int>, N::D<long>>) return 59;
+    if (!FirstIsLong<N::D<long>>) return 60;
+    if (FirstIsLong<N::D<int>>) return 61;
+    static_assert(StrongSelf<N::D<int>>);
+    if constexpr (!PartialSelf<N::D<double>>) return 62;
+    if (!((Q{1} <=> P{2}) < 0)) return 63;
+    if (!((N::D<long>{1} <=> N::D<int>{2}) < 0)) return 64;
+    return 42;
+}

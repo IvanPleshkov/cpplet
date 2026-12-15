@@ -16738,6 +16738,40 @@ OperatorCandidates operator_candidates(SymbolTable& st,
 }
 
 // #2869 — see overload.h.
+// #3037 — overload.h.
+bool operator_order_provably_unviable(SymbolTable& st,
+                                      const std::vector<const Node*>& args,
+                                      const Scope* scope,
+                                      std::string_view name,
+                                      const InstanceRegistry* registry) {
+    const OperatorCandidates c =
+        operator_candidates(st, args, scope, name, registry);
+    if (!c.complete) return false;
+    if (!c.any_viable) return true;
+    const bool args_read = operator_args_fully_read(st, args, scope);
+    for (const Declaration* d : c.members) {
+        if (operator_candidate_may_be_viable(st, d, true, args, args_read, scope))
+            return false;
+    }
+    for (const Declaration* d : c.non_members) {
+        if (!d || !d->is_template) {
+            if (operator_candidate_may_be_viable(st, d, false, args, args_read,
+                                                 scope)) {
+                return false;
+            }
+            continue;
+        }
+        // A non-member template: the resolver's own ranking, deduction
+        // and associated constraints included, refuses it or not.
+        if (!scope || !args_read) return false;
+        PickProbe probe;
+        (void)pick_best({d}, args, st, scope, nullptr, registry, &probe);
+        if (probe.undecided || probe.viable != 0 || probe.arity_matches == 0)
+            return false;
+    }
+    return true;
+}
+
 bool operator_returns_bool(const Declaration& d) {
     const Node* fn = d.template_decl_node
         ? template_wrapped_decl(*d.template_decl_node) : d.ast_node;
@@ -22545,6 +22579,10 @@ bool implicit_copy_nothrow(const Declaration* cls, bool assignment, bool move,
 
 }  // namespace
 
+static const Declaration* object_call_template_winner(
+        const PickResult& pick, const Declaration* outer, SymbolTable& st,
+        const InstanceRegistry& registry);
+
 namespace {
 
 // #2031 — does `n` still name a template parameter, or wait for a
@@ -22710,6 +22748,32 @@ UnevaluatedPick unevaluated_pick_of(const PickResult& pick, SymbolTable& st,
     }
     if (!return_needs_deduction(*ret)) {
         up.return_type = ret;
+        return up;
+    }
+    // #3037 — a non-member function template whose declared return type
+    // has a placeholder (`template<class R1, class R2> auto
+    // operator<=>(const D<R1>&, const D<R2>&) { return a.r <=> b.r; }`):
+    // its type is deduced from the body, so a use of it — an unevaluated
+    // one included — instantiates the definition ([dcl.spec.auto.general]
+    // /12, [temp.inst]/8). The specialization the resolver filed for
+    // exactly this key answers, once its slot is deduced; with none yet,
+    // `object_call_template_winner` records the request for the resolve
+    // fixpoint to file through the one request path (#1618), and the
+    // next inference of the same operand finds it. A member template
+    // (whose instance is keyed under its class instance) stays unanswered.
+    if (type_contains_auto_anchor(*ret) && d->owning_scope
+        && d->owning_scope->kind != ScopeKind::Class
+        && d->template_decl_node && st.instance_registry()) {
+        const Declaration* inst = object_call_template_winner(
+            pick, nullptr, st, *st.instance_registry());
+        const Node* ifn = inst ? inst->ast_node : nullptr;
+        if (ifn && (ifn->kind == NodeKind::FuncDef
+                    || ifn->kind == NodeKind::FuncDecl)
+            && !ifn->children.empty() && ifn->children[0]
+            && !return_needs_deduction(*ifn->children[0])) {
+            up.owned_return = deep_copy(*ifn->children[0]);
+            up.return_type = up.owned_return.get();
+        }
         return up;
     }
     if (!pick.template_pack_mapping.empty()

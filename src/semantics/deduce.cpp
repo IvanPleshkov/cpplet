@@ -3352,20 +3352,20 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
             };
             if (!lt || !rt) return nullptr;
             const Shape ls = shape(lt.get()), rs = shape(rt.get());
-            if (!ls.core || !rs.core || ls.ref != rs.ref || ls.c != rs.c
-                || ls.v != rs.v || !types_equal(*ls.core, *rs.core)) {
-                return nullptr;
-            }
+            if (!ls.core || !rs.core) return nullptr;
+            const bool one_type = ls.ref == rs.ref && ls.c == rs.c
+                && ls.v == rs.v && types_equal(*ls.core, *rs.core);
             // A CLASS: an enumeration operand has a built-in `<=>`
             // candidate the written-name selection does not weigh (with
             // `operator<=>(T, E7) requires …` beside scoped `E7`, the
             // built-in wins, [over.match.best]/2.4).
+            const auto is_class = [](const Declaration* c) {
+                return c && c->ast_node
+                    && c->ast_node->kind == NodeKind::ClassDecl;
+            };
             const Declaration* lc = class_decl_for_type(*lt, st, scope, registry);
-            if (!lc || !lc->ast_node || lc->ast_node->kind != NodeKind::ClassDecl
-                || lc != class_decl_for_type(*rt, st, scope, registry))
-                return nullptr;
-            NodePtr ans = unevaluated_member_operator_type(
-                expr, st, scope, registry, /*comparison=*/true);
+            const Declaration* rcls = class_decl_for_type(*rt, st, scope, registry);
+            if (!is_class(lc) || (one_type && lc != rcls)) return nullptr;
             std::function<bool(const Node&)> placeholder = [&](const Node& n) {
                 if (n.kind == NodeKind::BuiltinType
                     && n.keyword_id == KeywordId::Auto) {
@@ -3376,8 +3376,84 @@ NodePtr unevaluated_member_operator_type(const Node& expr, SymbolTable& st,
                     if (c && placeholder(*c)) return true;
                 return false;
             };
-            if (!ans || placeholder(*ans)) return nullptr;
-            return ans;
+            NodePtr ans = unevaluated_member_operator_type(
+                expr, st, scope, registry, /*comparison=*/true);
+            if (ans && placeholder(*ans)) ans = nullptr;
+            if (one_type) return ans;
+            // #3037 — operands of two class types (`W<B>` and `W<D>`, two
+            // durations): the reversed candidates are those of `y <=> x`,
+            // no longer the written ones swapped, so the selection is
+            // among both sets ([over.match.oper]/3.4.3). The written-name
+            // selection of each order answers it where the other order
+            // cannot change the type:
+            //   - both orders select, with ONE type: whichever is best
+            //     ([over.match.best]/2.1 or the /2.8 tie-break), the
+            //     expression has that type — `0 <=> (y <=> x)` of a
+            //     comparison category is that category ([cmp.categories]);
+            //     a reversed result of any other type stays declined;
+            //   - one order selects and the other order's set PROVABLY
+            //     holds no viable candidate (`operator_order_provably_
+            //     unviable`: the resolver's own lookup, argument ranking
+            //     and, for a non-member template, deduction): that
+            //     selection.
+            // Anything else — two different types, an order nothing
+            // types — stays declined, as before. Like the one-type arm,
+            // an ambiguity is typed (the permissive direction; the
+            // requirement's well-formedness check owns it), and only
+            // class operands are answered.
+            if (!is_class(rcls)) return nullptr;
+            Node swapped;
+            swapped.kind = NodeKind::BinaryOp;
+            swapped.punct_id = PunctuatorId::Spaceship;
+            swapped.start_loc = expr.start_loc;
+            swapped.end_loc = expr.end_loc;
+            swapped.tu_index = expr.tu_index;
+            swapped.children.push_back(deep_copy(*expr.children[1]));
+            swapped.children.push_back(deep_copy(*expr.children[0]));
+            NodePtr rev = unevaluated_member_operator_type(
+                swapped, st, scope, registry, /*comparison=*/true);
+            if (rev && placeholder(*rev)) rev = nullptr;
+            const auto category_of = [&](const Node& t) -> bool {
+                const Declaration* c = class_decl_for_type(t, st, scope, registry);
+                if (!c) return false;
+                for (std::string_view cat : {std::string_view("strong_ordering"),
+                                             std::string_view("weak_ordering"),
+                                             std::string_view("partial_ordering")}) {
+                    LookupRequest req;
+                    req.path = {std::string_view("std"), cat};
+                    req.from_scope = &st.root();
+                    req.kind = LookupKind::Ordinary;
+                    for (const Declaration* d : lookup(st, req).candidates)
+                        if (d == c) return true;
+                }
+                return false;
+            };
+            const auto same_answer = [&](const Node& a, const Node& b) {
+                if (types_equal(a, b)) return true;
+                const Declaration* ca = class_decl_for_type(a, st, scope, registry);
+                return ca && a.kind != NodeKind::ReferenceType
+                    && b.kind != NodeKind::ReferenceType
+                    && a.kind != NodeKind::QualifiedType
+                    && b.kind != NodeKind::QualifiedType
+                    && ca == class_decl_for_type(b, st, scope, registry);
+            };
+            const auto none_viable = [&](const Node& a, const Node& b) {
+                return operator_order_provably_unviable(
+                    st, {&a, &b}, scope, "operator<=>", registry);
+            };
+            if (ans && rev) {
+                return same_answer(*ans, *rev) && category_of(*rev) ? std::move(ans)
+                                                                    : nullptr;
+            }
+            if (ans) {
+                return none_viable(*expr.children[1], *expr.children[0])
+                    ? std::move(ans) : nullptr;
+            }
+            if (rev && category_of(*rev)
+                && none_viable(*expr.children[0], *expr.children[1])) {
+                return rev;
+            }
+            return nullptr;
         }
         default:
             if (comparison) return nullptr;

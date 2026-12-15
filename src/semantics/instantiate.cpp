@@ -5359,7 +5359,8 @@ NodePtr try_reduce_alias_template_id_decided(const Node& tid,
 namespace {
 void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
                                            const InstanceRegistry& reg,
-                                           int depth) {
+                                           int depth,
+                                           bool type_constraint = false) {
     // An uninstantiated primary is dependent by definition: no
     // request may come out of it (its instances are walked instead).
     if (n.kind == NodeKind::TemplateDecl
@@ -5372,6 +5373,37 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
         }
         return;
     }
+    // #3037 — a concept-id the lowerer evaluates (a run-time condition
+    // `if (!C<D<long>>)`, a block-scope `static_assert`): its requirement
+    // `{ f(t) } -> …` over a function template with a deduced return type
+    // instantiates that function ([dcl.spec.auto.general]/12), and the
+    // unevaluated ranker records the request (overload.cpp
+    // `unevaluated_pick_of`) only when it is asked. Asked here, the
+    // fixpoint files it, as for the `if constexpr` fold's concept-ids.
+    // Only a head the resolver pinned to a concept: no lookup per id,
+    // and never a type-constraint (`C<long> auto v`, `{ e } -> C<long>`,
+    // a requires-clause), whose written arguments omit the constrained
+    // type.
+    if (n.kind == NodeKind::ConstrainedAutoType
+        || n.kind == NodeKind::RequiresExpr
+        || n.kind == NodeKind::RequiresClause) {
+        type_constraint = true;
+    }
+    if (!type_constraint && n.kind == NodeKind::TemplateId
+        && !n.children.empty() && n.children[0]) {
+        const Node& head = *n.children[0];
+        const Declaration* hd = head.resolved_decl;
+        if (!hd && head.kind == NodeKind::QualifiedName
+            && !head.children.empty() && head.children.back()) {
+            hd = head.children.back()->resolved_decl;
+        }
+        if (hd && hd->kind == DeclKind::Concept && !has_dependent(n)
+            && !tree_has_dependent_name_ref(n)) {
+            bool satisfied = false;
+            (void)evaluate_concept_id_to_bool(n, st, nullptr, satisfied);
+            return;
+        }
+    }
     if (n.kind == NodeKind::TemplateId && depth < 8) {
         // The expansion the lowerer's inline expander lowers
         // (lower_type.cpp): an alias whose body is not FULLY reduced
@@ -5380,11 +5412,13 @@ void sweep_declared_type_object_calls_walk(const Node& n, SymbolTable& st,
         NodePtr r = try_reduce_alias_template_id_impl(n, st, 0,
                                                       /*allow_partial=*/true);
         if (r) {
-            sweep_declared_type_object_calls_walk(*r, st, reg, depth + 1);
+            sweep_declared_type_object_calls_walk(*r, st, reg, depth + 1,
+                                                  type_constraint);
         }
     }
     for (const auto& c : n.children) {
-        if (c) sweep_declared_type_object_calls_walk(*c, st, reg, depth);
+        if (c) sweep_declared_type_object_calls_walk(*c, st, reg, depth,
+                                                     type_constraint);
     }
 }
 }  // namespace

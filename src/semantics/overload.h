@@ -758,6 +758,19 @@ OperatorCandidates operator_candidates(SymbolTable& st,
                                        const Scope* scope,
                                        std::string_view name,
                                        const InstanceRegistry* registry);
+// #3037 — does the candidate set of `args[0] @ args[1]` as WRITTEN in
+// this operand order (`operator_candidates`: the members of the first
+// operand's class and its bases, the non-member lookup and ADL) PROVABLY
+// hold no viable candidate? A non-template candidate is refused as
+// `operator_candidate_may_be_viable` refuses it; a non-member template
+// only by the resolver's own ranking (`pick_best`: deduction and
+// associated constraints), decided; a member template never is. False
+// when the set is not complete or anything is unknown.
+bool operator_order_provably_unviable(SymbolTable& st,
+                                      const std::vector<const Node*>& args,
+                                      const Scope* scope,
+                                      std::string_view name,
+                                      const InstanceRegistry* registry);
 std::vector<const Declaration*> operator_non_member_candidates(
         SymbolTable& st, const std::vector<const Node*>& args,
         const Scope* scope, std::string_view name,
