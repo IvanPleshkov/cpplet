@@ -1,0 +1,41 @@
+// #3093 — an init-declarator-list may repeat the pointer-to-member
+// ptr-operator per declarator ([dcl.decl.general]/1, [dcl.mptr]/1):
+// `int S::*dx = &S::x, S::*dy = &S::y;` declares two `int S::*`.
+// Block, namespace, class and for-init scope; with and without
+// initializers; a plain declarator after a member pointer is the base
+// type (`int S::*pm, n;` makes `n` an int); a pointer to a member
+// pointer after the comma. Guards: `s.*dx * k` and `a::b * c` stay
+// expressions.
+struct S { int x, y, z; };
+int S::*gx = &S::x, S::*gy = &S::y;
+
+struct H { int S::*a, S::*b; };
+
+namespace a { int b = 6; }
+
+int main() {
+  S s{40, 2, 7};
+  int S::*dx = &S::x, S::*dy = &S::y;
+  if (s.*dx + s.*dy != 42) return 50;
+  if (s.*gx + s.*gy != 42) return 51;
+  int S::*u, S::*v;
+  u = &S::z; v = &S::y;
+  if (s.*u + s.*v != 9) return 52;
+  int S::*pm = &S::x, n = 5;
+  n = n + 1;
+  if (n != 6 || s.*pm != 40) return 53;
+  int t = 0;
+  for (int S::*p = &S::y, S::*q = &S::z; t < 1; ++t) t = s.*p + s.*q;
+  if (t != 10) return 54;
+  H h{&S::z, &S::x};
+  if (s.*h.a + s.*h.b != 47) return 55;
+  int S::*w = &S::y, S::**pw = &w;
+  if (s.**pw != 2) return 56;
+  int k = 3;
+  int e = s.*dx * k;
+  if (e != 120) return 57;
+  int c = 7;
+  int f = a::b * c;
+  if (f != 42) return 58;
+  return 42;
+}

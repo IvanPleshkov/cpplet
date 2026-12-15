@@ -27,7 +27,8 @@ bool qualifies_pointer(const Node* t) {
     while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
         t = t->children[0].get();
     }
-    return t && t->kind == NodeKind::PointerType;
+    return t && (t->kind == NodeKind::PointerType
+                 || t->kind == NodeKind::MemberPointerType);
 }
 
 const Node* peel_declarator_layers(const Node* t) {
@@ -36,6 +37,9 @@ const Node* peel_declarator_layers(const Node* t) {
                || t->kind == NodeKind::ReferenceType
                || t->kind == NodeKind::ArrayType
                || t->kind == NodeKind::FunctionType
+               // #3093 — `int S::*dx, y;`: the `S::*` is the leading
+               // declarator's ptr-operator ([dcl.mptr]/1), `y` an int.
+               || t->kind == NodeKind::MemberPointerType
                || (t->kind == NodeKind::QualifiedType
                    && qualifies_pointer(t)))) {
         t = t->children[0].get();
@@ -149,6 +153,7 @@ public:
             case NodeKind::PointerType:
             case NodeKind::ReferenceType:
             case NodeKind::ArrayType:
+            case NodeKind::MemberPointerType:  // #3093
                 break;
             default:
                 return {};
@@ -363,7 +368,62 @@ public:
             }
         }
 
+        // #3093 — a post-comma POINTER-TO-MEMBER declarator:
+        // `int S::*dx = &S::x, S::*dy = &S::y;`. `member-pointer-type`
+        // only folds `S::*` with a type to its left, so after the comma
+        // the run stays `S :: * dy` — or arrives with the expression
+        // rules' work already done on it (`S :: UnaryOp(*, dy)`, its
+        // `= init` folded on top as an assignment, the last declarator
+        // swallowed by `expr-stmt`). The `*` right after `::` is the
+        // member ptr-operator; what it applies to is an ordinary
+        // declarator (`*p`, `p[2]`, a name), rebuilt over
+        // `MemberPointerType(base, S)` in this same firing.
+        std::size_t mp_cls_idx = SIZE_MAX;   // the class-name
+        std::size_t mp_star_idx = SIZE_MAX;  // a raw member `*`, if any
+        std::size_t mp_tail_idx = SIZE_MAX;  // declarator [= init] [;]
+        if (decl_scope && !next_was_expr_stmt
+            && (next_name->kind == NodeKind::NameRef
+                || next_name->kind == NodeKind::QualifiedName
+                || next_name->kind == NodeKind::TemplateId)
+            && is_punct(peek(p, comma_idx, 2), PunctuatorId::ScopeResolution)) {
+            // Strip what can sit on top of the declarator: the
+            // `expr-stmt` of a final declarator, an `=` initializer.
+            auto core_of = [](const Node* n) {
+                if (n && n->kind == NodeKind::ExprStmt
+                    && n->children.size() == 1 && n->children[0]) {
+                    n = n->children[0].get();
+                }
+                if (n && n->kind == NodeKind::BinaryOp
+                    && n->punct_id == PunctuatorId::Assign
+                    && n->children.size() == 2
+                    && n->children[0] && n->children[1]) {
+                    n = n->children[0].get();
+                }
+                return n;
+            };
+            const Node* after_sep = peek(p, comma_idx, 3);
+            if (is_punct(after_sep, PunctuatorId::Star)) {
+                const Node* tail = core_of(peek(p, comma_idx, 4));
+                if (tail && is_folded_declarator(tail)) {
+                    mp_star_idx = index_alive_offset(p, comma_idx, 3);
+                    mp_tail_idx = index_alive_offset(p, comma_idx, 4);
+                }
+            } else {
+                const Node* core = core_of(after_sep);
+                if (core && core->kind == NodeKind::UnaryOp
+                    && core->punct_id == PunctuatorId::Star
+                    && core->children.size() == 1
+                    && is_folded_declarator(core->children[0].get())) {
+                    mp_tail_idx = index_alive_offset(p, comma_idx, 3);
+                }
+            }
+            if (mp_tail_idx != SIZE_MAX) {
+                mp_cls_idx = index_alive_offset(p, comma_idx, 1);
+            }
+        }
+
         if (next_name->kind != NodeKind::NameRef
+            && mp_tail_idx == SIZE_MAX
             && cv_tail_idx == SIZE_MAX
             && !next_is_folded_declarator
             && !next_is_paren_declarator
@@ -532,6 +592,35 @@ public:
             rebuild_declarator(*base_type, std::move(decl_node),
                                cloned, rebuilt_name);
             last_idx = decl_idx;
+        } else if (mp_tail_idx != SIZE_MAX) {
+            // #3093 — `S::*` over the base, then the declarator it
+            // applies to; `= init` and a swallowed `;` handed back raw,
+            // as the cv-qualified pointer path below does.
+            NodePtr tail = std::move(p.children[mp_tail_idx]);
+            if (tail->kind == NodeKind::ExprStmt) {
+                rebuilt_semi = fresh(NodeKind::TokenPunct, *tail, *tail);
+                rebuilt_semi->punct_id = PunctuatorId::Semicolon;
+                hoist_child(tail, 0);
+            }
+            if (tail->kind == NodeKind::BinaryOp) {
+                auto eq = fresh(NodeKind::TokenPunct, *tail, *tail);
+                eq->punct_id = PunctuatorId::Assign;
+                NodePtr init = std::move(tail->children[1]);
+                hoist_child(tail, 0);
+                unfolded.push_back(std::move(eq));
+                unfolded.push_back(std::move(init));
+            }
+            if (mp_star_idx == SIZE_MAX) {
+                // The member `*` folded as a unary: its operand is the
+                // rest of the declarator.
+                hoist_child(tail, 0);
+            }
+            auto mpt = fresh(NodeKind::MemberPointerType, *base_type,
+                             *p.children[mp_cls_idx]);
+            mpt->children.push_back(deep_copy(*base_type));
+            mpt->children.push_back(std::move(p.children[mp_cls_idx]));
+            rebuild_declarator(*mpt, std::move(tail), cloned, rebuilt_name);
+            last_idx = mp_tail_idx;
         } else if (cv_tail_idx != SIZE_MAX) {
             // #2781 — wrap the base left to right, the nesting
             // `pointer-type` + `qualified-type-const` give the leading
