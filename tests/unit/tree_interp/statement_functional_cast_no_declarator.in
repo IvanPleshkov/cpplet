@@ -1,0 +1,47 @@
+// #3133: a functional cast to a builtin type at the start of a statement
+// is an expression statement when it cannot be a declaration — an empty
+// `()`, a named-cast operand, or an operator after the operand.
+#include <typeinfo>
+struct L { int v = 1; int get() const { return v + 1; } };
+template<class F> struct W { int n = 5; };
+void nothing() { return void(); }
+int cnt = 0;
+int bump() { return ++cnt; }
+int main() {
+    L l;
+    void();
+    int();
+    double();
+    void(static_cast<const L&>(l));
+    int(static_cast<long>(l.v));
+    void(const_cast<L&>(l));
+    void(typeid(l));
+    void(noexcept(bump()));
+    if (cnt != 0) return 50;
+    int e = 3;
+    int(e) + 1;
+    int(e) - bump();
+    if (cnt != 1) return 51;
+    long(e) == 3 ? bump() : 0;
+    if (cnt != 2) return 52;
+    int(e) < 4 && bump();
+    if (cnt != 3) return 53;
+    L* pl = &l;
+    int(pl->v) * 2;
+    double(e) / 2;
+    if (e != 3) return 54;
+    // Still declarations.
+    int(x) = 7;
+    int(y);
+    y = x + 1;
+    if (x != 7 || y != 8) return 55;
+    using F = void();
+    F* pf = nothing;
+    void (*vp)() = nullptr;
+    W<void()> w;
+    W<int()> w2;
+    void localfn();
+    pf();
+    if (vp || w.n + w2.n != 10) return 56;
+    return 42;
+}

@@ -34,6 +34,15 @@ bool never_a_declarator(const Node* e) {
         case NodeKind::SizeofType:
         case NodeKind::NewExpr:
         case NodeKind::LambdaExpr:
+        // #3133 — `void(static_cast<const L&>(l));`: a named cast, and
+        // the other keyword-led expressions, start with no declarator-id.
+        case NodeKind::NamedCast:
+        case NodeKind::TypeidExpr:
+        case NodeKind::NoexceptExpr:
+        case NodeKind::SizeofPack:
+        case NodeKind::FoldExpr:
+        case NodeKind::CoAwaitExpr:
+        case NodeKind::DeleteExpr:
             return true;
         case NodeKind::UnaryOp:
             return e->punct_id != PunctuatorId::Star
@@ -51,6 +60,57 @@ bool never_a_declarator(const Node* e) {
         case NodeKind::ParenExpr:
             return !e->children.empty()
                 && never_a_declarator(e->children[0].get());
+        default:
+            return false;
+    }
+}
+
+// #3133 — a token no declarator is ever followed by. After the
+// parenthesised `(D)` of `T (D)` a declaration continues only with `;`,
+// `,`, `=`, a braced initializer, `[` or `(`; an operator here
+// (`int(e) + 1;`, `int(e).x`, `int(e)++;`) leaves the statement no
+// declaration reading at all ([stmt.ambig]/1 applies only when it can
+// be one).
+bool never_follows_declarator(const Node* n) {
+    if (!n || n->kind != NodeKind::TokenPunct) return false;
+    switch (n->punct_id) {
+        case PunctuatorId::Plus:
+        case PunctuatorId::Minus:
+        case PunctuatorId::Star:
+        case PunctuatorId::Slash:
+        case PunctuatorId::Percent:
+        case PunctuatorId::Amp:
+        case PunctuatorId::Pipe:
+        case PunctuatorId::Caret:
+        case PunctuatorId::LeftShift:
+        case PunctuatorId::RightShift:
+        case PunctuatorId::Less:
+        case PunctuatorId::Greater:
+        case PunctuatorId::LessEqual:
+        case PunctuatorId::GreaterEqual:
+        case PunctuatorId::Equal:
+        case PunctuatorId::NotEqual:
+        case PunctuatorId::Spaceship:
+        case PunctuatorId::LogicalAnd:
+        case PunctuatorId::LogicalOr:
+        case PunctuatorId::Question:
+        case PunctuatorId::Dot:
+        case PunctuatorId::Arrow:
+        case PunctuatorId::DotStar:
+        case PunctuatorId::ArrowStar:
+        case PunctuatorId::PlusPlus:
+        case PunctuatorId::MinusMinus:
+        case PunctuatorId::PlusAssign:
+        case PunctuatorId::MinusAssign:
+        case PunctuatorId::StarAssign:
+        case PunctuatorId::SlashAssign:
+        case PunctuatorId::PercentAssign:
+        case PunctuatorId::AmpAssign:
+        case PunctuatorId::PipeAssign:
+        case PunctuatorId::CaretAssign:
+        case PunctuatorId::LeftShiftAssign:
+        case PunctuatorId::RightShiftAssign:
+            return true;
         default:
             return false;
     }
@@ -164,7 +224,30 @@ public:
         // `void()` (a valid prvalue of type void) is left alone: the
         // empty-ParenGroup form is indistinguishable here from the
         // `void ()` of a function declarator.
-        if (!is_decltype && type_node->keyword_id == KeywordId::Void) {
+        //
+        // #3133 — except as a whole expression statement or a return
+        // operand: `void();` right at the start of a statement in a
+        // block is no function declarator (a declaration needs a
+        // declarator-id), and neither is `return void();` — both are
+        // the prvalue ([expr.type.conv]/2).
+        bool void_statement = false;
+        if (!is_decltype && type_node->keyword_id == KeywordId::Void
+            && p.kind == NodeKind::Block && tail->kind == NodeKind::ParenGroup
+            && is_punct(peek(p, i, 2), PunctuatorId::Semicolon)) {
+            void_statement = true;
+            for (const auto& c : tail->children) {
+                if (c) { void_statement = false; break; }
+            }
+            const Node* before = peek_prev_alive(p, i);
+            if (before && !is_punct(before, PunctuatorId::Semicolon)
+                && before->kind != NodeKind::Block
+                && !is_substatement(before)
+                && !is_kw(before, KeywordId::Return)) {
+                void_statement = false;
+            }
+        }
+        if (!is_decltype && type_node->keyword_id == KeywordId::Void
+            && !void_statement) {
             if (tail->kind != NodeKind::ParenExpr
                 || tail->children.size() != 1
                 || !tail->children[0]
@@ -471,9 +554,22 @@ public:
                     || is_kw(kw, KeywordId::For)
                     || is_kw(kw, KeywordId::Switch);
             };
+            // #3133 — two more statements with no declaration reading:
+            // an EMPTY group (`void();`, `int();` — a value-initialised
+            // prvalue, [expr.type.conv]/2; `T ()` names no declarator)
+            // and an operand followed by an operator no declarator can
+            // precede (`int(e) + 1;`).
+            bool empty_tail = tail->kind == NodeKind::ParenGroup;
+            for (const auto& c : tail->children) {
+                if (c) { empty_tail = false; break; }
+            }
+            const bool no_declaration =
+                empty_tail
+                || (tail_is_paren_expr && tail->children.size() == 1
+                    && (never_a_declarator(tail->children[0].get())
+                        || never_follows_declarator(peek(p, i, 2))));
             if (!ok_context && pk == NodeKind::Block && !is_decltype
-                && tail_is_paren_expr && tail->children.size() == 1
-                && never_a_declarator(tail->children[0].get())
+                && no_declaration
                 && (!left || is_punct(left, PunctuatorId::Semicolon)
                     || left->kind == NodeKind::Block
                     || is_substatement(left)
