@@ -1597,7 +1597,10 @@ NodePtr reduce_substituted_member_type(NodePtr t, SymbolTable& st) {
                                  : nullptr;
             const Declaration* leaf = hit && hit->size() == 1
                 ? hit->front() : nullptr;
-            if (leaf && leaf->kind == DeclKind::Type && !leaf->is_template
+            // A class TEMPLATE too: named without arguments it can only
+            // be a template template argument (`Other<T::template mt>`
+            // read through `D<HL>` is `Other<HL::mt>`).
+            if (leaf && leaf->kind == DeclKind::Type
                 && leaf->owning_scope == qs && leaf->ast_node
                 && leaf->ast_node->kind == NodeKind::ClassDecl) {
                 t->children[1]->resolved_decl = leaf;
@@ -1605,6 +1608,70 @@ NodePtr reduce_substituted_member_type(NodePtr t, SymbolTable& st) {
             }
         }
         return t;
+    }
+    // #3150 — `int arr[T::N];` read through `D<HL>` is `int[HL::N]`,
+    // whose bound names a static data member that was never pinned:
+    // pin a copy's leaf to the one variable of that name declared
+    // directly in the (non-template) class the qualifier is pinned to
+    // and keep the bound only when it folds to a literal (`int[3]`).
+    if (t->kind == NodeKind::ArrayType && t->children.size() == 2
+        && t->children[1] && t->children[1]->kind == NodeKind::QualifiedName
+        && t->children[1]->children.size() == 2
+        && t->children[1]->children[0] && t->children[1]->children[1]
+        && t->children[1]->children[0]->kind == NodeKind::NameRef
+        && t->children[1]->children[1]->kind == NodeKind::NameRef
+        && !t->children[1]->children[1]->resolved_decl) {
+        const Node& bound = *t->children[1];
+        const Declaration* q = bound.children[0]->resolved_decl;
+        const Scope* qs = q && q->kind == DeclKind::Type && !q->is_template
+                && q->ast_node && q->ast_node->kind == NodeKind::ClassDecl
+            ? class_scope_of(*q) : nullptr;
+        const auto* hit = qs ? qs->find_direct(bound.children[1]->text)
+                             : nullptr;
+        const Declaration* var = hit && hit->size() == 1 ? hit->front()
+                                                         : nullptr;
+        if (var && var->kind == DeclKind::Variable
+            && var->owning_scope == qs) {
+            NodePtr probe = deep_copy(bound);
+            probe->children[1]->resolved_decl = var;
+            probe->resolved_decl = var;
+            if (NodePtr folded = semantics::fold_template_arg(
+                    *probe, st.target_info());
+                folded && folded->kind == NodeKind::IntegerLit) {
+                t->children[1] = std::move(folded);
+            }
+        }
+    }
+    // #3150 — `typename T::template tx<long> tp;` read through `D<HL>`
+    // is `HL::tx<long>`, a member ALIAS TEMPLATE whose name was never
+    // pinned: pin a copy's leaf to the one alias template of that name
+    // declared directly in the (non-template) class the qualifier is
+    // pinned to, and keep the reduction only when it is complete.
+    if (t->kind == NodeKind::TemplateId && t->children.size() >= 2
+        && t->children[0] && t->children[0]->kind == NodeKind::QualifiedName
+        && t->children[0]->children.size() == 2) {
+        const Node& qn = *t->children[0];
+        const Node* qual = qn.children[0].get();
+        const Node* name = qn.children[1].get();
+        const Declaration* q = qual && qual->kind == NodeKind::NameRef
+            ? qual->resolved_decl : nullptr;
+        const Scope* qs = q && q->kind == DeclKind::Type && !q->is_template
+                && q->ast_node && q->ast_node->kind == NodeKind::ClassDecl
+            ? class_scope_of(*q) : nullptr;
+        const auto* hit = qs && name && name->kind == NodeKind::NameRef
+                && !name->resolved_decl
+            ? qs->find_direct(name->text) : nullptr;
+        const Declaration* alias = hit && hit->size() == 1
+            ? hit->front() : nullptr;
+        if (alias && alias->is_template && alias->owning_scope == qs
+            && alias->ast_node
+            && ast_helpers::alias_target_of(*alias->ast_node)) {
+            NodePtr probe = deep_copy(*t);
+            probe->children[0]->children[1]->resolved_decl = alias;
+            probe->children[0]->resolved_decl = alias;
+            NodePtr r = try_reduce_alias_template_id(*probe, st);
+            if (r && tree_is_fully_reduced(*r, &st)) return r;
+        }
     }
     for (auto& c : t->children) c = reduce_substituted_member_type(std::move(c), st);
     return t;

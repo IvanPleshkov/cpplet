@@ -2,10 +2,20 @@
 // unqualified type ([expr.type]/2), for a plain `decltype(g())` and for a
 // class template's member alias `decltype(f())` over `static const T f()`;
 // and a member alias `decltype(in)` of `typename T::In in;` read through
-// `D<HL>` is the member class `HL::In`.
+// `D<HL>` is the member class `HL::In`; `typename T::template tx<long>`
+// is the member alias template's `long*`, `Other<T::template mt>` is
+// `Other<HL::mt>`, `typename T::template mt<long>` is `HL::mt<long>` and
+// `int arr[T::N]` is `int[3]`.
 template<class A, class B> struct same { static constexpr bool v = false; };
 template<class A> struct same<A, A> { static constexpr bool v = true; };
-struct HL { struct In { int q; }; };
+template<template<class> class TT> struct Other { static constexpr int k = 5; };
+struct HL {
+    static constexpr int N = 3;
+    static const int M = 2;
+    struct In { int q; };
+    template<class U> using tx = U*;
+    template<class U> struct mt { U u; };
+};
 struct S { int x; };
 template<class T> struct CV { static const T f(); using A = decltype(f()); };
 template<class T> struct CP { static T* const f(); using A = decltype(f()); };
@@ -13,6 +23,11 @@ template<class T> struct CT { static T f(); using A = decltype(f()); };
 template<class T> struct D {
     typename T::In in;      using IN = decltype(in);
     typename T::In* pin;    using PIN = decltype(pin);
+    typename T::template tx<long> tp; using TP = decltype(tp);
+    Other<T::template mt> o;          using O = decltype(o);
+    typename T::template mt<long> m;  using MT = decltype(m);
+    int arr[T::N];                    using ARR = decltype(arr);
+    long arr2[T::M];                  using ARR2 = decltype(arr2);
 };
 const long g();
 const volatile int gv();
@@ -37,5 +52,19 @@ int main() {
     d.in.q = 7;
     decltype(d)::IN copy = d.in;
     if (copy.q != 7) return 63;
+    if (!same<D<HL>::TP, long*>::v) return 64;
+    if (!same<D<HL>::O, Other<HL::mt>>::v) return 65;
+    if (!same<D<HL>::MT, HL::mt<long>>::v) return 66;
+    long lv = 9;
+    d.tp = &lv;
+    D<HL>::TP q = d.tp;
+    d.m.u = 11;
+    D<HL>::MT mc = d.m;
+    if (*q + mc.u != 20 || D<HL>::O::k != 5) return 67;
+    if (!same<D<HL>::ARR, int[3]>::v) return 68;
+    if (!same<D<HL>::ARR2, long[2]>::v) return 69;
+    if (sizeof(D<HL>::ARR) != 3 * sizeof(int)) return 70;
+    d.arr[2] = 4;
+    if (d.arr[2] != 4) return 71;
     return 42;
 }
