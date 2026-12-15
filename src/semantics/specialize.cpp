@@ -1763,7 +1763,45 @@ bool try_match_spec_list(SymbolTable& st,
         }
         return copy;
     };
+    // #3144 — `const CU<long>` with `template<class U> using CU = const
+    // U;` is `const long`: the cv the alias template adds MERGES with
+    // the cv written over it ([dcl.type.cv]/1, [temp.alias]/2). Matched
+    // as written, `RC<const T>` peeled the outer `const` and deduced
+    // T = `CU<long>` (= `const long`). Under a cv pattern, an argument
+    // whose cv chain ends in an alias-template id that reduces to a
+    // cv-qualified type is matched in its reduced form, where the
+    // deducer's cv strip sees the whole set; any other argument is
+    // matched as before.
+    auto merge_alias_template_cv = [&](const Node& pattern,
+                                       const Node& arg) -> NodePtr {
+        if (pattern.kind != NodeKind::QualifiedType
+            || arg.kind != NodeKind::QualifiedType) {
+            return nullptr;
+        }
+        const Node* core = &arg;
+        while (core && core->kind == NodeKind::QualifiedType
+               && core->children.size() == 1 && core->children[0]) {
+            core = core->children[0].get();
+        }
+        if (!core || core->kind != NodeKind::TemplateId) return nullptr;
+        NodePtr reduced = try_reduce_alias_template_id(*core, st);
+        if (!reduced || reduced->kind != NodeKind::QualifiedType) {
+            return nullptr;
+        }
+        NodePtr copy = deep_copy(arg);
+        Node* slot = copy.get();
+        while (slot->children[0]->kind == NodeKind::QualifiedType) {
+            slot = slot->children[0].get();
+        }
+        slot->children[0] = std::move(reduced);
+        return copy;
+    };
     auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
+        if (NodePtr merged = merge_alias_template_cv(pattern, arg)) {
+            const Node* raw = merged.get();
+            out.mapping_storage.push_back(std::move(merged));
+            if (match_once(pattern, *raw)) return true;
+        }
         if (match_once(pattern, arg)) return true;
         if (value_decided) return false;   // #2058 — see `value_decided`
         if (g_dbg_spec) {

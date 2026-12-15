@@ -1,0 +1,30 @@
+// #3144 — cv written over an alias template that adds cv itself merges
+// with it ([dcl.type.cv]/1, [temp.alias]/2): `const CU<long>` with
+// `template<class U> using CU = const U;` is `const long`, so it matches
+// `RC<const T>` with T = long.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<class U> using CU = const U;
+template<class U> using VU = volatile U;
+template<class U> using Id = U;
+template<class U> using CP = U* const;
+template<class T> struct RC { using type = T; static constexpr int k = 0; };
+template<class T> struct RC<const T> { using type = T; static constexpr int k = 1; };
+template<class T> struct RV { using type = T; };
+template<class T> struct RV<volatile T> { using type = T; };
+template<class T> struct RCV { using type = T; };
+template<class T> struct RCV<const volatile T> { using type = T; };
+int main() {
+    if (!same<RC<CU<long>>::type, long>::v) return 50;
+    if (!same<RC<const CU<long>>::type, long>::v) return 51;
+    if (!same<const CU<long>, const long>::v) return 52;
+    if (!same<RC<volatile CU<long>>::type, volatile long>::v) return 53;
+    if (!same<RV<const VU<int>>::type, const int>::v) return 54;
+    if (!same<RC<const Id<long>>::type, long>::v) return 55;
+    if (!same<RC<const CP<int>>::type, int*>::v) return 56;
+    if (!same<RC<const CU<const long>>::type, long>::v) return 57;
+    if (!same<RCV<volatile CU<long>>::type, long>::v) return 58;
+    if (RC<volatile VU<long>>::k != 0) return 59;
+    if (!same<RV<volatile VU<long>>::type, long>::v) return 60;
+    return 42;
+}
