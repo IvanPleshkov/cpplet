@@ -394,6 +394,17 @@ bool call_provably_has_no_viable_candidate(SymbolTable& st,
 bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
                                      const Scope* scope);
 
+// #3068 — `static_cast<T>(e)` (a NamedCast) where `T` is a (cv) scalar
+// type spelled structurally — a pointer, a pointer to member or a
+// fundamental type other than `void` — and `e` is of a complete
+// non-template class type with no conversion function in itself or any
+// base. For a class operand and a non-reference, non-void, non-class
+// target only [expr.static.cast]/4 applies: the direct-initialisation
+// `T t(e);`, which for a non-class `T` needs a conversion function
+// ([dcl.init.general]/16.7, [over.match.conv]). False = valid or unknown.
+bool static_cast_provably_ill_formed(SymbolTable& st, const Node& cast,
+                                     const Scope* scope);
+
 // A selected call's braced argument is provably ill-formed (including
 // narrowing). Null means valid or not yet decidable; shared with SFINAE.
 const char* call_braced_initialization_error(SymbolTable& st,

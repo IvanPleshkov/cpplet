@@ -1,0 +1,58 @@
+// #3068 — a class with no conversion function does not static_cast to a
+// scalar type, and a variable template's requires-expression initializer
+// sees the template's parameters.
+template <class F, class T> constexpr bool conv = requires(F f) { static_cast<T>(f); } && requires(void (*g)(T), F f) { g(f); };
+template <class F, class T> concept Cast = requires(F f) { static_cast<T>(f); };
+template <class F, class T> constexpr bool cast_v = requires(F f) { static_cast<T>(f); };
+
+struct View { const char* p; int n; };
+struct Str {
+    int len = 1;
+    explicit Str(View v) : len(v.n) {}
+    Str() = default;
+    int insert(int, const Str& s) { return 100 + s.len; }
+    int insert(int, const char*) { return 200; }
+    template <class T> requires (conv<const T&, View> && !conv<const T&, const char*>)
+    int insert(int, const T& t) { View v = t; return v.n; }
+};
+template <class S> int pre(S& s, View v) { return s.insert(0, v); }
+
+struct P { operator const char*() const { return "p"; } };      // converts
+struct E { explicit operator int() const { return 1; } };        // explicit: static_cast takes it
+struct Base { operator long() const { return 2; } };
+struct D : Base {};                                              // inherited conversion
+struct Q { template <class U> operator U*() const { return nullptr; } };
+struct N { int k; };
+
+struct A { int foo() { return 1; } };
+template <class T> constexpr bool has_foo = requires(T t) { t.foo(); };
+template <class T> constexpr bool has_foo2 = requires { T{}.foo(); };
+struct H { template <class T> static constexpr bool has = requires(T t) { t.foo(); }; };
+
+int main() {
+    Str s;
+    View v{"ab", 42};
+    if (s.insert(0, v) != 42) return 50;
+    if (pre(s, v) != 42) return 51;
+    P p;
+    if (s.insert(0, p) != 200) return 52;            // the template's constraint fails
+    if (Cast<const View&, const char*>) return 53;
+    if (cast_v<const View&, const char*>) return 54;
+    if (Cast<N, int>) return 55;
+    if (Cast<N, bool>) return 56;
+    if (Cast<N, int N::*>) return 57;
+    if (!Cast<N, void>) return 58;
+    if (!Cast<N, N>) return 59;
+    if (!Cast<N, const N&>) return 60;
+    if (!Cast<const View&, View>) return 61;
+    if (!Cast<P, const char*>) return 62;
+    if (!Cast<E, int>) return 63;
+    if (!Cast<D, long>) return 64;
+    if (!Cast<Q, const char*>) return 65;
+    if (!cast_v<E, int>) return 66;
+    if (!conv<P, const char*>) return 68;
+    if (!has_foo<A> || has_foo<N>) return 69;
+    if (!has_foo2<A> || has_foo2<N>) return 70;
+    if (!H::has<A> || H::has<N>) return 71;
+    return 42;
+}

@@ -1,0 +1,28 @@
+// #3068 — a variable template's requires-expression initializer sees the
+// template's parameters (a partial specialisation, a member template of a
+// class template, a nested requirement, a namespace-scope name beside them).
+struct A { int foo() { return 1; } int bar(int) { return 2; } };
+struct B {};
+struct T0 { int k = 3; };
+template <class T> constexpr bool v = false;
+template <class T> constexpr bool v<T*> = requires(T t) { t.foo(); };
+template <class U> struct W {
+    template <class T> static constexpr bool has = requires(T t, U u) { t.bar(u); };
+};
+template <class T> constexpr bool nested = requires { requires sizeof(T) > 1; };
+template <class U> constexpr bool glob = requires(U u) { T0{}.k; u.foo(); };
+namespace ns { template <class T> constexpr bool in_ns = requires(T t) { t.foo(); }; }
+int main() {
+    if (!v<A*>) return 50;
+    if (v<B*>) return 51;
+    if (v<A>) return 52;
+    if (!W<int>::has<A>) return 53;
+    if (W<int>::has<B>) return 54;
+    if (!nested<int>) return 55;
+    if (nested<char>) return 56;
+    if (!glob<A>) return 57;
+    if (glob<B>) return 58;
+    if (!ns::in_ns<A>) return 59;
+    if (ns::in_ns<B>) return 60;
+    return 42;
+}

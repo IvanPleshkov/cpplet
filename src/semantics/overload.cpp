@@ -24313,6 +24313,69 @@ bool object_call_provably_ill_formed(SymbolTable& st, const Node& call,
     }
 }
 
+// #3068 — see overload.h.
+bool static_cast_provably_ill_formed(SymbolTable& st, const Node& cast,
+                                     const Scope* scope) {
+    if (cast.kind != NodeKind::NamedCast
+        || cast.keyword_id != KeywordId::StaticCast
+        || cast.children.size() != 2 || !cast.children[0]
+        || !cast.children[1]) {
+        return false;
+    }
+    if (cast.is_dependent || tree_has_dependent_name_ref(cast)) return false;
+    // The target: structural scalar spellings only (a name may be an
+    // alias of a class, a reference or `void`).
+    const Node* target = cast.children[0].get();
+    while (target->kind == NodeKind::QualifiedType && !target->children.empty()
+           && target->children[0]) {
+        target = target->children[0].get();
+    }
+    switch (target->kind) {
+    case NodeKind::PointerType:
+    case NodeKind::MemberPointerType:
+        break;
+    case NodeKind::BuiltinType:
+        if (target->keyword_id == KeywordId::Void
+            || target->keyword_id == KeywordId::Auto) {
+            return false;
+        }
+        break;
+    default:
+        return false;
+    }
+    const InstanceRegistry* registry = st.instance_registry();
+    NodePtr t = infer_type(*cast.children[1], st, scope, registry);
+    if (!t || tree_has_dependent_name_ref(*t) || type_contains_auto_anchor(*t)) {
+        return false;
+    }
+    const Node* v = t.get();
+    for (int hops = 0; v && hops < 16; ++hops) {
+        while (v && (v->kind == NodeKind::ReferenceType
+                     || v->kind == NodeKind::QualifiedType)) {
+            v = v->children.empty() ? nullptr : v->children[0].get();
+        }
+        if (!v || (v->kind != NodeKind::NameRef
+                   && v->kind != NodeKind::QualifiedName
+                   && v->kind != NodeKind::TemplateId)) {
+            break;
+        }
+        const Node* pv = peel_type_alias_chain(v, st, scope, registry);
+        if (!pv || pv == v) break;
+        v = pv;
+    }
+    if (!v || (v->kind != NodeKind::NameRef
+               && v->kind != NodeKind::QualifiedName
+               && v->kind != NodeKind::TemplateId)) {
+        return false;
+    }
+    const Declaration* cls = class_decl_for_type(*v, st, scope, registry);
+    return cls && cls->kind == DeclKind::Type && !cls->is_template
+        && !cls->template_decl_node && cls->ast_node
+        && cls->ast_node->kind == NodeKind::ClassDecl
+        && !class_has_unfolded_operator_member(cls)
+        && class_has_no_conversion_function(*cls, 0, &st, registry);
+}
+
 const Declaration* pick_ctor_template(
         const std::vector<const Declaration*>& candidates,
         const std::vector<const Node*>& args,

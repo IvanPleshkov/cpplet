@@ -1389,6 +1389,12 @@ ConstraintResult eval_requires_expr(const Node& re,
                                                 const_cast<Scope*>(eval_scope))) {
             return false;
         }
+        // #3068 — `static_cast<const char*>(v)` from a class with no
+        // conversion function: no direct-initialisation can exist.
+        if (e.kind == NodeKind::NamedCast
+            && static_cast_provably_ill_formed(st, e, eval_scope)) {
+            return false;
+        }
         // #2235 — more explicit template arguments than any candidate
         // takes: a substitution failure, qualified or not.
         if (e.kind == NodeKind::CallExpr

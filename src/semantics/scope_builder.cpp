@@ -4015,9 +4015,29 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
 
     // 2. Visit the wrapped declaration with `parent` so the inner
     //    declaration name lives in the outer scope.
+    const std::size_t scopes_before = parent->children.size();
     ++g_template_wrapped_depth;
     visit(st, wrapped, parent);
     --g_template_wrapped_depth;
+    // #3068 — a variable template has no scope of its own to splice
+    // under `tparam_scope` (step 3 splices a class's or a function's),
+    // so a scope its INITIALIZER opens — the body Block of a
+    // requires-expression (`template<class F, class T> constexpr bool c =
+    // requires(F f) { static_cast<T>(f); };`) — was a child of `parent`,
+    // where `T` and `F` are not visible: the names stayed unmarked, the
+    // instance kept a literal `T`, and the requirement held whatever the
+    // arguments. Every scope the visit opened belongs to that
+    // initializer: it moves under the template parameters, as the
+    // class / function scope does below.
+    if (inner_decl.kind == NodeKind::VarDecl
+        && parent->children.size() > scopes_before) {
+        for (std::size_t k = scopes_before; k < parent->children.size(); ++k) {
+            Scope* opened = parent->children[k];
+            opened->parent = tparam_scope;
+            tparam_scope->children.push_back(opened);
+        }
+        parent->children.resize(scopes_before);
+    }
 
     // 3. Find the inner Declaration and splice the TemplateParams
     //    scope between it and the outer scope.
