@@ -8965,15 +8965,14 @@ IrNodePtr Lowerer::init_class_from_derived_conversion(IrNodePtr expr,
         return emit_ctor_prvalue(src, dst, pick.ctor, arg_irs, arg_asts,
                                  pick.needs_conversion);
     }
-    // No constructor with a body: a trivial copy / move of `dst`, i.e.
-    // the derived result SLICED — the whole-object funnel's derived arm
-    // copies the `dst` subobject out of it.
-    if (!pick.ctor || (pick.ctor->owning_class == dst->class_def
-                       && pick.ctor->implicitly_declared)) {
-        return own_class_prvalue(std::move(arg_irs[0]), dst, arg_ast);
-    }
-    return placeholder(src, "conversion to a derived class: no "
-                            "constructor of the target takes its result");
+    // No constructor with a body: a trivial copy / move of `dst` —
+    // implicitly declared or explicitly defaulted (`T(const T&) =
+    // default;`) — i.e. the derived result SLICED: the whole-object
+    // funnel's derived arm copies the `dst` subobject out of it. Any
+    // other bodiless pick takes the same slice, the initialisation
+    // this path replaced, rather than a Placeholder: a program the
+    // previous lowering ran must never trap here.
+    return own_class_prvalue(std::move(arg_irs[0]), dst, arg_ast);
 }
 
 }  // namespace detail

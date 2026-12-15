@@ -1,0 +1,42 @@
+// `T a = o;` through `O::operator D()` (`struct D : T`) direct-
+// initialises `T` from the `D` result ([over.match.copy]/1.2,
+// [dcl.init.general]/16.6.3). When the copy / move constructor that
+// takes it is explicitly defaulted (or a reference to `D` is yielded,
+// or `D` is two levels down) the result is sliced like an implicitly
+// declared one's, never left unlowered.
+struct T { int v; T(int x) : v(x) {} T(const T&) = default; };
+struct D : T { D(int x) : T(x) {} };
+struct E : D { E(int x) : D(x) {} };
+struct O1 { int k; operator D() const { return D(k); } };
+struct O2 { D d{4}; operator D&() { return d; } };
+struct O3 { int k; operator E() const { return E(k); } };
+
+struct TM { int v; TM(int x) : v(x) {} TM(const TM&) = default; TM(TM&&) = default; };
+struct DM : TM { DM(int x) : TM(x) {} };
+struct OM { int k; operator DM() const { return DM(k); } };
+
+int take(T t) { return t.v; }
+
+int main() {
+    O1 o1{9};
+    T a = o1;
+    if (a.v != 9) return 50;
+    O2 o2;
+    T b = o2;
+    if (b.v != 4) return 51;
+    o2.d.v = 6;
+    T b2 = o2;
+    if (b2.v != 6 || b.v != 4) return 52;
+    O3 o3{11};
+    T c = o3;
+    if (c.v != 11) return 53;
+    D d = o3;
+    if (d.v != 11) return 54;
+    OM om{13};
+    TM m = om;
+    if (m.v != 13) return 55;
+    const O1 co{15};
+    T e = co;
+    if (e.v != 15) return 56;
+    return 42;
+}
