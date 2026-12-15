@@ -198,19 +198,23 @@ public:
 // match (#856). `R` is explicit because `function<R(Args...)>` fixes
 // the return type; the arm converts to it on return.
 //
-// Every trailing argument is taken BY REFERENCE (`A&... a`), not by
-// value. `__fn_holder::invoke` declares its parameters as `Args...` —
-// exactly the signature the user wrote — so for
-// `function<void(int&)>` the parameter IS the caller's `int&`, and a
-// by-value pack here would copy the referent and silently discard
-// every mutation the target performs through it. Binding `A&` to
-// `invoke`'s own parameter lvalue forwards the identity through.
+// Every trailing argument is a FORWARDING reference (`A&&... a`), not
+// a value: [func.wrap.func.inv]/1 calls the target with
+// `std::forward<ArgTypes>(args)...`. `__fn_holder::invoke` declares its
+// parameters as `Args...` — exactly the signature the user wrote — so
+// for `function<void(int&)>` the parameter IS the caller's `int&`, and
+// a by-value pack here would copy the referent and silently discard
+// every mutation the target performs through it; for a by-value or
+// `&&` `Args` the forwarded xvalue moves instead of copying, so a
+// move-only parameter type works (#3045).
 //
 // Primary: [func.require]/1.7 — function pointer, closure, callable
 // object.
 template<class R, class F>
 struct __fn_invoker {
-    template<class... A> static R call(F& f, A&... a) { return f(a...); }
+    template<class... A> static R call(F& f, A&&... a) {
+        return f(static_cast<A&&>(a)...);
+    }
 };
 // [func.require]/1.1 — pointer to member FUNCTION, called on the
 // first argument. `M` binds to the member's own type, i.e. the
@@ -238,15 +242,15 @@ struct __fn_is_reference_wrapper<reference_wrapper<T>> : true_type {};
 template<class R, class M, class C>
 struct __fn_invoker<R, M C::*> {
     template<class T, class... A>
-    static R call(M C::*& pm, T& t, A&... a) {
+    static R call(M C::*& pm, T&& t, A&&... a) {
         // #2177 — INVOKE distinguishes objects, reference_wrapper and
         // pointer-like receivers. The latter include smart pointers.
-        if constexpr (is_base_of_v<C, remove_cv_t<T>>) {
-            return (t.*pm)(a...);
-        } else if constexpr (__fn_is_reference_wrapper<remove_cv_t<T>>::value) {
-            return (t.get().*pm)(a...);
+        if constexpr (is_base_of_v<C, remove_cvref_t<T>>) {
+            return (static_cast<T&&>(t).*pm)(static_cast<A&&>(a)...);
+        } else if constexpr (__fn_is_reference_wrapper<remove_cvref_t<T>>::value) {
+            return (t.get().*pm)(static_cast<A&&>(a)...);
         } else {
-            return ((*t).*pm)(a...);
+            return ((*t).*pm)(static_cast<A&&>(a)...);
         }
     }
 };
@@ -262,7 +266,7 @@ public:
     // another template used to lower to `Placeholder "call target
     // unresolved"` for every instance the LOWERER materialised.
     R invoke(Args... args) override {
-        return __fn_invoker<R, F>::call(f, args...);
+        return __fn_invoker<R, F>::call(f, static_cast<Args&&>(args)...);
     }
     __fn_base<R, Args...>* clone() const override { return new __fn_holder<R, F, Args...>(f); }
 };
@@ -342,7 +346,7 @@ public:
     // `bad_function_call` instead of calling through a null target.
     R operator()(Args... args) const {
         if (!p_) throw bad_function_call();
-        return p_->invoke(args...);
+        return p_->invoke(static_cast<Args&&>(args)...);
     }
     const type_info& target_type() const noexcept { throw 0; }
     template<class T> T* target() noexcept { throw 0; }

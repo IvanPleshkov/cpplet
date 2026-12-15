@@ -1,0 +1,74 @@
+// #3045 — [func.wrap.func.inv]/1: `function::operator()` calls its
+// target with `std::forward<ArgTypes>(args)...`, so a move-only
+// by-value or `&&` parameter type works, a by-value class argument is
+// moved (not copied) on its way to the target, an lvalue-reference
+// parameter keeps the caller's object, and a member pointer target
+// sees its receiver with the forwarded value category.
+#include <functional>
+#include <memory>
+#include <utility>
+
+struct C {
+    int v;
+    C(int v) : v(v) {}
+    C(const C& o) : v(o.v) { ++copies; }
+    C(C&& o) : v(o.v) { ++moves; }
+    static int copies;
+    static int moves;
+};
+int C::copies = 0;
+int C::moves = 0;
+
+struct S {
+    int k;
+    int lv() & { return k; }
+    int rv() && { return k + 100; }
+    int take(std::unique_ptr<int> p) const { return *p + k; }
+};
+
+int main() {
+    std::function<int(std::unique_ptr<int>)> f =
+        [](std::unique_ptr<int> p) { return *p; };
+    if (f(std::make_unique<int>(42)) != 42) return 50;
+
+    std::function<int(C)> g = [](C c) { return c.v; };
+    if (g(C(5)) != 5) return 51;
+    if (C::copies != 0) return 52;            // a prvalue argument: no copy
+    C c(8);
+    if (g(c) != 8) return 53;
+    if (C::copies != 1) return 54;            // one copy into the parameter
+
+    std::function<int(const C&)> cr = [](const C& r) { return r.v; };
+    if (cr(c) != 8 || C::copies != 1) return 55;
+
+    int x = 1;
+    std::function<void(int&)> inc = [](int& r) { ++r; };
+    inc(x);
+    if (x != 2) return 56;
+
+    std::function<int(std::unique_ptr<int>&&)> rr =
+        [](std::unique_ptr<int>&& p) { std::unique_ptr<int> q = std::move(p); return *q; };
+    auto u = std::make_unique<int>(9);
+    if (rr(std::move(u)) != 9) return 57;
+    if (u) return 58;                         // the target moved out of it
+
+    std::function<void(std::unique_ptr<int>)> sink =
+        [](std::unique_ptr<int> p) { *p = 0; };
+    sink(std::make_unique<int>(1));
+
+    // Member pointer targets: the receiver and the trailing arguments.
+    std::function<int(S)> byval = &S::rv;     // `&&`-qualified on an xvalue
+    if (byval(S{1}) != 101) return 59;
+    std::function<int(S&)> byref = &S::lv;
+    S s{2};
+    if (byref(s) != 2) return 60;
+    std::function<int(S&, std::unique_ptr<int>)> obj = &S::take;
+    if (obj(s, std::make_unique<int>(4)) != 6) return 61;
+    std::function<int(const S*, std::unique_ptr<int>)> viaptr = &S::take;
+    if (viaptr(&s, std::make_unique<int>(5)) != 7) return 62;
+    std::function<int(std::reference_wrapper<S>, std::unique_ptr<int>)> viarw = &S::take;
+    if (viarw(std::ref(s), std::make_unique<int>(6)) != 8) return 63;
+    std::function<int(std::unique_ptr<S>, std::unique_ptr<int>)> viasp = &S::take;
+    if (viasp(std::make_unique<S>(S{4}), std::make_unique<int>(6)) != 10) return 64;
+    return 42;
+}
