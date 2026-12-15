@@ -3881,7 +3881,29 @@ bool is_concept_id_expression(const Node& n) {
 // verdict is asked from the global scope. Any TemplateArgList is
 // folded, an owned one or a bare holder (the pick's argument copies,
 // `evaluate_arg_copies`); answers whether `n` is a list that changed.
+// #3154 — the same verdict for every concept-id sub-expression of an
+// ARRAY BOUND (`int a[Yes<int> + 1];`, `int g[n::Big<long>];`): a
+// concept-id is a prvalue of type bool and a constant expression
+// ([temp.names]/9), so the bound is a converted constant expression of
+// type size_t ([dcl.array]/1), but neither the IR folder nor the layout
+// engine reads a concept-id and the bound was refused as non-constant.
+// Each maximal concept-id expression becomes its literal; anything the
+// verdict cannot decide stays as written.
+void fold_concept_ids_in_bound(NodePtr& slot, SymbolTable& st) {
+    if (NodePtr v = fold_concept_id_argument(*slot, st)) {
+        slot = std::move(v);
+        return;
+    }
+    for (auto& c : slot->children) {
+        if (c) fold_concept_ids_in_bound(c, st);
+    }
+}
+
 bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
+    if (n.kind == NodeKind::ArrayType && n.children.size() >= 2
+        && n.children[1]) {
+        fold_concept_ids_in_bound(n.children[1], st);
+    }
     bool list_changed = false;
     for (auto& c : n.children) {
         if (c && fold_concept_id_template_args_rec(*c, st)) list_changed = true;

@@ -1,0 +1,33 @@
+// #3154: a concept-id is a prvalue of type bool and a constant
+// expression ([temp.names]/9), so it may appear in an array bound.
+template<class T> concept Yes = true;
+template<class T> concept No = false;
+namespace n { template<class T> concept Big = sizeof(T) >= 4; }
+template<class T, class U> concept Same = __is_same(T, U);
+
+int g[Yes<int>];                        // namespace scope
+
+struct S { int m[Yes<char> + 2]; };
+
+template<class T> int tf() { int a[n::Big<T> + 1]; return sizeof(a); }
+
+int main() {
+    int a[Yes<int> + 1] = {};
+    int b[n::Big<long> + 2] = {};
+    char c[!No<int> + 3];
+    int d[(Yes<int> && n::Big<int>) * 4 + 1];
+    int e[Same<int, int> + Same<int, long> + 1];
+    if (sizeof(g) != sizeof(int)) return 50;
+    if (sizeof(a) != 2 * sizeof(int)) return 51;
+    if (sizeof(b) != 3 * sizeof(int)) return 52;
+    if (sizeof(c) != 4) return 53;
+    if (sizeof(d) != 5 * sizeof(int)) return 54;
+    if (sizeof(e) != 2 * sizeof(int)) return 55;
+    if (sizeof(S) != 3 * sizeof(int)) return 56;
+    a[1] = 7;
+    b[2] = a[1] + 1;
+    if (b[2] != 8) return 57;
+    if (tf<int>() != 2 * sizeof(int)) return 58;   // an instance's bound
+    if (tf<char>() != sizeof(int)) return 59;
+    return 42;
+}
