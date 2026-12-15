@@ -1,0 +1,41 @@
+// #3148 — [dcl.fct.def.coroutine]/5: the promise is constructed from
+// lvalues of ALL the coroutine's parameter copies when such a constructor
+// is viable, an unnamed function parameter pack included. cpplet named
+// unnamed single parameters (#2973) but skipped a pack, so
+// `unnamed(1, 2, 3)` default-constructed the promise.
+#include <coroutine>
+struct Eager {
+  struct promise_type {
+    int got = 0;
+    int sum = 0;
+    promise_type() {}
+    template<class... A> promise_type(A&... a) : got(sizeof...(A)), sum((0 + ... + int(a))) {}
+    Eager get_return_object() { return Eager{got, sum}; }
+    std::suspend_never initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  int got;
+  int sum;
+};
+template<class... A> Eager unnamed(A...) { co_return; }
+template<class... A> Eager named(A... a) { co_return; }
+template<class... A> Eager mixed(int, A...) { co_return; }
+template<class... A> Eager lead(int x, A...) { co_return; }
+Eager plain(int, char) { co_return; }
+int main() {
+  Eager u = unnamed(1, 2, 3);
+  if (u.got != 3 || u.sum != 6) return 50;
+  Eager n = named(1, 2, 3);
+  if (n.got != 3 || n.sum != 6) return 51;
+  Eager m = mixed(10, 20, 30);
+  if (m.got != 3 || m.sum != 60) return 52;
+  Eager l = lead(4, 5);
+  if (l.got != 2 || l.sum != 9) return 53;
+  if (plain(1, 'c').got != 2) return 54;
+  if (unnamed().got != 0) return 55;        // promise_type(): the non-template
+  Eager one = unnamed(7);
+  if (one.got != 1 || one.sum != 7) return 56;
+  return 42;
+}

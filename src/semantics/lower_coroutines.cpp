@@ -4055,8 +4055,9 @@ NodePtr build_resume_fn(const Node& fd, std::string_view fn_name,
 // named here, before scopes are built: `__coro_param_<i>`, a reserved
 // spelling distinct per position. Every function definition is visited
 // — a function template's pattern included, so its instances inherit
-// the name. A pack (`Ts...`) is left alone: a pack parameter has no
-// frame copy either way.
+// the name. #3148 — an unnamed function parameter PACK (`A...`) is named
+// too: the promise constructor takes an lvalue of EVERY parameter copy
+// (/5), and a named pack already expands to one copy per element.
 void name_unnamed_coroutine_params(SymbolTable& st, Node& n) {
     for (NodePtr& c : n.children) {
         if (!c) continue;
@@ -4067,7 +4068,7 @@ void name_unnamed_coroutine_params(SymbolTable& st, Node& n) {
             for (NodePtr& p : c->children[2]->children) {
                 if (!p || p->kind != NodeKind::ParamDecl) continue;
                 const std::size_t i = index++;
-                if (p->is_pack || p->children.empty() || !p->children[0]) continue;
+                if (p->children.empty() || !p->children[0]) continue;
                 const std::string_view name =
                     st.intern("__coro_param_" + std::to_string(i));
                 // An unnamed parameter WITH a default argument holds an
