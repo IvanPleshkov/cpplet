@@ -512,7 +512,7 @@ struct Ctrl {
         // descend
         EvalRV, EvalPlace, ExecStmt,
         // expression continuations
-        KConvert, KDynCast, KTypeId, KLToR, KBinRhs, KBinComb, KAndRhs,
+        KConvert, KDiscard, KDynCast, KTypeId, KLToR, KBinRhs, KBinComb, KAndRhs,
         KOrRhs, KUnaryVal,
         KIncDec, KAddrOf, KDeref, KAssignLhs, KAssignStore, KPlaceInit, KAssignLend,
         KTernary, KNarrow,
@@ -7332,6 +7332,12 @@ private:
                     }
                     boom("null pointer deref");
                 }
+                case Ctrl::KDiscard:
+                    // #3121 — a discarded glvalue's place was evaluated for
+                    // its side effects; the cast's result is `void`.
+                    reg_ = Value{};
+                    reg_.type = c.type;
+                    break;
                 case Ctrl::KReadPlace:
                     CPPLET_REJECT_ONE_PAST(reg_place_, "read");
                     reg_ = load_from(reg_place_, c.node);
@@ -9549,6 +9555,13 @@ private:
                     if (discarded_value_operand(n, 0)
                         && discarded_id_expression(*n.children[0]))
                         break;
+                    // #3121 — nor does `p->v;` / `a[i++];`: its place is
+                    // evaluated, nothing is read (`discarded_place_expression`).
+                    if (discarded_value_operand(n, 0)
+                        && discarded_place_expression(*n.children[0])) {
+                        push_node(Ctrl::EvalPlace, n.children[0].get());
+                        break;
+                    }
                     push_node(Ctrl::EvalRV, n.children[0].get());
                 }
                 break;
@@ -9992,6 +10005,15 @@ private:
                     && discarded_id_expression(*n.children[0])) {
                     reg_ = Value{};
                     reg_.type = n.type;
+                    return;
+                }
+                // #3121 — `(void)p->v`, `(void)a[i++]`: the operand's place
+                // only; `KDiscard` makes the result the `void` value.
+                if (discarded_value_operand(n, 0) && n.children[0]
+                    && discarded_place_expression(*n.children[0])) {
+                    Ctrl k = mk(Ctrl::KDiscard); k.type = n.type;
+                    push(std::move(k));
+                    push_node(Ctrl::EvalPlace, n.children[0].get());
                     return;
                 }
                 Ctrl k = mk(Ctrl::KConvert); k.type = n.type;

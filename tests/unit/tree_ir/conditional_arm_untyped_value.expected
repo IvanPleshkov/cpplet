@@ -27,7 +27,7 @@
               (VarRef h))
             (BoolConst false)))
         (ExprStmt
-          (LValueToRValue
+          (Convert
             (VarRef b)))
         (Return
           (IntConst 42))

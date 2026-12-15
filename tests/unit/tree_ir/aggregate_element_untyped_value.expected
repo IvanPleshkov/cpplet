@@ -42,7 +42,7 @@
           (Construct Wrap
             (Placeholder "aggregate element of Box: argument has no type (r)" @22:12)))
         (ExprStmt
-          (LValueToRValue
+          (Convert
             (VarRef w)))
         (Cleanup
           (ExprStmt

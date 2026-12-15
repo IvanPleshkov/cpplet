@@ -33,7 +33,7 @@
       (Block
         (VarDecl b)
         (ExprStmt
-          (LValueToRValue
+          (Convert
             (VarRef b)))
         (Return
           (IntConst 0))

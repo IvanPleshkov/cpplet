@@ -4092,10 +4092,11 @@ private:
     // three syntactic positions that discard are the expression
     // statement, every operand of a comma expression but the last, and
     // a for-statement's iteration-expression; each hands its lowered
-    // value here (AFTER its own `to_rvalue` tail, so a discarded
-    // GLVALUE arrives as the `LValueToRValue` image the funnel
-    // declines — [expr.context]/2 applies no lvalue-to-rvalue
-    // conversion to a class, and no temporary is materialised for one).
+    // value here. A discarded GLVALUE is declined as it arrives —
+    // unloaded from the statement and the comma operator (#3121), the
+    // `LValueToRValue` image from the for-statement's step —
+    // [expr.context]/2 applies no lvalue-to-rvalue conversion to it,
+    // and no temporary is materialised for one.
     //
     // The row is `own_into(.., ConsumerKind::Discarded,
     // SlotPolicy::FullExpr)` asked for `release`, plus ONE tail the

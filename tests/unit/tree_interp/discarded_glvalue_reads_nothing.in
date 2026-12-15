@@ -1,0 +1,70 @@
+// #3121 — a discarded-value expression applies the lvalue-to-rvalue
+// conversion only to a volatile glvalue ([expr.context]/2), so neither
+// `(void)x` nor the statement `p->v;` reads anything: an indeterminate
+// `int` is never used ([basic.indet]/2). The operand is still
+// EVALUATED: its subexpressions' side effects happen exactly once.
+struct P { int v; int w; };
+struct B { int bf : 3; int other; };
+
+static int calls = 0;
+P* pick(P* p) { ++calls; return p; }
+int& ref_to(int& r) { ++calls; return r; }
+
+int main() {
+    int x;
+    (void)x;                    // a local, through a C-style cast
+    static_cast<void>(x);       // ... and a named cast
+    (void)(x);
+
+    P s;
+    P* p = &s;
+    (void)s.v;                  // member access
+    (void)p->v;
+    p->v;                       // an expression statement
+    s.w;
+    (void)p[0].w;
+    int P::* mp = &P::v;
+    (void)(s.*mp);              // pointer-to-member access
+    p->*mp;
+
+    int a[2];
+    (void)a[1];                 // subscript
+    a[1];
+    int* q = &x;
+    (void)*q;                   // indirection
+    *q;
+
+    B b;
+    (void)b.bf;                 // a bit-field member
+    b.bf;
+
+    int& rx = x;
+    (void)rx;                   // through a reference
+    (void)ref_to(x);            // a reference-returning call: called, not read
+    ref_to(x);
+    if (calls != 2) return 50;
+
+    // The operands are evaluated once, side effects included.
+    int i = 0;
+    (void)a[i++];
+    a[i++];
+    if (i != 2) return 51;
+    (void)pick(p)->w;
+    pick(p)->v;
+    if (calls != 4) return 52;
+
+    // The left operand of a comma is discarded too.
+    int k = (p->v, a[0], x, 7);
+    if (k != 7) return 53;
+    int j = 0;
+    int m = (a[j++], j);
+    if (m != 1) return 54;
+
+    // A discarded assignment still stores; a written object is read fine.
+    (void)(x = 3);
+    if (x != 3) return 55;
+    s.v = 5;
+    (void)s.v;
+    if (s.v != 5) return 56;
+    return 42;
+}

@@ -979,6 +979,23 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return cv;
                 }
                 inner = std::move(owned);
+                // #3121 — a GLVALUE operand is not loaded: in a
+                // discarded-value expression the lvalue-to-rvalue
+                // conversion applies only to a volatile glvalue
+                // ([expr.context]/2; no volatile is modelled), and neither
+                // array-to-pointer nor function-to-pointer does. The
+                // `to_rvalue` below read `(void)x` / `(void)p->v` /
+                // `(void)a[1]`, which traps on an indeterminate `int`
+                // ([basic.indet]/2). The operand stays unloaded under the
+                // `void` `Convert`, the expression statement's shape; the
+                // executor evaluates its place and reads nothing
+                // (`discarded_id_expression` / `discarded_place_expression`).
+                if (to_rvalue_wraps(*inner)) {
+                    auto cv = make_node(IrKind::Convert, n);
+                    cv->type = target_type;
+                    cv->children.push_back(std::move(inner));
+                    return cv;
+                }
             }
             // #3008 — a cast to a class type from an operand of that
             // class (or of a class derived from it) is the
@@ -3274,11 +3291,15 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // #1173 — every operand but the last is a DISCARDED
                 // value ([expr.comma]/1), so a class prvalue among them
                 // materialises a temporary destroyed at the end of the
-                // enclosing full-expression. `to_rvalue` runs first so
-                // that a discarded glvalue arrives as the image the
-                // funnel declines.
+                // enclosing full-expression. A discarded GLVALUE is not
+                // loaded (#3121, [expr.context]/2: `x, 0` reads nothing,
+                // as the statement `x;` does), and the funnel declines it
+                // as it is; anything else goes through `to_rvalue` first.
+                IrNodePtr opnd = lower_expr(*n.children[i]);
+                if (!opnd || !to_rvalue_wraps(*opnd))
+                    opnd = to_rvalue(std::move(opnd));
                 stmt->children.push_back(own_discarded_value(
-                    to_rvalue(lower_expr(*n.children[i])), *n.children[i]));
+                    std::move(opnd), *n.children[i]));
                 eb->children.push_back(std::move(stmt));
             }
             auto value = lower_expr(*n.children[last]);

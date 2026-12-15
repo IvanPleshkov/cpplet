@@ -40,7 +40,7 @@
         (VarDecl q
           (IntConst 0))
         (ExprStmt
-          (LValueToRValue
+          (Convert
             (VarRef c)))
         (ExprStmt
           (LValueToRValue

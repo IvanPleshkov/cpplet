@@ -1445,6 +1445,28 @@ inline bool discarded_value_operand(const IrNode& n, std::size_t i) {
 inline bool discarded_id_expression(const IrNode& e) {
     return e.kind == IrKind::VarRef || e.kind == IrKind::GlobalRef;
 }
+// #3121 — the other glvalues [expr.context]/2 names beside the
+// id-expression: a class member access, a pointer-to-member access, a
+// subscript and an indirection. A discarded one applies no lvalue-to-rvalue
+// conversion either, so the executor evaluates its PLACE — every operand's
+// side effects (`a[i++]`, `f()->v`) — and reads nothing: `p->v;` and
+// `(void)a[1]` on an indeterminate `int` are not a use ([basic.indet]/2).
+// (A value-context evaluation of these kinds reads THROUGH their place —
+// `KReadPlace` / `KDeref` — which is what the discarded operand skips.) A
+// function lvalue `*fp` keeps the value path: it has no object place.
+inline bool discarded_place_expression(const IrNode& e) {
+    switch (e.kind) {
+        case IrKind::FieldAccess:
+        case IrKind::MemberPtrAccess:
+        case IrKind::Subscript:
+            return true;
+        case IrKind::UnaryOp:
+            return e.un_op == UnOp::Deref
+                   && !(e.type && e.type->kind == TypeKind::Function);
+        default:
+            return false;
+    }
+}
 
 // #477 — THE IrNode payload copy: every scalar field, by one implicit
 // base assignment, so a new payload field can never be silently

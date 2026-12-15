@@ -37,7 +37,7 @@
     (Body
       (Block
         (ExprStmt
-          (LValueToRValue
+          (Convert
             (VarRef a))))))
   (Function traits<alloc<int>>::tmpl<int>
     (Returns (Void))
@@ -46,10 +46,10 @@
     (Body
       (Block
         (ExprStmt
-          (LValueToRValue
+          (Convert
             (VarRef a)))
         (ExprStmt
-          (LValueToRValue
+          (Convert
             (VarRef p))))))
   (Function alloc<int>::~alloc<int>
     (Returns (Void))

@@ -15,7 +15,7 @@
     (Body
       (Block
         (ExprStmt
-          (LValueToRValue
+          (Convert
             (VarRef b))))))
   (Function main
     (Returns (Int int))
