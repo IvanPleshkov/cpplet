@@ -1,0 +1,60 @@
+// #3162: a member function called on an object whose class is shadowed
+// at the call site by another class of the same name calls the member of
+// the object's OWN class ([class.member.lookup]/1: `f` is looked up in
+// the class of the object expression, never in whatever the class's name
+// means where the call is written).
+struct S { int f() { return 1; } int g(int x) { return x + 100; } int v = 10; };
+struct B { int h() { return 30; } };
+struct D : B { };
+template<class T> struct TS { int f() { return 7; } };
+S gobj; S garr[2]; TS<int> gt; D gd;
+namespace n {
+  struct S { int f() { return 2; } int g(int x) { return x + 200; } int v = 20; };
+  struct D { int h() { return 40; } };
+  S nobj;
+  template<class T> struct TS { int f() { return 8; } };
+  int r1() { return gobj.f(); }
+  int r2() { return garr[1].f() + garr[0].v; }
+  int r3() { return gt.f(); }
+  struct H { static ::S hs; };
+  int r4() { return H::hs.f(); }
+  int r5() { return nobj.f(); }
+  namespace inner {
+    struct S { int f() { return 3; } };
+    int r6() { return nobj.f() * 10 + gobj.f(); }
+  }
+  inline namespace il { int r7() { return gobj.f(); } }
+  int r12() { return gobj.g(5); }
+  int r13() { return gd.h(); }
+  int r14() { ::S& rr = gobj; return rr.f(); }
+}
+::S n::H::hs;
+namespace m { using ::S; int r8() { return gobj.f(); } }
+namespace p { using namespace n; int r9() { return nobj.f() + gobj.f() * 10; } }
+namespace q { struct S { int f() { return 4; } }; S S_obj; }
+int r10() { return q::S_obj.f(); }
+namespace n { int r11() { return q::S_obj.f(); } }
+namespace v { int S = 0; int r16() { return gobj.f() + S; } }
+::S qg1; q::S qg2;
+namespace n { int r17() { return qg1.f() * 10 + qg2.f(); } }
+namespace q { int r18() { return qg1.f(); } }
+int main() {
+  if (n::r1() != 1) return 50;
+  if (n::r2() != 11) return 51;
+  if (n::r3() != 7) return 52;
+  if (n::r4() != 1) return 53;
+  if (n::r5() != 2) return 54;
+  if (n::inner::r6() != 21) return 55;
+  if (n::r7() != 1) return 56;
+  if (m::r8() != 1) return 57;
+  if (p::r9() != 12) return 58;
+  if (r10() != 4) return 59;
+  if (n::r11() != 4) return 60;
+  if (n::r12() != 105) return 61;
+  if (n::r13() != 30) return 62;
+  if (n::r14() != 1) return 63;
+  if (v::r16() != 1) return 64;
+  if (n::r17() != 14) return 65;
+  if (q::r18() != 1) return 66;
+  return 42;
+}

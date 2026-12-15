@@ -14559,6 +14559,49 @@ void resolve_member_call(SymbolTable& st,
             }
         }
     }
+    // #3162 — identity beats the name for a NAMESPACE-scope class too,
+    // when the name means another entity at the call site: `f` is looked
+    // up in the class of the object expression ([class.member.lookup]/1,
+    // [basic.lookup.qual]), and the receiver's type node is the object's
+    // DECLARED type, whose NameRef the resolver pinned where the
+    // declaration was written. Looked up again from the call site, `S`
+    // in `gobj.f()` inside `namespace n { struct S; }` is `n::S` (and
+    // `q::qobj.f()` from the global namespace reaches `::S`), so the
+    // shadowing class's member was called. The pin wins only when it is
+    // a non-template namespace-scope class with a member scope and the
+    // use-site hit is a declaration of another scope — a different
+    // entity by construction, as #3161's `infer_type` arm rules
+    // (deduce.cpp); a redeclaration, a template, a qualifier written at
+    // the call (`obj.B::f()`) and a use-site miss keep the lookup below.
+    if (!class_d && !method_qualifier && base_p->kind == NodeKind::NameRef) {
+        const Declaration* pin = base_p->resolved_decl;
+        if (pin && pin->kind == DeclKind::Type && !pin->is_template
+            && !pin->is_dependent && !pin->name.empty()
+            && scope_pred::is_class(pin->introduced_scope)
+            && pin->owning_scope
+            && (pin->owning_scope->kind == ScopeKind::Namespace
+                || pin->owning_scope->kind == ScopeKind::Global)) {
+            LookupRequest use_req;
+            use_req.path = {base_p->text};
+            use_req.from_scope = scope;
+            use_req.kind = LookupKind::Ordinary;
+            use_req.tu = base_p->tu_index;
+            const LookupResult use_res = lookup(st, use_req);
+            bool other_entity = false;
+            if (use_res.found_any() && !use_res.is_ambiguous) {
+                for (const Declaration* d : use_res.candidates) {
+                    if (d && d->owning_scope != pin->owning_scope) {
+                        other_entity = true;
+                        break;
+                    }
+                }
+            }
+            if (other_entity) {
+                class_d = pin;
+                class_path.push_back(pin->name);
+            }
+        }
+    }
     bool nested_template_receiver = has_nested_template_head(*base_p);
     // A qualified receiver may cross a template instance, e.g.
     // O<long>::NN. The shared type resolver walks that instance's
