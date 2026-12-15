@@ -5328,9 +5328,12 @@ Function* Lowerer::rank_udc_template_against_concrete(
         const bool cu = position_needs_udc(cp, at);
         const bool tu = position_needs_udc(tp, at);
         if (cu && tu) {
-            // [over.ics.rank]/3.3: comparable only through the same
-            // conversion; the same target class is as far as this asks.
-            if (cp->class_def != tp->class_def) return concrete;
+            // [over.ics.rank]/3.3: two user-defined conversion sequences
+            // are comparable only through the same conversion function
+            // or constructor; otherwise they are INDISTINGUISHABLE
+            // ([over.ics.rank]/3), so the position decides nothing — into
+            // the same class or into two different ones (`F(U, Z)` /
+            // `F(int, Y)` for `F(1.5, 8)`: the first position decides).
             continue;
         }
         if (cu) { better = true; continue; }
@@ -5777,6 +5780,15 @@ Function* Lowerer::prefer_better_ctor_template(
     // concrete pick, and the no-match rescue found the template by
     // accident; the veto removes the sibling, so the comparison has to
     // be made here, on its merits.
+    //
+    // A class argument `crowned` binds as ITS OWN class at a by-value
+    // parameter (`C(int, Z)` / `template<class U> C(U, Z)` for
+    // `C(1.5, Z(8))`) is an identity on both sides ([over.best.ics]/6,
+    // [over.ics.ref]/1): that position decides nothing, and the scalar
+    // positions do ([over.match.best]/2.1) — `same_class_position`
+    // below. Before, any such argument kept the concrete pick, so the
+    // `int` conversion of `1.5` beat the template's exact `U = double`.
+    bool same_class_position = false;
     for (std::size_t i = 0; i < arg_types.size(); ++i) {
         TypePtr t = arg_types[i];
         if (t && t->kind == TypeKind::Reference) t = t->pointee;
@@ -5787,7 +5799,11 @@ Function* Lowerer::prefer_better_ctor_template(
         if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
         const bool ellipsis_position = i + 1 >= crowned->params.size()
             && callable_select::ctor_has_c_ellipsis(*crowned);
-        if (!ellipsis_position
+        if (!ellipsis_position && pt && pt->kind == TypeKind::Struct
+            && pt->class_def && t->class_def
+            && pt->class_def == t->class_def) {
+            same_class_position = true;
+        } else if (!ellipsis_position
             && (!pt || pt->kind != TypeKind::Struct || !pt->class_def
                 || !t->class_def || pt->class_def == t->class_def
                 || !callable_select::class_is_base_of(pt->class_def,
@@ -5861,6 +5877,60 @@ Function* Lowerer::prefer_better_ctor_template(
         return crowned;
     }
     const int tf_sum = score(*tf, nullptr);
+    // A same-class position (admitted above) is neutral when one of the
+    // two parameters there is BY VALUE: by-value and reference-binding
+    // identities are indistinguishable ([over.ics.rank]/3.2 compares
+    // two reference bindings only). Two reference parameters are left to
+    // the concrete pick (their cv / `&&` the IR type cannot tell apart).
+    // A derived-to-base position is the template's when it binds the
+    // argument's own class, as below; every other position must be
+    // arithmetic on all three sides and is ranked as the wave-d10 rule
+    // below ranks it. The template wins only when it is better at one
+    // position and worse at none ([over.match.best]/2.1; a tie is the
+    // non-template's, /2.4).
+    if (same_class_position) {
+        auto arith = [](const TypePtr& t) {
+            return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
+                         || t->kind == TypeKind::Bool);
+        };
+        bool better = false, worse = false;
+        for (std::size_t i = 0; i < arg_types.size(); ++i) {
+            const TypePtr cr = i + 1 < crowned->params.size()
+                && crowned->params[i + 1] ? crowned->params[i + 1]->type
+                                          : TypePtr{};
+            const TypePtr tr = i + 1 < tf->params.size() && tf->params[i + 1]
+                ? tf->params[i + 1]->type : TypePtr{};
+            if (!cr || !tr) return crowned;
+            const TypePtr cp = cr->kind == TypeKind::Reference ? cr->pointee : cr;
+            const TypePtr tp = tr->kind == TypeKind::Reference ? tr->pointee : tr;
+            TypePtr at = arg_types[i];
+            if (at && at->kind == TypeKind::Reference) at = at->pointee;
+            if (!at || !cp || !tp) return crowned;
+            if (at->kind == TypeKind::Struct) {
+                if (tp->kind != TypeKind::Struct || tp->class_def != at->class_def) {
+                    return crowned;
+                }
+                if (cp->kind == TypeKind::Struct && cp->class_def == at->class_def) {
+                    if (cr->kind == TypeKind::Reference
+                        && tr->kind == TypeKind::Reference) {
+                        return crowned;
+                    }
+                    continue;
+                }
+                better = true;   // derived-to-base against identity
+                continue;
+            }
+            if (!arith(at) || !arith(cp) || !arith(tp)) return crowned;
+            const int rc = callable_select::second_standard_conversion_rank(
+                module_->target.info, at, cp);
+            const int rt = callable_select::second_standard_conversion_rank(
+                module_->target.info, at, tp);
+            if (rc <= 0 || rt <= 0) return crowned;
+            if (rt > rc) better = true;
+            if (rt < rc) worse = true;
+        }
+        return better && !worse ? tf : crowned;
+    }
     // refbind S5 — a CLASS position (admitted above only where `crowned`
     // binds a base of the argument's class) is decided by the RANK, not
     // by the scorer's numbers: the template wins it when it binds the
@@ -7897,6 +7967,14 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     if (ctor) {
         ctor = prefer_forwarding_ctor_template(member_cls, ctor, arg_types,
             &arg_asts, init_list, init_list, /*allow_explicit=*/true);
+        // #1944 — a better-matching constructor TEMPLATE beats the
+        // crowned concrete one here too, as in `select_init_ctor`: the
+        // brace mem-initializer `: i{1.5, Z(8)}` ran `I(int, Z)` where
+        // `I i{1.5, Z(8)};` and `: i(1.5, Z(8))` run `template<class U>
+        // I(U, Z)` (exact `U = double` against `double` → `int`).
+        ctor = prefer_better_ctor_template_for_args(
+            member_cls, ctor, arg_types, arg_asts, arg_irs, init_list,
+            init_list);
     }
     // #544 / #564 — a ctor whose class-typed parameter the argument
     // only reaches through that class's own converting ctor (e.g.

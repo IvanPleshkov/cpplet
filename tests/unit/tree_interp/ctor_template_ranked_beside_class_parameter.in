@@ -1,0 +1,40 @@
+// A constructor template against a non-template constructor when some
+// argument position is CLASS-typed ([over.match.best]/2.1, /2.4): a class
+// argument bound as its own class is an identity on both sides, and two
+// user-defined conversions through different constructors are
+// indistinguishable ([over.ics.rank]/3.3), so the OTHER positions decide;
+// a tie is the non-template's.
+struct Z { int v; Z(int k) : v(k) {} };
+struct Y { int v; Y(int k) : v(k) {} };
+struct C { int how; template <class U> C(U, Z) : how(1) {} C(int, Z) : how(3) {} };
+struct E { int how; template <class U> E(U, Z) : how(1) {} E(double, Z) : how(3) {} };
+struct W { int how; template <class U> W(U, Z, long) : how(1) {} W(double, Z, int) : how(3) {} };
+struct F { int how; template <class U> F(U, Z) : how(1) {} F(int, Y) : how(3) {} };
+struct G { int how; template <class U> G(U, Z, Z) : how(1) {} G(double, Z, Z) : how(3) {} };
+struct D { int how; template <class U> D(U, const Z&, Z) : how(1) {} D(double, Z, const Z&) : how(3) {} };
+struct P { int how; template <class U> P(U, const Z&) : how(1) {} P(int, Z) : how(3) {} };
+struct H { C c; C c2; H() : c{1.5, Z(8)}, c2(1.5, Z(8)) {} };
+int main() {
+  Z z(8);
+  { C a(1.5, Z(8)); if (a.how != 1) return 50; }     // exact U = double vs double -> int
+  { C a(1.5, z); if (a.how != 1) return 51; }
+  { C a{1.5, z}; if (a.how != 1) return 52; }
+  { C a(7, z); if (a.how != 3) return 53; }           // tie: the non-template
+  { E a(1.5, z); if (a.how != 3) return 54; }         // tie: the non-template
+  { E a(1.5f, z); if (a.how != 1) return 55; }        // exact float vs promotion
+  { W a(1.5, z, 9L); if (a.how != 1) return 56; }     // long exact vs long -> int
+  { W a(1.5, z, (short)9); if (a.how != 3) return 57; } // promotion beats conversion
+  { W a(1.5, z, 9); if (a.how != 3) return 58; }
+  { W a(1.5, 8, 9L); if (a.how != 1) return 59; }     // with a user-defined conversion
+  { W a(1.5, 8, (short)9); if (a.how != 3) return 60; }
+  { F a(1.5, 8); if (a.how != 1) return 61; }         // different UDCs: indistinguishable
+  { F a(1, 8); if (a.how != 3) return 62; }
+  { G a(1.5, 8, 9); if (a.how != 3) return 63; }
+  { G a(1, 8, 9); if (a.how != 1) return 64; }
+  { D a(1.5, 8, 9); if (a.how != 3) return 65; }
+  { P a(1.5, z); if (a.how != 1) return 66; }         // by value vs const& of z: identity both
+  { P a(1, z); if (a.how != 3) return 67; }
+  { H h; if (h.c.how != 1 || h.c2.how != 1) return 68; }
+  { C* p = new C(1.5, z); int k = p->how; delete p; if (k != 1) return 69; }
+  return 42;
+}
