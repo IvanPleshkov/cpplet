@@ -6,8 +6,10 @@
 // a function body, an access specifier, a friend and an out-of-line
 // definition. And (review of 051b7883) a BLOCK-SCOPE declaration of a
 // free operator at the start of a statement — in a function body, a
-// nested block, after a label, in a lambda body — whose return type
-// ends in `*` `&` `>` `>>` and which takes a class by value.
+// nested block, after a label, in a lambda body, as the unbraced
+// substatement of `if` / `while` / `for`, in a body after a trailing
+// return type, `override`, `final` or a ref-qualifier — whose return
+// type ends in `*` `&` `>` `>>` and which takes a class by value.
 template<class T> struct W { T v; };
 struct V { int v; };
 V& operator+=(V& a, int n) { a.v += n; return a; }
@@ -73,10 +75,37 @@ int block_decls() {
     }
     auto f = [] { W<W<int>> operator%(BS, int); return (BS{5} % 2).v.v; };
     if (f() != 10) return 66;
+    // the unbraced substatement of `if` / `while` / `for` (review round 3)
+    if (s.v == 8) BS& operator<<(BS&, BS);
+    s << BS{1}; if (s.v != 9) return 67;
+    while (s.v < 9) BS& operator<<(BS&, BS);
+    for (int i = 0; i < 1; ++i) int* operator*(BS, int);
+    if (*(s * 2) != 18) return 68;
+    return 0;
+}
+// a function body after a trailing return type, a virt-specifier and a
+// ref-qualifier, and a lambda body after a trailing return type
+struct VB { virtual int f(BS&) { return 0; } virtual int g(BS&) { return 0; } };
+struct VD : VB {
+    int f(BS& s) override { BS& operator<<(BS&, BS); s << BS{1}; return s.v; }
+    int g(BS& s) final { int* operator*(BS, int); return *(s * 2); }
+    int h(BS& s) & { BS& operator<<(BS&, BS); s << BS{2}; return s.v; }
+    int k(BS& s) && { W<int> operator-(BS); return (-s).v; }
+};
+auto trailing(BS& s) -> BS* { BS& operator<<(BS&, BS); s << BS{3}; return &s; }
+int head_decls() {
+    BS s{1};
+    VD d;
+    if (d.f(s) != 2 || d.g(s) != 4 || d.h(s) != 4) return 69;
+    if (VD{}.k(s) != -4) return 70;
+    if (trailing(s)->v != 7) return 71;
+    auto l = [&]() -> int { W<int> operator+(int, BS); return (1 + s).v; };
+    if (l() != 8) return 72;
     return 0;
 }
 int main() {
     if (int r = block_decls()) return r;
+    if (int r = head_decls()) return r;
     struct L {
         int q = 11;
         int& operator*() { return q; }

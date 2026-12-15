@@ -69,11 +69,93 @@ struct PrefoldFrame {
     bool is_stmt_body = false;
 };
 
+// The live sibling before `sibs[k]`, its index in `k`; null at the start.
+const Node* prefold_live_before(const std::vector<NodePtr>& sibs, std::size_t& k) {
+    while (k-- > 0)
+        if (sibs[k]) return sibs[k].get();
+    return nullptr;
+}
+
+// #3058 review round 3 — does `sibs[at]` end a TRAILING RETURN TYPE
+// (`auto f(S& s) -> S* {`, `[&]() -> int {`)? Walk back over type
+// tokens (names, `::`, type / cv keywords, template arguments, a
+// `*` / `&` tail, a `decltype(…)`) to a `->` at angle depth 0 whose left
+// neighbour closes a function or lambda head: a `)`, a `]`, a
+// qualifier keyword or a ref-qualifier. A member access `p->m {` is
+// never an expression, so the `->` cannot be one.
+bool ends_trailing_return_type(const std::vector<NodePtr>& sibs, std::size_t at) {
+    int depth = 0;
+    std::size_t k = at + 1;
+    for (int budget = 48; budget-- > 0;) {
+        const Node* t = prefold_live_before(sibs, k);
+        if (!t) return false;
+        if (t->kind == NodeKind::TokenPunct) {
+            switch (t->punct_id) {
+                case PunctuatorId::Arrow: {
+                    if (depth != 0) return false;
+                    const Node* u = prefold_live_before(sibs, k);
+                    if (!u) return false;
+                    if (u->kind == NodeKind::ParenGroup
+                        || u->kind == NodeKind::BracketGroup) return true;
+                    if (u->kind == NodeKind::TokenPunct)
+                        return u->punct_id == PunctuatorId::Amp
+                            || u->punct_id == PunctuatorId::LogicalAnd;
+                    if (u->kind != NodeKind::TokenKw) return false;
+                    switch (u->keyword_id) {
+                        case KeywordId::Const: case KeywordId::Volatile:
+                        case KeywordId::Noexcept: case KeywordId::Mutable:
+                        case KeywordId::Constexpr: case KeywordId::Consteval:
+                        case KeywordId::Static:
+                            return true;
+                        default:
+                            return false;
+                    }
+                }
+                case PunctuatorId::Greater: ++depth; continue;
+                case PunctuatorId::RightShift: depth += 2; continue;
+                case PunctuatorId::Less:
+                    if (depth == 0) return false;
+                    --depth;
+                    continue;
+                case PunctuatorId::ScopeResolution:
+                case PunctuatorId::Star:
+                case PunctuatorId::Amp:
+                case PunctuatorId::LogicalAnd:
+                    continue;
+                default:
+                    if (depth > 0) continue;
+                    return false;
+            }
+        }
+        if (t->kind == NodeKind::TokenId || t->kind == NodeKind::NameRef) continue;
+        if (t->kind == NodeKind::TokenKw) {
+            const KeywordId kw = t->keyword_id;
+            if (depth > 0 || rules::is_type_kw(kw) || kw == KeywordId::Const
+                || kw == KeywordId::Volatile || kw == KeywordId::Typename
+                || kw == KeywordId::Decltype)
+                continue;
+            return false;
+        }
+        if (t->kind == NodeKind::ParenGroup) {
+            if (depth > 0) continue;
+            std::size_t j = k;
+            const Node* u = prefold_live_before(sibs, j);
+            if (u && u->kind == NodeKind::TokenKw
+                && u->keyword_id == KeywordId::Decltype) continue;
+            return false;
+        }
+        if (depth > 0) continue;
+        return false;
+    }
+    return false;
+}
+
 // #3058 review — does a `{` pushed onto `outer` open a compound
 // statement? Judged by its live left neighbour: a `)` (function,
 // lambda, `if` / `while` / `for` / `switch` / `catch` header), a
-// closed block, `;` or `:` (a label), a lambda introducer, or a
-// keyword that ends a function head or heads a substatement. A braced
+// closed block, `;` or `:` (a label), a lambda introducer, a keyword,
+// virt-specifier or ref-qualifier that ends a function head, a
+// trailing return type, or a keyword that heads a substatement. A braced
 // initializer follows a name, a type, `=`, `,`, `return` or an
 // operator, none of which is in the list; the start of `outer`
 // inherits `outer`'s own verdict.
@@ -85,6 +167,20 @@ bool brace_opens_statement_body(const PrefoldFrame& outer) {
     if (!t) return outer.is_stmt_body;
     if (t->kind == NodeKind::ParenGroup || t->kind == NodeKind::Block)
         return true;
+    // #3058 review round 3 — a virt-specifier (`) override {`, `) final
+    // {`), a ref-qualifier (`) & {`, `) && {`), and a trailing return
+    // type (`-> S* {`) end a function head.
+    if (t->kind == NodeKind::TokenId
+        && (t->text == "override" || t->text == "final"))
+        return true;
+    if (t->kind == NodeKind::TokenPunct
+        && (t->punct_id == PunctuatorId::Amp
+            || t->punct_id == PunctuatorId::LogicalAnd)) {
+        std::size_t j = at;
+        const Node* u = prefold_live_before(outer.children, j);
+        if (u && u->kind == NodeKind::ParenGroup) return true;
+    }
+    if (ends_trailing_return_type(outer.children, at)) return true;
     if (t->kind == NodeKind::BracketGroup) {
         // `[] { … }` — a lambda without a parameter list — but not an
         // array declarator's or a subscript's `]` (`int a[2]{…}`).
@@ -133,7 +229,8 @@ OperatorKwFrame operator_kw_frame(const PrefoldFrame& f) {
 // `S& operator<<(S&, S);` and `Box<int> operator-(S);` at the START of a
 // statement are block-scope DECLARATIONS of a free operator: the `*`
 // `&` `&&` `>` `>>` before the keyword ends a return type. True when
-// the live siblings from the statement start (or a label) up to
+// the live siblings from the statement start (a label, or the head of
+// a substatement) up to
 // `sibs[punct]` (that punctuator) read as decl-specifiers — names, `::`, type / storage /
 // cv keywords, template arguments — followed by a ptr-operator tail.
 // Anything an expression has and a return type cannot (`=`,
@@ -209,6 +306,9 @@ bool operator_punct_ends_statement_return_type(
                 continue;
             }
             if (depth > 0 && !rules::is_kw(t, KeywordId::Return)) continue;
+            // Review round 3 — `else` / `do` head a substatement.
+            if (depth == 0 && (k == KeywordId::Else || k == KeywordId::Do))
+                return saw_name;
             return false;
         }
         if (t->kind == NodeKind::TokenId || t->kind == NodeKind::NameRef) {
@@ -217,6 +317,19 @@ bool operator_punct_ends_statement_return_type(
             continue;
         }
         if (depth > 0) continue;
+        // Review round 3 — so does the header of an `if` / `while` /
+        // `for` / `switch` (the #3122 `after_control_header` test of
+        // builtin-functional-cast): `if (c) S& operator<<(S&, S);`.
+        if (t->kind == NodeKind::ParenGroup) {
+            std::size_t q = j;
+            const Node* kw = prefold_live_before(sibs, q);
+            if (rules::is_kw(kw, KeywordId::Constexpr))
+                kw = prefold_live_before(sibs, q);
+            if (rules::is_kw(kw, KeywordId::If) || rules::is_kw(kw, KeywordId::While)
+                || rules::is_kw(kw, KeywordId::For)
+                || rules::is_kw(kw, KeywordId::Switch))
+                return saw_name;
+        }
         return false;
     }
     return frame_start_is_stmt && saw_name && depth == 0;
