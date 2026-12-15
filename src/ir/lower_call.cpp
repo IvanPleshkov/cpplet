@@ -1414,6 +1414,37 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             return v;
         };
+        // [dcl.init.string] — a character-array element initialised by
+        // a string literal, bare or as the only clause of its braces
+        // (`new char[2][4]{"abc", {"de"}}`): the literal's code units
+        // and the zero fill, through the shared #1205 emitter. Stored
+        // as a leaf instead, the literal's POINTER landed in a `char`.
+        auto string_clause = [&](const Node* c, TypePtr arr) -> const Node* {
+            if (!c) return nullptr;
+            if (c->kind == NodeKind::Block) {
+                const std::vector<const Node*> one = clauses_of(*c);
+                if (one.size() != 1) return nullptr;
+                c = one[0];
+            }
+            return string_lit_for_array_init(*c, arr);
+        };
+        auto emit_string = [&](const std::vector<std::size_t>& path,
+                               TypePtr arr, const Node& lit,
+                               const Node& at) {
+            IrNodePtr lv = element_lvalue(path, at);
+            emit_string_lit_array_init(*eb, lit, *lv, arr, at);
+        };
+        // A string literal that reaches a scalar leaf is no element
+        // value we can store ([dcl.init.string] only initialises a
+        // whole array): stay loud rather than store its pointer.
+        auto is_string_clause = [&](const Node* c) {
+            if (c && (c->kind == NodeKind::InitList
+                      || c->kind == NodeKind::Block)) {
+                const std::vector<const Node*> one = clauses_of(*c);
+                c = one.size() == 1 ? one[0] : nullptr;
+            }
+            return c && c->kind == NodeKind::StringLit;
+        };
         // Fill the array of type `t` at `path` from `items[pos…]`: a
         // braced clause initialises one element array; a bare one is
         // the first of a brace-elided run that fills it leaf by leaf
@@ -1427,7 +1458,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 TypePtr et = t->array.elem;
                 path.push_back(j);
                 if (et->kind == TypeKind::Array) {
-                    if (is_list(c)) {
+                    if (const Node* lit = string_clause(c, et)) {
+                        emit_string(path, et, *lit, *c);
+                        ++pos;
+                    } else if (is_list(c)) {
                         const std::vector<const Node*> sub = clauses_of(*c);
                         std::size_t sp = 0;
                         if (!self(self, path, et, sub, sp)) return false;
@@ -1436,6 +1470,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         return false;
                     }
                 } else {
+                    if (et->kind != TypeKind::Pointer && is_string_clause(c)) {
+                        return false;
+                    }
                     IrNodePtr v = own_converted_aggregate_element(
                         lower_expr(*c), et, *c);
                     if (!v) return false;
@@ -1462,8 +1499,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             for (std::size_t e = 0; e < bound && pos < all_clauses.size(); ++e) {
                 std::vector<std::size_t> path{e};
                 const Node* c = all_clauses[pos];
-                bool ok;
-                if (is_list(c)) {
+                bool ok = true;
+                if (const Node* lit = string_clause(c, elem)) {
+                    emit_string(path, elem, *lit, *c);
+                    ++pos;
+                } else if (is_list(c)) {
                     const std::vector<const Node*> sub = clauses_of(*c);
                     std::size_t sp = 0;
                     ok = fill_array(fill_array, path, elem, sub, sp);
