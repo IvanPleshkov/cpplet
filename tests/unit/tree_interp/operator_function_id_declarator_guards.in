@@ -4,7 +4,10 @@
 // namespace scope, inside `extern "C++" { }`, in a class template with
 // a base, an `alignas` / attributed / `final` class, a local class in
 // a function body, an access specifier, a friend and an out-of-line
-// definition.
+// definition. And (review of 051b7883) a BLOCK-SCOPE declaration of a
+// free operator at the start of a statement — in a function body, a
+// nested block, after a label, in a lambda body — whose return type
+// ends in `*` `&` `>` `>>` and which takes a class by value.
 template<class T> struct W { T v; };
 struct V { int v; };
 V& operator+=(V& a, int n) { a.v += n; return a; }
@@ -37,7 +40,43 @@ struct S {
     friend V& operator<<(V& v, const S& s) { v.v += s.z; return v; }
 };
 int* S::operator->() { return &z; }
+struct BS { int v; };
+int* operator*(BS s, int k) { static int z; z = s.v * k; return &z; }
+BS& operator<<(BS& s, BS t) { s.v += t.v; return s; }
+W<int> operator-(BS s) { return W<int>{-s.v}; }
+W<int> operator+(int a, BS s) { return W<int>{a + s.v}; }
+BS* operator&(BS s, int k) { static BS z; z.v = s.v + k; return &z; }
+BS& operator>>(BS s, int k) { static BS z; z.v = s.v - k; return z; }
+const bool& operator<(BS s, int k) { static bool r; r = s.v < k; return r; }
+W<W<int>> operator%(BS s, int k) { return W<W<int>>{W<int>{s.v * k}}; }
+int block_decls() {
+    int* operator*(BS, int);
+    BS& operator<<(BS&, BS);
+    W<int> operator-(BS);
+    W<int> operator+(int, BS);
+    BS s{6};
+    if (*(s * 7) != 42) return 60;
+    s << BS{2}; if (s.v != 8) return 61;
+    if ((-s).v != -8 || (1 + s).v != 9) return 62;
+    {
+        BS* operator&(BS, int);
+        if ((s & 3)->v != 11) return 63;
+    }
+    if (s.v == 8) {
+        BS& operator>>(BS, int);
+        if ((s >> 3).v != 5) return 64;
+    }
+    switch (s.v) {
+    case 8:
+        const bool& operator<(BS, int);
+        if (!(s < 9)) return 65;
+    }
+    auto f = [] { W<W<int>> operator%(BS, int); return (BS{5} % 2).v.v; };
+    if (f() != 10) return 66;
+    return 0;
+}
 int main() {
+    if (int r = block_decls()) return r;
     struct L {
         int q = 11;
         int& operator*() { return q; }

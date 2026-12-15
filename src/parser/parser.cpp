@@ -61,7 +61,166 @@ struct PrefoldFrame {
     // expression-frame pin of an `operator` keyword, which must not
     // take `T& operator+(…);` there for a call.
     bool is_linkage_body = false;
+    // #3058 review — a brace frame that is a COMPOUND STATEMENT (a
+    // function / lambda body, a substatement), as opposed to a braced
+    // initializer list: its opening is a statement start, so a free
+    // operator's block-scope declaration may begin right after it.
+    // Read only by `operator_kw_is_expression_pinned`.
+    bool is_stmt_body = false;
 };
+
+// #3058 review — does a `{` pushed onto `outer` open a compound
+// statement? Judged by its live left neighbour: a `)` (function,
+// lambda, `if` / `while` / `for` / `switch` / `catch` header), a
+// closed block, `;` or `:` (a label), a lambda introducer, or a
+// keyword that ends a function head or heads a substatement. A braced
+// initializer follows a name, a type, `=`, `,`, `return` or an
+// operator, none of which is in the list; the start of `outer`
+// inherits `outer`'s own verdict.
+bool brace_opens_statement_body(const PrefoldFrame& outer) {
+    const Node* t = nullptr;
+    std::size_t at = outer.children.size();
+    while (at-- > 0)
+        if (outer.children[at]) { t = outer.children[at].get(); break; }
+    if (!t) return outer.is_stmt_body;
+    if (t->kind == NodeKind::ParenGroup || t->kind == NodeKind::Block)
+        return true;
+    if (t->kind == NodeKind::BracketGroup) {
+        // `[] { … }` — a lambda without a parameter list — but not an
+        // array declarator's or a subscript's `]` (`int a[2]{…}`).
+        const Node* u = nullptr;
+        while (at-- > 0)
+            if (outer.children[at]) { u = outer.children[at].get(); break; }
+        return !u
+            || !(u->kind == NodeKind::TokenId || u->kind == NodeKind::NameRef
+                 || u->kind == NodeKind::BracketGroup
+                 || u->kind == NodeKind::ParenGroup);
+    }
+    if (t->kind == NodeKind::TokenPunct)
+        return t->punct_id == PunctuatorId::Semicolon
+            || t->punct_id == PunctuatorId::Colon;
+    if (t->kind == NodeKind::TokenKw) {
+        switch (t->keyword_id) {
+            case KeywordId::Else: case KeywordId::Do: case KeywordId::Try:
+            case KeywordId::Const: case KeywordId::Volatile:
+            case KeywordId::Mutable: case KeywordId::Noexcept:
+            case KeywordId::Constexpr: case KeywordId::Consteval:
+                return true;
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
+// #3058 review — the frame an `operator` keyword stands in, as far as
+// `operator_kw_is_expression_pinned` cares. `Decl`: a namespace,
+// class or linkage body, where the expression-frame punctuators end a
+// return type. `Expr`: a paren / bracket group, where no free
+// operator can be declared. `Block` / `StmtBlock`: a brace frame — a
+// braced initializer, or a compound statement whose opening is itself
+// a statement start.
+enum class OperatorKwFrame { Decl, Expr, Block, StmtBlock };
+
+OperatorKwFrame operator_kw_frame(const PrefoldFrame& f) {
+    if (f.opener == nullptr || f.is_decl_body || f.is_linkage_body)
+        return OperatorKwFrame::Decl;
+    if (f.close_kind != NodeKind::Block) return OperatorKwFrame::Expr;
+    return f.is_stmt_body ? OperatorKwFrame::StmtBlock : OperatorKwFrame::Block;
+}
+
+// #3058 review — in a brace frame, `T* operator*(S, int);`,
+// `S& operator<<(S&, S);` and `Box<int> operator-(S);` at the START of a
+// statement are block-scope DECLARATIONS of a free operator: the `*`
+// `&` `&&` `>` `>>` before the keyword ends a return type. True when
+// the live siblings from the statement start (or a label) up to
+// `sibs[punct]` (that punctuator) read as decl-specifiers — names, `::`, type / storage /
+// cv keywords, template arguments — followed by a ptr-operator tail.
+// Anything an expression has and a return type cannot (`=`,
+// `return`, a literal outside `<…>`, a name after a `*`, an unmatched
+// `<`) refuses, and so does an empty prefix (`*operator()(1) = 5;`).
+bool operator_punct_ends_statement_return_type(
+    const std::vector<NodePtr>& sibs, std::size_t punct, bool frame_start_is_stmt) {
+    const Node* p = sibs[punct].get();
+    int depth = 0;
+    bool in_ptr_tail = true;
+    switch (p->punct_id) {
+        case PunctuatorId::Star:
+        case PunctuatorId::Amp:
+        case PunctuatorId::LogicalAnd:
+            break;
+        case PunctuatorId::Greater: depth = 1; in_ptr_tail = false; break;
+        case PunctuatorId::RightShift: depth = 2; in_ptr_tail = false; break;
+        default:
+            return false;
+    }
+    bool saw_name = false;
+    for (std::size_t j = punct; j-- > 0;) {
+        const Node* t = sibs[j].get();
+        if (!t) continue;
+        if (t->kind == NodeKind::Block
+            || (t->kind == NodeKind::TokenPunct
+                && t->punct_id == PunctuatorId::Semicolon))
+            return saw_name && depth == 0;
+        if (t->kind == NodeKind::TokenPunct) {
+            switch (t->punct_id) {
+                case PunctuatorId::Star:
+                case PunctuatorId::Amp:
+                case PunctuatorId::LogicalAnd:
+                    if (in_ptr_tail || depth > 0) continue;
+                    return false;
+                case PunctuatorId::Greater: ++depth; in_ptr_tail = false; continue;
+                case PunctuatorId::RightShift: depth += 2; in_ptr_tail = false; continue;
+                case PunctuatorId::Less:
+                    if (depth == 0) return false;
+                    --depth;
+                    continue;
+                case PunctuatorId::ScopeResolution: in_ptr_tail = false; continue;
+                case PunctuatorId::Comma:
+                    if (depth > 0) continue;
+                    return false;
+                case PunctuatorId::Colon:
+                    // A label (`case 8:`, `done:`) ends the statement's
+                    // left context; a conditional's `:` does not.
+                    if (depth > 0) continue;
+                    for (std::size_t q = j; q-- > 0;) {
+                        const Node* u = sibs[q].get();
+                        if (!u) continue;
+                        if (u->kind == NodeKind::Block) break;
+                        if (u->kind != NodeKind::TokenPunct) continue;
+                        if (u->punct_id == PunctuatorId::Semicolon) break;
+                        if (u->punct_id == PunctuatorId::Question) return false;
+                    }
+                    return saw_name;
+                default:
+                    if (depth > 0) continue;
+                    return false;
+            }
+        }
+        if (t->kind == NodeKind::TokenKw) {
+            const KeywordId k = t->keyword_id;
+            if (k == KeywordId::Const || k == KeywordId::Volatile) continue;
+            if (rules::is_type_kw(k) || rules::is_declarator_specifier_kw(t)
+                || k == KeywordId::Typename || k == KeywordId::Struct
+                || k == KeywordId::Class || k == KeywordId::Union
+                || k == KeywordId::Enum) {
+                in_ptr_tail = false;
+                saw_name = true;
+                continue;
+            }
+            if (depth > 0 && !rules::is_kw(t, KeywordId::Return)) continue;
+            return false;
+        }
+        if (t->kind == NodeKind::TokenId || t->kind == NodeKind::NameRef) {
+            in_ptr_tail = false;
+            saw_name = true;
+            continue;
+        }
+        if (depth > 0) continue;
+        return false;
+    }
+    return frame_start_is_stmt && saw_name && depth == 0;
+}
 
 // Walk leftward through `siblings` (already-accumulated children of
 // the current frame) looking for a class-head context: a
@@ -269,12 +428,15 @@ bool operator_kw_is_member_spelling(
 // return type to the left, `::` qualification, `*` / `&` of a
 // declarator — keeps the declarator reading. Mirrors the left-pin the
 // operator-name rule applies when it spells the callee NameRef.
-// #3058 — `expr_frame`: the keyword's frame is not a declaration scope
-// (a function or lambda body, a paren / bracket group), so the
-// ptr-operator, angle, `~` and `:` punctuators pin it too
-// (`rules::punct_pins_operator_call_in_expression_frame`).
+// #3058 — `frame`: outside a declaration scope (a function or lambda
+// body, a paren / bracket group) the ptr-operator, angle, `~` and `:`
+// punctuators pin it too (`rules::punct_pins_operator_call_in_
+// expression_frame`) — except, in a brace frame, a `*` `&` `&&` `>`
+// `>>` that ends the return type of a statement-initial declaration
+// (`operator_punct_ends_statement_return_type`).
 bool operator_kw_is_expression_pinned(
-    const std::vector<NodePtr>& sibs, std::size_t kw, bool expr_frame) {
+    const std::vector<NodePtr>& sibs, std::size_t kw, OperatorKwFrame frame) {
+    const bool expr_frame = frame != OperatorKwFrame::Decl;
     for (std::size_t k = kw; k-- > 0;) {
         const Node* s = sibs[k].get();
         if (!s) continue;
@@ -282,7 +444,9 @@ bool operator_kw_is_expression_pinned(
             if (rules::punct_pins_operator_call(s->punct_id)) return true;
             if (expr_frame
                 && rules::punct_pins_operator_call_in_expression_frame(s->punct_id))
-                return true;
+                return frame == OperatorKwFrame::Expr
+                    || !operator_punct_ends_statement_return_type(
+                        sibs, k, frame == OperatorKwFrame::StmtBlock);
             switch (s->punct_id) {
                 case PunctuatorId::ScopeResolution:
                     // #2300 T7d-2b review r1 B2 — `::operator new(n)`:
@@ -299,7 +463,7 @@ bool operator_kw_is_expression_pinned(
                                     || t->punct_id == PunctuatorId::RightShift)))
                             return false;
                         return operator_kw_is_expression_pinned(sibs, j + 1,
-                                                                expr_frame);
+                                                                frame);
                     }
                     return true;
                 default:
@@ -556,8 +720,7 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                     && pre_prev->keyword_id == KeywordId::Operator
                     && !operator_kw_is_member_spelling(sibs, pre_prev_k)
                     && !operator_kw_is_expression_pinned(
-                        sibs, pre_prev_k,
-                        !in_decl_scope && !stack.back().is_linkage_body)
+                        sibs, pre_prev_k, operator_kw_frame(stack.back()))
                     && (in_decl_scope
                         || !operator_kw_is_qualified(sibs, pre_prev_k))) {
                     decl_context = true;
@@ -600,8 +763,7 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                         && s->keyword_id == KeywordId::Operator) {
                         if (!operator_kw_is_member_spelling(sibs, k)
                             && !operator_kw_is_expression_pinned(
-                                sibs, k,
-                                !in_decl_scope && !stack.back().is_linkage_body)
+                                sibs, k, operator_kw_frame(stack.back()))
                             && (in_decl_scope
                                 || !operator_kw_is_qualified(sibs, k))) {
                             decl_context = true;
@@ -1565,6 +1727,8 @@ void prefold_groups(Node& root) {
                         }
                     }
                 }
+                if (!f.is_decl_body && !f.is_linkage_body)
+                    f.is_stmt_body = brace_opens_statement_body(stack.back());
                 stack.push_back(std::move(f));
                 continue;
             }

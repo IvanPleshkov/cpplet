@@ -8,6 +8,7 @@ struct V { int v; };
 bool operator<(V a, V b) { return a.v < b.v; }
 V operator+(V a, V b) { return V{a.v + b.v}; }
 V operator-(V a, V b) { return V{a.v - b.v}; }
+int operator*(V a, int k) { return a.v * k; }
 struct F {
     int a[3] = {0, 1, 2};
     int operator()(int x) const { return x + 1; }
@@ -53,5 +54,13 @@ int main() {
     if (s.v != -1) return 63;
     F f;
     if (f.h() != 4) return 64;
+    // a statement-initial name before `*` / `&` is an OPERAND once a
+    // conditional or an `=` precedes it (only a bare `T* operator*(…)`
+    // at a statement start is a block-scope declaration)
+    int k = 3, w = 0;
+    w = !c ? 0 : k * operator*(y, 2);
+    if (w != 12) return 65;
+    w = k & operator*(y, 1);
+    if (w != 2) return 66;
     return f.g();
 }
