@@ -1352,7 +1352,15 @@
             (ExprStmt
               (Call ~suspend_never
                 (UnaryOp AddrOf
-                  (VarRef __tmp_9)))))))))
+                  (VarRef __tmp_9))))))
+        (Block
+          (ExprStmt
+            (Call ~promise_type
+              (UnaryOp AddrOf
+                (FieldAccess __CoroFrame_foo.promise
+                  (UnaryOp Deref
+                    (LValueToRValue
+                      (VarRef __frame)))))))))))
   (Function foo
     (Returns (Struct task<int>))
     (Local __frame (Pointer (Struct __CoroFrame_foo)))
