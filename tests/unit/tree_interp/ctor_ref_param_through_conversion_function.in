@@ -1,0 +1,27 @@
+// A constructor's `const Z&` / `Z&&` parameter reached from an argument of
+// an unrelated class through that class's conversion function: the
+// reference binds the materialised result of `A::operator Z()`
+// ([dcl.init.ref]/5.3.2, [over.ics.user]) in every direct-initialisation
+// route — the declaration, the functional cast, braces, a
+// new-expression and a mem-initializer.
+struct Z { int v; Z(int k) : v(k) {} };
+struct A { int junk = 77; operator Z() const { return Z(5); } };
+struct R { int v; R(double, const Z& z) : v(z.v) {} };
+struct R1 { int v; R1(const Z& z) : v(z.v + 1) {} };
+struct RR { int v; RR(Z&& z) : v(z.v + 2) {} };
+struct H { R1 m; H(const A& a) : m(a) {} };
+int fz(double, const Z& z) { return z.v; }
+int main() {
+  A a;
+  if (fz(1.5, a) != 5) return 50;
+  { R c(1.5, a); if (c.v != 5) return 51; }
+  { R c = R(1.5, a); if (c.v != 5) return 52; }
+  { R1 c = R1(a); if (c.v != 6) return 53; }
+  { R c{1.5, a}; if (c.v != 5) return 54; }
+  { R* p = new R(1.5, a); int v = p->v; delete p; if (v != 5) return 55; }
+  { R1 c(a); if (c.v != 6) return 56; }
+  { if (R1(a).v != 6) return 57; }
+  { RR c(a); if (c.v != 7) return 58; }
+  { H h(a); if (h.m.v != 6) return 59; }
+  return 42;
+}

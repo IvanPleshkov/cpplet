@@ -1977,6 +1977,25 @@ int ctor_param_score(const ::target::TargetInfo& ti, const Function& ctor,
             && class_arg_has_converting_ctor(ti, pt->class_def, arg_type)) {
             return 0;
         }
+        // The #2421 half at a `const T&` / `T&&` parameter: the
+        // reference binds the materialised result of the ARGUMENT
+        // class's conversion function ([dcl.init.ref]/5.3.2 — `R(const
+        // Z&)` called with an `A` through `A::operator Z()`). No route
+        // took it: `R r(a);` reached the aggregate route's refusal and
+        // the prvalue `R(a)` its silent positional store of the `A`
+        // object as the `Z`. The emitter is `convert_arg_for_udc_ctor`'s
+        // #3124 r3 leg, which every constructor route's argument loop
+        // runs with the callee (`convert_argument_via_user_function`).
+        // Not at the class's OWN copy / move constructor: `D d(b);`
+        // through `B::operator D()` is the direct-init conversion-
+        // function leg's (#1488), which initialises from the result
+        // without a copy.
+        if (!nonconst_lvalue_ref && pv.type
+            && pv.type->kind == TypeKind::Reference
+            && pt->class_def != ctor.owning_class
+            && class_converts_to_class(at->class_def, pt->class_def)) {
+            return 0;
+        }
     }
     // Both Struct but DIFFERENT classes — no concrete ctor takes
     // `array<int,4>&` and binds via `const span&` etc. Reject so
