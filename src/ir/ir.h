@@ -1453,7 +1453,10 @@ inline bool discarded_id_expression(const IrNode& e) {
 // `(void)a[1]` on an indeterminate `int` are not a use ([basic.indet]/2).
 // (A value-context evaluation of these kinds reads THROUGH their place —
 // `KReadPlace` / `KDeref` — which is what the discarded operand skips.) A
-// function lvalue `*fp` keeps the value path: it has no object place.
+// function lvalue `*fp` / `**fp` / `*rf` takes the place path too: its
+// place is the function (`KDerefPlace`), and the VALUE dereference has no
+// arm for a function pointer at all — [expr.context]/2 applies no
+// function-to-pointer conversion to a discarded operand either.
 inline bool discarded_place_expression(const IrNode& e) {
     switch (e.kind) {
         case IrKind::FieldAccess:
@@ -1461,8 +1464,7 @@ inline bool discarded_place_expression(const IrNode& e) {
         case IrKind::Subscript:
             return true;
         case IrKind::UnaryOp:
-            return e.un_op == UnOp::Deref
-                   && !(e.type && e.type->kind == TypeKind::Function);
+            return e.un_op == UnOp::Deref;
         default:
             return false;
     }

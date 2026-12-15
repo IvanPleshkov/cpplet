@@ -5,10 +5,12 @@
 // EVALUATED: its subexpressions' side effects happen exactly once.
 struct P { int v; int w; };
 struct B { int bf : 3; int other; };
+struct F { void (*f)(); };
 
 static int calls = 0;
 P* pick(P* p) { ++calls; return p; }
 int& ref_to(int& r) { ++calls; return r; }
+void fn() { ++calls; }
 
 int main() {
     int x;
@@ -59,6 +61,19 @@ int main() {
     int j = 0;
     int m = (a[j++], j);
     if (m != 1) return 54;
+
+    // A discarded function lvalue: no function-to-pointer conversion, and
+    // the function is not called.
+    void (*fp)() = fn;
+    (void)*fp;
+    (void)**fp;
+    *fp;
+    **fp;
+    int kf = (**fp, 8);
+    if (kf != 8) return 57;
+    F sf{fn};
+    (void)**sf.f;
+    if (calls != 4) return 58;
 
     // A discarded assignment still stores; a written object is read fine.
     (void)(x = 3);
