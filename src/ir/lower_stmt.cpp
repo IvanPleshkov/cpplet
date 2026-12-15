@@ -2130,8 +2130,28 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
         // binding name, in which case we still need the type for
         // matching but no Variable.
         TypePtr full_t = nullptr;
+        // #3159 — [except.handle]/2: a handler of type "array of T" or
+        // of function type T is adjusted to "pointer to T", so
+        // `catch (int a[10])` catches the `int*` a `throw loc;` throws
+        // ([expr.throw]/2) and its variable is that pointer. Matched
+        // as the array it was written, it caught nothing (and the
+        // unbounded `int a[]` lowered to no type at all). The written
+        // declarator is adjusted before lowering; an alias of an array
+        // or function type is adjusted on the lowered type.
         if (!pd.children.empty() && pd.children[0]) {
-            full_t = lower_type(*pd.children[0]);
+            const Node& tn = *pd.children[0];
+            if (tn.kind == NodeKind::ArrayType && !tn.children.empty()
+                && tn.children[0]) {
+                if (TypePtr elem = lower_type(*tn.children[0]))
+                    full_t = module_->types.pointer_to(elem);
+            } else {
+                full_t = lower_type(tn);
+            }
+        }
+        if (full_t && full_t->kind == TypeKind::Array && full_t->array.elem) {
+            full_t = module_->types.pointer_to(full_t->array.elem);
+        } else if (full_t && full_t->kind == TypeKind::Function) {
+            full_t = module_->types.pointer_to(full_t);
         }
         out->type = unwrap_for_match(full_t);
         out->class_ref = class_of_catch_type(out->type);

@@ -1,0 +1,60 @@
+// #3159 — [except.handle]/2: a handler of type "array of T" or of
+// function type T is adjusted to "pointer to T". `throw loc;` throws the
+// `int*` of the array-to-pointer conversion ([expr.throw]/2), which
+// `catch (int a[10])` therefore catches, its variable being that pointer.
+int sq(int x) { return x * x; }
+
+int arr() {
+    int loc[10] = {};
+    loc[3] = 7;
+    try {
+        throw loc;
+    } catch (int a[10]) {
+        if (sizeof(a) != sizeof(int*)) return 1;
+        if (a != loc) return 2;
+        return a[3];
+    }
+    return 3;
+}
+
+int ptr_to_arr_handler() {        // an `int*` caught by an array handler
+    int v = 9;
+    int* p = &v;
+    try {
+        throw p;
+    } catch (long a[2]) {
+        return 1;
+    } catch (int a[]) {
+        return *a;
+    }
+    return 2;
+}
+
+int cv() {
+    static const char msg[] = "hey";
+    try {
+        throw msg;                // a `const char*`
+    } catch (char a[4]) {         // `char*`: no match ([except.handle]/3)
+        return 1;
+    } catch (const char a[4]) {   // `const char*`
+        return a[1] == 'e' ? 5 : 2;
+    }
+    return 3;
+}
+
+int fn() {
+    try {
+        throw sq;                 // an `int (*)(int)`
+    } catch (int g(int)) {        // adjusted to `int (*)(int)`
+        return g(4);
+    }
+    return 1;
+}
+
+int main() {
+    if (arr() != 7) return 50;
+    if (ptr_to_arr_handler() != 9) return 51;
+    if (cv() != 5) return 52;
+    if (fn() != 16) return 53;
+    return 42;
+}
