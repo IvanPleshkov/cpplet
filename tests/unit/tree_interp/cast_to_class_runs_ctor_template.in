@@ -1,0 +1,47 @@
+// A static_cast / C-style cast of a class operand to an UNRELATED class
+// is the direct-initialisation `T t(e);` ([expr.static.cast]/4,
+// [expr.cast]/4): the target's constructor templates are candidates and
+// are ranked against the copy / move constructors that a conversion
+// function of the source reaches ([over.match.ctor]).
+struct O { int z = 3; };
+struct V { int k; template <class R> explicit V(R&& r) : k(sizeof(r) + 10) {} };
+struct Q { int k; template <class R> Q(const R& r) : k(r.z + 30) {} };
+// a template SFINAE'd out for the operand: the conversion function runs
+template <bool B, class T = void> struct en_if {};
+template <class T> struct en_if<true, T> { using type = T; };
+template <class T> struct is_int { static constexpr bool value = false; };
+template <> struct is_int<int> { static constexpr bool value = true; };
+struct P { int k; template <class R, class = typename en_if<is_int<R>::value>::type> P(R r) : k(r) {} P() : k(0) {} };
+struct OP { int z = 5; operator P() const { P p; p.k = 77; return p; } };
+// an exact-match constructor (template or not) beats copy-from-conversion
+struct W { int k = 0; W() = default; template <class R> W(const R& r) : k(r.z + 1) {} };
+struct OW { int z = 8; operator W() const { W w; w.k = 99; return w; } };
+struct X { int k = 0; X() = default; X(const struct OX& r); };
+struct OX { int z = 8; operator X() const { X w; w.k = 99; return w; } };
+X::X(const OX& r) : k(r.z + 2) {}
+// no constructor of the target takes the operand: the conversion function
+struct A { int k; };
+struct OA { int z = 4; operator A() const { return A{z + 1}; } };
+struct E { int k = 0; E() = default; };
+struct OE { int z = 6; explicit operator E() const { E e; e.k = z + 2; return e; } };
+int main() {
+  O o;
+  { auto e = (V)o; if (e.k != 14) return 50; }
+  { auto e = static_cast<V>(o); if (e.k != 14) return 51; }
+  { V e = (V)o; if (e.k != 14) return 52; }
+  { int k = ((V)o).k; if (k != 14) return 53; }
+  { auto e = (V)O{}; if (e.k != 14) return 54; }
+  { auto e = (Q)o; if (e.k != 33) return 55; }
+  { OP op; auto e = static_cast<P>(op); if (e.k != 77) return 56; }
+  { OP op; auto e = (P)op; if (e.k != 77) return 57; }
+  { OW ow; if (static_cast<W>(ow).k != 9) return 58; }
+  { OW ow; if (((W)ow).k != 9) return 59; }
+  { OX ox; if (static_cast<X>(ox).k != 10) return 60; }
+  { OX ox; if (((X)ox).k != 10) return 61; }
+  { OA oa; if (static_cast<A>(oa).k != 5 || ((A)oa).k != 5) return 62; }
+  { OE oe; if (static_cast<E>(oe).k != 8 || ((E)oe).k != 8) return 63; }
+  // the functional cast and the declaration already ran the constructor
+  { OW ow; if (W(ow).k != 9) return 64; W w(ow); if (w.k != 9) return 65; }
+  { V c = V(o); if (c.k != 14) return 66; }
+  return 42;
+}

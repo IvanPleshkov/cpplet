@@ -1424,6 +1424,43 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 && inner_struct_t->kind == TypeKind::Struct
                 && inner_struct_t->class_def
                 && inner_struct_t->class_def != target_type->class_def) {
+                const bool unrelated =
+                    n.keyword_id != KeywordId::ReinterpretCast
+                    && n.keyword_id != KeywordId::ConstCast
+                    && !callable_select::class_is_base_of(
+                           target_type->class_def, inner_struct_t->class_def)
+                    && !callable_select::class_is_base_of(
+                           inner_struct_t->class_def, target_type->class_def);
+                // `static_cast<T>(e)` / `(T)e` over an operand of an
+                // UNRELATED class is `T t(e);` ([expr.static.cast]/4,
+                // [expr.cast]/4): T's constructors are the candidates
+                // ([over.match.ctor]), and the source's conversion
+                // function takes part only through T's copy / move
+                // constructor. The two helpers below ran the other way
+                // round — the source's `operator T()` first (CB-159),
+                // then a NON-template converting constructor — so a
+                // constructor TEMPLATE (`template<class R> explicit
+                // V(R&&)`) was never a candidate: `(V)o` fell through to
+                // the restamp and relabelled the `O` operand a `V`
+                // without running any constructor, and an exact-match
+                // `X(const OX&)` lost to `OX::operator X()`. The ONE
+                // `T(args)` prvalue builder the functional cast `T(e)`
+                // uses (the #2024 non-class arm below) ranks them as
+                // [over.match.ctor] does, so it runs first; a null answer
+                // (no viable constructor, e.g. a template SFINAE'd out
+                // for the operand) keeps the two helpers below.
+                if (unrelated) {
+                    auto holder = std::make_unique<Node>();
+                    holder->kind = NodeKind::ArgList;
+                    holder->start_loc = n.children[1]->start_loc;
+                    holder->end_loc = n.children[1]->end_loc;
+                    holder->children.push_back(deep_copy(*n.children[1]));
+                    const Node& args = own_synth_node(std::move(holder));
+                    if (IrNodePtr built = build_class_init_prvalue(
+                            n, args, target_type, /*allow_il_ctor=*/false)) {
+                        return built;
+                    }
+                }
                 // Re-lower as an LVALUE — the conversion needs the
                 // subject's identity for the `this` argument, same as
                 // the scalar arm above.
@@ -1462,12 +1499,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // operand (a base / derived pair keeps the restamp
                 // below): with no viable constructor of the target the
                 // cast is ill-formed, not a relabel of the operand.
-                if (conv && n.keyword_id != KeywordId::ReinterpretCast
-                    && n.keyword_id != KeywordId::ConstCast
-                    && !callable_select::class_is_base_of(
-                           target_type->class_def, inner_struct_t->class_def)
-                    && !callable_select::class_is_base_of(
-                           inner_struct_t->class_def, target_type->class_def)) {
+                if (conv && unrelated) {
                     std::vector<IrNodePtr> one;
                     one.push_back(std::move(conv));
                     if (report_no_viable_ctor(target_type->class_def, one,
