@@ -1,0 +1,45 @@
+// #3156 — `X x({e})` is direct-initialisation with the ONE argument
+// `{e}` ([dcl.init.general]/16.6.2, [over.match.ctor]). A constructor
+// template `X(T&&)` cannot deduce T from a braced-init-list
+// ([temp.deduct.call]/1), so the viable candidates are X's copy / move
+// constructors, whose parameter is copy-list-initialised from `{e}`
+// through `X(T&&)` with T deduced from `e` ([over.ics.list]/7); g++ and
+// clang build `x` straight from that list (the move constructor does
+// not run). cpplet used to store `e` into X's first FIELD, and refused
+// `std::variant<int, std::string> v({5})` as "no viable constructor".
+#include <optional>
+#include <string>
+#include <variant>
+struct V {
+  int i = 0;
+  template<class T> V(T&& t) : i(t + 1) {}
+};
+struct W {
+  int i = 0;
+  template<class T> requires (sizeof(T) == sizeof(int)) W(T&& t) : i(t + 2) {}
+  W(const W& o) : i(o.i + 1000) {}
+  W(W&& o) : i(o.i + 100) {}
+};
+struct P {
+  int which;
+  P(int) : which(1) {}
+  template<class T> P(T&&) : which(2) {}
+};
+int main() {
+  V v({5});
+  if (v.i != 6) return 50;
+  W w({5});                    // not through W(W&&): no +100
+  if (w.i != 7) return 51;
+  int n = 3;
+  V vn({n});
+  if (vn.i != 4) return 52;
+  std::variant<int, std::string> va({5});
+  if (va.index() != 0 || std::get<0>(va) != 5) return 53;
+  std::variant<int, std::string> vs({"ab"});   // the string alternative
+  if (vs.index() != 1 || std::get<1>(vs) != "ab") return 54;
+  P p({5});                    // P(int) takes {5} directly
+  if (p.which != 1) return 55;
+  std::optional<int> o({5});   // optional(U&&), U defaults to int
+  if (!o || *o != 5) return 56;
+  return 42;
+}

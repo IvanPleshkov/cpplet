@@ -1977,6 +1977,47 @@ callable_select::Brace1Elem Lowerer::brace1_elem_kind(const Node* arg) {
     return Brace1Elem::Unknown;
 }
 
+// #3156 — contract in lower_internal.h.
+const Node* Lowerer::paren_brace1_copy_list_source(const Class* cls,
+                                                   const Node& args_holder) {
+    if (!cls
+        || cls->aggregate_verdict
+               != static_cast<signed char>(
+                      semantics::AggregateVerdict::DeclaredCtor)) {
+        return nullptr;
+    }
+    const Node* list = nullptr;
+    for (const auto& c : args_holder.children) {
+        if (!c) continue;
+        if (list) return nullptr;
+        list = c.get();
+    }
+    if (!list || list->kind != NodeKind::InitList
+        || list->children.size() != 1 || !list->children[0]
+        || list->children[0]->kind == NodeKind::InitList
+        || list->children[0]->kind == NodeKind::DesignatedInit) {
+        return nullptr;
+    }
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || m->is_template_instance) continue;
+        if (!callable_select::ctor_accepts_arity(*m, 1)
+            || m->params.size() < 2 || !m->params[1]) {
+            continue;
+        }
+        TypePtr pt = m->params[1]->type;
+        if (!pt) return nullptr;
+        if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+        if (!pt) return nullptr;
+        if (pt->kind != TypeKind::Struct) continue;
+        if (pt->class_def == cls) {
+            if (callable_select::is_deleted_function(m)) return nullptr;
+            continue;
+        }
+        if (!callable_select::is_initializer_list_type(pt)) return nullptr;
+    }
+    return list;
+}
+
 std::vector<callable_select::Brace1Elem> Lowerer::brace1_elem_kinds(
         const std::vector<const Node*>& arg_asts) {
     std::vector<callable_select::Brace1Elem> out;
@@ -6640,7 +6681,8 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
         && template_ctor_needs_arg_conversion(out.ctor, arg_types)) {
         out.needs_conversion = true;
     }
-    if (!out.ctor && cls->has_unsatisfied_constructor) {
+    if (!out.ctor && cls->has_unsatisfied_constructor
+        && &args_holder != brace1_copy_list_holder_) {
         report_lowering_error(diag_loc(loc_src),
             "no viable constructor: associated constraints are not satisfied");
     }
