@@ -5598,6 +5598,28 @@ NodePtr infer_type(const Node& expr,
                     // `resolve_auto_types` (#667).
                     NodePtr ty = infer_through_auto_init(*d, st, scope);
                     if (!ty) ty = deep_copy(*t);
+                    // [dcl.fct]/5: a PARAMETER declared `T a[N]` /
+                    // `T a[]` has type `T*`, and one declared with a
+                    // function type a pointer to it — `decltype(a)`,
+                    // `sizeof(a)` and deduction from `a` see the
+                    // adjusted type, which is the one its slot has.
+                    if (d->ast_node && !d->synthesized_type
+                        && d->ast_node->kind == NodeKind::ParamDecl
+                        && (ty->kind == NodeKind::ArrayType
+                            || ty->kind == NodeKind::FunctionType)) {
+                        NodePtr target = ty->kind == NodeKind::ArrayType
+                            ? (ty->children.empty() || !ty->children[0]
+                                   ? nullptr
+                                   : std::move(ty->children[0]))
+                            : std::move(ty);
+                        if (!target) return nullptr;
+                        auto ptr = std::make_unique<Node>();
+                        ptr->kind = NodeKind::PointerType;
+                        ptr->start_loc = expr.start_loc;
+                        ptr->end_loc = expr.end_loc;
+                        ptr->children.push_back(std::move(target));
+                        return ptr;
+                    }
                     // #3031 — a constexpr variable is const.
                     qualify_constexpr_object(ty, *d, st, scope, registry);
                     return ty;

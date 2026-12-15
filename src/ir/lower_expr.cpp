@@ -3091,7 +3091,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         && vd->ast_node->children[0]) {
                         Scope* saved_scope = current_scope_;
                         current_scope_ = vd->owning_scope;
-                        operand_type = lower_type(*vd->ast_node->children[0]);
+                        // A PARAMETER's declared `T a[N]` is `T*`
+                        // ([dcl.fct]/5) — the adjusted type is the one
+                        // the enclosing function's slot has, and the
+                        // one `sizeof` measures there.
+                        operand_type =
+                            vd->ast_node->kind == NodeKind::ParamDecl
+                                ? lower_param_type(*vd->ast_node->children[0])
+                                : lower_type(*vd->ast_node->children[0]);
                         current_scope_ = saved_scope;
                         if (operand_type
                             && operand_type->kind == TypeKind::Reference
@@ -4089,7 +4096,12 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             if (enclosing_automatic && in_sizeof_operand_) {
                 Scope* saved_scope = current_scope_;
                 current_scope_ = d->owning_scope;
-                TypePtr declared = lower_type(*d->ast_node->children[0]);
+                // A parameter's `T a[N]` is `T*` ([dcl.fct]/5): the
+                // type its slot has in the enclosing function.
+                TypePtr declared =
+                    d->ast_node->kind == NodeKind::ParamDecl
+                        ? lower_param_type(*d->ast_node->children[0])
+                        : lower_type(*d->ast_node->children[0]);
                 current_scope_ = saved_scope;
                 if (declared && declared->kind == TypeKind::Reference
                     && declared->pointee) {

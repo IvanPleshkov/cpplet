@@ -1,0 +1,51 @@
+// A capture-less lambda may name an enclosing function's parameter in an
+// unevaluated operand ([expr.prim.lambda.capture]/7), and that parameter's
+// type is the ADJUSTED one ([dcl.fct]/5): `int a[10]` is `int*`. sizeof
+// read its declared array type instead (wave d13 residue: 40, not 8).
+int pa(int a[10]) { return [] { return (int)sizeof(a); }(); }
+int pb(int a[10]) { return [] { return (int)sizeof(a + 1); }(); }
+int pc(int a[10]) { return [] { return (int)sizeof(a[0]) + (int)sizeof(*a); }(); }
+int pd(int a[]) { return [] { return (int)sizeof(a); }(); }
+int pe(int m[][3]) { return [] { return (int)sizeof(m) * 100 + (int)sizeof(m[0]); }(); }
+int pf(const char s[4]) { return [] { return (int)sizeof(s); }(); }
+int pg(int a[10]) { return [] { return [] { return (int)sizeof(a); }(); }(); }
+int ph(int a[10]) { return [] { return (int)sizeof(decltype(a)); }(); }
+int pi(int a[10]) { return (int)sizeof(a); }               // no lambda
+int pr(int (&r)[10]) { return [] { return (int)sizeof(r); }(); }  // a reference: the array
+int pl() { int loc[10] = {}; (void)loc; return [] { return (int)sizeof(loc); }(); }
+// Captured, the parameter is the pointer too: `[=]` copies the pointer,
+// `[&]` refers to it (the by-copy closure used to hold an `int[10]`).
+int pm(int a[10]) { return [&] { return (int)sizeof(a) + a[1]; }(); }
+int pn(int a[10]) { return [=] { return (int)sizeof(a) + a[1]; }(); }
+int po(int a[10]) { return [a] { return (int)sizeof(a) + a[1]; }(); }
+int pp(int a[10]) { return [&a] { a[2] = 9; return (int)sizeof(a); }(); }
+int ps(int (&r)[10]) { return [&] { return (int)sizeof(r) + r[1]; }(); }
+
+// Outside a lambda too: deduction and `decltype` see the adjusted type.
+template<class T> int sz(T& x) { return (int)sizeof(x); }
+int pt(int a[10]) { return sz(a); }
+int pu(int a[10]) { decltype(a) p = a; return (int)sizeof(p) + p[1]; }
+
+int main() {
+  int arr[10] = {0, 5};
+  int mm[2][3] = {};
+  if (pa(arr) != (int)sizeof(int*)) return 50;
+  if (pb(arr) != (int)sizeof(int*)) return 51;
+  if (pc(arr) != 8) return 52;
+  if (pd(arr) != (int)sizeof(int*)) return 53;
+  if (pe(mm) != (int)sizeof(int*) * 100 + 12) return 54;
+  if (pf("abc") != (int)sizeof(char*)) return 55;
+  if (pg(arr) != (int)sizeof(int*)) return 56;
+  if (ph(arr) != (int)sizeof(int*)) return 57;
+  if (pi(arr) != (int)sizeof(int*)) return 58;
+  if (pr(arr) != 40) return 59;
+  if (pl() != 40) return 60;
+  if (pm(arr) != (int)sizeof(int*) + 5) return 61;
+  if (pn(arr) != (int)sizeof(int*) + 5) return 62;
+  if (po(arr) != (int)sizeof(int*) + 5) return 63;
+  if (pp(arr) != (int)sizeof(int*) || arr[2] != 9) return 64;
+  if (ps(arr) != 45) return 66;
+  if (pt(arr) != (int)sizeof(int*)) return 67;
+  if (pu(arr) != (int)sizeof(int*) + 5) return 68;
+  return 42;
+}
