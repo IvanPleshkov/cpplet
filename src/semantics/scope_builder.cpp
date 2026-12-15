@@ -6019,6 +6019,7 @@ void build_scopes(SymbolTable& st, const Node& root) {
         g_pending_block_elaborated;
     g_pending_block_elaborated = &pending_elaborated;
     inject_compiler_builtins(st);
+    st.set_tu_root(&root);
     st.bind_node_scope(&root, &st.root());
     std::vector<PendingUsing> pending;
     g_pending_using = &pending;

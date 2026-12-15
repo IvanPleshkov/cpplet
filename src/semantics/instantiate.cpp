@@ -1783,6 +1783,124 @@ NodePtr reduce_member_in_class_body(const Node& qname, const Node& leaf,
 // `try_reduce_alias_template_id_decided`.
 static long g_undecided_alias_picks = 0;
 
+// #3138 — every explicit specialisation of a member CLASS in the TU
+// (`template <> struct O<long>::I { … };`, `template <> template <>
+// struct O<int>::I<char>`), read from the AST itself: the instantiator's
+// `g_member_specs` is refreshed only per `instantiate_all` round, and a
+// reduction can be asked before the first one. Each entry is the
+// member's name and its owner's class TEMPLATE name (`O`), never the
+// owner's arguments: `O2<long>` and `O2<long, int>` are one
+// specialisation when `U = int` is a default, and the two sides of a
+// spelling compare need not be default-filled alike. The owner name is
+// empty — the entry then matches every owner — when the owner is not a
+// template-id whose name is pinned to a class template (a typedef
+// `OL::I`, an alias template `AO<long>::I`, a class nested deeper).
+// Cached per TU root.
+struct MemberClassSpec {
+    std::string owner;
+    std::string name;
+};
+
+const Declaration* pinned_class_template(const Node& tid) {
+    const Declaration* d = tid.resolved_decl;
+    if (!d && !tid.children.empty() && tid.children[0]) {
+        const Node& nm = *tid.children[0];
+        d = nm.resolved_decl;
+        if (!d && nm.kind == NodeKind::QualifiedName && !nm.children.empty()
+            && nm.children.back()) {
+            d = nm.children.back()->resolved_decl;
+        }
+    }
+    if (d && d->specialization_of) d = d->specialization_of;
+    if (!d || !d->ast_node || d->ast_node->kind != NodeKind::ClassDecl
+        || !d->template_decl_node) {
+        return nullptr;
+    }
+    return d;
+}
+
+void collect_member_class_specs(const Node& n,
+                                std::vector<MemberClassSpec>& out) {
+    if (n.kind == NodeKind::TemplateDecl) {
+        if (n.children.size() < 2 || !n.children[0]
+            || n.children[0]->kind != NodeKind::TemplateParamList
+            || !n.children[0]->children.empty()) {
+            return;
+        }
+        const Node* d = n.children[1].get();
+        while (d && d->kind == NodeKind::TemplateDecl
+               && d->children.size() >= 2) {
+            d = d->children[1].get();
+        }
+        if (!d || d->kind != NodeKind::ClassDecl || d->children.empty()
+            || !d->children[0]) {
+            return;
+        }
+        const Node* name = d->children[0].get();
+        if (name->kind == NodeKind::TemplateId && !name->children.empty()) {
+            name = name->children[0].get();
+        }
+        if (!name || name->kind != NodeKind::QualifiedName
+            || name->children.size() < 2) {
+            return;
+        }
+        const Node* leaf = name->children.back().get();
+        if (leaf && leaf->kind == NodeKind::TemplateId
+            && !leaf->children.empty()) {
+            leaf = leaf->children[0].get();
+        }
+        if (!leaf || leaf->kind != NodeKind::NameRef) return;
+        MemberClassSpec spec;
+        spec.name = std::string(leaf->text);
+        const Node* owner = name->children[name->children.size() - 2].get();
+        if (owner && owner->kind == NodeKind::TemplateId) {
+            if (const Declaration* tmpl = pinned_class_template(*owner)) {
+                spec.owner = std::string(tmpl->name);
+            }
+        }
+        out.push_back(std::move(spec));
+        return;
+    }
+    if (n.kind != NodeKind::Root && n.kind != NodeKind::NamespaceDecl
+        && n.kind != NodeKind::NamespaceBody) {
+        return;
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_member_class_specs(*c, out);
+    }
+}
+
+// True when the TU explicitly specialises a member class `name` of ANY
+// specialisation of the class template `owner` (null for a class nested
+// deeper, which every such specialisation of that name matches). By
+// template and name only: an explicit specialisation that could apply
+// is never read past.
+bool nested_class_member_specialized(SymbolTable& st,
+                                     const Declaration* owner,
+                                     std::string_view name) {
+    thread_local const SymbolTable* cached_st = nullptr;
+    thread_local const Node* cached_root = nullptr;
+    thread_local std::size_t cached_size = 0;
+    thread_local std::vector<MemberClassSpec> cached;
+    const Node* root = st.tu_root();
+    if (!root) return true;
+    if (&st != cached_st || root != cached_root
+        || root->children.size() != cached_size) {
+        cached.clear();
+        collect_member_class_specs(*root, cached);
+        cached_st = &st;
+        cached_root = root;
+        cached_size = root->children.size();
+    }
+    for (const MemberClassSpec& spec : cached) {
+        if (spec.name != name) continue;
+        if (!owner || spec.owner.empty() || spec.owner == owner->name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
@@ -1826,6 +1944,30 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     }
     const Node* head_p = qname.children[qname.children.size() - 2].get();
     const Node& leaf = *qname.children.back();
+    // #3138 — `O<int>::I::type`: the head is a class NESTED (at any
+    // depth, through plain names) in a class-template specialisation.
+    // The flat-chain step above cannot help — `O<int>::I` names a
+    // class, not an alias — and every arm below wants the head to be
+    // the template-id. Reduce through the template-id's mapping (its
+    // primary's or its selected specialisation's) and read the member
+    // in the nested class's body, which is what that specialisation's
+    // `I` is ([temp.mem.class], [temp.inst]/3).
+    std::vector<std::string_view> nested_path;
+    if (qname.children.size() >= 3 && head_p
+        && head_p->kind == NodeKind::NameRef) {
+        std::size_t k = qname.children.size() - 2;
+        while (k > 0 && qname.children[k]
+               && qname.children[k]->kind == NodeKind::NameRef) {
+            --k;
+        }
+        const Node* outer = qname.children[k].get();
+        if (outer && outer->kind == NodeKind::TemplateId) {
+            for (std::size_t j = k + 1; j + 1 < qname.children.size(); ++j) {
+                nested_path.push_back(qname.children[j]->text);
+            }
+            head_p = outer;
+        }
+    }
     // A NameRef head naming a plain (non-template) alias whose chain
     // lands on a TemplateId — `milliseconds::rep` where
     // `using milliseconds = duration<long long, milli>;` — is the
@@ -2200,6 +2342,40 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             stamp_nttp_arguments({td->children[0].get()}, mapping,
                                  mapping_storage, st.target_info(), &pack_mapping);
         }
+    }
+    // #3138 — down the nested classes, keeping the enclosing
+    // specialisation's mapping (a nested class has no parameters of its
+    // own). A name that is not exactly one defined class there, or one
+    // the TU specialises explicitly for any specialisation of this
+    // owner's template (`template <> struct O<long>::I`, which that
+    // instance splices in place of the primary's —
+    // `nested_class_member_specialized`), is not read.
+    for (std::size_t step = 0; step < nested_path.size(); ++step) {
+        const std::string_view nm = nested_path[step];
+        if (nested_class_member_specialized(st, step == 0 ? primary : nullptr,
+                                            nm)) {
+            return nullptr;
+        }
+        const Scope* cs = class_scope_of(*body_decl);
+        const auto* hit = cs ? cs->find_direct(nm) : nullptr;
+        const Declaration* nested = nullptr;
+        if (hit) {
+            for (const Declaration* d : *hit) {
+                if (!d || !d->ast_node
+                    || d->ast_node->kind != NodeKind::ClassDecl) {
+                    continue;
+                }
+                bool has_body = false;
+                for (const auto& c : d->ast_node->children) {
+                    if (c && c->kind == NodeKind::ClassBody) has_body = true;
+                }
+                if (!has_body) continue;
+                if (nested) return nullptr;
+                nested = d;
+            }
+        }
+        if (!nested) return nullptr;
+        body_decl = nested;
     }
     return reduce_member_in_class_body(qname, leaf, body_decl,
                                        /*plain_body=*/false, mapping,

@@ -1,0 +1,62 @@
+// #3138: a member alias of a class NESTED in a class-template
+// specialisation (`O<int>::I::type` with `struct I { using type =
+// const T; };` in `template <class T> struct O`) is the alias
+// substituted with that specialisation's arguments, at any nesting
+// depth and through a selected partial specialisation: a class
+// template's specialisation picked by it is the right one. Before, the
+// member was never reduced and the pick fell to the primary. A member
+// class the TU specialises explicitly (`template <> struct P<long>::I`,
+// also with a default argument written or not, on either side, and from
+// a function template) is never read as the primary's member. Checked
+// against g++ and clang++.
+template <class T> struct is_c { static constexpr bool v = false; };
+template <class T> struct is_c<const T> { static constexpr bool v = true; };
+template <class T> struct is_p { static constexpr bool v = false; };
+template <class T> struct is_p<T*> { static constexpr bool v = true; };
+template <class T> struct Tag { static constexpr int v = 0; };
+template <> struct Tag<int> { static constexpr int v = 1; };
+template <> struct Tag<const long> { static constexpr int v = 2; };
+template <> struct Tag<char> { static constexpr int v = 3; };
+
+template <class T> struct O {
+    struct I {
+        using type = const T;
+        struct J { using ptr = T*; };
+    };
+};
+template <class T> struct O<T*> { struct I { using type = T; }; };
+template <class T> struct P { struct I { using type = T; }; };
+template <> struct P<long>::I { using type = int; };
+template <class T, class U = int> struct Q { struct I { using type = T; }; };
+template <> struct Q<long, int>::I { using type = int; };
+template <class T, class U = int> struct R { struct I { using type = T; }; };
+template <> struct R<long>::I { using type = int; };
+template <class T> int via_r() { return Tag<typename R<T>::I::type>::v; }
+template <class T> struct Sh {
+    T a;
+    struct N { char a; using A = decltype(a); };
+};
+
+int main() {
+    if (!is_c<O<int>::I::type>::v) return 50;
+    if (!__is_same(O<int>::I::type, const int)) return 51;
+    if (Tag<O<long>::I::type>::v != 2) return 52;
+    if (!is_p<O<char>::I::J::ptr>::v) return 53;
+    if (!__is_same(O<char>::I::J::ptr, char*)) return 54;
+    if (is_c<O<int*>::I::type>::v) return 55;
+    if (Tag<O<int*>::I::type>::v != 1) return 56;
+    O<int>::I::type x = 3;
+    if (x != 3) return 57;
+    O<short>::I::J::ptr p = nullptr;
+    if (p) return 58;
+    if (Tag<Sh<int>::N::A>::v != 3) return 59;
+    // The specialised member's `int`, never the primary's `long`.
+    if (__is_same(P<long>::I::type, long)) return 60;
+    if (__is_same(Q<long>::I::type, long)) return 61;
+    if (__is_same(Q<long, int>::I::type, long)) return 62;
+    if (__is_same(R<long>::I::type, long)) return 63;
+    if (__is_same(R<long, int>::I::type, long)) return 64;
+    if (sizeof(R<long>::I::type) != sizeof(int)) return 65;
+    if (via_r<long>() == 2) return 66;
+    return 42;
+}

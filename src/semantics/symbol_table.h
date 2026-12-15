@@ -84,6 +84,14 @@ public:
     Scope& root() { return *root_; }
     const Scope& root() const { return *root_; }
 
+    // #3138 — the translation unit's AST root `build_scopes` built this
+    // table from (the root SCOPE has no `ast_node`: binding one would
+    // change every walk that reads a scope's back-pointer). Read by
+    // instantiate.cpp's member-class-specialisation guard, which can be
+    // asked before any pass that is handed the root has run.
+    const Node* tu_root() const { return tu_root_; }
+    void set_tu_root(const Node* r) { tu_root_ = r; }
+
     // Used by the builder. The returned pointer stays valid for the
     // lifetime of the SymbolTable; we never resize-without-warning.
     Scope* make_scope(ScopeKind kind, Scope* parent, const Node* ast_node);
@@ -477,6 +485,7 @@ private:
     // `nonstatic_data_member_at`). Real Declarations get ids ≥ 1.
     std::vector<const Declaration*> reflection_registry_{nullptr};
     const InstanceRegistry* instance_registry_ = nullptr;
+    const Node* tu_root_ = nullptr;
     std::shared_ptr<ObjectCallRequestQueue> object_call_requests_;
     std::unordered_map<const Declaration*, std::uint32_t>
         reflection_index_;
