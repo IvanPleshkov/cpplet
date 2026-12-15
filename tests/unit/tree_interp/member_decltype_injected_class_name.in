@@ -1,0 +1,61 @@
+// A member alias `decltype(m)` of a class template whose member is declared
+// with the injected-class-name (`Node* next;`).
+template<class X> struct Tag { static constexpr int v = 0; };
+// A template template parameter takes the injected-class-name as the
+// TEMPLATE ([temp.local]/1): `Other<Node>` stays `Other<Node>`.
+template<template<class> class TT> struct Other { };
+template<class A, template<class> class TT> struct Mix { };
+template<template<class> class... TTs> struct Many { };
+template<class T> struct Node;
+template<class T> struct Fo;
+template<class T> struct Node {
+  Other<Node> o;
+  Mix<Node, Node> mx;
+  Many<Node, Node> mn;
+  using O = decltype(o);
+  using X = decltype(mx);
+  using Y = decltype(mn);
+  Node* next;
+  Node<T>* spelled;
+  static Node make();
+  using N = decltype(next);
+  using S = decltype(spelled);
+  using M = decltype(make());
+};
+template<class T> struct Fo { static Other<Fo> make(); using A = decltype(make()); };
+template<class A, class B> struct P2 { P2* p; using N = decltype(p); };
+template<int K> struct Arr { Arr* a; using N = decltype(a); };
+template<class T, class U = int> struct Dd { Dd* d; using N = decltype(d); };
+template<> struct Tag<Node<int>*> { static constexpr int v = 1; };
+template<> struct Tag<Node<char>*> { static constexpr int v = 2; };
+template<> struct Tag<Node<int>> { static constexpr int v = 3; };
+template<> struct Tag<P2<int, char>*> { static constexpr int v = 4; };
+template<> struct Tag<Arr<3>*> { static constexpr int v = 5; };
+template<> struct Tag<Dd<char>*> { static constexpr int v = 6; };
+template<> struct Tag<Other<Node>> { static constexpr int v = 7; };
+template<> struct Tag<Other<Fo>> { static constexpr int v = 8; };
+template<> struct Tag<Mix<Node<int>, Node>> { static constexpr int v = 9; };
+template<> struct Tag<Many<Node, Node>> { static constexpr int v = 10; };
+
+int main() {
+  if (Tag<Node<int>::N>::v != 1) return 50;
+  if (Tag<Node<char>::N>::v != 2) return 51;
+  if (Tag<Node<int>::S>::v != 1) return 52;
+  if (Tag<Node<int>::M>::v != 3) return 53;
+  if (Tag<Node<long>::N>::v != 0) return 54;
+  if (Tag<P2<int, char>::N>::v != 4) return 55;
+  if (Tag<P2<char, int>::N>::v != 0) return 56;
+  if (Tag<Arr<3>::N>::v != 5) return 57;
+  if (Tag<Arr<4>::N>::v != 0) return 58;
+  if (Tag<Dd<char>::N>::v != 6) return 59;
+  if (Tag<Dd<char, int>::N>::v != 6) return 60;
+  Node<int> n{};
+  Node<int>::N p = &n;
+  if (p != &n) return 61;
+  if (Tag<Node<int>::O>::v != 7) return 62;
+  if (Tag<Fo<int>::A>::v != 8) return 63;
+  if (Tag<Node<int>::X>::v != 9) return 64;
+  if (Tag<Node<char>::X>::v != 0) return 65;
+  if (Tag<Node<int>::Y>::v != 10) return 66;
+  return 42;
+}

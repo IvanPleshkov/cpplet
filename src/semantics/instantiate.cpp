@@ -1585,6 +1585,102 @@ NodePtr reduce_substituted_member_type(NodePtr t, SymbolTable& st) {
     return t;
 }
 
+// Wave d13 residue — inside a class template the bare template name is
+// its injected-class-name ([temp.local]/1): `Node* next;` declares a
+// `Node<T>*`. Substituted, that name is still the bare `Node`, which is
+// no type outside the class; spell it as the template-id of the head's
+// arguments (`Node<int>*`). Only for the PRIMARY (`cls` itself is the
+// pin — a partial specialisation's injected name is its own pattern,
+// left alone) and only when every parameter is bound, not a pack;
+// otherwise the type is returned as it was and the caller declines.
+NodePtr spell_injected_class_name(NodePtr t, const Declaration& cls,
+                                  const SubstitutionMap& mapping) {
+    if (!t || !cls.is_template || !cls.template_decl_node) return t;
+    // The kind of the parameter a template-id's `i`th argument binds:
+    // an injected-class-name given to a TEMPLATE template parameter
+    // names the template itself ([temp.local]/1 — `Other<Node>` stays
+    // `Other<Node>`). Unknown when the template-id's template is not
+    // pinned, which declines the whole rewrite.
+    auto param_kind_at = [](const Node& tid, std::size_t i)
+        -> std::optional<NodeKind> {
+        if (tid.children.empty() || !tid.children[0]) return std::nullopt;
+        const Node& head = *tid.children[0];
+        const Declaration* d = head.resolved_decl;
+        if (!d && head.kind == NodeKind::QualifiedName
+            && !head.children.empty() && head.children.back()) {
+            d = head.children.back()->resolved_decl;
+        }
+        const Node* td = d ? d->template_decl_node : nullptr;
+        if (!td || td->children.empty() || !td->children[0]
+            || td->children[0]->kind != NodeKind::TemplateParamList
+            || td->children[0]->children.empty()) {
+            return std::nullopt;
+        }
+        const auto& ps = td->children[0]->children;
+        const Node* p = i < ps.size() ? ps[i].get() : nullptr;
+        if (!p && ps.back() && ps.back()->is_pack) p = ps.back().get();
+        if (!p) return std::nullopt;
+        return p->kind;
+    };
+    std::function<bool(NodePtr&)> walk = [&](NodePtr& n) -> bool {
+        if (!n) return true;
+        if (n->kind == NodeKind::NameRef && n->resolved_decl == &cls) {
+            const Node& td = *cls.template_decl_node;
+            if (td.children.empty() || !td.children[0]
+                || td.children[0]->kind != NodeKind::TemplateParamList) {
+                return false;
+            }
+            auto tid = std::make_unique<Node>();
+            tid->kind = NodeKind::TemplateId;
+            tid->start_loc = n->start_loc;
+            tid->end_loc = n->end_loc;
+            auto list = std::make_unique<Node>();
+            list->kind = NodeKind::TemplateArgList;
+            for (const auto& p : td.children[0]->children) {
+                if (!p || p->is_pack) return false;
+                const std::string_view pn = ast_helpers::template_param_name(*p);
+                auto it = pn.empty() ? mapping.end() : mapping.find(pn);
+                if (it == mapping.end() || !it->second) return false;
+                list->children.push_back(deep_copy(*it->second));
+            }
+            tid->children.push_back(std::move(n));
+            tid->children.push_back(std::move(list));
+            n = std::move(tid);
+            return true;
+        }
+        if (n->kind == NodeKind::TemplateId) {
+            // The head is a template's name, never rewritten; an
+            // argument naming the class is rewritten only for a
+            // parameter that takes a type or a value.
+            for (std::size_t i = 1; i < n->children.size(); ++i) {
+                NodePtr& c = n->children[i];
+                if (!c || c->kind != NodeKind::TemplateArgList) {
+                    if (!walk(c)) return false;
+                    continue;
+                }
+                for (std::size_t j = 0; j < c->children.size(); ++j) {
+                    NodePtr& a = c->children[j];
+                    if (a && a->kind == NodeKind::NameRef
+                        && a->resolved_decl == &cls) {
+                        const auto k = param_kind_at(*n, j);
+                        if (!k) return false;
+                        if (*k == NodeKind::TemplateTemplateParam) continue;
+                    }
+                    if (!walk(a)) return false;
+                }
+            }
+            return true;
+        }
+        for (auto& c : n->children) {
+            if (!walk(c)) return false;
+        }
+        return true;
+    };
+    NodePtr copy = deep_copy(*t);
+    if (!walk(copy)) return t;
+    return copy;
+}
+
 void fold_member_decltypes_through_mapping(
         NodePtr& slot, const Declaration& cls, const SubstitutionMap& mapping,
         const SubstitutionPackMap& pack_mapping, SymbolTable& st) {
@@ -1616,7 +1712,9 @@ void fold_member_decltypes_through_mapping(
                                                     st.target_info());
                 if (sub.ok) {
                     sub.tree = reduce_substituted_member_type(
-                        std::move(sub.tree), st);
+                        spell_injected_class_name(std::move(sub.tree), cls,
+                                                  mapping),
+                        st);
                 }
                 std::string spelled;
                 if (sub.ok && sub.tree && !has_dependent(*sub.tree)
@@ -1675,8 +1773,10 @@ void fold_member_decltypes_through_mapping(
             SubstitutionResult sub = substitute(*ret, mapping, pack_mapping,
                                                 st.target_info());
             if (sub.ok) {
-                sub.tree = reduce_substituted_member_type(std::move(sub.tree),
-                                                          st);
+                sub.tree = reduce_substituted_member_type(
+                    spell_injected_class_name(std::move(sub.tree), cls,
+                                              mapping),
+                    st);
             }
             std::string spelled;
             if (sub.ok && sub.tree && !has_dependent(*sub.tree)
