@@ -695,6 +695,19 @@ public:
                     unambig_trailing = true;
                 }
             }
+            // #3110 — an EMPTY group after the `>`: `a < b > ()` has no
+            // comparison reading (`()` is no operand), so the list
+            // belongs to a template-id called with no arguments — in
+            // expression position too, e.g. `(m.get<P[4]>())`, where
+            // `P[4]` folds as a subscript and gives no type evidence
+            // (#1578 rewrites it to the array type-id once lookup can
+            // tell).
+            if (!unambig_trailing && after->kind == NodeKind::ParenGroup) {
+                bool any_alive = false;
+                for (const auto& c : after->children)
+                    if (c) { any_alive = true; break; }
+                if (!any_alive) unambig_trailing = true;
+            }
             // #806 — `Tmpl<Args>{init}`. Unlike every other signal in
             // this block it is NOT vetoed by `expr_only`: expression
             // position is exactly where it applies.

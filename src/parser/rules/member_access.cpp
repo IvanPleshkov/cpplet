@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/angle_disambig.h"
 
 using namespace rules;
 
@@ -96,6 +97,31 @@ public:
             && member->kind != NodeKind::TemplateId
             && member->kind != NodeKind::QualifiedName
             && member->kind != NodeKind::OperatorName) return {};
+        // #3110 — `m.get<P[4]>()`: a member NAME whose `<` closes into
+        // an EMPTY call group is a member template called with no
+        // arguments — `a < b > ()` has no comparison reading, `()` being
+        // no operand. Wait for template-id-typed to fold `get<…>` (its
+        // empty-call signal), then take the TemplateId member below.
+        // Without the wait `m . get` folds first, and inside an
+        // expression paren — where `P[4]` is a subscript, no type
+        // evidence — binary-op claims the `<`.
+        if (member->kind == NodeKind::NameRef && !pseudo_dtor
+            && is_punct(peek(p, i, member_off + 1), PunctuatorId::Less)) {
+            const std::size_t lt = index_alive_offset(p, i, member_off + 1);
+            const angle::Match m =
+                angle::match_forward(p, lt, angle::kFwdExpressionAngle);
+            if (m.matched && !m.split_close) {
+                const Node* call = nullptr;
+                for (std::size_t k = m.close_idx + 1; k < p.children.size(); ++k)
+                    if (p.children[k]) { call = p.children[k].get(); break; }
+                if (call && call->kind == NodeKind::ParenGroup) {
+                    bool any_alive = false;
+                    for (const auto& c : call->children)
+                        if (c) { any_alive = true; break; }
+                    if (!any_alive) return {};
+                }
+            }
+        }
         std::string_view op_member_text;
         if (member->kind == NodeKind::TemplateId
             || member->kind == NodeKind::OperatorName) {

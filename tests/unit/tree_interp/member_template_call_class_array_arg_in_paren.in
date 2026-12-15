@@ -1,0 +1,34 @@
+// #3110 — after `.` / `->` a member template name followed by `<` opens
+// a template argument list ([temp.names]/3), and `P[4]` with `P` a
+// class is the array type-id ([dcl.array]/1). Inside an `if` condition
+// or a parenthesised expression no TemplateArgList formed (`P[4]` reads
+// as a subscript there), so the statement stayed raw tokens or the
+// declaration was lost. `a < b > ()` has no comparison reading, so the
+// empty call proves the template-id. Comparisons of data members and
+// calls of member templates with a builtin element stay what they were.
+struct P { int x; };
+struct M {
+    int n = 3;
+    template<class T> int get() const { return (int)sizeof(T); }
+};
+template<class X> int viaobj(const X& o) { return (o.template get<P[3]>()); }
+template<class T> int fget() { return (int)sizeof(T); }
+int main() {
+    M m;
+    if (m.get<P[4]>() != 4 * (int)sizeof(P)) return 50;
+    int a = (m.get<P[4]>());
+    if (a != 16) return 51;
+    if (viaobj(m) != 12) return 52;
+    M* pm = &m;
+    if (pm->get<P[2]>() != 8) return 53;
+    if ((pm->get<P[2][3]>()) != 24) return 54;
+    if (fget<P[5]>() != 20) return 55;
+    if (m.get<int[4]>() != 16) return 56;
+    int b = m.get<P[2]>();
+    if (b != 8) return 57;
+    int k = 2;
+    bool lt = (m.n < k), gt = (m.n > k);
+    if (lt || !gt) return 58;
+    if (!(m.n < 4 && 1 > 0)) return 59;
+    return 42;
+}
