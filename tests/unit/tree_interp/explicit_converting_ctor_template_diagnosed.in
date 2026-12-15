@@ -1,0 +1,14 @@
+// #1968 (w105) — [over.match.copy]/1: the explicit constructor template
+// `template<class U> explicit R(const R<U>&)` is not a candidate for the
+// copy-initialisation `R<long> r3 = ri;`, so the program is ill-formed
+// (clang: "no viable conversion"). It used to run the template.
+template<class T> struct R {
+    int how;
+    R() : how(0) {}
+    template<class U> explicit R(const R<U>& o) : how(77) {}
+};
+int main() {
+    R<int> ri;
+    R<long> r3 = ri;
+    return r3.how == 77 ? 42 : 43;
+}

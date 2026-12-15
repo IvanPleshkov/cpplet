@@ -1,0 +1,57 @@
+// #1968 — explicit constructors (templates and not) across the
+// initialisation forms. [over.match.copy]/1: `S s = c;` takes
+// `C::operator S()` (then the copy constructor), never the explicit
+// template — which used to win and lose the conversion's value. The
+// direct forms (`S a(3)`, `static_cast<S>(4)`, `S(5)`, `new S(6)`,
+// `S{7}`, `(S)9`) do run the explicit constructor, and a copy-init with
+// a non-explicit alternative (`M m = arr[0]`) takes the alternative.
+struct S {
+    int v;
+    template<class U> explicit S(U u) : v((int)u) {}
+    S(const S&) = default;
+    template<class A, class B> S(A a, B b) : v((int)a + (int)b) {}
+};
+struct C {
+    operator S() const { return S(5, 5); }
+};
+struct E {
+    int k;
+    explicit E(const char* p) : k(p[0]) {}
+};
+struct M {
+    int k;
+    explicit M(const char*) : k(1) {}
+    M(long) : k(2) {}
+};
+const char* ps[] = {"a"};
+int arr[] = {5};
+
+int main() {
+    C c;
+    S s = c;
+    if (s.v != 10) return 50;
+    S a(3);
+    if (a.v != 3) return 51;
+    S b = static_cast<S>(4);
+    if (b.v != 4) return 52;
+    S cc = S(5);
+    if (cc.v != 5) return 53;
+    S* p = new S(6);
+    if (p->v != 6) return 54;
+    delete p;
+    S d{7};
+    if (d.v != 7) return 55;
+    S g = (S)9;
+    if (g.v != 9) return 56;
+    E e1(ps[0]);
+    if (e1.k != 'a') return 57;
+    E e2 = static_cast<E>(ps[0]);
+    if (e2.k != 'a') return 58;
+    E e3 = E(ps[0]);
+    if (e3.k != 'a') return 59;
+    E e4{ps[0]};
+    if (e4.k != 'a') return 60;
+    M m = arr[0];
+    if (m.k != 2) return 61;
+    return 42;
+}
