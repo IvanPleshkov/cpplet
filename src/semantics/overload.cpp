@@ -22222,8 +22222,18 @@ bool probe_assign(const Node& target_type,
     const bool target_const = target_shape.is_const;
     const bool target_volatile = target_shape.is_volatile;
     const bool implicit_viable = !target_const && !target_volatile;
+    // #2957 — [over.match.funcs]/5: a ref-qualified `operator=` binds its
+    // implicit object parameter like a reference parameter: `&` (non-
+    // const) needs an lvalue target, `&&` an rvalue one. `declval<T>()`
+    // is an lvalue exactly when T is an lvalue reference.
+    const bool target_lvalue = target_type.kind == NodeKind::ReferenceType
+        && target_type.punct_id == PunctuatorId::Amp;
     auto object_viable = [&](const Declaration& op) {
         if (target_const && !op.is_const_method) return false;
+        const MemberRefQual rq = member_ref_qual(&op);
+        if (rq == MemberRefQual::Lvalue && !target_lvalue && !op.is_const_method)
+            return false;
+        if (rq == MemberRefQual::Rvalue && target_lvalue) return false;
         // A trailing requires-clause the class's instance makes false
         // takes the operator out of overload resolution ([over.match.
         // viable]/3) — std::variant's copy / move assignment over an
@@ -22607,7 +22617,44 @@ bool probe_assign(const Node& target_type,
                                       refbind::Category::Unknown);
             if (r != kRankIncompat) {
                 cands.add(r, op->is_deleted || probe_inaccessible(*op), ok, op_undecided, /*is_template=*/false, op);
+                continue;
             }
+            // #2957 — [over.best.ics]/6, [over.ics.user]: a user-defined
+            // conversion sequence initialises the parameter too — the
+            // source's conversion function (`Src::operator int()` for
+            // `S::operator=(int)`) or a converting constructor of the
+            // parameter's class. For `is_nothrow_assignable` the
+            // conversion is part of the assignment expression, so its
+            // exception specification counts as well.
+            if (require_trivial) continue;
+            const Scope* at = scope ? scope : &st.root();
+            const Declaration* from_cls =
+                class_decl_for_type(*u, st, at, st.instance_registry());
+            const Declaration* to_cls =
+                class_decl_for_type(*dst, st, at, st.instance_registry());
+            if (!from_cls && !to_cls) continue;
+            const ProbeRefShape ps = probe_ref_shape(*pt);
+            const bool to_lref = ps.is_ref && !ps.is_rvalue_ref && !ps.is_const;
+            const Declaration* via = nullptr;
+            bool conv_undecided = false;
+            if (!user_conversion_exists(*u, from_cls, *dst, to_cls, st, at,
+                                        src_shape.is_ref && !src_shape.is_rvalue_ref,
+                                        src_shape.is_const, to_lref,
+                                        /*allow_explicit=*/false, &via,
+                                        /*ranking=*/false, nullptr, nullptr,
+                                        nullptr, &conv_undecided)) {
+                if (conv_undecided && undecided) *undecided = true;
+                continue;
+            }
+            bool conv_ok = ok;
+            if (conv_ok && require_nothrow && via && via->ast_node
+                && !function_is_nothrow(*via->ast_node, st, via->owning_scope,
+                                        &op_undecided)) {
+                conv_ok = false;
+            }
+            cands.add(kRankUserConversion, op->is_deleted || probe_inaccessible(*op),
+                      conv_ok, op_undecided || conv_undecided,
+                      /*is_template=*/false, op);
         }
     }
     // No user-declared copy assignment: the implicit ones

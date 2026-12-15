@@ -1,0 +1,45 @@
+// #2957 — the assignability traits apply the viability rules a call does:
+// a ref-qualified `operator=` binds its implicit object parameter like a
+// reference ([over.match.funcs]/5: `&` needs an lvalue target unless it is
+// `const&`, `&&` an rvalue one), and a user-defined conversion sequence —
+// the source's conversion function — initialises the parameter
+// ([over.best.ics]/6, [over.ics.user]); its exception specification is
+// part of `is_nothrow_assignable`. One user-defined conversion only:
+// `Src -> int -> T` is none.
+struct X2 { X2(int&); };
+struct RS { RS& operator=(int) & noexcept { return *this; } };
+struct RC { const RC& operator=(int) const& noexcept { return *this; } };
+struct RR { RR& operator=(int) && noexcept { return *this; } };
+struct Src { operator int() const noexcept { return 1; } };
+struct SrcT { operator int() const { return 1; } };
+struct SrcE { explicit operator int() const noexcept { return 1; } };
+struct S { S& operator=(int) noexcept { return *this; } };
+struct SL { SL& operator=(long) noexcept { return *this; } };
+struct SD { SD& operator=(int) noexcept { return *this; } SD& operator=(double) noexcept { return *this; } };
+struct T { T(int) noexcept {} };
+struct ST { ST& operator=(T) noexcept { return *this; } };
+struct SR { SR& operator=(int&) noexcept { return *this; } };
+struct SrcR { int i; operator int&() noexcept { return i; } };
+int main() {
+    if (__is_constructible(X2, int)) return 50;
+    if (!__is_constructible(X2, int&)) return 51;
+    if (__is_assignable(RS&&, int)) return 52;
+    if (__is_assignable(RS, int)) return 53;
+    if (!__is_nothrow_assignable(RS&, int)) return 54;
+    if (!__is_assignable(RC&&, int)) return 55;
+    if (__is_assignable(RR&, int)) return 56;
+    if (!__is_assignable(RR&&, int)) return 57;
+    if (!__is_assignable(S&, Src)) return 58;
+    if (!__is_nothrow_assignable(S&, Src)) return 59;
+    if (!__is_assignable(S&, SrcT)) return 60;
+    if (__is_nothrow_assignable(S&, SrcT)) return 61;
+    if (__is_assignable(S&, SrcE)) return 62;
+    if (!__is_assignable(SL&, Src)) return 63;
+    if (!__is_assignable(SD&, Src)) return 64;
+    if (__is_assignable(ST&, Src)) return 65;
+    if (!__is_assignable(ST&, int)) return 66;
+    if (__is_assignable(SR&, Src)) return 67;
+    if (!__is_assignable(SR&, SrcR&)) return 68;
+    if (!__is_assignable(S&, const Src&)) return 69;
+    return 42;
+}
