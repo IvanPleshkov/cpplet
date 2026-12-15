@@ -68,12 +68,19 @@ public:
         // `*` was then gone for good: nothing can re-split it, so
         // `param-list` refused the slot and the whole function
         // template stayed unfolded.
+        // #3095 — also with the specifier's trailing cv-qualifiers in
+        // between: `decltype(x) const * p`.
         if (i >= 2) {
-            const Node* lparen = peek(p, i, -1);
+            long k = -1;
+            while (is_kw(peek(p, i, k), KeywordId::Const)
+                   || is_kw(peek(p, i, k), KeywordId::Volatile)) {
+                --k;
+            }
+            const Node* lparen = peek(p, i, k);
             if (lparen
                 && (lparen->kind == NodeKind::ParenGroup
                     || lparen->kind == NodeKind::ParenExpr)
-                && is_kw(peek(p, i, -2), KeywordId::Decltype)) {
+                && is_kw(peek(p, i, k - 1), KeywordId::Decltype)) {
                 return {};
             }
         }

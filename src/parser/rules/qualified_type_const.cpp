@@ -68,6 +68,15 @@ public:
             if (left && is_type_kind(left->kind)) {
                 return {};
             }
+            // #3095 — the same type to our left, not folded yet:
+            // `decltype(q) const d` waits for `decltype-expr` (it ranks
+            // below us), and the cv-qualifier then applies to that type
+            // ([dcl.type.general]/2) — never a prefix of the declarator
+            // name `d`, which as `const d` lost the declaration.
+            if (left && left->kind == NodeKind::ParenGroup
+                && is_kw(peek(p, i, lk - 1), KeywordId::Decltype)) {
+                return {};
+            }
             // #1858 — the same deferral after a class-specifier: in
             // `struct D : B { … } const d{…};` the cv-qualifier-seq
             // continues the decl-specifier-seq the class-specifier

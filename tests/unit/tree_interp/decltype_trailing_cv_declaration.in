@@ -1,0 +1,42 @@
+// #3095 — a cv-qualifier may follow the type-specifier it qualifies
+// ([dcl.type.general]/2): `decltype(q) const d` is a `const int`, and
+// `W<int> const volatile w` a `const volatile W<int>`. The `const`
+// after a not-yet-folded `decltype(…)` was read as a prefix of the
+// declarator name and the declaration was lost. Guards: the prefix
+// form, a const member function, a pointer / reference to the
+// qualified type, and a const member function returning decltype.
+#include <type_traits>
+template<class T> struct W { T v; };
+
+struct M {
+  int k = 5;
+  decltype(k) get() const { return k; }
+};
+
+int q0 = 1;
+decltype(q0) const gd = 2;
+
+int main() {
+  int q = 3;
+  decltype(q) const d = 40;
+  W<int> const volatile w{2};
+  if (d + w.v != 42) return 50;
+  decltype(q) const volatile d2 = 5;
+  W<W<int>> const volatile ww{{7}};
+  if (d2 + ww.v.v != 12) return 51;
+  decltype(q) volatile const d3 = 1;
+  const decltype(q) d4 = 2;
+  if (d3 + d4 + gd != 5) return 52;
+  static_assert(std::is_same_v<decltype(d), const int>);
+  static_assert(std::is_same_v<decltype(d2), const volatile int>);
+  static_assert(std::is_same_v<decltype(d3), const volatile int>);
+  static_assert(std::is_same_v<decltype(w), const volatile W<int>>);
+  decltype(q) const* p = &q;
+  decltype(q) const& r = q;
+  q = 9;
+  if (*p != 9 || r != 9) return 53;
+  static_assert(std::is_same_v<decltype(p), const int*>);
+  M m;
+  if (m.get() != 5) return 54;
+  return 42;
+}
