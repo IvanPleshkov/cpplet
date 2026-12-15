@@ -1457,7 +1457,20 @@ inline bool discarded_id_expression(const IrNode& e) {
 // place is the function (`KDerefPlace`), and the VALUE dereference has no
 // arm for a function pointer at all — [expr.context]/2 applies no
 // function-to-pointer conversion to a discarded operand either.
+//
+// #3130 — and a GLVALUE conditional or comma: `b ? x : y;`,
+// `(void)(b ? x : y)`, `(void)(0, x)`. The lowering leaves both arms of
+// a glvalue conditional ([expr.cond]/4-5: same-category lvalue arms) as
+// the glvalues themselves — a prvalue conditional's arms carry their
+// conversion (`LValueToRValue`, `Convert`, a constant) — and a comma's
+// `ExprBlock` ends in its right operand. Its place (`KTernaryPlace`, the
+// block's tail place) evaluates the condition and the left operand and
+// reads nothing.
 inline bool discarded_place_expression(const IrNode& e) {
+    const auto glvalue_operand = [](const IrNode* c) {
+        return c && (discarded_id_expression(*c)
+                     || discarded_place_expression(*c));
+    };
     switch (e.kind) {
         case IrKind::FieldAccess:
         case IrKind::MemberPtrAccess:
@@ -1465,6 +1478,13 @@ inline bool discarded_place_expression(const IrNode& e) {
             return true;
         case IrKind::UnaryOp:
             return e.un_op == UnOp::Deref;
+        case IrKind::Ternary:
+            return e.children.size() == 3 && e.children[0]
+                && glvalue_operand(e.children[1].get())
+                && glvalue_operand(e.children[2].get());
+        case IrKind::ExprBlock:
+            return !e.children.empty()
+                && glvalue_operand(e.children.back().get());
         default:
             return false;
     }

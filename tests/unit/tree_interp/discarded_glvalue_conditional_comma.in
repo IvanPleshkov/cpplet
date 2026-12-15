@@ -1,0 +1,61 @@
+// #3130 — a discarded GLVALUE conditional or comma applies no
+// lvalue-to-rvalue conversion ([expr.context]/2), so the selected operand
+// is not read and an indeterminate one is no use ([basic.indet]/2):
+// `b ? x : y;`, `(void)(b ? x : y)` and `(void)(0, x)` used to trap with
+// "read of uninitialised variable", and so did a glvalue iteration-
+// expression of a for-statement. The condition and the comma's left
+// operand are still evaluated, and the glvalue still designates its
+// operand when it is used.
+
+struct S { int a; int b; };
+int calls = 0;
+int g = 3;
+int& pick() { ++calls; return g; }
+
+int main() {
+    int x; int y = 0; bool b = true;
+    b ? x : y;
+    (void)(b ? x : y);
+    (void)(0, x);
+    !b ? y : x;
+
+    // nested and through members / subscripts / indirection
+    S s;
+    int arr[2];
+    int* p = &x;
+    b ? (b ? x : y) : y;
+    (void)(b ? s.a : s.b);
+    (void)(b ? arr[1] : *p);
+
+    // side effects of the condition and of the comma's left operand
+    int i = 0;
+    (void)(i++ ? x : x);
+    (void)(++i, x);
+    i++, x;
+    if (i != 3) return 50;
+    b ? pick() : g;
+    if (calls != 1) return 51;
+
+    // a for-statement's iteration-expression is discarded too
+    int n = 0;
+    for (int k = 0; k < 2; b ? x : y) { ++k; ++n; }
+    for (int k = 0; k < 2; x) { ++k; ++n; }
+    for (int k = 0; k < 2; (void)0, x) { ++k; ++n; }
+    for (int k = 0; k < 2; arr[0]) { ++k; ++n; }
+    for (int k = 0; k < 2; ++k) ++n;
+    if (n != 10) return 57;
+
+    // the glvalue still designates the selected operand
+    (b ? x : y) = 5;
+    if (x != 5 || y != 0) return 52;
+    (!b ? x : y) = 7;
+    if (y != 7) return 53;
+    (0, y) = 9;
+    if (y != 9) return 54;
+    int& r = (b ? x : y);
+    r = 11;
+    if (x != 11) return 55;
+    int v = b ? x : y;
+    if (v != 11) return 56;
+    return 42;
+}

@@ -1272,8 +1272,22 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
                 step = std::move(iter_block);
             } else {
                 // #1173 — the iteration-expression is a discarded value.
-                step = own_discarded_value(to_rvalue(lower_expr(iter_ast)),
-                                           iter_ast);
+                IrNodePtr lowered = lower_expr(iter_ast);
+                if (lowered && (discarded_id_expression(*lowered)
+                                || discarded_place_expression(*lowered))) {
+                    // #3130 — a discarded GLVALUE (`x`, `b ? x : y`,
+                    // `a[i]`) is not loaded ([expr.context]/2): it runs
+                    // as the expression statement `[stmt.for]/1` makes
+                    // it, whose executor evaluates the place alone.
+                    auto iter_block = make_node(IrKind::Block, iter_ast);
+                    auto stmt = make_node(IrKind::ExprStmt, iter_ast);
+                    stmt->children.push_back(std::move(lowered));
+                    iter_block->children.push_back(std::move(stmt));
+                    step = std::move(iter_block);
+                } else {
+                    step = own_discarded_value(to_rvalue(std::move(lowered)),
+                                               iter_ast);
+                }
             }
             std::vector<Variable*> temps = stepf.close();
             if (!temps.empty() && step) {
