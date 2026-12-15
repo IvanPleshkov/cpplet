@@ -268,6 +268,23 @@ public:
 };
 
 template<class> class function;
+// [func.wrap.func.con]/8: `function(F f)` has no target when `f` is a
+// null function pointer, a null member pointer, or a `function`
+// specialisation with no target — wrapping it would make the
+// `function` non-empty and its call go through the null value instead
+// of throwing `bad_function_call` (#3044).
+template<class F> struct __fn_is_function : false_type {};
+template<class S> struct __fn_is_function<function<S>> : true_type {};
+template<class F>
+constexpr bool __fn_has_target(const F& f) noexcept {
+    if constexpr (is_pointer_v<F> || is_member_pointer_v<F>) {
+        return f != nullptr;
+    } else if constexpr (__fn_is_function<F>::value) {
+        return static_cast<bool>(f);
+    } else {
+        return true;
+    }
+}
 template<class R, class... Args>
 class function<R(Args...)> {
 public:
@@ -286,7 +303,8 @@ public:
     // type_traits), so requiring it would drop every callable.
     template<class F>
         requires (!is_same_v<remove_cvref_t<F>, function>)
-    function(F f) : p_(new __fn_holder<R, F, Args...>(f)) {}
+    function(F f)
+        : p_(__fn_has_target(f) ? new __fn_holder<R, F, Args...>(f) : nullptr) {}
     ~function() { delete p_; }
 
     // [func.wrap.func.con]: every assignment is copy-and-swap —
