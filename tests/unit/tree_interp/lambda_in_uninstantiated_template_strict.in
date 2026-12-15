@@ -1,0 +1,27 @@
+// #2984 — a lambda inside a function template that is never instantiated
+// is part of that primary's body: its hoisted closure's `operator()` is
+// lowered speculatively and never runs, so its untyped operands are
+// exempt under CPPLET_UNTYPED_STRICT, as the primary's own are. They used
+// to be strict errors (`t + 1` over a field typed `T`). An instantiated
+// template's closure is still checked, and runs.
+
+template <class T> int by_copy(T t) { auto l = [t] { return t + 1; }; return l(); }
+template <class T> int by_param(T t) { auto l = [](T u) { return u + 1; }; return l(t); }
+template <class T> int by_default(T t) { auto l = [&] { return t + 1; }; return l(); }
+template <class T> int nested(T t) {
+    return [] { return 1; }() + [t] { return [t] { return t; }(); }();
+}
+template <class T> struct Box {
+    T v;
+    int get() const { return [this] { return v + 0; }(); }
+};
+
+template <class T> int used(T t) { auto l = [t](T k) { return t + k; }; return l(t); }
+
+int main() {
+    int base = 20;
+    auto plain = [base] { return base + 1; };
+    if (plain() != 21) return 50;
+    if (used(21) != 42) return 51;
+    return 42;
+}

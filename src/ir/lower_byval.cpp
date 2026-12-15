@@ -4453,6 +4453,33 @@ struct TypedVerifier {
 
 }  // namespace
 
+// #2984 — a member of a lambda's closure written in an uninstantiated
+// template primary is that primary's body too: `lower_lambdas` hoists the
+// closure to namespace scope, so its `operator()` names no dependent
+// type itself (`[t] { return t + 1; }` reads a field typed `T`, which
+// nothing resolves), yet it is lowered speculatively and never runs — an
+// instance gets a closure of its own (`synthesize_pack_capture_closures`).
+// The closure's class scope keeps the scope the lambda was written in
+// (`Scope::lambda_enclosing`); the primary is the enclosing function
+// whose tree holds a dependent name, reached through every enclosing
+// closure of a nested lambda.
+bool Lowerer::closure_member_of_primary(const Node& fd) const {
+    const Scope* s = st_.scope_for(&fd);
+    for (int hops = 0; s && hops < 256; ++hops) {
+        if (s->kind == ScopeKind::Class) {
+            if (!s->lambda_enclosing) return false;
+            s = s->lambda_enclosing;
+            continue;
+        }
+        if (s->kind == ScopeKind::Function && s->ast_node && s->ast_node != &fd
+            && tree_has_dependent_name_ref(*s->ast_node)) {
+            return true;
+        }
+        s = s->parent;
+    }
+    return false;
+}
+
 void Lowerer::verify_typed_operands() {
     static const bool on = std::getenv("CPPLET_DBG_UNTYPED") != nullptr;
     // C6 arming knob (docs/design/consolidation.md §5): an ENV knob next
@@ -4487,7 +4514,8 @@ void Lowerer::verify_typed_operands() {
         // instance can have a dependent key, so the first ground is
         // empty by construction and only the primary scan is left.
         v.fn_dependent = fn->ast_back
-                         && tree_has_dependent_name_ref(*fn->ast_back);
+                         && (tree_has_dependent_name_ref(*fn->ast_back)
+                             || closure_member_of_primary(*fn->ast_back));
         v.fn_deferred = has_pending_deferred_diag(fn.get());
         v.walk(*fn->body, v.fn_dependent ? Exempt::PrimaryBody : Exempt::No);
     }
