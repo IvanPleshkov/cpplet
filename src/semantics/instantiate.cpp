@@ -11599,12 +11599,43 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
     // re-derives the verdict from the current tree and registry.
     std::unordered_map<std::string_view, Declaration*> cand;
     ++g_superseded_closure_generation;   // #2568: every flag is rewritten
+    // #3155 — the tags of the lambdas written in a template PATTERN of
+    // the source tree. A closure of one that no instance synthesized a
+    // copy of (its template was never instantiated) was never a
+    // candidate, so it stayed live and was lowered as an ordinary
+    // class with its capture fields typed by the pattern's dependent
+    // types: `[&] { return a[0]; }` in an uncalled `template<int N> int
+    // first(int (&a)[N])` gave a field `int (&)[N]` whose bound the
+    // lowering refused. Such a closure is a pattern, never lowered
+    // ([temp.res.general]/6, [temp.inst]/2). It is only a CANDIDATE:
+    // the fixpoint below keeps it live wherever lowered code still
+    // builds it (an instance that kept the shared tag).
+    // Only a lambda in a pattern's BODY (a Block): one in a default
+    // template argument, a signature or a member initializer may name
+    // its closure TYPE from an instance that builds no lambda of it.
+    std::unordered_set<std::string_view> pattern_tags;
+    {
+        std::function<void(const Node&, bool, bool)> walk =
+            [&](const Node& n, bool in_pattern, bool in_body) {
+                if (n.kind == NodeKind::TemplateDecl) in_pattern = true;
+                if (in_pattern && n.kind == NodeKind::Block) in_body = true;
+                if (in_body && n.kind == NodeKind::LambdaExpr
+                    && !n.text.empty()) {
+                    pattern_tags.insert(n.text);
+                }
+                for (const auto& c : n.children) {
+                    if (c) walk(*c, in_pattern, in_body);
+                }
+            };
+        walk(root, false, false);
+    }
     for (const auto& up : st.all_decls()) {
         Declaration* d = up.get();
         if (!d || d->kind != DeclKind::Type || !d->ast_node) continue;
         d->superseded_pattern_closure = false;
         if (!is_closure_class_decl(*d->ast_node)) continue;
-        if (g_synthesized_closure_tags.count(std::string(d->name))) {
+        if (g_synthesized_closure_tags.count(std::string(d->name))
+            || pattern_tags.count(d->name)) {
             cand.emplace(d->name, d);
         }
     }

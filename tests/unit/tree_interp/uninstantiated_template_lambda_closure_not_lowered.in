@@ -1,0 +1,31 @@
+// #3155 — a lambda inside a function template that is never
+// instantiated contributes nothing that depends on the template's
+// parameters ([temp.res.general]/6, [temp.inst]/2): its closure is part
+// of the pattern and is not lowered, so a capture of an array whose
+// bound is a template parameter is never checked.
+template<int N> int first(int (&a)[N]) { return [&] { return a[0]; }(); }
+template<int N> int zero() { int a[N] = {}; return [&] { return a[0]; }(); }
+template<int N> int nested() {
+    int a[N] = {};
+    return [&] { return [&] { return a[N - 1]; }(); }();
+}
+template<class T> T twice(T x) { return [=] { return x + x; }(); }
+template<int N> int used(int (&a)[N]) {          // instantiated below
+    return [&] { return a[N - 1] + N; }();
+}
+template<class T> struct Box {
+    T v;
+    template<int N> int get(int (&a)[N]) { return [&] { return a[1]; }(); }
+    int plain() { return [this] { return static_cast<int>(v); }(); }
+};
+
+int main() {
+    int x[3] = {4, 5, 6};
+    if (used(x) != 9) return 50;
+    if (twice(21) != 42) return 51;
+    Box<long> b{7};
+    if (b.plain() != 7) return 52;
+    auto l = [](int k) { return k * 2; };        // non-template lambda
+    if (l(4) != 8) return 53;
+    return 42;
+}
