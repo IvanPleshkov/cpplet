@@ -1572,9 +1572,20 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
         const Node* member = nullptr;
         std::vector<QualComp> comps;
         if (fn && member_template_spec_name(*fn, member, comps)) {
+            // #2990 — a member template of a class NESTED in the
+            // instance (`W<int>::In::f<int>`): plain class names between
+            // the template-id and the member, walked down by
+            // `splice_member_specialization`.
             const Node& qn = *fn->children[1]->children[0];
-            if (qn.children.size() == 2
-                && qn.children[0]->kind == NodeKind::TemplateId) {
+            bool plain_nested = qn.children.size() >= 2
+                && qn.children[0]->kind == NodeKind::TemplateId;
+            for (std::size_t k = 1; plain_nested && k + 1 < qn.children.size();
+                 ++k) {
+                if (qn.children[k]->kind != NodeKind::NameRef) {
+                    plain_nested = false;
+                }
+            }
+            if (plain_nested) {
                 out.qualifier = qn.children[0].get();
                 out.def = d.children[1].get();
                 return true;
@@ -1754,6 +1765,27 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
         std::vector<QualComp> comps;
         if (!fn || !member_template_spec_name(*fn, member, comps)) {
             return nullptr;
+        }
+        // #2990 — `W<int>::In::f<int>`: down through the instance's
+        // nested classes (`member_specialization_of` let only plain
+        // names through between the template-id and the member).
+        const Node& qn = *fn->children[1]->children[0];
+        for (std::size_t k = 1; k + 1 < qn.children.size(); ++k) {
+            Node* next = nullptr;
+            for (auto& m : tbody->children) {
+                if (!m || m->kind != NodeKind::ClassDecl || m->children.empty()
+                    || !m->children[0]
+                    || m->children[0]->kind != NodeKind::NameRef
+                    || m->children[0]->text != qn.children[k]->text) {
+                    continue;
+                }
+                Node* b = class_body_of(*m);
+                if (!b) continue;                 // a forward declaration
+                if (next) return nullptr;         // ambiguous
+                next = b;
+            }
+            if (!next) return nullptr;
+            tbody = next;
         }
         const std::size_t at =
             member_template_spec_position(tbody->children, *member);

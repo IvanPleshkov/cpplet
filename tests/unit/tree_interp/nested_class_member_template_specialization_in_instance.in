@@ -1,0 +1,30 @@
+// #2990: an explicit specialisation of a member template of a class
+// NESTED in a class template, for one instance (`template <> template <>
+// int W<int>::In::f<int>(int)`), is what that instance's nested class
+// calls for those arguments; before, it was dropped and the primary ran
+// silently. Checked against g++ and clang++.
+
+template <class T> struct W {
+    struct In {
+        template <class U> int f(U) { return 1; }
+        struct Deep {
+            template <class U> static int g(U) { return 10; }
+        };
+    };
+};
+template <> template <> int W<int>::In::f<int>(int) { return 2; }
+template <> template <> int W<int>::In::Deep::g<char>(char c) {
+    return c == 'c' ? 20 : 21;
+}
+
+int main() {
+    W<int>::In a;
+    if (a.f(0) != 2) return 50;
+    if (a.f(0L) != 1) return 51;
+    W<long>::In b;
+    if (b.f(0) != 1) return 52;
+    if (W<int>::In::Deep::g('c') != 20) return 53;
+    if (W<int>::In::Deep::g(1) != 10) return 54;
+    if (W<char>::In::Deep::g('c') != 10) return 55;
+    return 42;
+}
