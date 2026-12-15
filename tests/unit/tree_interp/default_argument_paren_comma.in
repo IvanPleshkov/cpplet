@@ -1,0 +1,42 @@
+// #3120 — a default argument is an initializer-clause
+// ([dcl.fct.default]/1); inside its parentheses a comma is the comma
+// operator ([expr.comma]). `int f(int x = (1, 2))` lost the whole
+// function. First, last and only parameter; a member function; a
+// lambda; a function template. Guards: a call and a parenthesised
+// non-comma expression as default arguments, a function-pointer
+// parameter whose type holds `(int, int)`, a user `operator=`, and an
+// assignment of a comma expression inside a call's arguments.
+int f(int x = (1, 2)) { return x; }
+int h(int y, int x = (0, 2)) { return x + y; }
+int k(int x = (1, 3), int y = 4) { return x + y; }
+struct S { int m(int x = (1, 2)) { return x; } };
+template <class T> T tf(T x = (T(1), T(7))) { return x; }
+
+int g2(int a, int b) { return a * 10 + b; }
+int d(int x = g2(1, 2)) { return x; }
+int e(int x = (1 + 1)) { return x; }
+int ap(int (*fp)(int, int) = nullptr) { return fp ? fp(1, 1) : 5; }
+struct T {
+  int v = 0;
+  T& operator=(const T& o) { v = o.v + 1; return *this; }
+};
+
+int main() {
+  if (f() != 2) return 50;
+  if (h(40) != 42) return 51;
+  S s;
+  if (s.m() != 2) return 52;
+  if (k() != 7 || k(1) != 5) return 53;
+  if (tf<int>() != 7) return 54;
+  auto l = [](int x = (5, 6)) { return x; };
+  if (l() != 6) return 55;
+  if (d() != 12 || e() != 2) return 56;
+  if (ap() != 5 || ap(g2) != 11) return 57;
+  T t1, t2;
+  t2.v = 3;
+  t1 = t2;
+  if (t1.v != 4) return 58;
+  int z = 0;
+  if (g2(z = (3, 4), 1) != 41 || z != 4) return 59;
+  return 42;
+}

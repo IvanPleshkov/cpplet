@@ -59,8 +59,17 @@ public:
         // its `(a, b)` groups are param types, not comma expressions.
         // `in_expression_paren` is the shared spelling of that premise
         // (it is `ParenGroup && !is_pack`).
-        if (in_paren && !angle::in_expression_paren(p)) return {};
-        if (in_paren && p.children.size() != 1
+        // #3120 — except a group right after `=`: a default argument
+        // is an initializer-clause ([dcl.fct.default]/1), so
+        // `int f(int x = (1, 2))` holds the comma operator. Left as a
+        // `ParenGroup{ArgList}`, param-list refused the slot and the
+        // function was lost. (`operator=(a, b)` is a declarator.)
+        const bool default_arg = in_paren && i >= 2
+            && is_punct(peek(p, i, -1), PunctuatorId::Assign)
+            && !is_kw(peek(p, i, -2), KeywordId::Operator);
+        if (in_paren && !default_arg
+            && !angle::in_expression_paren(p)) return {};
+        if (in_paren && !default_arg && p.children.size() != 1
             && !angle::in_argument_slot(p, i)) return {};
         const Node* pg = peek(p, i);
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
