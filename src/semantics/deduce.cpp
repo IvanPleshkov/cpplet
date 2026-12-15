@@ -1373,6 +1373,17 @@ const Declaration* resolve_class_decl_for_type(
         return nullptr;
     }
     if (t->kind != NodeKind::TemplateId) return nullptr;
+    // An alias-template-id names the type its alias denotes
+    // ([temp.alias]/2): `AD<long>` with `template<class R> using AD =
+    // D<R>;`, reached through `using DL = AD<long>;` (the alias peel
+    // above stops at the target as written). Its key spells the alias,
+    // which no class is filed under; the reduced id is the class.
+    if (template_id_names_alias_template(*t)) {
+        if (NodePtr reduced = try_reduce_alias_template_id(*t, st)) {
+            return resolve_class_decl_for_type(reduced.get(), st, scope,
+                                               registry);
+        }
+    }
     auto pick_concrete = [](const LookupResult& r) -> const Declaration* {
         if (!r.found_any() || r.is_ambiguous) return nullptr;
         for (const Declaration* d : r.candidates) {

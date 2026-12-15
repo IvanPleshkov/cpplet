@@ -1,0 +1,40 @@
+// A class named through an alias of an alias-template-id (`using DL =
+// AD<long>;` with `template<class R> using AD = D<R>;`, the shape of
+// `std::chrono::sys_seconds`) is that class in an operator requirement:
+// `{ a <=> a } -> same_as<strong_ordering>` and `three_way_comparable`
+// are decided as for `D<long>`, instead of "cannot determine".
+#include <compare>
+#include <concepts>
+template<class R> struct D { R r; };
+template<class R1, class R2>
+constexpr auto operator<=>(const D<R1>& a, const D<R2>& b) { return a.r <=> b.r; }
+template<class R1, class R2>
+constexpr bool operator==(const D<R1>& a, const D<R2>& b) { return a.r == b.r; }
+template<class R> struct E { R r; };
+template<class R1, class R2>
+constexpr std::partial_ordering operator<=>(const E<R1>& a, const E<R2>& b) { return a.r <=> b.r; }
+template<class R1, class R2>
+constexpr bool operator==(const E<R1>& a, const E<R2>& b) { return a.r == b.r; }
+template<class R> using AD = D<R>;
+template<class R> using AE = E<R>;
+using DL = AD<long>;
+using DI = AD<int>;
+using ED = AE<double>;
+template<class T>
+concept Strong = requires(const T& a) { { a <=> a } -> std::same_as<std::strong_ordering>; };
+template<class T, class U>
+concept StrongWith = requires(const T& t, const U& u) {
+    { t <=> u } -> std::same_as<std::strong_ordering>;
+};
+int main() {
+    if (!Strong<D<long>>) return 50;
+    if (!Strong<DL>) return 51;
+    if (!std::three_way_comparable<DL>) return 52;
+    if (!StrongWith<DL, DI>) return 53;
+    if (Strong<ED>) return 54;
+    if (!std::three_way_comparable<ED, std::partial_ordering>) return 55;
+    if (std::three_way_comparable<ED, std::weak_ordering>) return 56;
+    DL x{1}, y{2};
+    if (!((x <=> y) < 0)) return 57;
+    return 42;
+}
