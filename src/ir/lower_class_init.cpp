@@ -3808,6 +3808,29 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
                 v->end_loc = loc_src.end_loc;
                 return v;
             }
+            case TypeKind::Struct: {
+                // A CLASS destination ([over.match.copy]/1.2: `T b = o;`
+                // through `template<class X> operator X()`) names the
+                // class through its own Declaration, the shape
+                // `SemanticBindingVeto::implicit_param_type` builds. A
+                // template or a specialisation is not spelled here (an
+                // instance's key is its argument list, which a bare
+                // name does not carry): no node, no deduction.
+                const Scope* cs = dst->class_def && dst->class_def->ast_back
+                    ? st_.scope_for(dst->class_def->ast_back) : nullptr;
+                const ::Declaration* cd = cs ? cs->owning_decl : nullptr;
+                if (!cd || cd->is_template || cd->is_specialization
+                    || cd->ast_node != dst->class_def->ast_back) {
+                    return nullptr;
+                }
+                NodePtr nm = std::make_unique<Node>();
+                nm->kind = NodeKind::NameRef;
+                nm->text = cd->name;
+                nm->resolved_decl = cd;
+                nm->start_loc = loc_src.start_loc;
+                nm->end_loc = loc_src.end_loc;
+                return nm;
+            }
             default: return nullptr;
         }
     };
@@ -3830,6 +3853,7 @@ Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
     switch (dst->kind) {
         case TypeKind::Bool: case TypeKind::Int: case TypeKind::Float: break;
         case TypeKind::Void: if (want_ptr) break; return nullptr;
+        case TypeKind::Struct: if (dst->class_def) break; return nullptr;
         default: return nullptr;
     }
     const Node* class_body = nullptr;
@@ -6416,8 +6440,14 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
             // A template that can only yield a POINTER (`template<class
             // X> operator X*()`) is no [over.match.copy]/1.2 candidate
             // for a class target, so it leaves the source modelled.
+            // One that can yield `cls` is modelled once it deduces `cls`
+            // (`apply_user_conversion`'s class arm instantiates it the
+            // same way).
             if (callable_select::class_declares_conversion_template(
-                    s->class_def, 0, /*class_yielding_only=*/true)) {
+                    s->class_def, 0, /*class_yielding_only=*/true)
+                && !instantiate_class_conversion_template(
+                       s->class_def, module_->types.struct_of(cls),
+                       loc_src)) {
                 return true;
             }
             for (Function* m :
@@ -6430,10 +6460,14 @@ Lowerer::InitCtorPick Lowerer::select_init_ctor(
                 if (rt->kind == TypeKind::Reference && rt->pointee) {
                     rt = rt->pointee;
                 }
+                // One yielding a class DERIVED from `cls` is modelled
+                // inside a function body (`init_class_from_derived_
+                // conversion`, which mints a full-expression temporary).
                 if (rt->kind == TypeKind::Struct && rt->class_def
                     && rt->class_def != cls
                     && callable_select::class_is_base_of(cls,
-                                                         rt->class_def)) {
+                                                         rt->class_def)
+                    && !current_fn_) {
                     return true;
                 }
             }
@@ -8882,6 +8916,64 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         if (sibling_covered) *sibling_covered = cov;
     }
     return true;
+}
+
+// [dcl.init.general]/16.6.3 — contract in lower_internal.h.
+IrNodePtr Lowerer::init_class_from_derived_conversion(IrNodePtr expr,
+                                                      Class* src_cls,
+                                                      Function* fn,
+                                                      TypePtr dst,
+                                                      const Node& src,
+                                                      const Node& operand) {
+    expr = materialize_if_class_prvalue(std::move(expr), src);
+    auto this_addr = make_node(IrKind::UnaryOp, src);
+    this_addr->un_op = UnOp::AddrOf;
+    this_addr->type = module_->types.pointer_to(
+        module_->types.struct_of(src_cls));
+    this_addr->children.push_back(std::move(expr));
+    IrNodePtr call = make_conversion_call(fn, src_cls, std::move(this_addr), src);
+    // `static_cast<RET>(operand)`: typed and categorised as the call's
+    // result (a prvalue of the derived class, or the glvalue a
+    // reference-returning function yields).
+    auto cast = std::make_unique<Node>();
+    cast->kind = NodeKind::NamedCast;
+    cast->keyword_id = KeywordId::StaticCast;
+    cast->start_loc = operand.start_loc;
+    cast->end_loc = operand.end_loc;
+    cast->children.push_back(deep_copy(*fn->ret_type_ast));
+    cast->children.push_back(deep_copy(operand));
+    auto holder = std::make_unique<Node>();
+    holder->kind = NodeKind::ArgList;
+    holder->start_loc = operand.start_loc;
+    holder->end_loc = operand.end_loc;
+    holder->children.push_back(std::move(cast));
+    const Node& args = own_synth_node(std::move(holder));
+    const Node& arg_ast = *args.children[0];
+    std::vector<IrNodePtr> arg_irs;
+    arg_irs.push_back(std::move(call));
+    std::vector<TypePtr> arg_types{ctor_pick_arg_type(
+        arg_ast, arg_irs[0]->type, member_proof_of(arg_irs[0].get()))};
+    InitCtorPick pick = select_init_ctor(dst->class_def, arg_types, arg_irs,
+                                         args, src, ConvInit::Direct);
+    if (callable_select::is_deleted_function(pick.ctor)) {
+        report_deleted_ctor_pick(src, *pick.ctor);
+        return placeholder(src, "conversion to a derived class: the "
+                                "selected constructor is deleted");
+    }
+    if (pick.ctor && callable_select::ctor_has_runtime_body(pick.ctor)) {
+        std::vector<const Node*> arg_asts{&arg_ast};
+        return emit_ctor_prvalue(src, dst, pick.ctor, arg_irs, arg_asts,
+                                 pick.needs_conversion);
+    }
+    // No constructor with a body: a trivial copy / move of `dst`, i.e.
+    // the derived result SLICED — the whole-object funnel's derived arm
+    // copies the `dst` subobject out of it.
+    if (!pick.ctor || (pick.ctor->owning_class == dst->class_def
+                       && pick.ctor->implicitly_declared)) {
+        return own_class_prvalue(std::move(arg_irs[0]), dst, arg_ast);
+    }
+    return placeholder(src, "conversion to a derived class: no "
+                            "constructor of the target takes its result");
 }
 
 }  // namespace detail

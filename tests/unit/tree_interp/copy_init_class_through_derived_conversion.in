@@ -1,0 +1,34 @@
+// Copy-initialisation of a class T from a class S whose conversion
+// function yields a class DERIVED from T ([over.match.copy]/1.2): the
+// function runs, and its result DIRECT-initialises T
+// ([dcl.init.general]/16.6.3) — a second overload resolution over T's
+// constructors, where an explicit constructor template deducing the
+// derived class beats T's copy constructor (identity against the
+// derived-to-base Conversion).
+struct T { int k = 0; T() = default; T(const T& o) : k(o.k + 100) {} template <class R> explicit T(const R&) : k(R::tag) {} };
+struct D : T { static constexpr int tag = 7; D() { k = 5; } };
+struct O1 { static constexpr int tag = 3; operator D() const { return D(); } };
+struct PB { static constexpr int tag = 11; operator D() const { return D(); } };
+struct P : PB { static constexpr int tag = 12; };
+struct OR { static constexpr int tag = 4; D d; operator D&() { return d; } };
+// no template: T's copy constructor copies the T subobject of the result
+struct C { int k = 0; C() = default; C(const C& o) : k(o.k + 100) {} };
+struct DC : C { DC() { k = 5; } };
+struct OC { operator DC() const { return DC(); } };
+// trivial copy, T not the first base: the T subobject is sliced out
+struct A0 { int a = 1; };
+struct M { int k = 0; };
+struct DM : A0, M { DM() { k = 6; } };
+struct OM { operator DM() const { return DM(); } };
+// an exact `operator T()` outranks the derived one
+struct OX { operator D() const { return D(); } operator T() const { T t; t.k = 9; return t; } };
+int main() {
+  { O1 o1; T a = o1; if (a.k != 7) return 50; }
+  { P p; T b = p; if (b.k != 7) return 51; }
+  { OR r; T c = r; if (c.k != 7) return 52; }
+  { OC oc; C c = oc; if (c.k != 105) return 53; }
+  { OM om; M m = om; if (m.k != 6) return 54; }
+  { OX ox; T x = ox; if (x.k != 9) return 55; }
+  { O1 o1; T d(o1); if (d.k != 3) return 56; }   // direct-init: the template on the source
+  return 42;
+}

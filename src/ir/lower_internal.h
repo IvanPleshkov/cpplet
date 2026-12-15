@@ -2952,6 +2952,36 @@ private:
     Function* try_instantiate_conversion_template(Class* cls, TypePtr dst,
                                                   const Node& loc_src,
                                                   const Node* dst_bt = nullptr);
+    // The same for a CLASS destination `dst` ([over.match.copy]/1.2:
+    // `T b = o;` through `template<class X> operator X()`), asked of
+    // `cls` and then of its bases, nearest class first ([class.conv.fct]
+    // /5 — a base's template is found too). Null when no template
+    // deduces `dst` (or `dst` is a class this cannot name, see
+    // `try_instantiate_conversion_template`).
+    Function* instantiate_class_conversion_template(Class* cls, TypePtr dst,
+                                                    const Node& loc_src) {
+        std::vector<Class*> tier{cls};
+        std::vector<Class*> visited{cls};
+        for (int guard = 0; !tier.empty() && guard < 16; ++guard) {
+            std::vector<Class*> next;
+            for (Class* c : tier) {
+                if (Function* f =
+                        try_instantiate_conversion_template(c, dst, loc_src)) {
+                    return f;
+                }
+                for (Class* b : c->bases) {
+                    if (!b || std::find(visited.begin(), visited.end(), b)
+                                  != visited.end()) {
+                        continue;
+                    }
+                    visited.push_back(b);
+                    next.push_back(b);
+                }
+            }
+            tier = std::move(next);
+        }
+        return nullptr;
+    }
     // #2124 r3 — the declared destination TYPE of a conversion, as the
     // BuiltinType node it denotes: `n` is a type node, or a VarDecl /
     // ParamDecl (its type child); cv (`QualifiedType`), a reference
@@ -6399,6 +6429,23 @@ private:
         return call;
     }
 
+    // [dcl.init.general]/16.6.3 — the object of class `dst` initialised
+    // from the result of `src_cls`'s conversion function `fn`, which
+    // yields a class DERIVED from `dst` (or a reference to one): the call
+    // on `expr`, then a direct-initialisation of `dst` from that result
+    // through `select_init_ctor`, which ranks `dst`'s copy / move
+    // constructors against its constructor templates (`template<class
+    // R> explicit T(const R&)` deduces R = the derived class and wins).
+    // The argument's AST, read only for deduction and category, is the
+    // synthesised `static_cast<RET>(operand)`, RET the function's
+    // declared return type. A trivial copy / move is the slice of the
+    // derived result (`own_class_prvalue`'s derived arm); anything else
+    // unbuildable is a loud Placeholder, never the source object.
+    IrNodePtr init_class_from_derived_conversion(IrNodePtr expr,
+                                                 Class* src_cls,
+                                                 Function* fn, TypePtr dst,
+                                                 const Node& src,
+                                                 const Node& operand);
     IrNodePtr apply_user_conversion(IrNodePtr expr, TypePtr dst,
                                     const Node& src,
                                     ConvInit init_ctx = ConvInit::Copy,
@@ -6720,6 +6767,61 @@ private:
                 if (!viable_on_object(m, src_const)) continue;
                 if (!ref_viable(m)) continue;
                 yielding.push_back(m);
+            }
+            // A conversion function TEMPLATE yielding `dst` is a
+            // candidate too ([over.match.copy]/1.2, [temp.deduct.conv]:
+            // `template<class X> operator X()` deduces X = `dst`), asked
+            // only when no non-template function yields it.
+            if (yielding.empty()
+                && callable_select::class_declares_conversion_template(
+                       cls, 0, /*class_yielding_only=*/true)) {
+                Function* spec =
+                    instantiate_class_conversion_template(cls, dst, src);
+                if (spec && is_conversion_op(spec)
+                    && (allow_explicit || !spec->is_explicit)
+                    && returns_class_or_ref_to(spec->return_type, dst_cls)
+                    && viable_on_object(spec, src_const) && ref_viable(spec)) {
+                    yielding.push_back(spec);
+                }
+            }
+            // A conversion function yielding a class DERIVED from
+            // `dst` (or a reference to one) is a candidate too
+            // ([over.match.copy]/1.2: "yield type T or a derived class
+            // thereof"), ranked below one yielding `dst` itself (its
+            // second standard conversion is the derived-to-base
+            // Conversion, [over.best.ics]/6), so asked only when none
+            // does. Its result then DIRECT-initialises the object
+            // ([dcl.init.general]/16.6.3), a second overload resolution
+            // over `dst`'s constructors — `init_class_from_derived_
+            // conversion`.
+            if (yielding.empty() && current_fn_ && operand) {
+                std::vector<Function*> derived;
+                for (Function* m :
+                     callable_select::conversion_functions_in_hierarchy(cls)) {
+                    if (!m || !is_conversion_op(m) || !m->ret_type_ast) continue;
+                    if (!allow_explicit && m->is_explicit) continue;
+                    TypePtr rt = m->return_type;
+                    if (rt && rt->kind == TypeKind::Reference) rt = rt->pointee;
+                    if (!rt || rt->kind != TypeKind::Struct || !rt->class_def
+                        || rt->class_def == dst_cls) {
+                        continue;
+                    }
+                    std::vector<std::size_t> bp;
+                    bool amb = false;
+                    if (!path_to_subobject(rt->class_def, dst_cls, bp, amb)
+                        || amb) {
+                        continue;
+                    }
+                    if (!viable_on_object(m, src_const) || !ref_viable(m)) {
+                        continue;
+                    }
+                    derived.push_back(m);
+                }
+                if (Function* dfn = pick_by_implicit_object(derived, src_const)) {
+                    if (selected_conversion) *selected_conversion = dfn;
+                    return init_class_from_derived_conversion(
+                        std::move(expr), cls, dfn, dst, src, *operand);
+                }
             }
             op_fn = pick_by_implicit_object(yielding, src_const);
         } else if (dst->kind == TypeKind::Reference && dst->pointee

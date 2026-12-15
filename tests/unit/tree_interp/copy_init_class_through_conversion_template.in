@@ -1,0 +1,21 @@
+// Copy-initialisation of a class T from a class whose conversion function
+// TEMPLATE deduces X = T ([over.match.copy]/1.2, [temp.deduct.conv]):
+// the specialisation `operator T()` is the candidate, and an explicit
+// constructor template of T is none ([over.match.copy]/1.1).
+struct T { int k = 0; T() = default; template <class R> explicit T(const R&) : k(-1) {} };
+struct U { int k = 0; };
+struct O2 { int z = 6; template <class X> operator X() const { X x; x.k = z; return x; } };
+struct PB { template <class X> operator X() const { X x; x.k = 7; return x; } };
+struct P : PB {};
+int take(T t) { return t.k; }
+T ret(const O2& o) { return o; }
+int main() {
+  O2 o2;
+  { T b = o2; if (b.k != 6) return 50; }
+  { P p; T b = p; if (b.k != 7) return 51; }      // the template of a base
+  { U u = o2; if (u.k != 6) return 52; }           // no constructor template at all
+  { if (take(o2) != 6) return 53; }
+  { if (ret(o2).k != 6) return 54; }
+  { T b(o2); if (b.k != -1) return 55; }           // direct-init: the explicit template
+  return 42;
+}
