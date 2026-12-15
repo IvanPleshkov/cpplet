@@ -7137,6 +7137,12 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // #1703 — an init-capture's initializer (`[v = e]`, `[&r = e]`):
         // the field's type is deduced from it, never looked up by name.
         const Node* init = nullptr;
+        // #3135 — one element of the pack init-capture (`[...ws = args]`
+        // / `[...ws{args}]`): its field is `ws_<i>`, reached from the
+        // body through the pack substitution, never by its source name.
+        // Every OTHER capture beside it (`[k, ...ws{args}]`) keeps its
+        // own name and the by-name body retarget.
+        bool from_pack_init = false;
     };
     std::vector<CapEntry> entries;
     // Pack-init capture (`[args = vs...]`) shape detector — first
@@ -7186,6 +7192,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
                 entries.push_back({nm->text,
                             const_cast<Declaration*>(nm->resolved_decl),
                             cap->is_pack});
+                entries.back().from_pack_init = start == 1;
             }
             continue;
         }
@@ -7317,6 +7324,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // One VarDecl field per capture entry, named identically. Type
     // slot is a deep-copy of the source param's declared type.
     std::unordered_map<std::string_view, Declaration*> field_map;
+    // #3135 — the pack init-capture's `ws_<i>` fields, in capture order.
+    std::vector<std::pair<std::string_view, Declaration*>> pack_init_fields;
     // Look up each capture name in the enclosing function's
     // ParamList — the source-of-truth for the type and a stable
     // Declaration to add to `source_params` for the body retarget.
@@ -7705,7 +7714,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             // finds the parameter `f`; so does one beside a pack
             // init-capture, whose field naming below owns every slot.
             NodePtr t;
-            if (pack_init_field_name.empty()) {
+            if (!e.from_pack_init) {
                 t = infer_type(*e.init, st, class_scope->lambda_enclosing);
             }
             if (t && t->kind == NodeKind::ReferenceType && !t->children.empty()) {
@@ -7791,10 +7800,10 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // side for the body-substitution step below.
         std::string field_name_storage;
         std::string_view field_name = e.name;
-        if (!pack_init_field_name.empty()) {
+        if (e.from_pack_init) {
             field_name_storage =
                 std::string(pack_init_field_name) + "_"
-                + std::to_string(field_map.size());
+                + std::to_string(pack_init_fields.size());
             field_name = st.intern(field_name_storage);
         }
 
@@ -7815,12 +7824,15 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         Declaration* fd = st.make_declaration(field_name,
                                                  DeclKind::Variable,
                                                  class_scope, vd.get());
-        field_map[field_name] = fd;
-        if (pack_init_field_name.empty()) {
+        if (e.from_pack_init) {
+            // Pack-init elements are reached through the pack
+            // substitution below, in capture order (#3135: the
+            // unordered `field_map` gave the fold its elements in an
+            // arbitrary order).
+            pack_init_fields.emplace_back(field_name, fd);
+        } else {
             // Map source-param-name → field decl for body retarget.
-            // Pack-init doesn't use this — body refs go through the
-            // pack-substitution below.
-            field_map[e.name] = fd;
+            field_map[field_name] = fd;
         }
         body->children.push_back(std::move(vd));
     }
@@ -7847,9 +7859,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // field name (`args...`), so we run a substitute pass instead
     // — passing `args → [args_0, args_1, …]` so the FoldExpr expands
     // into one BinaryOp chain.
-    if (pack_init_field_name.empty()) {
-        retarget_pack_body(*op_body, field_map, source_params);
-    } else {
+    retarget_pack_body(*op_body, field_map, source_params);
+    if (!pack_init_field_name.empty()) {
         // Build pack_mapping for the field-name → [field-NameRef nodes].
         // The substitute machinery walks the FoldExpr and produces a
         // BinaryOp chain over the per-iter substituted pack_side.
@@ -7861,12 +7872,8 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         SubstitutionPackMap pack_map;
         std::vector<NodePtr> nameref_storage;
         std::vector<const Node*> field_refs;
-        nameref_storage.reserve(field_map.size());
-        for (auto& [fn, fd] : field_map) {
-            (void)fd;
-            // Skip the synonym entries we added for non-pack-init
-            // paths. For pack-init only `args_N`-style synth names
-            // are real fields.
+        nameref_storage.reserve(pack_init_fields.size());
+        for (auto& [fn, fd] : pack_init_fields) {
             // Generate a NameRef pinned at the field's Declaration so
             // the lower-pass class-field path emits `this->args_N`.
             auto nr = std::make_unique<Node>();

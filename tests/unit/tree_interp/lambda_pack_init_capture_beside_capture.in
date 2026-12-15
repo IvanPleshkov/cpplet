@@ -1,0 +1,43 @@
+// #3135 — a pack init-capture beside another capture
+// ([expr.prim.lambda.capture]/1: `... identifier initializer`): each
+// element of the pack gets its own field, and the other capture keeps
+// its own. The per-instance closure used to name EVERY field after the
+// pack (`ws_0, ws_1, ws_2` for `[k, ...ws{args}]`), so `k` had no field
+// and the closure's `operator()` no type; the fold also met the
+// elements in hash order. (A by-reference `[&...rs = args]` does not
+// parse yet: run/local/3135_ref.cpp.)
+
+template <class... A> int braced(A... args) {
+    int k = 40;
+    auto l = [k, ...ws{args}] { return k + (ws + ...); };
+    return l();
+}
+
+template <class... A> int assigned(A... args) {
+    int k = 40;
+    auto l = [k, ...ws = args] { return k + (ws + ...); };
+    return l();
+}
+
+template <class... A> int pack_first(A... args) {
+    int k = 2;
+    return [...ws = args, k] { return (ws - ...) * k; }();
+}
+
+template <class... A> int ordered(A... args) {
+    int m = 1;
+    return [m, ...ws{args}] { return m * (ws - ...); }();   // right fold
+}
+
+template <class... A> int alone(A... args) {
+    return [...ws{args}] { return (ws - ...); }();
+}
+
+int main() {
+    if (braced(1, 1) != 42) return 50;
+    if (assigned(1, 1) != 42) return 51;
+    if (pack_first(10, 3, 1) != 16) return 52;        // (10 - (3 - 1)) * 2
+    if (ordered(10, 3, 2, 1) != 8) return 54;   // 10 - (3 - (2 - 1))
+    if (alone(10, 3, 2, 1) != 8) return 55;
+    return 42;
+}
