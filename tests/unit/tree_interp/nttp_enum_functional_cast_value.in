@@ -1,0 +1,38 @@
+// A functional cast to an enumeration as a non-type template argument is
+// the enumerator of that value.
+enum class E { a, b, c };
+enum U { u0, u1, u2 };
+enum class C : unsigned char { x = 200 };
+namespace n { enum class F : long { p = -3, q = 7 }; }
+template<E e> struct ebox { static int n; };
+template<E e> int ebox<e>::n = 0;
+template<U u> struct ubox {};
+template<C c> struct cbox {};
+template<n::F f> struct fbox {};
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<E e> struct pick { static constexpr int v = 0; };
+template<> struct pick<E::b> { static constexpr int v = 1; };
+template<> struct pick<E::c> { static constexpr int v = 2; };
+
+int main() {
+  if (!same<ebox<E::b>, ebox<E(1)>>::value) return 50;
+  if (same<ebox<E::b>, ebox<E(2)>>::value) return 51;
+  if (!__is_same(ebox<E::c>, ebox<E(2)>)) return 52;
+  if (pick<E(1)>::v != 1) return 53;
+  if (pick<E(2)>::v != 2) return 54;
+  if (pick<E(0)>::v != 0) return 55;
+  if (!same<ubox<u1>, ubox<U(1)>>::value) return 56;
+  if (same<ubox<u2>, ubox<U(1)>>::value) return 57;
+  if (!same<cbox<C::x>, cbox<C(200)>>::value) return 58;
+  if (!same<cbox<C::x>, cbox<C(456)>>::value) return 59;
+  if (!same<fbox<n::F::p>, fbox<n::F(-3)>>::value) return 60;
+  if (same<fbox<n::F::q>, fbox<n::F(-3)>>::value) return 61;
+  if (!same<ebox<(E)1>, ebox<E(1)>>::value) return 62;
+  if (!same<ebox<static_cast<E>(2)>, ebox<E(2)>>::value) return 63;
+  E e = E(1);
+  if (e != E::b) return 64;
+  ebox<E(1)>::n = 5;
+  if (ebox<E::b>::n != 5 || ebox<E::a>::n != 0) return 65;
+  return 42;
+}

@@ -1596,6 +1596,23 @@ FoldedValue eval(const Node& expr, int depth, const EvalCtx& ctx) {
             }
             const Node* callee = expr.children[0].get();
             const Node& args = *expr.children[1];
+            // Wave d13 residue — the functional cast `E(1)` to an
+            // ENUMERATION is `(E)1` ([expr.type.conv]/2), so it answers
+            // the VALUE question as the cast leg does (`EnumLeg::Any`
+            // only — the key leg keeps it as written, like `(E)1`):
+            // `ebox<E(1)>` is `ebox<E::b>`.
+            if (ctx.leg == EnumLeg::Any && args.kind == NodeKind::ArgList
+                && args.children.size() == 1 && args.children[0]
+                && args.children[0]->kind != NodeKind::PackExpansion) {
+                if (const Node* ed = enum_decl_of_type(callee)) {
+                    NodePtr storage;
+                    if (const Node* ut = enum_underlying_type(*ed, storage, ti)) {
+                        return cast_to_builtin(
+                            ti, ut, eval(*args.children[0], depth, ctx));
+                    }
+                    return {};
+                }
+            }
             if (!nttp_param_builtin(*callee)) {
                 // A pinned constexpr function whose entire body is one
                 // return expression needs no statement interpreter.
