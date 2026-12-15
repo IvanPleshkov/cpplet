@@ -1,0 +1,51 @@
+// #3153: [dcl.spec.auto.general]/11 — once a return statement has been
+// seen, the deduced return type may be used in the rest of the
+// function, including in a recursive call.
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+
+auto fact(int n) { if (n <= 1) return 1L; return n * fact(n - 1); }
+auto sum(int n) { if (n <= 0) return 0; return n + sum(n - 1); }
+// base case in a nested block, recursion in a nested else
+auto fib(unsigned n) {
+    if (n < 2) { return n; } else { return fib(n - 1) + fib(n - 2); }
+}
+// several recursive returns after the base case
+auto collatz(long n) {
+    if (n == 1) return 0L;
+    if (n % 2 == 0) return 1 + collatz(n / 2);
+    return 1 + collatz(3 * n + 1);
+}
+// mutual recursion through an auto lambda is out of scope; a member
+struct S {
+    int k = 3;
+    auto pw(int e) const { if (e == 0) return 1.0; return k * pw(e - 1); }
+};
+// a template
+template<class T> auto tsum(T n) { if (n <= 0) return T(0); return n + tsum(n - 1); }
+// decltype(auto) with a recursive tail
+decltype(auto) dcount(int n) { if (n <= 0) return 0; return dcount(n - 1) + 1; }
+// non-recursive controls: top-level reference still deduces
+auto plain(int n) { if (n > 0) return 1L; return 2L; }
+auto top_only(int n) { return n + 1u; }
+
+int main() {
+    if (fact(4) != 24) return 50;
+    if (sum(3) != 6) return 51;
+    if (!same<decltype(fact(3)), long>::v) return 52;
+    if (!same<decltype(sum(3)), int>::v) return 53;
+    if (fib(10) != 55) return 54;
+    if (!same<decltype(fib(1)), unsigned>::v) return 55;
+    if (collatz(6) != 8) return 56;
+    if (!same<decltype(collatz(6)), long>::v) return 57;
+    S s;
+    if (s.pw(3) != 27.0) return 58;
+    if (!same<decltype(s.pw(1)), double>::v) return 59;
+    if (tsum(4L) != 10L) return 60;
+    if (!same<decltype(tsum(4L)), long>::v) return 61;
+    if (dcount(5) != 5) return 62;
+    if (!same<decltype(dcount(1)), int>::v) return 63;
+    if (plain(1) != 1L || !same<decltype(plain(1)), long>::v) return 64;
+    if (!same<decltype(top_only(1)), unsigned>::v) return 65;
+    return 42;
+}

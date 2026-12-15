@@ -1778,6 +1778,31 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     if (top_level_count == 0 && scan.undecidable) return nullptr;
     NodePtr inferred =
         infer_type(*returns[ref].expr, st, returns[ref].scope, reg);
+    // #3153 — [dcl.spec.auto.general]/11: once a non-discarded `return`
+    // has been seen, the type it deduces may be used in the REST of the
+    // function, a recursive call included. `auto fact(int n) { if (n <=
+    // 1) return 1L; return n * fact(n - 1); }`: the top-level reference
+    // above is the recursive return, which infers through fact's own
+    // still-`auto` slot and can never deduce, so the slot stayed `auto`
+    // in every round. When it does not infer to a concrete type, the
+    // FIRST return in source order (the walk's pre-order) becomes the
+    // reference — the one /11 names; every other return is then checked
+    // with the slot tentatively stamped (`recursive_ref`, below the
+    // decay). The consistency loop enters the same mode when the
+    // reference already is the first return and a later one cannot be
+    // typed yet. An undecided `if constexpr` may hide an earlier
+    // return, so it keeps the old answer.
+    bool recursive_ref = false;
+    if (ref != 0 && !scan.undecidable
+        && (!inferred || contains_auto_anchor(*inferred))) {
+        NodePtr first =
+            infer_type(*returns[0].expr, st, returns[0].scope, reg);
+        if (first && !contains_auto_anchor(*first)) {
+            ref = 0;
+            inferred = std::move(first);
+            recursive_ref = true;
+        }
+    }
     if (!inferred) return nullptr;
     // The deduced slot lives OUTSIDE the body — reduce every spelling
     // that only the body can see (see `reduce_body_local_aliases`).
@@ -1822,10 +1847,20 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
     // no consumer, and `infer_type` is not free of consequences (it
     // reaches lookup and can materialise an instance).
     for (std::size_t i = 0; i < returns.size(); ++i) {
+        if (recursive_ref) break;   // checked under the stamp, below
         if (i == ref) continue;
         if (!returns[i].top_level && top_level_count != 0) continue;
         NodePtr other =
             infer_type(*returns[i].expr, st, returns[i].scope, reg);
+        // #3153 — the reference is the first return in source order and
+        // this later one cannot be typed without the slot (`return
+        // fib(n - 1) + fib(n - 2);` after `return n;`): check it, and
+        // every other return, under the stamp below.
+        if (ref == 0 && !scan.undecidable
+            && (!other || contains_auto_anchor(*other))) {
+            recursive_ref = true;
+            break;
+        }
         if (!other) return nullptr;
         // Same reduction before the comparison, or a second return
         // spelled through the SAME body-local alias reads as a
@@ -1837,6 +1872,10 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
         reduce_inferred_alias_ids(other, st);
         if (!same_deduced_type(*inferred, *other, st.target_info())) return nullptr;
     }
+    // #3153 — the reference's type as the other returns must match it,
+    // kept before the decay below (the comparison above reads the same).
+    const NodePtr recursive_ref_type =
+        recursive_ref ? deep_copy(*inferred) : nullptr;
     // Same decay rule as for var-decl auto.
     if (is_decltype_auto(type)) {
         // `decltype(auto) f() { return (g); }` deduces `int&` — the
@@ -1889,9 +1928,41 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
             check_placeholder_constraint(type, *inferred, lref.get(), fd,
                                          what, st, outer_scope);
     }
-    if (is_auto_builtin(type) || is_decltype_auto(type)) return inferred;
-    splice_auto_anchor(type, std::move(inferred));
-    return type_copy;
+    NodePtr result;
+    if (is_auto_builtin(type) || is_decltype_auto(type)) {
+        result = std::move(inferred);
+    } else {
+        splice_auto_anchor(type, std::move(inferred));
+        result = std::move(type_copy);
+    }
+    // #3153 — every other return, recursive calls included, must infer
+    // to the reference's type with the slot stamped as deduced, which is
+    // what /11 lets the rest of the function read. Stamped by swapping
+    // the deduced node itself into the declaration (and back): a return
+    // that still cannot infer (a call to another undeduced function) or
+    // that disagrees ([dcl.spec.auto.general]/9) leaves the slot `auto`.
+    if (recursive_ref && result) {
+        Node& owner = const_cast<Node&>(fd);
+        NodePtr written = std::move(owner.children[0]);
+        owner.children[0] = std::move(result);
+        bool agree = true;
+        for (std::size_t i = 1; agree && i < returns.size(); ++i) {
+            NodePtr other =
+                infer_type(*returns[i].expr, st, returns[i].scope, reg);
+            agree = other
+                && reduce_or_keep(other, body_aliases, body_types, st,
+                                  returns[i].scope);
+            if (agree) {
+                reduce_inferred_alias_ids(other, st);
+                agree = same_deduced_type(*recursive_ref_type, *other,
+                                          st.target_info());
+            }
+        }
+        result = std::move(owner.children[0]);
+        owner.children[0] = std::move(written);
+        if (!agree) return nullptr;
+    }
+    return result;
 }
 
 bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
