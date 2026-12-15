@@ -1,0 +1,57 @@
+// #3088 review — an init-capture whose initializer names a member of a
+// `const` object is deduced from a `const` lvalue: a by-copy capture of a
+// non-mutable lambda is a member of the closure read through the const
+// implicit object of its `operator()` ([expr.prim.lambda.closure]/6), so
+// `[a = e] { [&b = a] … }` binds `const int&`; so does `[&b = m]` in a
+// `const` member function ([class.this]/1, [expr.ref]/6.2). A `mutable`
+// lambda, a non-const member function, a `mutable` data member, a
+// reference member and a by-reference outer capture keep `int&`; a
+// by-copy `[b = a]` is an `int` (auto drops the const) whose own
+// non-mutable lambda reads it as const again.
+
+int g(int&) { return 1; }
+int g(const int&) { return 2; }
+
+struct C {
+    int v;
+    int get() { return 1; }
+    int get() const { return 2; }
+};
+
+struct S {
+    int m;
+    mutable int mm;
+    int& r;
+    int run() const { return [&b = m] { return g(b); }(); }
+    int run_nonconst() { return [&b = m] { return g(b); }(); }
+    int run_mutable_member() const { return [&b = mm] { return g(b); }(); }
+    int run_ref_member() const { return [&b = r] { return g(b); }(); }
+};
+
+int main() {
+    int e = 41;
+    if ([a = e] { return [&b = a] { return g(b); }(); }() != 2) return 50;
+    if ([a = e]() mutable { return [&b = a] { return g(b); }(); }() != 1) return 51;
+    if ([a = e] { return [b = a] { return g(b); }(); }() != 2) return 52;
+    if ([a = e] { return [b = a]() mutable { return g(b); }(); }() != 1) return 53;
+    if ([&ra = e] { return [&b = ra] { return g(b); }(); }() != 1) return 54;
+
+    // a class-type capture: the const overload of a member function
+    if ([c = C{5}] { return [&r = c] { return r.get(); }(); }() != 2) return 55;
+    if ([c = C{5}]() mutable { return [&r = c] { return r.get(); }(); }() != 1) return 56;
+
+    // through a mutable outer lambda the reference still writes the copy
+    if ([a = e]() mutable { [&b = a] { b = 7; }(); return a; }() != 7 || e != 41)
+        return 57;
+
+    int k = 3;
+    S s{1, 2, k};
+    if (s.run() != 2) return 58;
+    if (s.run_nonconst() != 1) return 59;
+    if (s.run_mutable_member() != 1) return 60;
+    if (s.run_ref_member() != 1) return 61;
+
+    const int c = 41;
+    if ([&b = c] { return g(b); }() != 2) return 62;
+    return 42;
+}

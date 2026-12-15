@@ -1,0 +1,39 @@
+// #3088 — an init-capture declares a variable in its lambda's scope
+// ([expr.prim.lambda.capture]/6), so a nested lambda's init-capture may
+// name it: `[a = e] { return [b = a] { … }(); }` deduces `b` from `a`'s
+// type. The inner closure's field used to stay `auto` (untyped). The
+// same shape inside a function template is still open (#1344).
+
+struct S { int v; };
+
+int main() {
+    int e = 41;
+    auto n = [a = e] { return [b = a] { return b + 1; }(); };
+    if (n() != 42) return 50;
+
+    // three levels
+    if ([a = e] { return [b = a] { return [c = b] { return c + 1; }(); }(); }() != 42)
+        return 51;
+
+    // the deduced type follows the outer init-capture's: double, a class
+    if ([a = 1.25] { return [b = a] { return b * 2; }(); }() != 2.5) return 52;
+    if ([s = S{20}] { return [t = s] { return t.v + 1; }(); }() != 21) return 53;
+
+    // a by-reference outer init-capture: the inner one copies the referent
+    int k = 5;
+    auto r = [&ref = k] { return [b = ref] { return b; }(); };
+    k = 9;
+    if (r() != 9) return 54;
+
+    // the inner init-capture takes a reference to the outer one's member
+    auto m = [a = e]() mutable { auto g = [&b = a] { b = 7; }; g(); return a; };
+    if (m() != 7 || e != 41) return 55;
+
+    // neighbours that worked before: a plain capture of the init-capture,
+    // [&], and an init-capture over an ordinary capture
+    if ([a = e] { return [a] { return a + 1; }(); }() != 42) return 56;
+    if ([a = e] { return [&] { return a + 1; }(); }() != 42) return 57;
+    if ([e] { return [b = e] { return b + 1; }(); }() != 42) return 58;
+
+    return 42;
+}
