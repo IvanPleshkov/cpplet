@@ -62,6 +62,13 @@ public:
             for (std::size_t j = i; j-- > 0; ) {
                 const Node* prev = p.children[j].get();
                 if (!prev) continue;
+                // #3118 — past decl-specifiers that continue the
+                // specifier's decl-specifier-seq (`} const l1 = L1;`):
+                // no expression statement follows a `const` / `static`.
+                if (is_declarator_specifier_kw(prev)
+                    || is_kw(prev, KeywordId::Typedef)) {
+                    continue;
+                }
                 if (prev->kind == NodeKind::ClassBody) return {};
                 // Same defer for an ENUM body (#584): its body is a
                 // plain Block, so require the enum head to its left —

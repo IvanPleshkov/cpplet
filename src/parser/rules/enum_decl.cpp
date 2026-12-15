@@ -347,8 +347,25 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
             packed = packed || tail_packed;
         }
     }
+    // #3118 — the decl-specifier-seq goes on after the enum-specifier
+    // ([dcl.spec]/1), as after a class-specifier (#1858, class_decl.cpp):
+    // `enum E { A } const e1 = A;`, `enum class F { X } static f = F::X;`.
+    // Step over that run; the declarator form below moves it behind the
+    // type name with the leading run, so the rest reads `const E e1 = A;`.
+    std::vector<std::size_t> post_specs;
+    {
+        std::size_t t = term_idx;
+        if (t < p.children.size() && !p.children[t]) t = next_alive(t);
+        while (is_declarator_specifier_kw(peek(p, t))
+               || is_kw(peek(p, t), KeywordId::Typedef)) {
+            post_specs.push_back(t);
+            t = next_alive(t);
+        }
+        if (!post_specs.empty()) term_idx = t;
+    }
     const Node* term = peek(p, term_idx);
-    const bool plain_definition = is_punct(term, PunctuatorId::Semicolon);
+    const bool plain_definition = is_punct(term, PunctuatorId::Semicolon)
+        && post_specs.empty();
     // #584 — enum-specifier with a declarator: fold the specifier only
     // and hand the type name back as `trailing` (see the file header).
     const bool declarator_form =
@@ -435,6 +452,11 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         };
         put(std::move(semi));
         for (auto& l : lead) put(std::move(l));
+        // #3118 — the specifiers after the body stay where they are,
+        // so the type name goes after them: `static F f1 = …;`.
+        if (!post_specs.empty()) {
+            pos = post_specs.back() + 1 + (pos - (cur + 1));
+        }
         put(std::move(tn));
         if (head_name) {
             p.children.insert(p.children.begin()
@@ -547,7 +569,15 @@ std::optional<Match> try_match_impl(Node& p, std::size_t i,
         auto tn = fresh(NodeKind::NameRef, *body, *body);
         tn->text = enum_name;
         std::vector<NodePtr> lead = take_leading_declarator_specifiers(p, i);
-        return Match{std::move(rep), cur + 1 - i, std::move(tn),
+        // #3118 — the specifiers after the body follow the leading ones;
+        // their slots lie inside the consumed window, so the commit
+        // tombstones them and only the nodes move here.
+        const std::size_t spec_end =
+            post_specs.empty() ? cur : post_specs.back();
+        for (std::size_t idx : post_specs) {
+            lead.push_back(std::move(p.children[idx]));
+        }
+        return Match{std::move(rep), spec_end + 1 - i, std::move(tn),
                      std::move(lead)};
     }
     return Match{std::move(rep), term_idx + 1 - i, nullptr, {}};

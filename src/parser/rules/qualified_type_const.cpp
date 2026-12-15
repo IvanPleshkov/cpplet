@@ -85,8 +85,40 @@ public:
             // the declarator name and the declaration was dropped (the
             // shapes the before-compose split cannot read — a base
             // clause — reach class-decl only after this pass).
-            if (left && left->kind == NodeKind::ClassBody) {
+            // #3118 — past any other decl-specifier keyword too: in
+            // `struct E : B { … } static const es{…};` the `static`
+            // continues the same decl-specifier-seq.
+            long sk = lk;
+            while (is_declarator_specifier_kw(peek(p, i, sk))
+                   || is_kw(peek(p, i, sk), KeywordId::Typedef)) {
+                --sk;
+            }
+            const Node* spec_left = peek(p, i, sk);
+            if (spec_left && spec_left->kind == NodeKind::ClassBody) {
                 return {};
+            }
+            // #3118 — and after an enum-specifier, whose body is a
+            // `Block`: `enum E { A } const e1 = A;`. Only a Block that
+            // an `enum` head opens — after a compound statement
+            // (`if (c) { } const int x = 1;`) a cv-qualifier starts the
+            // next declaration's decl-specifier-seq.
+            if (spec_left && spec_left->kind == NodeKind::Block) {
+                for (long k = sk - 1;; --k) {
+                    const Node* h = peek(p, i, k);
+                    if (!h) break;
+                    if (is_kw(h, KeywordId::Enum)) return {};
+                    if (h->kind == NodeKind::NameRef
+                        || h->kind == NodeKind::QualifiedName
+                        || h->kind == NodeKind::TemplateId
+                        || h->kind == NodeKind::BuiltinType
+                        || is_kw(h, KeywordId::Class)
+                        || is_kw(h, KeywordId::Struct)
+                        || is_punct(h, PunctuatorId::Colon)
+                        || is_punct(h, PunctuatorId::ScopeResolution)) {
+                        continue;
+                    }
+                    break;
+                }
             }
             // Same guard, one fold earlier: a template-id head that
             // hasn't composed yet presents a bare `>` on the left, not

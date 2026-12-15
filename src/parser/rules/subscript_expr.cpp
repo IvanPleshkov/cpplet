@@ -73,6 +73,10 @@ public:
         // class-decl in the main fixpoint, which ranks below us. Same
         // defer as expr-stmt's for the `s ;` of `struct {…} s;`.
         if (left_of_sub && left_of_sub->kind == NodeKind::ClassBody) return {};
+        // #3118 — nor after a decl-specifier keyword: no expression
+        // follows `const` / `static` / …, so `} const fa[2] = …;` after
+        // a class or enum body is an array declarator.
+        if (is_declarator_specifier_kw(left_of_sub)) return {};
         // #763 — an UNFOLDED `.` / `->` immediately left means our
         // callee is the right-hand side of an in-flight member access:
         // `h.back()->kid[0]` is `(h.back()->kid)[0]`, so member-access
