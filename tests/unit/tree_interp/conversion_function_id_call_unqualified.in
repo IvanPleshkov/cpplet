@@ -1,0 +1,57 @@
+// #3059 — an unqualified conversion-function-id names the member
+// conversion function, so inside a member function `operator bool()`
+// is the call `(*this).operator bool()` ([class.conv.fct]/1,
+// [expr.prim.id.unqual]/1, [class.mfct.non.static]/2). Before the fix
+// the initializer form dropped its declaration and the `return` form
+// stayed raw tokens that trapped. The members declared after a `;`, at
+// the head of a class body, after an access specifier and as a
+// template must stay conversion functions.
+template<class T> struct W { T v; };
+struct S {
+    operator int() const { return v * 2; }
+    int v;
+    explicit operator bool() const { return v != 0; }
+public:
+    operator W<int>() const { return W<int>{v + 1}; }
+    operator const char*() const { return "xyz"; }
+    template<class T> operator T*() const { return nullptr; }
+    int f() const { return operator bool() ? 42 : 50; }
+    int g() const { bool b = operator bool(); return b ? 42 : 51; }
+    int h() const {
+        if (!operator bool()) return 52;
+        int x = operator int() + 1;
+        if (x != 3) return 53;
+        bool c = v > 0 && operator bool();
+        if (!c) return 54;
+        int y = c ? 0 : operator int();
+        int z = !c ? 0 : operator int();
+        if (y != 0 || z != 2) return 55;
+        W<int> w = operator W<int>();
+        if (w.v != 2) return 56;
+        const char* p = operator const char*();
+        if (p[1] != 'y') return 57;
+        auto l = [this] { return operator int(); };
+        if (l() != 2) return 58;
+        int arr[3] = {7, 8, 9};
+        if (arr[operator int()] != 9) return 59;
+        return 42;
+    }
+};
+struct L {
+    int n;
+    operator int() const { return n; }
+};
+int main() {
+    S s{1};
+    if (s.f() != 42) return 60;
+    if (s.g() != 42) return 61;
+    if (s.h() != 42) return 62;
+    S s0{0};
+    if (s0.f() != 50) return 63;
+    int i = s;
+    if (i != 2) return 64;
+    L l{7};
+    int j = l;
+    if (j != 7) return 65;
+    return 42;
+}

@@ -95,6 +95,30 @@ bool spellable_conversion_target(const Node& t) {
 // The resulting OperatorName plays the role of a function-name slot
 // in func-decl / func-def: it satisfies the "name" position via the
 // same is_name_for_decl helper they use.
+// #3059 — the left pin of a call by an unqualified conversion-function-
+// id. No return type precedes a conversion DECLARATOR, so the statement-
+// head anchors that pin a punctuator operator (`;`, a block's head, the
+// statement before it, `else` / `do`, a header's paren) open a member
+// declaration here (`int v; operator bool() const;`) and do not pin.
+// Operand anchors do: an operator punctuator, `return`, the head of a
+// paren / argument / bracket group, and — at an expression frame only —
+// the ptr-operator, angle and `:` punctuators (`template<class T>
+// operator T()` keeps its `>`).
+bool conversion_call_pin(const Node& p, std::size_t i, const Node* call) {
+    const Node* prev = peek(p, i, -1);
+    if (!prev)
+        return p.kind == NodeKind::ParenGroup || p.kind == NodeKind::ParenExpr
+            || p.kind == NodeKind::ArgList || p.kind == NodeKind::BracketGroup;
+    if (is_kw(prev, KeywordId::Return) || is_kw(prev, KeywordId::CoReturn))
+        return true;
+    if (prev->kind != NodeKind::TokenPunct) return false;
+    if (prev->punct_id == PunctuatorId::Semicolon) return false;
+    if (punct_pins_operator_call(prev->punct_id)) return true;
+    if (p.kind == NodeKind::ClassBody || p.kind == NodeKind::NamespaceBody
+        || p.kind == NodeKind::Root) return false;
+    return expression_frame_call_pin(p, i, call);
+}
+
 // #655 — `explicit_call_pin` (rule_helpers.h) is the LEFT PIN for an
 // explicit call of a free operator function; `paren-expr` shares it for
 // the parenthesised callee `(operator+)(a, b)` (#2659).
@@ -401,6 +425,28 @@ public:
         }
         const std::size_t consumed = raw_span(p, i, alive);
         if (!consumed) return {};
+        // #3059 — an explicit call by the unqualified conversion-
+        // function-id (`bool b = operator bool();`, `return operator
+        // bool() ? 42 : 50;`). A conversion function is always a
+        // non-static member, so in a member function the name means
+        // `(*this).operator bool` ([class.mfct.non.static]/2): build
+        // the `this->operator T` MemberAccess the explicit spelling
+        // folds to, and the call tail composes as it does there.
+        if (!rep->children.empty()) {
+            const Node* call = peek(p, i, alive);
+            if (call && call->kind == NodeKind::ParenGroup
+                && call->children.empty()
+                && conversion_call_pin(p, i, call)) {
+                auto self = fresh(NodeKind::ThisExpr, *kw, *kw);
+                auto name = fresh(NodeKind::NameRef, *rep, *rep);
+                name->children.push_back(std::move(rep));
+                auto access = fresh(NodeKind::MemberAccess, *kw, *name);
+                access->punct_id = PunctuatorId::Arrow;
+                access->children.push_back(std::move(self));
+                access->children.push_back(std::move(name));
+                return {consumed, std::move(access)};
+            }
+        }
         return {consumed, std::move(rep)};
     }
 };
