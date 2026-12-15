@@ -850,8 +850,53 @@ public:
     std::string_view name() const override { return "late-pointer-type"; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!can_compose_late_type(p, peek(p, i))
-            && !left_is_new_type(p, i)) return {};
+            && !left_is_new_type(p, i)
+            && !late_template_id_starts_declaration(p, i)) return {};
         return PointerTypeRule::apply(p, i);
+    }
+
+private:
+    // #2975 — `Fn<S()>* p = &f;`. A template-id whose argument is a
+    // niladic function type spelled with a NAME head (`S()`) only
+    // becomes a TemplateId in the fixpoint (the skeleton's `func-type-
+    // template-arg` declines a name head: `Tmpl<f()>` may be a call), so
+    // the skeleton composer, which folds `Fn<S>* p;` / `Fn<int()>* p;`,
+    // never saw it, and this late twin refuses every expression-capable
+    // head — a TemplateId may be a VARIABLE template (`vt<f()> * k;` is
+    // a product, and lookup alone tells `f()` from `S()`). So the late
+    // twin takes the head only where no expression can stand:
+    //  * at the start of a declaration at namespace or class scope,
+    //    where no expression statement exists at all;
+    //  * at the start of a block statement or of a header's init-
+    //    statement, only when the declarator name is followed by `=`:
+    //    `vt<f()> * k = 5` would assign to the prvalue product, which is
+    //    ill-formed, while `vt<f()> * k;` and `vt<f()> * k, x = 5;` are
+    //    valid expression statements and stay products (the block-scope
+    //    `Fn<S()>* p;` without an initializer is left unfolded).
+    // The composer's own declarator guards still run in
+    // `PointerTypeRule::apply`.
+    static bool late_template_id_starts_declaration(const Node& p,
+                                                    std::size_t i) {
+        const Node* t = peek(p, i);
+        if (!t || t->kind != NodeKind::TemplateId) return false;
+        if (!type_starts_statement(p, i)) return false;
+        if (p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody
+            || p.kind == NodeKind::ClassBody) {
+            return true;
+        }
+        // In a `for` / `if` / `switch` header only the init-statement
+        // declares; the condition and the increment follow a `;` too.
+        if (p.kind == NodeKind::ParenGroup
+            && (!is_statement_header(p) || peek_prev_alive(p, i))) {
+            return false;
+        }
+        if (p.kind != NodeKind::Block && p.kind != NodeKind::ParenGroup) {
+            return false;
+        }
+        const Node* name = peek(p, i, 2);
+        return is_punct(peek(p, i, 1), PunctuatorId::Star)
+            && name && name->kind == NodeKind::NameRef
+            && is_punct(peek(p, i, 3), PunctuatorId::Assign);
     }
 };
 

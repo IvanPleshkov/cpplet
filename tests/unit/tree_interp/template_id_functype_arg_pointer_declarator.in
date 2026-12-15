@@ -1,0 +1,58 @@
+// #2975: `Tmpl<S()>* p` with a niladic function-type argument spelled with
+// a class name is a pointer declarator where no expression can stand — at
+// namespace and class scope, and at block scope when an initializer
+// follows the name. A variable template whose argument is a call, a
+// `sizeof` or a parenthesised expression keeps its product reading.
+template<class F> struct Fn { int v = 7; };
+template<class A, class B> struct Two { int w = 3; };
+struct S { int x; };
+template<int N> constexpr int vt = N;
+template<class F> constexpr int vf = sizeof(F*);
+constexpr int g1() { return 1; }
+constexpr int f() { return 2; }
+constexpr int g(int x) { return x; }
+template<class T> constexpr int h() { return 1; }
+Fn<S()> gf;
+Fn<S()>* gp = &gf;
+Fn<S()>* gq;
+struct H { Fn<S()>* hp; };
+int use(Fn<S()>* q) { return q->v; }
+Fn<S()>* pick(Fn<S()>* q) { return q; }
+int main() {
+    Fn<S()> fo;
+    Fn<S()>* p = &fo;
+    if (p->v != 7) return 50;
+    Fn<S()>* p3 = &fo, *p4 = p;
+    if (p3->v + p4->v != 14) return 51;
+    const Fn<S()>* cp = &fo;
+    if (cp->v != 7) return 52;
+    Two<S(), S()>* tp = nullptr;
+    if (tp) return 53;
+    for (Fn<S()>* it = &fo; it; it = nullptr) p3 = it;
+    H hh{&fo};
+    gq = p;
+    if (gp->v + hh.hp->v + use(p) + pick(p)->v + gq->v != 35) return 54;
+    // Products of a variable template stay expressions.
+    int k = 2;
+    int m = vt<3> * k;
+    int n = k * vt<4>;
+    if (m != 6 || n != 8) return 55;
+    int s = 0;
+    for (int i = 0; i < 2; vt<g1()> * k, ++i) s += 1;
+    if (s != 2) return 56;
+    int x = 0;
+    { vt<f()> * k, x = 5; }
+    if (x != 5) return 57;
+    {
+        vt<f()> * k;
+        vt<(1+1)> * k;
+        vt<g(1)> * k;
+        vt<h<int>()> * k;
+        vt<sizeof(int)> * k;
+        vf<S()> * k;
+        k = 9;
+    }
+    if (k != 9) return 58;
+    if (vt<f()> * k != 18 || vf<S()> * k != 9 * (int)sizeof(void*)) return 59;
+    return 42;
+}
