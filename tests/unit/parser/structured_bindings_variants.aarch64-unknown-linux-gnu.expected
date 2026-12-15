@@ -4787,186 +4787,6 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
-            (NameRef T))
-          (TemplateTypeParam class
-            (NameRef U))
-          (TemplateTemplateParam
-            (TemplateParamList
-              (TemplateTypeParam class))
-            (NameRef TQual))
-          (TemplateTemplateParam
-            (TemplateParamList
-              (TemplateTypeParam class))
-            (NameRef UQual)))
-        (ClassDecl struct
-          (NameRef basic_common_reference)
-          (ClassBody struct)))
-      (NamespaceDecl
-        (NameRef __cmnref)
-        (NamespaceBody
-          (TemplateDecl
-            (TemplateParamList
-              (TemplateTypeParam class
-                (NameRef T))
-              (TemplateTypeParam class
-                (NameRef U))
-              (TemplateTypeParam class
-                (BuiltinType void)))
-            (ClassDecl struct
-              (NameRef fallback)
-              (ClassBody struct)))
-          (TemplateDecl
-            (TemplateParamList
-              (TemplateTypeParam class
-                (NameRef T))
-              (TemplateTypeParam class
-                (NameRef U)))
-            (ClassDecl struct
-              (TemplateId
-                (NameRef fallback)
-                (TemplateArgList
-                  (NameRef T)
-                  (NameRef U)
-                  (TemplateId
-                    (NameRef void_t)
-                    (TemplateArgList
-                      (TemplateId
-                        (NameRef common_type_t)
-                        (TemplateArgList
-                          (NameRef T)
-                          (NameRef U)))))))
-              (ClassBody struct
-                (UsingAliasDecl
-                  (NameRef type)
-                  (TemplateId
-                    (NameRef common_type_t)
-                    (TemplateArgList
-                      (NameRef T)
-                      (NameRef U)))))))
-          (TemplateDecl
-            (TemplateParamList
-              (TemplateTypeParam class
-                (NameRef T))
-              (TemplateTypeParam class
-                (NameRef U)))
-            (ClassDecl struct
-              (NameRef two)
-              (BaseSpec
-                (TemplateId
-                  (NameRef fallback)
-                  (TemplateArgList
-                    (NameRef T)
-                    (NameRef U))))
-              (ClassBody struct)))
-          (TemplateDecl
-            (TemplateParamList
-              (TemplateTypeParam class
-                (NameRef T)))
-            (ClassDecl struct
-              (TemplateId
-                (NameRef two)
-                (TemplateArgList
-                  (NameRef T)
-                  (NameRef T)))
-              (ClassBody struct
-                (UsingAliasDecl
-                  (NameRef type)
-                  (NameRef T)))))
-          (TemplateDecl
-            (TemplateParamList
-              (TemplateTypeParam class
-                (NameRef X)))
-            (ClassDecl struct
-              (TemplateId
-                (NameRef two)
-                (TemplateArgList
-                  (ReferenceType
-                    (NameRef X))
-                  (ReferenceType
-                    (QualifiedType const
-                      (NameRef X)))))
-              (ClassBody struct
-                (UsingAliasDecl
-                  (NameRef type)
-                  (ReferenceType
-                    (QualifiedType const
-                      (NameRef X)))))))
-          (TemplateDecl
-            (TemplateParamList
-              (TemplateTypeParam class
-                (NameRef X)))
-            (ClassDecl struct
-              (TemplateId
-                (NameRef two)
-                (TemplateArgList
-                  (ReferenceType
-                    (QualifiedType const
-                      (NameRef X)))
-                  (ReferenceType
-                    (NameRef X))))
-              (ClassBody struct
-                (UsingAliasDecl
-                  (NameRef type)
-                  (ReferenceType
-                    (QualifiedType const
-                      (NameRef X)))))))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class pack
-            (NameRef T)))
-        (ClassDecl struct
-          (NameRef common_reference)
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef T)))
-        (ClassDecl struct
-          (TemplateId
-            (NameRef common_reference)
-            (TemplateArgList
-              (NameRef T)))
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (NameRef T)))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef T))
-          (TemplateTypeParam class
-            (NameRef U)))
-        (ClassDecl struct
-          (TemplateId
-            (NameRef common_reference)
-            (TemplateArgList
-              (NameRef T)
-              (NameRef U)))
-          (BaseSpec
-            (TemplateId
-              (QualifiedName
-                (NameRef __cmnref)
-                (NameRef two))
-              (TemplateArgList
-                (NameRef T)
-                (NameRef U))))
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class pack
-            (NameRef T)))
-        (UsingAliasDecl
-          (NameRef common_reference_t)
-          (QualifiedName
-            (TemplateId
-              (NameRef common_reference)
-              (TemplateArgList
-                (PackExpansion
-                  (NameRef T))))
-            (NameRef type))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
             (NameRef T)))
         (ClassDecl struct
           (NameRef underlying_type)
@@ -6361,6 +6181,669 @@
                   (NameRef From)
                   (NameRef To)))
               (NameRef value)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U))
+          (TemplateTemplateParam
+            (TemplateParamList
+              (TemplateTypeParam class))
+            (NameRef TQual))
+          (TemplateTemplateParam
+            (TemplateParamList
+              (TemplateTypeParam class))
+            (NameRef UQual)))
+        (ClassDecl struct
+          (NameRef basic_common_reference)
+          (ClassBody struct)))
+      (NamespaceDecl
+        (NameRef __cmnref)
+        (NamespaceBody
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef From))
+              (TemplateTypeParam class
+                (NameRef To)))
+            (ClassDecl struct
+              (NameRef copycv)
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (NameRef To)))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef From))
+              (TemplateTypeParam class
+                (NameRef To)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef copycv)
+                (TemplateArgList
+                  (QualifiedType const
+                    (NameRef From))
+                  (NameRef To)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (QualifiedType const
+                    (NameRef To))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef From))
+              (TemplateTypeParam class
+                (NameRef To)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef copycv)
+                (TemplateArgList
+                  (QualifiedType volatile
+                    (NameRef From))
+                  (NameRef To)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (QualifiedType volatile
+                    (NameRef To))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef From))
+              (TemplateTypeParam class
+                (NameRef To)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef copycv)
+                (TemplateArgList
+                  (QualifiedType const
+                    (QualifiedType volatile
+                      (NameRef From)))
+                  (NameRef To)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (QualifiedType const
+                    (QualifiedType volatile
+                      (NameRef To)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef From))
+              (TemplateTypeParam class
+                (NameRef To)))
+            (UsingAliasDecl
+              (NameRef copycv_t)
+              (QualifiedName
+                (TemplateId
+                  (NameRef copycv)
+                  (TemplateArgList
+                    (NameRef From)
+                    (NameRef To)))
+                (NameRef type))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef X))
+              (TemplateTypeParam class
+                (NameRef Y)))
+            (UsingAliasDecl
+              (NameRef cond_res_t)
+              (DecltypeExpr
+                (TernaryExpr
+                  (BoolLit false)
+                  (CallExpr
+                    (CallExpr
+                      (TemplateId
+                        (NameRef declval)
+                        (TemplateArgList
+                          (ReferenceType
+                            (FunctionType
+                              (NameRef X)
+                              (ParamList)))))
+                      (ArgList))
+                    (ArgList))
+                  (CallExpr
+                    (CallExpr
+                      (TemplateId
+                        (NameRef declval)
+                        (TemplateArgList
+                          (ReferenceType
+                            (FunctionType
+                              (NameRef Y)
+                              (ParamList)))))
+                      (ArgList))
+                    (ArgList))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef X))
+              (TemplateTypeParam class
+                (NameRef Y))
+              (TemplateTypeParam class
+                (BuiltinType void)))
+            (ClassDecl struct
+              (NameRef cond_res)
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef X))
+              (TemplateTypeParam class
+                (NameRef Y)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef cond_res)
+                (TemplateArgList
+                  (NameRef X)
+                  (NameRef Y)
+                  (TemplateId
+                    (NameRef void_t)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef cond_res_t)
+                        (TemplateArgList
+                          (NameRef X)
+                          (NameRef Y)))))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (TemplateId
+                    (NameRef cond_res_t)
+                    (TemplateArgList
+                      (NameRef X)
+                      (NameRef Y)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef A)))
+            (ClassDecl struct
+              (NameRef xref)
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef U)))
+                  (UsingAliasDecl
+                    (NameRef type)
+                    (TemplateId
+                      (NameRef copycv_t)
+                      (TemplateArgList
+                        (NameRef A)
+                        (NameRef U))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef A)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef xref)
+                (TemplateArgList
+                  (ReferenceType
+                    (NameRef A))))
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef U)))
+                  (UsingAliasDecl
+                    (NameRef type)
+                    (ReferenceType
+                      (TemplateId
+                        (NameRef copycv_t)
+                        (TemplateArgList
+                          (NameRef A)
+                          (NameRef U)))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef A)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef xref)
+                (TemplateArgList
+                  (ReferenceType
+                    (NameRef A))))
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef U)))
+                  (UsingAliasDecl
+                    (NameRef type)
+                    (ReferenceType
+                      (TemplateId
+                        (NameRef copycv_t)
+                        (TemplateArgList
+                          (NameRef A)
+                          (NameRef U)))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef A))
+              (TemplateTypeParam class
+                (NameRef B))
+              (TemplateTypeParam class
+                (BuiltinType void)))
+            (ClassDecl struct
+              (NameRef common_ref)
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef A))
+              (TemplateTypeParam class
+                (NameRef B)))
+            (UsingAliasDecl
+              (NameRef common_ref_t)
+              (QualifiedName
+                (TemplateId
+                  (NameRef common_ref)
+                  (TemplateArgList
+                    (NameRef A)
+                    (NameRef B)))
+                (NameRef type))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef X))
+              (TemplateTypeParam class
+                (NameRef Y)))
+            (UsingAliasDecl
+              (NameRef lvalue_res_t)
+              (TemplateId
+                (NameRef cond_res_t)
+                (TemplateArgList
+                  (ReferenceType
+                    (TemplateId
+                      (NameRef copycv_t)
+                      (TemplateArgList
+                        (NameRef X)
+                        (NameRef Y))))
+                  (ReferenceType
+                    (TemplateId
+                      (NameRef copycv_t)
+                      (TemplateArgList
+                        (NameRef Y)
+                        (NameRef X))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef X))
+              (TemplateTypeParam class
+                (NameRef Y)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef common_ref)
+                (TemplateArgList
+                  (ReferenceType
+                    (NameRef X))
+                  (ReferenceType
+                    (NameRef Y))
+                  (TemplateId
+                    (NameRef enable_if_t)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef is_reference_v)
+                        (TemplateArgList
+                          (TemplateId
+                            (NameRef lvalue_res_t)
+                            (TemplateArgList
+                              (NameRef X)
+                              (NameRef Y)))))))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (TemplateId
+                    (NameRef lvalue_res_t)
+                    (TemplateArgList
+                      (NameRef X)
+                      (NameRef Y)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef X))
+              (TemplateTypeParam class
+                (NameRef Y)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef common_ref)
+                (TemplateArgList
+                  (ReferenceType
+                    (NameRef X))
+                  (ReferenceType
+                    (NameRef Y))
+                  (TemplateId
+                    (NameRef enable_if_t)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef is_convertible_v)
+                        (TemplateArgList
+                          (ReferenceType
+                            (NameRef X))
+                          (TemplateId
+                            (NameRef common_ref_t)
+                            (TemplateArgList
+                              (ReferenceType
+                                (QualifiedType const
+                                  (NameRef X)))
+                              (ReferenceType
+                                (NameRef Y))))))))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (TemplateId
+                    (NameRef common_ref_t)
+                    (TemplateArgList
+                      (ReferenceType
+                        (QualifiedType const
+                          (NameRef X)))
+                      (ReferenceType
+                        (NameRef Y))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef X))
+              (TemplateTypeParam class
+                (NameRef Y)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef common_ref)
+                (TemplateArgList
+                  (ReferenceType
+                    (NameRef X))
+                  (ReferenceType
+                    (NameRef Y))
+                  (TemplateId
+                    (NameRef void_t)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef common_ref_t)
+                        (TemplateArgList
+                          (ReferenceType
+                            (NameRef Y))
+                          (ReferenceType
+                            (NameRef X))))))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (TemplateId
+                    (NameRef common_ref_t)
+                    (TemplateArgList
+                      (ReferenceType
+                        (NameRef Y))
+                      (ReferenceType
+                        (NameRef X))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U))
+              (TemplateTypeParam class
+                (BuiltinType void)))
+            (ClassDecl struct
+              (NameRef by_common_type)
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef by_common_type)
+                (TemplateArgList
+                  (NameRef T)
+                  (NameRef U)
+                  (TemplateId
+                    (NameRef void_t)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef common_type_t)
+                        (TemplateArgList
+                          (NameRef T)
+                          (NameRef U)))))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (TemplateId
+                    (NameRef common_type_t)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U))
+              (TemplateTypeParam class
+                (BuiltinType void)))
+            (ClassDecl struct
+              (NameRef by_cond_res)
+              (BaseSpec
+                (TemplateId
+                  (NameRef by_common_type)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U))))
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef by_cond_res)
+                (TemplateArgList
+                  (NameRef T)
+                  (NameRef U)
+                  (TemplateId
+                    (NameRef void_t)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef cond_res_t)
+                        (TemplateArgList
+                          (NameRef T)
+                          (NameRef U)))))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (TemplateId
+                    (NameRef cond_res_t)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U))
+              (TemplateTypeParam class
+                (BuiltinType void)))
+            (ClassDecl struct
+              (NameRef two)
+              (BaseSpec
+                (TemplateId
+                  (NameRef by_cond_res)
+                  (TemplateArgList
+                    (NameRef T)
+                    (NameRef U))))
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T))
+              (TemplateTypeParam class
+                (NameRef U)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef two)
+                (TemplateArgList
+                  (NameRef T)
+                  (NameRef U)
+                  (TemplateId
+                    (NameRef void_t)
+                    (TemplateArgList
+                      (TemplateId
+                        (NameRef common_ref_t)
+                        (TemplateArgList
+                          (NameRef T)
+                          (NameRef U)))))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (TemplateId
+                    (NameRef common_ref_t)
+                    (TemplateArgList
+                      (NameRef T)
+                      (NameRef U)))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Void))
+              (TemplateTypeParam class pack
+                (NameRef T)))
+            (ClassDecl struct
+              (NameRef multi)
+              (ClassBody struct)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class pack
+            (NameRef T)))
+        (ClassDecl struct
+          (NameRef common_reference)
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef common_reference)
+            (TemplateArgList
+              (NameRef T)))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (NameRef T)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef common_reference)
+            (TemplateArgList
+              (NameRef T)
+              (NameRef U)))
+          (BaseSpec
+            (TemplateId
+              (QualifiedName
+                (NameRef __cmnref)
+                (NameRef two))
+              (TemplateArgList
+                (NameRef T)
+                (NameRef U))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T1))
+          (TemplateTypeParam class
+            (NameRef T2))
+          (TemplateTypeParam class
+            (NameRef T3))
+          (TemplateTypeParam class pack
+            (NameRef R)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef common_reference)
+            (TemplateArgList
+              (NameRef T1)
+              (NameRef T2)
+              (NameRef T3)
+              (PackExpansion
+                (NameRef R))))
+          (BaseSpec
+            (TemplateId
+              (QualifiedName
+                (NameRef __cmnref)
+                (NameRef multi))
+              (TemplateArgList
+                (BuiltinType void)
+                (NameRef T1)
+                (NameRef T2)
+                (NameRef T3)
+                (PackExpansion
+                  (NameRef R)))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class pack
+            (NameRef T)))
+        (UsingAliasDecl
+          (NameRef common_reference_t)
+          (QualifiedName
+            (TemplateId
+              (NameRef common_reference)
+              (TemplateArgList
+                (PackExpansion
+                  (NameRef T))))
+            (NameRef type))))
+      (NamespaceDecl
+        (NameRef __cmnref)
+        (NamespaceBody
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T1))
+              (TemplateTypeParam class
+                (NameRef T2))
+              (TemplateTypeParam class pack
+                (NameRef R)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef multi)
+                (TemplateArgList
+                  (TemplateId
+                    (NameRef void_t)
+                    (TemplateArgList
+                      (QualifiedName
+                        (TemplateId
+                          (NameRef common_reference)
+                          (TemplateArgList
+                            (NameRef T1)
+                            (NameRef T2)))
+                        (NameRef type))))
+                  (NameRef T1)
+                  (NameRef T2)
+                  (PackExpansion
+                    (NameRef R))))
+              (BaseSpec
+                (TemplateId
+                  (NameRef common_reference)
+                  (TemplateArgList
+                    (QualifiedName
+                      (TemplateId
+                        (NameRef common_reference)
+                        (TemplateArgList
+                          (NameRef T1)
+                          (NameRef T2)))
+                      (NameRef type))
+                    (PackExpansion
+                      (NameRef R)))))
+              (ClassBody struct)))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

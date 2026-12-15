@@ -1,0 +1,47 @@
+// #3139 — a type named inside a NON-TYPE template argument of a partial
+// specialisation's pattern is substituted with it: `EI_t<conv<T,
+// inner_t<T>>>` with `inner_t<char>` naming nothing is a substitution
+// failure ([temp.deduct.general]/8) and the specialisation is not
+// selected — through a variable template, an intrinsic, `sizeof` and a
+// nested template-id. A requires-expression's failing requirement is its
+// value false, never a failure (outer5). (`outer6<char>` should pick the
+// primary too — `box<inner_t<char>>::value` is ill-formed — but the
+// pattern's argument is folded to `true` before any substitution; not
+// checked here.)
+template<bool B, class T = void> struct EI {};
+template<class T> struct EI<true, T> { using type = T; };
+template<bool B, class T = void> using EI_t = typename EI<B, T>::type;
+template<class...> using VT = void;
+template<class T, class U> constexpr bool conv = __is_convertible(T, U);
+template<class T> struct box { static constexpr bool value = true; };
+template<class T, class = void> struct inner {};
+template<class T> struct inner<T, EI_t<(sizeof(T) > 2)>> { using type = T; };
+template<class T> using inner_t = typename inner<T>::type;
+template<class T, class = void> struct outer { using type = char; };
+template<class T> struct outer<T, EI_t<conv<T, inner_t<T>>>> { using type = long; };
+template<class T, class = void> struct outer2 { using type = char; };
+template<class T> struct outer2<T, VT<inner_t<T>>> { using type = long; };
+template<class T, class = void> struct outer3 { using type = char; };
+template<class T> struct outer3<T, EI_t<__is_convertible(T, inner_t<T>)>> { using type = long; };
+template<class T, class = void> struct outer4 { using type = char; };
+template<class T> struct outer4<T, EI_t<(sizeof(inner_t<T>) > 0)>> { using type = long; };
+template<class T, class = void> struct outer5 { using type = char; };
+template<class T> struct outer5<T, EI_t<!requires { typename inner_t<T>; }>> { using type = long; };
+template<class T, class = void> struct outer6 { using type = char; };
+template<class T> struct outer6<T, EI_t<box<inner_t<T>>::value>> { using type = long; };
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+int main() {
+  if (!same<typename outer<int>::type, long>::v) return 50;
+  if (!same<typename outer<char>::type, char>::v) return 51;
+  if (!same<typename outer2<int>::type, long>::v) return 52;
+  if (!same<typename outer2<char>::type, char>::v) return 53;
+  if (!same<typename outer3<int>::type, long>::v) return 54;
+  if (!same<typename outer3<char>::type, char>::v) return 55;
+  if (!same<typename outer4<int>::type, long>::v) return 56;
+  if (!same<typename outer4<char>::type, char>::v) return 57;
+  if (!same<typename outer5<int>::type, char>::v) return 58;
+  if (!same<typename outer5<char>::type, long>::v) return 59;
+  if (!same<typename outer6<int>::type, long>::v) return 60;
+  return 42;
+}

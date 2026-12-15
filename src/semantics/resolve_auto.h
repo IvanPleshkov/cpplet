@@ -51,6 +51,11 @@ struct DecltypeCategoryContext {
 };
 // Shared xvalue proof used by decltype and conditional type inference.
 bool expression_is_xvalue(const Node& operand, const DecltypeCategoryContext& ctx);
+// #3139 — true when `operand`, one result arm of a conditional, is an
+// lvalue: a call by its return type, anything else by the decltype
+// classifier. The conditional's type inference asks it of each arm
+// ([expr.cond]/4.1: two lvalues of one type give an lvalue of it).
+bool conditional_arm_is_lvalue(const Node& operand, const DecltypeCategoryContext& ctx);
 NodePtr apply_decltype_category(NodePtr inferred, const Node& operand,
                                 const DecltypeCategoryContext& ctx = {});
 

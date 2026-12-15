@@ -7921,8 +7921,17 @@ NodePtr infer_type(const Node& expr,
                 (value_category::is_lvalue_expr_shape(*expr.children[1])
                  && value_category::is_lvalue_expr_shape(*expr.children[2]))
                 || (expression_is_xvalue(*expr.children[1], category)
-                    && expression_is_xvalue(*expr.children[2], category));
-            if ((tq || eq) && common_glvalue
+                    && expression_is_xvalue(*expr.children[2], category))
+                // #3139 — lvalue arms the shape classifier cannot read
+                // (`declval<const T&>()`: a `T&` behind an alias template).
+                || (conditional_arm_is_lvalue(*expr.children[1], category)
+                    && conditional_arm_is_lvalue(*expr.children[2], category));
+            // #3139 — a class PRVALUE keeps its cv-qualification too
+            // ([expr.cond]/4.3.1, [basic.lval]/6 for non-class only):
+            // `false ? declval<const S(&)()>()() : …` is a `const S`.
+            if ((tq || eq)
+                && (common_glvalue
+                    || resolve_class_decl_for_type(t.get(), st, scope, registry))
                 && same_canonical_type(*t, *e, st.target_info())) {
                 if (incomparable && resolve_class_decl_for_type(t.get(), st, scope, registry)) return nullptr;
                 if (!incomparable) {
@@ -8203,6 +8212,35 @@ NodePtr infer_type(const Node& expr,
                 };
                 const Declaration* tc = class_decl_of(*t);
                 const Declaration* ec = class_decl_of(*e);
+                // #3139 — [expr.cond]/4.1, /4.3.2: an operand of a class
+                // DERIVED from the other operand's class converts to that
+                // base (a glvalue binds directly, a prvalue is sliced) and
+                // the base never converts to the derived class, so the
+                // conditional has the base type, with the base operand's
+                // cv-qualification when that is at least the derived
+                // operand's — the other order is declined (g++ rejects it).
+                // `false ? der : base` was untyped before: no user-defined
+                // conversion runs between the two.
+                if (tc && ec && tc != ec) {
+                    const bool t_derived = is_derived_from(tc, ec);
+                    if (t_derived != is_derived_from(ec, tc)) {
+                        const unsigned dq = t_derived ? tq : eq;
+                        const unsigned bq = t_derived ? eq : tq;
+                        if (dq & ~bq) return nullptr;
+                        NodePtr base = t_derived ? std::move(e) : std::move(t);
+                        for (const KeywordId kw : {KeywordId::Const, KeywordId::Volatile}) {
+                            if (!(bq & (kw == KeywordId::Const ? 1u : 2u))) continue;
+                            auto cv = std::make_unique<Node>();
+                            cv->kind = NodeKind::QualifiedType;
+                            cv->keyword_id = kw;
+                            cv->start_loc = expr.start_loc;
+                            cv->end_loc = expr.end_loc;
+                            cv->children.push_back(std::move(base));
+                            base = std::move(cv);
+                        }
+                        return base;
+                    }
+                }
                 const bool t_is_cls = tc && (ec || provably_non_class(*e));
                 const bool e_is_cls = ec && (tc || provably_non_class(*t));
                 if (t_is_cls || e_is_cls) {
@@ -8223,8 +8261,23 @@ NodePtr infer_type(const Node& expr,
                         value_category::is_lvalue_expr_shape(cls_ex),
                         cls_const, /*to_lvalue_ref=*/false);
                     if (to_class == to_other) return nullptr;
-                    return to_class ? (t_is_cls ? std::move(t) : std::move(e))
-                                    : (t_is_cls ? std::move(e) : std::move(t));
+                    // #3139 — [expr.cond]/4.3.3: the target is the type the
+                    // converted-to operand has after lvalue-to-rvalue
+                    // conversion, which keeps a CLASS type's cv
+                    // ([conv.lval]/1): `false ? s : cm` (`const M cm`,
+                    // `M(const S&)`) is a `const M`.
+                    const bool to_t = to_class == t_is_cls;
+                    NodePtr result = to_t ? std::move(t) : std::move(e);
+                    if ((to_t ? t_const : e_const) && (to_t ? tc : ec)) {
+                        auto cv = std::make_unique<Node>();
+                        cv->kind = NodeKind::QualifiedType;
+                        cv->keyword_id = KeywordId::Const;
+                        cv->start_loc = expr.start_loc;
+                        cv->end_loc = expr.end_loc;
+                        cv->children.push_back(std::move(result));
+                        result = std::move(cv);
+                    }
+                    return result;
                 }
             }
             // Otherwise the usual arithmetic conversions decide, on the

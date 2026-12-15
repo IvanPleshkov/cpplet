@@ -1,0 +1,52 @@
+// #3139 — std::common_reference follows [meta.trans.other]/3: COMMON-REF
+// of two reference types through COND-RES (a derived and a base class
+// included), then COND-RES, then common_type; three or more fold
+// pairwise. `common_reference_with<const Base&, const Der&>` holds and
+// its two operand orders agree. An rvalue / lvalue pair whose COMMON-REF
+// names nothing (`int&&, long&`, a proxy class converting to `bool`) falls
+// to COND-RES / common_type, as the specialisation's `enable_if_t` with an
+// ill-formed `common_ref_t<…>` inside is a substitution failure.
+#include <concepts>
+#include <type_traits>
+struct Base { int v; };
+struct Der : Base {};
+struct S { int v; };
+struct M { M(const S&); };
+struct Ref { bool* p; operator bool() const { return *p; } };
+int main() {
+  if (!std::is_same_v<std::common_reference_t<const Base&, const Der&>, const Base&>) return 50;
+  if (!std::is_same_v<std::common_reference_t<const Der&, const Base&>, const Base&>) return 51;
+  if (!std::is_same_v<std::common_reference_t<Der&, Base&>, Base&>) return 52;
+  if (!std::is_same_v<std::common_reference_t<Der&&, Base&&>, Base&&>) return 53;
+  if (!std::is_same_v<std::common_reference_t<Der&&, Base&>, const Base&>) return 54;
+  if (!std::common_reference_with<const Base&, const Der&>) return 55;
+  if (!std::common_reference_with<const Der&, const Base&>) return 56;
+  if (!std::is_same_v<std::common_reference_t<int&, const int&>, const int&>) return 57;
+  if (!std::is_same_v<std::common_reference_t<int&&, const int&>, const int&>) return 58;
+  if (!std::is_same_v<std::common_reference_t<int&&, int&&>, int&&>) return 59;
+  if (!std::is_same_v<std::common_reference_t<int&, int&>, int&>) return 60;
+  if (!std::is_same_v<std::common_reference_t<int, long>, long>) return 61;
+  if (!std::is_same_v<std::common_reference_t<int&, long&>, long>) return 62;
+  if (!std::is_same_v<std::common_reference_t<int&, int>, int>) return 63;
+  if (!std::is_same_v<std::common_reference_t<const int, const int>, int>) return 64;
+  if (!std::is_same_v<std::common_reference_t<const S, const S>, const S>) return 65;
+  if (!std::is_same_v<std::common_reference_t<S&, S>, S>) return 66;
+  if (!std::is_same_v<std::common_reference_t<S&&, S&>, const S&>) return 67;
+  if (!std::is_same_v<std::common_reference_t<const S&, const M&>, const M>) return 68;
+  if (!std::is_same_v<std::common_reference_t<char&, int>, int>) return 69;
+  if (!std::is_same_v<std::common_reference_t<int, int, int>, int>) return 70;
+  if (!std::is_same_v<std::common_reference_t<int&, const int&, int&>, const int&>) return 71;
+  if (!std::is_same_v<std::common_reference_t<Der&, Base&, const Base&>, const Base&>) return 72;
+  if (!std::common_reference_with<int&, const int&>) return 73;
+  if (std::common_reference_with<S&, int&>) return 74;
+  if (!std::is_same_v<std::common_reference_t<int&&, long&>, long>) return 75;
+  if (!std::is_same_v<std::common_reference_t<long&, int&&>, long>) return 76;
+  if (!std::is_same_v<std::common_reference_t<short&&, int&>, int>) return 77;
+  if (!std::is_same_v<std::common_reference_t<int&&, double&>, double>) return 78;
+  if (!std::common_reference_with<int&&, long&>) return 79;
+  if (!std::common_reference_with<long&, int&&>) return 80;
+  if (!std::is_same_v<std::common_reference_t<Ref&&, bool&>, bool>) return 81;
+  if (!std::is_same_v<std::common_reference_t<const Ref&, bool&>, bool>) return 82;
+  if (!std::common_reference_with<Ref&&, bool&>) return 83;
+  return 42;
+}

@@ -511,34 +511,6 @@ _STD_CT_PROMOTE(float, double, double);
 #undef _STD_CT_PROMOTE
 template<class... T> using common_type_t = typename common_type<T...>::type;
 
-// https://en.cppreference.com/w/cpp/types/common_reference
-template<class T, class U, template<class> class TQual, template<class> class UQual> struct basic_common_reference {};
-
-// Simplified [meta.trans.other] ladder, not the full COMMON-REF /
-// COND-RES construction: (1) identical types are their own common
-// reference; (2) same underlying type behind two lvalue references
-// differing in const merges to `const X&`; (3) anything else decays
-// both sides and falls back to common_type when it exists (SFINAE-
-// friendly: no member `type` otherwise). Covers every shape the
-// std/concepts layer builds (`const remove_reference_t<T>&` pairs);
-// the exotic mixed lvalue/rvalue merges can be added when a real
-// consumer shows up.
-namespace __cmnref {
-template<class T, class U, class = void> struct fallback {};
-template<class T, class U>
-struct fallback<T, U, void_t<common_type_t<T, U>>> {
-    using type = common_type_t<T, U>;
-};
-template<class T, class U> struct two : fallback<T, U> {};
-template<class T> struct two<T, T> { using type = T; };
-template<class X> struct two<X&, const X&> { using type = const X&; };
-template<class X> struct two<const X&, X&> { using type = const X&; };
-}  // namespace __cmnref
-
-template<class... T> struct common_reference {};
-template<class T> struct common_reference<T> { using type = T; };
-template<class T, class U> struct common_reference<T, U> : __cmnref::two<T, U> {};
-template<class... T> using common_reference_t = typename common_reference<T...>::type;
 
 // https://en.cppreference.com/w/cpp/types/underlying_type
 template<class T> struct underlying_type { using type = __underlying_type(T); };
@@ -710,6 +682,89 @@ template<class T> constexpr bool is_member_object_pointer_v = is_member_object_p
 template<class T> constexpr bool is_member_function_pointer_v = is_member_function_pointer<T>::value;
 template<class Base, class Derived> constexpr bool is_base_of_v = is_base_of<Base, Derived>::value;
 template<class From, class To> constexpr bool is_convertible_v = is_convertible<From, To>::value;
+
+// https://en.cppreference.com/w/cpp/types/common_reference
+// [meta.trans.other]/2-3 as specified (#3139): COMMON-REF of two
+// reference types through COND-RES, then basic_common_reference, then
+// COND-RES, then common_type. The simplified ladder this replaces had
+// no derived-to-base step: `const Base&`, `const Der&` had no common
+// reference and its two operand orders disagreed.
+template<class T, class U, template<class> class TQual, template<class> class UQual> struct basic_common_reference {};
+
+namespace __cmnref {
+// COPYCV(FROM, TO): TO with FROM's top-level cv-qualifiers added.
+template<class From, class To> struct copycv { using type = To; };
+template<class From, class To> struct copycv<const From, To> { using type = const To; };
+template<class From, class To> struct copycv<volatile From, To> { using type = volatile To; };
+template<class From, class To> struct copycv<const volatile From, To> { using type = const volatile To; };
+template<class From, class To> using copycv_t = typename copycv<From, To>::type;
+
+// COND-RES(X, Y): the type of `false ? declval<X(&)()>()() :
+// declval<Y(&)()>()()`, absent when that is ill-formed.
+template<class X, class Y> using cond_res_t = decltype(false ? declval<X(&)()>()() : declval<Y(&)()>()());
+template<class X, class Y, class = void> struct cond_res {};
+template<class X, class Y> struct cond_res<X, Y, void_t<cond_res_t<X, Y>>> { using type = cond_res_t<X, Y>; };
+
+// XREF(A): the alias template that adds A's cv and reference to its argument.
+template<class A> struct xref { template<class U> using type = copycv_t<A, U>; };
+template<class A> struct xref<A&> { template<class U> using type = copycv_t<A, U>&; };
+template<class A> struct xref<A&&> { template<class U> using type = copycv_t<A, U>&&; };
+
+// COMMON-REF(A, B) for two reference types; no member when ill-formed.
+template<class A, class B, class = void> struct common_ref {};
+template<class A, class B> using common_ref_t = typename common_ref<A, B>::type;
+// X& and Y&: COND-RES(COPYCV(X, Y)&, COPYCV(Y, X)&) if it is a reference type.
+template<class X, class Y> using lvalue_res_t = cond_res_t<copycv_t<X, Y>&, copycv_t<Y, X>&>;
+template<class X, class Y>
+struct common_ref<X&, Y&, enable_if_t<is_reference_v<lvalue_res_t<X, Y>>>> {
+    using type = lvalue_res_t<X, Y>;
+};
+// X&& and Y&&: C = remove_reference_t<COMMON-REF(X&, Y&)>&&, if both
+// convert to it — NOT spelled yet: through a base-specifier
+// (`common_reference<int&&, const int&&>` derives from `two<…>`) cpplet
+// cannot decide this specialisation's `enable_if_t` and the concept-id
+// asking for `type` reads "cannot determine" (#3139 residue). Without
+// it the pair falls to COND-RES (/3.3), which agrees with COMMON-REF
+// whenever the two xvalues have one type after [expr.cond]/4.1
+// (`int&&, const int&&` → `const int&&`; `Der&&, Base&&` → `Base&&`).
+// X&& and Y&: D = COMMON-REF(const X&, Y&), if X&& converts to it.
+template<class X, class Y>
+struct common_ref<X&&, Y&, enable_if_t<is_convertible_v<X&&, common_ref_t<const X&, Y&>>>> {
+    using type = common_ref_t<const X&, Y&>;
+};
+// X& and Y&&: COMMON-REF(Y&&, X&).
+template<class X, class Y>
+struct common_ref<X&, Y&&, void_t<common_ref_t<Y&&, X&>>> {
+    using type = common_ref_t<Y&&, X&>;
+};
+
+template<class T, class U, class = void> struct by_common_type {};
+template<class T, class U> struct by_common_type<T, U, void_t<common_type_t<T, U>>> { using type = common_type_t<T, U>; };
+template<class T, class U, class = void> struct by_cond_res : by_common_type<T, U> {};
+template<class T, class U> struct by_cond_res<T, U, void_t<cond_res_t<T, U>>> { using type = cond_res_t<T, U>; };
+// [meta.trans.other]/3.2 — `basic_common_reference<remove_cvref_t<T>,
+// remove_cvref_t<U>, XREF(T), XREF(U)>::type` between /3.1 and /3.3 — is
+// NOT consulted yet: once a header specialises it (std/tuple), cpplet
+// cannot prove `basic_common_reference<…>::type` absent for the other
+// pairs, so the leg would select a specialisation with no member for
+// every common_reference (#3139 residue). `xref` above is its XREF.
+template<class T, class U, class = void> struct two : by_cond_res<T, U> {};
+template<class T, class U> struct two<T, U, void_t<common_ref_t<T, U>>> { using type = common_ref_t<T, U>; };
+template<class Void, class... T> struct multi {};
+}  // namespace __cmnref
+
+template<class... T> struct common_reference {};
+template<class T> struct common_reference<T> { using type = T; };
+template<class T, class U> struct common_reference<T, U> : __cmnref::two<T, U> {};
+// [meta.trans.other]/3.4: three or more, the pairwise fold.
+template<class T1, class T2, class T3, class... R>
+struct common_reference<T1, T2, T3, R...> : __cmnref::multi<void, T1, T2, T3, R...> {};
+template<class... T> using common_reference_t = typename common_reference<T...>::type;
+namespace __cmnref {
+template<class T1, class T2, class... R>
+struct multi<void_t<typename common_reference<T1, T2>::type>, T1, T2, R...>
+    : common_reference<typename common_reference<T1, T2>::type, R...> {};
+}  // namespace __cmnref
 
 // https://en.cppreference.com/w/cpp/types/is_scoped_enum
 template<class T> constexpr bool is_scoped_enum_v = __is_scoped_enum(T);

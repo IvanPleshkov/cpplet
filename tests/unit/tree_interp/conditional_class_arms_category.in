@@ -1,0 +1,49 @@
+// #3139 — the type and value category of a conditional expression over
+// class arms and over calls whose reference return the shape classifier
+// cannot read ([expr.cond]/4-7, [dcl.type.decltype]/1.5):
+//   - a derived and a base operand give the BASE type (/4.1 binds the
+//     derived one directly), an lvalue for two lvalues, an xvalue for
+//     two xvalues, with the base operand's cv-qualification;
+//   - two `declval<T&>()` arms are lvalues like two named lvalues;
+//   - two lvalue arms of unrelated classes convert to a TEMPORARY, a
+//     prvalue of the target class that keeps its const (/4.3.3);
+//   - a class prvalue keeps its cv-qualification, a scalar one does not.
+#include <type_traits>
+#include <utility>
+struct Base { int v; };
+struct Der : Base {};
+struct S { int v; };
+struct M { M(const S&); };
+Base& gb();
+Der& gd();
+const Base& gcb();
+Der&& gdx();
+Base&& gbx();
+const S& gcs();
+const M& gcm();
+template <class X, class Y> using CR = decltype(false ? std::declval<X(&)()>()() : std::declval<Y(&)()>()());
+int main() {
+  if (!std::is_same_v<decltype(false ? gb() : gd()), Base&>) return 50;
+  if (!std::is_same_v<decltype(false ? gd() : gb()), Base&>) return 51;
+  if (!std::is_same_v<decltype(false ? gd() : gcb()), const Base&>) return 52;
+  if (!std::is_same_v<decltype(false ? gbx() : gdx()), Base&&>) return 53;
+  if (!std::is_same_v<decltype(false ? std::declval<int&>() : std::declval<int&>()), int&>) return 54;
+  if (!std::is_same_v<decltype(false ? gcs() : gcm()), const M>) return 55;
+  if (!std::is_same_v<CR<const Base&, const Der&>, const Base&>) return 56;
+  if (!std::is_same_v<CR<const Der&, const Base&>, const Base&>) return 57;
+  if (!std::is_same_v<CR<Base&&, Der&&>, Base&&>) return 58;
+  if (!std::is_same_v<CR<const S&, const M&>, const M>) return 59;
+  if (!std::is_same_v<CR<int&, const int&>, const int&>) return 60;
+  if (!std::is_same_v<CR<int&&, const int&>, int>) return 61;
+  if (!std::is_same_v<CR<int&, long&>, long>) return 62;
+  if (!std::is_same_v<CR<Base&, Der>, Base>) return 63;
+  if (!std::is_same_v<CR<const S, const S>, const S>) return 64;
+  if (!std::is_same_v<CR<const int, const int>, int>) return 65;
+  // Run-time: the derived operand is read through the base.
+  Der d; d.v = 7;
+  Base b; b.v = 3;
+  bool c = d.v > 5;
+  Base& r = c ? d : b;
+  if (r.v != 7) return 66;
+  return 42;
+}

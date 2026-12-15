@@ -313,6 +313,10 @@ bool operator_expr_is_builtin_or_lvalue(const Node& e,
         || c == value_category::OpCallCategory::LValue;
 }
 
+bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx);
+bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ctx,
+                                value_category::OpCallCategory category);
+
 // Conservative AST-shape lvalue classification — covers the common
 // shapes that drive `decltype(auto)` deduction. Anything not on the
 // list is treated as a prvalue (so the inferred type is taken as-is
@@ -376,7 +380,19 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
                 && !e.children.empty() && e.children.back()
                 && is_lvalue_expr(*e.children.back(), ctx);
         case NodeKind::TernaryExpr:
-            return value_category::is_lvalue_expr_shape(e);
+            // #3139 — two lvalue arms of class types one of which
+            // converts to the other through a constructor or a
+            // conversion function yielding a prvalue make a TEMPORARY
+            // ([expr.cond]/4.3): a prvalue, whatever the shapes say —
+            // asked of deduce.cpp's oracle directly, which the shape
+            // classifier only consults when the pipeline installed it.
+            // And, with the context, two lvalue arms the shape
+            // classifier cannot read (`declval<T&>()`: a `T&` behind an
+            // alias template) or of a derived and a base class.
+            if (value_category::is_lvalue_expr_shape(e))
+                return !(ctx.st && ternary_arm_types_provably_differ(e, *ctx.st));
+            return ternary_arms_share_glvalue(
+                e, ctx, value_category::OpCallCategory::LValue);
         case NodeKind::MemberAccess:
             if (const Declaration* field = ctx.st
                     ? member_access_field_decl(e, *ctx.st, ctx.scope, ctx.registry) : nullptr) {
@@ -439,21 +455,11 @@ bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
         return type && value_category::return_type_category(type.get())
             == value_category::OpCallCategory::XValue;
     }
-    if (e.kind == NodeKind::TernaryExpr && e.children.size() == 3
-        && e.children[1] && e.children[2] && ctx.st
-        && is_xvalue_expr(*e.children[1], ctx)
-        && is_xvalue_expr(*e.children[2], ctx)) {
-        NodePtr a = infer_operand_type(*e.children[1], *ctx.st, ctx.scope, ctx.registry);
-        NodePtr b = infer_operand_type(*e.children[2], *ctx.st, ctx.scope, ctx.registry);
-        auto core = [](const Node* t) {
-            while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
-                   && !t->children.empty()) t = t->children[0].get();
-            return t;
-        };
-        const Node* at = core(a.get());
-        const Node* bt = core(b.get());
-        return at && bt && !value_category::cv_qualifiers_incomparable(a.get(), b.get())
-            && same_canonical_type(*at, *bt, ctx.st->target_info());
+    // #2372 / #3139 — two xvalue arms of one type, or of a derived and
+    // a base class ([expr.cond]/4.1: the derived one binds directly).
+    if (e.kind == NodeKind::TernaryExpr) {
+        return ternary_arms_share_glvalue(
+            e, ctx, value_category::OpCallCategory::XValue);
     }
     // w118 r5 (#2136) — a user operator pinned with a `T&&` return is
     // an xvalue call ([expr.call]/14); `infer_type` usually surfaces
@@ -464,6 +470,85 @@ bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             == value_category::OpCallCategory::XValue;
     }
     return false;
+}
+
+// #3139 — the value category of one arm of a conditional: a call by
+// its return type (the conditional's type inference strips the arms'
+// reference wrappers), anything else by the two classifiers above.
+value_category::OpCallCategory conditional_arm_category(
+        const Node& x, const DecltypeCategoryContext& ctx) {
+    using C = value_category::OpCallCategory;
+    if (x.kind == NodeKind::CallExpr) {
+        NodePtr type = infer_unevaluated_type(x, *ctx.st, ctx.scope);
+        const C c = type ? value_category::return_type_category(type.get())
+                         : C::PRValue;
+        return c == C::Builtin ? C::PRValue : c;
+    }
+    if (is_xvalue_expr(x, ctx)) return C::XValue;
+    if (is_lvalue_expr(x, ctx)) return C::LValue;
+    return C::PRValue;
+}
+
+// [expr.cond]/4.1 — how the types of two glvalue arms `x`, `y` relate:
+// ONE type after the conversion that binds directly (the same type with
+// comparable cv-qualifiers, or a derived class and a base class at least
+// as cv-qualified — [dcl.init.ref]/5.1), or anything else / not known.
+enum class ArmsRelation { Unknown, OneType };
+ArmsRelation conditional_arms_relation(const Node& x, const Node& y,
+                                       const DecltypeCategoryContext& ctx) {
+    NodePtr a = infer_operand_type(x, *ctx.st, ctx.scope, ctx.registry);
+    NodePtr b = infer_operand_type(y, *ctx.st, ctx.scope, ctx.registry);
+    auto core = [](const Node* t) {
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) t = t->children[0].get();
+        return t;
+    };
+    const Node* at = core(a.get());
+    const Node* bt = core(b.get());
+    if (!at || !bt) return ArmsRelation::Unknown;
+    if (same_canonical_type(*at, *bt, ctx.st->target_info())) {
+        return value_category::cv_qualifiers_incomparable(a.get(), b.get())
+            ? ArmsRelation::Unknown : ArmsRelation::OneType;
+    }
+    const Declaration* ac = class_decl_for_type(*at, *ctx.st, ctx.scope, ctx.registry);
+    const Declaration* bc = class_decl_for_type(*bt, *ctx.st, ctx.scope, ctx.registry);
+    auto is_class = [](const Declaration* d) {
+        return d && d->kind == DeclKind::Type && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl;
+    };
+    if (!is_class(ac) || !is_class(bc) || ac == bc) return ArmsRelation::Unknown;
+    const bool a_derived = is_derived_from(ac, bc);
+    if (a_derived == is_derived_from(bc, ac)) return ArmsRelation::Unknown;
+    auto cv = [](const Node* t) {
+        return (value_category::is_const_qualified_type(t) ? 1u : 0u)
+            | (value_category::is_cv_qualified_type(t, KeywordId::Volatile, {}) ? 2u : 0u);
+    };
+    const unsigned derived_cv = cv(a_derived ? a.get() : b.get());
+    const unsigned base_cv = cv(a_derived ? b.get() : a.get());
+    return (derived_cv & ~base_cv) == 0 ? ArmsRelation::OneType : ArmsRelation::Unknown;
+}
+
+// [expr.cond]/4-5 — the conditional `e` is a glvalue of `category` when
+// both result arms are, and they have ONE type after the /4.1 conversion
+// that binds directly: the same type with comparable cv-qualifiers
+// (`int&` and `const int&` give `const int&`), or a derived class and a
+// base class at least as cv-qualified (`Der&` and `const Base&` give
+// `const Base&`; [dcl.init.ref]/5.1). A throw arm, an untyped arm or
+// any other pair answers false.
+bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ctx,
+                                value_category::OpCallCategory category) {
+    if (e.kind != NodeKind::TernaryExpr || e.children.size() != 3
+        || !e.children[1] || !e.children[2] || !ctx.st) {
+        return false;
+    }
+    const Node& x = *e.children[1];
+    const Node& y = *e.children[2];
+    if (x.kind == NodeKind::ThrowExpr || y.kind == NodeKind::ThrowExpr) return false;
+    if (conditional_arm_category(x, ctx) != category
+        || conditional_arm_category(y, ctx) != category) {
+        return false;
+    }
+    return conditional_arms_relation(x, y, ctx) == ArmsRelation::OneType;
 }
 
 // [dcl.type.decltype]/1: an UNPARENTHESIZED id-expression or class
@@ -636,6 +721,11 @@ NodePtr qualify_member_expression_type(NodePtr inferred, const Node& e,
 // OPPOSITE ways. One rule, one definition.
 bool expression_is_xvalue(const Node& operand, const DecltypeCategoryContext& ctx) {
     return is_xvalue_expr(operand, ctx);
+}
+
+bool conditional_arm_is_lvalue(const Node& operand, const DecltypeCategoryContext& ctx) {
+    return ctx.st && conditional_arm_category(operand, ctx)
+        == value_category::OpCallCategory::LValue;
 }
 
 NodePtr apply_decltype_category(NodePtr inferred, const Node& e,

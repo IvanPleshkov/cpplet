@@ -6471,11 +6471,68 @@ static bool concrete_template_id_names_nothing(
     // (b) — the pick must see every specialisation, and each must be a
     // pattern it is known to match.
     if (!st.qualified_specializations_named(prim.name).empty()) return false;
+    // #3139 — a specialisation one of whose arguments PROVABLY cannot
+    // match the requested one by its shape alone (a reference pattern
+    // against a builtin or pointer type, `X&&` against `int&`) is no
+    // candidate whatever its other arguments are — an `enable_if_t<…>`
+    // the pattern check below cannot read included.
+    auto shape_mismatch = [&](const Node& sa) {
+        for (std::size_t k = 0; k < sa.children.size() && k < requested.size(); ++k) {
+            const Node* p = sa.children[k].get();
+            const Node* r = requested[k];
+            if (!p || !r) continue;
+            while (r->kind == NodeKind::QualifiedType && !r->children.empty()
+                   && r->children[0]) {
+                r = r->children[0].get();
+            }
+            // A class-template pattern (`tuple<T...>`) against a builtin,
+            // a pointer, a reference, or a class that is no template
+            // specialisation at all.
+            if (p->kind == NodeKind::TemplateId) {
+                if (r->kind == NodeKind::BuiltinType || r->kind == NodeKind::PointerType
+                    || r->kind == NodeKind::ReferenceType) {
+                    return true;
+                }
+                const Declaration* rd = r->kind == NodeKind::NameRef ? r->resolved_decl : nullptr;
+                if (rd && rd->ast_node && rd->ast_node->kind == NodeKind::ClassDecl
+                    && !rd->is_template && !rd->is_specialization
+                    && r->text.find('<') == std::string_view::npos) {
+                    return true;
+                }
+                continue;
+            }
+            if (p->kind != NodeKind::ReferenceType) continue;
+            if (r->kind == NodeKind::BuiltinType || r->kind == NodeKind::PointerType)
+                return true;
+            // A name pinned to a class or an enumeration — never an
+            // alias, which could still name a reference.
+            const Node* head = r->kind == NodeKind::TemplateId && !r->children.empty()
+                ? r->children[0].get() : r;
+            if (head && head->kind == NodeKind::NameRef && head->resolved_decl
+                && head->resolved_decl->ast_node
+                && (head->resolved_decl->ast_node->kind == NodeKind::ClassDecl
+                    || head->resolved_decl->ast_node->kind == NodeKind::EnumDecl)) {
+                return true;
+            }
+            if (r->kind == NodeKind::ReferenceType
+                && (p->punct_id == PunctuatorId::Amp
+                    || p->punct_id == PunctuatorId::LogicalAnd)
+                && (r->punct_id == PunctuatorId::Amp
+                    || r->punct_id == PunctuatorId::LogicalAnd)
+                && p->punct_id != r->punct_id) {
+                return true;
+            }
+        }
+        return false;
+    };
     for (const Declaration* spec : st.specializations_of(&prim)) {
         const Node* sa = spec ? spec->specialization_args : nullptr;
         if (!sa || sa->kind != NodeKind::TemplateArgList) return false;
         for (const auto& a : sa->children) {
-            if (!a || !simple_spec_pattern(*a, 0)) return false;
+            if (!a || !simple_spec_pattern(*a, 0)) {
+                if (shape_mismatch(*sa)) break;
+                return false;
+            }
         }
     }
     SpecMatch sm = select_specialization(st, prim, requested);
@@ -6866,6 +6923,54 @@ bool qualified_member_provably_missing(const Node& qn,
 // parameter list, so an operand naming a parameter (`decltype(t.m)`)
 // can be typed — `param_list` is the candidate's ParamList, null when
 // the caller has none. Array bounds are not probed.
+// #3139 — a template-id's NON-TYPE argument is an expression, and a type
+// it names is substituted with it: `enable_if_t<is_convertible_v<T,
+// inner_t<T>>>` (whose variable template the fold has already inlined to
+// `__is_convertible(T, inner_t<T>)`), `enable_if_t<(sizeof(inner_t<T>) >
+// 0)>`. A provably ill-formed type there makes the template-id ill-formed
+// ([temp.deduct.general]/8) exactly as a type argument would — the
+// signature oracle above never looked inside the expression, so a partial
+// specialisation with that pattern was selected for `T = char` although
+// `inner_t<char>` names nothing. Every template-id in the expression is
+// asked of the same oracle; a requires-expression (its failing
+// requirement is the value false, [expr.prim.req.general]/5) and a
+// lambda body are not entered. At the top, an argument the oracle
+// already reads as a type is left to it — except a qualified name, whose
+// member the oracle asks about but not its qualifier's own arguments
+// (`EI_t<box<inner_t<T>>::value>`).
+bool expression_argument_type_prunes(const Node& e,
+                                     const SubstitutionMap& mapping,
+                                     const SubstitutionPackMap& pack_mapping,
+                                     SymbolTable& st, const Scope* scope,
+                                     const Node* param_list, bool top) {
+    switch (e.kind) {
+        case NodeKind::TemplateId:
+            return !top && signature_type_prunes(e, mapping, pack_mapping, st,
+                                                 scope, param_list);
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::DecltypeExpr:
+            if (top) return false;
+            break;
+        case NodeKind::RequiresExpr:
+        case NodeKind::LambdaExpr:
+        case NodeKind::PackExpansion:
+            return false;
+        default:
+            break;
+    }
+    for (const auto& c : e.children) {
+        if (c && expression_argument_type_prunes(*c, mapping, pack_mapping, st,
+                                                 scope, param_list, false)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool signature_type_prunes(const Node& t,
                            const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,
@@ -6935,8 +7040,11 @@ bool signature_type_prunes(const Node& t,
                 && t.children[1]->kind == NodeKind::TemplateArgList) {
                 for (const auto& a : t.children[1]->children) {
                     if (a && a->kind != NodeKind::PackExpansion
-                        && signature_type_prunes(*a, mapping, pack_mapping,
-                                                 st, scope, param_list)) {
+                        && (signature_type_prunes(*a, mapping, pack_mapping,
+                                                  st, scope, param_list)
+                            || expression_argument_type_prunes(
+                                   *a, mapping, pack_mapping, st, scope,
+                                   param_list, /*top=*/true))) {
                         return true;
                     }
                 }
