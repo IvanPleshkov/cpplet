@@ -1,0 +1,48 @@
+// #3129: a pointer / reference / array declarator after a conditional
+// initializer is the next declarator, not an assignment expression.
+struct S { int v; };
+int g1 = 1, g2 = 41;
+int *gp = g1 ? &g2 : &g1, *gq = gp;
+int ga = g1 ? 3 : 4, &gr = ga;
+
+int main() {
+  int x = 1, y = 41, z = 0;
+  int *pp = x ? &y : &z, *qq = pp;
+  if (*qq != 41) return 50;
+  int a = x ? 1 : 2, *pa = &a;
+  if (*pa != 1) return 51;
+  int b = z ? 5 : 6, &rb = b;
+  rb = 9;
+  if (b != 9) return 52;
+  int c = x ? 7 : 8, **ppc = &pa;
+  if (**ppc != 1) return 53;
+  int d = z ? 1 : 2, arr[2] = {3, 4};
+  if (d != 2 || arr[1] != 4) return 54;
+  int e = x ? 10 : 20, *pe = &e, f = e;
+  if (*pe != 10 || f != 10) return 55;
+  for (int i = x ? 0 : 1, *pi = &i; i < 3; ++i) {
+    if (*pi != i) return 56;
+  }
+  if (*gq != 41 || gr != 3) return 57;
+  // Must stay expressions.
+  int q = x ? 3 : 4, *const cp = &q;
+  if (*cp != 3) return 63;
+  S s = x ? S{1} : S{2}, *ps = &s;
+  if (ps->v != 1) return 64;
+  const int ci = x ? 6 : 7, *pci = &ci;
+  if (*pci != 6) return 65;
+  int t = x ? 1 : 2, (*fp)(int) = nullptr;
+  if (fp || t != 1) return 66;
+  int m = 0, n = 0, *pm = &m;
+  m = x ? 7 : 8, *pm = 2;
+  if (m != 2) return 58;
+  n = 1, *pm = z ? 3 : 4;
+  if (n != 1 || m != 4) return 59;
+  (n = x ? 5 : 6, *pm = 6);
+  if (n != 5 || m != 6) return 60;
+  for (int k = 0; k < 2; ++k, *pm = k ? 11 : 12) {}
+  if (m != 11) return 61;
+  int w = (x ? 1 : 2, *pm = 13);
+  if (w != 13 || m != 13) return 62;
+  return 42;
+}

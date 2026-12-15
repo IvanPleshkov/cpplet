@@ -163,8 +163,14 @@ public:
         // where it needs a declarator: the whole declaration was lost.
         // Same question `func-call` / `subscript-expr` ask of a
         // post-comma `b(…)` / `(*q)[3]`.
+        // #3129 — the declarator may carry ptr-operators or array
+        // dimensions that `unary-prefix` / `subscript-expr` (both ahead
+        // of us) already folded as an expression silhouette:
+        // `int a = x ? 1 : 2, *pa = &a;` reaches us as
+        // `UnaryOp(*, pa) = …`. multi-decl rebuilds exactly those
+        // silhouettes (`is_folded_declarator`), so they defer too.
         if (o->punct_id == PunctuatorId::Assign
-            && l->kind == NodeKind::NameRef
+            && is_folded_declarator(l)
             && comma_continues_declaration(p, i)) {
             return {};
         }
