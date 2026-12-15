@@ -265,7 +265,21 @@ public:
         if (third && third->kind == NodeKind::BracketGroup
             && third->children.size() == 1
             && is_expr_kind(third->children[0]->kind)) {
-            const std::size_t init_off = next_off + 1;
+            // #3103 — further constant bounds belong to the
+            // new-declarator too ([expr.new]/1: `[expr] [const-expr]…`,
+            // greedy): `new int[n][2]{{40, 0}, {2, 0}}`. Without an
+            // initializer array-type folds `int[n][2]` before we run;
+            // with one it cannot, and the `[2]` was left to
+            // subscript-expr, stranding the initializer.
+            std::size_t dims_end = next_off;
+            for (;;) {
+                const Node* d = peek(p, i, dims_end + 1);
+                if (!d || d->kind != NodeKind::BracketGroup
+                    || d->children.size() != 1
+                    || !is_expr_kind(d->children[0]->kind)) break;
+                ++dims_end;
+            }
+            const std::size_t init_off = dims_end + 1;
             const Node* init_n = peek(p, i, init_off);
             const bool has_init =
                 init_n && (init_n->kind == NodeKind::InitList
@@ -273,13 +287,24 @@ public:
                             // Empty () value-initializes every element.
                             || (init_n->kind == NodeKind::ParenGroup
                                 && init_n->children.empty()));
-            auto arr = fresh(NodeKind::ArrayType, *ty, *third);
-            arr->children.push_back(take_new_type());
+            // The element type: the base wrapped by the constant
+            // bounds from the rightmost inward (`int[n][2]` is an
+            // array of n `int[2]`, as array-type nests it).
+            NodePtr elem = take_new_type();
+            for (std::size_t off = dims_end; off > next_off; --off) {
+                auto& bg = p.children[index_alive_offset(p, i, off)];
+                auto wrap = fresh(NodeKind::ArrayType, *elem, *bg);
+                wrap->children.push_back(std::move(elem));
+                wrap->children.push_back(std::move(bg->children[0]));
+                elem = std::move(wrap);
+            }
+            auto arr = fresh(NodeKind::ArrayType, *elem, *third);
+            arr->children.push_back(std::move(elem));
             arr->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]->children[0]));
             auto rep = fresh(NodeKind::NewExpr, *k,
                              has_init ? *init_n : *third);
             rep->children.push_back(std::move(arr));
-            const std::size_t last_off = has_init ? init_off : next_off;
+            const std::size_t last_off = has_init ? init_off : dims_end;
             if (has_init) {
                 rep->children.push_back(
                     std::move(p.children[index_alive_offset(p, i, init_off)]));

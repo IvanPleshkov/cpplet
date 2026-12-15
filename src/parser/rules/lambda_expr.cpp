@@ -115,6 +115,32 @@ public:
                 && is_kw(peek(p, i, -2), KeywordId::New)) {
                 return {};
             }
+            // #3103 — the same with the type still a raw
+            // `decltype ( … )` (decltype-expr ranks below us) or with
+            // cv-qualifiers on either side of it:
+            // `new decltype(x)[n]{40, 2}`, `new const int[n]{1, 2}`.
+            if (before) {
+                auto is_cv = [](const Node* n) {
+                    return is_kw(n, KeywordId::Const)
+                        || is_kw(n, KeywordId::Volatile);
+                };
+                long k = -1;
+                while (is_cv(peek(p, i, k))) --k;
+                const Node* t = peek(p, i, k);
+                bool type_here = t && is_type_kind(t->kind);
+                if (!type_here && t
+                    && (t->kind == NodeKind::ParenGroup
+                        || t->kind == NodeKind::ParenExpr)
+                    && is_kw(peek(p, i, k - 1), KeywordId::Decltype)) {
+                    type_here = true;
+                    --k;
+                }
+                if (type_here) {
+                    --k;
+                    while (is_cv(peek(p, i, k))) --k;
+                    if (is_kw(peek(p, i, k), KeywordId::New)) return {};
+                }
+            }
         }
         // C++23 P2173 attributes between the introducer and the rest
         // of the lambda apply to the synth `operator()`. Same for

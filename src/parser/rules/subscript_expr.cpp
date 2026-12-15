@@ -34,6 +34,11 @@ public:
         if (!callee || !is_expr_kind(callee->kind)) return {};
         if (!tail || tail->kind != NodeKind::BracketGroup) return {};
         if (left_is_new_type(p, i)) return {};
+        // #3103 — nor the operand of a still-raw `decltype ( … )`: a
+        // decltype-specifier is a type, so `new decltype(x)[n]{40, 2}`
+        // holds an array bound, never a subscript of `(x)`.
+        if (callee->kind == NodeKind::ParenExpr
+            && is_kw(peek(p, i, -1), KeywordId::Decltype)) return {};
         // The index operands: `Expr` or `Expr , Expr [, Expr]*`. Walk
         // the alive slots only — the group may still carry tombstones
         // from an earlier firing in this step.
@@ -62,6 +67,11 @@ public:
         // tombstone (#314) — see the same guard in func-call.
         const Node* left_of_sub = (i > 0) ? peek(p, i, -1) : nullptr;
         if (left_of_sub && is_type_kind(left_of_sub->kind)) return {};
+        // #3103 — the same type still raw: `decltype(x) b[2] = {4, 5};`.
+        if (left_of_sub
+            && (left_of_sub->kind == NodeKind::ParenGroup
+                || left_of_sub->kind == NodeKind::ParenExpr)
+            && is_kw(peek(p, i, -2), KeywordId::Decltype)) return {};
         // #2173 — a still-unfolded class-specifier's `}` to our left
         // (a raw ClassBody sibling) means `Name [...]` is the first
         // init-declarator of `struct D : B { … } ds[2];`, never an

@@ -1,0 +1,41 @@
+// #3103 — a new-type-id may be a decltype-specifier, carry
+// cv-qualifiers, and have further constant bounds, and a braced
+// new-initializer may follow ([expr.new]/1, [dcl.type.simple]/1):
+// `new decltype(x)[n]{40, 2}` and `new int[n][2]{…}` lost their
+// declarations — `[n]{40, 2}` was read as a lambda, `(x)[n]` as a
+// subscript, and `[2]` as a subscript of the new-expression's result.
+// The same raw-decltype gap outside a new-expression: an alias
+// `decltype(x)[3]` and an array declarator `decltype(x) b[2]`.
+// Guards: the plain forms, a subscript of a parenthesised new
+// (`(sub = new int[2]{5, 6})[1]`), and a lambda after `=`.
+int g = 1;
+using A3 = decltype(g)[3];
+
+int main() {
+  int x = 1, n = 2;
+  A3 a3 = {1, 2, 3};
+  decltype(x) b2[2] = {4, 5};
+  if (sizeof(A3) != 3 * sizeof(int) || a3[2] + b2[1] != 8) return 55;
+  auto* p = new decltype(x)[n]{40, 2};
+  int r = p[0] + p[1]; delete[] p;
+  if (r != 42) return 50;
+  const int* c = new const int[n]{3, 4};
+  const int* v = new int const[n]{5, 6};
+  if (c[0] + c[1] + v[1] != 13) return 51;
+  delete[] c; delete[] v;
+  auto* q = new int[n][2]{};
+  auto* q2 = new int[n][2]();
+  q[1][1] = 9;
+  if (q[0][0] + q[1][0] + q[1][1] + q2[1][1] != 9) return 52;
+  delete[] q; delete[] q2;
+  auto* w = new decltype(x)[n][3]{};
+  if (w[1][2] != 0) return 53;
+  delete[] w;
+  int* plain = new int[n]{7, 8};
+  int* sub = nullptr;
+  int y = (sub = new int[2]{5, 6})[1];
+  auto l = [n] { return n * 2; };
+  if (plain[1] + y + l() != 18) return 54;
+  delete[] plain; delete[] sub;
+  return 42;
+}
