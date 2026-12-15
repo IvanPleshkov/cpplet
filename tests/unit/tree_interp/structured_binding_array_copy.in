@@ -1,0 +1,42 @@
+// `auto [x, y] = arr;` declares a COPY of the array ([dcl.struct.bind]/1:
+// each element is copy-initialised from the corresponding element), so
+// the bindings name its elements: a later write to the source is not
+// seen through them and a write through them leaves the source alone.
+// With a ref-qualifier the bindings alias the source's elements.
+struct S { int arr[3] = {1, 2, 3}; };
+int main() {
+  int a[2] = {3, 4};
+  auto [x, y] = a;
+  a[0] = 9;
+  if (x != 3 || y != 4) return 50;
+  x = 7;
+  if (a[0] != 9) return 51;
+  auto& [rx, ry] = a;
+  a[1] = 8;
+  if (rx != 9 || ry != 8) return 52;
+  rx = 5;
+  if (a[0] != 5) return 53;
+  const auto& [cx, cy] = a;
+  a[0] = 6;
+  if (cx != 6) return 54;
+  auto&& [fx, fy] = a;
+  fy = 1;
+  if (a[1] != 1) return 55;
+  S s;
+  auto [p, q, r] = s.arr;
+  s.arr[2] = 30;
+  if (p != 1 || q != 2 || r != 3) return 56;
+  double d[2] = {1.5, 2.5};
+  auto [d0, d1] = d;
+  d[0] = 0;
+  if (d0 != 1.5 || d1 != 2.5) return 57;
+  int i = 1, j = 2;
+  int* ptrs[2] = {&i, &j};
+  auto [p0, p1] = ptrs;
+  ptrs[0] = &j;
+  if (p0 != &i || *p1 != 2) return 58;
+  const int ca[2] = {11, 12};
+  auto [c0, c1] = ca;
+  if (c0 + c1 != 23) return 59;
+  return 42;
+}

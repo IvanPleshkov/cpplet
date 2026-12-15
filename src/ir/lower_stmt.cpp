@@ -6256,6 +6256,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     Class* src_class = nullptr;
     TypePtr array_elem = nullptr;
     std::uint32_t array_size = 0;
+    bool array_copy = false;
     if (src_type->kind == TypeKind::Struct) {
         src_class = src_type->class_def;
     } else if (src_type->kind == TypeKind::Array) {
@@ -6265,8 +6266,15 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         // (`to_rvalue` decays them to pointers). Force the
         // hidden `__sb` to bind by reference so its storage
         // stays array-shaped and Subscript indexes through it
-        // directly. The user-level `auto` vs `auto&` distinction
-        // is invisible here — bindings still alias the source.
+        // directly. Without a ref-qualifier the bindings name the
+        // elements of a COPY ([dcl.struct.bind]/1: "each element is
+        // copy-initialized ... from the corresponding element"), built
+        // element-wise below for a scalar element type; a class or
+        // array element still aliases the source.
+        array_copy = !wants_ref && array_elem
+            && array_elem->kind != TypeKind::Struct
+            && array_elem->kind != TypeKind::Array
+            && array_elem->kind != TypeKind::Void;
         wants_ref = true;
     } else {
         return placeholder(n, "structured-binding: source isn't a "
@@ -6348,6 +6356,47 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         sb_decl->children.push_back(std::move(init_ir));
     }
     wrap_block->children.push_back(std::move(sb_decl));
+    if (array_copy) {
+        // The declared object `e` of `auto [a, b] = arr;`: an array of
+        // its own, its elements copy-initialised from `__sb`'s (now the
+        // reference to the source), and the bindings name ITS elements.
+        Variable* copy = mint_temp(src_type, n, SlotPolicy::ConsumerOwns,
+                                   TempSpec{"__sb_", /*numbered=*/true,
+                                            /*is_temp=*/false});
+        auto cdecl = make_node(IrKind::VarDecl, n);
+        cdecl->var_ref = copy;
+        wrap_block->children.push_back(std::move(cdecl));
+        auto index = [&](std::uint32_t i) {
+            auto idx = make_node(IrKind::IntConst, n);
+            idx->type = module_->types.int_t(::target::IntKind::Int);
+            idx->int_value = static_cast<std::int64_t>(i);
+            return idx;
+        };
+        for (std::uint32_t i = 0; i < array_size; ++i) {
+            auto dref = make_node(IrKind::VarRef, n);
+            dref->var_ref = copy;
+            dref->type = src_type;
+            auto dsub = make_node(IrKind::Subscript, n);
+            dsub->type = array_elem;
+            dsub->children.push_back(std::move(dref));
+            dsub->children.push_back(index(i));
+            auto sref = make_node(IrKind::VarRef, n);
+            sref->var_ref = sb_ptr;
+            sref->type = src_type;
+            auto ssub = make_node(IrKind::Subscript, n);
+            ssub->type = array_elem;
+            ssub->children.push_back(std::move(sref));
+            ssub->children.push_back(index(i));
+            auto assign = make_node(IrKind::Assign, n);
+            assign->type = array_elem;
+            assign->children.push_back(std::move(dsub));
+            assign->children.push_back(to_rvalue(std::move(ssub)));
+            auto stmt = make_node(IrKind::ExprStmt, n);
+            stmt->children.push_back(std::move(assign));
+            wrap_block->children.push_back(std::move(stmt));
+        }
+        sb_ptr = copy;
+    }
 
     // For class sources, locate the own-field slots in the
     // class's complete layout — bindings address each in order.
