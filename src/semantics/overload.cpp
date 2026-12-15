@@ -2559,7 +2559,25 @@ int user_defined_conversion(const Node& arg_type,
     // reduced to a NameRef, which is why the converting-ctor step
     // used to work for a plain function and silently not for a
     // function template — the function-template half of #516.
-    const Node& target_node = strip_const(param_type);
+    //
+    // #3107 — through an alias spelling of the TARGET too (`const str&`
+    // with `using str = P;` from a string literal, whose category the
+    // ranker does not know), the way path (a) peels the source and
+    // `refbind::class_of` peels both for a known category: the alias
+    // names no class scope, so its converting constructors were never
+    // seen.
+    const Node* target_peeled = &strip_const(param_type);
+    for (int hop = 0; hop < 8 && target_peeled->kind != NodeKind::TemplateId;
+         ++hop) {
+        if (target_peeled->kind != NodeKind::NameRef
+            && target_peeled->kind != NodeKind::QualifiedName) {
+            break;
+        }
+        const Node* next = alias_target_type(*target_peeled, st, scope);
+        if (!next || next == target_peeled) break;
+        target_peeled = &strip_const(*next);
+    }
+    const Node& target_node = *target_peeled;
     if (target_node.kind == NodeKind::NameRef
         || target_node.kind == NodeKind::QualifiedName
         || target_node.kind == NodeKind::TemplateId) {
@@ -2881,8 +2899,26 @@ const Node* alias_target_type(const Node& n,
     // through the mapping. The instance's substituted form is what
     // `conversion_rank` needs to compare against the concrete
     // argument type.
+    //
+    // #3107 / #3062 — a pin to an alias declared OUTSIDE any template is
+    // not that case: the alias is one entity wherever the name is read,
+    // and the pin is what the name meant where it was written
+    // ([basic.lookup.general]/1, [class.friend]/7). The bucket of the
+    // scope asked from can hold a different, SAME-NAMED alias — one
+    // declared after the parameter in the callee's namespace (`using str
+    // = R; namespace N { int f(const str&); using str = P; }`), or the
+    // namespace one beside a hidden friend whose parameter names its
+    // class's own `str`.
     const Declaration* d = nullptr;
-    if (n.kind == NodeKind::NameRef && scope) {
+    const Declaration* pin = n.kind == NodeKind::NameRef ? n.resolved_decl
+                                                          : nullptr;
+    const bool stable_alias_pin = pin && !pin->is_dependent
+        && (pin->kind == DeclKind::Type || pin->kind == DeclKind::TypeAlias)
+        && pin->ast_node
+        && (pin->ast_node->kind == NodeKind::UsingAliasDecl
+            || pin->ast_node->kind == NodeKind::TypedefDecl)
+        && pin->owning_scope && !scope_inside_template(pin->owning_scope);
+    if (n.kind == NodeKind::NameRef && scope && !stable_alias_pin) {
         const auto* bucket = scope->find_direct(n.text);
         if (bucket) {
             for (Declaration* dd : *bucket) {

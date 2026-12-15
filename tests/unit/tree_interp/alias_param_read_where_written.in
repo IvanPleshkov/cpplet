@@ -1,0 +1,38 @@
+// #3107 / #3062 — a parameter type spelled through an alias names what
+// the alias meant WHERE THE PARAMETER IS WRITTEN ([basic.lookup.general]
+// /1, [basic.scope.pdecl]); a same-named alias declared later in the
+// callee's namespace, or a namespace alias beside a hidden friend that
+// names its class's own member alias ([class.friend]/7), must not
+// re-read it. And a converting constructor is found through the alias
+// for a string-literal argument as for a pointer one.
+struct R { int n; R(int k) : n(k) {} };
+struct P { int n; P(const char*) : n(4) {} };
+using str = R;
+namespace N {
+  int f(const str& s) { return s.n; }      // ::str, i.e. R
+  int f(...) { return 6; }
+  using str = P;                           // declared AFTER f
+  int g(const str& s) { return s.n; }      // N::str, i.e. P
+  int g(...) { return 7; }
+}
+
+struct Tag { using str = P; friend int h(const str& s, Tag) { return s.n; } };
+int h(...) { return 8; }
+
+using pstr = P;
+int k(const pstr& s) { return s.n + 10; }
+int k(...) { return 9; }
+int v(pstr s) { return s.n + 20; }
+int v(...) { return 9; }
+
+int main() {
+    if (N::f(9) != 9) return 50;
+    if (N::g("x") != 4) return 51;
+    if (h("x", Tag{}) != 4) return 52;
+    const char* q = "x";
+    if (k(q) != 14) return 53;
+    if (k("x") != 14) return 54;
+    if (v("x") != 24) return 55;
+    if (N::f(1.5) != 1) return 56;          // double -> int -> R
+    return 42;
+}
