@@ -1,0 +1,35 @@
+// #3160 — a function-template parameter declared `T a[3]` has the
+// adjusted type `T*` ([dcl.fct]/5), and deduction runs on that type
+// ([temp.deduct.call]/1-2), so `t(loc)` with `int loc[10]` and `t(p)`
+// with `int* p` both deduce T = int; the written bound takes no part.
+template<class T> int t(T a[3]) { return a[1]; }
+template<class T> int u(T a[]) { return a[1]; }
+template<class T> int c(const T a[3]) { return a[2]; }
+template<class T> int rows(T a[3][4]) { return a[1][2]; }   // T (*)[4]
+template<class T> int sz(T a[3]) {
+    return [=] { return sizeof(a) == sizeof(T*) ? 1 : 0; }();
+}
+template<class T, int N> int byref(T (&a)[N]) { return N; } // keeps N
+template<class T, int N> int bound(T a[N]) { return a[0] + N; }
+template<class T> T second(T a[2], T b) { return a[1] + b; }
+
+int main() {
+    int loc[10] = {1, 2, 3};
+    int* p = loc;
+    const int cl[4] = {5, 6, 7, 8};
+    int m[2][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}};
+    long ll[3] = {10, 20, 30};
+    if (u(loc) != 2) return 50;
+    if (t(loc) != 2) return 51;
+    if (t(p) != 2) return 52;
+    if (t<int>(loc) != 2) return 53;
+    if (c(cl) != 7) return 54;
+    if (c(loc) != 3) return 55;
+    if (rows(m) != 6) return 56;
+    if (sz(loc) != 1) return 57;
+    if (byref(loc) != 10) return 58;
+    if (bound<int, 5>(loc) != 6) return 59;
+    if (second(ll, 5L) != 25) return 60;
+    if (t(ll) != 20) return 61;
+    return 42;
+}

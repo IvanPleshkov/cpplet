@@ -3,9 +3,11 @@
 // Two cases the old deduction couldn't handle:
 //   (a) `T*` parameter against an `T[N]` argument — array-to-
 //       pointer decay applied during pattern matching.
-//   (b) `T arr[N]` parameter — element-type deduction for `T` and
+//   (b) `T (&arr)[N]` parameter — element-type deduction for `T` and
 //       size deduction for `N` (a non-type template parameter)
-//       against the argument's array shape.
+//       against the argument's array shape. (#3160: the by-value
+//       spelling `T arr[N]` is the pointer `T*` ([dcl.fct]/5), from
+//       which N cannot be deduced — g++ and clang reject that call.)
 //
 // Closes the roadmap note "Template-argument deduction — compound
 // patterns T, T*, T&, const T only".
@@ -14,7 +16,7 @@ template<class T>
 T first(T* p) { return *p; }
 
 template<class T, int N>
-int array_size(T arr[N]) { return N; }
+int array_size(T (&arr)[N]) { return N; }
 
 int main() {
     int xs[3];

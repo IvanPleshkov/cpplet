@@ -12609,6 +12609,33 @@ static NodePtr adjust_arg_for_param(
     return inferred;
 }
 
+// #3160 — [dcl.fct]/5: a parameter declared with an array or function
+// declarator HAS the adjusted type — `T a[3]` (and `T a[]`) is `T*`,
+// `R g(A)` is `R (*)(A)` — and call deduction matches that P against
+// the argument ([temp.deduct.call]/1-2). The written `ArrayType` kept
+// its bound, so `t(loc)` with `int loc[10]` compared 3 against 10 and
+// `t(p)` with `int* p` met an array pattern: nothing deduced. Null when
+// the written type is neither (a reference to an array keeps its array:
+// `T (&a)[N]` deduces N). A cv-qualified alias of an array is left as
+// written. Declared in deduce.h.
+NodePtr adjusted_parameter_pattern(const Node& written) {
+    NodePtr pointee;
+    if (written.kind == NodeKind::ArrayType && !written.children.empty()
+        && written.children[0]) {
+        pointee = deep_copy(*written.children[0]);
+    } else if (written.kind == NodeKind::FunctionType) {
+        pointee = deep_copy(written);
+    } else {
+        return nullptr;
+    }
+    auto ptr = std::make_unique<Node>();
+    ptr->kind = NodeKind::PointerType;
+    ptr->start_loc = written.start_loc;
+    ptr->end_loc = written.end_loc;
+    ptr->children.push_back(std::move(pointee));
+    return ptr;
+}
+
 // #3114 — a string literal whose adjusted argument type is its own
 // ARRAY (`adjust_arg_for_param` un-decayed it for a reference P) is an
 // lvalue ([expr.prim.literal]/1). Decayed, it is the pointer prvalue the
@@ -13284,13 +13311,16 @@ bool deduce_template_args(const Node& template_decl,
     for (std::size_t i = 0; i < deduce_head; ++i) {
         const Node& pd = *param_decls[i];
         if (pd.children.empty()) continue;
-        const Node& param_type = *pd.children[0];
-        if (ignore_non_deduced_params && !mentions_deducible(param_type)) continue;
+        if (ignore_non_deduced_params && !mentions_deducible(*pd.children[0]))
+            continue;
 
         if (call_args.children[i]->kind == NodeKind::InitList) {
-            if (!deduce_list(param_type, *call_args.children[i])) return false;
+            if (!deduce_list(*pd.children[0], *call_args.children[i]))
+                return false;
             continue;
         }
+        const NodePtr adjusted_p = adjusted_parameter_pattern(*pd.children[0]);
+        const Node& param_type = adjusted_p ? *adjusted_p : *pd.children[0];
 
         remember_names(remember_names, param_type, other_deduction_names);
         // L7 (#2049) — the argument's type for deduction is the ONE
@@ -13343,14 +13373,17 @@ bool deduce_template_args(const Node& template_decl,
         for (std::size_t k = 0; k < tail_count; ++k) {
             const Node& pd = *param_decls[pack_param_idx + 1 + k];
             if (pd.children.empty()) continue;
-            const Node& param_type = *pd.children[0];
-            if (ignore_non_deduced_params && !mentions_deducible(param_type)) continue;
+            if (ignore_non_deduced_params && !mentions_deducible(*pd.children[0]))
+                continue;
 
             if (call_args.children[tail_arg_base + k]->kind == NodeKind::InitList) {
-                if (!deduce_list(param_type, *call_args.children[tail_arg_base + k]))
+                if (!deduce_list(*pd.children[0],
+                                 *call_args.children[tail_arg_base + k]))
                     return false;
                 continue;
             }
+            const NodePtr adjusted_p = adjusted_parameter_pattern(*pd.children[0]);
+            const Node& param_type = adjusted_p ? *adjusted_p : *pd.children[0];
 
             remember_names(remember_names, param_type, other_deduction_names);
             NodePtr inferred =

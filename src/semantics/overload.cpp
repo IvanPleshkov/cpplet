@@ -7929,7 +7929,12 @@ int rank_template_candidate(const Declaration& cand,
     auto rank_pos = [&](std::size_t param_i, std::size_t arg_i) -> int {
         const Node& pd = *param_decls[param_i];
         if (pd.children.empty()) return kRankIncompat;
-        const Node& pattern = *pd.children[0];
+        // #3160 — the parameter's ADJUSTED type ([dcl.fct]/5), as
+        // deduction used: `T a[3]` ranks as `T*`, so `int loc[10]` and
+        // an `int*` both reach it by the array-to-pointer / identity
+        // conversion instead of failing against `int[3]`.
+        const NodePtr adjusted_pattern = adjusted_parameter_pattern(*pd.children[0]);
+        const Node& pattern = adjusted_pattern ? *adjusted_pattern : *pd.children[0];
         // #1943 / #1515 — [dcl.init.ref]/5.4.4: an rvalue reference
         // never binds an lvalue, so a parameter declared `X&&` whose
         // `X` is not a bare template parameter (not a forwarding

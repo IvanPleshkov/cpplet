@@ -275,6 +275,13 @@ bool adjust_array_parameter_type(NodePtr& ty, const Declaration& d,
                                  SymbolTable& st, const Scope* scope,
                                  const InstanceRegistry* registry);
 
+// #3160 — [dcl.fct]/5 on a WRITTEN parameter type node, for the call
+// deduction and the template-candidate ranking: `T a[3]` / `T a[]` is
+// `T*` and `R g(A)` is `R (*)(A)`. An owned `PointerType`, or null when
+// `written` is neither an ArrayType nor a FunctionType at its top (a
+// reference to an array keeps its array; an alias is not peeled).
+NodePtr adjusted_parameter_pattern(const Node& written);
+
 // Substitute an alias-template-id's written arguments into its target.
 // An owned result; null when the argument shape cannot be expanded.
 NodePtr expand_alias_template_pattern(const Node& pattern,
