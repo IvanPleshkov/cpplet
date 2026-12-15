@@ -8386,6 +8386,85 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         }
         return LambdaEntity::None;
     };
+    // Wave d13 residue — `nm`, captured by reference by `le`, names
+    // the by-copy capture of an enclosing lambda whose `operator()` is
+    // const: walked innermost-first along the path to `le`, the
+    // nearest lambda capturing `nm` BY COPY (explicitly, by `[=]`, or
+    // as a by-copy init-capture) decides by its operator's `const`;
+    // one capturing it by reference hands the question outward. A
+    // scope declaring `nm` (a block local before the path, a lambda
+    // parameter, a by-reference init-capture, the enclosing function)
+    // ends the walk with no. The caller asks only for an entity of
+    // automatic storage duration (a `static` local is named directly
+    // even under `[=]`).
+    auto by_ref_names_const_copy = [&](std::string_view nm) -> bool {
+        for (std::size_t i = le_path.size(); i-- > 0;) {
+            const Node& node = *le_path[i];
+            if (&node == &le) continue;
+            if (node.kind == NodeKind::FuncDef
+                || node.kind == NodeKind::CtorDef
+                || node.kind == NodeKind::ClassDecl
+                || node.kind == NodeKind::ClassBody) {
+                return false;
+            }
+            if (node.kind == NodeKind::Block) {
+                for (const auto& vd : node.children) {
+                    if (i + 1 < le_path.size()
+                        && vd.get() == le_path[i + 1]) {
+                        break;
+                    }
+                    if (vd && vd->kind == NodeKind::VarDecl
+                        && vd->children.size() >= 2 && vd->children[1]
+                        && vd->children[1]->kind == NodeKind::NameRef
+                        && vd->children[1]->text == nm) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            if (node.kind != NodeKind::LambdaExpr) continue;
+            for (const auto& c : node.children) {
+                if (!c || c->kind != NodeKind::ParamList) continue;
+                for (const auto& pd : c->children) {
+                    if (pd && pd->kind == NodeKind::ParamDecl
+                        && pd->children.size() >= 2 && pd->children[1]
+                        && pd->children[1]->kind == NodeKind::NameRef
+                        && pd->children[1]->text == nm) {
+                        return false;
+                    }
+                }
+                break;
+            }
+            if (node.children.empty() || !node.children[0]
+                || node.children[0]->kind != NodeKind::CaptureList) {
+                return false;
+            }
+            const Node& caps = *node.children[0];
+            int how = 0;  // 1: by copy, 2: by reference
+            for (const auto& c : caps.children) {
+                if (!c || c->kind != NodeKind::Capture
+                    || c->keyword_id == KeywordId::This
+                    || c->children.empty() || !c->children[0]
+                    || c->children[0]->kind != NodeKind::NameRef
+                    || c->children[0]->text != nm) {
+                    continue;
+                }
+                if (c->punct_id == PunctuatorId::Ellipsis) return false;
+                // An init-capture declares `nm` here: a by-reference
+                // one is a reference, whose referent's cv is its own.
+                if (c->children.size() >= 2 && c->is_pack) return false;
+                how = c->is_pack ? 2 : 1;
+                break;
+            }
+            if (how == 0) {
+                how = caps.punct_id == PunctuatorId::Assign ? 1
+                    : caps.punct_id == PunctuatorId::Amp ? 2 : 0;
+            }
+            if (how == 0) return false;
+            if (how == 1) return lambda_call_operator_is_const(node);
+        }
+        return false;
+    };
     // Type slot of the primary closure class's field for `nm`, or
     // nullptr. `lower_lambdas` emits one field per named capture and
     // `bind_capture_types` splices the captured entity's real type in,
@@ -8591,8 +8670,15 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         NodePtr lambda_entity_type;
         const LambdaEntity le_hit = find_enclosing_lambda_entity(
             e.name, lambda_entity_type, src_decl_real);
+        // Wave d13 residue — whether the entity is one a lambda can
+        // capture BY COPY ([expr.prim.lambda.capture]/7: automatic
+        // storage duration): an enclosing lambda's parameter or
+        // init-capture, a parameter of the enclosing function, or a
+        // block local that is not `static` / `thread_local` / `extern`.
+        bool src_automatic = false;
         if (le_hit == LambdaEntity::Typed) {
             src_type = lambda_entity_type.get();
+            src_automatic = true;
         } else if (le_hit == LambdaEntity::Untyped) {
             // An enclosing lambda's entity the instance cannot type
             // (a generic lambda's `auto` parameter): no other source
@@ -8616,6 +8702,9 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             src_type = primary_field_type(e.name);
             if (!src_type) return false;
             src_is_entity_type = false;
+        } else {
+            src_automatic = src_decl_real
+                && !src_decl_real->is_static_local;
         }
         if (src_decl_real) source_params.insert(src_decl_real);
         // Also include the entry's stale resolved_decl in case the
@@ -8640,9 +8729,31 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         vd->kind = NodeKind::VarDecl;
         vd->start_loc = le.start_loc;
         vd->end_loc = le.end_loc;
-        vd->children.push_back(
-            src_is_entity_type ? capture_field_type(*src_type, e.by_ref)
-                               : deep_copy(*src_type));
+        NodePtr field_t = src_is_entity_type
+            ? capture_field_type(*src_type, e.by_ref)
+            : deep_copy(*src_type);
+        if (src_is_entity_type && e.by_ref && src_automatic && field_t
+            && field_t->kind == NodeKind::ReferenceType
+            && !field_t->children.empty() && field_t->children[0]
+            && !(field_t->children[0]->kind == NodeKind::QualifiedType
+                 && field_t->children[0]->keyword_id == KeywordId::Const)
+            && by_ref_names_const_copy(e.name)) {
+            // Wave d13 residue — as `bind_capture_types` types the
+            // primary closure's field: a by-reference capture of an
+            // enclosing non-`mutable` lambda's by-copy capture refers
+            // to that closure's member, a `const` lvalue in its call
+            // operator ([expr.prim.lambda.capture]/11) — `[=] { [&] {
+            // g(loc); } }` in a function template calls
+            // `g(const int&)`.
+            auto q = std::make_unique<Node>();
+            q->kind = NodeKind::QualifiedType;
+            q->keyword_id = KeywordId::Const;
+            q->start_loc = field_t->children[0]->start_loc;
+            q->end_loc = field_t->children[0]->end_loc;
+            q->children.push_back(std::move(field_t->children[0]));
+            field_t->children[0] = std::move(q);
+        }
+        vd->children.push_back(std::move(field_t));
         auto fn = std::make_unique<Node>();
         fn->kind = NodeKind::NameRef;
         fn->text = field_name;

@@ -1,0 +1,62 @@
+int g(int&) { return 1; }
+int g(const int&) { return 2; }
+int gv = 0;
+template<class T> int ts_only(T) { static int ts = 0; return [=] { return [&] { return g(ts); }(); }(); }
+template<class T> int tl_only(T) { thread_local int tl = 0; return [=] { return [&] { return g(tl); }(); }(); }
+template<class T> int ex_only(T) { extern int gv; return [=] { return [&] { return g(gv); }(); }(); }
+template<class T> int gl_only(T) { return [=] { return [&] { return g(gv); }(); }(); }
+template<class T> int loc_only(T t) { T loc = t; return [=] { return [&] { return g(loc); }(); }(); }
+template<class T> int par_only(T t) { return [=] { return [&] { return g(t); }(); }(); }
+template<class T> int cap_only(T t) { return [t] { return [&] { return g(t); }(); }(); }
+template<class T> int mut_outer(T t) { return [t]() mutable { return [&] { return g(t); }(); }(); }
+template<class T> int ref_outer(T t) { return [&t] { return [&] { return g(t); }(); }(); }
+template<class T> int ref_def(T t) { return [&] { return [&] { return g(t); }(); }(); }
+template<class T> int init_cap(T t) { return [a = t] { return [&] { return g(a); }(); }(); }
+template<class T> int init_mut(T t) { return [a = t]() mutable { return [&] { return g(a); }(); }(); }
+template<class T> int init_ref(T t) { return [&a = t] { return [&] { return g(a); }(); }(); }
+template<class T> int explicit_ref(T t) { return [=] { return [&t] { return g(t); }(); }(); }
+template<class T> int inner_copy(T t) { return [=] { return [t]() mutable { return g(t); }(); }(); }
+template<class T> int lam_param(T t) { return [](T p) { return [=] { return [&] { return g(p); }(); }(); }(t); }
+template<class T> int lam_param2(T t) { return [](T p) { return [&] { return g(p); }(); }(t); }
+template<class T> int local_in(T t) { return [=] { T x = t; return [&] { return g(x); }(); }(); }
+template<class T> int two_levels(T t) { return [=] { return [&] { return [&] { return g(t); }(); }(); }(); }
+template<class T> int cref_par(const T& t) { return [=] { return [&] { return g(t); }(); }(); }
+template<class T> int ref_par(T& t) { return [=] { return [&] { return g(t); }(); }(); }
+template<class T> int gen(T t) { return [=](auto) { return [&] { return g(t); }(); }(0); }
+template<class T> struct W {
+  int f(T t) { T loc = t; return [=] { return [&] { return g(loc) + g(t); }(); }(); }
+  int h(T t) { return [t]() mutable { return [&] { return g(t); }(); }(); }
+};
+struct N {
+  template<class T> int f(T t) { return [t] { return [&] { return g(t); }(); }(); }
+};
+int main() {
+  int v = 1;
+  if (ts_only(1) != 1) return 50;
+  if (tl_only(1) != 1) return 51;
+  if (ex_only(1) != 1) return 52;
+  if (gl_only(1) != 1) return 53;
+  if (loc_only(1) != 2) return 54;
+  if (par_only(1) != 2) return 55;
+  if (cap_only(1) != 2) return 56;
+  if (mut_outer(1) != 1) return 57;
+  if (ref_outer(1) != 1) return 58;
+  if (ref_def(1) != 1) return 59;
+  if (init_cap(1) != 2) return 60;
+  if (init_mut(1) != 1) return 61;
+  if (init_ref(1) != 1) return 62;
+  if (explicit_ref(1) != 2) return 63;
+  if (inner_copy(1) != 1) return 64;
+  if (lam_param(1) != 2) return 65;
+  if (lam_param2(1) != 1) return 66;
+  if (local_in(1) != 1) return 67;
+  if (two_levels(1) != 2) return 68;
+  if (cref_par(1) != 2) return 69;
+  if (ref_par(v) != 2) return 70;
+  if (gen(1) != 2) return 71;
+  W<int> w;
+  if (w.f(1) != 4) return 72;
+  if (w.h(1) != 1) return 73;
+  if (N{}.f(1) != 2) return 74;
+  return 42;
+}
