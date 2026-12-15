@@ -239,6 +239,16 @@ template<> struct char_traits<char32_t> {
 // here spells both parameters.
 template<class CharT, class Traits> class basic_string_view;
 
+// The StringViewLike constraint of basic_string's `const T&` members
+// ([string.cons]/[string.append]/…: `is_convertible_v<const T&,
+// basic_string_view<charT, traits>> && !is_convertible_v<const T&,
+// const charT*>`): a type convertible to BOTH picks the `const CharT*`
+// overload instead of tying with it (#3069).
+template<class T, class CharT, class Traits>
+constexpr bool __string_view_like_v =
+    is_convertible_v<const T&, basic_string_view<CharT, Traits>>
+    && !is_convertible_v<const T&, const CharT*>;
+
 // https://en.cppreference.com/w/cpp/string/basic_string
 //
 // Heap-backed contiguous CharT buffer + size + capacity. No SBO —
@@ -399,24 +409,22 @@ public:
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _init_copy(il.begin(), il.size());
     }
-    // The standard spells the next two as a StringViewLike template
-    // (`template<class T> explicit basic_string(const T& t, ...)`,
-    // constrained on convertibility to `basic_string_view`). cpplet
-    // does not evaluate that constraint, and an UNconstrained
-    // `const T&` ctor template is viable for every single-argument
-    // construction, so the string_view case is spelled concretely
-    // here. Types that merely convert to `string_view` are not
-    // modelled — construct through `string_view` explicitly.
-    //
-    constexpr explicit basic_string(basic_string_view<CharT, Traits> sv,
-                                    const Allocator& a = Allocator())
+    // [string.cons]/4-8: the StringViewLike constructors. The
+    // (t, pos, n) form is constrained on convertibility to
+    // `basic_string_view` alone, and is not explicit.
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr explicit basic_string(const T& t, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        basic_string_view<CharT, Traits> sv = t;
         _init_copy(sv.data(), sv.size());
     }
-    constexpr explicit basic_string(basic_string_view<CharT, Traits> sv,
-                                    size_type pos, size_type n,
-                                    const Allocator& a = Allocator())
+    template<class T>
+        requires is_convertible_v<const T&, basic_string_view<CharT, Traits>>
+    constexpr basic_string(const T& t, size_type pos, size_type n,
+                           const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
+        basic_string_view<CharT, Traits> sv = t;
         if (pos > sv.size()) throw out_of_range("basic_string");
         size_type avail = sv.size() - pos;
         size_type take = n < avail ? n : avail;
@@ -468,7 +476,10 @@ public:
         _size = n;
         return *this;
     }
-    constexpr basic_string& operator=(basic_string_view<CharT, Traits> sv) {
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& operator=(const T& t) {
+        basic_string_view<CharT, Traits> sv = t;
         return assign(sv.data(), sv.size());
     }
     constexpr basic_string& operator=(nullptr_t) = delete;
@@ -535,8 +546,11 @@ public:
     constexpr basic_string& operator+=(const basic_string& s) { return append(s); }
     constexpr basic_string& operator+=(const CharT* s) { return append(s); }
     constexpr basic_string& operator+=(CharT c) { push_back(c); return *this; }
-    constexpr basic_string& operator+=(basic_string_view<CharT, Traits> sv) {
-        return append(sv);
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& operator+=(const T& t) {
+        basic_string_view<CharT, Traits> sv = t;
+        return append(sv.data(), sv.size());
     }
 
     // append overloads. The InputIt+InputIt template form and the
@@ -573,7 +587,10 @@ public:
     constexpr basic_string& append(const CharT* s) {
         return append(s, Traits::length(s));
     }
-    constexpr basic_string& append(basic_string_view<CharT, Traits> sv) {
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& append(const T& t) {
+        basic_string_view<CharT, Traits> sv = t;
         return append(sv.data(), sv.size());
     }
     constexpr basic_string& append(size_type n, CharT c) {
@@ -607,7 +624,10 @@ public:
         return *this;
     }
     constexpr basic_string& assign(const CharT* s) { return assign(s, Traits::length(s)); }
-    constexpr basic_string& assign(basic_string_view<CharT, Traits> sv) {
+    template<class T>
+        requires __string_view_like_v<T, CharT, Traits>
+    constexpr basic_string& assign(const T& t) {
+        basic_string_view<CharT, Traits> sv = t;
         return assign(sv.data(), sv.size());
     }
     constexpr basic_string& assign(size_type n, CharT c) {

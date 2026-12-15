@@ -1,0 +1,80 @@
+// #3069 — [string.cons], [string.append], [string.assign],
+// [string.op.append]: basic_string's `string_view` members are
+// `template<class T> … (const T& t)` constrained on
+// `is_convertible_v<const T&, basic_string_view<charT, traits>> &&
+// !is_convertible_v<const T&, const charT*>`. A type convertible to
+// BOTH therefore takes the `const charT*` overload (it used to tie with
+// a plain `basic_string_view` parameter: "ambiguous"), and a type
+// convertible only to `string_view` goes through its conversion
+// function. The (t, pos, n) constructor needs only the first half.
+#include <string>
+#include <string_view>
+
+struct Both {
+    operator const char*() const { return "p"; }
+    operator std::string_view() const { return "v"; }
+};
+struct OnlyV {
+    operator std::string_view() const { return "vw"; }
+};
+
+int main() {
+    std::string s;
+    s.append(Both{});
+    s += Both{};
+    if (s != "pp") return 50;
+    s.assign(Both{});
+    if (s != "p") return 51;
+    s = Both{};
+    if (s != "p") return 52;
+    std::string b(Both{});
+    if (b != "p") return 53;
+
+    s.append(OnlyV{});
+    if (s != "pvw") return 54;
+    s += OnlyV{};
+    if (s != "pvwvw") return 55;
+    s.assign(OnlyV{});
+    if (s != "vw") return 56;
+    s = OnlyV{};
+    if (s != "vw") return 57;
+    std::string o(OnlyV{});
+    if (o != "vw") return 58;
+
+    std::string_view sv = "hello";
+    std::string h(sv);
+    if (h != "hello") return 59;
+    std::string h2(sv, 1, 3);
+    if (h2 != "ell") return 60;
+    std::string h3(OnlyV{}, 1, 5);
+    if (h3 != "w") return 61;
+    h.append(sv);
+    if (h != "hellohello") return 62;
+    h += sv;
+    h = sv;
+    h.assign(sv);
+    if (h != "hello") return 63;
+
+    // The neighbouring overloads keep their own arguments.
+    std::string q = "x";
+    q.append(q);
+    q += q;
+    q = q;
+    if (q != "xxxx") return 64;
+    q.append("ab");
+    q += "c";
+    q.assign("abc");
+    q = "abc";
+    if (q != "abc") return 65;
+    std::string lit("abcde", 1, 3);   // (t, pos, n) with T = char[6]
+    if (lit != "bcd") return 66;
+    const char* cp = "pq";
+    q = cp;
+    q += cp;
+    q.append(cp, 1);
+    if (q != "pqpqp") return 67;
+    q = 'z';
+    q += 'y';
+    if (q != "zy") return 68;
+    return 42;
+}
