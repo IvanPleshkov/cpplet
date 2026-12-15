@@ -12,6 +12,20 @@ namespace std {
 // https://en.cppreference.com/w/cpp/container/span/dynamic_extent
 inline constexpr size_t dynamic_extent = size_t(-1);
 
+template<class T, size_t Extent> class span;
+
+// [span.cons]/16: the range constructor takes part only when
+// `remove_cvref_t<R>` is neither a specialization of span or array nor a
+// builtin array (#2958: unconstrained, its `R&&` = `span&&` beat the copy
+// constructor's `const span&` for an xvalue — span declares no move
+// constructor — so span read not nothrow-movable and a container relocated
+// its elements by copying). The remaining constraints (contiguous_range,
+// sized_range, borrowed_range or a const element type, a qualification
+// conversion of range_reference_t<R>) need <ranges> and are not spelled yet.
+template<class> struct __span_excluded_range : false_type {};
+template<class T, size_t E> struct __span_excluded_range<span<T, E>> : true_type {};
+template<class T, size_t N> struct __span_excluded_range<array<T, N>> : true_type {};
+
 // https://en.cppreference.com/w/cpp/container/span
 template<class T, size_t Extent = dynamic_extent>
 class span {
@@ -36,7 +50,10 @@ public:
     template<size_t N> constexpr span(type_identity_t<element_type> (&arr)[N]) noexcept : data_(arr), size_(N) {}
     template<class U, size_t N> constexpr span(array<U, N>& arr) noexcept : data_(arr.data()), size_(N) {}
     template<class U, size_t N> constexpr span(const array<U, N>& arr) noexcept : data_(arr.data()), size_(N) {}
-    template<class R> constexpr explicit(Extent != dynamic_extent) span(R&& r) { throw 0; }
+    template<class R>
+        requires (!__span_excluded_range<remove_cvref_t<R>>::value
+                  && !is_array_v<remove_cvref_t<R>>)
+    constexpr explicit(Extent != dynamic_extent) span(R&& r) { throw 0; }
     template<class U, size_t N> constexpr explicit(Extent != dynamic_extent && N == dynamic_extent) span(const span<U, N>& s) noexcept { throw 0; }
     constexpr span(const span& other) noexcept = default;
     ~span() noexcept = default;

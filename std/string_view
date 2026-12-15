@@ -34,7 +34,18 @@ public:
     constexpr basic_string_view(const CharT* s, size_type count) : data_(s), size_(count) {}
     constexpr basic_string_view(const CharT* s) : data_(s), size_(Traits::length(s)) {}
     template<class It, class End> constexpr basic_string_view(It first, End last) : data_(first), size_(last - first) {}
-    template<class R> constexpr explicit basic_string_view(R&& r)
+    // [string.view.cons]: the range constructor takes part only when
+    // `remove_cvref_t<R>` is not basic_string_view and R does not convert
+    // to `const CharT*` (#2958: unconstrained, its `R&&` = `basic_string_view&`
+    // beat the copy constructor's `const&` for a non-const lvalue or an
+    // xvalue — so the view read not nothrow-movable and a container
+    // relocated its elements by copying). The remaining constraints
+    // (contiguous_range, sized_range, range_value_t is CharT, no
+    // `operator basic_string_view`) need <ranges> and are not spelled yet.
+    template<class R>
+        requires (!is_same_v<remove_cvref_t<R>, basic_string_view>
+                  && !is_convertible_v<R, const CharT*>)
+    constexpr explicit basic_string_view(R&& r)
         : data_(r.data()), size_(r.size()) {}
     constexpr basic_string_view(nullptr_t) = delete;
 

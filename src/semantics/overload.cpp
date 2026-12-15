@@ -21832,6 +21832,87 @@ bool probe_construct(const Node& target_type,
                     return d && d->is_template && d->template_decl_node;
                 });
             if (!same_cls.has_usable() && !has_template_ctor) return false;
+            // #2958 — a constructor TEMPLATE takes part in this pick
+            // ([over.match.ctor]/1): deduced from the source, its first
+            // parameter is a reference binding ranked like the copy /
+            // move constructors' ([over.ics.rank]/3.2.3, /3.2.6), and it
+            // wins only STRICTLY — a tie goes to the non-template, the
+            // implicit ones included ([over.match.best]/2.4). Before, a
+            // usable copy / move constructor answered alone:
+            // `template<class U> T1(U&&) noexcept(false)` lost a `T1&`
+            // to `T1(const T1&) noexcept`, so `is_nothrow_constructible
+            // <T1, T1&>` read true. One-sided: only a single template,
+            // its parameter a reference read to this very class, decides;
+            // a pack, an undecided deduction or constraint, a by-value
+            // parameter or two tied templates keep the answer below.
+            if (same_cls.has_usable() && has_template_ctor) {
+                NodePtr expression = probe_argument_expression(*arg_types[0]);
+                const std::vector<const Node*> arguments{expression.get()};
+                const Declaration* best_template = nullptr;
+                int best_template_score = kProbeNoMatch;
+                bool template_tied = false;
+                SubstitutionMap best_mapping;
+                SubstitutionPackMap best_packs;
+                for (const Declaration* ctor : *ctors) {
+                    if (!ctor || !ctor->is_template || !ctor->template_decl_node
+                        || !ctor->ast_node || !callable_with_one_arg(*ctor)) continue;
+                    const Node* pl = nullptr;
+                    for (const auto& c : ctor->ast_node->children) {
+                        if (c && c->kind == NodeKind::ParamList) { pl = c.get(); break; }
+                    }
+                    const Node* first = nullptr;
+                    if (pl) {
+                        for (const auto& c : pl->children) {
+                            if (c && c->kind == NodeKind::ParamDecl) { first = c.get(); break; }
+                        }
+                    }
+                    if (!first || first->is_pack || first->children.empty()
+                        || !first->children[0]) continue;
+                    SubstitutionMap mapping;
+                    SubstitutionPackMap packs;
+                    std::vector<NodePtr> storage;
+                    bool cand_undecided = false;
+                    const int rank = rank_template_candidate(*ctor, arguments, st, scope,
+                        nullptr, mapping, packs, storage, nullptr, st.instance_registry(),
+                        &cand_undecided, nullptr, &cand_undecided);
+                    if (rank == kRankIncompat || cand_undecided) continue;
+                    bool explicit_undecided = false;
+                    if (copy_init && template_specialization_is_explicit(
+                            *ctor->template_decl_node, ctor->is_explicit, mapping, packs,
+                            st, scope, &explicit_undecided)) continue;
+                    if (explicit_undecided) continue;
+                    SubstitutionResult sub = substitute(*first->children[0], mapping, packs,
+                                                        st.target_info());
+                    if (!sub.ok || !sub.tree) continue;
+                    const ProbeRefShape ps = probe_ref_shape(*sub.tree);
+                    if (ps.unread || !ps.is_ref) continue;
+                    const Node* dst = unwrap_type_for_probe(sub.tree.get());
+                    if (!dst || probe_resolve_class_decl(*dst, st, scope) != cls_decl) continue;
+                    const int b = probe_bind_score(ps, arg_shape);
+                    if (b < 0) continue;
+                    const int score = kRankExact + b;
+                    if (score < best_template_score) {
+                        best_template_score = score;
+                        best_template = ctor;
+                        template_tied = false;
+                        best_mapping = std::move(mapping);
+                        best_packs = std::move(packs);
+                    } else if (score == best_template_score) {
+                        template_tied = true;
+                    }
+                }
+                if (best_template && !template_tied
+                    && best_template_score < same_cls.best_usable
+                    && best_template_score < same_cls.best_deleted) {
+                    if (best_template->is_deleted || probe_inaccessible(*best_template)
+                        || require_trivial) return false;
+                    if (usable_copy) *usable_copy = false;
+                    return !require_nothrow
+                        || function_is_nothrow(*best_template->ast_node, st,
+                               best_template->owning_scope, undecided,
+                               &best_mapping, &best_packs);
+                }
+            }
             if (same_cls.has_usable()) {
                 if (usable_copy && body && !copy_tied) {
                     // A successful permissive trait probe is not a proof that
@@ -22149,12 +22230,17 @@ bool probe_construct(const Node& target_type,
             && !evaluate_associated_constraints(ctor->associated_constraints(), {}, {}, st, scope).satisfied)
             continue;
         const std::size_t pc = ctor_param_count(*ctor);
-        // Match arity exactly. Default-arg handling would need a
-        // walk over the trailing ParamDecls' init slots; deferred.
-        // Without it, `T(int = 0)` doesn't probe-constructible-from
-        // zero args, but the ordinary picker path still resolves
-        // such calls at runtime.
-        if (pc != arg_types.size()) continue;
+        // #2958 — [over.match.viable]/2.3: a constructor with MORE
+        // parameters than arguments is viable when every parameter past
+        // the arguments has a default argument (`param_count_min`, the
+        // arity `pick_best` uses). Read with the exact arity only,
+        // `T2(int, int = 0) noexcept(false)` was no candidate for an
+        // `int`, and `T2(long) noexcept` answered the nothrow trait. The
+        // defaulted tail adds nothing to the score: only the arguments'
+        // conversions rank ([over.match.best]/2.1).
+        const int min_args = param_count_min(*ctor);
+        if (arg_types.size() > pc || min_args < 0
+            || arg_types.size() < static_cast<std::size_t>(min_args)) continue;
         bool all_ok = true;
         int score = 0;
         for (std::size_t i = 0; i < arg_types.size(); ++i) {
@@ -22599,6 +22685,7 @@ bool probe_assign(const Node& target_type,
         const Declaration* src_cls = probe_resolve_class_decl(*u, st, scope);
         if (src_cls == cls_decl) {
             ProbeCandidates same_cls;
+            NodePtr same_cls_source;   // `declval<U>()` for a template, built once
             for (auto& [_, decls] : body->by_name) {
                 for (Declaration* op : decls) {
                     const Node* pt = assign_param(op);
@@ -22607,6 +22694,51 @@ bool probe_assign(const Node& target_type,
                     if (!dst) continue;
                     const Node& a = *op->ast_node;
                     if (!object_viable(*op) || hidden_by_own(*op)) continue;
+                    // #2958 — an `operator=` TEMPLATE takes part in this
+                    // pick too, as `probe_construct`'s same-class pick
+                    // takes a constructor template: deduced from
+                    // `declval<U>()`, its parameter a reference to this
+                    // class scored like the copy / move assignments'
+                    // ([over.ics.rank]/3.2.3, /3.2.6). `add` gives a tie
+                    // to the non-template ([over.match.best]/2.4). Before,
+                    // `U&` with `U = T3` never ranked against the implicit
+                    // `const T3&`. Anything the deduction cannot settle,
+                    // or a parameter of another type, stays out as before.
+                    if (op->is_template) {
+                        if (!op->template_decl_node) continue;
+                        if (!same_cls_source) {
+                            same_cls_source = probe_argument_expression(source_type);
+                        }
+                        SubstitutionMap mapping;
+                        SubstitutionPackMap packs;
+                        std::vector<NodePtr> storage;
+                        bool rank_undecided = false;
+                        const int r = rank_template_candidate(*op, {same_cls_source.get()},
+                            st, scope, nullptr, mapping, packs, storage, nullptr,
+                            st.instance_registry(), &rank_undecided, nullptr, &rank_undecided);
+                        if (r == kRankIncompat || rank_undecided) continue;
+                        SubstitutionResult sub = substitute(*pt, mapping, packs,
+                                                            st.target_info());
+                        if (!sub.ok || !sub.tree) continue;
+                        const ProbeRefShape ps = probe_ref_shape(*sub.tree);
+                        if (ps.unread || !ps.is_ref) continue;
+                        const Node* sdst = unwrap_type_for_probe(sub.tree.get());
+                        if (!sdst || probe_resolve_class_decl(*sdst, st, scope) != cls_decl) {
+                            continue;
+                        }
+                        const int tb = probe_bind_score(ps, probe_ref_shape(source_type));
+                        if (tb < 0) continue;
+                        bool op_undecided = false;
+                        bool ok = !(require_trivial && a.kind == NodeKind::FuncDef);
+                        if (ok && require_nothrow && !op->is_deleted
+                            && !function_is_nothrow(a, st, op->owning_scope, &op_undecided,
+                                                    &mapping, &packs)) {
+                            ok = false;
+                        }
+                        same_cls.add(kRankExact + tb, op->is_deleted || probe_inaccessible(*op),
+                                     ok, op_undecided, /*is_template=*/true, op);
+                        continue;
+                    }
                     // Viability via conversion_rank (it answers
                     // without a scope cursor, which
                     // probe_resolve_class_decl cannot), then the

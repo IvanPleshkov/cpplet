@@ -1,0 +1,50 @@
+// #2958: std::span's range constructor `template<class R> span(R&&)` must
+// not take a span, a std::array or a builtin array ([span.cons]/16). Left
+// unconstrained, `R&&` = `span&&` beats the copy constructor's
+// `const span&` for an xvalue (span declares no move constructor), span
+// reads not nothrow-movable, and a vector of a class holding a span and a
+// vector<unique_ptr> relocates by copying — a call to the deleted
+// unique_ptr copy constructor.
+#include <array>
+#include <memory>
+#include <span>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+struct H {
+    std::span<int> s;
+    std::vector<std::unique_ptr<int>> p;
+};
+
+int main() {
+    if (!std::is_nothrow_move_constructible_v<std::span<int>>) return 50;
+    if (!std::is_nothrow_copy_constructible_v<std::span<int>>) return 51;
+    if (!std::is_nothrow_constructible_v<std::span<int>, std::span<int>&>) return 52;
+    if (!std::is_nothrow_constructible_v<std::span<int>, std::span<int>&&>) return 53;
+    if (!std::is_trivially_copy_constructible_v<std::span<int>>) return 54;
+    if (!std::is_nothrow_move_constructible_v<H>) return 55;
+    if (!std::is_nothrow_constructible_v<std::span<int>, int (&)[3]>) return 56;
+    if (!std::is_nothrow_constructible_v<std::span<int>, std::array<int, 3>&>) return 57;
+    if (!std::is_constructible_v<std::span<int>, std::vector<int>&>) return 58;
+
+    int arr[3] = {1, 2, 3};
+    std::vector<H> hs;
+    for (int i = 0; i < 20; ++i) {
+        H x;
+        x.s = std::span<int>(arr);
+        x.p.push_back(std::make_unique<int>(i));
+        hs.push_back(std::move(x));
+    }
+    if (hs.size() != 20 || *hs[19].p[0] != 19 || *hs[0].p[0] != 0) return 59;
+    if (hs[3].s.size() != 3 || hs[3].s[2] != 3) return 60;
+
+    std::span<int> a(arr);
+    std::span<int> b(a);
+    std::span<int> c(std::move(b));
+    if (c.size() != 3 || c.data() != arr) return 61;
+    std::array<int, 4> sa = {5, 6, 7, 8};
+    std::span<int> d(sa);
+    if (d.size() != 4 || d[3] != 8) return 62;
+    return 42;
+}

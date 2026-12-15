@@ -1,0 +1,59 @@
+// #2958 — a constructor template joins the copy / move pick only through
+// its deduced binding, so an UNCONSTRAINED `template<class R> X(R&&)`
+// beats the copy constructor for a non-const lvalue or an xvalue. std::
+// basic_string_view's range constructor carries its [string.view.cons]
+// constraints (not the view itself, not convertible to `const CharT*`),
+// so the view stays nothrow- and trivially copy/move-constructible, and a
+// class holding a view and a vector of unique_ptr stays nothrow-movable
+// (a vector of it relocates by moving, never by copying the unique_ptrs).
+#include <string_view>
+#include <memory>
+#include <vector>
+#include <type_traits>
+#include <utility>
+struct N { int v; };
+struct Entry {
+  std::string_view label;
+  std::vector<std::unique_ptr<N>> kids;
+};
+struct W {
+  int k = 0;
+  W() = default;
+  W(const W&) noexcept : k(1) {}
+  template<class R> requires (!std::is_same_v<std::remove_cvref_t<R>, W>) W(R&&) noexcept(false) : k(2) {}
+};
+int main() {
+  if (!std::is_nothrow_move_constructible_v<std::string_view>) return 50;
+  if (!std::is_nothrow_copy_constructible_v<std::string_view>) return 51;
+  if (!__is_nothrow_constructible(std::string_view, std::string_view&)) return 52;
+  if (!std::is_trivially_copy_constructible_v<std::string_view>) return 53;
+  if (!__is_trivially_constructible(std::string_view, std::string_view&)) return 54;
+  if (!std::is_nothrow_move_constructible_v<Entry>) return 55;
+  if (std::is_copy_constructible_v<std::unique_ptr<N>>) return 56;
+  if (!std::is_constructible_v<std::string_view, std::vector<char>&>) return 57;
+  if (std::is_convertible_v<std::vector<char>&, std::string_view>) return 58;
+  if (std::is_constructible_v<std::string_view, std::nullptr_t>) return 59;
+  if (!__is_nothrow_constructible(W, W&)) return 60;
+  if (!std::is_nothrow_move_constructible_v<W>) return 61;
+  if (__is_nothrow_constructible(W, int)) return 62;
+  Entry a;
+  a.label = std::string_view("k");
+  a.kids.push_back(std::make_unique<N>(N{7}));
+  Entry b(std::move(a));
+  if (b.kids.size() != 1 || b.kids[0]->v != 7 || b.label.size() != 1) return 63;
+  std::string_view sv("abc");
+  std::string_view cp(sv);
+  if (cp.size() != 3 || cp[2] != 'c') return 64;
+  W w;
+  W w2(w);
+  if (w2.k != 1) return 65;
+  std::vector<Entry> es;
+  for (int i = 0; i < 5; ++i) {
+    Entry e;
+    e.label = std::string_view("e");
+    e.kids.push_back(std::make_unique<N>(N{i}));
+    es.push_back(std::move(e));
+  }
+  if (es.size() != 5 || es[4].kids[0]->v != 4 || es[0].kids[0]->v != 0) return 66;
+  return 42;
+}
