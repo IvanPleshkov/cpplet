@@ -1334,6 +1334,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // separating commas as TokenPunct siblings.
             if (c && c->kind != NodeKind::TokenPunct) elems.push_back(c.get());
         }
+        // #3103 — the nested-array fill below walks the clauses itself
+        // (a brace-elided `{1, 2, 3}` spans several elements).
+        const std::vector<const Node*> all_clauses = elems;
         // Never write past a statically-known bound (`new int[1]{1,2}`
         // is ill-formed; we just drop the excess rather than trap).
         if (count_ir && count_ir->kind == IrKind::IntConst
@@ -1371,7 +1374,109 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         auto mat_stmt = make_node(IrKind::ExprStmt, n);
         mat_stmt->children.push_back(std::move(mat));
         eb->children.push_back(std::move(mat_stmt));
-        for (std::size_t e = 0; e < elems.size(); ++e) {
+        // #3103 — an element that is itself an array of scalars
+        // (`new int[n][2]{{40, 0}, {2, 0}}`) is initialised from its own
+        // brace list, element by element ([dcl.init.aggr]/4):
+        // `lower_expr` has no target type for a list and answered
+        // `Placeholder "multi-element brace-init"`. Each leaf is stored
+        // through `tmp[e][j]…`; the leaves the lists do not cover keep
+        // the value-initialisation the `New` already gives them. Class
+        // leaves keep the path below.
+        TypePtr leaf = elem;
+        while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
+        const bool nested_scalar_array = elem->kind == TypeKind::Array
+            && leaf && leaf->kind != TypeKind::Struct;
+        auto element_lvalue = [&](const std::vector<std::size_t>& path,
+                                  const Node& at) {
+            IrNodePtr cur = tmp_ref();
+            TypePtr t = elem;
+            for (std::size_t d = 0; d < path.size(); ++d) {
+                auto sub = make_node(IrKind::Subscript, at);
+                sub->type = t;
+                sub->children.push_back(std::move(cur));
+                auto idx = make_node(IrKind::IntConst, at);
+                idx->int_value = static_cast<std::int64_t>(path[d]);
+                idx->type = module_->types.int_t(::target::IntKind::Int);
+                sub->children.push_back(std::move(idx));
+                cur = std::move(sub);
+                if (d + 1 < path.size()) t = t->array.elem;
+            }
+            return cur;
+        };
+        auto is_list = [](const Node* c) {
+            return c && (c->kind == NodeKind::InitList
+                         || c->kind == NodeKind::Block);
+        };
+        auto clauses_of = [](const Node& l) {
+            std::vector<const Node*> v;
+            for (const auto& c : l.children) {
+                if (c && c->kind != NodeKind::TokenPunct) v.push_back(c.get());
+            }
+            return v;
+        };
+        // Fill the array of type `t` at `path` from `items[pos…]`: a
+        // braced clause initialises one element array; a bare one is
+        // the first of a brace-elided run that fills it leaf by leaf
+        // ([dcl.init.aggr]/16).
+        auto fill_array = [&](auto& self, std::vector<std::size_t>& path,
+                              TypePtr t, const std::vector<const Node*>& items,
+                              std::size_t& pos) -> bool {
+            for (std::size_t j = 0;
+                 j < t->array.size && pos < items.size(); ++j) {
+                const Node* c = items[pos];
+                TypePtr et = t->array.elem;
+                path.push_back(j);
+                if (et->kind == TypeKind::Array) {
+                    if (is_list(c)) {
+                        const std::vector<const Node*> sub = clauses_of(*c);
+                        std::size_t sp = 0;
+                        if (!self(self, path, et, sub, sp)) return false;
+                        ++pos;
+                    } else if (!self(self, path, et, items, pos)) {
+                        return false;
+                    }
+                } else {
+                    IrNodePtr v = own_converted_aggregate_element(
+                        lower_expr(*c), et, *c);
+                    if (!v) return false;
+                    auto asg = make_node(IrKind::Assign, *c);
+                    asg->type = et;
+                    asg->children.push_back(element_lvalue(path, *c));
+                    asg->children.push_back(std::move(v));
+                    auto st = make_node(IrKind::ExprStmt, *c);
+                    st->children.push_back(std::move(asg));
+                    eb->children.push_back(std::move(st));
+                    ++pos;
+                }
+                path.pop_back();
+            }
+            return true;
+        };
+        if (nested_scalar_array) {
+            const bool bounded = count_ir && count_ir->kind == IrKind::IntConst
+                                 && count_ir->int_value >= 0;
+            const std::size_t bound = bounded
+                ? static_cast<std::size_t>(count_ir->int_value)
+                : all_clauses.size();
+            std::size_t pos = 0;
+            for (std::size_t e = 0; e < bound && pos < all_clauses.size(); ++e) {
+                std::vector<std::size_t> path{e};
+                const Node* c = all_clauses[pos];
+                bool ok;
+                if (is_list(c)) {
+                    const std::vector<const Node*> sub = clauses_of(*c);
+                    std::size_t sp = 0;
+                    ok = fill_array(fill_array, path, elem, sub, sp);
+                    ++pos;
+                } else {
+                    ok = fill_array(fill_array, path, elem, all_clauses, pos);
+                }
+                if (!ok) {
+                    return placeholder(n, "array new: initializer didn't lower");
+                }
+            }
+        }
+        for (std::size_t e = 0; !nested_scalar_array && e < elems.size(); ++e) {
             IrNodePtr val;
             if (elem->kind == TypeKind::Struct && elem->class_def
                 && (elems[e]->kind == NodeKind::InitList

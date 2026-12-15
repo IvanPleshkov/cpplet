@@ -1,0 +1,30 @@
+// #3103 (lowering half) — an array new-expression whose element is an
+// array is initialised from nested brace lists ([expr.new]/24,
+// [dcl.init.aggr]/4, /16): `new int[n][2]{{40, 0}, {2, 0}}`. Each inner
+// list initialises its element array; what the lists do not cover is
+// value-initialised. Runtime and constant first bounds, a partial inner
+// list, brace elision, three levels, a converting leaf, a pointer leaf.
+int main() {
+  int n = 2;
+  auto* q = new int[n][2]{{40, 0}, {2, 0}};
+  int s = q[0][0] + q[1][0];
+  delete[] q;
+  if (s != 42) return 50;
+  auto* c = new int[2][3]{{1, 2, 3}, {4}};
+  if (c[0][2] != 3 || c[1][0] != 4 || c[1][1] != 0 || c[1][2] != 0) return 51;
+  delete[] c;
+  auto* e = new int[n][2]{1, 2, 3};
+  if (e[0][0] != 1 || e[0][1] != 2 || e[1][0] != 3 || e[1][1] != 0) return 52;
+  delete[] e;
+  auto* t = new int[n][2][2]{{{1, 2}, {3, 4}}, {{5}}};
+  if (t[0][1][1] != 4 || t[1][0][0] != 5 || t[1][1][1] != 0) return 53;
+  delete[] t;
+  auto* d = new double[n][2]{{1, 2}, {3}};
+  if (d[0][1] != 2.0 || d[1][0] != 3.0 || d[1][1] != 0.0) return 54;
+  delete[] d;
+  int a = 7, b = 8;
+  auto* p = new int*[n][2]{{&a, &b}, {&b}};
+  if (*p[0][0] + *p[0][1] + *p[1][0] != 23 || p[1][1] != nullptr) return 55;
+  delete[] p;
+  return 42;
+}
