@@ -4158,8 +4158,8 @@ void Lowerer::lower_global_initializers() {
         // and the slots of a route that lowered and then declined
         // (`init_temps_to_destroy`). A consumer that adopts a prvalue's
         // slot revokes the registration (`unregister_temp`) as it does
-        // in a function. The reference route disarms it (its temporary
-        // is extended, [class.temporary]/6). Before, no frame was open,
+        // in a function. The reference route closes it extending the
+        // temporary it binds ([class.temporary]/6). Before, no frame was open,
         // so every such temporary was registered nowhere and destroyed
         // never (D5 §4).
         struct GlobalInitFrame {
@@ -4174,14 +4174,25 @@ void Lowerer::lower_global_initializers() {
             }
             GlobalInitFrame(const GlobalInitFrame&) = delete;
             GlobalInitFrame& operator=(const GlobalInitFrame&) = delete;
-            // The reference route: every temporary its lowering
-            // registers is the extended one or lives with it
-            // ([class.temporary]/6), so the frame closes EXTENDING and
-            // emits nothing — whichever builder registered the slot.
-            void disarm() { lw.ginit_full_expr_ = false; extend = true; }
+            // The reference route closes EXTENDING: a temporary its
+            // lowering registers is destroyed only when #3141's proof
+            // marks it unbound (`discarded_operand_temp`); the bound one
+            // is extended ([class.temporary]/6).
             bool extend = false;
             ~GlobalInitFrame() {
                 lw.ginit_full_expr_ = saved_flag;
+                // #3141 — the reference route keeps the frame armed and
+                // marks what the reference does not bind: only those die
+                // with the initializer; the rest (the bound temporary)
+                // leave the frame, registered nowhere, as when disarmed.
+                if (extend && !lw.block_locals_.empty()) {
+                    auto& list = lw.block_locals_.back();
+                    list.erase(std::remove_if(list.begin(), list.end(),
+                                              [](Variable* v) {
+                                                  return !v || !v->discarded_operand_temp;
+                                              }),
+                               list.end());
+                }
                 if (!extend && g->init && g->init->kind != IrKind::Placeholder) {
                     // Extended, so their storage must outlive this
                     // evaluation's activation: static, as the reference
@@ -4447,7 +4458,12 @@ void Lowerer::lower_global_initializers() {
         // would destroy is leaked instead, as every namespace-scope
         // temporary already is (D5 §4).
         if (gv->type && gv->type->kind == TypeKind::Reference) {
-            global_init_frame.disarm();
+            // #3141 — still armed (its temporaries register with the
+            // frame), but closing EXTENDING: only a temporary
+            // `mark_temps_the_reference_does_not_bind` proves unbound —
+            // `int& gi = (S(9), gx);`'s `S(9)`, an argument — is destroyed
+            // at the end of the initializer ([class.temporary]/4).
+            global_init_frame.extend = true;
             const std::size_t temps_before = module_->init_temps.size();
             Function* saved_fn = current_fn_;
             current_fn_ = nullptr;
@@ -4475,6 +4491,11 @@ void Lowerer::lower_global_initializers() {
             for (std::size_t t = temps_before;
                  t < module_->init_temps.size(); ++t) {
                 if (module_->init_temps[t]) module_->init_temps[t]->is_static = true;
+            }
+            if (bound && bound->kind != IrKind::Placeholder
+                && !block_locals_.empty()) {
+                mark_temps_the_reference_does_not_bind(bound.get(),
+                                                       block_locals_.back());
             }
             // #1106 — a HARD Placeholder is kept, as below.
             if (bound && (bound->kind != IrKind::Placeholder

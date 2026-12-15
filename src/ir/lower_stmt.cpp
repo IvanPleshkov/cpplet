@@ -160,6 +160,12 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     || out->var_ref->name.substr(0, 8) == "__range_")) {
                 for (Variable* v : block_locals_.back())
                     if (v) v->discarded_operand_temp = false;
+            } else if (ref_decl && !block_locals_.empty()
+                       && !out->children.empty()) {
+                // #3141 — only the temporary the reference binds is
+                // extended; an argument's or a subexpression's dies here.
+                mark_temps_the_reference_does_not_bind(
+                    out->children.back().get(), block_locals_.back());
             }
             out = frame.close_around(std::move(out), n, /*extend=*/ref_decl);
             break;
@@ -286,8 +292,23 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             }
             break;
         }
-        case NodeKind::StructuredBindingDecl:
-            out = lower_structured_binding_decl(n); break;
+        case NodeKind::StructuredBindingDecl: {
+            // #3141 — a full-expression frame of its own: the hidden
+            // `__sb_N` object is re-registered with the block (it is no
+            // temporary), and a temporary of the initializer the
+            // reference form does not bind (a discarded comma operand,
+            // an argument) dies at the end of the declaration, as for a
+            // plain reference declaration. Everything else is kept with
+            // the block, as before.
+            if (block_locals_.empty()) {
+                out = lower_structured_binding_decl(n);
+                break;
+            }
+            FullExprFrame frame(*this, FrameKind::FullExpr);
+            out = lower_structured_binding_decl(n);
+            out = frame.close_around(std::move(out), n, /*extend=*/true);
+            break;
+        }
         case NodeKind::StaticAssertDecl: {
             // `static_assert` inside a function body. Collect it
             // into `module_->static_asserts` so the compile-time
@@ -3739,6 +3760,213 @@ static void collect_ref_bound_temps(const IrNode* e,
     }
 }
 
+// #3141 — see lower_internal.h. `proven_bound_temps` answers false when
+// some path ends at a node it cannot place.
+static bool not_an_object(TypePtr t) {
+    // A scalar / pointer / void value: the reference (if it binds it at
+    // all) binds an implicit temporary with nothing to destroy.
+    return t && t->kind != TypeKind::Struct && t->kind != TypeKind::Array
+        && t->kind != TypeKind::Reference;
+}
+
+static bool proven_bound_temps(const IrNode* e, std::vector<Variable*>& out,
+                               int depth = 0) {
+    if (!e || depth > 64) return false;
+    switch (e->kind) {
+        case IrKind::Materialize:
+        case IrKind::VarRef:
+            if (!e->var_ref) return false;
+            if (e->var_ref->is_temp) out.push_back(e->var_ref);
+            return true;
+        case IrKind::GlobalRef:
+            return true;
+        case IrKind::UnaryOp:
+            if ((e->un_op == UnOp::AddrOf || e->un_op == UnOp::Deref)
+                && !e->children.empty()) {
+                return proven_bound_temps(e->children[0].get(), out, depth + 1);
+            }
+            return not_an_object(e->type);
+        case IrKind::FieldAccess:
+        case IrKind::Subscript:
+        case IrKind::MemberPtrAccess:
+        case IrKind::DynCast:
+            if (e->children.empty()) return false;
+            return proven_bound_temps(e->children[0].get(), out, depth + 1);
+        case IrKind::ExprBlock:
+            if (e->children.empty()) return false;
+            return proven_bound_temps(e->children.back().get(), out, depth + 1);
+        case IrKind::Ternary:
+            if (e->children.size() < 3) return false;
+            return proven_bound_temps(e->children[1].get(), out, depth + 1)
+                && proven_bound_temps(e->children[2].get(), out, depth + 1);
+        case IrKind::Convert:
+            if (e->type && (e->type->kind == TypeKind::Reference
+                            || e->type->kind == TypeKind::Pointer)) {
+                if (e->children.empty()) return false;
+                return proven_bound_temps(e->children[0].get(), out, depth + 1);
+            }
+            return not_an_object(e->type);
+        case IrKind::Call:
+        case IrKind::VirtualCall:
+            // A reference or pointer result names an object the callee
+            // chose — never one this full-expression's binding extends
+            // ([class.temporary]/6.9: a temporary bound to a reference
+            // parameter ends with the full-expression). A class prvalue
+            // result is not a slot this walk can place.
+            return e->type
+                && (e->type->kind == TypeKind::Reference
+                    || not_an_object(e->type));
+        default:
+            return not_an_object(e->type);
+    }
+}
+
+// #3141 r2 — the temporaries whose STORAGE may flow into a value: the
+// bound temporary's own initialiser is not always the object the
+// reference sees. The IR builds a conditional's class arm in a slot of
+// its own and the `Materialize` copies it bitwise (`b ? S(&x) : throw
+// 1`), and a copy the IR does not elide (`S(S(&x))`, `S(make(&x))`)
+// constructs the bound slot from a second temporary. Every temporary a
+// value is read from, or a constructor argument reaches by address, is
+// therefore treated as bound too (an OVER-approximation keeps a
+// temporary alive to block exit, the previous rule; only an operand
+// whose value is computed — an arithmetic operation, a call's result —
+// cuts the flow). False when a class-typed node is not placed.
+static bool value_source_temps(const IrNode* e, std::vector<Variable*>& out,
+                               int depth = 0) {
+    if (!e) return true;
+    if (depth > 64) return false;
+    switch (e->kind) {
+        case IrKind::VarRef:
+        case IrKind::Materialize:
+            if (!e->var_ref) return false;
+            if (e->var_ref->is_temp) out.push_back(e->var_ref);
+            return true;
+        case IrKind::GlobalRef:
+        case IrKind::Throw:
+            return true;
+        case IrKind::LValueToRValue:
+        case IrKind::FieldAccess:
+        case IrKind::Subscript:
+        case IrKind::MemberPtrAccess:
+        case IrKind::DynCast:
+        case IrKind::Convert:
+            if (e->children.empty()) return false;
+            return value_source_temps(e->children[0].get(), out, depth + 1);
+        case IrKind::UnaryOp:
+            if (e->un_op == UnOp::AddrOf || e->un_op == UnOp::Deref) {
+                if (e->children.empty()) return false;
+                return value_source_temps(e->children[0].get(), out, depth + 1);
+            }
+            return not_an_object(e->type);
+        case IrKind::ExprBlock:
+            if (e->children.empty()) return false;
+            return value_source_temps(e->children.back().get(), out, depth + 1);
+        case IrKind::Ternary:
+            if (e->children.size() < 3) return false;
+            return value_source_temps(e->children[1].get(), out, depth + 1)
+                && value_source_temps(e->children[2].get(), out, depth + 1);
+        case IrKind::Construct:
+            if (e->var_ref && e->var_ref->is_temp) out.push_back(e->var_ref);
+            for (const auto& c : e->children)
+                if (!value_source_temps(c.get(), out, depth + 1)) return false;
+            return true;
+        case IrKind::Call:
+        case IrKind::VirtualCall:
+            // A fresh result; its arguments are separate objects.
+            return true;
+        default:
+            return not_an_object(e->type);
+    }
+}
+
+static const IrNode* member_place_root(const IrNode* e);
+
+// #3141 r2 — every node of `init` that WRITES a temporary: its
+// constructor call, its `Materialize`, a declaration of it, or an
+// assignment to it or to a member / element of it.
+static void collect_temp_writers(
+        const IrNode& n,
+        std::vector<std::pair<const Variable*, const IrNode*>>& out) {
+    if (n.var_ref && n.var_ref->is_temp
+        && (n.kind == IrKind::Construct || n.kind == IrKind::Materialize
+            || n.kind == IrKind::VarDecl)) {
+        out.emplace_back(n.var_ref, &n);
+    }
+    if (n.kind == IrKind::Assign && !n.children.empty() && n.children[0]) {
+        const IrNode* root = member_place_root(n.children[0].get());
+        if (root && root->kind == IrKind::VarRef && root->var_ref
+            && root->var_ref->is_temp)
+            out.emplace_back(root->var_ref, &n);
+    }
+    for (const auto& c : n.children)
+        if (c) collect_temp_writers(*c, out);
+}
+
+// #3141 — may an object of type `t` hold a binding [class.temporary]/6
+// extends along with it: a reference (member), an `initializer_list`
+// (its backing array, [dcl.init.list]/6), or anything unknown.
+static bool type_may_hold_binding(TypePtr t, int depth = 0) {
+    if (!t || depth > 8) return true;
+    switch (t->kind) {
+        case TypeKind::Reference:
+            return true;
+        case TypeKind::Array:
+            return type_may_hold_binding(t->array.elem, depth + 1);
+        case TypeKind::Struct: {
+            const Class* c = t->class_def;
+            if (!c || callable_select::is_initializer_list_type(t)) return true;
+            for (const auto& f : c->fields)
+                if (type_may_hold_binding(f.type, depth + 1)) return true;
+            for (const Class* b : c->bases) {
+                if (!b) return true;
+                for (const auto& f : b->fields)
+                    if (type_may_hold_binding(f.type, depth + 1)) return true;
+            }
+            return false;
+        }
+        default:
+            return false;
+    }
+}
+
+bool mark_temps_the_reference_does_not_bind(const IrNode* init,
+                                            const std::vector<Variable*>& frame) {
+    std::vector<Variable*> bound;
+    if (!init || !proven_bound_temps(init, bound)) return false;
+    // r2 — close over the bound temporaries' writers: whatever a writer
+    // stores into a bound slot may share its storage.
+    std::vector<std::pair<const Variable*, const IrNode*>> writers;
+    collect_temp_writers(*init, writers);
+    for (std::size_t i = 0; i < bound.size(); ++i) {
+        const Variable* t = bound[i];
+        for (const auto& [v, w] : writers) {
+            if (v != t) continue;
+            std::vector<Variable*> more;
+            bool ok = true;
+            if (w->kind == IrKind::Assign) {
+                ok = w->children.size() >= 2
+                    && value_source_temps(w->children[1].get(), more);
+            } else {
+                for (const auto& c : w->children)
+                    if (!value_source_temps(c.get(), more)) ok = false;
+            }
+            if (!ok) return false;
+            for (Variable* m : more)
+                if (std::find(bound.begin(), bound.end(), m) == bound.end())
+                    bound.push_back(m);
+        }
+    }
+    for (const Variable* v : bound)
+        if (type_may_hold_binding(v->type)) return false;
+    for (Variable* v : frame) {
+        if (!v || !v->is_temp || v->lives_with_declaration) continue;
+        if (std::find(bound.begin(), bound.end(), v) != bound.end()) continue;
+        v->discarded_operand_temp = true;
+    }
+    return true;
+}
+
 // #2504 — [class.temporary]/6: a temporary bound to a reference MEMBER
 // by the aggregate initialization of a declared object from a BRACED
 // list (`A a{T(40), 2};`, `A a = {T(40), 2};`, nested braces and array
@@ -6411,6 +6639,12 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
             bind_ref(std::move(init_ir), sb_ptr->type, n, RefBind::Initialise,
                      /*structured binding's hidden object: a deduced
                        `auto&`, no spelled type*/ nullptr));
+        // #3141 — `__sb_N` is the reference; the frame the
+        // StructuredBindingDecl arm of `lower_stmt` opened destroys the
+        // temporaries it does not bind.
+        if (!block_locals_.empty())
+            mark_temps_the_reference_does_not_bind(
+                sb_decl->children.back().get(), block_locals_.back());
     } else {
         // #1048 — the by-value form `auto [a, b] = s;` declares a real
         // OBJECT ([dcl.struct.bind]/1: "a variable with a unique name

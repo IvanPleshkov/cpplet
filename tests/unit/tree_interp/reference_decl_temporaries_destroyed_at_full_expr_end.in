@@ -1,0 +1,66 @@
+// #3141 — more reference declarations against the destruction points g++
+// and clang++ give: two declarators, a conditional whose result is a copy,
+// a scalar sum of members, a conversion function's operand, a call's
+// argument beside its bound result (and a member of it), a member of a
+// bound aggregate, a declaration in a loop, and an rvalue reference.
+int dead[80];
+int order[80];
+int nd = 0;
+struct S {
+  int v;
+  S(int v) : v(v) {}
+  S(const S& o) : v(o.v + 20) {}
+  ~S() { dead[v] = 1; order[nd++] = v; }
+};
+struct Conv { int v; operator int() const { return v; } ~Conv() { dead[v] = 1; } };
+S g(const S& s) { return S(s.v + 1); }
+struct W { S s; int k; };
+int main() {
+  S keep(30);
+  {
+    const S& r = S(1), &r2 = S(2);
+    if (dead[1] || dead[2] || r.v + r2.v != 3) return 50;
+  }
+  if (!dead[1] || !dead[2]) return 51;
+  {
+    bool c = false;
+    const S& r = c ? S(3) : keep;      // prvalue result: a copy of keep (50)
+    if (r.v != 50 || dead[3]) return 52;
+  }
+  {
+    const int& r = S(4).v + S(5).v;
+    if (!dead[4] || !dead[5] || r != 9) return 53;
+  }
+  {
+    const int& r = Conv{6};
+    if (!dead[6] || r != 6) return 54;
+  }
+  {
+    const S& r = g(S(7));              // S(8) bound, S(7) an argument
+    if (!dead[7] || dead[8] || r.v != 8) return 55;
+  }
+  if (!dead[8]) return 56;
+  {
+    const int& r = g(S(9)).v;          // member of the bound S(10)
+    if (!dead[9] || dead[10] || r != 10) return 57;
+  }
+  {
+    const S& r = W{S(11), 1}.s;        // member of a bound aggregate
+    if (dead[11] || r.v != 11) return 58;
+  }
+  if (!dead[11]) return 59;
+  {
+    int total = 0;
+    for (int i = 0; i < 3; ++i) {
+      const S& r = g(S(12));
+      total += r.v + dead[12];
+      dead[12] = 0;
+    }
+    if (total != 3 * 14) return 60;
+  }
+  {
+    S&& rr = S(g(S(15)).v + 1);       // S(15) arg, S(16) operand, S(17) bound
+    if (!dead[15] || !dead[16] || dead[17] || rr.v != 17) return 61;
+  }
+  return 42;
+}

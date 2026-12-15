@@ -1,0 +1,59 @@
+// #3141 r2 — the temporary a reference binds stays alive when the IR
+// builds it in a second slot first: a conditional whose other arm is a
+// throw-expression (`b ? S(&x) : throw 1`: the arm's object is copied
+// into the materialised result), and a copy the IR does not elide
+// (`S(S(&x))`, `S{S(&x)}`, `S(make(&x))`, one object under C++17's
+// guaranteed elision). ~S zeroes `*p`, so a reference that outlives its
+// object reads 0; an owning class (a long std::string member) reads freed
+// storage.
+#include <string>
+struct S {
+  int* p;
+  S(int* q) : p(q) {}
+  S(const S& o) : p(o.p) {}
+  ~S() { *p = 0; }
+};
+struct T {                                  // no user copy constructor
+  int* p;
+  T(int* q) : p(q) {}
+  ~T() { *p = 0; }
+};
+struct O {
+  std::string s;
+  O(const char* c) : s(c) {}
+};
+S make(int* q) { return S(q); }
+int gx = 5;
+bool gb = true;
+const T& gr = gb ? T(&gx) : throw 1;        // namespace scope
+int main() {
+  if (*gr.p != 5) return 50;
+  int x1 = 5, x2 = 5, x3 = 5, x4 = 5, x5 = 5, x6 = 5, x7 = 5, x8 = 5,
+      x9 = 5, x10 = 5;
+  bool b = true, c = true, nb = false;
+  {
+    const T& r = (b ? T(&x1) : throw 1);
+    if (*r.p != 5) return 51;
+    const S& r2 = b ? (c ? S(&x2) : throw 1) : S(&x9);   // nested
+    if (*r2.p != 5) return 52;
+    auto&& r3 = b ? S(&x3) : throw 1;
+    if (*r3.p != 5) return 53;
+    const auto& [pp] = b ? S(&x4) : throw 1;             // structured binding
+    if (*pp != 5) return 54;
+    int* const& r5 = (b ? S(&x5) : throw 1).p;           // a member of it
+    if (*r5 != 5) return 55;
+    const S& r6 = S(S(&x6));
+    if (*r6.p != 5) return 56;
+    const S& r7 = S{S(&x7)};
+    if (*r7.p != 5) return 57;
+    const S& r8 = S(make(&x8));
+    if (*r8.p != 5) return 58;
+    auto&& r9 = nb ? throw 1 : T(&x10);                  // throw first
+    if (*r9.p != 5) return 59;
+    const O& o2 = O(O("0123456789abcdefghijklmnopqrstuvwxyz"));
+    if (o2.s.size() != 36 || o2.s[35] != 'z') return 60;
+  }
+  if (x1 != 0 || x2 != 0 || x3 != 0 || x4 != 0 || x5 != 0 || x10 != 0)
+    return 61;                              // destroyed at block exit
+  return 42;
+}

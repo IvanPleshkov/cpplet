@@ -329,6 +329,28 @@ bool brace_list_is_ctor_selection(const Class* cls, const Node& init_list);
 bool ir_value_type_is_certain(const IrNode* v);
 bool class_converts_somehow(const Class* c);
 bool class_is_lambda_closure(const Class* c);
+// #3141 — [class.temporary]/6 and /4: of the temporaries a reference
+// declaration's initialiser materialises, only the one the reference
+// BINDS (or whose subobject it binds) is extended; every other one —
+// a function argument, an operand of a subexpression, a discarded comma
+// operand — dies at the end of the full-expression.
+// `mark_temps_the_reference_does_not_bind` proves which: it walks the
+// operand positions through which the reference reaches an object (the
+// bound glvalue, a member / element of it, both arms of a conditional,
+// the tail of a comma, an address-preserving cast) to the temporary slot
+// found there — closed over that slot's writers, so a temporary whose
+// storage may flow into it (a bitwise copy, a copy-constructor source)
+// counts as bound too — and marks every OTHER temporary of `frame` as a
+// `discarded_operand_temp`, the flag `FullExprFrame::close(extend)`
+// destroys. It marks nothing — the caller keeps every temporary, the
+// previous rule — when a path ends at a node it cannot place (a class
+// prvalue that is not a slot, an unknown node kind), or a bound
+// temporary may itself hold a binding (a reference or
+// `initializer_list` member, a closure's reference capture), whose
+// referents [class.temporary]/6 extends in turn. Returns whether it
+// marked.
+bool mark_temps_the_reference_does_not_bind(const IrNode* init,
+                                            const std::vector<Variable*>& frame);
 // #2283 — no implicit conversion sequence takes an object of class `c`
 // (the caller has checked `c` has no conversion function) to class `p`:
 // unrelated by derivation, `p` declares no constructor template, and

@@ -1,0 +1,77 @@
+// #3141 — [class.temporary]/6: a reference declaration extends only the
+// temporary it binds (or whose subobject it binds); every other temporary
+// of its initialiser — a function argument, an operand of a
+// subexpression, a discarded comma operand — dies at the end of the
+// full-expression ([class.temporary]/4).
+int dead[40];
+int order[40];
+int n_dead = 0;
+struct S {
+  int v;
+  S(int v) : v(v) {}
+  S(const S& o) : v(o.v) {}
+  ~S() { dead[v] = 1; order[n_dead++] = v; }
+};
+struct D : S { D(int v) : S(v) {} };
+struct Pr { int a; int b; };
+struct Agg { const S& m; };
+int f(const S& s) { return s.v; }
+const S& id(const S& s) { return s; }
+Pr make_pr(const S& s) { return Pr{s.v, s.v}; }
+int gx = 3;
+int& gi = (S(30), gx);                 // namespace scope: S(30) dies first
+const S& gs = S(S(31).v + 1);          // S(31) dies, S(32) is extended
+int main() {
+  if (!dead[30] || !dead[31] || dead[32]) return 50;
+  {
+    const int& r = f(S(1));            // an argument: r binds the int
+    if (!dead[1]) return 51;
+    if (r != 1) return 52;
+  }
+  {
+    const S& r = S(S(2).v + 1);        // S(2) is a subexpression; r binds S(3)
+    if (!dead[2] || dead[3] || r.v != 3) return 53;
+  }
+  if (!dead[3]) return 54;
+  {
+    const S& r = S(4);                 // extended
+    const int& m = S(5).v;             // a member of the temporary: extended
+    bool c = true;
+    const S& t = c ? S(6) : S(7);      // a conditional's result: extended
+    const S& b = D(8);                 // a base subobject: extended
+    const S& k = static_cast<const S&>(S(9));   // a cast glvalue: extended
+    const S& cm = (S(10), S(11));      // the comma's right operand: extended
+    if (dead[4] || dead[5] || dead[6] || dead[8] || dead[9] || dead[11])
+      return 55;
+    if (!dead[10]) return 56;          // the left operand is not
+    if (r.v + m + t.v + b.v + k.v + cm.v != 4 + 5 + 6 + 8 + 9 + 11) return 57;
+    n_dead = 0;
+  }
+  // block exit: reverse order of construction
+  if (n_dead != 6 || order[0] != 11 || order[1] != 9 || order[2] != 8
+      || order[3] != 6 || order[4] != 5 || order[5] != 4) return 58;
+  {
+    Pr pr{1, 2};
+    auto& [a, b] = (S(12), pr);        // a structured binding's comma operand
+    if (!dead[12]) return 59;
+    const auto& [c, d] = (S(13), Pr{1, 2});
+    if (!dead[13]) return 60;
+    const auto& [e, g] = make_pr(S(14));   // an argument
+    if (!dead[14] || e != 14) return 61;
+    if (a + b + c + d + g != 1 + 2 + 1 + 2 + 14) return 62;
+  }
+  {
+    const Agg& ag = Agg{S(15)};        // a reference MEMBER of the bound
+    if (dead[15] || ag.m.v != 15) return 63;   // aggregate: extended
+    const S& w = id(S(16));            // dangles: S(16) is an argument
+    if (!dead[16]) return 64;
+    (void)w;
+  }
+  if (!dead[15]) return 65;
+  {
+    const int& r2 = f(S(17)) + f(S(18));
+    if (!dead[17] || !dead[18] || r2 != 35) return 66;
+  }
+  if (gi != 3 || gs.v != 32) return 67;
+  return 42;
+}
