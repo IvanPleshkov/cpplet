@@ -3916,6 +3916,19 @@ bool nttp_param_type_is_placeholder(const Node& t) {
 }
 
 bool nttp_arg_needs_value_fold(const Node& a, const target::TargetInfo& ti) {
+    // A qualified ENUMERATOR (`E::One`) already IS a value — the one
+    // `nttp_value` reads for the pick — though the key's folder keeps a
+    // namespace-scope one as written (#1040) and so answers null below.
+    // Read as "wants evaluation", it made every pick it took part in
+    // undecided (#2172), and the member-alias chase refused its answer:
+    // `is_c<pe<E::One, const int>::type>` matched no `is_c<const T>`.
+    if (a.kind == NodeKind::QualifiedName) {
+        const Declaration* d = a.resolved_decl;
+        if (!d && !a.children.empty() && a.children.back()) {
+            d = a.children.back()->resolved_decl;
+        }
+        if (d && d->kind == DeclKind::Enumerator) return false;
+    }
     switch (a.kind) {
         case NodeKind::QualifiedName:
         case NodeKind::TemplateId:

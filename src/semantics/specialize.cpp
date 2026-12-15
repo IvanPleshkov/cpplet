@@ -1195,9 +1195,23 @@ bool try_match_spec_list(SymbolTable& st,
             case NodeKind::NullPtrLit:
                 return true;
             case NodeKind::NameRef:
-            case NodeKind::QualifiedName:
+            case NodeKind::QualifiedName: {
                 if (names_a_type(c)) return args_have_values(c);
+                // An ENUMERATOR is a value too (`pu<UOne, const
+                // int>::type`, `pe<E::One, T>::type`): the key's folder
+                // keeps a namespace-scope one as written (#1040), so the
+                // fold below refused it and the member alias was never
+                // chased — `is_c<pe<E::One, const int>::type>` matched
+                // no `is_c<const T>`. The pick itself reads its value
+                // (`nttp_value`), and is still checked to be decided.
+                const Declaration* d = c.resolved_decl;
+                if (!d && c.kind == NodeKind::QualifiedName
+                    && !c.children.empty() && c.children.back()) {
+                    d = c.children.back()->resolved_decl;
+                }
+                if (d && d->kind == DeclKind::Enumerator) return true;
                 break;
+            }
             default:
                 break;
         }
