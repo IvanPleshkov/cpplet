@@ -56,6 +56,11 @@ struct PrefoldFrame {
     // both facts to stay off namespace bodies and off member calls.
     bool is_class_body = false;
     std::string_view class_name;
+    // #3058 — a linkage-specification body (`extern "C++" { … }`): a
+    // declaration scope `is_decl_body` does not cover. Read only by the
+    // expression-frame pin of an `operator` keyword, which must not
+    // take `T& operator+(…);` there for a call.
+    bool is_linkage_body = false;
 };
 
 // Walk leftward through `siblings` (already-accumulated children of
@@ -264,13 +269,20 @@ bool operator_kw_is_member_spelling(
 // return type to the left, `::` qualification, `*` / `&` of a
 // declarator — keeps the declarator reading. Mirrors the left-pin the
 // operator-name rule applies when it spells the callee NameRef.
+// #3058 — `expr_frame`: the keyword's frame is not a declaration scope
+// (a function or lambda body, a paren / bracket group), so the
+// ptr-operator, angle, `~` and `:` punctuators pin it too
+// (`rules::punct_pins_operator_call_in_expression_frame`).
 bool operator_kw_is_expression_pinned(
-    const std::vector<NodePtr>& sibs, std::size_t kw) {
+    const std::vector<NodePtr>& sibs, std::size_t kw, bool expr_frame) {
     for (std::size_t k = kw; k-- > 0;) {
         const Node* s = sibs[k].get();
         if (!s) continue;
         if (s->kind == NodeKind::TokenPunct) {
             if (rules::punct_pins_operator_call(s->punct_id)) return true;
+            if (expr_frame
+                && rules::punct_pins_operator_call_in_expression_frame(s->punct_id))
+                return true;
             switch (s->punct_id) {
                 case PunctuatorId::ScopeResolution:
                     // #2300 T7d-2b review r1 B2 — `::operator new(n)`:
@@ -286,7 +298,8 @@ bool operator_kw_is_expression_pinned(
                                 && (t->punct_id == PunctuatorId::Greater
                                     || t->punct_id == PunctuatorId::RightShift)))
                             return false;
-                        return operator_kw_is_expression_pinned(sibs, j + 1);
+                        return operator_kw_is_expression_pinned(sibs, j + 1,
+                                                                expr_frame);
                     }
                     return true;
                 default:
@@ -542,7 +555,9 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                     && pre_prev->kind == NodeKind::TokenKw
                     && pre_prev->keyword_id == KeywordId::Operator
                     && !operator_kw_is_member_spelling(sibs, pre_prev_k)
-                    && !operator_kw_is_expression_pinned(sibs, pre_prev_k)
+                    && !operator_kw_is_expression_pinned(
+                        sibs, pre_prev_k,
+                        !in_decl_scope && !stack.back().is_linkage_body)
                     && (in_decl_scope
                         || !operator_kw_is_qualified(sibs, pre_prev_k))) {
                     decl_context = true;
@@ -584,7 +599,9 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer,
                     if (s->kind == NodeKind::TokenKw
                         && s->keyword_id == KeywordId::Operator) {
                         if (!operator_kw_is_member_spelling(sibs, k)
-                            && !operator_kw_is_expression_pinned(sibs, k)
+                            && !operator_kw_is_expression_pinned(
+                                sibs, k,
+                                !in_decl_scope && !stack.back().is_linkage_body)
                             && (in_decl_scope
                                 || !operator_kw_is_qualified(sibs, k))) {
                             decl_context = true;
@@ -1495,6 +1512,20 @@ void prefold_groups(Node& root) {
                 {
                     KeywordId dummy = KeywordId::Invalid;
                     std::string_view cls_name;
+                    const auto& outer = stack.back().children;
+                    {
+                        const Node* lit = nullptr;
+                        const Node* ext = nullptr;
+                        for (std::size_t k = outer.size(); k-- > 0;) {
+                            if (!outer[k]) continue;
+                            if (!lit) { lit = outer[k].get(); continue; }
+                            ext = outer[k].get();
+                            break;
+                        }
+                        f.is_linkage_body = lit && lit->kind == NodeKind::TokenStringLit
+                            && ext && ext->kind == NodeKind::TokenKw
+                            && ext->keyword_id == KeywordId::Extern;
+                    }
                     if (detect_class_head_raw(stack.back().children, dummy,
                                               &cls_name)) {
                         f.is_decl_body = true;

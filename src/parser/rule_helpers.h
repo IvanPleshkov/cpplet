@@ -2350,6 +2350,36 @@ inline bool punct_pins_operator_call(PunctuatorId p) {
     }
 }
 
+// #3058 — the punctuators that pin an `operator` keyword as a CALLEE
+// only inside an EXPRESSION frame: a function or lambda body, or a
+// paren / bracket group, where no operator declarator can stand.
+// `*` `&` `&&` (binary or unary: `t * operator()(1)`, `x < y &&
+// operator<(x, y)`), `<` `>` `>>` (`t < operator()(20)`), `~` and
+// `:` (a conditional's second arm, a label, a case). At namespace or
+// class scope the first six end a return type (`T& operator=(…)`,
+// `V<int> operator+(…)`) and `:` an access specifier, which is why
+// `punct_pins_operator_call` above leaves them out. Only prefold knows
+// the frame: close_frame's `operator_kw_is_expression_pinned` applies
+// this set outside a declaration scope and leaves the call's argument
+// group UNMARKED, and the operator-name rule reads that verdict back
+// through `expression_frame_call_pin` below, so the two sites cannot
+// disagree.
+inline bool punct_pins_operator_call_in_expression_frame(PunctuatorId p) {
+    switch (p) {
+        case PunctuatorId::Star:
+        case PunctuatorId::Amp:
+        case PunctuatorId::LogicalAnd:
+        case PunctuatorId::Less:
+        case PunctuatorId::Greater:
+        case PunctuatorId::RightShift:
+        case PunctuatorId::Tilde:
+        case PunctuatorId::Colon:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // The NameRef spelling of a punctuator operator (`"operator+"`, …).
 // Shared by member-access (#622, `obj.operator@(args)`) and
 // operator-name (#655, free `operator@(args)`): scope-builder registers
@@ -2432,7 +2462,7 @@ inline bool explicit_call_pin(const Node& p, std::size_t i, int back = 1) {
     if (!prev)
         return p.kind == NodeKind::ParenGroup || p.kind == NodeKind::ParenExpr
             || p.kind == NodeKind::ArgList || p.kind == NodeKind::InitList
-            || p.kind == NodeKind::Block;
+            || p.kind == NodeKind::Block || p.kind == NodeKind::BracketGroup;
     if (prev->kind == NodeKind::TokenPunct) {
         if (punct_pins_operator_call(prev->punct_id)) return true;
         switch (prev->punct_id) {
@@ -2458,6 +2488,21 @@ inline bool explicit_call_pin(const Node& p, std::size_t i, int back = 1) {
             return true;
     }
     return is_kw(prev, KeywordId::Return) || is_kw(prev, KeywordId::CoReturn);
+}
+
+// #3058 — the rule-side half of `punct_pins_operator_call_in_expression_frame`:
+// an `operator` keyword after one of those punctuators is a callee when
+// prefold left its call group `tail` UNMARKED. close_frame marks the
+// parameter group of every operator declarator at a declaration scope
+// (`is_pack`), so an unmarked group there means prefold judged the
+// keyword's frame an expression frame and pinned it.
+inline bool expression_frame_call_pin(const Node& p, std::size_t i,
+                                      const Node* tail) {
+    const Node* prev = peek(p, i, -1);
+    if (!prev || prev->kind != NodeKind::TokenPunct
+        || !punct_pins_operator_call_in_expression_frame(prev->punct_id))
+        return false;
+    return tail && tail->kind == NodeKind::ParenGroup && !tail->is_pack;
 }
 
 // [dcl.spec]/[dcl.stc] #1828 — in `static struct { … } v;` /

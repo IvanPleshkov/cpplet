@@ -1,0 +1,59 @@
+// #3058 guards — the expression-frame pin of an `operator` keyword
+// (`*` `&` `&&` `<` `>` `>>` `~` `:` before it) must leave every
+// declarator alone: a return type ending in `*` / `&` / `&&` / `>` at
+// namespace scope, inside `extern "C++" { }`, in a class template with
+// a base, an `alignas` / attributed / `final` class, a local class in
+// a function body, an access specifier, a friend and an out-of-line
+// definition.
+template<class T> struct W { T v; };
+struct V { int v; };
+V& operator+=(V& a, int n) { a.v += n; return a; }
+W<int> operator-(W<int> a, W<int> b) { return W<int>{a.v - b.v}; }
+extern "C++" {
+V* operator&&(V* a, V b) { a->v += b.v; return a; }
+}
+template<class T> struct B { T b = 1; };
+template<class T> struct D : B<T> {
+    T x = 7;
+    T& operator*() { return x; }
+    T* operator->() { return &x; }
+    D& operator=(const D&) = default;
+    template<class U> operator U*() { return nullptr; }
+};
+struct alignas(8) A8 {
+    int a[2] = {3, 4};
+    int& operator[](int i) { return a[i]; }
+    W<int> operator~() const { return W<int>{a[0]}; }
+public:
+    operator bool() const { return true; }
+};
+struct [[nodiscard]] N1 final {
+    int n = 9;
+    const int&& operator()() const { return static_cast<const int&&>(n); }
+};
+struct S {
+    int z = 2;
+    int* operator->();
+    friend V& operator<<(V& v, const S& s) { v.v += s.z; return v; }
+};
+int* S::operator->() { return &z; }
+int main() {
+    struct L {
+        int q = 11;
+        int& operator*() { return q; }
+        L& operator=(const L&) = default;
+        int* operator->() { return &q; }
+    };
+    L l, l2; l2 = l;
+    if (*l != 11 || *l2.operator->() != 11) return 50;
+    V v{1}; v += 2; if (v.v != 3) return 51;
+    if ((W<int>{5} - W<int>{1}).v != 4) return 52;
+    V* pv = &v; pv = pv && V{4}; if (v.v != 7) return 53;
+    D<int> d; if (*d != 7 || *d.operator->() != 7) return 54;
+    int* np = d; if (np) return 55;
+    A8 a; if (a[1] != 4 || (~a).v != 3 || !a) return 56;
+    N1 n; if (n() != 9) return 57;
+    S s; if (*s.operator->() != 2) return 58;
+    v << s; if (v.v != 9) return 59;
+    return 42;
+}

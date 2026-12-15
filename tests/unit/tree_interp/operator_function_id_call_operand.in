@@ -1,0 +1,57 @@
+// #3058 — an unqualified operator-function-id CALL is an operand after
+// `<` `>` `>>` `*` `&` `&&` `~` and in either arm of a conditional
+// ([over.call]/1, [expr.prim.id.unqual]/1): the member `operator()`
+// through the implicit `this` ([class.mfct.non.static]/2) and free
+// operator functions alike. Before the fix each of these statements
+// stayed unparsed (a dropped declaration or a trapping Placeholder).
+struct V { int v; };
+bool operator<(V a, V b) { return a.v < b.v; }
+V operator+(V a, V b) { return V{a.v + b.v}; }
+V operator-(V a, V b) { return V{a.v - b.v}; }
+struct F {
+    int a[3] = {0, 1, 2};
+    int operator()(int x) const { return x + 1; }
+    template<class T> int operator()(T x, int k) const { return (int)x + k + (int)sizeof(T); }
+    int g() const {
+        int t = 5;
+        bool b = t < operator()(20);
+        if (!b) return 50;
+        bool b2 = t > operator()(20);
+        if (b2) return 51;
+        t = t * operator()(1);
+        if (t != 10) return 52;
+        int u = b ? operator()(41) : operator()(0);
+        if (u != 42) return 53;
+        int w = !b ? operator()(41) : operator()(0);
+        if (w != 1) return 54;
+        int n = -operator()(-40);
+        n += ~operator()(-2);
+        n += (int)sizeof(operator()(1));
+        if (n != 43) return 55;
+        bool c = t && operator()(-1);
+        if (c) return 56;
+        int m = (t & operator()(2)) + (64 >> operator()(1));
+        if (m != 18) return 57;
+        int* p = &t;
+        int r = *p * operator()(0);
+        if (r != 10) return 58;
+        if (a[operator()(0)] != 1) return 59;
+        return 42;
+    }
+    int h() const { return operator()<char>(1, 2); }
+};
+int main() {
+    V x{1}, y{2};
+    bool b = x < y && operator<(x, y);
+    if (!b) return 60;
+    bool b2 = x < y && operator<(x, y) && !operator<(y, x);
+    if (!b2) return 61;
+    bool c = true;
+    V r = c ? operator+(x, y) : operator-(x, y);
+    if (r.v != 3) return 62;
+    V s = !c ? operator+(x, y) : operator-(x, y);
+    if (s.v != -1) return 63;
+    F f;
+    if (f.h() != 4) return 64;
+    return f.g();
+}

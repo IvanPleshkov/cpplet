@@ -146,7 +146,8 @@ public:
                           || tail->kind == NodeKind::ParenExpr
                           || is_punct(tail, PunctuatorId::LeftParen)
                           || is_punct(tail, PunctuatorId::Less))) {
-                if (explicit_call_pin(p, i)) {
+                if (explicit_call_pin(p, i)
+                    || expression_frame_call_pin(p, i, tail)) {
                     std::string_view sp = spell_operator_punct(arg->punct_id);
                     if (!sp.empty()) {
                         auto nr = fresh(NodeKind::NameRef, *kw, *arg);
@@ -170,11 +171,17 @@ public:
             // same left pin and call tail the punctuator operators use.
             // A declarator keeps the OperatorName — it always has a
             // return type or a qualifier to its left.
+            // #3058 — explicit template arguments of a member
+            // `template<class T> int operator()(T)` (`return
+            // operator()<int>(1);`) sit between the name and the call,
+            // as #1218 lets them for the punctuator operators.
             const Node* tail = peek(p, i, 2);
             if (tail && (tail->kind == NodeKind::ParenGroup
                           || tail->kind == NodeKind::ParenExpr
-                          || is_punct(tail, PunctuatorId::LeftParen))
-                && explicit_call_pin(p, i)) {
+                          || is_punct(tail, PunctuatorId::LeftParen)
+                          || is_punct(tail, PunctuatorId::Less))
+                && (explicit_call_pin(p, i)
+                    || expression_frame_call_pin(p, i, tail))) {
                 auto nr = fresh(NodeKind::NameRef, *kw, *arg);
                 nr->text = spell_operator_punct(rep->punct_id);
                 const std::size_t span = raw_span(p, i, 2);
