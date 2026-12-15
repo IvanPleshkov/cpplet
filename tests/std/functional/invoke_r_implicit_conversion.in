@@ -1,0 +1,41 @@
+// #3117 — [func.invoke]/3: `std::invoke_r<R>` is INVOKE<R>
+// ([func.require]/2): the result is discarded for a cv `void` `R` and
+// otherwise IMPLICITLY converted to `R`. The valid conversions: a
+// widening arithmetic one, a converting constructor, a derived-to-base
+// pointer, a move-only class result, and a discarded result for `void`.
+// (The explicit-only conversion is pinned by
+// invoke_r_explicit_conversion_diagnosed.)
+#include <functional>
+#include <memory>
+
+struct I {
+    int v;
+    I(int v) : v(v) {}
+};
+struct B { int b = 1; };
+struct D : B { int d = 2; };
+
+int seven() { return 7; }
+int calls = 0;
+int counted(int k) { ++calls; return k; }
+
+int main() {
+    long l = std::invoke_r<long>(seven);
+    if (l != 7) return 50;
+    I i = std::invoke_r<I>(seven);
+    if (i.v != 7) return 51;
+    double d = std::invoke_r<double>([](int a, int b) { return a / b; }, 7, 2);
+    if (d != 3.0) return 52;
+    D obj;
+    B* bp = std::invoke_r<B*>([&obj]() { return &obj; });
+    if (bp != &obj || bp->b != 1) return 53;
+    std::unique_ptr<int> p =
+        std::invoke_r<std::unique_ptr<int>>([] { return std::make_unique<int>(9); });
+    if (!p || *p != 9) return 54;
+    std::invoke_r<void>(counted, 3);              // result discarded
+    if (calls != 1) return 55;
+    std::invoke_r<const void>(counted, 4);
+    if (calls != 2) return 56;
+    std::invoke_r<void>([] {});                   // a void callable
+    return 42;
+}

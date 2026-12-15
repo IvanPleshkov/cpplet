@@ -1,1 +1,1 @@
-<unknown>:253:21: error: member pointer receiver has an inaccessible or ambiguous base
+<unknown>:266:21: error: member pointer receiver has an inaccessible or ambiguous base

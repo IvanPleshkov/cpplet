@@ -1,0 +1,16 @@
+// #3117 — [func.invoke]/3: `std::invoke_r<R>` converts the result to
+// `R` IMPLICITLY ([func.require]/2), so a type constructible only
+// through an `explicit` constructor is rejected (clang: no matching
+// function for call to 'invoke_r'; cpplet rejects the conversion in
+// the body, since `is_invocable_r_v` is a stub, #2872). It used to be
+// converted with `static_cast<R>` and run.
+#include <functional>
+struct E {
+    explicit E(int v) : v(v) {}
+    int v;
+};
+int f() { return 42; }
+int main() {
+    E e = std::invoke_r<E>(f);
+    return e.v;
+}

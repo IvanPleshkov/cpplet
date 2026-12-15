@@ -36,10 +36,23 @@ constexpr invoke_result_t<F, Args...> invoke(F&& f, Args&&... args)
 }
 
 // https://en.cppreference.com/w/cpp/utility/functional/invoke_r
+//
+// [func.invoke]/3: the effects are INVOKE<R>(…) ([func.require]/2) —
+// the result discarded for a cv `void` `R`, otherwise IMPLICITLY
+// converted to `R`, so a type reachable only through an `explicit`
+// constructor is rejected (#3117; `static_cast<R>` accepted it). The
+// constraint `is_invocable_r_v<R, F, Args...>` is not spelled: that
+// trait is a `false_type` stub (#2872), so requiring it would drop
+// every call; an unconvertible result is a hard error in the body
+// instead of a removed candidate.
 template<class R, class F, class... Args>
 constexpr R invoke_r(F&& f, Args&&... args)
     noexcept(is_nothrow_invocable_r_v<R, F, Args...>) {
-    return static_cast<R>(static_cast<F&&>(f)(static_cast<Args&&>(args)...));
+    if constexpr (is_void_v<R>) {
+        static_cast<void>(static_cast<F&&>(f)(static_cast<Args&&>(args)...));
+    } else {
+        return static_cast<F&&>(f)(static_cast<Args&&>(args)...);
+    }
 }
 
 // https://en.cppreference.com/w/cpp/utility/functional/plus
