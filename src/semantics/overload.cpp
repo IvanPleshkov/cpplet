@@ -26031,7 +26031,12 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
         if (sub.ok && sub.tree) substituted = std::move(sub.tree);
     }
     const Node& condition = substituted ? *substituted : *spec->children[0];
-    const auto value = semantics::evaluate_exception_condition(condition, st, scope);
+    // #2943 — a specialisation's condition (substituted here, or one of
+    // an instance tree, which no scope is bound to) folds the
+    // `noexcept(e)` operators its pattern left for it.
+    const auto value = (substituted || !st.scope_for(&function))
+        ? semantics::evaluate_instance_exception_condition(condition, st, scope)
+        : semantics::evaluate_exception_condition(condition, st, scope);
     if (!value && undecided) *undecided = true;
     return value.value_or(false);
 }

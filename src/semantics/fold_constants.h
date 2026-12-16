@@ -373,6 +373,17 @@ void fold_noexcept_operator(Node& root, const target::TargetInfo& ti);
 // instance's copy.
 void stamp_exception_specs(Node& root, SymbolTable& st);
 
+// #2943 — pass 3: a `noexcept(e)` whose operand depends on a template
+// parameter ([temp.dep.constexpr]/3: `noexcept(T())`, `noexcept(f())`
+// with `F f`) is left unfolded by passes 1 and 2 inside the pattern;
+// each instance tree folds its substituted copy, with the conditions
+// that waited on it. Run by `evaluate_if_constexpr_in_registry_tail`,
+// i.e. wherever an instance tree is completed, and with `tu_root` by
+// `evaluate_if_constexpr_with_instances` over the TU's own tree too,
+// where `fold_intrinsics` inlines a specialisation's static member.
+void fold_noexcept_operator_in_instances(InstanceRegistry& registry, SymbolTable& st,
+                                         std::size_t from, Node* tu_root);
+
 // #2942 — [except.spec]/2, [expr.const]/12: the condition of a
 // noexcept-specifier is a contextually converted constant expression of
 // type bool, which admits no narrowing conversion: `noexcept(2)` and
@@ -406,6 +417,16 @@ const Node* exception_spec_of(const Node& fn);
 std::optional<bool> evaluate_exception_condition(const Node& condition,
                                                  SymbolTable& st,
                                                  const Scope* scope);
+
+// #2943 — the same for the condition of a SPECIALISATION (the primary's
+// with the arguments substituted, or one in an instance tree): a
+// `noexcept(e)` it holds — the pattern left `noexcept(noexcept(T()))`
+// unfolded — is folded first, for this specialisation's operand. Never
+// for a pattern's own condition, whose operands may still depend on a
+// parameter in ways no name records (`F f` in `noexcept(f())`).
+std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
+                                                          SymbolTable& st,
+                                                          const Scope* scope);
 
 // #3139 — while one of these is alive, the folder binds a constexpr
 // function's parameters to its arguments (the #2945 CallExpr leg that

@@ -1,0 +1,84 @@
+// #2943 — [temp.dep.constexpr]/3, [expr.unary.noexcept]: `noexcept(e)`
+// whose operand depends on a template parameter has the value of each
+// specialisation, not of the pattern. It is folded on the instance,
+// after substitution: `noexcept(T())` is false for `T = Thr` and true
+// for `T = Nt`, wherever the operator sits — a function template body,
+// a noexcept-specifier, a static data member, an `if constexpr`, a
+// member template using the class's parameter, a default argument, a
+// requires-clause and a concept (checked after substitution,
+// [temp.constr.atomic]/3) — and in a condition read for the
+// specialisation a call or a nothrow trait selects
+// (`Y(T) noexcept(noexcept(T()))`). An operand that does
+// not depend on one is the same for every specialisation.
+struct Thr { Thr() {} };
+struct Nt { Nt() noexcept {} };
+void thr() {}
+void nt0() noexcept {}
+
+template <class T> constexpr bool body() { return noexcept(T()); }
+template <class T> void spec() noexcept(noexcept(T())) {}
+template <class T> struct S { static constexpr bool v = noexcept(T()); };
+template <class T> constexpr int ic() {
+  if constexpr (noexcept(T())) return 1;
+  else return 2;
+}
+template <class T> struct W {
+  template <class U> static constexpr bool g() { return noexcept(T()) && noexcept(U()); }
+  T t;
+  bool copy() { return noexcept(T(t)); }
+};
+template <class T> constexpr bool indep() { return noexcept(thr()); }
+template <class T> constexpr bool indep_nt() { return noexcept(nt0()); }
+template <class T> void asserted() { static_assert(noexcept(T()), "nothrow"); }
+struct Y { template <class T> Y(T) noexcept(noexcept(T())) {} };
+template <class T> int dflt(bool b = noexcept(T())) { return b ? 1 : 2; }
+template <class T> requires(noexcept(T())) constexpr int req() { return 1; }
+template <class T> requires(!noexcept(T())) constexpr int req() { return 2; }
+template <class T> concept Nothrow = noexcept(T());
+template <class T> constexpr int con() {
+  if constexpr (Nothrow<T>) return 1;
+  else return 2;
+}
+
+static_assert(!body<Thr>() && body<Nt>());
+static_assert(ic<Thr>() == 2 && ic<Nt>() == 1);
+
+int main() {
+  if (body<Thr>()) return 50;
+  if (!body<Nt>()) return 51;
+  if (noexcept(spec<Thr>())) return 52;
+  if (!noexcept(spec<Nt>())) return 53;
+  if (S<Thr>::v) return 54;
+  if (!S<Nt>::v) return 55;
+  if (ic<Thr>() != 2) return 56;
+  if (ic<Nt>() != 1) return 57;
+  if (W<Nt>::g<Thr>()) return 58;
+  if (!W<Nt>::g<Nt>()) return 59;
+  if (W<Thr>::g<Nt>()) return 60;
+  W<Nt> w;
+  if (!w.copy()) return 61;
+  if (indep<int>()) return 62;
+  if (!indep_nt<int>()) return 63;
+  asserted<Nt>();
+  asserted<int>();
+  if (!body<int>()) return 64;
+  if (__is_nothrow_constructible(Y, Thr)) return 65;
+  if (!__is_nothrow_constructible(Y, Nt)) return 66;
+  Thr t;
+  Nt n;
+  if (noexcept(Y(t))) return 67;
+  if (!noexcept(Y(n))) return 68;
+  if (dflt<Thr>() != 2) return 69;
+  if (dflt<Nt>() != 1) return 70;
+  if (req<Thr>() != 2) return 71;
+  if (req<Nt>() != 1) return 72;
+  if (con<Thr>() != 2) return 73;
+  if (con<Nt>() != 1) return 74;
+  auto gl = []<class T>(T) {
+    if constexpr (noexcept(T())) return 1;
+    else return 2;
+  };
+  if (gl(Thr{}) != 2) return 75;
+  if (gl(Nt{}) != 1) return 76;
+  return 42;
+}

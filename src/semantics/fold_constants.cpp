@@ -19,6 +19,7 @@
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -2969,10 +2970,35 @@ NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
     return std::move(sub.tree);
 }
 
+// The names a template pattern's expressions depend on (#2943); see
+// `extend_dependent_names` below.
+using DependentNames = std::unordered_set<std::string_view>;
+bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index, SymbolTable* st,
+                                const Scope* scope, bool settle, const DependentNames* dep);
+bool holds_noexcept_expr(const Node& n);
+
 std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
-                                    const Scope* call_scope, SymbolTable& st) {
-    const NodePtr condition = substituted_condition(d, call, call_scope, st);
+                                    const Scope* call_scope, SymbolTable& st,
+                                    const NoexceptIndex& index, bool settle) {
+    NodePtr condition = substituted_condition(d, call, call_scope, st);
     if (!condition) return std::nullopt;
+    // #2943 — a condition over a dependent `noexcept(e)` operand
+    // (`noexcept(noexcept(T()))`) waited on the pattern; with the
+    // arguments substituted its operand is the selected
+    // specialisation's, folded here. Bounded: a condition that asks
+    // about a call of its own template nests.
+    if (holds_noexcept_expr(*condition)) {
+        static int depth = 0;
+        if (depth >= 8) return std::nullopt;
+        struct Nest {
+            Nest() { ++depth; }
+            ~Nest() { --depth; }
+        } nest;
+        auto holder = std::make_unique<Node>();
+        holder->children.push_back(std::move(condition));
+        fold_noexcept_operator_rec(*holder, index, &st, d.scope, settle, nullptr);
+        condition = std::move(holder->children[0]);
+    }
     return evaluate_exception_condition(*condition, st, d.scope);
 }
 
@@ -3086,7 +3112,7 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                 return Throws::Yes;
             case SpecState::Undecided: {
                 std::optional<bool> v;
-                if (st) v = decide_for_call(d, call, scope, *st);
+                if (st) v = decide_for_call(d, call, scope, *st, index, settle);
                 if (!v) {
                     out = Throws::Undecided;
                 } else if (!*v) {
@@ -3210,10 +3236,64 @@ NodePtr make_bool_for(const Node& at, bool value) {
     return b;
 }
 
+bool mentions_dependent_name(const Node& n, const DependentNames& names) {
+    if (n.kind == NodeKind::NameRef && names.count(n.text) != 0) return true;
+    for (const auto& c : n.children) {
+        if (c && mentions_dependent_name(*c, names)) return true;
+    }
+    return false;
+}
+
+// A variable, parameter or data member declared with a dependent type
+// or initializer ([temp.dep.expr]/3) — in document order, so a chain
+// (`auto g = f;` after `F f`) is followed.
+void collect_dependent_declarations(const Node& n, DependentNames& names) {
+    if ((n.kind == NodeKind::VarDecl || n.kind == NodeKind::ParamDecl)
+        && n.children.size() >= 2 && n.children[1]
+        && n.children[1]->kind == NodeKind::NameRef) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            if (i == 1 || !n.children[i]) continue;
+            if (mentions_dependent_name(*n.children[i], names)) {
+                names.insert(n.children[1]->text);
+                break;
+            }
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_dependent_declarations(*c, names);
+    }
+}
+
+// #2943 — [temp.dep.constexpr]/3: `noexcept(e)` is value-dependent when
+// `e` is type- or value-dependent, and its value is that of each
+// specialisation, not of the pattern. The names inside the template
+// `tdecl` such an operand reaches: the template parameters, and what
+// is declared in terms of them. Leaf names, so this over-approximates:
+// an operand that only shares a spelling with one is folded on the
+// instance all the same (`fold_noexcept_operator_in_instances`).
+DependentNames extend_dependent_names(const Node& tdecl, const DependentNames* outer) {
+    DependentNames names;
+    if (outer) names = *outer;
+    if (!tdecl.children.empty() && tdecl.children[0]
+        && tdecl.children[0]->kind == NodeKind::TemplateParamList) {
+        for (const auto& p : tdecl.children[0]->children) {
+            if (!p) continue;
+            for (const auto& c : p->children) {
+                if (c && c->kind == NodeKind::NameRef) names.insert(c->text);
+            }
+        }
+    }
+    collect_dependent_declarations(tdecl, names);
+    return names;
+}
+
 // Replace each decidable NoexceptExpr under `n` with its BoolLit.
-// Returns true when anything changed.
+// Returns true when anything changed. `dep` names what the enclosing
+// template patterns' operands depend on (null outside every template):
+// such an operand is left for the instances.
 bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index,
-                                SymbolTable* st, const Scope* scope, bool settle) {
+                                SymbolTable* st, const Scope* scope, bool settle,
+                                const DependentNames* dep) {
     if (st) {
         if (const Scope* s = st->scope_for(&n)) scope = s;
     }
@@ -3221,13 +3301,36 @@ bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index,
     for (auto& slot : n.children) {
         if (!slot) continue;
         if (slot->kind == NodeKind::NoexceptExpr) {
+            if (dep && !slot->children.empty() && slot->children[0]
+                && mentions_dependent_name(*slot->children[0], *dep)) {
+                continue;
+            }
             if (const auto v = noexcept_value(*slot, index, st, scope, settle)) {
                 slot = make_bool_for(*slot, *v);
                 changed = true;
                 continue;
             }
         }
-        if (fold_noexcept_operator_rec(*slot, index, st, scope, settle)) changed = true;
+        if (dep && (slot->kind == NodeKind::TemplateParamList
+                    || slot->kind == NodeKind::TemplateArgList)) {
+            // A template ARGUMENT (a default, `bc<noexcept(T())>`): its
+            // value is read as a key while instances are being filed,
+            // before any instance tree is folded, so it keeps the
+            // pattern's answer (left open, #2943).
+            if (fold_noexcept_operator_rec(*slot, index, st, scope, settle, nullptr)) {
+                changed = true;
+            }
+            continue;
+        }
+        if (slot->kind == NodeKind::TemplateDecl) {
+            if (!holds_noexcept_expr(*slot)) continue;
+            const DependentNames inner = extend_dependent_names(*slot, dep);
+            if (fold_noexcept_operator_rec(*slot, index, st, scope, settle, &inner)) {
+                changed = true;
+            }
+            continue;
+        }
+        if (fold_noexcept_operator_rec(*slot, index, st, scope, settle, dep)) changed = true;
     }
     return changed;
 }
@@ -3303,14 +3406,15 @@ void run_noexcept_folds(Node& root, const target::TargetInfo& ti,
     for (int round = 0; round < 64; ++round) {
         bool changed = decide_specs(specs, ti, st);
         const NoexceptIndex index(root, st);
-        if (fold_noexcept_operator_rec(root, index, st, st ? &st->root() : nullptr, false)) {
+        if (fold_noexcept_operator_rec(root, index, st, st ? &st->root() : nullptr, false,
+                                       nullptr)) {
             changed = true;
         }
         if (!changed) break;
     }
     if (!settle) return;
     const NoexceptIndex index(root, st);
-    fold_noexcept_operator_rec(root, index, st, st ? &st->root() : nullptr, true);
+    fold_noexcept_operator_rec(root, index, st, st ? &st->root() : nullptr, true, nullptr);
     // A condition that waited on one of those operators.
     decide_specs(specs, ti, st);
     // A function TYPE whose condition is still open (it names a template
@@ -3320,9 +3424,14 @@ void run_noexcept_folds(Node& root, const target::TargetInfo& ti,
     // equal types (`types_equal`, the canonical speller).
     for (const auto& [fn, scope] : specs) {
         (void)scope;
-        if (fn->kind == NodeKind::FunctionType && exception_spec_child(*fn)) {
-            stamp_spec(*fn, false);
-        }
+        Node* spec = fn->kind == NodeKind::FunctionType ? exception_spec_child(*fn) : nullptr;
+        if (!spec) continue;
+        // #2943 — one that names a template parameter
+        // (`void (*tp)() noexcept(sizeof(T) < 8)`) is each
+        // specialisation's: the instance decides its copy.
+        if (st && !spec->children.empty() && spec->children[0]
+            && tree_has_dependent_name_ref(*spec->children[0])) continue;
+        stamp_spec(*fn, false);
     }
 }
 
@@ -3384,6 +3493,29 @@ std::optional<bool> evaluate_exception_condition(const Node& condition,
     return r.satisfied;
 }
 
+std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
+                                                          SymbolTable& st,
+                                                          const Scope* scope) {
+    if (!holds_noexcept_expr(condition) || tree_has_dependent_name_ref(condition)) {
+        return evaluate_exception_condition(condition, st, scope);
+    }
+    const Node* root = st.tu_root();
+    if (!root) return std::nullopt;
+    // Bounded: an operand that calls a function whose own condition
+    // asks this one again nests.
+    static int depth = 0;
+    if (depth >= 8) return std::nullopt;
+    struct Nest {
+        Nest() { ++depth; }
+        ~Nest() { --depth; }
+    } nest;
+    auto holder = std::make_unique<Node>();
+    holder->children.push_back(deep_copy(condition));
+    const NoexceptIndex index(*root, &st);
+    fold_noexcept_operator_rec(*holder, index, &st, scope, /*settle=*/true, nullptr);
+    return evaluate_exception_condition(*holder->children[0], st, scope);
+}
+
 FoldCallArgumentsScope::FoldCallArgumentsScope()
     : prev_(g_fold_call_arguments) {
     g_fold_call_arguments = true;
@@ -3394,6 +3526,82 @@ FoldCallArgumentsScope::~FoldCallArgumentsScope() {
 
 void fold_noexcept_operator(Node& root, const target::TargetInfo& ti) {
     run_noexcept_folds(root, ti, nullptr, false);
+}
+
+namespace {
+
+// An operator the pattern left for its instances: one outside every
+// template the instance tree still holds (a member template's own
+// dependent operators wait for ITS instances).
+bool holds_instance_noexcept_expr(const Node& n) {
+    if (n.kind == NodeKind::NoexceptExpr) return true;
+    if (n.kind == NodeKind::TemplateDecl) return false;
+    // A function type whose condition named a parameter of the pattern.
+    if (n.kind == NodeKind::FunctionType && exception_spec_of(n)) return true;
+    for (const auto& c : n.children) {
+        if (c && holds_instance_noexcept_expr(*c)) return true;
+    }
+    return false;
+}
+
+// Fold what `tree` still holds outside every template, with the
+// conditions that waited on it (`noexcept(noexcept(T()))`); any other
+// undecided condition of an instance is `function_is_nothrow`'s.
+void fold_pending_noexcept(Node& tree, const NoexceptIndex& index, SymbolTable& st,
+                           const Scope* scope) {
+    const target::TargetInfo& ti = st.target_info();
+    std::vector<std::pair<Node*, const Scope*>> specs;
+    collect_undecided_specs(tree, &st, scope, specs);
+    specs.erase(std::remove_if(specs.begin(), specs.end(),
+                               [](const std::pair<Node*, const Scope*>& e) {
+        const Node* spec = exception_spec_of(*e.first);
+        return !spec || spec->children.empty() || !spec->children[0]
+            || (e.first->kind != NodeKind::FunctionType
+                && !holds_noexcept_expr(*spec->children[0]));
+    }), specs.end());
+    for (int round = 0; round < 64; ++round) {
+        bool changed = decide_specs(specs, ti, &st);
+        if (fold_noexcept_operator_rec(tree, index, &st, scope, false, nullptr)) {
+            changed = true;
+        }
+        if (!changed) break;
+    }
+    fold_noexcept_operator_rec(tree, index, &st, scope, true, nullptr);
+    decide_specs(specs, ti, &st);
+    // A function type still open reads as potentially-throwing, as in
+    // pass 2 (its identity is the flag alone).
+    for (const auto& [fn, unused] : specs) {
+        (void)unused;
+        if (fn->kind == NodeKind::FunctionType && exception_spec_child(*fn)) {
+            stamp_spec(*fn, false);
+        }
+    }
+}
+
+}  // namespace
+
+void fold_noexcept_operator_in_instances(InstanceRegistry& registry, SymbolTable& st,
+                                         std::size_t from, Node* tu_root) {
+    const Node* root = st.tu_root();
+    if (!root) return;
+    std::optional<NoexceptIndex> index;
+    // The translation unit's own tree: a static member's initializer
+    // that `fold_intrinsics` inlined from a specialisation
+    // (`S<Thr>::v` with `v = noexcept(T())`) arrives substituted.
+    if (tu_root && holds_instance_noexcept_expr(*tu_root)) {
+        index.emplace(*root, &st);
+        fold_pending_noexcept(*tu_root, *index, st, &st.root());
+    }
+    for (std::size_t i = from; i < registry.entries().size(); ++i) {
+        const auto& inst = registry.entries()[i];
+        if (!inst || inst->pruned || !inst->tree) continue;
+        Node& tree = *inst->tree;
+        if (!holds_instance_noexcept_expr(tree)) continue;
+        if (!index) index.emplace(*root, &st);
+        // Null scope, as `evaluate_if_constexpr_in_registry_tail` reads
+        // an instance: nothing inside a substituted copy is bound.
+        fold_pending_noexcept(tree, *index, st, nullptr);
+    }
 }
 
 namespace {
@@ -4153,6 +4361,7 @@ void evaluate_if_constexpr_literal_conditions(Node& tree,
 void evaluate_if_constexpr_with_instances(Node& root,
                                           InstanceRegistry& registry,
                                           SymbolTable& st) {
+    fold_noexcept_operator_in_instances(registry, st, registry.entries().size(), &root);
     evaluate_if_constexpr(root, st);
     evaluate_if_constexpr_in_registry_tail(registry, st, 0);
 }
@@ -4160,6 +4369,11 @@ void evaluate_if_constexpr_with_instances(Node& root,
 void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
                                             SymbolTable& st_ref,
                                             std::size_t from) {
+    // #2943 — first the `noexcept(e)` operators the patterns left: an
+    // `if constexpr (noexcept(T()))` is decided on their value, and
+    // every site that completes an instance tree (the pipeline's
+    // instance passes, the late instantiation in lowering) runs this.
+    fold_noexcept_operator_in_instances(registry, st_ref, from, nullptr);
     SymbolTable* st = &st_ref;
     const target::TargetInfo& ti = st_ref.target_info();
     for (std::size_t i = from; i < registry.entries().size(); ++i) {

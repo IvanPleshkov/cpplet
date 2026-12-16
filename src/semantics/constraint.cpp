@@ -3721,6 +3721,18 @@ bool associated_constraints_dependent(const AssociatedConstraints& c) {
         || (c.trailing && tree_has_dependent_name_ref(*c.trailing));
 }
 
+namespace {
+bool holds_noexcept_operator(const Node& n) {
+    if (n.kind == NodeKind::NoexceptExpr) return true;
+    // A requires-expression's operands are its own question.
+    if (n.kind == NodeKind::RequiresExpr) return false;
+    for (const auto& c : n.children) {
+        if (c && holds_noexcept_operator(*c)) return true;
+    }
+    return false;
+}
+}  // namespace
+
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,
@@ -3760,6 +3772,19 @@ ConstraintResult evaluate_constraint(const Node& expr,
         auto r = evaluate_constraint(*expr.children[0], mapping,
                                        pack_mapping, st, scope);
         return {!r.satisfied, r.failed_at, r.undecided};
+    }
+    // #2943 — an atom holding a `noexcept(e)` its template's pattern left
+    // unfolded (`concept NT = noexcept(T());`, `requires (noexcept(T()))`):
+    // [temp.constr.atomic]/3 checks it after substitution, so it is the
+    // specialisation's operand that is asked.
+    if (holds_noexcept_operator(expr)) {
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping, st.target_info());
+        if (!sub.ok || !sub.tree || tree_has_dependent_name_ref(*sub.tree)) {
+            return {true, nullptr, true};
+        }
+        const auto v = semantics::evaluate_instance_exception_condition(*sub.tree, st, scope);
+        if (!v) return {true, nullptr, true};
+        return {*v, *v ? nullptr : &expr};
     }
     if (expr.kind == NodeKind::TemplateId) {
         // First try the concept path. Concepts produce a real
