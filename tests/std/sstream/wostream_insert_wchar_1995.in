@@ -1,0 +1,16 @@
+// #1995: `std::wostringstream << L'c'` takes the exact free
+// `operator<<(basic_ostream<C,T>&, C)` over the member `operator<<(int)`
+// (it printed "99"), in a chain, from a variable, next to an int and a
+// wide string; the narrow char forms are unchanged; a range-for over a
+// temporary std::wstring is typed.
+#include <sstream>
+#include <string>
+std::wstring mk() { return L"ab"; }
+int main() {
+  std::wostringstream o; o << L'c' << L'd' << 5 << L"xy"; if (o.str() != L"cd5xy") return 50;
+  std::ostringstream n; n << 'c' << (signed char)'d' << (unsigned char)'e'; if (n.str() != "cde") return 51;
+  int k = 0; for (wchar_t c : mk()) k += (c == L'a' || c == L'b'); if (k != 2) return 52;
+  int j = 0; for (wchar_t c : std::wstring(L"xyz")) { (void)c; ++j; } if (j != 3) return 53;
+  std::wostringstream w2; wchar_t wc = L'q'; w2 << wc; if (w2.str() != L"q") return 54;
+  return 42;
+}

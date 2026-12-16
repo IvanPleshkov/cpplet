@@ -1,0 +1,18 @@
+// #2014: a string LITERAL converts to the sto* family's
+// `const std::string&` parameter (an alias of a class-template instance
+// beside a `const std::wstring&` overload), with and without the `pos`
+// / `base` arguments; the integer family throws invalid_argument and
+// out_of_range ([string.conversions]/2).
+#include <string>
+#include <stdexcept>
+int main() { std::size_t pos = 0; double d = std::stod("2.5x", &pos); if (d != 2.5 || pos != 3) return 50;
+  try { std::stoi("zz"); return 51; } catch (const std::invalid_argument&) {}
+  unsigned long a = std::stoul("40"); long b = std::stol("2"); if (a + b != 42) return 52;
+  try { std::stol("300000000000000000000000"); return 53; } catch (const std::out_of_range&) {}
+  if (std::stoi("ff", nullptr, 16) != 255) return 54;
+  if (std::stoll("-7") != -7) return 55;
+  if (std::stoull("9") != 9) return 56;
+  if (std::stof("1.5") != 1.5f) return 57;
+  if (std::stold("2.5") != 2.5L) return 58;
+  std::size_t p2 = 0; if (std::stoi("12ab", &p2) != 12 || p2 != 2) return 59;
+  return 42; }

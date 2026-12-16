@@ -1,0 +1,18 @@
+// #1979: a default member initializer that subscripts an ARRAY member of
+// the same class is typed — into a class with a converting ctor (copy-
+// and direct-list-init), into scalars, through a 2-D array and a
+// pointer to an element, and in a class template.
+struct SV { const char* p; int n; SV(const char* s) : p(s), n(0) { while (s[n]) ++n; } };
+struct H { const char* cps[2] = {"qq", "rrr"}; SV m = cps[1]; int a[3] = {1, 2, 3}; int b = a[2] * 10; int c = a[0] + b; SV k{cps[0]}; };
+template <class T> struct HT { T arr[2] = {T(4), T(5)}; T x = arr[1]; SV s = "abcd"; };
+struct HC { int a[2][2] = {{1, 2}, {3, 4}}; int d = a[1][0]; int* p = &a[0][1]; int e = *p; };
+int main() {
+    H h;
+    if (h.m.n != 3) return 50;
+    if (h.b != 30 || h.c != 31) return 51;
+    if (h.k.n != 2) return 52;
+    HT<long> t; if (t.x != 5) return 53;
+    HC hc; if (hc.d != 3 || hc.e != 2) return 54;
+    H h2{}; if (h2.m.n != 3) return 55;
+    return 42;
+}

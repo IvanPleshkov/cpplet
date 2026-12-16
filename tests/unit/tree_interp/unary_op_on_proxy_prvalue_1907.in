@@ -1,0 +1,31 @@
+// #1907: a unary operator on a class PRVALUE proxy. With no member
+// operator, `~`, `-` and `!` take the built-in route through
+// `operator bool` on the materialised prvalue (it trapped "FieldAccess
+// parent is not a struct value"); a nested proxy class's own
+// `operator~` is chosen over that route. (The same member of a nested
+// class of a class TEMPLATE — std::bitset's reference — is still not
+// chosen: see #1907.)
+struct P { int* p; operator bool() const { return *p != 0; } };
+P mk(int* q) { return P{q}; }
+struct B {
+    int v;
+    struct R {
+        B* b;
+        bool operator~() const { return b->v == 0; }
+        operator bool() const { return b->v != 0; }
+    };
+    R get() { return R{this}; }
+};
+int main() {
+    int v = 1, w = 0;
+    if (~mk(&v) != -2) return 50;
+    if (~P{&w} != -1) return 51;
+    if (-mk(&v) != -1) return 52;
+    if (!mk(&w) != true) return 53;
+    B b{1};
+    bool y = ~b.get();
+    if (y) return 54;
+    B::R r = b.get();
+    if (~r) return 55;
+    return 42;
+}

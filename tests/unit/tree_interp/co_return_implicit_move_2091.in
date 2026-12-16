@@ -1,0 +1,48 @@
+// #2091: `co_return e;` treats an implicitly movable operand like
+// `return` does ([stmt.return.coroutine], [class.copy.elision]/3): an
+// rvalue-reference parameter, a by-value parameter, a local (plain,
+// parenthesised, in a function template, a member and a lambda) call
+// `return_value(M&&)`; an lvalue-reference parameter, a global, a static,
+// a member and a conditional of two locals call `return_value(const M&)`.
+#include <coroutine>
+struct M { bool moved = false; M() {} M(const M&) {} M(M&& o) { o.moved = true; } M& operator=(const M&) { return *this; } M& operator=(M&&) { return *this; } };
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+int how = 0;
+struct Task {
+  struct promise_type {
+    Task get_return_object() { return {}; }
+    std::suspend_never initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_value(const M&) { how = 1; }
+    void return_value(M&&) { how = 2; }
+    void unhandled_exception() {}
+  };
+};
+Task by_rref(M&& r) { co_return r; }
+Task by_local() { M l; co_return l; }
+Task by_value(M v) { co_return v; }
+Task by_lref(M& r) { co_return r; }
+M g;
+Task by_global() { co_return g; }
+Task by_static() { static M s; co_return s; }
+template<class T> Task t_local() { T l; co_return l; }
+struct C { M m; Task mem() { co_return m; } Task loc() { M l; co_return l; } };
+Task by_paren() { M l; co_return (l); }
+Task by_cond(bool b) { M l, k; co_return b ? l : k; }
+int main() {
+  M a;
+  by_rref(mv(a)); if (how != 2) return 50;
+  how = 0; by_local(); if (how != 2) return 51;
+  how = 0; by_value(M{}); if (how != 2) return 52;
+  how = 0; by_lref(a); if (how != 1) return 53;
+  how = 0; by_global(); if (how != 1) return 54;
+  how = 0; by_static(); if (how != 1) return 55;
+  how = 0; t_local<M>(); if (how != 2) return 56;
+  C c; how = 0; c.mem(); if (how != 1) return 57;
+  how = 0; c.loc(); if (how != 2) return 58;
+  how = 0; by_paren(); if (how != 2) return 59;
+  how = 0; by_cond(true); if (how != 1) return 60;
+  auto lam = [](M&& r) -> Task { co_return r; }; how = 0; lam(mv(a)); if (how != 2) return 61;
+  auto lam2 = []() -> Task { M l; co_return l; }; how = 0; lam2(); if (how != 2) return 62;
+  return 42;
+}

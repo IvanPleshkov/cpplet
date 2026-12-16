@@ -1,0 +1,24 @@
+// #2056: a rewritten `<=>` comparison (a defaulted constexpr `<=>`, and a
+// member `operator<=>(int)` in order and reversed) is a constant
+// expression in a static_assert, a constexpr bool and a bool template
+// argument. (As an ARRAY BOUND, `int arr[(S{1} < S{2}) ? 3 : 1];`, it
+// is still refused: see #2056.)
+#include <compare>
+struct S { int x; constexpr auto operator<=>(const S&) const = default; };
+struct T { int x; constexpr std::strong_ordering operator<=>(int o) const { return x <=> o; } };
+static_assert(S{1} < S{2});
+static_assert(!(S{3} <= S{2}));
+static_assert(5 > T{1});
+constexpr bool k = T{9} >= 3;
+template <bool B> struct Bo { static constexpr int v = B ? 6 : 1; };
+int main() {
+    if (!k) return 50;
+    constexpr bool c = 2 < T{1};
+    if (c) return 51;
+    constexpr bool d = S{2} >= S{2};
+    if (!d) return 52;
+    if (Bo<(T{4} > 2)>::v != 6) return 53;
+    if (Bo<(3 < T{1})>::v != 1) return 54;
+    if (Bo<(S{1} < S{2})>::v != 6) return 55;
+    return 42;
+}

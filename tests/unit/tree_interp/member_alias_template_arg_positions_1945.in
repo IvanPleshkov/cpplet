@@ -1,0 +1,28 @@
+// #1945: a member alias of a class-template instance (`TP<K>::clock`,
+// `TP<K>::ptr`) as a template argument reduces in every argument
+// position: an explicit function-template argument, an explicit
+// specialisation's key, a variable template, an alias template, a
+// constrained overload's concept check, and a pointer member alias.
+// The is_same forms are member_alias_template_arg_1945.
+struct K {};
+template<class C> struct TP { using clock = C; using ptr = C*; };
+template<class A, class B> struct same { static constexpr bool value = false; };
+template<class A> struct same<A, A> { static constexpr bool value = true; };
+template<class A, class B> constexpr bool same_v = same<A, B>::value;
+template<class T> int f() { return same<T, K>::value ? 1 : 0; }
+template<class T> struct Q { static constexpr int v = 0; };
+template<> struct Q<K> { static constexpr int v = 7; };
+template<class T> using Al = Q<T>;
+template<class T> concept IsK = same<T, K>::value;
+template<IsK T> int g() { return 3; }
+template<class T> int g() { return 4; }
+int main() {
+  if (f<TP<K>::clock>() != 1) return 50;
+  if (Q<TP<K>::clock>::v != 7) return 51;
+  if (!same_v<TP<K>::clock, K>) return 52;
+  if (Al<TP<K>::clock>::v != 7) return 53;
+  if (!same<TP<K>::ptr, K*>::value) return 54;
+  if (g<TP<K>::clock>() != 3) return 55;
+  if (!same<TP<int>::clock, int>::value) return 56;
+  return 42;
+}

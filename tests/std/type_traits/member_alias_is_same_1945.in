@@ -1,0 +1,18 @@
+// #1945: std::is_same_v over a member alias of a class-template instance
+// — `time_point<file_clock>::clock`, `vector<int>::value_type`,
+// `range_value_t<vector<int>>` — is true. (`range_value_t` of a
+// filter_view, whose iterator's `value_type` is reached through
+// `decltype`, is still false: see #1945.)
+#include <chrono>
+#include <ranges>
+#include <type_traits>
+#include <vector>
+using namespace std::chrono;
+using FT = time_point<file_clock>;
+int main() {
+    if (!std::is_same_v<system_clock::time_point::clock, system_clock>) return 50;
+    if (!std::is_same_v<FT::clock, file_clock>) return 51;
+    if (!std::is_same_v<std::vector<int>::value_type, int>) return 52;
+    if (!std::is_same_v<std::ranges::range_value_t<std::vector<int>>, int>) return 53;
+    return 42;
+}

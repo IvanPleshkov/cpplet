@@ -1,0 +1,23 @@
+// #1995: for `o << L'c'` the free template `operator<<(OS<C>&, C)` with
+// `C = wchar_t` (an exact match) beats the member `operator<<(int)` (an
+// integral promotion), for wchar_t, char16_t and char alike; an `int`
+// still takes the member.
+template<class C> struct OS { int last = 0; OS& operator<<(int) { last = 1; return *this; } };
+template<class C> OS<C>& operator<<(OS<C>& o, C) { o.last = 2; return o; }
+template<class C> OS<C>& operator<<(OS<C>& o, const C*) { o.last = 3; return o; }
+int main() {
+    OS<wchar_t> o;
+    o << L'c';
+    if (o.last != 2) return 50;
+    OS<char16_t> p;
+    p << u'c';
+    if (p.last != 2) return 51;
+    OS<char> q;
+    q << 'c';
+    if (q.last != 2) return 52;
+    o << 7;
+    if (o.last != 1) return 53;
+    o << L"s";
+    if (o.last != 3) return 54;
+    return 42;
+}

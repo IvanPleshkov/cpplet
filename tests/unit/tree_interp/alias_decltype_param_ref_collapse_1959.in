@@ -1,0 +1,40 @@
+// #1959: a parameter whose reference type is formed through an ALIAS
+// template or `decltype` is reduced and collapsed ([dcl.ref]/6) before
+// deduction and binding: `Id<T>&&` (`Id<X> = X`) is a forwarding
+// reference in a free function, a member function template and a
+// generic lambda; `LRef<T>&&` and `LRef<T>` (`LRef<X> = X&`) bind an
+// lvalue; `decltype(gr)&&` with `G& gr` is `G&` for a free and a member
+// function. (A PACK `LRef<Ts>&&...` / `Id<Ts>&&...` is still
+// unresolved: see #1959.)
+template<class X> using Id = X;
+template<class X> using LRef = X&;
+template<class T> struct is_ref { static const int v = 0; };
+template<class T> struct is_ref<T&> { static const int v = 1; };
+struct S { int v = 21; };
+template<class T> int kb(Id<T>&&) { return is_ref<T>::v; }
+struct M { template<class T> int kb(Id<T>&&) { return is_ref<T>::v; } };
+template<class T> int lr(LRef<T>&& x) { x.v = 1; return 7; }
+template<class T> int lr1(LRef<T> x) { x.v = 2; return 8; }
+struct G { int k = 42; };
+G g; G& gr = g;
+using GR = decltype(gr);
+int h(decltype(gr)&& r) { return r.k; }
+int h2(GR&& r) { return r.k + 1; }
+struct Q { int m(decltype(gr)&& r) { return r.k + 2; } };
+int main() {
+    S s;
+    if (kb(s) != 1) return 50;
+    if (kb(S{}) != 0) return 51;
+    M m;
+    if (m.kb(s) != 1) return 52;
+    if (m.kb(S{}) != 0) return 53;
+    if (lr(s) != 7 || s.v != 1) return 54;
+    if (lr1(s) != 8 || s.v != 2) return 55;
+    auto l = []<class T>(Id<T>&&) { return is_ref<T>::v; };
+    if (l(s) != 1 || l(S{}) != 0) return 56;
+    if (h(g) != 42) return 57;
+    if (h2(g) != 43) return 58;
+    Q q;
+    if (q.m(g) != 44) return 59;
+    return 42;
+}

@@ -1,0 +1,47 @@
+// #1969: std::ranges views residues. The unbounded `views::repeat(7)`
+// compares with its end through the hidden friend reached as a
+// REVERSED candidate; a bounded `repeat(7, 3)` walks three elements;
+// `iota(0, 5) | filter(lambda)` sums the even ones; and the string_view,
+// string, pair, tuple and chrono comparisons of the issue's rp/rd
+// probes hold. (`iota(0) | take(3)` and `iota(1, 4) | transform(lambda)`
+// are still refused: see #1969.)
+#include <chrono>
+#include <iterator>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+int main() {
+    auto r = std::views::repeat(7);
+    auto it = r.begin();
+    if (*it != 7) return 50;
+    if (it == r.end()) return 51;
+    if (std::unreachable_sentinel == it) return 52;
+    auto i2 = it; ++i2;
+    if (!(i2 != it)) return 53;
+    if (!(it < i2)) return 54;
+    if (r.end() == it) return 55;
+    auto b = std::ranges::views::repeat(7, 3);
+    int n = 0;
+    for (auto i = b.begin(), e = b.end(); i != e; ++i) n += *i;
+    if (n != 21) return 56;
+    int m = 0;
+    for (int v : b) m += v;
+    if (m != 21) return 57;
+    int s = 0;
+    for (int v : std::views::iota(0, 5) | std::views::filter([](int x){ return x % 2 == 0; })) s += v;
+    if (s != 6) return 58;
+    std::string_view sv = "x";
+    if (!(sv == "x")) return 59;
+    std::string str = "ab";
+    if (!(str == "ab")) return 60;
+    std::pair<int, long> p{1, 2}, q{1, 2};
+    if (!(p == q)) return 61;
+    std::tuple<int, char> t1{1, 'a'}, t2{1, 'a'};
+    if (!(t1 == t2)) return 62;
+    std::chrono::milliseconds ms(1000);
+    auto sec = std::chrono::duration_cast<std::chrono::seconds>(ms);
+    if (!(sec == std::chrono::seconds(1))) return 63;
+    return 42;
+}

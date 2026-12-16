@@ -1,0 +1,33 @@
+// #2056: two `<=>` rewrite residues ([over.match.oper]/3.4). A
+// CLASS-TEMPLATE member or free `operator<=>(int)` is rewritten for
+// `w > 3`, the reversed `3 < w` and the other relational operators; a
+// `<=>` returning `const std::strong_ordering&` (free and member, in
+// order and reversed) is compared with 0, not used as the bool. The
+// constant-expression residue is spaceship_rewrite_constexpr_2056.
+#include <compare>
+template<class T> struct W { T v; std::strong_ordering operator<=>(int o) const { return v <=> o; } bool operator==(int o) const { return v == o; } };
+template<class T> struct X { T v; };
+template<class T> std::strong_ordering operator<=>(const X<T>& x, int o) { return x.v <=> o; }
+static std::strong_ordering lt = std::strong_ordering::less, gt = std::strong_ordering::greater;
+struct R { int x; };
+const std::strong_ordering& operator<=>(const R& t, int) { return t.x > 0 ? gt : lt; }
+struct V { int x; const std::strong_ordering& operator<=>(int) const { return x > 0 ? gt : lt; } };
+int main() {
+    W<long> w{5};
+    if (!(w > 3)) return 50;
+    if (!(3 < w)) return 51;
+    if (!(w >= 5) || !(5 <= w) || w < 5 || 5 > w) return 52;
+    if (w != 5 || !(5 == w)) return 53;
+    X<int> x{2};
+    if (!(x < 3) || !(3 > x)) return 54;
+    auto c3 = w <=> 7;
+    if (!(c3 < 0)) return 55;
+    R t{1};
+    if (!(t > 0)) return 56;
+    if (t < 0) return 57;
+    if (!(0 < t)) return 58;
+    V v{1};
+    if (!(v > 0)) return 59;
+    if (!(0 < v)) return 60;
+    return 42;
+}

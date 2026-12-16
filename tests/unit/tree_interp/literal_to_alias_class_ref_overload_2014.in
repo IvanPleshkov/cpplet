@@ -1,0 +1,37 @@
+// #2014: a string literal converts to `const str&` (`str` an alias of a
+// class-template instance with a `const C*` constructor) when a second
+// overload takes an unrelated class — for a free function, a member, a
+// function template, a defaulted trailing parameter, a lambda, a
+// constructor (direct, functional cast, `new`), a default argument, an
+// NSDMI and a `const char*` variable.
+template<class C> struct S {
+    int n;
+    S(const C* s) : n(3) {}
+};
+using str = S<char>;
+struct Other { int x; };
+int f1(const str& s) { return s.n; }
+int f1(const Other& o) { return 100; }
+struct M { int g(const str& s) { return s.n + 1; } int g(const Other&) { return 100; } };
+template <class T> int t1(const str& s, T) { return s.n + 2; }
+template <class T> int t1(const Other&, T) { return 100; }
+int f2(const str& s, int = 0) { return s.n + 3; }
+int f2(const Other&, int = 0) { return 100; }
+struct Q { int w; Q(const str& s) : w(s.n) {} Q(const Other&) : w(100) {} };
+int dflt(int k = f1("ab")) { return k; }
+struct N { int m = f1("abc"); };
+int main() {
+    if (f1("abc") != 3) return 50;
+    M m; if (m.g("x") != 4) return 51;
+    if (t1("x", 1) != 5) return 52;
+    if (f2("x") != 6) return 53;
+    if (f2("x", 1) != 6) return 54;
+    auto l = [](const str& s) { return s.n + 4; }; if (l("q") != 7) return 55;
+    Q q("abc"); if (q.w != 3) return 56;
+    Q q2 = Q("x"); if (q2.w != 3) return 57;
+    Q* pq = new Q("y"); int w = pq->w; delete pq; if (w != 3) return 58;
+    if (dflt() != 3) return 59;
+    N n; if (n.m != 3) return 60;
+    const char* p = "zz"; if (f1(p) != 3) return 61;
+    return 42;
+}

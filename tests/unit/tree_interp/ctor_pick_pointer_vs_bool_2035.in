@@ -1,0 +1,55 @@
+// #2035: constructor selection for a pointer argument asks [conv.ptr],
+// not "any pointer". With `B(bool)`, `B(std::nullptr_t)` and `B(long)`,
+// an `int*` takes `B(bool)` (no `int*` -> `nullptr_t` conversion exists)
+// in direct- and copy-initialisation, as an argument, a return value, a
+// `new`, emplace_back / push_back, optional's in_place, make_unique, an
+// NSDMI, a default argument and a lambda argument; `nullptr` itself
+// takes `B(nullptr_t)`. Derived* -> Base*, `T*` -> `const void*` and
+// `T*` -> `const T*` are chosen over `bool`, and the free-function
+// overloads with a `C(bool)` parameter rank like g++. (`B(bool)` beside
+// `B(double*)` with an `int*` still runs `B(double*)`: see #2035.)
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+static int nb = 0;
+struct B { int k; B(bool x) : k(x ? 1 : 0) { ++nb; } B(std::nullptr_t) : k(7) {} B(long) : k(9) {} };
+int take(B b) { return b.k; }
+B ret(int* p) { return p; }
+struct H { B m = (int*)nullptr; };
+int dflt(B b = (int*)&nb) { return b.k; }
+struct C { int k; C(bool x) : k(x ? 1 : 0) {} };
+int f(bool) { return 1; }
+int f(C) { return 2; }
+int g(const void*) { return 1; }
+int g(C) { return 2; }
+int h(C c) { return 10 + c.k; }
+int h(long) { return 5; }
+struct Base {}; struct Der : Base {};
+struct D { int k; D(bool) : k(1) {} D(Base*) : k(2) {} D(const void*) : k(3) {} };
+struct Dc { int k; Dc(bool) : k(1) {} Dc(const int*) : k(4) {} };
+int main() {
+    int i = 0; int* ip = &i; int* z = nullptr;
+    B b1(ip); if (b1.k != 1) return 50;
+    B b2 = ip; if (b2.k != 1) return 51;
+    if (take(ip) != 1) return 52;
+    if (ret(ip).k != 1) return 53;
+    if (ret(z).k != 0) return 54;
+    B* pb = new B(ip); int kk = pb->k; delete pb; if (kk != 1) return 55;
+    std::vector<B> v; v.emplace_back(ip); if (v[0].k != 1) return 56;
+    v.push_back(ip); if (v[1].k != 1) return 57;
+    std::optional<B> o(std::in_place, ip); if (o->k != 1) return 58;
+    auto u = std::make_unique<B>(ip); if (u->k != 1) return 59;
+    B b4(nullptr); if (b4.k != 7) return 60;
+    H hh; if (hh.m.k != 0) return 61;
+    if (dflt() != 1) return 62;
+    auto l = [](B b) { return b.k; }; if (l(ip) != 1) return 63;
+    if (f(ip) != 1) return 64;
+    if (g(ip) != 1) return 65;
+    if (h(ip) != 11) return 66;
+    Der d; D x(&d); if (x.k != 2) return 67;
+    D y(ip); if (y.k != 3) return 68;
+    Dc c(ip); if (c.k != 4) return 69;
+    return 42;
+}

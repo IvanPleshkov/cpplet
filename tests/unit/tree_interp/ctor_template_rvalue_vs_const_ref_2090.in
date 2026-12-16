@@ -1,0 +1,46 @@
+// #2090: with BOTH `template<class U> W(W<U>&&)` and
+// `template<class U> W(const W<U>&)`, an rvalue takes the `&&` template
+// ([over.ics.rank]/3.2.3): a returned rvalue-reference parameter and a
+// returned by-value local (implicit move) in a function, a function
+// template and a lambda, an xvalue in copy-, direct- and list-init, a
+// by-value argument, a mem-initializer and a `new`; an lvalue still
+// takes the `const W<U>&` copy. The deleter count proves ownership.
+int dels = 0;
+struct B { virtual ~B() { ++dels; } };
+struct D : B {};
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+template<class T> struct W {
+  T* p;
+  explicit W(T* q) : p(q) {}
+  W(W&& o) : p(o.p) { o.p = nullptr; }
+  template<class U> W(W<U>&& o) : p(o.p) { o.p = nullptr; }
+  template<class U> W(const W<U>& o) : p(nullptr) { (void)o; }
+  ~W() { delete p; }
+};
+W<B> rref(W<D>&& r) { return r; }
+W<B> local() { W<D> l(new D); return l; }
+template<class X> W<B> tr(W<X>&& r) { return r; }
+template<class X> W<B> tl() { W<X> l(new X); return l; }
+W<D> mkd() { return W<D>(new D); }
+int take(W<B> w) { return w.p ? 1 : 0; }
+struct H { W<B> m; H(W<D>&& d) : m(mv(d)) {} };
+int main() {
+  {
+    W<D> b(new D); W<B> y = rref(mv(b)); if (b.p) return 50; if (!y.p) return 51;
+    W<D> c(new D); W<B> x = mv(c); if (c.p) return 52; if (!x.p) return 53;
+    W<B> z = local(); if (!z.p) return 54;
+    W<D> e(new D); W<B> q(mv(e)); if (e.p) return 56; if (!q.p) return 57;
+    W<D> f(new D); if (take(mv(f)) != 1) return 58; if (f.p) return 59;
+    W<B> g = mkd(); if (!g.p) return 60;
+    W<D> h(new D); H hh(mv(h)); if (h.p || !hh.m.p) return 61;
+    W<D> i(new D); W<B> cp = i; if (!i.p || cp.p) return 62;
+    W<D> j(new D); W<B> pr{mv(j)}; if (j.p || !pr.p) return 63;
+    W<D> m(new D); W<B> t1 = tr(mv(m)); if (m.p || !t1.p) return 65;
+    W<B> t2 = tl<D>(); if (!t2.p) return 66;
+    auto lam = [](W<D>&& r) -> W<B> { return r; }; W<D> n(new D); W<B> t3 = lam(mv(n)); if (n.p || !t3.p) return 67;
+    auto lam2 = []() -> W<B> { W<D> l(new D); return l; }; W<B> t4 = lam2(); if (!t4.p) return 68;
+    W<D> k(new D); W<B>* pn = new W<B>(mv(k)); if (k.p || !pn->p) return 64; delete pn;
+  }
+  if (dels != 14) return 55;
+  return 42;
+}

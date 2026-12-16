@@ -1,0 +1,1 @@
+<unknown>:7:19: error: no matching constructor for initialization of 'W<S>' with argument types (S): no constructor of 'W<S>' is viable ([over.match.ctor]), and a class with a user-declared constructor is not an aggregate

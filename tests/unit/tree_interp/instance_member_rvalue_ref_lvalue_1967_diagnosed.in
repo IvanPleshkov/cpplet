@@ -1,0 +1,24 @@
+// #1967 (f6): an lvalue does not bind the `T&&` parameter of a class
+// template's NON-template or static member (`T = int` / `T = S`, so
+// `int&&` / `S&&`); g++ and clang++ reject the three calls. The ctor
+// form is instance_ctor_rvalue_ref_lvalue_1967_diagnosed. (Still
+// accepted, see #1967: ambiguous and private derived-to-base
+// conversions, an alias redefined modulo a default argument, and
+// constrained vs unconstrained ctor templates of different arity.)
+struct S { int v = 1; };
+template<class T> struct W {
+    int k = 0;
+    W() {}
+    W(T&&) : k(50) {}
+    int n(T&&) { return 50; }
+    static int s(T&&) { return 51; }
+};
+int main() {
+    W<int> wi;
+    int a = 1;
+    int r = wi.n(a);
+    W<S> w;
+    S b;
+    r += w.n(b) + W<S>::s(b);
+    return r;
+}

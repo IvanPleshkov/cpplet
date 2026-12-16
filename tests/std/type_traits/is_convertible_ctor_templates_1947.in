@@ -1,0 +1,54 @@
+// #1947: is_convertible / is_constructible count the constructors of
+// class-template INSTANCES and constructor TEMPLATES, and conversion
+// function templates: `Bx<int>(const T*)`, `By<int>(T)`, string from
+// `const char*`, string_view from string, optional<int> from int,
+// unique_ptr / shared_ptr derived-to-base, unique_ptr from nullptr,
+// function from a function pointer, `S<int>` from `S<long>` through
+// `template<class U> S(const S<U>&)`; an abstract class is not
+// convertible to itself. reference_wrapper binds through
+// `operator int&()`. (Still open, see #1947: the ctor-vs-conversion
+// function ambiguity, `is_constructible_v<string_view, const char*
+// const&>`, `is_convertible_v<const string&, string_view>`,
+// `is_convertible_v<C&, int&&>` with only `operator int&()`, an
+// `operator M&()` whose copy is deleted, and `Lit l = "hello";`.)
+#include <type_traits>
+#include <string>
+#include <string_view>
+#include <optional>
+#include <memory>
+#include <functional>
+#include <cstddef>
+template<class T> struct Bx { Bx(const T*) {} };
+template<class T> struct By { By(T) {} };
+struct Base {}; struct Der : Base {};
+struct Abs { virtual void f() = 0; };
+template<class C> struct Bs { Bs(const C*) {} };
+struct Ns { Ns(const char*) {} };
+template<class T> struct S { S(T) {} template<class U> S(const S<U>&) {} };
+struct C { int v = 7; operator int&() { return v; } };
+struct T2 { template<class X> operator X() const { return X(5); } };
+int main() {
+    if (!std::is_convertible_v<const int*, Bx<int>>) return 50;
+    if (!std::is_convertible_v<int, By<int>>) return 51;
+    if (!std::is_convertible_v<const char*, std::string>) return 52;
+    if (!std::is_convertible_v<std::string, std::string_view>) return 53;
+    if (!std::is_convertible_v<int, std::optional<int>>) return 54;
+    if (!std::is_convertible_v<std::unique_ptr<Der>, std::unique_ptr<Base>>) return 55;
+    if (!std::is_convertible_v<std::shared_ptr<Der>, std::shared_ptr<Base>>) return 56;
+    if (!std::is_convertible_v<std::nullptr_t, std::unique_ptr<int>>) return 57;
+    if (!std::is_convertible_v<int(*)(int), std::function<int(int)>>) return 58;
+    if (std::is_convertible_v<Abs, Abs>) return 59;
+    if (!std::is_constructible_v<std::string, const char*>) return 60;
+    if (!std::is_constructible_v<Bs<char>, const char*>) return 61;
+    if (!std::is_convertible_v<const char*, Bs<char>>) return 62;
+    if (!std::is_convertible_v<const char*, Ns>) return 63;
+    if (!std::is_constructible_v<Ns, const char*>) return 64;
+    if (!std::is_convertible_v<S<long>, S<int>>) return 65;
+    if (!std::is_constructible_v<S<int>, S<long>>) return 66;
+    if (!std::is_convertible_v<std::nullptr_t, int*>) return 67;
+    if (!std::is_convertible_v<T2, int>) return 68;
+    C c;
+    std::reference_wrapper<int> rc = c;
+    if (rc.get() != 7) return 69;
+    return 42;
+}

@@ -1,0 +1,48 @@
+// #2044: `decltype` of a call to a function TEMPLATE reads the return
+// type with the deduced arguments substituted and reduced: an alias
+// template-id `Id<T>*` / `Ptr<const T>`, a `typename Tr<T>::type`
+// (beside a non-template overload), for free, member, static member and
+// class-template member templates, a deduced call over an overload set,
+// and a generic lambda's trailing return. (Explicit template arguments
+// under `decltype`, `decltype(g<int>(nullptr))`, still trap: see #2044.)
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+struct S1 { int a = 1; };
+template<class T> using Id = T;
+template<class T> using Ptr = T*;
+template<class T> struct Tr { using type = T&; };
+template<class T> struct TrL { using type = long; };
+struct O { template<class T> Id<T>* k(T* p) { return p; } };
+template<class T> typename TrL<T>::type g(T) { return {}; }
+S1 g(const char*) { return {}; }
+template<class T> T h(T*) { return T{}; }
+S1 h(int) { return {}; }
+template<class T> Id<T>* f1(T* p) { return p; }
+template<class T> Ptr<const T> f2(T* p) { return p; }
+template<class T> typename Tr<T>::type f3(T& t) { return t; }
+struct M {
+    template<class T> typename Tr<T>::type m(T& t) { return t; }
+    template<class T> static Id<T> s(T t) { return t; }
+};
+template<class T> struct C { template<class U> Id<U>* k(U* p) { return p; } };
+int main() {
+    O o; int i = 4;
+    using B = decltype(o.k(&i));
+    if (!same<B, int*>::v) return 50;
+    using A = decltype(g(5));
+    if (!same<A, long>::v) return 51;
+    A x = 3;
+    if (x != 3) return 52;
+    using D = decltype(h(&i));
+    if (!same<D, int>::v) return 53;
+    M mm; C<char> cc;
+    if (!same<decltype(f1(&i)), int*>::v) return 54;
+    if (!same<decltype(f2(&i)), const int*>::v) return 55;
+    if (!same<decltype(f3(i)), int&>::v) return 56;
+    if (!same<decltype(mm.m(i)), int&>::v) return 57;
+    if (!same<decltype(M::s(2L)), long>::v) return 58;
+    if (!same<decltype(cc.k(&i)), int*>::v) return 59;
+    auto l = [](auto* p) -> Id<decltype(*p)> { return *p; };
+    if (!same<decltype(l(&i)), int&>::v) return 60;
+    return 42;
+}

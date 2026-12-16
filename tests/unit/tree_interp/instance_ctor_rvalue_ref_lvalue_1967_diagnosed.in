@@ -1,0 +1,7 @@
+// #1967 (f6): an lvalue does not bind the `T&&` parameter of a class
+// template's constructor (`T = S`, so `S&&`): no constructor is viable
+// (g++ and clang++ reject it). The member forms are
+// instance_member_rvalue_ref_lvalue_1967_diagnosed.
+struct S { int v = 1; };
+template<class T> struct W { int k = 0; W() {} W(T&&) : k(50) {} };
+int main() { S a; W<S> w2(a); return w2.k; }

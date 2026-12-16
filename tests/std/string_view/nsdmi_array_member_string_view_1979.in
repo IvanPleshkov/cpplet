@@ -1,0 +1,25 @@
+// #1979: a default member initializer that subscripts an ARRAY member
+// of the same class (or of a base, a static constexpr table, through
+// `this->`, or in a mem-initializer) is typed: `std::string_view m =
+// cps[0];`, `std::string s = cps[0];`, `sv[1].size()`.
+#include <string>
+#include <string_view>
+struct H { const char* cps[2] = {"qq", "rrr"}; std::string_view m = cps[1]; std::string s = cps[0]; std::string_view sv[2] = {"a", "bcd"}; std::size_t z = sv[1].size(); };
+struct H1 { const char* cps[1] = {"qq"}; std::string_view m = cps[0]; };
+struct B { const char* cps[2] = {"qq", "rrr"}; };
+struct D : B { std::string_view m = cps[1]; };
+struct E { const char* cps[1] = {"zz"}; std::string_view m; E() : m(cps[0]) {} };
+struct F { static constexpr const char* tab[2] = {"a", "bb"}; std::string_view m = tab[1]; };
+struct G { const char* cps[1] = {"qq"}; std::string_view m = this->cps[0]; };
+int main() {
+    H1 h1; if (h1.m.size() != 2) return 50;
+    H h;
+    if (h.m.size() != 3) return 51;
+    if (h.s != "qq") return 52;
+    if (h.z != 3) return 53;
+    D d; if (d.m.size() != 3) return 54;
+    E e; if (e.m.size() != 2) return 55;
+    F f; if (f.m.size() != 2) return 56;
+    G g; if (g.m.size() != 2) return 57;
+    return 42;
+}

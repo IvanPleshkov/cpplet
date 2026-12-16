@@ -1,0 +1,36 @@
+// #1923: a constexpr function CALL as an array bound is evaluated — at
+// namespace, block, class and static scope, through a constexpr
+// variable, as a template argument, in a function template, a `new[]`,
+// an alias, a 2-D array, a function template call, a static member
+// function, a constexpr lambda and a bound with an initializer. (A
+// constexpr MEMBER function called on a constexpr object, `int b[m.get()]`,
+// is still refused: see #1923.)
+constexpr int g(int k) { if (k == 1) return 42; return 0; }
+constexpr int h(int a, int b) { int s = 0; for (int i = 0; i < a; ++i) s += b; return s; }
+struct S { static constexpr int n() { return 3; } int m[g(1) - 40]; };
+template <int N> struct T { int a[N]; };
+template <class U> int tf() { U x[g(1) / 2]; return sizeof(x) / sizeof(U); }
+int arr[g(1)];
+constexpr int N = g(1);
+template <class X> constexpr int sz() { return sizeof(X) * 2; }
+template <class X> struct C { X a[sz<X>()]; static constexpr int n() { return 5; } int b[n()]; };
+int main() {
+  if (sizeof(arr) / sizeof(int) != 42) return 50;
+  int b[g(1)]; if (sizeof(b) / sizeof(int) != 42) return 51;
+  int c[N]; if (sizeof(c) / sizeof(int) != 42) return 52;
+  int d[h(3, 4)]; if (sizeof(d) / sizeof(int) != 12) return 53;
+  S s; if (sizeof(s.m) / sizeof(int) != 2) return 54;
+  int e[S::n()]; if (sizeof e / sizeof(int) != 3) return 55;
+  T<g(1)> t; if (sizeof(t.a) / sizeof(int) != 42) return 56;
+  if (tf<char>() != 21) return 57;
+  static int f[g(1) + 1]; if (sizeof f / sizeof(int) != 43) return 58;
+  int* p = new int[g(1)]; delete[] p;
+  using A = int[g(1)]; if (sizeof(A) != 42 * sizeof(int)) return 59;
+  char q[g(1)][g(0) + 2]; if (sizeof q != 84) return 60;
+  return 42;
+  int g1[sz<short>()]; if (sizeof g1 / sizeof(int) != 4) return 61;
+  C<char> cc; if (sizeof cc.a != 2) return 62; if (sizeof cc.b / sizeof(int) != 5) return 63;
+  constexpr auto l = [](int x) { return x + 1; }; int g2[l(4)]; if (sizeof g2 / sizeof(int) != 5) return 64;
+  int g3[g(1)] = {1, 2}; if (g3[1] != 2 || sizeof g3 / sizeof(int) != 42) return 65;
+  return 42;
+}

@@ -1,0 +1,52 @@
+// #2018: [over.ics.list]/5 element viability and ranking. An element
+// type whose only converting constructor template is `explicit`, is
+// constrained away, or has a non-deduced parameter forms no
+// initializer_list<E> by copy-init, so `f(P)` / `r.f(P)` is chosen;
+// `h({x})` prefers `h(initializer_list<int>)` (identity per element)
+// over `h(S)` (a user-defined conversion), as a member and as a free
+// function, and the same picks hold for function templates and inside a
+// lambda. (Still open, see #2018: a literal `0` element against
+// `E(int*)` is judged non-viable, and a CONSTRUCTOR pair
+// `K(initializer_list<E1>)` / `K(P)` with `K k({a, b});` traps.)
+#include <initializer_list>
+template<class T> concept Big = sizeof(T) > 100;
+template<class T> struct Tr { using type = T; };
+struct E1 { template<class T> explicit E1(T) {} };
+struct E2 { template<class T> requires Big<T> E2(T) {} };
+struct E3 { template<class T> E3(typename Tr<T>::type) {} };
+struct P { P(int, int) {} };
+int f(std::initializer_list<E1>) { return 50; }
+int f(P) { return 1; }
+int g(std::initializer_list<E2>) { return 50; }
+int g(P) { return 2; }
+int k(std::initializer_list<E3>) { return 50; }
+int k(P) { return 3; }
+struct R1 { int f(std::initializer_list<E1>) { return 50; } int f(P) { return 4; } };
+struct S { S(int) {} };
+struct R {
+    int h(S) { return 50; }
+    int h(std::initializer_list<int>) { return 5; }
+};
+int h(S) { return 50; }
+int h(std::initializer_list<int>) { return 6; }
+template<class X> int tf(std::initializer_list<E1>, X) { return 50; }
+template<class X> int tf(P, X) { return 7; }
+template<class X> int th(S, X) { return 50; }
+template<class X> int th(std::initializer_list<int>, X) { return 8; }
+int main() {
+    int a = 1, b = 2;
+    if (f({a, b}) != 1) return 51;
+    if (g({a, b}) != 2) return 52;
+    if (k({a, b}) != 3) return 53;
+    R1 r1;
+    if (r1.f({a, b}) != 4) return 54;
+    R r;
+    int x = 3;
+    if (r.h({x}) != 5) return 55;
+    if (h({x}) != 6) return 56;
+    if (tf({a, b}, 0) != 7) return 57;
+    if (th({x}, 0) != 8) return 58;
+    auto l = [](int c, int d) { return f({c, d}); };
+    if (l(a, b) != 1) return 59;
+    return 42;
+}
