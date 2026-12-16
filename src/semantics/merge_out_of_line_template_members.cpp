@@ -884,15 +884,22 @@ Node* specialization_func_def(Node& wrapped) {
 // `Q::f<args>`: the name slot is `TemplateId(QualifiedName(Q…, f),
 // args)`. The member (`f`, or an `OperatorName`) comes back through
 // `member`, the qualifier's components through `comps`.
+//
+// #3165 — with every template argument deduced ([temp.expl.spec]/11,
+// `template <> int Q::f(char)`), the name slot is the bare
+// `QualifiedName(Q…, f)`; `member_template_spec_position` then decides
+// whether `f` names a member template at all.
 bool member_template_spec_name(const Node& fn, const Node*& member,
                                std::vector<QualComp>& comps) {
     const Node& tid = *fn.children[1];
-    if (tid.kind != NodeKind::TemplateId || tid.children.size() != 2
-        || !tid.children[0] || !tid.children[1]
-        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+    const bool deduced = tid.kind == NodeKind::QualifiedName;
+    if (!deduced
+        && (tid.kind != NodeKind::TemplateId || tid.children.size() != 2
+            || !tid.children[0] || !tid.children[1]
+            || tid.children[1]->kind != NodeKind::TemplateArgList)) {
         return false;
     }
-    const Node& qn = *tid.children[0];
+    const Node& qn = deduced ? tid : *tid.children[0];
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
         return false;
     }
@@ -947,8 +954,28 @@ std::size_t member_template_spec_position(const ChildList& members,
 }
 
 // `Q::f<args>` → `f<args>`: the in-class spelling of the specialisation.
+// With deduced arguments `Q::f` → `f<>`, the spelled-out form, which the
+// scope builder files under the member template with the arguments it
+// deduces (`S::g<char>`) — never as a template of no parameters of its
+// own, all sharing the key `S::g<>`.
 void unqualify_member_template_spec(Node& fn) {
     Node& tid = *fn.children[1];
+    if (tid.kind == NodeKind::QualifiedName) {
+        auto spelled = std::make_unique<Node>();
+        spelled->kind = NodeKind::TemplateId;
+        spelled->start_loc = tid.start_loc;
+        spelled->end_loc = tid.end_loc;
+        spelled->tu_index = tid.tu_index;
+        auto args = std::make_unique<Node>();
+        args->kind = NodeKind::TemplateArgList;
+        args->start_loc = tid.end_loc;
+        args->end_loc = tid.end_loc;
+        args->tu_index = tid.tu_index;
+        spelled->children.push_back(std::move(tid.children.back()));
+        spelled->children.push_back(std::move(args));
+        fn.children[1] = std::move(spelled);
+        return;
+    }
     Node& qn = *tid.children[0];
     NodePtr bare = std::move(qn.children.back());
     tid.children[0] = std::move(bare);

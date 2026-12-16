@@ -3826,6 +3826,63 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         // [basic.lookup.general]/2), so the TemplateParams scope moves
         // under the owner — the shape the same specialisation written
         // inside `namespace ns { … }` gets.
+        // An explicit specialisation of a function template whose
+        // template arguments are all deduced ([temp.expl.spec]/11),
+        // named through a namespace qualifier (`template<> int
+        // ns::f(char) { … }`), is `ns::f<>(char)`: its head gets that
+        // empty argument list, so the qualified path below files it as
+        // the spelled-out form. Only when the namespace declares a
+        // function template of that name — a primary, with parameters.
+        if (!td.children.empty() && td.children[0]
+            && td.children[0]->kind == NodeKind::TemplateParamList
+            && td.children[0]->children.empty()
+            && (inner_decl.kind == NodeKind::FuncDef
+                || inner_decl.kind == NodeKind::FuncDecl)
+            && inner_decl.children.size() >= 2 && inner_decl.children[1]
+            && inner_decl.children[1]->kind == NodeKind::QualifiedName
+            && !inner_decl.children[1]->children.empty()
+            && inner_decl.children[1]->children.back()
+            && inner_decl.children[1]->children.back()->kind
+                   == NodeKind::NameRef) {
+            const Node& qn = *inner_decl.children[1];
+            Scope* owner = out_of_line_owner_scope(st, qn, parent);
+            bool names_template = false;
+            if (owner
+                && (owner->kind == ScopeKind::Namespace
+                    || owner->kind == ScopeKind::Global)) {
+                if (const auto* hit =
+                        owner->find_direct(qn.children.back()->text)) {
+                    for (const Declaration* cand : *hit) {
+                        const Node* ctd = cand ? cand->template_decl_node
+                                               : nullptr;
+                        if (cand && cand->kind == DeclKind::Function
+                            && cand->is_template && ctd
+                            && !ctd->children.empty() && ctd->children[0]
+                            && ctd->children[0]->kind
+                                   == NodeKind::TemplateParamList
+                            && !ctd->children[0]->children.empty()) {
+                            names_template = true;
+                        }
+                    }
+                }
+            }
+            if (names_template) {
+                Node& fn = const_cast<Node&>(inner_decl);
+                auto tid = std::make_unique<Node>();
+                tid->kind = NodeKind::TemplateId;
+                tid->start_loc = qn.start_loc;
+                tid->end_loc = qn.end_loc;
+                tid->tu_index = qn.tu_index;
+                auto args = std::make_unique<Node>();
+                args->kind = NodeKind::TemplateArgList;
+                args->start_loc = qn.end_loc;
+                args->end_loc = qn.end_loc;
+                args->tu_index = qn.tu_index;
+                tid->children.push_back(std::move(fn.children[1]));
+                tid->children.push_back(std::move(args));
+                fn.children[1] = std::move(tid);
+            }
+        }
         bool qualified_head = false;
         if (Scope* owner = qualified_template_id_head(st, inner_decl, parent,
                                                       spec_name, spec_args)) {

@@ -1,0 +1,55 @@
+// #3165: an explicit specialisation of a function template whose
+// template arguments are all DEDUCED ([temp.expl.spec]/11), declared
+// outside its namespace or class through a qualified name, is the one a
+// call selects: `template<> int ns::f(char)` is `ns::f<char>`, and
+// `template<> int S::g(char)` is the member template's `g<char>`. Covers
+// a namespace and a nested namespace function template, an overload set
+// where partial ordering picks the more specialised primary, a
+// declaration before the definition, a member template of a class and
+// of a class inside a namespace (reading a data member), and a static
+// member template.
+namespace ns {
+template <class T> int f(T) { return 1; }
+template <class T> int p(T) { return 2; }
+template <class T> int p(T*) { return 3; }
+template <class T> int k(T) { return 4; }
+struct R {
+    int base = 30;
+    template <class U> int g(U) { return 5; }
+    template <class U> static int h(U) { return 6; }
+};
+namespace in { template <class T> long w(T, T) { return 7; } }
+}
+struct S { template <class T> int g(T) { return 8; } };
+
+template <> int ns::f(char) { return 10; }
+template <> int ns::p(int*) { return 11; }
+template <> int ns::k(char);
+template <> int ns::R::g(char) { return base + 12; }
+template <> int ns::R::h(char) { return 13; }
+template <> long ns::in::w(short, short) { return 14; }
+template <> int S::g(char) { return 15; }
+template <> int ns::k(char) { return 16; }
+
+int main() {
+    if (ns::f('c') != 10) return 50;
+    if (ns::f(1) != 1) return 51;
+    int i = 0;
+    if (ns::p(&i) != 11) return 52;
+    if (ns::p(1) != 2) return 53;
+    char c = 0;
+    if (ns::p(&c) != 3) return 54;
+    if (ns::k('c') != 16) return 55;
+    if (ns::k(1) != 4) return 56;
+    ns::R r;
+    if (r.g('c') != 42) return 57;
+    if (r.g(1) != 5) return 58;
+    if (ns::R::h('c') != 13) return 59;
+    if (ns::R::h(1) != 6) return 60;
+    if (ns::in::w(short(1), short(2)) != 14) return 61;
+    if (ns::in::w(1, 2) != 7) return 62;
+    S s;
+    if (s.g('c') != 15) return 63;
+    if (s.g(1) != 8) return 64;
+    return 42;
+}
