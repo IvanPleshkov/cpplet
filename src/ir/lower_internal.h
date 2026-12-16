@@ -1692,8 +1692,19 @@ private:
     // #1012 — the array-member twin: destroy every element of a
     // class-typed array member in reverse index order. Null when the
     // element type has no destructor.
+    // #3171 — `progress_owner` set: each element's destruction is
+    // guarded by its #696 progress mark at `progress_base + flat`.
     IrNodePtr emit_member_array_dtor_calls(Variable* this_var, Class* cls,
-                                           std::size_t field_idx);
+                                           std::size_t field_idx,
+                                           Variable* progress_owner = nullptr,
+                                           std::size_t progress_base = 0);
+    // #3171 — the statements under `stmt` (Blocks descended, never an
+    // expression) that construct one element of `this`'s array member
+    // at `slot`: a constructor `Call` on its address, or an `Assign` to
+    // it. Appends (statement, row-major flat index).
+    void collect_member_element_inits(
+        IrNode& stmt, Variable* this_var, Class* cls, std::size_t slot,
+        std::vector<std::pair<IrNode*, std::size_t>>& out);
 
     // Common helper: emit `Call(~T)` on the complete object. (#2300
     // T7d-3 review r1 F1: the complete-object destructor destroys T's

@@ -8212,7 +8212,17 @@ void Lowerer::insert_vptr_stores() {
 }
 
 void Lowerer::wrap_ctors_for_subobject_unwind() {
-    struct Sub { std::size_t slot; Class* base; Function* dtor; bool virt; };
+    // `array` (#3171): a class-ARRAY member, destroyed element-wise.
+    // `guarded`: its handler destroys only the elements whose
+    // construction statement completed — the #696 progress marks, owned
+    // by `this` at flat indices `progress_base + k` — because its rung
+    // starts BEFORE its first element, where a later element's throw
+    // must unwind the ones already built ([except.ctor]/3).
+    struct Sub {
+        std::size_t slot; Class* base; Function* dtor; bool virt;
+        bool array = false; bool guarded = false;
+        std::size_t progress_base = 0;
+    };
     for (const auto& fn : module_->functions) {
         if (!fn || !fn->is_constructor || !fn->body) continue;
         if (fn->body->kind != IrKind::Block) continue;
@@ -8232,6 +8242,13 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
             if (!origin) continue;
             if (origin == cls) {
                 TypePtr ft = cls->fields[i].type;
+                if (ft && ft->kind == TypeKind::Array
+                    && array_element_needs_dtor_call(ft)) {
+                    Sub a{i, nullptr, nullptr, false};
+                    a.array = true;
+                    subs.push_back(a);
+                    continue;
+                }
                 if (!ft || ft->kind != TypeKind::Struct
                     || !ft->class_def) continue;
                 if (Function* d = find_dtor(ft->class_def))
@@ -8308,7 +8325,9 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
         }
         if (subs.empty()) continue;
         std::vector<std::size_t> cut(subs.size(), 0);
+        std::vector<bool> keep(subs.size(), true);
         std::size_t scan = 0;
+        std::size_t next_progress_base = 0;
         for (std::size_t k = 0; k < subs.size(); ++k) {
             std::size_t found = SIZE_MAX;
             bool all = false;
@@ -8322,12 +8341,64 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
                     && static_cast<std::size_t>(s->ctor_inits_slot)
                            == subs[k].slot) { found = j; break; }
             }
+            if (subs[k].array && !all) {
+                // #3171 — the element statements of this member, by flat
+                // index. Its rung starts where its init STARTS (`scan`),
+                // each element statement marks its slot, and the handler
+                // is guarded by the marks. Taken only when every element
+                // has exactly ONE recognised construction statement;
+                // anything else keeps the member out of the ladder, as
+                // before.
+                std::vector<std::pair<IrNode*, std::size_t>> elems;
+                const std::size_t upto = found == SIZE_MAX ? nstmt : found + 1;
+                for (std::size_t j = scan; j < upto; ++j)
+                    if (target->children[j])
+                        collect_member_element_inits(*target->children[j],
+                                                     this_var, cls,
+                                                     subs[k].slot, elems);
+                const std::size_t total = array_flat_len(cls->fields[subs[k].slot].type);
+                std::vector<int> seen(total, 0);
+                bool exact = total > 0 && elems.size() == total;
+                for (const auto& e : elems)
+                    if (e.second >= total || seen[e.second]++) exact = false;
+                if (found == SIZE_MAX) {
+                    // No statement builds it: constructed with its
+                    // storage, like a class member with no stamp — but
+                    // only when no element statement exists at all.
+                    if (!elems.empty()) keep[k] = false;
+                    cut[k] = scan;
+                    continue;
+                }
+                if (exact) {
+                    subs[k].guarded = true;
+                    subs[k].progress_base = next_progress_base;
+                    next_progress_base += total;
+                    for (const auto& e : elems)
+                        mark_ctor_progress(*e.first, this_var,
+                                           subs[k].progress_base + e.second);
+                    cut[k] = scan;
+                } else {
+                    keep[k] = false;
+                    cut[k] = found + 1;
+                }
+                scan = found + 1;
+                continue;
+            }
             if (found == SIZE_MAX) { cut[k] = scan; continue; }
             cut[k] = found + 1;
             // A delegating call is the boundary for EVERY remaining
             // subobject, so leave the scan sitting on it.
             scan = all ? found : found + 1;
         }
+        {
+            std::vector<Sub> ks;
+            std::vector<std::size_t> kc;
+            for (std::size_t k = 0; k < subs.size(); ++k)
+                if (keep[k]) { ks.push_back(subs[k]); kc.push_back(cut[k]); }
+            subs.swap(ks);
+            cut.swap(kc);
+        }
+        if (subs.empty()) continue;
 
         // Group subobjects that share a boundary; `cut` is
         // non-decreasing, so consecutive runs are the groups.
@@ -8379,7 +8450,11 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
             const auto& group = levels[i].second;
             for (std::size_t g = group.size(); g > 0; --g) {
                 const Sub& s = group[g - 1];
-                IrNodePtr d = s.base
+                IrNodePtr d = s.array
+                    ? emit_member_array_dtor_calls(
+                          this_var, cls, s.slot,
+                          s.guarded ? this_var : nullptr, s.progress_base)
+                    : s.base
                     ? emit_base_dtor_call(this_var, cls, s.base, s.dtor)
                     : emit_member_dtor_call(this_var, cls, s.slot, s.dtor);
                 if (!d) continue;
@@ -8535,6 +8610,70 @@ IrNodePtr Lowerer::emit_member_dtor_call(Variable* this_var, Class* cls,
         mem_cls, mem_type, dtor, fresh_member_lvalue, *src);
 }
 
+// #3171 — see lower_internal.h. Recognises exactly the shapes the
+// constructor prologues emit for one element of an array member: the
+// constructor call on its address (`emit_member_ctor_call`, the
+// synthesized default / copy / move bodies) and the store of an element
+// value (`emit_array_assigns`' funnel route, `M(a, b) : t{a, b}`). Any
+// other shape is simply not collected, which keeps the member out of
+// the ladder (the caller needs one statement per element).
+void Lowerer::collect_member_element_inits(
+        IrNode& stmt, Variable* this_var, Class* cls, std::size_t slot,
+        std::vector<std::pair<IrNode*, std::size_t>>& out) {
+    if (stmt.kind == IrKind::Block) {
+        for (auto& c : stmt.children)
+            if (c) collect_member_element_inits(*c, this_var, cls, slot, out);
+        return;
+    }
+    if (stmt.kind != IrKind::ExprStmt || stmt.children.empty()
+        || !stmt.children[0]) {
+        return;
+    }
+    const IrNode& e = *stmt.children[0];
+    const IrNode* lv = nullptr;
+    if (e.kind == IrKind::Call && e.callee && e.callee->is_constructor
+        && !e.children.empty() && e.children[0]
+        && e.children[0]->kind == IrKind::UnaryOp
+        && e.children[0]->un_op == UnOp::AddrOf
+        && !e.children[0]->children.empty()) {
+        lv = e.children[0]->children[0].get();
+    } else if (e.kind == IrKind::Assign && !e.children.empty()) {
+        lv = e.children[0].get();
+    }
+    // The Subscript chain, innermost dimension first.
+    std::vector<std::size_t> ix;
+    while (lv && lv->kind == IrKind::Subscript && lv->children.size() == 2
+           && lv->children[1] && lv->children[1]->kind == IrKind::IntConst
+           && lv->children[1]->int_value >= 0) {
+        ix.push_back(static_cast<std::size_t>(lv->children[1]->int_value));
+        lv = lv->children[0].get();
+    }
+    if (ix.empty() || !lv || lv->kind != IrKind::FieldAccess
+        || lv->class_ref != cls || lv->field_index != slot
+        || lv->children.empty() || !lv->children[0]) {
+        return;
+    }
+    const IrNode* obj = lv->children[0].get();
+    if (obj->kind == IrKind::UnaryOp && obj->un_op == UnOp::Deref
+        && !obj->children.empty()) {
+        obj = obj->children[0].get();
+    }
+    if (!obj || obj->kind != IrKind::VarRef || obj->var_ref != this_var) return;
+    std::vector<std::size_t> dims;   // outermost first
+    for (TypePtr t = cls->fields[slot].type; t && t->kind == TypeKind::Array;
+         t = t->array.elem) {
+        dims.push_back(t->array.size);
+    }
+    if (ix.size() != dims.size()) return;
+    std::reverse(ix.begin(), ix.end());
+    std::size_t flat = 0;
+    for (std::size_t d = 0; d < dims.size(); ++d) {
+        if (ix[d] >= dims[d]) return;
+        flat = flat * dims[d] + ix[d];
+    }
+    out.push_back({&stmt, flat});
+}
+
 // #1012 — destroy every element of an ARRAY member (`T a[2]`, and the
 // multi-dimensional `T a[2][3]`) in reverse index order. Returns null
 // when the element type has no destructor to run, so a plain `int
@@ -8542,7 +8681,9 @@ IrNodePtr Lowerer::emit_member_dtor_call(Variable* this_var, Class* cls,
 // IR does not share nodes.
 IrNodePtr Lowerer::emit_member_array_dtor_calls(Variable* this_var,
                                                 Class* cls,
-                                                std::size_t field_idx) {
+                                                std::size_t field_idx,
+                                                Variable* progress_owner,
+                                                std::size_t progress_base) {
     const Node* src = cls->ast_back;
     if (!src) src = this_var->ast_back;
     if (!src) return nullptr;
@@ -8621,6 +8762,10 @@ IrNodePtr Lowerer::emit_member_array_dtor_calls(Variable* this_var,
         auto one = build_complete_destruction(elem->class_def, elem,
                                               elem_dtor, elem_lvalue(f - 1),
                                               *src);
+        // #3171 — the constructor's unwind handler destroys only the
+        // elements whose construction completed (#696 marks).
+        if (one && progress_owner)
+            guard_ctor_progress(*one, progress_owner, progress_base + f - 1);
         if (one) seq->children.push_back(std::move(one));
     }
     if (seq->children.empty()) return nullptr;

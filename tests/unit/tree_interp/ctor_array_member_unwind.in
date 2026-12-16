@@ -1,0 +1,153 @@
+// #3171: [except.ctor]/3 — when a constructor exits by an exception,
+// the elements of a class-ARRAY member that were already constructed
+// are destroyed, last first, and an array member is destroyed whole
+// when a later subobject throws; an array not yet reached is left
+// alone. The implicit copy, move and default constructors and a
+// user-provided mem-initializer `t{a, b, c}` all build the array
+// element by element.
+int lg[64];
+int n = 0;
+int throw_copy = 0, throw_move = 0, throw_def = 0, next_def = 1;
+struct T {
+  int v;
+  T() : v(next_def++) { if (v == throw_def) throw 1; lg[n++] = 40 + v; }
+  T(int x) : v(x) {}
+  T(const T& o) : v(o.v) { if (v == throw_copy) throw 2; lg[n++] = 10 + v; }
+  T(T&& o) : v(o.v) { if (v == throw_move) throw 3; lg[n++] = 30 + v; }
+  ~T() { lg[n++] = 20 + v; }
+};
+struct K { K() { throw 4; } ~K() { lg[n++] = 99; } };
+struct B {
+  B() {}
+  B(const B&) { lg[n++] = 80; }
+  ~B() { lg[n++] = 90; }
+};
+struct H { T a[3]; };
+struct HD { T a[3]; };
+struct M { T t[3]; M(const T& a, const T& b, const T& c) : t{a, b, c} {} };
+struct G { T a[2]; K k; };
+struct G2 { K k; T a[2]; };
+struct H2 { T a[2][2]; };
+struct HB : B { T a[2]; };
+struct Q { T a[2]; Q() : a{T(1), T(2)} { throw 5; } };
+struct R { T a[2]; K k; R(const T& x, const T& y) : a{x, y} {} };
+// No statement builds `a` (a trivial default constructor): constructed
+// with its storage, destroyed whole when `k` throws.
+struct U { int v; ~U() { lg[n++] = 77; } };
+struct GU { U a[2]; K k; };
+// The delegating constructor's target built the array; the delegating
+// body throws.
+struct Dg {
+  T a[2];
+  Dg(int) : a{T(1), T(2)} {}
+  Dg() : Dg(0) { throw 6; }
+};
+
+bool log_is(const int* want, int m) {
+  if (n != m) return false;
+  for (int i = 0; i < m; ++i)
+    if (lg[i] != want[i]) return false;
+  return true;
+}
+
+int main() {
+  // The implicit copy constructor: a[1]'s copy throws.
+  {
+    H h{{T(1), T(2), T(3)}};
+    n = 0;
+    throw_copy = 2;
+    try { H h2 = h; return 50; } catch (int e) { if (e != 2) return 51; }
+    throw_copy = 0;
+  }
+  { int want[] = {11, 21, 23, 22, 21}; if (!log_is(want, 5)) return 52; }
+  // The implicit move constructor.
+  {
+    H h{{T(1), T(2), T(3)}};
+    n = 0;
+    throw_move = 2;
+    try { H h2 = static_cast<H&&>(h); return 53; } catch (int e) { if (e != 3) return 54; }
+    throw_move = 0;
+  }
+  { int want[] = {31, 21, 23, 22, 21}; if (!log_is(want, 5)) return 55; }
+  // The implicit default constructor.
+  n = 0;
+  next_def = 1;
+  throw_def = 2;
+  try { HD hd; return 56; } catch (int e) { if (e != 1) return 57; }
+  throw_def = 0;
+  { int want[] = {41, 21}; if (!log_is(want, 2)) return 58; }
+  // A user mem-initializer `t{a, b, c}` from lvalues.
+  {
+    T x(1), y(2), z(3);
+    n = 0;
+    throw_copy = 2;
+    try { M m(x, y, z); return 59; } catch (int e) { if (e != 2) return 60; }
+    throw_copy = 0;
+    int want[] = {11, 21};
+    if (!log_is(want, 2)) return 61;
+    n = 0;
+  }
+  { int want[] = {23, 22, 21}; if (!log_is(want, 3)) return 62; }
+  // A member after the array throws: the whole array is destroyed.
+  n = 0;
+  next_def = 1;
+  try { G g; return 63; } catch (int e) { if (e != 4) return 64; }
+  { int want[] = {41, 42, 22, 21}; if (!log_is(want, 4)) return 65; }
+  // The array comes after the member that throws: never built, never
+  // destroyed.
+  n = 0;
+  next_def = 1;
+  try { G2 g2; return 66; } catch (int e) { if (e != 4) return 67; }
+  if (n != 0 || next_def != 1) return 68;
+  // A 2-D array member: a[1][0]'s copy throws after two copies.
+  {
+    next_def = 1;
+    H2 h;                                   // a[i][j] = 1, 2, 3, 4
+    n = 0;
+    throw_copy = 3;
+    try { H2 h2 = h; return 69; } catch (int e) { if (e != 2) return 70; }
+    throw_copy = 0;
+  }
+  { int want[] = {11, 12, 22, 21, 24, 23, 22, 21}; if (!log_is(want, 8)) return 71; }
+  // A base before the array: the copied element, then the base.
+  {
+    next_def = 1;
+    HB hb;
+    n = 0;
+    throw_copy = 2;
+    try { HB h2 = hb; return 72; } catch (int e) { if (e != 2) return 73; }
+    throw_copy = 0;
+  }
+  { int want[] = {80, 11, 21, 90, 22, 21, 90}; if (!log_is(want, 7)) return 74; }
+  // The constructor body throws after the array is built.
+  n = 0;
+  try { Q q; return 75; } catch (int e) { if (e != 5) return 76; }
+  { int want[] = {22, 21}; if (!log_is(want, 2)) return 77; }
+  // A mem-initialized array, then a member that throws.
+  {
+    T x(1), y(2);
+    n = 0;
+    try { R r(x, y); return 78; } catch (int e) { if (e != 4) return 79; }
+    int want[] = {11, 12, 22, 21};
+    if (!log_is(want, 4)) return 80;
+    n = 0;
+  }
+  n = 0;
+  try { GU g; return 83; } catch (int e) { if (e != 4) return 84; }
+  { int want[] = {77, 77}; if (!log_is(want, 2)) return 85; }
+  n = 0;
+  try { Dg d; return 86; } catch (int e) { if (e != 6) return 87; }
+  { int want[] = {22, 21}; if (!log_is(want, 2)) return 88; }
+  // No throw: the copy is destroyed with its scope, last first.
+  {
+    H h{{T(1), T(2), T(3)}};
+    n = 0;
+    {
+      H h2 = h;
+      if (h2.a[2].v != 3) return 81;
+    }
+    int want[] = {11, 12, 13, 23, 22, 21};
+    if (!log_is(want, 6)) return 82;
+  }
+  return 42;
+}
