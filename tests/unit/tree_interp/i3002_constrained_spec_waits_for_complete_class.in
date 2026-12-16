@@ -1,0 +1,68 @@
+// #3002 #2918 — [temp.spec.partial.match]/2: a constrained partial
+// specialisation matches only if its constraints are satisfied, and
+// checking a `sizeof` / trait atom instantiates the classes it needs
+// complete ([temp.inst]/2). cpplet used to select the specialisation
+// while those classes had no instance yet (constraint undecided), so
+// the pick was the specialisation even when the constraint is false.
+template<class T> struct Box { T a; T b; };
+template<class T> struct UP { UP() = default; UP(const UP&) = delete; };
+struct MO { UP<int> p; };
+struct NT { NT() {} NT(const NT&) {} };
+struct H4 : Box<NT> {};
+template<class T> concept CC = __is_constructible(T, const T&);
+template<class T> concept TC = __is_trivially_copyable(T);
+template<class T> struct Sel { static constexpr int v = 1; };
+template<CC T> struct Sel<T> { static constexpr int v = 2; };
+template<class T> struct Tr { static constexpr int v = 1; int f() { return 1; } };
+template<TC T> struct Tr<T> { static constexpr int v = 2; int f() { return 2; } };
+template<class T> struct Z { static constexpr int v = 1; int f() { return 1; } };
+template<class T> requires (sizeof(T) > 4) struct Z<T> { static constexpr int v = 2; int f() { return 2; } };
+template<class T> constexpr int vt = 1;
+template<class T> requires (sizeof(T) > 4) constexpr int vt<T> = 2;
+template<class T> int ic() { if constexpr (Sel<T>::v == 1) return 1; else return 2; }
+template<int N> struct Bv { static constexpr int v = N; };
+using X = Sel<MO>;
+struct Holder { Z<Box<char>> z; Sel<MO> s; };
+template<class T> struct W { Z<Box<T>> z; int g() { return Z<Box<T>>::v; } };
+// An atom that is decided at once must keep working.
+template<class T> constexpr bool big() { return sizeof(T) >= 8; }
+template<class T> struct S { static constexpr int v = 1; };
+template<class T> requires (big<T>()) struct S<T> { static constexpr int v = 2; };
+struct Huge { char c[64]; };
+int main() {
+    if (Sel<MO>::v != 1) return 50;
+    if (Tr<H4>::v != 1) return 51;
+    if (Z<Box<int>>::v != 2) return 52;
+    if (Z<Box<char>>::v != 1) return 53;
+    Z<Box<int>> zi;
+    Z<Box<char>> zc;
+    if (zi.f() != 2) return 54;
+    if (zc.f() != 1) return 55;
+    Tr<H4> th;
+    Tr<Box<int>> tb;
+    if (th.f() != 1) return 56;
+    if (tb.f() != 2) return 57;
+    if (Tr<Box<NT>>::v != 1) return 58;
+    if (vt<Box<int>> != 2) return 59;
+    if (vt<Box<char>> != 1) return 60;
+    if (ic<MO>() != 1) return 61;
+    if (X::v != 1) return 62;
+    Holder h;
+    if (h.z.v != 1) return 63;
+    if (h.s.v != 1) return 64;
+    W<int> wi;
+    W<char> wc;
+    if (wi.g() != 2) return 65;
+    if (wc.g() != 1) return 66;
+    if (Bv<Sel<MO>::v>::v != 1) return 67;
+    int arr[Z<Box<char>>::v + 1];
+    if (sizeof(arr) != 2 * sizeof(int)) return 68;
+    static_assert(Sel<Box<int>>::v == 2);
+    if (CC<MO>) return 69;
+    if (S<long long>::v != 2) return 70;
+    if (S<Huge>::v != 2) return 71;
+    if (S<char>::v != 1) return 72;
+    if (S<Box<int>>::v != 2) return 73;
+    if (S<Box<short>>::v != 1) return 74;
+    return 42;
+}

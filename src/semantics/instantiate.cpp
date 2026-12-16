@@ -3238,6 +3238,10 @@ struct Request {
     // would spell a block-scope alias of a `decltype` that cannot be
     // answered YET (`local_decltype_alias_state` below).
     int alias_waited_at = -1;
+    // #3002 — the same progress-gated wait, for a request whose
+    // specialisation pick rests on an undecided constraint
+    // (`g_spec_pick_wait_out` below).
+    int spec_waited_at = -1;
 };
 
 // #845 — make instance-registry keys independent of default-fill
@@ -10158,6 +10162,22 @@ static void record_dependent_base_specs(const Node& pat_cls,
     }
 }
 
+// #3002 #2918 — the request loops' progress-gated wait for a
+// specialisation pick that rests on an UNDECIDED constraint
+// (`SpecMatch::constraint_undecided`): a loop that can still retry the
+// request later points this at its flag for ONE `materialize_one`
+// call, which takes it at entry (so a nested materialisation never
+// sees it) and, when its pick guessed, sets the flag and files
+// nothing. The loop pushes the request to the back of the queue, so
+// the classes the atom needs complete — `Box<int>` for `sizeof(T) > 4`,
+// the `UP<int>` subobject of the class a trait asks about, both
+// requested by the same scan — are materialised first, as
+// [temp.inst]/2 instantiates them when the constraint is checked.
+// No caller set → the pick is kept, as before (fail-open).
+namespace {
+bool* g_spec_pick_wait_out = nullptr;
+}  // namespace
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -10173,6 +10193,8 @@ Instance* materialize_one(const Node& template_decl,
                           int max_depth,
                           const Declaration* outer_class_inst = nullptr,
                           bool find_only = false) {
+    bool* const spec_pick_wait = g_spec_pick_wait_out;   // #3002
+    g_spec_pick_wait_out = nullptr;
     // #1701 — a request raised while resolving an instance BODY is one
     // level deeper than that instance, whatever depth the raising site
     // passed (the overload picker passes the default 1), and the cap is
@@ -10614,6 +10636,10 @@ Instance* materialize_one(const Node& template_decl,
             }
         }
         spec_match = select_specialization(st, *primary, requested_args);
+        if (spec_match.constraint_undecided && spec_pick_wait) {
+            *spec_pick_wait = true;   // #3002 — see g_spec_pick_wait_out
+            return nullptr;
+        }
         if (spec_match.ambiguous && std::getenv("CPPLET_DBG_CHAIN")) {
             // [temp.spec.partial.match]/1.3 makes this use ill-formed
             // when the class is implicitly instantiated; cpplet still
@@ -12165,12 +12191,22 @@ int instantiate_all(SymbolTable& st,
                 continue;
             }
         }
+        bool spec_pick_waits = false;   // #3002 — see g_spec_pick_wait_out
+        if (req.spec_waited_at != created && !queue.empty()) {
+            g_spec_pick_wait_out = &spec_pick_waits;
+        }
         Instance* inst = materialize_one(*effective_template_decl,
                                           effective_mapping_seed,
                                           effective_pack_seed, st,
                                           registry, diagnostics,
                                           req.depth, max_depth,
                                           outer_class_inst);
+        g_spec_pick_wait_out = nullptr;
+        if (spec_pick_waits) {
+            req.spec_waited_at = created;
+            queue.push_back(std::move(req));
+            continue;
+        }
         if (!inst) continue;
         ++created;
         if (inst->pruned) continue;
@@ -12358,9 +12394,19 @@ void drain_pending_instances(SymbolTable& st,
                 continue;
             }
         }
+        bool spec_pick_waits = false;   // #3002 — see g_spec_pick_wait_out
+        if (req.spec_waited_at != drained && !queue.empty()) {
+            g_spec_pick_wait_out = &spec_pick_waits;
+        }
         Instance* sub = materialize_one(*req.template_decl, mapping,
                                           pack_mapping, st, registry,
                                           diagnostics, req.depth, max_depth);
+        g_spec_pick_wait_out = nullptr;
+        if (spec_pick_waits) {
+            req.spec_waited_at = drained;
+            queue.push_back(std::move(req));
+            continue;
+        }
         if (sub) ++drained;
         if (!sub || sub->pruned) continue;
         if (sub->scan_done) continue;

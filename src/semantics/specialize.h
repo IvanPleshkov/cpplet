@@ -77,6 +77,18 @@ struct SpecMatch {
     // guess (the alias walker `try_reduce_qname_member`) treats it as
     // "no answer"; every other caller keeps the primary, as before.
     bool undecided = false;
+    // #3002 #2918 — a candidate was KEPT only because its associated
+    // constraints read UNDECIDED (the one-sided policy of
+    // `matched_spec_is_viable`), so the pick rests on a guess. Mostly
+    // the guess is EARLY, not final: a `sizeof` / trait atom over a
+    // class whose instance — or whose template-id subobject's instance
+    // — does not exist yet (`requires (sizeof(T) > 4)` for `Box<int>`,
+    // `__is_constructible(T, const T&)` for a class with a `UP<int>`
+    // member). A reader that can ask again later declines the pick
+    // (the variable-template fold) or waits for the queue to make the
+    // classes (the instantiator's request loop); every other caller
+    // keeps the pick, as before.
+    bool constraint_undecided = false;
 };
 
 // Specialisation selection — given a primary template Declaration

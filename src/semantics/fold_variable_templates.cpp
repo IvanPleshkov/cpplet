@@ -1499,6 +1499,17 @@ FoldSpecPick pick_specialization_for_fold(const TargetMaps& maps,
     // moment it reaches it.
     const long undecided_type_picks = undecided_alias_pick_count();
     spec_match = select_specialization(*maps.st, *primary, requested);
+    // #3002 #2918 — a pick kept on an UNDECIDED constraint is no
+    // verdict either: mostly the atom is only early (a `sizeof` / trait
+    // over a class the instantiator has not made yet), so the slot is
+    // left for the post-instantiate fold, and a member read this pass
+    // never folds reads the instance, whose pick waits for those
+    // classes (instantiate.cpp `g_spec_pick_wait_out`).
+    if (spec_match.constraint_undecided) {
+        spec_match = SpecMatch{};
+        if (decided) *decided = false;
+        return FoldSpecPick::Undecided;
+    }
     const bool first_match_guessed =
         !maps.ignore_type_guess
         && undecided_alias_pick_count() != undecided_type_picks;

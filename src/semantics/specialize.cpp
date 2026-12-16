@@ -2271,7 +2271,7 @@ AssociatedConstraints spec_associated_constraints(const Declaration& spec) {
 }
 
 bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
-                            const SpecMatch& m) {
+                            const SpecMatch& m, bool* undecided) {
     // Explicit specialisations carry no constraint and nothing to
     // substitute; a self-referential constraint (a trait whose own
     // partial specialisation is constrained by itself) is ill-formed and
@@ -2296,6 +2296,7 @@ bool matched_spec_is_viable(SymbolTable& st, const Declaration& spec,
                          (int)cr.undecided);
         }
         if (!cr.undecided && !cr.satisfied) return false;
+        if (cr.undecided) *undecided = true;   // #3002 — kept on a guess
     }
     if (spec.specialization_args
         && spec.specialization_args->kind == NodeKind::TemplateArgList) {
@@ -2344,11 +2345,14 @@ SpecMatch select_specialization(SymbolTable& st,
         SpecMatch match;
     };
     std::vector<Candidate> matches;
+    bool kept_undecided = false;   // #3002 — see SpecMatch
     for (Declaration* spec : specs) {
         Candidate cand;
         cand.spec = spec;
+        bool undecided = false;
         if (try_match_spec(st, primary, *spec, requested_args, cand.match)
-            && matched_spec_is_viable(st, *spec, cand.match)) {
+            && matched_spec_is_viable(st, *spec, cand.match, &undecided)) {
+            kept_undecided = kept_undecided || undecided;
             matches.push_back(std::move(cand));
         }
     }
@@ -2376,6 +2380,7 @@ SpecMatch select_specialization(SymbolTable& st,
         out.spec_mapping = std::move(matches.front().match.spec_mapping);
         out.spec_pack_mapping = std::move(matches.front().match.spec_pack_mapping);
         out.mapping_storage = std::move(matches.front().match.mapping_storage);
+        out.constraint_undecided = kept_undecided;
         stamp_spec_nttp_arguments(out, st.target_info());
         return out;
     }
@@ -2452,6 +2457,7 @@ SpecMatch select_specialization(SymbolTable& st,
             if (winner != SIZE_MAX) {
                 SpecMatch amb;
                 amb.ambiguous = true;
+                amb.constraint_undecided = kept_undecided;
                 return amb;
             }
             winner = i;
@@ -2460,6 +2466,7 @@ SpecMatch select_specialization(SymbolTable& st,
     if (winner == SIZE_MAX) {
         SpecMatch amb;
         amb.ambiguous = true;
+        amb.constraint_undecided = kept_undecided;
         return amb;
     }
     SpecMatch out;
@@ -2467,6 +2474,7 @@ SpecMatch select_specialization(SymbolTable& st,
     out.spec_mapping = std::move(matches[winner].match.spec_mapping);
     out.spec_pack_mapping = std::move(matches[winner].match.spec_pack_mapping);
     out.mapping_storage = std::move(matches[winner].match.mapping_storage);
+    out.constraint_undecided = kept_undecided;
     stamp_spec_nttp_arguments(out, st.target_info());
     return out;
 }
