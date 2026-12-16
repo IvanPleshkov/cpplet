@@ -1,0 +1,2 @@
+<unknown>:11:8: error: cannot modify const variable 'x'
+<unknown>:14:42: error: cannot modify const variable 'x'

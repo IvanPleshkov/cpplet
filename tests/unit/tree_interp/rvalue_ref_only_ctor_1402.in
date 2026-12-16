@@ -1,0 +1,24 @@
+// #1402: the valid twins of rvalue_ref_only_ctor_1402_diagnosed.
+// A non-const xvalue binds the only constructor `OnlyRv(M&&)`; a
+// `const M&&` parameter returned by value is a const xvalue, which
+// `Box(M&&)` cannot take, so `Box(const M&)` runs and the source is
+// not moved from.
+struct M { int v; };
+struct OnlyRv { int v; OnlyRv(M&& m) : v(m.v) {} };
+struct N { int v = 1; bool moved = false; };
+struct Box {
+    int how;
+    Box(const N&) : how(1) {}
+    Box(N&& n) : how(2) { n.moved = true; }
+};
+Box f2(const N&& r) { return r; }
+int main() {
+    M m{7};
+    OnlyRv o = static_cast<M&&>(m);
+    if (o.v != 7) return 50;
+    N b;
+    Box x = f2(static_cast<const N&&>(b));
+    if (x.how != 1) return 51;
+    if (b.moved) return 52;
+    return 42;
+}

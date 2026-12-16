@@ -1,0 +1,2 @@
+<unknown>:9:13: error: no matching function for call to 'take' with argument types (A); candidates: take(B) [argument 1: no implicit conversion from 'A' to 'B']
+<unknown>:11:5: error: no viable 'operator=' for assignment to an object of type 'B' from argument type (A); candidates: operator=(const B&) (implicit) [no implicit conversion from 'A' to 'B'], operator=(B&&) (implicit) [no implicit conversion from 'A' to 'B']

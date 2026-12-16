@@ -1,0 +1,26 @@
+// #1602: a friend function first declared in a NESTED class is a member
+// of the innermost enclosing NAMESPACE ([namespace.memdef]/3), not of
+// the enclosing class: its namespace-scope definition is the same
+// function, found by argument-dependent lookup, for a nested class, a
+// nested class of a class template, and a class nested two deep.
+namespace n {
+struct O { struct I { int v; friend int f(const I& i); }; };
+int f(const O::I& i) { return i.v + 1; }
+
+template<class T> struct P { struct I { T v; friend int h(const I& i); }; };
+int h(const P<int>::I& i) { return i.v + 3; }
+
+struct Q { struct I { struct J { int w; friend int g(const J& j); }; }; };
+int g(const Q::I::J& j) { return j.w + 2; }
+}
+int main() {
+    n::O::I i{1};
+    if (f(i) != 2) return 50;
+    if (n::f(i) != 2) return 51;
+    n::P<int>::I p{1};
+    if (h(p) != 4) return 52;
+    n::Q::I::J j{3};
+    if (g(j) != 5) return 53;
+    if (n::g(j) != 5) return 54;
+    return 42;
+}

@@ -1,0 +1,3 @@
+<unknown>:11:7: error: no matching member function for call to 'm' on a non-const lvalue object with argument types (int); candidates: m(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:12:12: error: no matching function for call to 'f' with argument types (int); candidates: f(int&&) [argument 1: cannot bind rvalue reference 'int&&' to an lvalue of type 'int']
+<unknown>:12:19: error: no matching function for call to 'g' with argument types (S); candidates: g(S&&) [argument 1: cannot bind rvalue reference 'S&&' to an lvalue of type 'S']

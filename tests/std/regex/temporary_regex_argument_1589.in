@@ -1,0 +1,16 @@
+// #1589: the regex argument of std::regex_search / std::regex_match may be
+// a TEMPORARY (`std::regex("[0-9]+")`, a prvalue binding
+// `const basic_regex<CharT, Traits>&`), with and without a match_results.
+#include <regex>
+#include <string>
+int main() {
+    std::string s = "ab12cd"; std::smatch m;
+    if (!std::regex_search(s, m, std::regex("[0-9]+"))) return 50;
+    if (m.str(0) != "12") return 51;
+    std::cmatch cm;
+    if (!std::regex_match("xyz", cm, std::regex("x.z"))) return 52;
+    if (std::regex_match("xyw", cm, std::regex("x.z"))) return 53;
+    if (!std::regex_search(s, std::regex("[a-z]+"))) return 54;
+    if (!std::regex_match(std::string("abc"), std::regex("a.c"))) return 55;
+    return 42;
+}

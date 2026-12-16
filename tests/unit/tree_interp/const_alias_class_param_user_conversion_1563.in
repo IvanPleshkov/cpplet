@@ -1,0 +1,55 @@
+// #1563 — a `const S&` parameter with `using S = BS<char>` (an alias of
+// a class-template instance, under const) takes a user-defined
+// conversion from `const char*` exactly as `const BS<char>&` spelled out
+// does ([over.match.copy]/1, [dcl.init.ref]/5.4.1: the referent's cv is
+// no condition on the conversion). It was refused, so an overloaded
+// `g("a")` and an object call `f("a")` stayed unpinned and untyped, and
+// `f("a") == "ab"` compared two pointers.
+template<class C>
+struct BS {
+    int n;
+    BS(const C* s) : n(0) { while (s[n]) ++n; }
+};
+template<class C>
+struct EX {
+    int n;
+    explicit EX(const C* s) : n(5) {}
+};
+using S = BS<char>;
+using X = EX<char>;
+template<class C>
+bool operator==(const BS<C>& a, const C* b) { return a.n == 2; }
+
+int g(const S& a) { return a.n; }
+int g(double) { return 7; }
+int h(const X&) { return 8; }
+int h(const void*) { return 9; }
+int k(const volatile S&) { return 10; }
+int k(const void*) { return 11; }
+
+struct F {
+    S operator()(const S& a) const { return S("ab"); }
+};
+struct G {
+    int operator()(const S& a) const { return a.n + 100; }
+    int operator()(const S& a, int) const { return a.n + 200; }
+};
+
+int main() {
+    if (g("a") != 1) return 50;
+    if (g("abc") != 3) return 51;
+    S s("xy");
+    if (g(s) != 2) return 52;
+    if (g(1.0) != 7) return 53;
+    // An explicit converting constructor is no implicit conversion.
+    if (h("a") != 9) return 54;
+    // A temporary never binds `const volatile S&`.
+    if (k("a") != 11) return 55;
+    F f;
+    if (!(f("a") == "ab")) return 56;
+    if (f("a").n != 2) return 57;
+    G gg;
+    if (gg("abc") != 103) return 58;
+    if (gg("abc", 1) != 203) return 59;
+    return 42;
+}

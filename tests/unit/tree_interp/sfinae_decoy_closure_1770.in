@@ -1,0 +1,19 @@
+// #1770: a function template SFINAE'd away by its signature
+// (`typename Bad<C>::type*` with `Bad` undefined, or `C::type` with no
+// `type`) is no instance: its body, and the closure in it, is not
+// lowered, so CPPLET_UNTYPED_STRICT=1 does not refuse the program; the
+// candidate that does substitute still runs its closure.
+template <class T> struct Bad;
+struct Box {};
+struct Good { using type = int; };
+template <class C> int take(typename Bad<C>::type* p) { auto l = [p] { return p != 0; }; return l() ? 60 : 61; }
+template <class C> int take(...) { return 42; }
+template <class C> int pick(typename C::type* p) { auto l = [p] { return p != 0; }; return l() ? 60 : 61; }
+template <class C> int pick(...) { return 42; }
+int main() {
+    if (take<Box>(nullptr) != 42) return 50;
+    int v = 1;
+    if (pick<Good>(&v) != 60) return 51;
+    if (pick<Box>(nullptr) != 42) return 52;
+    return 42;
+}

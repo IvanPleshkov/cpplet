@@ -1,0 +1,13 @@
+// #810: an object of an UNRELATED class type is neither passed to a
+// by-value parameter nor assigned by a raw field copy (g++ and clang++
+// reject both).
+struct A { int v; };
+struct B { int v; };
+int take(B b) { return b.v; }
+int main() {
+    A a{9};
+    int r = take(a);
+    B b;
+    b = a;
+    return r + b.v;
+}

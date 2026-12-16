@@ -1,0 +1,29 @@
+// #1898: a class-template FIELD whose template argument is a qualified
+// type — dependent (`Val<typename T::al::value_type>`,
+// `Val<typename R<T>::In>`, a nested class `Val<In>`, a path through a
+// nested class `Val<typename In::al::value_type>`) or not
+// (`Val<n::Opt<int>::value_type>`) — has its member types resolved, so
+// `sizeof(v.v)` and `e.v` are typed.
+template<class T> struct Val { T v; };
+struct O { struct al { using value_type = int; }; };
+template<class T> struct D { Val<typename T::al::value_type> v; int get() { return sizeof(v.v); } };
+template<class T> struct R { struct In { T x; }; };
+template<class T> struct D2 { Val<typename R<T>::In> v; int get() { return sizeof(v.v); } };
+template<class T> struct E { struct In { T a; T b; }; Val<In> v; int get() { return sizeof(v.v); } };
+template<class C> struct Str { using value_type = C; };
+template<class T> struct P { struct In { using al = Str<T>; }; Val<typename In::al::value_type> v; int get() { return sizeof(v.v); } };
+namespace n { template<class T> struct Opt { using value_type = T; }; }
+int main() {
+    D<O> d;
+    if (d.get() != sizeof(int)) return 50;
+    D2<long> d2;
+    if (d2.get() != sizeof(long)) return 51;
+    E<int> e;
+    if (e.get() != 2 * sizeof(int)) return 52;
+    P<long> p;
+    if (p.get() != sizeof(long)) return 53;
+    Val<n::Opt<int>::value_type> o{3};
+    o.v = o.v + 39;
+    if (o.v != 42) return 54;
+    return 42;
+}

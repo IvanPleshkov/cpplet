@@ -1,0 +1,6 @@
+<unknown>:23:5: error: no viable conversion from 'A' to 'B' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:25:5: error: no viable conversion from 'A2' to 'B2' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:26:5: error: no viable conversion from 'A' to 'B3' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:28:5: error: no viable conversion from 'EA' to 'EB' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:29:5: error: no viable conversion from 'A' to 'DB' (no constructor of the destination takes it, and it has no conversion function)
+<unknown>:31:5: error: no viable conversion from 'D<long int, R<1>>' to 'D<long int, R<1000>>' (no constructor of the destination takes it, and it has no conversion function)

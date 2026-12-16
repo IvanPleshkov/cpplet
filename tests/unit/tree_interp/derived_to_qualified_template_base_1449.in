@@ -1,0 +1,22 @@
+// #1449: derived-to-base binding to a base spelled `Outer<int>::In<char>`
+// (a qualified name whose last component is a member class template's
+// TemplateId) ranks like any other base: a const object binds only the
+// const reference, a non-const one prefers the non-const reference,
+// and the pointer and reference conversions to that base work.
+template <class T> struct Outer { template <class U> struct In { U u; int tag = 1; }; };
+struct DN : Outer<int>::In<char> { int y; };
+int n(Outer<int>::In<char>&) { return 1; }
+int n(const Outer<int>::In<char>&) { return 2; }
+int m(Outer<int>::In<char>* p) { return p->tag; }
+int main() {
+    const DN c{};
+    if (n(c) != 2) return 50;
+    DN d{};
+    if (n(d) != 1) return 51;
+    const DN& cd = d;
+    if (n(cd) != 2) return 52;
+    if (m(&d) != 1) return 53;
+    Outer<int>::In<char>& b = d;
+    if (b.tag != 1) return 54;
+    return 42;
+}

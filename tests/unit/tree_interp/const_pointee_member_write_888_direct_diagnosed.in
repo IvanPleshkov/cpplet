@@ -1,0 +1,5 @@
+// #888: a store to a member through a directly spelled pointer to
+// const is rejected (g++ and clang++ reject it). The template-argument
+// forms are pinned by const_pointee_member_write_888_diagnosed.
+struct S { int x; };
+int main() { S s; s.x = 1; const S* p = &s; p->x = 42; return s.x; }

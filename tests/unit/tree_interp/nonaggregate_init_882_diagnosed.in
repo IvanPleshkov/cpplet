@@ -1,0 +1,8 @@
+// #882: a class with a user-provided constructor is not an aggregate,
+// so a brace list no constructor takes does not initialise its fields
+// positionally (g++ and clang++ reject it). The parenthesised form is
+// pinned by paren_nonaggregate_arity_diagnosed; the issue's other
+// non-aggregate legs (private members, a virtual function) are still
+// accepted: see #882.
+struct P { P(int) {} int a; int b; };
+int main() { P p{7, 3}; return p.a + p.b; }

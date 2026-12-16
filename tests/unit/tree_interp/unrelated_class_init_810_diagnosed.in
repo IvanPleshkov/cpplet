@@ -1,0 +1,33 @@
+// #810: a class object never initialises from (or is assigned) an
+// UNRELATED class type by a raw field copy: every copy-initialisation
+// below is "no viable conversion" (g++ and clang++ reject each one).
+struct A { int v; };
+struct B { int v; };
+struct A2 { int x; int y; };
+struct B2 { int p; };
+struct B3 { double d; };
+struct EA { int v; explicit EA(int x) : v(x) {} };
+struct EB { int v; explicit EB(int x) : v(x) {} };
+struct DB { int v; DB() : v(0) {} DB(const DB&) = default; };
+int take(B b) { return b.v; }
+template <long N> struct R {};
+template <class Rep, class P = R<1>> class D {
+    Rep r_;
+public:
+    constexpr explicit D(Rep r) : r_(r) {}
+    D(const D&) = default;
+    constexpr Rep count() const { return r_; }
+};
+int main() {
+    A a{9};
+    B b1 = a;
+    A2 a2{9, 1};
+    B2 b2 = a2;
+    B3 b3 = a;
+    EA ea(9);
+    EB eb = ea;
+    DB db = a;
+    D<long, R<1>> s(90);
+    D<long, R<1000>> m = s;
+    return b1.v + b2.p + (int)b3.d + eb.v + db.v + (int)m.count();
+}

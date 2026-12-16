@@ -1,0 +1,13 @@
+// #892: an lvalue does not bind to the only candidate's `T&&`
+// parameter ([dcl.init.ref]/5.4) — a free function taking `int&&` or
+// `S&&` and a member function taking `int&&` are all non-viable for a
+// named object (g++ and clang++ reject the three calls).
+struct S { int v; void m(int&& a) { v = a; } };
+int f(int&& a) { return a; }
+int g(S&& a) { return a.v; }
+int main() {
+    int x = 0;
+    S s{1};
+    s.m(x);
+    return f(x) + g(s);
+}

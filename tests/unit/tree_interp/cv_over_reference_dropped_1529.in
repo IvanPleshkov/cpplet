@@ -1,0 +1,42 @@
+// #1529: a cv-qualifier applied to a REFERENCE type is dropped
+// ([dcl.ref]/1). `const T` with `T = C&` is `C&`: the function
+// returning it hands back an lvalue, so `d = get<C&>(s)` copy-assigns;
+// a member alias `const T` with `T = int&` is `int&` and keys the same
+// instance as `int&`, not as `const int&`; and an object declared
+// `const GR` with `GR = G&` is a modifiable `G&` for non-template
+// overload resolution. (Deduction from that object is still open.)
+struct C {
+    int last = 0;
+    C() = default;
+    C(const C&) {}
+    C& operator=(const C&) { last = 1; return *this; }
+    C& operator=(C&&) { last = 2; return *this; }
+};
+template <class T> const T get(C& c) { return c; }
+
+template <class T, class U> struct same { static constexpr bool value = false; };
+template <class T> struct same<T, T> { static constexpr bool value = true; };
+template <class T> struct W { using cT = const T; };
+int k = 0;
+template <class T> int f() { static int s = ++k; return s; }
+
+struct G { int v = 0; };
+using GR = G&;
+int h(G&) { return 1; }
+int h(const G&) { return 2; }
+
+int main() {
+    C s, d;
+    d = get<C&>(s);
+    if (d.last != 1) return 50;
+    static_assert(same<W<int&>::cT, int&>::value);
+    int a = f<int&>(), b = f<W<int&>::cT>(), c = f<const int&>();
+    if (a != b) return 51;
+    if (a == c) return 52;
+    G g;
+    const GR rg = g;
+    rg.v = 5;
+    if (h(rg) != 1) return 53;
+    if (g.v != 5) return 54;
+    return 42;
+}

@@ -1,0 +1,13 @@
+// #1402: with `OnlyRv(M&&)` as the ONLY constructor, copy-initialisation
+// from an LVALUE or from a CONST xvalue has no viable constructor
+// ([over.ics.ref]/3; g++ and clang++ reject both). The valid twins
+// (a non-const xvalue, a const rvalue reference returned by value) are
+// pinned by rvalue_ref_only_ctor_1402.
+struct M { int v; };
+struct OnlyRv { int v; OnlyRv(M&& m) : v(m.v) {} };
+int main() {
+    M m{7};
+    OnlyRv a = m;
+    OnlyRv b = static_cast<const M&&>(m);
+    return a.v + b.v;
+}

@@ -1,0 +1,23 @@
+// #1769: a member alias of a class template defined OUT-OF-LINE — a
+// namespace class template (`template <class T> struct ns::B { … };`)
+// or a member class template (`template <class T> struct O::In { … };`)
+// — names its type through the instance: `O::In<int>::type` and
+// `ns::B<int>::type` are `int` as parameter and field types (typed even
+// under CPPLET_UNTYPED_STRICT=1).
+namespace ns { template <class T> struct B; }
+template <class T> struct ns::B { using type = T; };
+struct O {
+    template <class T> struct In;
+    int k = 0;
+};
+template <class T> struct O::In { using type = T; };
+int get(O::In<int>::type* p) { return *p; }
+int f(ns::B<int>::type* p) { return *p + 1; }
+struct S { ns::B<int>::type v; O::In<int>::type w; };
+int main() {
+    int x = 5; S s; s.v = 1; s.w = 2;
+    if (get(&x) != 5) return 50;
+    if (f(&x) != 6) return 51;
+    if (s.v + s.w != 3) return 52;
+    return 42;
+}

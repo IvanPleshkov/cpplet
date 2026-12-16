@@ -1,0 +1,18 @@
+// #888: a store to a member through a pointer to const is rejected
+// when the pointer's type comes from a template argument
+// (`T = const S*`), through `->` or `(*p).` (g++ and clang++ reject
+// both). The directly spelled `const S* q; q->x = 42;` is pinned by
+// const_pointee_member_write_888_direct_diagnosed; the scalar `*p = v`
+// form is #3096.
+struct S { int x; };
+template <class T> int go(T v) {
+    auto p = T();
+    p = v;
+    p->x = 42;
+    return v->x;
+}
+template <class T> int deref(T p) { (*p).x = 42; return p->x; }
+int main() {
+    S s; s.x = 1;
+    return go<const S*>(&s) + deref<const S*>(&s);
+}

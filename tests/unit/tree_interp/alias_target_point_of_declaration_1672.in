@@ -1,0 +1,20 @@
+// #1672: a type name in an alias, typedef or member declaration is
+// looked up at ITS point of declaration: a namespace class `C::In`
+// declared after them does not hide the global `::In` they named.
+struct In { char c; };
+namespace C {
+  struct Q { using d = In; typedef In t; In m; In get() { return In{7}; } };
+  using e = In;
+  typedef In f;
+  struct In { short s[3]; };
+}
+int main() {
+  C::Q::d q; if (sizeof(q) != 1) return 50;
+  C::e r; if (sizeof(r) != 1) return 51;
+  C::In s; if (sizeof(s) != 3 * sizeof(short)) return 52;
+  C::Q::t t; if (sizeof(t) != 1) return 53;
+  C::f u; if (sizeof(u) != 1) return 54;
+  C::Q w; if (sizeof(w.m) != 1) return 55;
+  if (w.get().c != 7) return 56;
+  return 42;
+}

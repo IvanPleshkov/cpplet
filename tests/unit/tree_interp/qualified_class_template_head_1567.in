@@ -1,0 +1,24 @@
+// #1567: a class template, or a partial specialisation, defined with a
+// QUALIFIED class-head outside its namespace or class
+// (`template<class T> struct A::S { … };`, `struct X::S<T*> { … };`)
+// is bound to the forward-declared primary or member template, so its
+// instances have the methods of that definition. (The nested class of a
+// class template defined as `template<class T> struct O<T>::N { … };`
+// is still open: see #1567.)
+namespace A { template<class T> struct S; template<class T> struct S<T&>; }
+template<class T> struct A::S<T&> { int tag() { return 5; } };
+template<class T> struct A::S { int tag() { return 1; } };
+struct X { template<class T> struct S; };
+template<class T> struct X::S { int tag() { return 2; } };
+template<class T> struct X::S<T*> { int tag() { return 3; } };
+int main() {
+    A::S<int> a;
+    if (a.tag() != 1) return 50;
+    A::S<int&> ar;
+    if (ar.tag() != 5) return 51;
+    X::S<int> x;
+    if (x.tag() != 2) return 52;
+    X::S<int*> xp;
+    if (xp.tag() != 3) return 53;
+    return 42;
+}

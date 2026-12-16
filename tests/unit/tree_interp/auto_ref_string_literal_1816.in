@@ -1,0 +1,30 @@
+// #1816: a reference declarator deduces a string literal's ARRAY type
+// ([dcl.type.auto.deduct], [temp.deduct.call]/2: no decay for a
+// reference P): `auto&`, `auto&&`, `const auto&` and `decltype(auto)`
+// from "lit" are `const char(&)[N]`, plain `auto` still decays, and a
+// range-for directly over a literal walks its N elements, the
+// terminating '\0' included.
+template <class T, class U> struct same { static constexpr bool value = false; };
+template <class T> struct same<T, T> { static constexpr bool value = true; };
+int main() {
+    auto& q = "ab";
+    static_assert(same<decltype(q), const char(&)[3]>::value);
+    if (sizeof(q) != 3 || q[1] != 'b') return 50;
+    auto&& r = "xyz";
+    static_assert(same<decltype(r), const char(&)[4]>::value);
+    if (sizeof(r) != 4 || r[2] != 'z') return 51;
+    decltype(auto) d = "da";
+    static_assert(same<decltype(d), const char(&)[3]>::value);
+    if (sizeof d != 3) return 52;
+    const auto& cq = "abcd";
+    if (sizeof cq != 5) return 53;
+    auto p = "ab";
+    static_assert(same<decltype(p), const char*>::value);
+    int n = 0; for (char ch : "hey") { (void)ch; ++n; }
+    if (n != 4) return 54;
+    int s = 0; for (auto c : "ab") s += c;
+    if (s != 'a' + 'b') return 55;
+    int k = 0; for (const char& c : "xy") { (void)c; ++k; }
+    if (k != 3) return 56;
+    return 42;
+}
