@@ -4855,7 +4855,8 @@ void Lowerer::emit_array_assigns(IrNode& block,
             }
         } else {
             emit_class_aggregate_assigns(block, elem_type->class_def,
-                                          *lhs_prefix, elem_ast);
+                                          *lhs_prefix, elem_ast, nullptr,
+                                          false, array_storage_skips_nsdmi_);
         }
         return;
     }
@@ -5804,8 +5805,14 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // braces it elided (`S a[2] = {1, 2, 3, 4}`).
         normalize_brace_elision(init_list, v_ptr->type);
         std::size_t clause_pos = 0;
+        // #3173 — this declaration's storage build skips a
+        // constructor-owned element class's default member initialisers
+        // (`ctor_init_storage` below), so a braced element applies them.
+        const bool saved_skips = array_storage_skips_nsdmi_;
+        array_storage_skips_nsdmi_ = true;
         const std::size_t reached = emit_array_elements(
             *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
+        array_storage_skips_nsdmi_ = saved_skips;
         // 3. Elements the brace list did not reach value-initialise.
         //    For a class element that means running its default ctor
         //    once per slot — `E arr[3] = {}` and `E arr[3] = {E(1)}`

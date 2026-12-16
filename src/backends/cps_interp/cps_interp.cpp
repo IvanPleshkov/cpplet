@@ -2153,11 +2153,7 @@ private:
         if (mode != NsdmiMode::CtorOwned || !ft || ft->kind != TypeKind::Struct
             || !ft->class_def)
             return mode;
-        for (const Function* m : ft->class_def->methods)
-            if (m && m->is_constructor && m->owning_class == ft->class_def
-                && m->body && m->params.size() == 1)
-                return mode;
-        return NsdmiMode::Eager;
+        return member_ctor_owns_nsdmi(ft->class_def) ? mode : NsdmiMode::Eager;
     }
     // #2300 T7c — default-initialisation of an object of byte type `t`
     // at `g`, whose bytes the caller has already set (uninitialised for an

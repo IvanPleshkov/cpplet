@@ -5713,6 +5713,7 @@ void Lowerer::synthesize_implicit_constructors() {
                                bool keep_trivial = false) -> IrNodePtr {
             auto body = make_node(IrKind::Block, *anchor);
             bool any_call = false;
+            bool any_nsdmi = false;   // #3173
             TypePtr self_t = module_->types.struct_of(c);
             // #2300 T7d-2a — a dynamic class is copied / moved MEMBERWISE
             // ([class.copy.ctor]/14), never as one whole-object image:
@@ -6135,6 +6136,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     ni->var_ref = this_v;
                     body->children.push_back(std::move(ni));
                     stamp_inits_slot(*body, i);
+                    any_nsdmi = true;
                     continue;
                 }
                 TypePtr ft = c->fields[i].type;
@@ -6189,7 +6191,21 @@ void Lowerer::synthesize_implicit_constructors() {
             // class keeps no Function for it. `keep_trivial` is the one
             // shape where discarding it is wrong — see the copy/move
             // arms below.
-            if (!any_call && !keep_trivial && !dynamic) return nullptr;
+            //
+            // #3173 — a default member initializer is not trivial: it is
+            // code that runs at its declaration-order position and may
+            // throw. Without a body the class keeps no constructor, its
+            // initializers run in the storage build, and a throw there
+            // has no unwind: the object's destructor ran whole —
+            // `struct N { T a = T(1); T u = T(9); };` destroyed `u`,
+            // whose initializer threw. When destroying the object runs
+            // anything, the body stays, so the `NsdmiInit` statements
+            // get the #764 ladder and the declaration the #696 guard,
+            // as a `= default` constructor's always did.
+            if (!any_call && !keep_trivial && !dynamic
+                && !(any_nsdmi && class_needs_destruction(c))) {
+                return nullptr;
+            }
             return body;
         };
 
@@ -7381,6 +7397,32 @@ void Lowerer::mark_nsdmi_ctor_owned() {
     for (const auto& cp : module_->classes) {
         Class* c = cp.get();
         if (!c) continue;
+        // #3173 — `member_ctor_owns_nsdmi` (ir.h): a default constructor,
+        // or a non-copy, non-move, non-inherited one, that will have a
+        // body at run time. Read through `ctor_has_runtime_body`, because
+        // a user constructor's body is still pending here.
+        c->member_nsdmi_ctor_owned = false;
+        for (const Function* m : c->methods) {
+            if (!m || !m->is_constructor || m->owning_class != c
+                || !callable_select::ctor_has_runtime_body(m))
+                continue;
+            if (m->params.size() == 1) { c->member_nsdmi_ctor_owned = true; break; }
+            if (m->inherited_from) continue;
+            if (m->params.size() == 2 && m->params[1]
+                && ctor_param_is_selfref(*m->params[1], c))
+                continue;   // a copy or move constructor
+            c->member_nsdmi_ctor_owned = true;
+            break;
+        }
+        // A constructor template counts as such a constructor: its
+        // instances are never copy or move constructors, and they join
+        // `methods` only when body lowering first selects one, after this
+        // pass. `struct TT { T x = T(3); template<class... A> TT(A...) {} };`
+        // as a member built `x` in the storage build and again in
+        // `TT<>()`'s prologue.
+        if (!c->member_nsdmi_ctor_owned
+            && callable_select::class_declares_ctor_template(c))
+            c->member_nsdmi_ctor_owned = true;
         // Unions keep the bitwise/eager model wholesale (the
         // synthesis pass skips them too).
         if (c->ast_back && c->ast_back->keyword_id == KeywordId::Union) {
@@ -8367,6 +8409,16 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
                     // only when no element statement exists at all.
                     if (!elems.empty()) keep[k] = false;
                     cut[k] = scan;
+                    continue;
+                }
+                if (elems.empty() && target->children[found]
+                    && target->children[found]->kind == IrKind::NsdmiInit) {
+                    // #3173 — a default member initializer builds the
+                    // whole array in ONE statement, so it is constructed
+                    // just after it, like a class member: a later
+                    // subobject's throw destroys every element.
+                    cut[k] = found + 1;
+                    scan = found + 1;
                     continue;
                 }
                 if (exact) {

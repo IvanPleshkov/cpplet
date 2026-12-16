@@ -1,0 +1,55 @@
+// #3173 — an optional whose T has no default constructor, a constructor
+// with a body, and a default member initializer: while the optional is
+// disengaged, and after it is engaged, T's initializers have run exactly
+// once. cpplet's optional keeps `T storage_` alive while disengaged and
+// value-initialises it (`storage_()`), which runs no constructor of such
+// a T; the storage build had left T's initializers to T's constructor
+// (class-level: `Conn(int)` has a body), so the resident T kept `fd == 0`
+// and its destructor "closed" descriptor 0, and a class-typed initializer
+// (`T x = T(3);`) was destroyed without ever being built. The constructor
+// prologue now applies them where no constructor of T runs. The counts
+// below hold for both models: a library that constructs no resident T
+// (g++, clang) and cpplet's, which builds and destroys one per optional
+// and whose emplace may build T first and copy it in (hence `closed < N`).
+//
+// Exit 42 = all checks passed; 50+ names the failing check.
+#include <optional>
+
+int closed = 0, zero = 0, made = 0, gone = 0;
+
+struct Conn {
+    int fd = -1;
+    Conn(int f) { fd = f; }
+    ~Conn() { if (fd == 0) ++zero; if (fd != -1) ++closed; }
+};
+struct Holder { std::optional<Conn> c; int n = 3; };
+
+struct T {
+    int v;
+    T(int x) : v(x) { ++made; }
+    T(const T& o) : v(o.v) { ++made; }
+    T(T&& o) noexcept : v(o.v) { ++made; }
+    ~T() { ++gone; }
+};
+struct PT { T x = T(3); PT(int v) { x.v += v; } };
+struct P { int k = 7; T x = T(3); P(int v) { x.v += v; } };
+
+int main() {
+    { std::optional<Conn> o; if (o.has_value()) return 50; }
+    if (closed != 0) return 51;                          // ~Conn saw fd == 0
+    { std::optional<Conn> o = std::nullopt; if (o) return 52; }
+    if (closed != 0) return 53;
+    { Holder h; if (h.n != 3 || h.c) return 54; }
+    if (closed != 0) return 55;
+    { std::optional<Conn> o; o.emplace(5); if (o->fd != 5) return 56; }
+    if (zero != 0 || closed < 1) return 57;
+    { std::optional<Conn> o(std::in_place, 6); if (o->fd != 6) return 58; }
+    if (zero != 0 || closed < 2) return 59;
+    { std::optional<PT> o; if (o.has_value()) return 60; }
+    if (made != gone) return 61;                         // `x` destroyed, never built
+    { std::optional<PT> o(std::in_place, 2); if (o->x.v != 5) return 62; }
+    if (made != gone) return 63;
+    { std::optional<P> o; o.emplace(1); if (o->x.v != 4 || o->k != 7) return 64; }
+    if (made != gone) return 65;
+    return 42;
+}

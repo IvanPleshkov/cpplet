@@ -1366,8 +1366,14 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             blv->children.push_back(std::move(addr));
             if (emit_member_ctor_call(*block, base, *blv, *mem_init->children[1]))
                 continue;
+            // #3173 — a base subobject's storage takes the derived
+            // object's mode unchanged (`CtorOwned` while a constructor
+            // runs), so a constructor-owned base's initialisers are the
+            // list's to apply.
             if (emit_class_aggregate_assigns(*block, base, *blv,
-                                             *mem_init->children[1]))
+                                             *mem_init->children[1], nullptr,
+                                             false,
+                                             /*storage_skips_nsdmi=*/true))
                 continue;
         }
         if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts)) {
@@ -1537,12 +1543,32 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         if (fi < cls->field_init_ast.size()
             && cls->field_init_ast[fi]) return;
+        // #3173 — the member's own lvalue, for the case no constructor
+        // of its class runs here.
+        auto member_lv = [&]() {
+            auto tr = make_node(IrKind::VarRef, mem_init_list);
+            tr->var_ref = this_param;
+            tr->type = this_param->type;
+            auto dr = make_node(IrKind::UnaryOp, mem_init_list);
+            dr->un_op = UnOp::Deref;
+            dr->type = module_->types.struct_of(cls);
+            dr->children.push_back(std::move(tr));
+            auto f = make_node(IrKind::FieldAccess, mem_init_list);
+            f->class_ref = cls;
+            f->field_index = static_cast<std::uint32_t>(fi);
+            f->type = ft;
+            f->children.push_back(std::move(dr));
+            return f;
+        };
         Function* fd = default_ctor_or_template(ft->class_def, mem_init_list);
-        if (!fd) return;
         // Callable now (synthesized / filled `= default` body) or
         // later (user CtorDef whose body is still pending in this
         // phase).
-        if (!callable_select::ctor_has_runtime_body(fd)) return;
+        if (!fd || !callable_select::ctor_has_runtime_body(fd)) {
+            apply_member_nsdmi_without_ctor(*block, cls, fi, *member_lv(),
+                                            mem_init_list);
+            return;
+        }
         auto this_ref = make_node(IrKind::VarRef, mem_init_list);
         this_ref->var_ref = this_param;
         this_ref->type = this_param->type;
@@ -1718,8 +1744,23 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // The storage build applied the member's own default member
         // initialisers unless the enclosing class's initializer for the
         // member replaces the whole member (#787 `None`).
+        //
+        // #3173 — and unless the member's own class is constructor-owned
+        // with a default constructor that has a body: the storage build
+        // then leaves its initialisers to that constructor
+        // (`member_nsdmi_mode`), which a brace list decomposing the
+        // member never calls — `struct M { int a; T c = T(7); };` with
+        // `P() : m{2} {}` left `m.c` unbuilt. The decomposition applies
+        // them itself then (`member_storage_skips_nsdmi`).
+        const bool member_own_nsdmi =
+            field_idx < cls->field_init_ast.size() && cls->field_init_ast[field_idx];
+        const bool member_storage_skips_nsdmi =
+            member_own_nsdmi ? cls->nsdmi_ctor_owned
+                             : (field_cls && member_storage_ctor_owned(field_cls));
         const bool member_nsdmi_applied =
-            !(field_idx < cls->field_init_ast.size() && cls->field_init_ast[field_idx]);
+            !member_own_nsdmi
+            && !(member_storage_skips_nsdmi && field_cls
+                 && field_cls->nsdmi_ctor_owned);
         if (args_n.children.empty()) {
             TypePtr leaf = field_type;
             while (leaf && leaf->kind == TypeKind::Array) leaf = leaf->array.elem;
@@ -1745,7 +1786,15 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 fa->field_index = field_idx;
                 fa->type = field_type;
                 fa->children.push_back(std::move(deref));
+                // #3173 — `: m()` / `: m{}` of a class with no default
+                // constructor to run (cpplet's own std/optional value-
+                // initialises its `storage_` so): the zero step, then the
+                // initialisers the storage build skipped.
+                IrNodePtr lv = (leaf == field_type)
+                                   ? clone_lvalue_ir(*fa, *c) : nullptr;
                 emit_zero_fill(*block, std::move(fa), *c);
+                if (lv) apply_member_nsdmi_without_ctor(*block, cls, field_idx,
+                                                        *lv, *c);
             }
         }
         // #1054 — an ARRAY member named by a mem-initializer
@@ -1821,8 +1870,17 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 idx_const->int_value = static_cast<std::int64_t>(k);
                 idx_const->type = module_->types.int_t(::target::IntKind::Int);
                 subscript->children.push_back(std::move(idx_const));
+                // #3173 — the member array's storage skips its elements'
+                // initialisers when the class's constructors own its
+                // array members, or the member's own initializer is
+                // replaced wholesale (`None`).
+                const bool saved_skips = array_storage_skips_nsdmi_;
+                array_storage_skips_nsdmi_ =
+                    cls->array_fields_ctor_owned
+                    || (member_own_nsdmi && cls->nsdmi_ctor_owned);
                 emit_array_assigns(*block, *elem_ast, std::move(subscript),
                                    elem_type, *c);
+                array_storage_skips_nsdmi_ = saved_skips;
             }
             if (covered < arr_len) {
                 auto lv = build_field_lvalue();
@@ -1886,7 +1944,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     emit_value_init_store(*block, field_cls, *fa, *c);
                 if (emit_class_aggregate_assigns(*block, field_cls, *fa,
                                                  args_n, nullptr,
-                                                 member_nsdmi_applied))
+                                                 member_nsdmi_applied,
+                                                 member_storage_skips_nsdmi))
                     continue;
             }
         }
@@ -2235,7 +2294,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 emit_value_init_store(*block, field_cls, *fa, *c);
                 if (emit_class_aggregate_assigns(*block, field_cls, *fa,
                                                  args_n, nullptr,
-                                                 member_nsdmi_applied)) {
+                                                 member_nsdmi_applied,
+                                                 member_storage_skips_nsdmi)) {
                     continue;
                 }
             }

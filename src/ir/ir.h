@@ -1808,6 +1808,12 @@ struct Class {
     // without running one of those ctors (no ctor at all, an
     // aggregate, a ctor whose body the lowerer never filled).
     bool nsdmi_ctor_owned = false;
+    // #3173 — `member_ctor_owns_nsdmi`'s verdict, decided ONCE by
+    // `mark_nsdmi_ctor_owned` (after constructor synthesis, before body
+    // lowering): body lowering runs while user constructor bodies are
+    // still pending, the interpreter after all of them exist, and the two
+    // must read the same answer.
+    bool member_nsdmi_ctor_owned = false;
     // #1392 — [class.copy.assign]/2: "If the class definition declares
     // a move constructor or move assignment operator, the implicitly
     // declared copy assignment operator is defined as deleted." That
@@ -2540,6 +2546,26 @@ inline std::string format_ir_loc(const IrNode& n, const Module* m) {
     out += ':';
     out += std::to_string(n.start_loc.column);
     return out;
+}
+
+// #787 / #3173 — the storage build's rule for a MEMBER of class `k` of an
+// object whose constructor owns its initialisation (`NsdmiMode::
+// CtorOwned`): `k`'s default member initialisers are left to a
+// constructor of `k` exactly when the enclosing constructor's prologue
+// runs one that applies them — its default constructor (a member it
+// default-initialises), or a non-copy, non-move constructor of its own
+// that a mem-initializer names (`Q() : p(1) {}` with `P(int)`). A class
+// with neither keeps them in the storage build: no constructor of it
+// runs, or only a copy that overwrites them. One predicate, read by the
+// interpreter (`member_nsdmi_mode`) and by the aggregate lowering that
+// must apply the initialisers a brace list leaves out where the storage
+// build skipped them (`Lowerer::member_storage_ctor_owned`), and by the
+// constructor prologue that value- or default-initialises such a member
+// with no constructor to run (`apply_member_nsdmi_without_ctor`). The
+// verdict is `Class::member_nsdmi_ctor_owned`, which
+// `Lowerer::mark_nsdmi_ctor_owned` computes.
+inline bool member_ctor_owns_nsdmi(const Class* k) {
+    return k && k->member_nsdmi_ctor_owned;
 }
 
 // The class-scope allocation function named `want` ("operator new" /

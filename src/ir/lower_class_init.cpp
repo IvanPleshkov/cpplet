@@ -7963,15 +7963,32 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
     base->var_ref = v_ptr;
     base->type = v_ptr->type;
     bool sibling_covered = false;
-    if (!emit_class_aggregate_assigns(*block, cls, *base, init_list,
-                                      &sibling_covered)) {
-        return nullptr;
-    }
+    // #3173 — the list's `NsdmiInit`s assume the `CtorOwned` storage
+    // build below; withdrawn when it ends up evaluating the initialisers
+    // itself (not every sibling slot covered).
+    std::vector<const IrNode*> emitted;
+    std::vector<const IrNode*>* saved_sink = aggr_nsdmi_emitted_;
+    aggr_nsdmi_emitted_ = &emitted;
+    const bool ok = emit_class_aggregate_assigns(
+        *block, cls, *base, init_list, &sibling_covered, false,
+        /*storage_skips_nsdmi=*/true);
+    aggr_nsdmi_emitted_ = saved_sink;
+    if (!ok) return nullptr;
     // #704 — only when EVERY sibling-reading slot was either supplied
     // by the list or got its re-emit assign may the storage build
     // skip the eager evaluation; a partially covered class keeps
     // today's evaluate-twice behaviour over a silently zeroed field.
-    if (sibling_covered) vd_raw->ctor_init_storage = true;
+    if (sibling_covered) {
+        vd_raw->ctor_init_storage = true;
+    } else if (!emitted.empty()) {
+        std::vector<IrNodePtr> kept;
+        for (IrNodePtr& k : block->children) {
+            if (std::find(emitted.begin(), emitted.end(), k.get())
+                == emitted.end())
+                kept.push_back(std::move(k));
+        }
+        block->children = std::move(kept);
+    }
     return block;
 }
 
@@ -8192,9 +8209,38 @@ bool Lowerer::rebind_minit_receiver(IrNodePtr& n, const Variable* self,
     return true;
 }
 
+bool Lowerer::member_storage_ctor_owned(const Class* k) {
+    return member_ctor_owns_nsdmi(k);
+}
+
+void Lowerer::apply_member_nsdmi_without_ctor(IrNode& block, Class* owner,
+                                              std::size_t fi,
+                                              const IrNode& member_lv,
+                                              const Node& at) {
+    if (!owner || fi >= owner->fields.size()) return;
+    TypePtr ft = owner->fields[fi].type;
+    if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) return;
+    Class* k = ft->class_def;
+    // A default constructor that runs applies them itself.
+    if (Function* dc = default_ctor_or_template(k, at))
+        if (callable_select::ctor_has_runtime_body(dc)) return;
+    // The member's storage took the skipping mode only if the owner's did
+    // — which holds whenever a non-copy constructor of the owner runs —
+    // and only by the class-level rule (a member the owner's own default
+    // member initializer replaces is skipped whole, and stays as before).
+    if (!member_ctor_owns_nsdmi(owner)) return;
+    if (fi < owner->field_init_ast.size() && owner->field_init_ast[fi]) return;
+    if (!k->nsdmi_ctor_owned || !member_ctor_owns_nsdmi(k)) return;
+    std::vector<bool> supplied(k->fields.size(), false);
+    emit_unsupplied_sibling_nsdmi(block, k, member_lv, supplied,
+                                  /*nsdmi_applied=*/false,
+                                  /*storage_skips_nsdmi=*/true);
+}
+
 bool Lowerer::emit_unsupplied_sibling_nsdmi(
         IrNode& block, Class* cls, const IrNode& base_lvalue,
-        const std::vector<bool>& supplied, bool nsdmi_applied) {
+        const std::vector<bool>& supplied, bool nsdmi_applied,
+        bool storage_skips_nsdmi) {
     // #2300 T7c — `nsdmi_applied`: the object's storage build already
     // evaluated its default member initialisers (a mem-initializer's
     // member, initialised in a constructor prologue): an unsupplied
@@ -8207,6 +8253,9 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
     // eager evaluation in the caller's VarDecl.
     if (!cls) return true;
     bool covered = true;
+    // #3173 — the object's address, for the `NsdmiInit` below: one
+    // pointer slot per decomposed object, minted on first use.
+    Variable* self_ptr = nullptr;
     for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
         if (fi < cls->field_origin.size()
             && cls->field_origin[fi] != cls) continue;
@@ -8220,6 +8269,45 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
         // (`emit_sibling_reading_member_init`): assigning over a
         // class- or array-typed slot is not the same as constructing
         // it, and a reference member binds once.
+        if (ft && (ft->kind == TypeKind::Struct || ft->kind == TypeKind::Array)
+            && storage_skips_nsdmi && cls->nsdmi_ctor_owned) {
+            // #3173 — the storage build skipped this initializer (the
+            // class's constructors own it) and no constructor runs: the
+            // list is the object's whole initialisation, so it applies
+            // the initializer here, through the node a constructor
+            // prologue uses, which builds the member in place.
+            // `struct M { int a; T c = T(7); }; struct MI { M m; int z =
+            // 4; }; MI y{{2}};` never built `y.m.c`, then destroyed it.
+            if (!self_ptr) {
+                self_ptr = mint_temp(
+                    module_->types.pointer_to(module_->types.struct_of(cls)),
+                    *init, SlotPolicy::ConsumerOwns,
+                    TempSpec{"__aggr_nsdmi_this_", /*numbered=*/true,
+                             /*is_temp=*/false});
+                auto ref = make_node(IrKind::VarRef, *init);
+                ref->var_ref = self_ptr;
+                ref->type = self_ptr->type;
+                auto addr = make_node(IrKind::UnaryOp, *init);
+                addr->un_op = UnOp::AddrOf;
+                addr->type = self_ptr->type;
+                addr->children.push_back(clone_lvalue_ir(base_lvalue, *init));
+                auto asg = make_node(IrKind::Assign, *init);
+                asg->type = self_ptr->type;
+                asg->children.push_back(std::move(ref));
+                asg->children.push_back(std::move(addr));
+                auto st = make_node(IrKind::ExprStmt, *init);
+                st->children.push_back(std::move(asg));
+                if (aggr_nsdmi_emitted_) aggr_nsdmi_emitted_->push_back(st.get());
+                block.children.push_back(std::move(st));
+            }
+            auto ni = make_node(IrKind::NsdmiInit, *init);
+            ni->class_ref = cls;
+            ni->field_index = static_cast<std::uint32_t>(fi);
+            ni->var_ref = self_ptr;
+            if (aggr_nsdmi_emitted_) aggr_nsdmi_emitted_->push_back(ni.get());
+            block.children.push_back(std::move(ni));
+            continue;
+        }
         if (!ft || ft->kind == TypeKind::Struct
             || ft->kind == TypeKind::Array
             || ft->kind == TypeKind::Reference) continue;
@@ -8304,7 +8392,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const IrNode& base_lvalue,
                                            const Node& init_list,
                                            bool* sibling_covered,
-                                           bool nsdmi_applied) {
+                                           bool nsdmi_applied,
+                                           bool storage_skips_nsdmi) {
     if (!cls) return false;
     // #2383 — a brace-elided list reads as the braced one it means.
     normalize_brace_elision(init_list, module_->types.struct_of(cls));
@@ -8767,8 +8856,19 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                         }
                         continue;
                     }
+                    // #3173 — the interpreter's array arm: the elements
+                    // of a member array keep the skipping mode only when
+                    // the class's constructors own its array members (or
+                    // its own initializer, when it has one).
+                    const bool own_nsdmi =
+                        fa->field_index < cls->field_init_ast.size()
+                        && cls->field_init_ast[fa->field_index];
                     if (!emit_class_aggregate_assigns(
-                            block, arr_elem_type->class_def, *subs, *el)) {
+                            block, arr_elem_type->class_def, *subs, *el,
+                            nullptr, false,
+                            storage_skips_nsdmi
+                                && (own_nsdmi ? cls->nsdmi_ctor_owned
+                                              : cls->array_fields_ctor_owned))) {
                         return false;
                     }
                     continue;
@@ -8824,8 +8924,21 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 }
                 continue;
             }
-            if (!emit_class_aggregate_assigns(block, field_type->class_def,
-                                              *fa, *value_ast)) {
+            // #3173 — the interpreter's member arm: a member with a default
+            // member initializer of its own is skipped whole when the
+            // enclosing class's constructors own its initialisers, and
+            // built whole otherwise; any other member keeps the skipping
+            // mode by `member_storage_ctor_owned`.
+            const bool own_nsdmi = fa->field_index < cls->field_init_ast.size()
+                                   && cls->field_init_ast[fa->field_index];
+            if (!emit_class_aggregate_assigns(
+                    block, field_type->class_def, *fa, *value_ast, nullptr,
+                    false,
+                    storage_skips_nsdmi
+                        && (own_nsdmi
+                                ? cls->nsdmi_ctor_owned
+                                : member_storage_ctor_owned(
+                                      field_type->class_def)))) {
                 return false;
             }
             continue;
@@ -8980,7 +9093,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
     {
         const bool cov =
             emit_unsupplied_sibling_nsdmi(block, cls, base_lvalue, supplied,
-                                          nsdmi_applied);
+                                          nsdmi_applied, storage_skips_nsdmi);
         if (sibling_covered) *sibling_covered = cov;
     }
     return true;

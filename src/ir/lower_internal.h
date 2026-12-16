@@ -3437,8 +3437,43 @@ private:
     // #704 — `sibling_covered` (optional) reports whether every
     // sibling-reading NSDMI slot was supplied or re-emitted, which is
     // what licenses `ctor_init_storage` on the caller's VarDecl.
+    // #3173 — `storage_skips_nsdmi`: the storage build of the object
+    // being decomposed ran in a mode that skips the default member
+    // initialisers of an `nsdmi_ctor_owned` class (`CtorOwned`, or
+    // `None`), so no constructor of `cls` running here, the list must
+    // apply the ones it leaves out itself — see
+    // `emit_unsupplied_sibling_nsdmi`. Nested members inherit it through
+    // `member_storage_ctor_owned`, the interpreter's own rule.
     bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list, bool* sibling_covered = nullptr,
-                                      bool nsdmi_applied = false);
+                                      bool nsdmi_applied = false,
+                                      bool storage_skips_nsdmi = false);
+    // #3173 — the lowering face of `ir::member_ctor_owns_nsdmi`, the
+    // interpreter's `member_nsdmi_mode` rule: a storage build that skips
+    // the default member initialisers of a constructor-owned object
+    // (`NsdmiMode::CtorOwned`) keeps skipping them in a member of class
+    // `k` exactly when that predicate holds.
+    static bool member_storage_ctor_owned(const Class* k);
+    // #3173 — member `fi` of `owner`, at `member_lv`, is default- or
+    // value-initialised in a constructor of `owner` and NO constructor of
+    // its class runs (it has no default constructor with a body): when
+    // the storage build skipped its default member initialisers by the
+    // class-level `member_ctor_owns_nsdmi` rule, apply them here, so the
+    // member ends exactly as an eager storage build leaves it.
+    // `std::optional`'s `storage_()` over `struct Conn { int fd = -1;
+    // Conn(int f) {…} }` left `fd` zero.
+    void apply_member_nsdmi_without_ctor(IrNode& block, Class* owner,
+                                         std::size_t fi,
+                                         const IrNode& member_lv,
+                                         const Node& at);
+    // #3173 — while `build_class_brace_init_block` runs: the statements
+    // `emit_unsupplied_sibling_nsdmi` added for a class-typed or array
+    // default member initializer, withdrawn if the declaration's storage
+    // build turns out to evaluate the initialisers itself.
+    std::vector<const IrNode*>* aggr_nsdmi_emitted_ = nullptr;
+    // #3173 — `emit_array_assigns` decomposing a class element: the
+    // array's storage build skips its elements' default member
+    // initialisers when their class is constructor-owned.
+    bool array_storage_skips_nsdmi_ = false;
     IrNodePtr build_returned_aggregate(const Node& init_list, TypePtr ret_t);
 
     // #702 — after the supplied elements have been assigned, every OWN
@@ -3450,7 +3485,12 @@ private:
     // defaults. Re-evaluate those initializers here, in declaration
     // order, against the object being initialised. `supplied[i]` is
     // true for every slot the element loop already wrote.
-    bool emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied, bool nsdmi_applied = false);
+    //
+    // #3173 — a class-typed or array member the list leaves out is
+    // applied too, through `NsdmiInit`, when `storage_skips_nsdmi` says
+    // the storage build skipped it: nothing else would build it.
+    bool emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied, bool nsdmi_applied = false,
+                                       bool storage_skips_nsdmi = false);
 
     // Retarget a member initializer that was lowered against the
     // synthetic receiver `self` so it reads through `base_lvalue`

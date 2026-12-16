@@ -1,0 +1,150 @@
+// #3173 — a default member initializer that throws destroys only the
+// subobjects already built ([except.ctor]/3), never the member whose
+// initializer threw nor the members after it, and never the object
+// itself ([except.ctor]/2): through the implicit, `= default`,
+// user-provided and delegating constructors, an array member's
+// initializer, a class template instance, a base, a nested member, an
+// array of the class, `new` and value initialisation. A class whose
+// constructors own its default member initializers, decomposed by a brace
+// list instead (a nested `{2}`, a designated `.m = {2}`, an array element,
+// a mem-initializer `: m{2}` or `: Base{3}`), still gets the ones the list
+// leaves out, exactly once (`U` logs 100 + v when built, v when destroyed);
+// so does a member whose class's constructors are templates.
+int lg[16], ln = 0;
+void log(int v) { lg[ln++] = v; }
+bool is(int n, int a = 0, int b = 0, int c = 0, int d = 0, int e = 0, int f = 0) {
+  int want[6] = {a, b, c, d, e, f};
+  if (ln != n) return false;
+  for (int i = 0; i < n; ++i)
+    if (lg[i] != want[i]) return false;
+  return true;
+}
+int thr(int x) { if (x == 9) throw 3; return x; }
+struct T {
+  int v;
+  T(int x) : v(thr(x)) {}
+  T(const T& o) : v(o.v) {}
+  ~T() { log(v); }
+};
+struct N   { T a = T(1); T u = T(9); };
+struct ND  { T a = T(1); T u = T(9); ND() = default; };
+struct NU  { T a = T(1); T u = T(9); int k; NU() : k(0) {} };
+struct NG  { T a = T(1); T u = T(9); NG(int) {} NG() : NG(0) {} };
+template<class X> struct NT { X a = X(1); X u = X(9); };
+struct NA  { T t[2] = {1, 2}; T u = T(9); };
+struct NAD { T t[2] = {1, 2}; T u = T(9); NAD() = default; };
+struct NAU { T t[2] = {1, 2}; T u = T(9); int k; NAU() : k(0) {} };
+struct NAG { T t[2] = {1, 2}; T u = T(9); NAG(int) {} NAG() : NAG(0) {} };
+template<class X> struct NAT { X t[2] = {1, 2}; X u = X(9); };
+struct B   { int b = 0; ~B() { log(100); } };
+struct NB : B { int x = thr(9); };
+struct NS  { int x = thr(9); ~NS() { log(200); } };
+struct W   { T p = T(4); N n; T q = T(5); };
+struct NV  { T a = T(1); T u = T(9); virtual ~NV() {} };
+struct OK  { T a = T(1); T b = T(2); };
+struct U {
+  int v;
+  U(int x) : v(x) { log(100 + v); }
+  U(const U& o) : v(o.v) { log(200 + v); }
+  ~U() { log(v); }
+};
+struct M   { int a; U c = U(7); };
+struct MT  { M m; U t = U(9); };
+struct MI  { M m; int z = 4; };
+struct NN2 { int a = 1; U b = U(a + 1); U c = U(7); };
+struct NN  { NN2 n; U t = U(9); };
+struct OU  { U a = U(1); U b = U(2); };
+struct PM  { M m; PM() : m{2} {} };
+struct PQ  { M m; PQ(int) : m{2} {} };
+struct Q   { PQ p; Q() : p(1) {} };
+struct BB  { int b; U bt = U(6); };
+struct DB : BB { DB() : BB{3} {} };
+struct X1  { M m = {4}; U t = U(9); };
+struct X5  { M m = {4}; X5() : m{6} {} };
+// A member whose class's constructors are templates (instantiated only
+// when a holder first selects one) builds its initializers once.
+struct TT  { int k = 1; U x = U(3); template<class... A> TT(A...) {} };
+template<class Z> struct TC { int k = 1; U x = U(3); template<class... A> TC(A...) {} };
+struct TU  { int k = 1; U x = U(3); template<class V = int> TU(V = 0) {} };
+struct R1  { TT m; R1() : m() {} };
+struct R3  { TT m; R3() {} };
+struct R4  { TT m; int q = 1; };
+struct R6  { TT m; R6() : m(1, 2) {} };
+template<class X> struct RV { X m; RV() : m() {} };
+template<class X> struct RO { X m; int q = 1; };
+int main() {
+  bool caught;
+#define RUN(...) ln = 0; caught = false; try { __VA_ARGS__ } catch (int) { caught = true; }
+  RUN(N x; (void)x;)          if (!caught || !is(1, 1)) return 50;
+  RUN(ND x; (void)x;)         if (!caught || !is(1, 1)) return 51;
+  RUN(NU x; (void)x;)         if (!caught || !is(1, 1)) return 52;
+  RUN(NG x; (void)x;)         if (!caught || !is(1, 1)) return 53;
+  RUN(NT<T> x; (void)x;)      if (!caught || !is(1, 1)) return 54;
+  RUN(NA x; (void)x;)         if (!caught || !is(2, 2, 1)) return 55;
+  RUN(NAD x; (void)x;)        if (!caught || !is(2, 2, 1)) return 56;
+  RUN(NAU x; (void)x;)        if (!caught || !is(2, 2, 1)) return 57;
+  RUN(NAG x; (void)x;)        if (!caught || !is(2, 2, 1)) return 58;
+  RUN(NAT<T> x; (void)x;)     if (!caught || !is(2, 2, 1)) return 59;
+  RUN(NB x; (void)x;)         if (!caught || !is(1, 100)) return 60;
+  RUN(NS x; (void)x;)         if (!caught || !is(0)) return 61;
+  RUN(W x; (void)x;)          if (!caught || !is(2, 1, 4)) return 62;
+  RUN(NV x; (void)x;)         if (!caught || !is(1, 1)) return 63;
+  RUN(N x{}; (void)x;)        if (!caught || !is(1, 1)) return 64;
+  RUN(N x = N(); (void)x;)    if (!caught || !is(1, 1)) return 65;
+  RUN(N* p = new N; delete p;) if (!caught || !is(1, 1)) return 66;
+  RUN(N x[2]; (void)x;)       if (!caught || !is(1, 1)) return 67;
+  // Nothing throws: every member is built and destroyed once.
+  RUN({ OK x; if (x.a.v != 1 || x.b.v != 2) return 68; })
+  if (caught || !is(2, 2, 1)) return 69;
+  RUN({ OK x{T(7), T(8)}; if (x.a.v != 7 || x.b.v != 8) return 70; })
+  if (caught || !is(2, 8, 7)) return 71;
+  RUN({ OK x[2]; (void)x; })
+  if (caught || !is(4, 2, 1, 2, 1)) return 72;
+  RUN({ OK x; OK y = x; if (y.a.v != 1 || y.b.v != 2) return 73; })
+  if (caught || !is(4, 2, 1, 2, 1)) return 74;
+  RUN({ OK* p = new OK; if (p->b.v != 2) return 75; delete p; })
+  if (caught || !is(2, 2, 1)) return 76;
+  RUN({ OK x{}; if (x.b.v != 2) return 77; })
+  if (caught || !is(2, 2, 1)) return 78;
+  RUN({ MT y{{2}, U(5)}; if (y.m.a != 2 || y.m.c.v != 7 || y.t.v != 5) return 79; })
+  if (caught || !is(4, 107, 105, 5, 7)) return 80;
+  RUN({ MI y{{2}}; if (y.m.c.v != 7 || y.z != 4) return 81; })
+  if (caught || !is(2, 107, 7)) return 82;
+  RUN({ MT y{.m = {2}, .t = U(5)}; if (y.m.c.v != 7 || y.t.v != 5) return 83; })
+  if (caught || !is(4, 107, 105, 5, 7)) return 84;
+  RUN({ MT y{{2}}; if (y.m.c.v != 7 || y.t.v != 9) return 85; })
+  if (caught || !is(4, 107, 109, 9, 7)) return 86;
+  RUN({ NN y{{2}}; if (y.n.b.v != 3 || y.n.c.v != 7 || y.t.v != 9) return 87; })
+  if (caught || !is(6, 103, 107, 109, 9, 7, 3)) return 88;
+  RUN({ OU x{U(7)}; if (x.a.v != 7 || x.b.v != 2) return 89; })
+  if (caught || !is(4, 107, 102, 2, 7)) return 90;
+  RUN({ M a[2] = {{2}, {3}}; if (a[0].c.v != 7 || a[1].a != 3) return 91; })
+  if (caught || !is(4, 107, 107, 7, 7)) return 92;
+  RUN({ PM p; if (p.m.a != 2 || p.m.c.v != 7) return 93; })
+  if (caught || !is(2, 107, 7)) return 94;
+  RUN({ Q q; if (q.p.m.c.v != 7) return 95; })
+  if (caught || !is(2, 107, 7)) return 96;
+  RUN({ DB d; if (d.b != 3 || d.bt.v != 6) return 97; })
+  if (caught || !is(2, 106, 6)) return 98;
+  RUN({ X1 y{{2}}; if (y.m.a != 2 || y.m.c.v != 7 || y.t.v != 9) return 99; })
+  if (caught || !is(4, 107, 109, 9, 7)) return 100;
+  RUN({ X5 y; if (y.m.a != 6 || y.m.c.v != 7) return 101; })
+  if (caught || !is(2, 107, 7)) return 102;
+  RUN({ R1 h; if (h.m.x.v != 3 || h.m.k != 1) return 103; })
+  if (caught || !is(2, 103, 3)) return 104;
+  RUN({ R3 h; if (h.m.x.v != 3) return 105; })
+  if (caught || !is(2, 103, 3)) return 106;
+  RUN({ R4 h; if (h.m.x.v != 3 || h.q != 1) return 107; })
+  if (caught || !is(2, 103, 3)) return 108;
+  RUN({ R6 h; if (h.m.x.v != 3) return 109; })
+  if (caught || !is(2, 103, 3)) return 110;
+  RUN({ RV<TC<int>> h; if (h.m.x.v != 3) return 111; })
+  if (caught || !is(2, 103, 3)) return 112;
+  RUN({ RO<TC<int>> h; if (h.m.x.v != 3) return 113; })
+  if (caught || !is(2, 103, 3)) return 114;
+  RUN({ RV<TU> h; if (h.m.x.v != 3) return 115; })
+  if (caught || !is(2, 103, 3)) return 116;
+  RUN({ RO<TU> h; if (h.m.x.v != 3) return 117; })
+  if (caught || !is(2, 103, 3)) return 118;
+  return 42;
+}
