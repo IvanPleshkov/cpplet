@@ -7435,6 +7435,31 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
     }
+    // #2046 — `T t(e)` with `e` a PRVALUE of `T` itself:
+    // [dcl.init.general]/16.6.1 — the initializer expression initialises
+    // `t` directly, before any constructor is considered, so neither a
+    // copy nor a move constructor runs (a deleted one included). The
+    // ctor pick below chose the move (or copy) constructor and built the
+    // prvalue in a temporary first: `S d(S(3))` moved once and `P
+    // d(make())` ran `P(const P&)`. The prvalue goes through the
+    // declared-object funnel like `T t = e;` (lower_stmt.cpp), which
+    // builds it in `t`.
+    if (arg_asts.size() == 1 && arg_asts[0]
+        && same_class_prvalue(arg_irs, cls)) {
+        auto blk = make_node(IrKind::Block, var_decl_ast);
+        auto vd = make_node(IrKind::VarDecl, var_decl_ast);
+        vd->var_ref = v_ptr;
+        OwnedValue owned = own_declared_object(std::move(arg_irs[0]), v_ptr,
+                                               *arg_asts[0]);
+        if (owned.decision() == OwnDecision::Constructed
+            || owned.decision() == OwnDecision::Elided) {
+            mark_ctor_progress(*vd, v_ptr, 0);
+        }
+        vd->children.push_back(to_rvalue(owned.release()));
+        blk->children.push_back(std::move(vd));
+        spec_args.commit();
+        return blk;
+    }
     // #1092 — one selector, shared with the namespace-scope / NSDMI
     // route (`build_global_ctor_construct`): the [over.match.copy]/1
     // filter, the blocked-explicit record, the CB-72/#776 ctor-template
@@ -8564,6 +8589,34 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
         arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
+    }
+    // #2458 — a COMPLETE object (`check_access`: a member, an aggregate's
+    // member or an array element, never a base subobject) initialised
+    // from a prvalue of its own class is that prvalue's result object
+    // ([dcl.init.general]/16.6.1): `: s{S(2)}` and the array element
+    // `S(S(1))` ran the move constructor on a temporary. The member's
+    // constructing store, as the parenthesised mem-initializer's
+    // (lower_bodies.cpp); a `[[no_unique_address]]` member may overlap
+    // and keeps the constructor.
+    const bool overlapping_member =
+        member_lvalue.kind == IrKind::FieldAccess && member_lvalue.class_ref
+        && member_lvalue.field_index < member_lvalue.class_ref->fields.size()
+        && member_lvalue.class_ref->fields[member_lvalue.field_index]
+               .no_unique_address;
+    if (check_access && !overlapping_member && arg_asts.size() == 1
+        && arg_asts[0] && same_class_prvalue(arg_irs, member_cls)) {
+        TypePtr obj_t = module_->types.struct_of(member_cls);
+        auto assign = make_node(IrKind::Assign, init_list);
+        assign->type = obj_t;
+        assign->children.push_back(clone_lvalue_ir(member_lvalue, init_list));
+        assign->children.push_back(
+            own_into(std::move(arg_irs[0]), obj_t, *arg_asts[0],
+                     ConsumerKind::AssignRhs, SlotPolicy::ConsumerOwns)
+                .as_value(*this, *arg_asts[0]));
+        auto stmt = make_node(IrKind::ExprStmt, init_list);
+        stmt->children.push_back(std::move(assign));
+        block.children.push_back(std::move(stmt));
+        return true;
     }
     // #1731 — a braced argument (its probe is the Placeholder) is told
     // to the pick and built against the chosen parameter below.

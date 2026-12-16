@@ -1,0 +1,82 @@
+// #1509 / #2046 / #2458 — [dcl.init.general]/16.6.1: an object
+// initialised from a PRVALUE of its own class is initialised by that
+// prvalue directly; no copy or move constructor runs. That holds for a
+// declaration's direct-initialisation `S d(S(3))` / `P d(make())`, a
+// functional cast of such a prvalue `S(S(3))`, a new-expression
+// `new S(S(3))` and a member mem-initializer `: s(S(1))`.
+int ctors = 0, copies = 0, moves = 0, dtors = 0;
+struct S {
+  int v;
+  S(int x) : v(x) { ++ctors; }
+  S(const S& o) : v(o.v) { ++copies; }
+  S(S&& o) : v(o.v) { ++moves; }
+  ~S() { ++dtors; }
+};
+S mk(int x) { return S(x); }
+struct M1 { S s; M1() : s(S(1)) {} };
+struct M2 { S s; M2() : s{S(2)} {} };
+struct M3 { S s; M3() : s(mk(3)) {} };
+struct M4 { S s; M4() : s(S(S(4))) {} };
+struct V { int tag; V(int t) : tag(t) {} V(const V& o) : tag(o.tag) { ++copies; } };
+struct O { V n; O() : n(V(9)) {} };
+struct K { int v = 0; K() {} K(const K& o) : v(o.v) { ++copies; } K(K&& o) : v(o.v) { ++moves; } };
+struct B { K k; };
+struct H { B b; H(const B& s) : b(B(s)) {} };
+struct NM { int v; NM(int x) : v(x) {} NM(NM&&) = delete; };
+NM mknm() { return NM(6); }
+struct P { int v, which; P(int x) : v(x), which(0) {} P(const P& o) : v(o.v), which(1) {} };
+P make() { return P(5); }
+struct G { static G* last; G* self; G(int) : self(this) { last = this; } G(const G& o) : self(this) {} };
+G* G::last = nullptr;
+struct Dy {
+  int v; Dy* self;
+  Dy(int x) : v(x), self(this) {}
+  Dy(const Dy& o) : v(o.v), self(this) { ++copies; }
+  Dy(Dy&& o) : v(o.v), self(this) { ++moves; }
+  virtual ~Dy() {}
+  virtual int get() const { return v; }
+};
+struct Dd : Dy { Dd(int x) : Dy(x) {} int get() const override { return v * 10; } };
+struct HM { Dy m; Dy n; HM() : m(Dy(1)), n{Dy(2)} {} };
+Dy mkdy(int x) { return Dy(x); }
+int stat(int i) { static S st((S(i))); static S s2(mk(i + 10)); return st.v + s2.v; }
+int counts() { return copies + moves; }
+void reset() { ctors = copies = moves = dtors = 0; }
+int main() {
+  reset(); { S d(S(3)); if (d.v != 3 || ctors != 1 || counts() != 0) return 50; } if (dtors != 1) return 51;
+  reset(); { S d(mk(3)); if (d.v != 3 || ctors != 1 || counts() != 0) return 52; } if (dtors != 1) return 53;
+  reset(); { S d = S(S(3)); if (d.v != 3 || ctors != 1 || counts() != 0) return 54; } if (dtors != 1) return 55;
+  reset(); { S* p = new S(S(3)); if (p->v != 3 || ctors != 1 || counts() != 0) return 56; delete p; } if (dtors != 1) return 57;
+  reset(); { M1 m; if (m.s.v != 1 || ctors != 1 || counts() != 0) return 58; } if (dtors != 1) return 59;
+  reset(); { M2 m; if (m.s.v != 2 || ctors != 1 || counts() != 0) return 60; } if (dtors != 1) return 61;
+  reset(); { M3 m; if (m.s.v != 3 || ctors != 1 || counts() != 0) return 62; } if (dtors != 1) return 63;
+  reset(); { M4 m; if (m.s.v != 4 || ctors != 1 || counts() != 0) return 64; } if (dtors != 1) return 65;
+  reset(); { int k = S(S(7)).v; if (k != 7 || ctors != 1 || counts() != 0) return 66; } if (dtors != 1) return 67;
+  reset(); { S d((S(3))); if (d.v != 3 || counts() != 0) return 68; }
+  reset(); { S d{S(3)}; if (d.v != 3 || counts() != 0) return 69; }
+  reset(); { S* p = new S{S(3)}; if (p->v != 3 || counts() != 0) return 70; delete p; }
+  reset(); { S d = S{S(3)}; if (d.v != 3 || counts() != 0) return 71; }
+  reset(); { O o; if (o.n.tag != 9 || copies != 0) return 72; }
+  B src;
+  reset(); { B* q = new B(B(src)); if (copies != 1 || moves != 0) return 73; delete q; }
+  reset(); { B t = B(B(src)); if (copies != 1 || moves != 0) return 74; }
+  reset(); { H h(src); if (copies != 1 || moves != 0) return 75; }
+  reset(); { B t(B{src}); if (copies != 1 || moves != 0) return 76; }
+  { NM a(NM(4)); NM b(mknm()); NM c = NM(NM(5)); if (a.v + b.v + c.v != 15) return 77; }
+  { P d(make()); if (d.v != 5 || d.which != 0) return 78; P e(P(4)); if (e.which != 0) return 79; }
+  { G g(G(1)); if (g.self != &g || G::last != &g) return 80; }
+  reset(); { S a(1); S d(a); S e(static_cast<S&&>(a)); if (copies != 1 || moves != 1) return 81; }
+  reset();
+  {
+    Dy a(Dy(3)); if (a.get() != 3 || a.self != &a) return 82;
+    Dy b(mkdy(4)); if (b.get() != 4 || b.self != &b) return 83;
+    Dy* p = new Dy(Dy(5)); if (p->get() != 5 || p->self != p) return 84; delete p;
+    HM h; if (h.m.get() != 1 || h.m.self != &h.m || h.n.get() != 2 || h.n.self != &h.n) return 85;
+    Dy arr[2] = {Dy(Dy(6)), Dy(7)}; if (arr[0].self != &arr[0] || arr[0].get() != 6) return 86;
+    if (counts() != 0) return 87;
+    Dy s = Dy(Dd(8)); if (s.get() != 8 || moves != 1) return 88;
+  }
+  reset(); { S arr[2] = {S(S(1)), S(2)}; S arr2[1]{S(S(3))}; if (counts() != 0 || ctors != 3) return 89; }
+  reset(); { int t = 0; for (int i = 1; i < 4; ++i) t += stat(i); if (t != 36 || ctors != 2 || counts() != 0 || dtors != 0) return 90; }
+  return 42;
+}

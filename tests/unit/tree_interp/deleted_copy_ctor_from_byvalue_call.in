@@ -14,6 +14,14 @@
 // `value_category::is_lvalue_expr_shape`) to the `Reference` signal
 // too, so `f()`'s result reads as an xvalue and the move ctor wins.
 //
+// #2046 — and since then [dcl.init.general]/16.6.1 is honoured: a
+// prvalue of `M` itself initialises `m` DIRECTLY, so no constructor runs
+// at `m` at all (the deleted copy as little as the move). `m` is `f()`'s
+// return object, built from `local` by `return local;` (NRVO here, as
+// g++ and clang++ do: tag 5). The `N` temporary is likewise `c` itself
+// (tag 0); it is spelled `N c((N()));` because `N c(N());` declares a
+// function.
+//
 // Companion coverage:
 //   - cb188_move_from_call_returning_ref.in: the call-returns-a-
 //     REFERENCE shape (already worked before this fix).
@@ -47,15 +55,15 @@ struct N {
 
 int main() {
     M m(f());
-    if (m.tag != 105) return 1;   // f()'s result: prvalue -> move ctor
+    if (m.tag != 5) return 1;     // f()'s result: prvalue -> m itself
 
     N a;
     a.tag = 5;
     N b(a);                       // named variable: lvalue -> copy ctor
     if (b.tag != 6) return 2;
 
-    N c(N());                     // temporary: prvalue -> move ctor
-    if (c.tag != 100) return 3;
+    N c((N()));                   // temporary: prvalue -> c itself
+    if (c.tag != 0) return 3;
 
     return 0;
 }

@@ -2875,12 +2875,53 @@ private:
     // object the destination is (`result_lend::has_producer`, the one
     // predicate the executor's lends ask): a dereference `*p`, a member
     // or any other glvalue is not one.
+    // #1509 / #2046 / #2458 — and, just as positively, a prvalue whose
+    // result object is a SLOT of this lowering: a constructor
+    // `Construct` into a temporary (the functional cast `T(x)` / `T{x}`)
+    // or a block that declares the slot it yields (the converting-
+    // constructor and initializer_list routes). Neither is a producer
+    // the executor lends to, but every consumer's funnel retargets that
+    // slot at the destination (`elide_prvalue_into`,
+    // `prvalue_result_slot`), so the slot IS the object being
+    // initialised — `: n(V(9))` ran the copy constructor and `new
+    // B(B(src))` the move constructor because only a call counted.
+    // The leaf rows of lower_stmt.cpp's `ternary_arms_all_elidable`,
+    // minus two: a `Materialize` may hold an IMAGE of a live object
+    // (`classify_arg`'s AliasImage), and a conditional is elided into
+    // one slot only by the declared object, the return object and an
+    // aggregate element — not by the new-expression's or the member's
+    // constructing store, which ask this too.
     static bool same_class_prvalue(const std::vector<IrNodePtr>& args,
                                    const Class* cls) {
         if (args.size() != 1 || !args[0] || !args[0]->type) return false;
         const IrNode& a = *args[0];
-        return a.type->kind == TypeKind::Struct && a.type->class_def == cls
-            && result_lend::has_producer(&a, a.type);
+        if (a.type->kind != TypeKind::Struct || a.type->class_def != cls)
+            return false;
+        return result_lend::has_producer(&a, a.type)
+            || builds_own_result_slot(a);
+    }
+    static bool builds_own_result_slot(const IrNode& a) {
+        const IrNode* e = &a;
+        while (e->kind == IrKind::LValueToRValue && e->children.size() == 1
+               && e->children[0])
+            e = e->children[0].get();
+        auto own_temp = [&](const Variable* v) {
+            return v && v->is_temp && !v->is_static && !v->is_thread_local
+                && v->type == a.type;
+        };
+        if (e->kind == IrKind::Construct) return own_temp(e->var_ref);
+        if (e->kind != IrKind::ExprBlock || e->children.empty()
+            || !e->children.back()
+            || e->children.back()->kind != IrKind::VarRef)
+            return false;
+        const Variable* tail = e->children.back()->var_ref;
+        if (!own_temp(tail)) return false;
+        for (std::size_t k = 0; k + 1 < e->children.size(); ++k) {
+            const IrNodePtr& c = e->children[k];
+            if (c && c->kind == IrKind::VarDecl && c->var_ref == tail)
+                return true;
+        }
+        return false;
     }
     Function* default_ctor_or_template(Class* cls, const Node& loc_src) {
         if (Function* f = pick_constructor(cls, std::size_t{0})) return f;

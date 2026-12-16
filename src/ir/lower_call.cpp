@@ -2410,6 +2410,16 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 }
             }
         }
+        // #2458 — `T(e)` / `T{e}` with `e` a PRVALUE of `T` itself IS
+        // `e`: the cast's result object is initialised by the initializer
+        // expression ([expr.type.conv]/2, [dcl.init.general]/16.6.1), so
+        // no copy / move constructor runs and there is one object, not a
+        // temporary moved into a second one (`B t = B(B(src))`,
+        // `S(S(3)).v`). A braced list asked the initializer_list
+        // constructor first, above.
+        if (args_ok && same_class_prvalue(arg_irs, cls_type->class_def)) {
+            return std::move(arg_irs[0]);
+        }
         if (args_ok) {
             // #1265 — ONE constructor selector for a class prvalue,
             // whatever its destination (#1052's dup-predicate rule).
