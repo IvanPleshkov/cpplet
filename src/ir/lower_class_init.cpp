@@ -8021,10 +8021,14 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
 // statements reach deeper (a nested aggregate decomposed member-wise,
 // an array element by element) is laddered recursively and, once
 // complete, destroyed whole: through its complete destructor (a member
-// is a most-derived object), or element-wise, last first, for an array.
-// Anything else — a statement with no recognised target, a target that
-// is a base class's flattened member or a union member, a group that is
-// not contiguous — leaves the block as it was.
+// is a most-derived object; a base with no virtual base destroys
+// exactly what its base-object destructor would), or element-wise, last
+// first, for an array.
+// A base subobject is an element like a member, destroyed whole through
+// its destructor. Anything else — a statement with no recognised target,
+// a target that is a base class's flattened member, a union member or
+// under a virtual base, a group that is not contiguous — leaves the block
+// as it was.
 bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
                                     Variable* v, const Node& src) {
     // `v` is a class object, or (#1145) an array whose elements the
@@ -8047,8 +8051,20 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
                 const Class* c = lv->class_ref;
                 const std::size_t fi = lv->field_index;
                 if (fi >= c->fields.size()) return false;
-                if (fi < c->field_origin.size() && c->field_origin[fi] != c)
-                    return false;   // a base class's flattened member
+                // A direct non-virtual BASE slot is an element of its own
+                // ([dcl.init.aggr]/2: the direct bases come first), its
+                // `fields` entry filed with the base itself as the origin;
+                // any other non-own entry is a base's flattened member. A
+                // virtual base anywhere keeps the block as it was.
+                if (fi < c->field_origin.size() && c->field_origin[fi] != c) {
+                    const Class* o = c->field_origin[fi];
+                    const TypePtr& ft = c->fields[fi].type;
+                    if (!o || !ft || ft->kind != TypeKind::Struct
+                        || ft->class_def != o || !c->virtual_subobjects.empty()
+                        || !o->virtual_subobjects.empty()) {
+                        return false;
+                    }
+                }
                 if (fi < c->field_union_rep.size() && c->field_union_rep[fi] >= 0)
                     return false;   // a union member
                 rev.push_back({lv});

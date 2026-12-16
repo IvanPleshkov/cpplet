@@ -6380,12 +6380,22 @@ private:
                     || cls->is_union_shadow_slot(i)
                     || (i < cls->field_union_rep.size() && cls->field_union_rep[i] >= 0))
                     continue;   // a union's element is no object to destroy here
-                // A non-own slot (a base subobject's flattened member) is
-                // destroyed with its base's destructor, which this
-                // positional view cannot name: left alone (a leak, never a
-                // double destruction).
-                if (i < cls->field_origin.size() && cls->field_origin[i] != cls)
-                    continue;
+                // A non-own slot: a direct non-virtual BASE slot (filed
+                // with the base itself as its origin) is an element,
+                // destroyed whole through the base's destructor — no
+                // virtual base anywhere, so the complete destructor runs
+                // exactly the base-object one. A base subobject's
+                // flattened member is destroyed with its base's
+                // destructor, which this positional view cannot name: left
+                // alone (a leak, never a double destruction).
+                if (i < cls->field_origin.size() && cls->field_origin[i] != cls) {
+                    const Class* o = cls->field_origin[i];
+                    const TypePtr& bt = cls->fields[i].type;
+                    if (!o || !bt || bt->kind != TypeKind::Struct || bt->class_def != o
+                        || !cls->virtual_subobjects.empty()
+                        || !o->virtual_subobjects.empty())
+                        continue;
+                }
                 ft = cls->fields[i].type;
             }
             if (!ft || (ft->kind != TypeKind::Struct && ft->kind != TypeKind::Array))

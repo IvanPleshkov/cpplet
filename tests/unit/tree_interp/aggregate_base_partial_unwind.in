@@ -1,0 +1,80 @@
+// C03 (#1369 / #1174 residue) — [dcl.init.aggr]/2 + [except.ctor]/3: the
+// direct bases of an aggregate are its first elements. When a later
+// element's initialization throws, a base already built is destroyed
+// whole, through its destructor, after the members built after it — in
+// a declaration and in a prvalue alike — and a base whose own element
+// throws destroys only that base's built elements.
+// Follows clang (g++ 13 destroys a base's members without its
+// user-provided destructor).
+int lg[64];
+int n = 0;
+void put(int v) { lg[n++] = v; }
+bool is(const int* w, int k) {
+    if (n != k) return false;
+    for (int i = 0; i < k; ++i)
+        if (lg[i] != w[i]) return false;
+    return true;
+}
+struct T {
+    int v;
+    T(int x) : v(x) { if (x == 99) throw 1; put(v); }
+    T(const T& o) : v(o.v) { put(100 + v); }
+    ~T() { put(-v); }
+};
+struct B { T b; };
+struct BU { T b; ~BU() { put(-50); } };
+struct BN { T b{T(8)}; ~BN() { put(-51); } };
+struct D : B { T x; T y; };
+struct DU : BU { T x; T y; };
+struct E2 : B, BU { T z; };
+struct G : DU { T w; };
+struct DN : BN { T x; };
+
+int main() {
+    // A declaration: the members built, then the base through ~BU.
+    try { D d{{T(1)}, T(2), T(99)}; return 50; } catch (int) {}
+    { const int w[] = {1, 2, -2, -1}; if (!is(w, 4)) return 51; }
+    n = 0;
+    try { DU d{{T(1)}, T(2), T(99)}; return 52; } catch (int) {}
+    { const int w[] = {1, 2, -2, -50, -1}; if (!is(w, 5)) return 53; }
+    n = 0;
+    // Two bases: the second first.
+    try { E2 e{{T(1)}, {T(2)}, T(99)}; return 54; } catch (int) {}
+    { const int w[] = {1, 2, -50, -2, -1}; if (!is(w, 5)) return 55; }
+    n = 0;
+    // The first member throws: only the base.
+    try { DU d{{T(1)}, T(99), T(3)}; return 56; } catch (int) {}
+    { const int w[] = {1, -50, -1}; if (!is(w, 3)) return 57; }
+    n = 0;
+    // The base's own element throws: nothing was built.
+    try { DU d{{T(99)}, T(2), T(3)}; return 58; } catch (int) {}
+    if (n != 0) return 59;
+    // A base of a base, the outer one a base too.
+    try { G g{{{T(1)}, T(2), T(3)}, T(99)}; return 60; } catch (int) {}
+    { const int w[] = {1, 2, 3, -3, -2, -50, -1}; if (!is(w, 7)) return 61; }
+    n = 0;
+    // A base built whole from an lvalue (its copy constructor), and one
+    // built from its default member initializer.
+    {
+        const BU b0{T(4)};
+        n = 0;
+        try { DU d{b0, T(2), T(99)}; return 62; } catch (int) {}
+        { const int w[] = {104, 2, -2, -50, -4}; if (!is(w, 5)) return 63; }
+        n = 0;
+    }
+    n = 0;
+    try { DN d{{}, T(99)}; return 64; } catch (int) {}
+    { const int w[] = {8, -51, -8}; if (!is(w, 3)) return 65; }
+    n = 0;
+    // A prvalue: the same order.
+    try { D d = D{{T(1)}, T(2), T(99)}; return 66; } catch (int) {}
+    { const int w[] = {1, 2, -2, -1}; if (!is(w, 4)) return 67; }
+    n = 0;
+    try { (void)DU{{T(1)}, T(2), T(99)}; return 68; } catch (int) {}
+    { const int w[] = {1, 2, -2, -50, -1}; if (!is(w, 5)) return 69; }
+    n = 0;
+    // Complete: destroyed once, by the declaration's scope.
+    { DU d{{T(1)}, T(2), T(3)}; }
+    { const int w[] = {1, 2, 3, -3, -2, -50, -1}; if (!is(w, 7)) return 70; }
+    return 42;
+}
