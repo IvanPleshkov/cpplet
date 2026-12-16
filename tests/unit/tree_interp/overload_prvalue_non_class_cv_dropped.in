@@ -1,0 +1,47 @@
+// d15 (follow-up of #3147, 80735e3c): a prvalue of non-class, non-array
+// type has no cv ([expr.type]/2), so `pr(int&&)` beats `pr(const int&)`
+// for a `const int` prvalue however it is spelled (a function's return
+// type, a cast, through an alias); a class prvalue and a const lvalue or
+// xvalue keep their const.
+using CI = const int;
+using I = int;
+enum E { e0, e1 };
+using CE = const E;
+using CP = int* const;
+struct B { int v; };
+using CB = const B;
+int pr(int&&) { return 1; }
+int pr(const int&) { return 2; }
+int pe(E&&) { return 1; }
+int pe(const E&) { return 2; }
+int pp(int*&&) { return 1; }
+int pp(int* const&) { return 2; }
+int pb(B&&) { return 1; }
+int pb(const B&) { return 2; }
+int pv(volatile int&&) { return 1; }
+int pv(const int&) { return 2; }
+CI mki() { return 5; }
+const I mkI() { return 5; }
+const int mkc() { return 5; }
+CE mke() { return e1; }
+CP mkp() { return nullptr; }
+CB mkb() { return B{1}; }
+int main() {
+  CI ci = 3;
+  if (pr(mki()) != 1) return 50;
+  if (pr(static_cast<CI>(3)) != 1) return 51;
+  if (pr(CI(3)) != 1) return 52;
+  if (pr(mkI()) != 1) return 53;
+  if (pr(mkc()) != 1) return 54;
+  if (pr((const int)3) != 1) return 55;
+  if (pr(static_cast<const int>(3)) != 1) return 56;
+  if (pr((CI)3) != 1) return 57;
+  if (pr(ci) != 2) return 58;                       // a const lvalue
+  if (pr(static_cast<CI&&>(ci)) != 2) return 59;    // a const xvalue
+  if (pe(mke()) != 1) return 60;                    // an enumeration
+  if (pp(mkp()) != 1) return 61;                    // a pointer
+  if (pb(mkb()) != 2) return 62;                    // a class keeps const
+  if (pb(CB{2}) != 2) return 63;
+  if (pv(mki()) != 1) return 64;                    // `volatile int&&` binds
+  return 42;
+}

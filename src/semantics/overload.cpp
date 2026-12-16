@@ -4087,6 +4087,56 @@ NodePtr alias_cv_exposed_type(const Node& arg_type, SymbolTable& st,
     return out;
 }
 
+// [expr.type]/2 — "If a prvalue initially has the type cv T, where T is
+// a cv-unqualified non-class, non-array type, the type of the
+// expression is adjusted to T prior to any further analysis." The
+// unqualified type `t` stands for when it is such a prvalue's type
+// (`const int` from `const int f();`, `static_cast<const int>(3)`,
+// `CI(3)` with `using CI = const int;`, a `const E` of an enumeration):
+// the cv wrappers and the aliases under them are peeled, and the end is
+// a builtin, pointer, pointer-to-member or enumeration type. Null for
+// anything else — no cv met, a class (whose prvalue keeps its cv), an
+// array, or an end that is not concrete.
+NodePtr prvalue_cv_adjusted_type(const Node& t, SymbolTable& st,
+                                 const Scope* scope) {
+    bool saw_cv = false;
+    bool is_enum = false;
+    const Node* cur = &t;
+    for (int hop = 0; cur && hop < 16; ++hop) {
+        if (cur->kind == NodeKind::QualifiedType && !cur->children.empty()
+            && cur->children[0]
+            && (cur->keyword_id == KeywordId::Const
+                || cur->keyword_id == KeywordId::Volatile)) {
+            saw_cv = true;
+            cur = cur->children[0].get();
+            continue;
+        }
+        if (cur->kind != NodeKind::NameRef
+            && cur->kind != NodeKind::QualifiedName) {
+            break;
+        }
+        const Declaration* d = cur->resolved_decl;
+        if (!d && cur->kind == NodeKind::QualifiedName
+            && !cur->children.empty() && cur->children.back()) {
+            d = cur->children.back()->resolved_decl;
+        }
+        if (d && d->ast_node && d->ast_node->kind == NodeKind::EnumDecl) {
+            is_enum = true;   // non-class: keep its name
+            break;
+        }
+        const Node* next = alias_target_type(*cur, st, scope);
+        if (!next || next == cur) return nullptr;
+        cur = next;
+    }
+    if (!cur || !saw_cv) return nullptr;
+    if (!is_enum && cur->kind != NodeKind::BuiltinType
+        && cur->kind != NodeKind::PointerType
+        && cur->kind != NodeKind::MemberPointerType) {
+        return nullptr;
+    }
+    return deep_copy(*cur);
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
@@ -5435,8 +5485,17 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // argument is meaningful when binding a reference — including a
         // const an alias hides, on either side (#3147 / #3146,
         // `alias_cv_exposed_type`).
-        const NodePtr exposed =
-            alias_cv_exposed_type(arg_type, st, scope, true);
+        //
+        // A PRVALUE of non-class, non-array type has no cv at all
+        // ([expr.type]/2): `pr(mki())` with `const int mki();` (or `CI
+        // mki();`, `using CI = const int;`), `pr(static_cast<CI>(3))`
+        // and `pr(CI(3))` bind `pr(int&&)` over `pr(const int&)`, as
+        // `pr(3)` does (`prvalue_cv_adjusted_type`).
+        NodePtr exposed =
+            arg_cat == refbind::Category::PRValue
+                ? prvalue_cv_adjusted_type(arg_type, st, scope)
+                : nullptr;
+        if (!exposed) exposed = alias_cv_exposed_type(arg_type, st, scope, true);
         const Node& bind_arg = exposed ? *exposed : arg_type;
         NodePtr exposed_p;
         if (NodePtr referent = alias_cv_exposed_type(
