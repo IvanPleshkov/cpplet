@@ -1,0 +1,53 @@
+// C03 r2 — [except.ctor]/3 and [stmt.dcl]/4 for a declared array whose
+// elements are aggregates: an element member that throws destroys exactly
+// the subobjects already built, last first — never one that was not built
+// — and a block-scope static array whose element throws destroys what it
+// built before the next pass retries the initialisation.
+int lg[64]; int n = 0; int fail = 1;
+struct T {
+    int v;
+    T(int x) : v(x) {
+        if (x == 99 && fail) { fail = 0; throw 9; }
+        lg[n++] = x;
+    }
+    ~T() { lg[n++] = -v; }
+};
+struct P { T a; T b; };
+struct Q { T a; P p; };
+
+bool chk(const int* e, int m) {
+    if (n != m) return false;
+    for (int i = 0; i < m; ++i)
+        if (lg[i] != e[i]) return false;
+    return true;
+}
+int s_plain() { static T arr[3] = {T(1), T(99), T(3)}; return arr[2].v; }
+int s_aggr() { static P arr[2] = {{T(1), T(2)}, {T(3), T(99)}}; return arr[1].a.v; }
+
+int main() {
+    try { P arr[2] = {{T(1), T(2)}, {T(3), T(99)}}; return 50; } catch (int) {}
+    { int e[] = {1, 2, 3, -3, -2, -1}; if (!chk(e, 6)) return 51; }
+
+    n = 0; fail = 1;
+    try { P arr[2][2] = {{{T(1), T(2)}, {T(3), T(4)}}, {{T(5), T(99)}, {T(7), T(8)}}}; return 52; } catch (int) {}
+    { int e[] = {1, 2, 3, 4, 5, -5, -4, -3, -2, -1}; if (!chk(e, 10)) return 53; }
+
+    n = 0; fail = 1;
+    try { Q arr[2] = {{T(1), {T(2), T(3)}}, {T(4), {T(5), T(99)}}}; return 54; } catch (int) {}
+    { int e[] = {1, 2, 3, 4, 5, -5, -4, -3, -2, -1}; if (!chk(e, 10)) return 55; }
+
+    n = 0; fail = 1;
+    try { T arr[3] = {T(1), T(2), T(99)}; return 56; } catch (int) {}
+    { int e[] = {1, 2, -2, -1}; if (!chk(e, 4)) return 57; }
+
+    n = 0; fail = 1;
+    try { s_plain(); return 58; } catch (int) {}
+    if (s_plain() != 3) return 59;
+    { int e[] = {1, -1, 1, 99, 3}; if (!chk(e, 5)) return 60; }
+
+    n = 0; fail = 1;
+    try { s_aggr(); return 61; } catch (int) {}
+    if (s_aggr() != 3) return 62;
+    { int e[] = {1, 2, 3, -3, -2, -1, 1, 2, 3, 99}; if (!chk(e, 10)) return 63; }
+    return 42;
+}

@@ -8034,7 +8034,8 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
 // under a virtual base, a group that is not contiguous — leaves the block
 // as it was.
 bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
-                                    Variable* v, const Node& src) {
+                                    Variable* v, const Node& src,
+                                    bool element_marks) {
     // `v` is a class object, or (#1145) an array whose elements the
     // statements build one by one.
     if (!v || !v->type || first > block.children.size()
@@ -8252,10 +8253,12 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
     // destructible group's successors nested in the `Try` its handler
     // guards. `encl`: the lvalue of the object this level builds (null
     // at depth 0: `v`).
+    // `chain`: this level's groups are elements of an automatic array
+    // under `element_marks` (still inside its Subscript chain).
     std::function<std::vector<IrNodePtr>(const std::vector<Entry*>&,
-                                         std::size_t, const IrNode*)> level;
+                                         std::size_t, const IrNode*, bool)> level;
     level = [&](const std::vector<Entry*>& es, std::size_t depth,
-                const IrNode* encl) -> std::vector<IrNodePtr> {
+                const IrNode* encl, bool chain) -> std::vector<IrNodePtr> {
         std::vector<Group> groups;
         std::vector<Entry*> trailing;
         group(es, depth, groups, trailing);
@@ -8266,11 +8269,44 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
             const Group& g = groups[gi];
             bool whole = false;
             whole_of(g, depth, whole);
+            const bool elem = chain && g.lv->kind == IrKind::Subscript;
             std::vector<IrNodePtr> mine;
             if (whole) {
                 for (Entry* e : g.es) mine.push_back(std::move(e->stmt));
             } else {
-                mine = level(g.es, depth + 1, g.lv);
+                mine = level(g.es, depth + 1, g.lv,
+                             elem && g.lv->type
+                                 && g.lv->type->kind == TypeKind::Array);
+            }
+            if (elem) {
+                // An automatic array's element: no handler — the scope-
+                // exit destruction, guarded on this element's mark, is
+                // what destroys it once it is complete.
+                std::size_t flat = 0;
+                const TypePtr& et = g.lv->type;
+                bool marked = true;   // a ctor-call element carries one (#705)
+                if (et && et->kind == TypeKind::Struct && et->class_def
+                    && class_needs_destruction(et->class_def)
+                    && array_lvalue_flat_index(*g.lv, flat)) {
+                    marked = false;
+                    for (const auto& st : mine)
+                        if (st && st->ctor_progress_var == v
+                            && !st->ctor_progress_guard
+                            && st->ctor_progress_index == static_cast<int>(flat))
+                            marked = true;
+                }
+                if (!marked) {
+                    auto zero = make_node(IrKind::IntConst, src);
+                    zero->int_value = 0;
+                    zero->type = module_->types.int_t(::target::IntKind::Int);
+                    auto mark = make_node(IrKind::ExprStmt, src);
+                    mark->children.push_back(std::move(zero));
+                    mark_ctor_progress(*mark, v, flat);
+                    mine.push_back(std::move(mark));
+                }
+                for (auto& t : tail) mine.push_back(std::move(t));
+                tail = std::move(mine);
+                continue;
             }
             IrNodePtr d;
             if (g.lv->kind == IrKind::NsdmiInit) {
@@ -8303,7 +8339,9 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
     };
     for (std::size_t i = first; i < block.children.size(); ++i)
         entries[i - first].stmt = std::move(block.children[i]);
-    std::vector<IrNodePtr> out = level(all, 0, nullptr);
+    std::vector<IrNodePtr> out =
+        level(all, 0, nullptr,
+              element_marks && v->type->kind == TypeKind::Array);
     block.children.resize(first);
     for (auto& s : out) block.children.push_back(std::move(s));
     // [except.ctor]/2 (#696): `v` is a constructed object once the last

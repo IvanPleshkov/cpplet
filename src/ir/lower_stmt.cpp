@@ -5899,6 +5899,17 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         const std::size_t reached = emit_array_elements(
             *block, init_list, clause_pos, *make_var_ref(), v_ptr->type, n);
         array_storage_skips_nsdmi_ = saved_skips;
+        // C03 r2 — [except.ctor]/3 + [dcl.init.aggr]: an element built
+        // member by member (`P arr[2] = {{T(1), T(2)}, {T(3), T(99)}}`)
+        // has no constructor call to mark it complete, so the scope-exit
+        // destruction ran over it whole, its never-built members
+        // included. The ladder unwinds the inside of the element being
+        // built and marks each element complete (`element_marks`). A
+        // block-scope static / thread_local has no scope-exit guard
+        // (`guard_ctor_progress`); its elements get handlers instead, so
+        // the once-guard's retry starts from nothing (#1145's shape).
+        ladder_aggregate_init(*block, 1, v_ptr, n,
+                              /*element_marks=*/!static_local_vars_.count(&n));
         // 3. Elements the brace list did not reach value-initialise.
         //    For a class element that means running its default ctor
         //    once per slot — `E arr[3] = {}` and `E arr[3] = {E(1)}`
