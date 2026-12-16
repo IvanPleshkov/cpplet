@@ -1,0 +1,81 @@
+// #2477 — a deque whose element construction throws part-way destroys
+// the elements already built: the constructors release them with the
+// storage, an insert in the middle leaves a valid deque that owns every
+// element alive ([res.on.exception.handling]; which ones it keeps is the
+// implementation's), and an insert at either end has no effect
+// ([deque.modifiers]/2). `live` counts the elements alive; `arm(k)`
+// makes the k-th next construction throw. E has no move constructor,
+// so the gap a middle insert opens is copied too.
+#include <deque>
+
+int live = 0;
+int fuse = -1;
+void arm(int k) { fuse = k; }
+void tick() {
+    if (fuse > 0 && --fuse == 0) { fuse = -1; throw 7; }
+}
+struct E {
+    int v;
+    E() : v(-1) { tick(); ++live; }
+    E(int x) : v(x) { ++live; }
+    E(int x, int) : v(x) { tick(); ++live; }
+    E(const E& o) : v(o.v) { tick(); ++live; }
+    E& operator=(const E& o) { v = o.v; return *this; }
+    ~E() { --live; }
+};
+
+template<class F> bool throws(F f) {
+    try { f(); } catch (int) { fuse = -1; return true; }
+    fuse = -1;
+    return false;
+}
+
+int main() {
+    {
+        std::deque<E> d;
+        for (int i = 0; i < 40; ++i) d.emplace_back(i);
+        // Constructors: the elements built die with the storage.
+        if (!throws([&] { arm(6); std::deque<E> c(d); })) return 50;
+        if (live != 40) return 51;
+        if (!throws([&] { arm(6); std::deque<E> c(d.begin(), d.end()); })) return 52;
+        if (live != 40) return 53;
+        if (!throws([&] { arm(3); std::deque<E> c(5, d[1]); })) return 54;
+        if (live != 40) return 55;
+        if (!throws([&] { arm(3); std::deque<E> c(5); })) return 56;
+        if (live != 40) return 57;
+        {
+            std::initializer_list<E> il = {E(10), E(11), E(12)};
+            if (!throws([&] { arm(3); std::deque<E> c(il); })) return 58;
+            if (live != 43) return 59;
+        }
+        if (live != 40) return 60;
+        // At either end: no effect.
+        if (!throws([&] { arm(1); d.push_back(d[5]); })) return 61;
+        if (live != 40 || d.size() != 40) return 62;
+        if (!throws([&] { arm(1); d.push_front(d[5]); })) return 63;
+        if (live != 40 || d.size() != 40 || d[0].v != 0) return 64;
+        if (!throws([&] { arm(1); d.insert(d.begin(), d[5]); })) return 65;
+        if (live != 40 || d.size() != 40 || d[0].v != 0) return 66;
+        // In the middle: the value may name an element the gap moves.
+        d.insert(d.begin() + 3, d[5]);
+        if (d.size() != 41 || d[3].v != 5 || d[4].v != 3 || d[6].v != 5 || live != 41) return 67;
+        d.erase(d.begin() + 3);
+        if (!throws([&] { arm(1); d.insert(d.begin() + 3, d[5]); })) return 68;
+        if (live != 40 || d.size() != 40) return 69;
+        // A middle insert whose copy throws: nothing leaks.
+        if (!throws([&] { arm(4); d.insert(d.begin() + 37, 3, d[1]); })) return 70;
+        if (live != static_cast<int>(d.size())) return 71;
+        if (!throws([&] { arm(2); d.insert(d.begin() + 2, {E(20), E(21)}); })) return 72;
+        if (live != static_cast<int>(d.size())) return 73;
+        {
+            E src[3] = {E(30), E(31), E(32)};
+            if (!throws([&] { arm(3); d.insert(d.begin() + 1, src, src + 3); })) return 74;
+            if (live != 3 + static_cast<int>(d.size())) return 75;
+        }
+        if (!throws([&] { arm(1); d.emplace(d.begin() + 4, 50, 0); })) return 76;
+        if (live != static_cast<int>(d.size())) return 77;
+        if (!throws([&] { arm(3); d.resize(d.size() + 5, d[2]); })) return 78;
+        if (live != static_cast<int>(d.size())) return 79;
+    }
+    return live == 0 ? 42 : 80;
+}

@@ -1,0 +1,101 @@
+// #2477 — a vector whose element construction throws part-way destroys
+// the elements already built: the constructors release them with the
+// storage, copy assignment / assign / insert leave a valid vector that
+// owns every element alive ([res.on.exception.handling]; which ones it
+// keeps is the implementation's), and resize has no effect. `live`
+// counts the elements alive; `arm(k)` makes the k-th next construction
+// throw. E has no move constructor, so the gap an insert opens is
+// copied too.
+#include <vector>
+
+int live = 0;
+int fuse = -1;
+void arm(int k) { fuse = k; }
+void tick() {
+    if (fuse > 0 && --fuse == 0) { fuse = -1; throw 7; }
+}
+struct E {
+    int v;
+    E() : v(-1) { tick(); ++live; }
+    E(int x) : v(x) { ++live; }
+    E(const E& o) : v(o.v) { tick(); ++live; }
+    E& operator=(const E& o) { v = o.v; return *this; }
+    ~E() { --live; }
+};
+
+template<class F> bool throws(F f) {
+    try { f(); } catch (int) { fuse = -1; return true; }
+    fuse = -1;
+    return false;
+}
+
+int main() {
+    {
+        std::vector<E> v;
+        v.reserve(8);
+        for (int i = 0; i < 4; ++i) v.emplace_back(i);
+        // Constructors: the elements built die with the storage.
+        if (!throws([&] { arm(3); std::vector<E> c(v); })) return 50;
+        if (live != 4) return 51;
+        if (!throws([&] { arm(3); std::vector<E> c(v.begin(), v.end()); })) return 52;
+        if (live != 4) return 53;
+        if (!throws([&] { arm(2); std::vector<E> c(4, v[1]); })) return 54;
+        if (live != 4) return 55;
+        if (!throws([&] { arm(3); std::vector<E> c(5); })) return 56;
+        if (live != 4) return 57;
+        {
+            std::initializer_list<E> il = {E(10), E(11), E(12)};
+            if (!throws([&] { arm(2); std::vector<E> c(il); })) return 58;
+            if (live != 7) return 59;
+            // Copy assignment from a list: the vector keeps what it built.
+            std::vector<E> d;
+            if (!throws([&] { arm(3); d = il; })) return 60;
+            if (live != 7 + static_cast<int>(d.size())) return 61;
+        }
+        if (live != 4) return 62;
+        // Copy assignment, assign: the vector keeps the elements built.
+        {
+            std::vector<E> d;
+            if (!throws([&] { arm(3); d = v; })) return 63;
+            if (live != 4 + static_cast<int>(d.size())) return 64;
+            if (!throws([&] { arm(2); d.assign(3, v[3]); })) return 65;
+            if (live != 4 + static_cast<int>(d.size())) return 66;
+            if (!throws([&] { arm(4); d.assign(v.begin(), v.end()); })) return 67;
+            if (live != 4 + static_cast<int>(d.size())) return 68;
+        }
+        if (live != 4) return 69;
+        // Range, count and list insert: nothing leaks past the end.
+        {
+            std::vector<E> f;
+            if (!throws([&] { arm(3); f.insert(f.end(), v.begin(), v.end()); })) return 70;
+            if (live != 4 + static_cast<int>(f.size())) return 71;
+            std::vector<E> g(v);
+            g.reserve(16);
+            if (!throws([&] { arm(4); g.insert(g.begin() + 1, v.begin(), v.end()); })) return 72;
+            if (live != 4 + static_cast<int>(g.size())) return 73;
+            if (!throws([&] { arm(3); g.insert(g.begin() + 1, 3, v[2]); })) return 74;
+            if (live != 4 + static_cast<int>(g.size())) return 75;
+            if (!throws([&] { arm(2); g.insert(g.end(), {E(20), E(21)}); })) return 76;
+            if (live != 4 + static_cast<int>(g.size())) return 77;
+        }
+        if (live != 4) return 78;
+        // resize: no effect, growing or in place.
+        {
+            std::vector<E> g(v);
+            if (!throws([&] { arm(3); g.resize(9, v[1]); })) return 79;
+            if (live != 8 || g.size() != 4 || g.capacity() != 4 || g[3].v != 3) return 80;
+            if (!throws([&] { arm(3); g.resize(9); })) return 81;
+            if (live != 8 || g.size() != 4 || g.capacity() != 4) return 82;
+            g.reserve(10);
+            if (!throws([&] { arm(2); g.resize(9, v[1]); })) return 83;
+            if (live != 8 || g.size() != 4) return 84;
+            if (!throws([&] { arm(4); g.resize(9); })) return 85;
+            if (live != 8 || g.size() != 4) return 86;
+            // The value may name an element the growth relocates.
+            std::vector<E> h(v);
+            h.resize(7, h[2]);
+            if (h.size() != 7 || h[6].v != 2 || h[3].v != 3 || live != 15) return 87;
+        }
+    }
+    return live == 0 ? 42 : 88;
+}

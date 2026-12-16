@@ -42,10 +42,15 @@ public:
         if (n > 0) {
             _data = allocator_traits<Allocator>::allocate(_alloc, n);
             _cap = n;
-            for (size_type i = 0; i < n; ++i) {
-                allocator_traits<Allocator>::construct(_alloc, _data + i);
-            }
-            _size = n;
+            // #2477 — counted per element: an element construction that
+            // throws leaves `_size` naming exactly the ones built, which
+            // `_abandon_storage` destroys before the storage goes back
+            // ([res.on.exception.handling]; no destructor runs for an
+            // object whose constructor threw).
+            try {
+                for (; _size < n; ++_size)
+                    allocator_traits<Allocator>::construct(_alloc, _data + _size);
+            } catch (...) { _abandon_storage(); throw; }
         }
     }
     constexpr vector(size_type n, const T& value, const Allocator& a = Allocator())
@@ -53,10 +58,10 @@ public:
         if (n > 0) {
             _data = allocator_traits<Allocator>::allocate(_alloc, n);
             _cap = n;
-            for (size_type i = 0; i < n; ++i) {
-                allocator_traits<Allocator>::construct(_alloc, _data + i, value);
-            }
-            _size = n;
+            try {
+                for (; _size < n; ++_size)
+                    allocator_traits<Allocator>::construct(_alloc, _data + _size, value);
+            } catch (...) { _abandon_storage(); throw; }
         }
     }
     // [vector.cons]/13: walk the iterator pair and copy-construct
@@ -73,12 +78,14 @@ public:
     requires (!is_integral_v<InputIt>)
     constexpr vector(InputIt first, InputIt last, const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
-        while (first != last) {
-            if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
-            allocator_traits<Allocator>::construct(_alloc, _data + _size, *first);
-            ++_size;
-            ++first;
-        }
+        try {
+            while (first != last) {
+                if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+                allocator_traits<Allocator>::construct(_alloc, _data + _size, *first);
+                ++_size;
+                ++first;
+            }
+        } catch (...) { _abandon_storage(); throw; }
     }
     template<class R> constexpr vector(from_range_t, R&& rg, const Allocator& a = Allocator());
     // Bare `vector` is the injected class name — substitution
@@ -100,11 +107,10 @@ public:
             // queue pass that scan_for_requests doesn't yet trigger
             // for the copy-ctor body.
             const T* src = x._data;
-            for (size_type i = 0; i < n; ++i) {
-                allocator_traits<Allocator>::construct(
-                    _alloc, _data + i, src[i]);
-            }
-            _size = n;
+            try {
+                for (; _size < n; ++_size)
+                    allocator_traits<Allocator>::construct(_alloc, _data + _size, src[_size]);
+            } catch (...) { _abandon_storage(); throw; }
         }
     }
     // Move ctor still spelled with the explicit `vector<T,
@@ -137,10 +143,10 @@ public:
             _data = allocator_traits<Allocator>::allocate(_alloc, n);
             _cap = n;
             const T* src = il.begin();
-            for (size_type i = 0; i < n; ++i) {
-                allocator_traits<Allocator>::construct(_alloc, _data + i, src[i]);
-            }
-            _size = n;
+            try {
+                for (; _size < n; ++_size)
+                    allocator_traits<Allocator>::construct(_alloc, _data + _size, src[_size]);
+            } catch (...) { _abandon_storage(); throw; }
         }
     }
     constexpr ~vector() {
@@ -189,11 +195,11 @@ public:
             _data = allocator_traits<Allocator>::allocate(_alloc, n);
             _cap = n;
         }
+        // #2477 — counted per element: a copy that throws leaves the
+        // elements built so far as the vector's (the basic guarantee).
         const T* src = x._data;
-        for (size_type i = 0; i < n; ++i) {
-            allocator_traits<Allocator>::construct(_alloc, _data + i, src[i]);
-        }
-        _size = n;
+        for (; _size < n; ++_size)
+            allocator_traits<Allocator>::construct(_alloc, _data + _size, src[_size]);
         return *this;
     }
     // Move assignment — POCMA is `true_type` for the default
@@ -235,10 +241,8 @@ public:
             _cap = n;
         }
         const T* src = il.begin();
-        for (size_type i = 0; i < n; ++i) {
-            allocator_traits<Allocator>::construct(_alloc, _data + i, src[i]);
-        }
-        _size = n;
+        for (; _size < n; ++_size)
+            allocator_traits<Allocator>::construct(_alloc, _data + _size, src[_size]);
         return *this;
     }
     // https://en.cppreference.com/w/cpp/container/vector/assign
@@ -276,10 +280,8 @@ public:
             _data = allocator_traits<Allocator>::allocate(_alloc, n);
             _cap = n;
         }
-        for (size_type i = 0; i < n; ++i) {
-            allocator_traits<Allocator>::construct(_alloc, _data + i, value);
-        }
-        _size = n;
+        for (; _size < n; ++_size)
+            allocator_traits<Allocator>::construct(_alloc, _data + _size, value);
     }
     constexpr void assign(initializer_list<T> il) {
         _destroy_range(0, _size);
@@ -349,13 +351,27 @@ public:
             return;
         }
         if (sz > _size) {
-            if (sz > _cap) _grow_storage(sz);
-            for (size_type i = _size; i < sz; ++i) {
-                // Default-insert in place: passing T() would require a
-                // move constructor even for an empty argument list.
-                allocator_traits<Allocator>::construct(_alloc, _data + i);
+            // [vector.capacity]: an exception leaves no effect — a
+            // growth builds the new elements in the new storage before it
+            // relocates the old ones (`_resize_grown`); in place, the
+            // elements built are destroyed again (#2477).
+            if (sz > _cap) {
+                T* new_data = allocator_traits<Allocator>::allocate(_alloc, sz);
+                size_type i = _size;
+                try {
+                    // Default-insert in place: passing T() would require a
+                    // move constructor even for an empty argument list.
+                    for (; i < sz; ++i)
+                        allocator_traits<Allocator>::construct(_alloc, new_data + i);
+                } catch (...) { _drop_built(new_data, sz, i); throw; }
+                _resize_grown(new_data, sz);
+                return;
             }
-            _size = sz;
+            const size_type old = _size;
+            try {
+                for (; _size < sz; ++_size)
+                    allocator_traits<Allocator>::construct(_alloc, _data + _size);
+            } catch (...) { _destroy_range(old, _size); _size = old; throw; }
         }
     }
     // [vector.capacity]/12: same as `resize(sz)` but copy-init from
@@ -367,11 +383,23 @@ public:
             return;
         }
         if (sz > _size) {
-            if (sz > _cap) _grow_storage(sz);
-            for (size_type i = _size; i < sz; ++i) {
-                allocator_traits<Allocator>::construct(_alloc, _data + i, c);
+            // `c` may name an element of this vector (`v.resize(n, v[0])`):
+            // a growth builds the copies before the relocation frees it.
+            if (sz > _cap) {
+                T* new_data = allocator_traits<Allocator>::allocate(_alloc, sz);
+                size_type i = _size;
+                try {
+                    for (; i < sz; ++i)
+                        allocator_traits<Allocator>::construct(_alloc, new_data + i, c);
+                } catch (...) { _drop_built(new_data, sz, i); throw; }
+                _resize_grown(new_data, sz);
+                return;
             }
-            _size = sz;
+            const size_type old = _size;
+            try {
+                for (; _size < sz; ++_size)
+                    allocator_traits<Allocator>::construct(_alloc, _data + _size, c);
+            } catch (...) { _destroy_range(old, _size); _size = old; throw; }
         }
     }
     // https://en.cppreference.com/w/cpp/container/vector/reserve
@@ -590,7 +618,10 @@ public:
         if (n == 0) return _data + idx;
         T tmp = x;
         const size_type old = _open_gap(idx, n);
-        for (size_type i = 0; i < n; ++i) _put(idx + i, old, tmp);
+        size_type i = 0;
+        try {
+            for (; i < n; ++i) _put(idx + i, old, tmp);
+        } catch (...) { _abandon_gap(idx, n, old, i); throw; }
         _size = old + n;
         return _data + idx;
     }
@@ -603,10 +634,12 @@ public:
         if (n == 0) return _data + idx;
         const size_type old = _open_gap(idx, n);
         size_type j = 0;
-        for (InputIt it = first; it != last; ++it) {
-            _put(idx + j, old, *it);
-            ++j;
-        }
+        try {
+            for (InputIt it = first; it != last; ++it) {
+                _put(idx + j, old, *it);
+                ++j;
+            }
+        } catch (...) { _abandon_gap(idx, n, old, j); throw; }
         _size = old + n;
         return _data + idx;
     }
@@ -637,7 +670,10 @@ public:
         if (n == 0) return _data + idx;
         const size_type old = _open_gap(idx, n);
         const T* src = il.begin();
-        for (size_type i = 0; i < n; ++i) _put(idx + i, old, src[i]);
+        size_type i = 0;
+        try {
+            for (; i < n; ++i) _put(idx + i, old, src[i]);
+        } catch (...) { _abandon_gap(idx, n, old, i); throw; }
         _size = old + n;
         return _data + idx;
     }
@@ -711,18 +747,27 @@ private:
             _grow_storage(new_cap);
         }
         const size_type old = _size;
-        for (size_type j = old + n; j-- > old;) {
-            if (j < idx + n) break;
-            allocator_traits<Allocator>::construct(_alloc, _data + j,
-                                                   static_cast<T&&>(_data[j - n]));
+        // `low`: the lowest slot at or past the old end holding an object
+        // — a shift that throws destroys `[low, old + n)` (#2477).
+        size_type low = old + n;
+        try {
+            while (low > old && low > idx + n) {
+                allocator_traits<Allocator>::construct(_alloc, _data + low - 1,
+                                                       static_cast<T&&>(_data[low - 1 - n]));
+                --low;
+            }
+            for (size_type j = old; j-- > idx + n;) _data[j] = static_cast<T&&>(_data[j - n]);
+        } catch (...) {
+            for (size_type k = low; k < old + n; ++k)
+                allocator_traits<Allocator>::destroy(_alloc, _data + k);
+            throw;
         }
-        for (size_type j = old; j-- > idx + n;) _data[j] = static_cast<T&&>(_data[j - n]);
         return old;
     }
     // Builds `[0, _size)` into `new_data` (capacity `new_cap`, fresh from
     // `allocate`) from the current elements. If a construction throws,
-    // the ones built are destroyed — and the element at `extra`, if the
-    // caller already built one there — and `new_data` is deallocated
+    // the ones built are destroyed — and the `extra_count` elements from
+    // `extra`, if the caller already built them there — and `new_data` is deallocated
     // before the exception propagates; the current storage is untouched.
     //
     // Each element is passed as `std::move_if_noexcept` would pass it
@@ -736,7 +781,8 @@ private:
     // the class: the traits need T complete, which a `vector<Node>`
     // member of `Node` is not where the class is instantiated.
     constexpr void _relocate_into(T* new_data, size_type new_cap,
-                                  size_type extra = static_cast<size_type>(-1)) {
+                                  size_type extra = static_cast<size_type>(-1),
+                                  size_type extra_count = 1) {
         size_type i = 0;
         try {
             // Two loops under `if constexpr` rather than one through a
@@ -756,7 +802,8 @@ private:
             for (size_type j = 0; j < i; ++j)
                 allocator_traits<Allocator>::destroy(_alloc, new_data + j);
             if (extra != static_cast<size_type>(-1))
-                allocator_traits<Allocator>::destroy(_alloc, new_data + extra);
+                for (size_type k = 0; k < extra_count; ++k)
+                    allocator_traits<Allocator>::destroy(_alloc, new_data + extra + k);
             allocator_traits<Allocator>::deallocate(_alloc, new_data, new_cap);
             throw;
         }
@@ -764,6 +811,50 @@ private:
     template<class U> constexpr void _put(size_type j, size_type live_end, U&& v) {
         if (j < live_end) _data[j] = static_cast<U&&>(v);
         else allocator_traits<Allocator>::construct(_alloc, _data + j, static_cast<U&&>(v));
+    }
+    // #2477 — the fill of a gap `_open_gap(idx, n)` opened (answering
+    // `old`) threw at its slot `idx + filled`. The slots at and past
+    // `old` that hold an object — the moved-up tail and the gap slots
+    // built so far — are destroyed and the size stays `old`; every slot
+    // below `old` holds an element (a moved-from one among them): the
+    // basic guarantee [vector.modifiers]/2 leaves for a throwing copy.
+    constexpr void _abandon_gap(size_type idx, size_type n, size_type old,
+                                size_type filled) {
+        for (size_type j = old; j < old + n; ++j)
+            if (j >= idx + n || j < idx + filled)
+                allocator_traits<Allocator>::destroy(_alloc, _data + j);
+        _size = old;
+    }
+    // #2477 — a constructor whose element construction threw: the
+    // elements built (`[0, _size)`) are destroyed and the storage goes
+    // back, since no destructor runs for this vector.
+    constexpr void _abandon_storage() {
+        _destroy_range(0, _size);
+        if (_data) allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
+        _data = nullptr;
+        _size = 0;
+        _cap = 0;
+    }
+    // A growing `resize` whose new elements threw while built in
+    // `new_data` (capacity `new_cap`) at `[_size, built)`: they are
+    // destroyed and `new_data` goes back; this vector is untouched.
+    constexpr void _drop_built(T* new_data, size_type new_cap, size_type built) {
+        for (size_type k = _size; k < built; ++k)
+            allocator_traits<Allocator>::destroy(_alloc, new_data + k);
+        allocator_traits<Allocator>::deallocate(_alloc, new_data, new_cap);
+    }
+    // The rest of a growing `resize` once `[_size, new_cap)` is built in
+    // `new_data`: relocate the old elements in front (a relocation that
+    // throws destroys the new ones too), release the old storage, adopt.
+    constexpr void _resize_grown(T* new_data, size_type new_cap) {
+        _relocate_into(new_data, new_cap, _size, new_cap - _size);
+        if (_data) {
+            _destroy_range(0, _size);
+            allocator_traits<Allocator>::deallocate(_alloc, _data, _cap);
+        }
+        _data = new_data;
+        _cap = new_cap;
+        _size = new_cap;
     }
 
     // The rest of a reallocating push_back, once the new element is
