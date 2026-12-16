@@ -1,0 +1,57 @@
+// d15 (#3141's residue): a BY-VALUE structured binding binds no
+// reference — its hidden object is copy-initialised from the initializer
+// — so every temporary of the initializer dies at the end of the
+// declaration ([class.temporary]/4), as in `P p = mk(S(5));`.
+#include <utility>
+int log_[32];
+int n = 0;
+struct S { int v; S(int x) : v(x) {} ~S() { log_[n++] = v; } };
+struct P { int a, b; };
+struct Q { S s; int b; };
+struct D { int a; S s; };
+D mkD(const S& s) { return D{s.v, S(s.v + 1)}; }
+P pr{1, 2};
+P mk(const S& s) { return P{s.v, 2}; }
+const P& ref(const S&) { return pr; }
+int main() {
+  { auto [a, b] = mk(S(5));
+    if (n != 1 || log_[0] != 5) return 50;
+    if (a != 5 || b != 2) return 51; }
+  n = 0;
+  { auto [a, b] = P{S(6).v, 2};
+    if (n != 1 || log_[0] != 6) return 52;
+    if (a != 6) return 53; }
+  n = 0;
+  { auto [a, b] = ref(S(7));
+    if (n != 1 || log_[0] != 7) return 54;
+    if (a != 1 || b != 2) return 55; }
+  n = 0;
+  { auto [a, b] = (S(12), mk(S(13)));
+    if (n != 2) return 56;
+    if (a != 13) return 57; }
+  n = 0;
+  { const auto [a, b] = (S(10), pr);
+    if (n != 1 || log_[0] != 10) return 58; }
+  n = 0;
+  { auto [s, b] = Q{S(8), 3};             // `s` names e's member: no temporary
+    if (n != 0) return 59;
+    if (s.v != 8) return 60; }
+  if (n != 1 || log_[0] != 8) return 61;
+  n = 0;
+  { auto&& [a, b] = (S(11), P{3, 4});      // the reference form (989f2f2a)
+    if (n != 1 || log_[0] != 11) return 62;
+    if (a != 3) return 63; }
+  n = 0;
+  { auto [a, b] = true ? pr : mk(S(9));
+    if (n != 0) return 64; }
+  n = 0;
+  { auto [a, s] = mkD(S(1));               // e owns a class member
+    if (n != 1 || log_[0] != 1) return 65;
+    if (a != 1 || s.v != 2) return 66; }
+  if (n != 2 || log_[1] != 2) return 67;
+  n = 0;
+  { auto [a, b] = std::pair<int, int>(S(3).v, 4);   // tuple-like
+    if (n != 1 || log_[0] != 3) return 68;
+    if (a != 3 || b != 4) return 69; }
+  return 42;
+}

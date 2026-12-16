@@ -6707,6 +6707,23 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
             for (Variable* e : elided) unregister_temp(e);
         }
         sb_decl->children.push_back(std::move(init_ir));
+        // d15 (#3141's residue) — no reference is bound here: `e` is an
+        // object copy-initialised from the initializer, so EVERY
+        // temporary of it dies at the end of the declaration
+        // ([class.temporary]/4), as in a plain `P p = mk(S(5));` — an
+        // argument (`auto [a, b] = mk(S(5));`), an operand (`P{S(6).v,
+        // 2}`), a discarded comma operand. The frame the
+        // StructuredBindingDecl arm of `lower_stmt` opened destroys a
+        // temporary marked so; `__sb_N` is no temporary and stays with
+        // the block. Unless `e` may itself hold a binding
+        // [class.temporary]/6 extends (a reference member bound to a
+        // temporary of the initializer): the previous rule, every
+        // temporary kept.
+        if (!block_locals_.empty() && !type_may_hold_binding(src_type)) {
+            for (Variable* v : block_locals_.back())
+                if (v && v->is_temp && !v->lives_with_declaration)
+                    v->discarded_operand_temp = true;
+        }
     }
     wrap_block->children.push_back(std::move(sb_decl));
     if (array_copy) {
