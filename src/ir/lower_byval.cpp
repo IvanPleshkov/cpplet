@@ -2132,7 +2132,21 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         // arm the retargeting cannot reach (`ternary_arms_all_elidable`
         // false) makes the whole conditional an alias image of some
         // arm's temp — copied below, never handed out raw.
-        if (tr.elide_conditional && raw->kind == IrKind::Ternary) {
+        //
+        // An aggregate ELEMENT (`Q{c ? T(4) : T(3), 1}`, `new P{c ? t :
+        // T(3), …}`) is that consumer too (C03 r2): before, the chosen
+        // arm's registered temp was both destroyed at the end of the
+        // full-expression AND the element's image, which the aggregate
+        // destroyed again — and, since #1174 unwinds a partly built
+        // aggregate, a later element that throws destroyed it a third
+        // time. One slot the element owns (`ConsumerOwns`: unregistered)
+        // makes the element the one owner on both paths; a conditional
+        // whose arms cannot be retargeted is COPIED into the element's
+        // slot below, its arms left to the full-expression.
+        const bool elide_cond = tr.elide_conditional
+            || (kind == ConsumerKind::AggregateElement
+                && policy == SlotPolicy::ConsumerOwns);
+        if (elide_cond && raw->kind == IrKind::Ternary) {
             if (Variable* slot = elide_conditional_into_slot(
                     *raw, target, src, /*reg=*/policy == SlotPolicy::FullExpr)) {
                 auto blk = make_node(IrKind::ExprBlock, src);
@@ -2146,7 +2160,14 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                 auto tref = make_node(IrKind::VarRef, src);
                 tref->var_ref = slot;
                 tref->type = target;
-                blk->children.push_back(to_rvalue(std::move(tref)));
+                // An element's slot (`ConsumerOwns`) is read ONCE, as the
+                // relocating read `as_value` makes of a bare `VarRef` tail
+                // (`Variable::relocated_by_read`): the element IS the slot's
+                // object, built in place when its storage is lent.
+                if (policy == SlotPolicy::ConsumerOwns)
+                    blk->children.push_back(std::move(tref));
+                else
+                    blk->children.push_back(to_rvalue(std::move(tref)));
                 slot->owned_by_funnel = true;
                 return OwnedValue(std::move(blk), target, slot,
                                   OwnDecision::Elided, policy, kind);

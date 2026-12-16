@@ -1,0 +1,63 @@
+// C03 r2 — a class prvalue CONDITIONAL as an aggregate element
+// initialises the element directly ([expr.cond] + [dcl.init.general]:
+// the selected operand's result object is the element), so the element
+// is its one owner: destroyed once with the aggregate, or once by the
+// aggregate's unwind when a later element throws — never also as a
+// full-expression temporary. An lvalue arm is copied into the element.
+int lg[64];
+int n = 0;
+struct T {
+    int v;
+    T* self;
+    T(int x) : v(x), self(this) { if (x == 99) throw 1; lg[n++] = x; }
+    T(const T& o) : v(o.v + 100), self(this) { lg[n++] = v; }
+    ~T() { lg[n++] = self == this ? -v : -1000 - v; }
+};
+struct P { T a; T b; };
+struct Q { T a; int k; };
+int thr(int x) { if (x) throw 2; return 0; }
+bool is(const int* w, int k) {
+    if (n != k) return false;
+    for (int i = 0; i < k; ++i)
+        if (lg[i] != w[i]) return false;
+    return true;
+}
+
+int main(int argc, char**) {
+    const bool yes = argc > 0, no = argc > 50;
+    // No throw: one element, destroyed once, where it was built.
+    { (void)Q{no ? T(4) : T(3), 1}; }
+    { const int w[] = {3, -3}; if (!is(w, 2)) return 50; }
+    n = 0;
+    { Q q = Q{yes ? T(4) : T(3), 1}; if (q.a.v != 4) return 51; }
+    { const int w[] = {4, -4}; if (!is(w, 2)) return 52; }
+    n = 0;
+    { T t1(5); (void)P{yes ? t1 : T(3), T(2)}; }
+    { const int w[] = {5, 105, 2, -2, -105, -5}; if (!is(w, 6)) return 53; }
+    n = 0;
+    { T t1(5); P p{yes ? t1 : T(3), T(2)}; }
+    { const int w[] = {5, 105, 2, -2, -105, -5}; if (!is(w, 6)) return 54; }
+    n = 0;
+    // A later element throws: the conditional's element dies once.
+    { T t1(5); try { P p{yes ? t1 : T(3), T(99)}; } catch (int) {} }
+    { const int w[] = {5, 105, -105, -5}; if (!is(w, 4)) return 55; }
+    n = 0;
+    { T t1(5); try { (void)Q{yes ? t1 : T(3), thr(1)}; } catch (int) {} }
+    { const int w[] = {5, 105, -105, -5}; if (!is(w, 4)) return 56; }
+    n = 0;
+    { T t1(5); try { (void)Q{no ? t1 : T(3), thr(1)}; } catch (int) {} }
+    { const int w[] = {5, 3, -3, -5}; if (!is(w, 4)) return 57; }
+    n = 0;
+    try { (void)Q{no ? T(4) : T(3), thr(1)}; } catch (int) {}
+    { const int w[] = {3, -3}; if (!is(w, 2)) return 58; }
+    n = 0;
+    { T t1(5), t2(6); try { (void)Q{yes ? t1 : t2, thr(1)}; } catch (int) {} }
+    { const int w[] = {5, 6, 105, -105, -6, -5}; if (!is(w, 6)) return 59; }
+    n = 0;
+    { T t1(5); try { P* p = new P{yes ? t1 : T(3), T(99)}; delete p; } catch (int) {} }
+    { const int w[] = {5, 105, -105, -5}; if (!is(w, 4)) return 60; }
+    n = 0;
+    { T t1(5); P* p = new P{no ? t1 : T(3), T(2)}; delete p; }
+    { const int w[] = {5, 3, 2, -2, -3, -5}; if (!is(w, 6)) return 61; }
+    return 42;
+}
