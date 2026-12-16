@@ -1,0 +1,60 @@
+// #3167: an array bound given by a constexpr function call (with
+// arguments, a loop in its body included), a class template's static
+// constexpr member or an immediately-invoked lambda is a VALUE
+// ([dcl.array]/1): `X<int[twice(1)]>`, `X<int[K<char>::n]>` and
+// `X<int[([] { return 2; }())]>` are `X<int[2]>`. The call is evaluated
+// for the selected target: `twice(sizeof(long))` is 8 on i386 and 16 on
+// x86_64 / aarch64. In a template's instance the substituted bound
+// (`int[K<T>::n]` as `int[K<int>::n]`) is folded the same way.
+template<class T> struct X { static constexpr int v = 0; int w = 0; };
+template<> struct X<int[2]> { static constexpr int v = 2; int w = 2; };
+
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+
+template<class T> struct Len { static constexpr long v = -1; };
+template<class T, unsigned long N> struct Len<T[N]> { static constexpr long v = N; };
+
+constexpr int twice(int n) { return 2 * n; }
+constexpr int tri(int n) {
+    int s = 0;
+    for (int i = 1; i <= n; ++i) s += i;
+    return s;
+}
+template<class T> struct K { static constexpr int n = 2; };
+template<class T> struct K2 { static constexpr int n = sizeof(T) * 2; };
+template<class T> struct K3 { static constexpr int n = 2; };
+template<> struct K3<char> { static constexpr int n = 3; };
+template<class T> struct X<T[3]> { static constexpr int v = 3; int w = 3; };
+
+template<class T> int pick() { return X<int[K<T>::n]>::v; }
+template<class T> int pick_t() { return X<T[K<T>::n]>::v; }
+template<class T> int pick_call() { return X<int[twice(sizeof(T))]>::v; }
+template<class T> int object() { X<T[K3<T>::n]> x; return x.w; }
+
+int main() {
+    if (X<int[twice(1)]>::v != 2) return 50;
+    if (X<int[K<char>::n]>::v != 2) return 51;
+    if (X<int[([] { return 2; }())]>::v != 2) return 52;
+    if (!same<int[tri(2)], int[3]>::v) return 53;
+    if (Len<int[twice(sizeof(long))]>::v != long(2 * sizeof(long))) return 54;
+    X<int[twice(1)]> a;
+    if (a.w != 2) return 55;
+    X<int[K<char>::n]> b;
+    if (b.w != 2) return 56;
+    X<int[([] { return 2; }())]> c;
+    if (c.w != 2) return 57;
+    if (X<int[K2<char>::n]>::v != 2) return 58;
+    if (!same<int[twice(1)][K<char>::n], int[2][2]>::v) return 59;
+    if (X<int[twice(2)]>::v != 0) return 60;   // int[4]: the primary
+    if (X<int[K2<short>::n]>::v != 0) return 61;
+    if (!__is_same(int[twice(1)], int[2])) return 62;
+    if (sizeof(X<int[tri(3)]>) != sizeof(int)) return 63;
+    if (pick<int>() != 2) return 64;
+    if (pick_t<int>() != 2) return 65;
+    if (pick_call<char>() != 2) return 66;
+    if (object<int>() != 2) return 67;
+    if (object<char>() != 3) return 68;           // K3<char>::n = 3: X<T[3]>
+    if (X<int[K3<char>::n]>::v != 3) return 69;
+    return 42;
+}

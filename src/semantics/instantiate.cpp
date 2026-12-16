@@ -5089,6 +5089,19 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
     for (auto& c : n.children) {
         if (c) fold_nttp_args_in_instance_body(*c, st, tu_root);
     }
+    // #3167 — an array BOUND is a value too ([dcl.array]/1): `X<int[K<T>
+    // ::n]>` substituted to `X<int[K<int>::n]>` is `X<int[2]>`. The
+    // member read is folded by the same folds as a non-type slot (the
+    // pipeline's `fold_variable_templates` never sees an instance body),
+    // then reduced to the bare literal every bound is
+    // (`fold_concept_id_args`), before the enclosing template-id is
+    // read. Post-order: an inner bound first.
+    if (n.kind == NodeKind::ArrayType && n.children.size() >= 2
+        && n.children[1]
+        && nttp_arg_needs_value_fold(*n.children[1], st.target_info())
+        && fold_nttp_slot_to_value(n.children[1], st, tu_root)) {
+        semantics::fold_concept_id_args(n, st);
+    }
     if (n.kind != NodeKind::TemplateId || n.children.size() < 2
         || !n.children[1]
         || n.children[1]->kind != NodeKind::TemplateArgList) {

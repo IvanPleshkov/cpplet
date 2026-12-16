@@ -1,11 +1,11 @@
 // #2585 round 2 — the same failed-deduction rescue, reached through an
 // instance cpplet DOES deduce: `Outer<3>::in<4>()`'s `int a[P + Q]`
 // folds to 7 and creates `cnt<7>`, while `main`'s `cnt(a)` over
-// `int a[sq(3)]` (a constexpr CALL bound, not folded yet) fails to
+// `int a[sq(3)]` (a constexpr CALL bound, not folded then) failed to
 // deduce. Before the fix the failed call adopted `cnt<7>` and the
-// program silently returned 77 (clang: 97); it must stay the loud
-// "call target unresolved" instead. When a constexpr call bound folds,
-// rewrite this to `return ... == 97 ? 42 : 50;`.
+// program silently returned 77 (clang: 97); it was kept the loud
+// "call target unresolved" instead. Since #3167 the bound folds to 9,
+// `cnt(a)` deduces `cnt<9>`, and this is the 97-equivalent pass.
 constexpr int sq(int x) { return x * x; }
 template <int K> int cnt(const int (&)[K]) { return K; }
 template <int P> struct Outer {
@@ -13,5 +13,5 @@ template <int P> struct Outer {
 };
 int main() {
     int a[sq(3)] = {};
-    return cnt(a) * 10 + Outer<3>::in<4>();
+    return cnt(a) * 10 + Outer<3>::in<4>() == 97 ? 42 : 50;
 }

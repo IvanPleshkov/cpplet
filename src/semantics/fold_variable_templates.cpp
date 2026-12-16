@@ -383,6 +383,19 @@ bool nested_nttp_arg_not_yet_a_value(
         const target::TargetInfo& ti, int depth = 0) {
     if (depth > 8) return false;
     if (arg.kind == NodeKind::DecltypeExpr) return false;
+    // #3167 — an array BOUND decides the type the same way
+    // ([dcl.array]/1): `X<int[K<char>::n]>` is `X<int[2]>` only once the
+    // member read is a value, which this very pass folds one level down
+    // (the pick is pre-order). Until then the pick is undecided, never
+    // the primary, and the evaluated copy (`evaluate_arg_copies`, whose
+    // `fold_template_arg_constants` reduces the bound) is matched again.
+    if (arg.kind == NodeKind::ArrayType && arg.children.size() >= 2
+        && arg.children[1]
+        && !semantics::is_template_arg_literal(*arg.children[1])
+        && !semantics::fold_template_arg(*arg.children[1], ti)
+        && fold_pending(*arg.children[1])) {
+        return true;
+    }
     if (arg.kind == NodeKind::TemplateId) {
         if (const Node* tdecl = class_template_decl_of(arg)) {
             std::vector<const Node*> inner;

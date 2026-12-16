@@ -4299,6 +4299,16 @@ bool fold_concept_ids_in_bound(NodePtr& slot, SymbolTable& st) {
 // decide keeps the `true + 1` form both value folders read (#3154).
 // `sizeof` / `alignof` of a class is asked of the record engine, as
 // `fold_template_arg_constants` does for a non-type argument.
+//
+// #3167 — a constexpr function called WITH arguments (`int[twice(1)]`,
+// a loop in its body included) and an immediately-invoked captureless
+// lambda (`int[([] { return 2; }())]`) are run as the noexcept
+// condition runs them (#2945): a bound is a VALUE question, never a
+// spelling, so the call-argument leg is on here. The arguments are
+// evaluated with this target's `sizeof` (`int[twice(sizeof(long))]`
+// is `int[8]`, and `int[16]` on x86_64). The bound replaced is parked
+// in the symbol table, not destroyed: a lambda in it has a closure
+// class and scopes that point into it.
 void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
     if (bound->kind == NodeKind::IntegerLit && bound->type_modifiers == 0) {
         return;
@@ -4312,6 +4322,7 @@ void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
     // The bound's VALUE, an enumerator's included (`int[e2]` is
     // `int[2]`): it is a size, never an argument keyed by its spelling.
     ctx.leg = EnumLeg::Any;
+    const FoldCallArgumentsScope call_arguments;
     const FoldedValue v = eval(*bound, 0, ctx);
     long long value = 0;
     if (v.kind == FoldedValue::Bool) {   // `int[Yes<int>]`
@@ -4326,6 +4337,7 @@ void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
     lit->int_value = value;
     lit->start_loc = bound->start_loc;
     lit->end_loc = bound->end_loc;
+    st.adopt_synth_node(std::move(bound));
     bound = std::move(lit);
 }
 
