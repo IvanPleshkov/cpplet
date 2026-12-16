@@ -1,0 +1,45 @@
+// #1145 — [except.ctor]/3 + [stmt.dcl]/4: a block-scope static
+// `initializer_list` whose element initialization throws destroys the
+// elements already built, last first, before the next pass retries.
+#include <initializer_list>
+int log_[32]; int n = 0;
+static void put(int x) { if (n < 32) log_[n++] = x; }
+static bool is(const int* w, int k) {
+    if (n != k) return false;
+    for (int i = 0; i < k; ++i) if (log_[i] != w[i]) return false;
+    return true;
+}
+int fail_at = 99;
+struct E {
+    int v;
+    E(int x) : v(x) { if (x == fail_at) { fail_at = -1; throw 9; } put(v); }
+    E(const E& o) : v(o.v) { put(100 + v); }
+    ~E() { put(-v); }
+};
+int retry() {
+    static std::initializer_list<E> il = {E(7), E(8), E(99), E(6)};
+    int s = 0;
+    for (const E& e : il) s += e.v;
+    return s;
+}
+int first() {
+    static std::initializer_list<E> il = {E(55), E(5)};
+    return static_cast<int>(il.size());
+}
+int main() {
+    try { retry(); return 50; } catch (int e) { if (e != 9) return 51; }
+    { const int w[] = {7, 8, -8, -7}; if (!is(w, 4)) return 52; }
+    n = 0;
+    if (retry() != 120) return 53;          // the retry builds all four
+    { const int w[] = {7, 8, 99, 6}; if (!is(w, 4)) return 54; }
+    n = 0;
+    if (retry() != 120) return 55;          // and only once
+    if (n != 0) return 56;
+    fail_at = 55;
+    try { first(); return 57; } catch (int) {}
+    if (n != 0) return 58;                  // the first element threw: nothing built
+    if (first() != 2) return 59;
+    { const int w[] = {55, 5}; if (!is(w, 2)) return 60; }
+    n = 0;
+    return 42;
+}

@@ -4174,6 +4174,62 @@ static void extend_closure_reference_capture_temps(const IrNode& decl) {
 // built it, so its dtor belongs at program exit, in reverse order of
 // the constructions the backend actually observed. `thread_local`
 // objects are left out: per-thread termination is not modelled.
+// #1145 — see the call in `wrap_static_local_once`. Finds the Block in
+// `n` holding `VarDecl arr` and the run of statements right after it that
+// build `arr`'s elements (an `Assign` to, or a constructor `Call` on, an
+// element), and ladders that run in a Block of its own.
+bool Lowerer::ladder_promoted_array_init(IrNode& n, Variable* arr,
+                                         const Node& src) {
+    auto targets_arr = [&](const IrNode* s) {
+        if (!s || s->kind != IrKind::ExprStmt || s->children.size() != 1
+            || !s->children[0])
+            return false;
+        const IrNode& x = *s->children[0];
+        const IrNode* lv = nullptr;
+        if (x.kind == IrKind::Assign && x.children.size() == 2) {
+            lv = x.children[0].get();
+        } else if (x.kind == IrKind::Call && x.callee && x.callee->is_constructor
+                   && !x.children.empty() && x.children[0]
+                   && x.children[0]->kind == IrKind::UnaryOp
+                   && x.children[0]->un_op == UnOp::AddrOf
+                   && x.children[0]->children.size() == 1) {
+            lv = x.children[0]->children[0].get();
+        }
+        bool sub = false;
+        while (lv && (lv->kind == IrKind::Subscript || lv->kind == IrKind::FieldAccess)
+               && !lv->children.empty()) {
+            sub = sub || lv->kind == IrKind::Subscript;
+            lv = lv->children[0].get();
+        }
+        return sub && lv && lv->kind == IrKind::VarRef && lv->var_ref == arr;
+    };
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        IrNode* c = n.children[i].get();
+        if (!c) continue;
+        if (c->kind == IrKind::VarDecl && c->var_ref == arr) {
+            std::size_t e = i + 1;
+            while (e < n.children.size() && targets_arr(n.children[e].get())) ++e;
+            if (e == i + 1) return false;
+            auto run = make_node(IrKind::Block, src);
+            for (std::size_t j = i + 1; j < e; ++j)
+                run->children.push_back(std::move(n.children[j]));
+            if (!ladder_aggregate_init(*run, 0, arr, src)) {
+                for (std::size_t j = i + 1; j < e; ++j)
+                    n.children[j] = std::move(run->children[j - i - 1]);
+                return false;
+            }
+            n.children.erase(n.children.begin() + static_cast<std::ptrdiff_t>(i + 2),
+                             n.children.begin() + static_cast<std::ptrdiff_t>(e));
+            n.children[i + 1] = std::move(run);
+            return true;
+        }
+        if (c->kind == IrKind::Block || c->kind == IrKind::ExprBlock) {
+            if (ladder_promoted_array_init(*c, arr, src)) return true;
+        }
+    }
+    return false;
+}
+
 IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
                                           std::vector<Variable*> decl_locals,
                                           std::vector<Variable*> init_temps,
@@ -4325,6 +4381,22 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
         }
         if (auto d = emit_local_dtor_call(*it, src))
             init->children.push_back(std::move(d));
+    }
+
+    // #1145 — [except.ctor]/3 + [stmt.dcl]/4: a backing array promoted
+    // with the declaration (a static `initializer_list`'s) is destroyed at
+    // program exit, and its scope-exit progress guard is off for a static
+    // (`guard_ctor_progress`), so when an element's initialization throws
+    // nothing destroyed the elements already built before the once-guard
+    // let the next pass retry. Its element stores get a cleanup ladder of
+    // their own (`ladder_aggregate_init`): each built element is destroyed,
+    // last first, before the exception reaches the guard's handler.
+    for (Variable* t : decl_locals) {
+        if (!t || t == obj || !t->lives_with_declaration || !t->type
+            || t->type->kind != TypeKind::Array
+            || !array_element_needs_dtor_call(t->type))
+            continue;
+        ladder_promoted_array_init(*init, t, src);
     }
 
     // #2385 — the initialisation is COMPLETE here: set the flag again so

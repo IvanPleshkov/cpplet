@@ -8027,8 +8027,11 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
 // not contiguous — leaves the block as it was.
 bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
                                     Variable* v, const Node& src) {
-    if (!v || !v->type || v->type->kind != TypeKind::Struct
-        || !v->type->class_def || first > block.children.size()) {
+    // `v` is a class object, or (#1145) an array whose elements the
+    // statements build one by one.
+    if (!v || !v->type || first > block.children.size()
+        || !((v->type->kind == TypeKind::Struct && v->type->class_def)
+             || v->type->kind == TypeKind::Array)) {
         return false;
     }
     struct Step { const IrNode* lv; };   // the lvalue AT this depth
@@ -8284,9 +8287,10 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
     block.children.resize(first);
     for (auto& s : out) block.children.push_back(std::move(s));
     // [except.ctor]/2 (#696): `v` is a constructed object once the last
-    // element is; its scope-exit destructor is guarded on this mark.
-    Class* cls = v->type->class_def;
-    if (class_needs_destruction(cls)) {
+    // element is; its scope-exit destructor is guarded on this mark. (An
+    // array's elements carry marks of their own.)
+    Class* cls = v->type->kind == TypeKind::Struct ? v->type->class_def : nullptr;
+    if (cls && class_needs_destruction(cls)) {
         auto zero = make_node(IrKind::IntConst, src);
         zero->int_value = 0;
         zero->type = module_->types.int_t(::target::IntKind::Int);

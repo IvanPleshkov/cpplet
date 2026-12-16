@@ -3432,8 +3432,13 @@ private:
     // statement marking `v` constructed (#696), so its scope-exit
     // destructor runs only once every element was built. Returns false
     // (and leaves `block` untouched) for a shape it does not recognise.
+    // #1145: `v` may also be an ARRAY built element by element (a static
+    // `initializer_list`'s promoted backing array); no mark then.
     bool ladder_aggregate_init(IrNode& block, std::size_t first, Variable* v,
                                const Node& src);
+    // #1145 — ladder the element stores of the promoted backing array
+    // `arr` found under `n` (lower_stmt.cpp, `wrap_static_local_once`).
+    bool ladder_promoted_array_init(IrNode& n, Variable* arr, const Node& src);
     // #2431 — the AGGREGATE initialisation of a DECLARED object
     // (`A a{1};`, `A a = {1};`, `A a(1);`): the prvalue's own
     // `Construct` (`lower_class_construct`) the variable is lent to,
