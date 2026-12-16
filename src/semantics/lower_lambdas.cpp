@@ -675,6 +675,42 @@ void collect_escaped_aliases(const std::vector<BlockFrame>& frames,
     }
 }
 
+}  // namespace
+
+// #3152 — pair every `static` / `thread_local` VarDecl written directly
+// in a lambda's body with its copy in the closure's `operator()`, walking
+// the body and its fresh deep copy in step (`SymbolTable::
+// lambda_static_copy`). A nested lambda-expression is not entered: its
+// own closure copies its body.
+void record_lambda_static_copies(const Node& orig, const Node& copy,
+                                 SymbolTable& st) {
+    if (orig.kind != copy.kind
+        || orig.children.size() != copy.children.size()
+        || orig.kind == NodeKind::LambdaExpr) {
+        return;
+    }
+    bool storage_kw = false;
+    for (const auto& c : orig.children) {
+        if (c && c->kind == NodeKind::TokenKw
+            && (c->keyword_id == KeywordId::Static
+                || c->keyword_id == KeywordId::ThreadLocal)) {
+            storage_kw = true;
+        }
+    }
+    for (std::size_t i = 0; i < orig.children.size(); ++i) {
+        const Node* o = orig.children[i].get();
+        const Node* c = copy.children[i].get();
+        if (!o || !c) continue;
+        if (storage_kw && o->kind == NodeKind::VarDecl
+            && c->kind == NodeKind::VarDecl) {
+            st.lambda_static_copy[o] = c;
+        }
+        record_lambda_static_copies(*o, *c, st);
+    }
+}
+
+namespace {
+
 NodePtr build_closure_class(Node& le, std::string_view class_name,
                               SymbolTable& st,
                               const std::vector<BlockFrame>& frames,
@@ -737,6 +773,7 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     fd->children.push_back(make_operator_call_name(le));
     fd->children.push_back(std::move(cloned_params));
     NodePtr op_body = deep_copy(*parts.body);
+    record_lambda_static_copies(*parts.body, *op_body, st);
     if (self_decl && op_body->kind == NodeKind::Block) {
         // Inject `self` at the head of the body block so it lives in
         // the body's scope and is visible to every statement.

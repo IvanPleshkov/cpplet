@@ -9115,6 +9115,7 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         && le.children.back()->kind == NodeKind::Block) {
         orig_body = le.children.back().get();
         op_body = deep_copy(*orig_body);
+        record_lambda_static_copies(*orig_body, *op_body, st);   // #3152
     }
     if (!op_body) return false;
 
@@ -11769,8 +11770,12 @@ void mark_superseded_pattern_closures(SymbolTable& st, const Node& root,
         if (!d || d->kind != DeclKind::Type || !d->ast_node) continue;
         d->superseded_pattern_closure = false;
         if (!is_closure_class_decl(*d->ast_node)) continue;
+        // #3152 — and the closure of a lambda written in a discarded
+        // `if constexpr` arm ([stmt.if]/2: never executed), whether the
+        // arm was an instance's or a plain function's.
         if (g_synthesized_closure_tags.count(std::string(d->name))
-            || pattern_tags.count(d->name)) {
+            || pattern_tags.count(d->name)
+            || st.discarded_lambda_tags.count(std::string(d->name))) {
             cand.emplace(d->name, d);
         }
     }

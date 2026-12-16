@@ -3948,6 +3948,13 @@ void collect_subtree(const Node& n, std::unordered_set<const Node*>& out) {
     }
 }
 
+// #3152 — set while the statements being folded belong to a template
+// INSTANCE: a discarded statement there is not instantiated, so the
+// closures of the lambdas in it are never built ([stmt.if]/2). Outside a
+// templated entity a discarded statement is still fully checked, and its
+// closures are lowered for their diagnostics (#1735 c8 r4).
+thread_local bool g_if_constexpr_in_instance = false;
+
 void unbind_scopes_rec(Node& n, SymbolTable& st) {
     // #2244 — a DECLARATION made in the discarded arm (a local class, a
     // closure) keeps its `ast_node` pointer into the freed tree too:
@@ -3955,6 +3962,15 @@ void unbind_scopes_rec(Node& n, SymbolTable& st) {
     // `all_decls()` reads a null, never a freed node.
     std::unordered_set<const Node*> freed;
     collect_subtree(n, freed);
+    // #3152 — in an instance, the closures of the lambdas that die here
+    // are built by nothing in this arm any more.
+    if (g_if_constexpr_in_instance) {
+        for (const Node* f : freed) {
+            if (f->kind == NodeKind::LambdaExpr && !f->text.empty()) {
+                st.discarded_lambda_tags.insert(std::string(f->text));
+            }
+        }
+    }
     st.forget_freed_nodes(freed);
 }
 
@@ -4106,7 +4122,12 @@ void evaluate_if_constexpr_in_registry_tail(InstanceRegistry& registry,
         // on a miss. Nothing is lost: every concept-id that matters
         // here reaches its Declaration through the head pin or the
         // spelled-path `lookup()`, neither of which needs a scope.
+        // #3152 — an instance is a templated entity: its discarded
+        // statements are not instantiated ([stmt.if]/2).
+        const bool saved = g_if_constexpr_in_instance;
+        g_if_constexpr_in_instance = true;
         evaluate_if_constexpr_rec(*inst->tree, st, nullptr, ti);
+        g_if_constexpr_in_instance = saved;
     }
 }
 

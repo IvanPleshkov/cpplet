@@ -5207,6 +5207,19 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         return placeholder(n, "var-decl name not NameRef");
     }
     auto v = std::make_unique<Variable>();
+    // #3152 — a static local a closure's body named before this
+    // declaration was lowered: ADOPT the Variable it made
+    // (`lower_named_static_local`), so both name one object. Its storage
+    // flags are re-derived from the declaration's own `static` /
+    // `thread_local` (`wrap_static_local_once`), like any declaration's.
+    if (auto parked = unlowered_static_locals_.find(&n);
+        parked != unlowered_static_locals_.end()) {
+        v = std::move(parked->second);
+        unlowered_static_locals_.erase(parked);
+        unlowered_static_users_.erase(&n);
+        v->is_static = false;
+        v->is_thread_local = false;
+    }
     v->name = name_n.text;
     v->type = lower_type(*n.children[0]);
     // `int arr[] = {…};` — size-deduced array. `lower_type`
@@ -5324,6 +5337,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             for (Declaration* d : *decls) {
                 if (d->ast_node == &n) {
                     var_map_[d] = v_ptr;
+                    // #3152 — reachable from a lambda's body too.
+                    if (d->is_static_local) static_local_vars_[&n] = v_ptr;
                     // C10 / P2795 — scan annotations for the
                     // [[indeterminate]] opt-out. Each annotation entry
                     // is an AttributeList; its children are the

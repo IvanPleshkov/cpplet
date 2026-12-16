@@ -4018,6 +4018,231 @@ IrNodePtr Lowerer::constexpr_member_object(const Declaration& d,
     return out;
 }
 
+// #3152 — a block-scope `static` / `thread_local` variable of ANOTHER
+// body, named (never captured, [expr.prim.lambda.capture]/7) in a
+// closure's `operator()`: the variable's ONE Variable (the interpreter
+// keys a static's storage by it, so every function naming it shares the
+// cell). Lowered before its owner — a closure's body is queued before
+// the function the lambda sits in, and a constructor template minted by
+// a namespace-scope or member initializer (#1092) is lowered after every
+// closure — the closure MAKES it and parks it in
+// `unlowered_static_locals_`; the owner's `lower_var_decl` adopts it.
+// Null for any other name.
+IrNodePtr Lowerer::lower_named_static_local(const Declaration& d,
+                                            const Node& n) {
+    // A static declared in a discarded `if constexpr` statement outside a
+    // template: the statement is still checked, so the closures of its
+    // lambdas are lowered, but none is ever built — only code inside the
+    // statement can name the static, and the lambda-expressions there are
+    // never evaluated ([stmt.if]/2). An lvalue of the declared type over
+    // a Placeholder keeps such a body typed. (In a template instance the
+    // closures are not lowered at all: `mark_superseded_pattern_closures`.)
+    if (!d.ast_node && d.kind == DeclKind::Variable && d.is_static_local
+        && d.owning_scope
+        && (d.owning_scope->kind == ScopeKind::Block
+            || d.owning_scope->kind == ScopeKind::Function)) {
+        auto freed = st_.freed_static_types.find(&d);
+        if (freed == st_.freed_static_types.end() || !freed->second) {
+            return nullptr;
+        }
+        IrNodePtr cell = static_cell_over_placeholder(
+            n, d, *freed->second,
+            "static local '" + std::string(n.text)
+                + "' of a discarded `if constexpr` statement (#3152)");
+        return cell && cell->type ? std::move(cell) : nullptr;
+    }
+    if (d.kind != DeclKind::Variable || !d.is_static_local
+        || !d.owning_scope
+        || (d.owning_scope->kind != ScopeKind::Block
+            && d.owning_scope->kind != ScopeKind::Function)
+        || !d.ast_node || d.ast_node->kind != NodeKind::VarDecl) {
+        return nullptr;
+    }
+    // A static of a LAMBDA's body, named in a lambda nested in it that
+    // does not capture it (a capturing one still does, through its
+    // field: `bind_capture_types.cpp`): the declaration this names lies in the
+    // lambda-expression's own body, and the enclosing closure's
+    // `operator()` lowers a COPY of it — the object is the copy's
+    // (`lambda_static_copy`). With no copy on record no lowered body
+    // ever carries this node: rejected (`report_lowering_error`: when
+    // the closure's unit is used, for instance code), instead of a
+    // second object.
+    const Node* key = d.ast_node;
+    for (int hop = 0; hop < 8; ++hop) {
+        auto copy = st_.lambda_static_copy.find(key);
+        if (copy == st_.lambda_static_copy.end() || !copy->second
+            || copy->second->kind != NodeKind::VarDecl
+            || copy->second->children.size() < 2 || !copy->second->children[1]
+            || key->children.size() < 2 || !key->children[1]
+            || copy->second->children[1]->text != key->children[1]->text) {
+            break;
+        }
+        key = copy->second;
+    }
+    for (const Scope* sc = d.owning_scope; sc && key == d.ast_node;
+         sc = sc->parent) {
+        if (sc->kind == ScopeKind::Block) continue;
+        if (sc->kind == ScopeKind::Function && sc->ast_node
+            && sc->ast_node->kind == NodeKind::LambdaExpr
+            && !static_local_vars_.count(key)) {
+            report_lowering_error(diag_loc(n),
+                "cpplet cannot yet name the static local '"
+                    + std::string(n.text)
+                    + "' of an enclosing lambda's body from a nested lambda "
+                      "that does not capture it (#3152)");
+            std::string why = "static local '" + std::string(n.text)
+                              + "' rejected above (#3152)";
+            if (d.ast_node->children.empty() || !d.ast_node->children[0])
+                return placeholder(n, why);
+            return static_cell_over_placeholder(
+                n, d, *d.ast_node->children[0], std::move(why));
+        }
+        break;
+    }
+    Variable* var = nullptr;
+    if (auto it = static_local_vars_.find(key); it != static_local_vars_.end()) {
+        var = it->second;
+    } else {
+        // Made here only for a closure's body: the owner's own uses
+        // follow its declaration and find it in `var_map_`.
+        const Node& vd = *d.ast_node;
+        if (static_locals_finished_ || !current_fn_ || !current_class_
+            || current_class_->name.rfind("__lambda_", 0) != 0
+            || vd.children.size() < 2 || !vd.children[0]
+            || !vd.children[1] || vd.children[1]->kind != NodeKind::NameRef) {
+            return nullptr;
+        }
+        // The declared type, read in the declaration's own scope exactly
+        // as `lower_var_decl` reads it (an array bound deduced from the
+        // initializer included).
+        Scope* saved_scope = current_scope_;
+        current_scope_ = d.owning_scope;
+        TypePtr declared = lower_type(*vd.children[0]);
+        if (!declared) {
+            declared = deduced_array_type(
+                *vd.children[0],
+                (vd.children.size() >= 3 && vd.children[2])
+                    ? vd.children[2].get() : nullptr);
+        }
+        current_scope_ = saved_scope;
+        if (!declared) return nullptr;
+        auto v = std::make_unique<Variable>();
+        v->name = vd.children[1]->text;
+        v->type = declared;
+        v->start_loc = vd.start_loc;
+        v->ast_back = &vd;
+        // Static storage until adopted: `lower_var_decl` re-derives both
+        // flags from the declaration's own specifiers.
+        v->is_static = true;
+        var = v.get();
+        static_local_vars_[key] = var;
+        unlowered_static_locals_[key] = std::move(v);
+    }
+    if (auto parked = unlowered_static_locals_.find(key);
+        parked != unlowered_static_locals_.end() && current_fn_) {
+        auto& users = unlowered_static_users_[key];
+        if (std::find(users.begin(), users.end(), current_fn_) == users.end())
+            users.push_back(current_fn_);
+    }
+    auto out = make_node(IrKind::VarRef, n);
+    out->var_ref = var;
+    out->type = var->type;
+    return out;
+}
+
+// #3152 — an lvalue of the declared type `type` (read in `d`'s scope)
+// over a Placeholder, for a use that never runs or that the lowering has
+// already rejected: keeps the body typed (`++s`, `s = 5`, `&s`), so no
+// untyped-operand diagnostic stacks on it. The bare Placeholder when the
+// type does not lower.
+IrNodePtr Lowerer::static_cell_over_placeholder(const Node& n,
+                                                const Declaration& d,
+                                                const Node& type,
+                                                std::string why) {
+    Scope* saved_scope = current_scope_;
+    current_scope_ = d.owning_scope;
+    TypePtr declared = lower_type(type);
+    current_scope_ = saved_scope;
+    auto cell = placeholder(n, why);
+    if (!declared || declared->kind == TypeKind::Reference) return cell;
+    cell->type = module_->types.pointer_to(declared);
+    auto out = make_node(IrKind::UnaryOp, n);
+    out->un_op = UnOp::Deref;
+    out->type = declared;
+    out->children.push_back(std::move(cell));
+    return out;
+}
+
+// #3152 — after the last body drain, a parked static (above) whose
+// declaration no lowered body carried. Only a closure that names it made
+// it, and its lambda-expression lies in the static's own block (nothing
+// else can name the static), so the closure is built only by running a
+// body that was not lowered. No shape is known to reach here — the
+// closure of a lambda in a template nothing instantiates, or in a
+// discarded `if constexpr` arm of an instance, is not lowered
+// (`mark_superseded_pattern_closures`, #3155); a static of a discarded
+// statement outside a template has no declaration node left and gets the
+// never-run cell above; a lambda body's static with no copy on record is
+// rejected above — so this is a backstop, not a fallback: every use
+// becomes a Placeholder instead of a second, silently zero-initialized
+// object, and the closure's unit is rejected when it is used
+// (`file_deferred`: at once for a closure of an always-instantiated
+// body). The Variable joins the first user's locals (static storage:
+// no frame slot).
+void Lowerer::finish_unlowered_static_locals() {
+    static_locals_finished_ = true;
+    for (auto& [key, owned] : unlowered_static_locals_) {
+        if (!owned) continue;
+        Variable* var = owned.get();
+        Function* user = nullptr;
+        bool reported = false;
+        std::string why = "static local '";
+        why.append(var->name.data(), var->name.size());
+        why += "' whose declaration is never lowered (#3152)";
+        std::function<void(IrNodePtr&)> rewrite = [&](IrNodePtr& slot) {
+            if (!slot) return;
+            if (slot->kind == IrKind::VarRef && slot->var_ref == var
+                && slot->ast_back) {
+                const Node& at = *slot->ast_back;
+                auto cell = placeholder(at, why);
+                cell->type = var->type
+                    ? module_->types.pointer_to(var->type) : nullptr;
+                auto deref = make_node(IrKind::UnaryOp, at);
+                deref->un_op = UnOp::Deref;
+                deref->type = var->type;
+                deref->children.push_back(std::move(cell));
+                slot = std::move(deref);
+                if (!reported) {
+                    reported = true;
+                    file_deferred(unit_of_body(user), diag_loc(at),
+                                  "the declaration of static local '"
+                                      + std::string(var->name)
+                                      + "' is never lowered (#3152)");
+                }
+                return;
+            }
+            for (auto& c : slot->children) rewrite(c);
+            for (auto& c : slot->cleanup) rewrite(c);
+        };
+        auto users = unlowered_static_users_.find(key);
+        Function* keeper = nullptr;
+        if (users != unlowered_static_users_.end()) {
+            for (Function* fn : users->second) {
+                if (!fn) continue;
+                if (!keeper) keeper = fn;
+                user = fn;
+                reported = false;
+                rewrite(fn->body);
+            }
+        }
+        // Every parked Variable was made in a closure body, which is its
+        // first user, so there is always a keeper.
+        if (keeper) keeper->locals.push_back(std::move(owned));
+    }
+    unlowered_static_locals_.clear();
+    unlowered_static_users_.clear();
+}
+
 IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     if (diagnose_dependent_base_name(n))
         return placeholder(n, "unqualified dependent base member");
@@ -4111,6 +4336,7 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
                 out->type = it->second->type;
                 return out;
             }
+            if (IrNodePtr cell = lower_named_static_local(*d, n)) return cell;
             if (auto object = constexpr_member_object(*d, n)) return object;
             // #3136 — an AUTOMATIC variable of an enclosing function,
             // named in a lambda's body without a capture: the closure's
@@ -4257,6 +4483,14 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     // shape.
     if (IrNodePtr fa = lower_function_name_ref(n, res.candidates)) {
         return fa;
+    }
+    // #3152 — a static the lookup no longer reaches from here (its
+    // declaration went with a discarded `if constexpr` statement, whose
+    // scopes were unbound): the declaration the resolver pinned decides.
+    if (res.candidates.empty() && n.resolved_decl) {
+        if (IrNodePtr cell = lower_named_static_local(*n.resolved_decl, n)) {
+            return cell;
+        }
     }
     // #979 — name the identifier and whether lookup found candidates
     // it couldn't pick between, or nothing at all, instead of a bare

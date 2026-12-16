@@ -405,6 +405,27 @@ public:
         return decls_;
     }
 
+    // #3152 — a `static` / `thread_local` VarDecl written directly in a
+    // lambda's body -> its copy in the closure's `operator()`
+    // (`lower_lambdas` copies the body, and only the copy is lowered).
+    // A lambda nested in that body that names the variable without
+    // capturing it ([expr.prim.lambda.capture]/7) holds the ORIGINAL's
+    // Declaration; the lowering follows this map to the object the copy
+    // declares.
+    std::unordered_map<const Node*, const Node*> lambda_static_copy;
+    // #3152 — the tags of the lambda-expressions a discarded `if
+    // constexpr` arm took with it (fold_constants.cpp): their closures
+    // are candidates for `mark_superseded_pattern_closures`, dead unless
+    // lowered code still builds them (a closure an instance whose arm is
+    // live shares).
+    std::unordered_set<std::string> discarded_lambda_tags;
+    // #3152 — the declared type of a block-scope `static` /
+    // `thread_local` variable whose declaration a discarded `if
+    // constexpr` statement freed (`forget_freed_nodes`): a closure of a
+    // lambda in the same statement — outside a template still lowered,
+    // never built — names the variable through it.
+    std::unordered_map<const Declaration*, NodePtr> freed_static_types;
+
 private:
     const target::Target& target_;
     mutable std::shared_ptr<semantics::AstLayoutCache> ast_layout_cache_;

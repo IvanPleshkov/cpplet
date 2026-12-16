@@ -1316,6 +1316,28 @@ const Declaration* find_outer_local(std::string_view name,
     return nullptr;
 }
 
+// #3152 — a block-scope `static` / `thread_local` variable (not a
+// block-scope `extern`, which `find_outer_local` never returns) whose
+// innermost enclosing function scope is a real function's, not a
+// lambda body's (`register_lambda_expr` opens that one on the
+// LambdaExpr) nor a closure's `operator()`'s (the copy of such a body
+// the default captures are expanded on again).
+static bool static_local_of_function_body(const Declaration& d) {
+    if (d.kind != DeclKind::Variable || !d.is_static_local) return false;
+    for (const Scope* s = d.owning_scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::Block) continue;
+        if (s->kind != ScopeKind::Function || !s->ast_node
+            || s->ast_node->kind == NodeKind::LambdaExpr) {
+            return false;
+        }
+        // ... nor the closure `operator()` that body is copied into.
+        const Scope* up = s->parent;
+        while (up && up->kind == ScopeKind::TemplateParams) up = up->parent;
+        return !is_closure_class_scope(up);
+    }
+    return false;
+}
+
 // `[=]` / `[&]` default-capture expansion. Walks the lambda body to
 // find every outer local referenced, then synthesizes an explicit
 // `Capture` entry in the CaptureList AND a matching field VarDecl in
@@ -1417,6 +1439,18 @@ void expand_default_captures(Node& le, Node& classbody,
         const Declaration* outer =
             find_outer_local(nm, enclosing, le.tu_order);
         if (outer) {
+            // #3152 — a block-scope `static` / `thread_local` variable
+            // is not captured, `[=]` or `[&]` ([expr.prim.lambda.capture]
+            // /7, /10: only automatic entities are): the body names the
+            // variable itself (the lowering reaches its cell through
+            // `static_local_vars_`), so `se = 5` assigns it and a read
+            // after a later store sees the store. It still hides a
+            // same-named member. Only a variable of a FUNCTION's body:
+            // a lambda's body is lowered as a copy (its closure's
+            // `operator()`) on several paths (a default argument, a
+            // mem-initializer, a per-instance synthesis), so a static
+            // there keeps the capture that reaches it on all of them.
+            if (static_local_of_function_body(*outer)) continue;
             // A local (or an enclosing closure's capture field) wins
             // over a same-named member — it is what the name denotes.
             to_capture.push_back(nm);

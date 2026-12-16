@@ -239,7 +239,15 @@ void SymbolTable::forget_freed_nodes(
     for (const auto& up : decls_) {
         Declaration* d = up.get();
         if (!d) continue;
-        if (gone(d->ast_node)) d->ast_node = nullptr;
+        if (gone(d->ast_node)) {
+            if (d->kind == DeclKind::Variable && d->is_static_local
+                && d->ast_node->kind == NodeKind::VarDecl
+                && !d->ast_node->children.empty()
+                && d->ast_node->children[0]) {
+                freed_static_types[d] = deep_copy(*d->ast_node->children[0]);
+            }
+            d->ast_node = nullptr;
+        }
         if (gone(d->enum_decl_node)) d->enum_decl_node = nullptr;
         if (gone(d->template_decl_node)) d->template_decl_node = nullptr;
         if (gone(d->specialization_args)) d->specialization_args = nullptr;
@@ -249,6 +257,11 @@ void SymbolTable::forget_freed_nodes(
         drop(d->annotations);
         drop(d->contract_clauses);
         drop(d->deduction_guides);
+    }
+    // #3152 — a freed lambda-body static, or a freed copy of one.
+    for (auto it = lambda_static_copy.begin(); it != lambda_static_copy.end();) {
+        if (gone(it->first) || gone(it->second)) it = lambda_static_copy.erase(it);
+        else ++it;
     }
 }
 

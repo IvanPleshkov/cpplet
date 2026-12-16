@@ -1,0 +1,187 @@
+// #3152: a block-scope static / thread_local variable is never
+// captured ([expr.prim.lambda.capture]/7, /10): inside a `[=]` lambda
+// the name denotes the variable itself.
+int g(int&) { return 1; }
+int g(const int&) { return 2; }
+
+int counter() {
+    static int n = 0;
+    return [=] { return ++n; }();
+}
+
+template<class T> T tcount() {
+    static T s = 10;
+    auto l = [=] { return ++s; };
+    return l();
+}
+
+struct C { int v = 1; };
+
+struct M {
+    int v = 1;
+    int f() {
+        static int v = 5;            // hides the member
+        return [=] { return v; }();
+    }
+};
+
+struct C2 { int v = 1; };
+template<class T> T tref() {
+    static T s = 10;
+    auto l = [&] { return ++s; };
+    return l();
+}
+int nested() {
+    return [] {
+        static int k = 0;
+        return [&] { return ++k; }() + [=] { return k * 10; }();
+    }();
+}
+int f3(int& out) {
+    static int s = 1;
+    [=] { [=] { s++; }(); }();
+    [&] { [=] { s += 10; }(); }();
+    return out = s;
+}
+int lambda_static_ref() {
+    return [] {
+        static int k = 0;            // a static of a LAMBDA's body
+        return [&] { return ++k; }() + [=] { return k + 1; }();
+    }();
+}
+// A static whose declaration is never lowered: the lambda naming it is
+// never created either (a discarded `if constexpr` arm, a template nothing
+// instantiates).
+int dead_branch() {
+    int r = 0;
+    if constexpr (sizeof(int) > 100) { static int s = 0; r = [&] { return ++s; }(); }
+    else { static int u = 0; r = [&] { return ++u; }(); }
+    return r;
+}
+template<class T> int dead_branch_t() {
+    int r = 0;
+    if constexpr (sizeof(T) > 100) { static int s = 0; r = [=] { s = 5; return ++s; }(); }
+    else { static int u = 0; r = [=] { return ++u; }(); }
+    return r;
+}
+template<class T> int unused_t() { static int s = 0; auto l = [&] { s = 5; return ++s; }; return l(); }
+template<class T> int* unused_addr() { static int s = 0; return [&] { return &s; }(); }
+template<class T> struct UK { static int f() { static int s = 0; return [=] { return ++s; }(); } };
+// A constructor TEMPLATE reached only from a namespace-scope initializer
+// or a default member initializer: its body is lowered after every
+// closure's (#1092), so the closure names the static first.
+struct CtorT {
+    int id;
+    template<class T> CtorT(T t) { static int s = 0; id = [&] { return ++s; }() * 100 + (int)t; }
+};
+CtorT ctor_g = 5;
+struct CtorHolder { CtorT v = 7; };
+CtorHolder ctor_h;
+// A static of a LAMBDA's body, named by a captureless nested lambda,
+// also three levels down.
+int lambda_body_captureless() {
+    return [] { static int s = 4; return [] { return s * 2; }(); }();
+}
+int lambda_body_deep() {
+    return [] { static int s = 0; return [] { return [] { return ++s; }(); }(); }();
+}
+// ... and by a nested `[&]` / `[=]` (captured) on the other paths a
+// lambda's body is copied on: a default argument, a mem-initializer.
+int def_arg(int x = [] { static int c = 0; return [&] { return ++c; }(); }()) { return x; }
+int def_arg_copy(int x = [] { static int c = 0; return [=] { return c + 1; }(); }()) { return x; }
+struct MemInit {
+    int v;
+    MemInit() : v([] { static int c = 0; return [&] { return ++c; }(); }()) {}
+};
+// A function template whose `if constexpr` arm holding the lambdas is live
+// for one instance and discarded for the other: the discarded instance's
+// closures are not lowered.
+template<class T> int arm_live_once() {
+    if constexpr (sizeof(T) == 4) return 7;
+    else return [] { static int c = 50; return [&] { return ++c; }(); }();
+}
+// The declared type as the declaration reads it: `auto`, a bound deduced
+// from the initializer, a class with a constructor.
+struct Cnt { int v; Cnt(int x) : v(x) {} ~Cnt() {} };
+int static_auto() { static auto x = 10; return [] { return ++x; }(); }
+int static_unsized() { static int arr[] = {1, 2, 3}; return [] { return arr[2] + (int)(sizeof(arr) / sizeof(arr[0])); }(); }
+int static_class() { static Cnt c(20); return [&] { return ++c.v; }(); }
+
+int main() {
+    static int se = 0;
+    [=] { se = 5; }();                       // assigns the static itself
+    if (se != 5) return 50;
+    if ([=] { return [&] { se = 6; return g(se); }(); }() != 1) return 51;
+    if (se != 6) return 52;
+    auto l = [=] { return se; };
+    se = 7;
+    if (l() != 7) return 53;                 // not a stale copy
+    if ([=] { return g(se); }() != 1) return 54;   // non-const lvalue
+    int a = 10;
+    auto m = [=] { return a + se; };         // `a` copied, `se` named
+    a = 20;
+    se = 1;
+    if (m() != 11) return 55;
+    if (counter() != 1 || counter() != 2) return 56;
+    if (tcount<int>() != 11 || tcount<int>() != 12) return 57;
+    if (tcount<long>() != 11L) return 58;
+    static C c;
+    [=] { c.v = 9; }();
+    if (c.v != 9) return 59;
+    thread_local int tl = 3;
+    [=] { tl += 1; }();
+    if (tl != 4) return 60;
+    M mm;
+    if (mm.f() != 5) return 61;
+    auto gl = [=](auto x) { se += x; return se; };
+    if (gl(2) != 3 || se != 3) return 62;
+    if ([=] { return sizeof(se); }() != sizeof(int)) return 63;
+    {
+    se = 0;
+    [&] { se = 1; }();
+    if (se != 1) return 64;
+    auto r = [&] { return se; };
+    se = 4;
+    if (r() != 4) return 65;
+    if (tref<int>() != 11 || tref<int>() != 12) return 66;
+    if (nested() != 11 || nested() != 22) return 67;
+    static constexpr int K = 3;
+    if ([=] { return K; }() != 3) return 68;
+    if ([&] { return K * 2; }() != 6) return 69;
+    thread_local int tl = 2;
+    [&] { tl *= 5; }();
+    if (tl != 10) return 70;
+    int a = 1;
+    auto m = [x = se, &a] { a += x; return a; };
+    se = 100;
+    if (m() != 5) return 71;
+    static C2 c;
+    auto p = [&] { return &c; };
+    if (p() != &c) return 72;
+    if ([=] { return &se; }() != &se) return 73;
+    struct L { static int get() { return se + 1; } };
+    if (L::get() != 101) return 74;
+    }
+    int o = 0;
+    if (f3(o) != 12 || f3(o) != 23) return 75;
+    if (lambda_static_ref() != 3 || lambda_static_ref() != 5) return 76;
+    se = 9;
+    if ([] { return se; }() != 9) return 77;   // captureless
+    [] { se = 3; }();
+    if (se != 3) return 78;
+    if (dead_branch() != 1 || dead_branch() != 2) return 79;
+    if (dead_branch_t<int>() != 1 || dead_branch_t<int>() != 2) return 80;
+    if (ctor_g.id != 105 || ctor_h.v.id != 207) return 81;
+    if (lambda_body_captureless() != 8) return 82;
+    if (lambda_body_deep() != 1 || lambda_body_deep() != 2) return 83;
+    if (static_auto() != 11 || static_auto() != 12) return 84;
+    if (static_unsized() != 6) return 85;
+    if (static_class() != 21 || static_class() != 22) return 86;
+    if (def_arg() != 1 || def_arg() != 2 || def_arg_copy() != 1) return 87;
+    {
+        MemInit m1, m2;
+        if (m1.v != 1 || m2.v != 2) return 88;
+    }
+    if (arm_live_once<char>() != 51 || arm_live_once<int>() != 7) return 89;
+    return 42;
+}

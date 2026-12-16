@@ -995,6 +995,11 @@ public:
         // implicit default constructor, instantiated only now that the
         // bodies naming it are lowered; theirs are lowered in turn.
         while (complete_pending_default_ctors()) lower_bodies();
+        finish_unlowered_static_locals();      // #3152 — after the LAST
+                                               // body drain: a static a
+                                               // closure named whose
+                                               // declaration no lowered
+                                               // body carries.
         append_member_destruction_to_dtors();  // walks every dtor body
                                                // and appends per-field
                                                // dtor calls (in reverse
@@ -7769,6 +7774,34 @@ private:
     NodeKeyMap<Function*>  fn_ast_to_ir_;
     NodeKeyMap<Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;
+    // #3152 — the ONE Variable of every block-scope `static` /
+    // `thread_local` variable named so far, MODULE-wide (`var_map_` is
+    // cleared per body), keyed by the VarDecl node its declaring body
+    // lowers (for a static of a lambda's body, the copy in the closure's
+    // `operator()`: `SymbolTable::lambda_static_copy`): such a variable is
+    // never captured ([expr.prim.lambda.capture]/7), so a lambda's
+    // `operator()` names the enclosing function's own cell (a static of
+    // a lambda's body is still captured by a capturing nested lambda —
+    // `bind_capture_types.cpp` — and named here only by one that is not). Whichever
+    // body is lowered first makes it — the owner's `lower_var_decl`, or
+    // a closure's `lower_named_static_local`, which parks it in
+    // `unlowered_static_locals_` until the declaration is lowered and
+    // ADOPTS it (same storage, same once-init guard), so the order the
+    // two bodies are lowered in is never read.
+    std::unordered_map<const Node*, Variable*> static_local_vars_;
+    std::unordered_map<const Node*, std::unique_ptr<Variable>>
+        unlowered_static_locals_;
+    // ... and the closure bodies that named each parked one, for
+    // `finish_unlowered_static_locals`.
+    std::unordered_map<const Node*, std::vector<Function*>>
+        unlowered_static_users_;
+    bool static_locals_finished_ = false;
+    IrNodePtr lower_named_static_local(const Declaration& d, const Node& n);
+    void finish_unlowered_static_locals();
+    IrNodePtr static_cell_over_placeholder(const Node& n,
+                                           const Declaration& d,
+                                           const Node& type,
+                                           std::string why);
     // #2300 T7c — a structured binding to a BIT-FIELD ([dcl.struct.bind]/
     // 5: the name is an lvalue that refers to the member, not a reference,
     // and a bit-field has no address): every use of the name lowers to the

@@ -43,6 +43,12 @@ class SymbolTable;
 // up as an ordinary type.
 void lower_lambdas(SymbolTable& st, Node& root);
 
+// #3152 — file each `static` / `thread_local` VarDecl of a lambda's body
+// `orig` against its counterpart in `copy`, a fresh deep copy of it made
+// into the closure's `operator()` (`SymbolTable::lambda_static_copy`).
+void record_lambda_static_copies(const Node& orig, const Node& copy,
+                                 SymbolTable& st);
+
 // The call operator of a lambda with an explicit template-parameter
 // list (`[]<class U>(U u)`) is a member TEMPLATE of the closure
 // ([expr.prim.lambda.closure]/4): wrap the synthesised `operator()` in
