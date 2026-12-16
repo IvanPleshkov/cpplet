@@ -1,0 +1,85 @@
+// #1369 / #1174 — [except.ctor]/3 + [dcl.init.aggr]: when an element of
+// a brace-initialised aggregate DECLARATION exits by an exception, the
+// elements already built are destroyed, last first, each once; the
+// never-built elements and the aggregate itself are not.
+int log_[32]; int n = 0;
+static void put(int x) { if (n < 32) log_[n++] = x; }
+static bool is(int a = -1000, int b = -1000, int c = -1000, int d = -1000) {
+    const int want[4] = {a, b, c, d};
+    int k = 0;
+    while (k < 4 && want[k] != -1000) ++k;
+    if (n != k) return false;
+    for (int i = 0; i < k; ++i) if (log_[i] != want[i]) return false;
+    return true;
+}
+struct T { int v; T(int x) : v(x) { if (x == 99) throw 1; } ~T() { put(-v); } };
+struct Two { T a; T b; };
+struct Three { T a; T b; T c; };
+struct In { T a; T b; };
+struct Out { T x; In in; };
+struct ArrM { T a[3]; };
+struct E { long v; E(long x) : v(x) {} ~E() { put(-int(v)); } };
+struct Th { Th(int t) { if (t) throw 9; } };
+struct ThrowMid { E a; Th t; E b; };
+struct UD { T a; int y; ~UD() { put(100); } };
+struct In2 { T a; ~In2() { put(200); } };
+struct O2 { In2 i; T x; };
+int thrower() { throw 5; }
+struct N2 { T a; int k = thrower(); };
+T g(bool t) { if (t) throw 1; return T(3); }
+struct Agg { T a; T b; };
+static int reset() { n = 0; return 0; }
+int main() {
+    try { Two t{T(1), T(99)}; return 50; } catch (int) {}
+    if (!is(-1)) return 51;
+    reset();
+    try { Three t{T(1), T(2), T(99)}; return 52; } catch (int) {}
+    if (!is(-2, -1)) return 53;
+    reset();
+    try { Out o{T(1), {T(2), T(99)}}; return 54; } catch (int) {}
+    if (!is(-2, -1)) return 55;
+    reset();
+    try { ArrM m{{T(1), T(2), T(99)}}; return 56; } catch (int) {}
+    if (!is(-2, -1)) return 57;
+    reset();
+    try { ThrowMid tm{E(1), Th(1), E(2)}; return 58; } catch (int) {}
+    if (!is(-1)) return 59;
+    reset();
+    try { Agg a = {T(4), g(true)}; return 60; } catch (int) {}
+    if (!is(-4)) return 61;
+    reset();
+    try { UD u{T(1), thrower()}; return 62; } catch (int) {}
+    if (!is(-1)) return 63;            // ~UD never runs
+    reset();
+    try { O2 o{{T(1)}, T(99)}; return 64; } catch (int) {}
+    if (!is(200, -1)) return 65;       // `i` destroyed whole, by ~In2 (clang; g++ 13 runs ~T alone)
+    reset();
+    try { N2 z{T(1)}; return 66; } catch (int) {}
+    if (!is(-1)) return 67;            // a default member initializer throws
+    reset();
+    try { Two t{.a = T(1), .b = T(99)}; return 68; } catch (int) {}
+    if (!is(-1)) return 69;
+    reset();
+    // No throw: destroyed once at scope exit, last member first.
+    { Three t{T(1), T(2), T(3)}; }
+    if (!is(-3, -2, -1)) return 70;
+    reset();
+    { UD u{T(7), 1}; }
+    if (!is(100, -7)) return 71;
+    reset();
+    // A loop whose second turn throws: the first turn's object dies at
+    // its scope exit, the second turn's `a` in the unwind.
+    for (int i = 0; i < 2; ++i) {
+        try { Two t{T(10 + i), T(i == 0 ? 5 : 99)}; } catch (int) {}
+    }
+    if (!is(-5, -10, -11)) return 72;
+    reset();
+    // Nested aggregate whose inner first member throws: only `x`.
+    try { Out o{T(1), {T(99), T(2)}}; return 73; } catch (int) {}
+    if (!is(-1)) return 74;
+    reset();
+    // The first element throws: nothing is destroyed.
+    try { Two t{T(99), T(1)}; return 75; } catch (int) {}
+    if (!is()) return 76;
+    return 42;
+}

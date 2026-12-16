@@ -12,6 +12,7 @@
 #include "semantics/validate_member_access.h"
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <cstdio>
 #include <cstdlib>
 
@@ -7996,7 +7997,305 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
         }
         block->children = std::move(kept);
     }
+    ladder_aggregate_init(*block, 1, v_ptr, var_decl_ast);
     return block;
+}
+
+// #1369 / #1174 — see lower_internal.h. [except.ctor]/3 + [dcl.init.aggr]
+// (C++23 [dcl.init.aggr]/9): when an element's initialization exits by
+// an exception, the elements already initialized are destroyed, last
+// first — and the aggregate itself, never fully constructed, is not
+// ([except.ctor]/2). Before this the declared object's scope-exit
+// destructor ran unguarded over the whole object: `Two t{T(1), T(99)}`
+// destroyed `a` and the never-built `b`.
+//
+// The ladder is pure IR, like the constructor's (#764,
+// `wrap_ctors_for_subobject_unwind`): which elements are live is
+// encoded in WHERE the throw came from, so it needs no runtime
+// bookkeeping and a loop's second turn cannot see the first turn's
+// elements. Each statement's target is read off the lvalue it
+// initialises — an `Assign` to it, a constructor `Call` on its address,
+// or an `NsdmiInit` through the `__aggr_nsdmi_this_` pointer the
+// statement before it set — as a path of member / element steps from
+// `v`. Statements are grouped by the path's first step; a group whose
+// statements reach deeper (a nested aggregate decomposed member-wise,
+// an array element by element) is laddered recursively and, once
+// complete, destroyed whole: through its complete destructor (a member
+// is a most-derived object), or element-wise, last first, for an array.
+// Anything else — a statement with no recognised target, a target that
+// is a base class's flattened member or a union member, a group that is
+// not contiguous — leaves the block as it was.
+bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
+                                    Variable* v, const Node& src) {
+    if (!v || !v->type || v->type->kind != TypeKind::Struct
+        || !v->type->class_def || first > block.children.size()) {
+        return false;
+    }
+    struct Step { const IrNode* lv; };   // the lvalue AT this depth
+    struct Entry { IrNodePtr stmt; std::vector<Step> path; bool neutral; };
+    // The path of lvalue `lv` from `v`, outermost step first.
+    // `ptr_paths`: the path each `__aggr_nsdmi_this_` pointer was set to.
+    std::map<const Variable*, std::vector<Step>> ptr_paths;
+    auto path_of = [&](const IrNode* lv, std::vector<Step>& out) -> bool {
+        std::vector<Step> rev;
+        while (lv) {
+            if (lv->kind == IrKind::FieldAccess && lv->children.size() == 1
+                && lv->children[0] && lv->class_ref) {
+                const Class* c = lv->class_ref;
+                const std::size_t fi = lv->field_index;
+                if (fi >= c->fields.size()) return false;
+                if (fi < c->field_origin.size() && c->field_origin[fi] != c)
+                    return false;   // a base class's flattened member
+                if (fi < c->field_union_rep.size() && c->field_union_rep[fi] >= 0)
+                    return false;   // a union member
+                rev.push_back({lv});
+                lv = lv->children[0].get();
+                continue;
+            }
+            if (lv->kind == IrKind::Subscript && lv->children.size() == 2
+                && lv->children[0] && lv->children[1]
+                && lv->children[1]->kind == IrKind::IntConst
+                && lv->children[1]->int_value >= 0) {
+                rev.push_back({lv});
+                lv = lv->children[0].get();
+                continue;
+            }
+            break;
+        }
+        if (!lv || lv->kind != IrKind::VarRef || lv->var_ref != v) return false;
+        out.assign(rev.rbegin(), rev.rend());
+        return true;
+    };
+    std::vector<Entry> entries;
+    for (std::size_t i = first; i < block.children.size(); ++i) {
+        IrNode* s = block.children[i].get();
+        if (!s) return false;
+        Entry e{nullptr, {}, false};
+        if (s->kind == IrKind::NsdmiInit) {
+            auto it = ptr_paths.find(s->var_ref);
+            const Class* c = s->class_ref;
+            if (it == ptr_paths.end() || !c || s->field_index >= c->fields.size())
+                return false;
+            // The member itself: not a base's, not a union's (as above).
+            if (s->field_index < c->field_origin.size()
+                && c->field_origin[s->field_index] != c) return false;
+            if (s->field_index < c->field_union_rep.size()
+                && c->field_union_rep[s->field_index] >= 0) return false;
+            e.path = it->second;
+            // A synthetic step: the NsdmiInit node stands for the member
+            // lvalue; it is only compared by (class, index) below and
+            // never cloned, since a member an `NsdmiInit` builds is
+            // destroyed through the group of its enclosing object.
+            e.path.push_back({s});
+            entries.push_back(std::move(e));
+            continue;
+        }
+        if (s->kind != IrKind::ExprStmt || s->children.size() != 1
+            || !s->children[0]) {
+            return false;
+        }
+        const IrNode& x = *s->children[0];
+        const IrNode* lv = nullptr;
+        if (x.kind == IrKind::Assign && x.children.size() == 2 && x.children[0]) {
+            lv = x.children[0].get();
+            // `__aggr_nsdmi_this_ = &<lvalue>` (#3173): no element of
+            // `v`, but it names the object the next `NsdmiInit` builds in.
+            if (lv->kind == IrKind::VarRef && lv->var_ref != v) {
+                const IrNode* r = x.children[1].get();
+                std::vector<Step> p;
+                if (r && r->kind == IrKind::UnaryOp && r->un_op == UnOp::AddrOf
+                    && r->children.size() == 1
+                    && path_of(r->children[0].get(), p)) {
+                    ptr_paths[lv->var_ref] = std::move(p);
+                    e.neutral = true;
+                    entries.push_back(std::move(e));
+                    continue;
+                }
+                return false;
+            }
+        } else if (x.kind == IrKind::Call && x.callee
+                   && x.callee->is_constructor && !x.children.empty()
+                   && x.children[0] && x.children[0]->kind == IrKind::UnaryOp
+                   && x.children[0]->un_op == UnOp::AddrOf
+                   && x.children[0]->children.size() == 1) {
+            lv = x.children[0]->children[0].get();
+        }
+        if (!lv || !path_of(lv, e.path) || e.path.empty()) return false;
+        entries.push_back(std::move(e));
+    }
+    // Same step at one depth: the same member of the same class, or the
+    // same element index.
+    auto same_step = [](const IrNode* a, const IrNode* b) {
+        auto key = [](const IrNode* n, const Class*& c, std::int64_t& k) {
+            if (n->kind == IrKind::Subscript) {
+                c = nullptr; k = n->children[1]->int_value; return;
+            }
+            c = n->class_ref; k = n->field_index;
+        };
+        const Class* ca; const Class* cb; std::int64_t ka, kb;
+        key(a, ca, ka); key(b, cb, kb);
+        return ca == cb && ka == kb;
+    };
+    // The destruction of the subobject the lvalue `lv` names, or null
+    // when destroying it runs nothing.
+    auto destroy = [&](const IrNode& lv) -> IrNodePtr {
+        TypePtr t = lv.type;
+        if (!t) return nullptr;
+        if (t->kind == TypeKind::Array) {
+            if (!array_element_needs_dtor_call(t)) return nullptr;
+            auto seq = make_node(IrKind::Block, src);
+            emit_array_dtor_calls(*seq, lv, t, src, nullptr, 0);
+            if (seq->children.empty()) return nullptr;
+            return seq;
+        }
+        if (t->kind != TypeKind::Struct || !t->class_def) return nullptr;
+        if (!class_needs_destruction(t->class_def)) return nullptr;
+        Function* d = find_dtor(t->class_def);
+        if (!d) return nullptr;
+        return build_complete_destruction(
+            t->class_def, t, d, [&]() { return clone_lvalue_ir(lv, src); },
+            src);
+    };
+    // The member lvalue an `NsdmiInit` step builds: `encl` (the
+    // enclosing object's lvalue, null for `v` itself) `.` its member.
+    auto nsdmi_member_lv = [&](const IrNode* encl, const IrNode& ni) {
+        auto fa = make_node(IrKind::FieldAccess, src);
+        fa->class_ref = ni.class_ref;
+        fa->field_index = ni.field_index;
+        fa->type = ni.class_ref->fields[ni.field_index].type;
+        if (encl) {
+            fa->children.push_back(clone_lvalue_ir(*encl, src));
+        } else {
+            auto vr = make_node(IrKind::VarRef, src);
+            vr->var_ref = v;
+            vr->type = v->type;
+            fa->children.push_back(std::move(vr));
+        }
+        return fa;
+    };
+    // Group `es` at `depth`: a neutral statement joins the group after
+    // it; trailing neutral statements belong to no group.
+    struct Group { std::vector<Entry*> es; const IrNode* lv = nullptr; };
+    auto group = [&](const std::vector<Entry*>& es, std::size_t depth,
+                     std::vector<Group>& groups,
+                     std::vector<Entry*>& trailing) -> bool {
+        std::vector<Entry*> pending;
+        for (Entry* e : es) {
+            if (e->neutral) { pending.push_back(e); continue; }
+            if (e->path.size() <= depth) return false;
+            const IrNode* step = e->path[depth].lv;
+            if (groups.empty() || !same_step(groups.back().lv, step)) {
+                for (const Group& g : groups)
+                    if (same_step(g.lv, step)) return false;   // not contiguous
+                groups.push_back({});
+                groups.back().lv = step;
+            }
+            for (Entry* p : pending) groups.back().es.push_back(p);
+            pending.clear();
+            groups.back().es.push_back(e);
+        }
+        trailing = std::move(pending);
+        return true;
+    };
+    // Does `g` build its subobject whole (true) or member-wise / element-
+    // wise (false)? A mix is refused.
+    auto whole_of = [&](const Group& g, std::size_t depth, bool& whole) {
+        bool w = false, deeper = false;
+        for (const Entry* e : g.es) {
+            if (e->neutral) continue;
+            (e->path.size() == depth + 1 ? w : deeper) = true;
+        }
+        whole = w;
+        return !(w && deeper);
+    };
+    // Validate the whole shape before touching a statement.
+    std::function<bool(const std::vector<Entry*>&, std::size_t)> check;
+    check = [&](const std::vector<Entry*>& es, std::size_t depth) {
+        std::vector<Group> groups;
+        std::vector<Entry*> trailing;
+        if (!group(es, depth, groups, trailing)) return false;
+        for (const Group& g : groups) {
+            bool whole = false;
+            if (!whole_of(g, depth, whole)) return false;
+            if (!whole && g.lv->kind == IrKind::NsdmiInit) return false;
+            if (!whole && !check(g.es, depth + 1)) return false;
+        }
+        return true;
+    };
+    std::vector<Entry*> all;
+    for (Entry& e : entries) all.push_back(&e);
+    if (!check(all, 0)) return false;
+    // Ladder `es` at `depth`; returns the statements in order, each
+    // destructible group's successors nested in the `Try` its handler
+    // guards. `encl`: the lvalue of the object this level builds (null
+    // at depth 0: `v`).
+    std::function<std::vector<IrNodePtr>(const std::vector<Entry*>&,
+                                         std::size_t, const IrNode*)> level;
+    level = [&](const std::vector<Entry*>& es, std::size_t depth,
+                const IrNode* encl) -> std::vector<IrNodePtr> {
+        std::vector<Group> groups;
+        std::vector<Entry*> trailing;
+        group(es, depth, groups, trailing);
+        // Built innermost-out: a group's handler covers every later one.
+        std::vector<IrNodePtr> tail;
+        for (Entry* p : trailing) tail.push_back(std::move(p->stmt));
+        for (std::size_t gi = groups.size(); gi-- > 0;) {
+            const Group& g = groups[gi];
+            bool whole = false;
+            whole_of(g, depth, whole);
+            std::vector<IrNodePtr> mine;
+            if (whole) {
+                for (Entry* e : g.es) mine.push_back(std::move(e->stmt));
+            } else {
+                mine = level(g.es, depth + 1, g.lv);
+            }
+            IrNodePtr d;
+            if (g.lv->kind == IrKind::NsdmiInit) {
+                IrNodePtr lv = nsdmi_member_lv(encl, *g.lv);
+                d = destroy(*lv);
+            } else {
+                d = destroy(*g.lv);
+            }
+            if (d && !tail.empty()) {
+                auto body = make_node(IrKind::Block, src);
+                body->children = std::move(tail);
+                auto handler_body = make_node(IrKind::Block, src);
+                handler_body->children.push_back(std::move(d));
+                // Operand-less Throw = rethrow: the next handler out sees
+                // the same exception and destroys the elements before.
+                handler_body->children.push_back(make_node(IrKind::Throw, src));
+                // A null type / class_ref / var_ref is `catch (...)`.
+                auto handler = make_node(IrKind::Catch, src);
+                handler->children.push_back(std::move(handler_body));
+                auto guarded = make_node(IrKind::Try, src);
+                guarded->children.push_back(std::move(body));
+                guarded->children.push_back(std::move(handler));
+                tail.clear();
+                tail.push_back(std::move(guarded));
+            }
+            for (auto& t : tail) mine.push_back(std::move(t));
+            tail = std::move(mine);
+        }
+        return tail;
+    };
+    for (std::size_t i = first; i < block.children.size(); ++i)
+        entries[i - first].stmt = std::move(block.children[i]);
+    std::vector<IrNodePtr> out = level(all, 0, nullptr);
+    block.children.resize(first);
+    for (auto& s : out) block.children.push_back(std::move(s));
+    // [except.ctor]/2 (#696): `v` is a constructed object once the last
+    // element is; its scope-exit destructor is guarded on this mark.
+    Class* cls = v->type->class_def;
+    if (class_needs_destruction(cls)) {
+        auto zero = make_node(IrKind::IntConst, src);
+        zero->int_value = 0;
+        zero->type = module_->types.int_t(::target::IntKind::Int);
+        auto mark = make_node(IrKind::ExprStmt, src);
+        mark->children.push_back(std::move(zero));
+        mark_ctor_progress(*mark, v, 0);
+        block.children.push_back(std::move(mark));
+    }
+    return true;
 }
 
 // Copy-initialise ONE subobject through its own constructor:

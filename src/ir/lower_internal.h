@@ -3413,6 +3413,18 @@ private:
     void report_deleted_call_pick(const Node& site, const Function& fn);
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
+    // #1369 / #1174 — [except.ctor]/3 for the member-wise brace
+    // initialisation `build_class_brace_init_block` emitted into
+    // `block` (statements `[first, end)` initialise `v` member by
+    // member): rewrite them into a cleanup ladder — after the last
+    // statement of each direct element whose destruction runs code, a
+    // `Try` whose wildcard handler destroys that element and rethrows,
+    // recursively for a nested aggregate / array element — and append a
+    // statement marking `v` constructed (#696), so its scope-exit
+    // destructor runs only once every element was built. Returns false
+    // (and leaves `block` untouched) for a shape it does not recognise.
+    bool ladder_aggregate_init(IrNode& block, std::size_t first, Variable* v,
+                               const Node& src);
     // #2431 — the AGGREGATE initialisation of a DECLARED object
     // (`A a{1};`, `A a = {1};`, `A a(1);`): the prvalue's own
     // `Construct` (`lower_class_construct`) the variable is lent to,
