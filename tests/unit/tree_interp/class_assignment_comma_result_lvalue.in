@@ -1,0 +1,67 @@
+// #1068 / #1183 / #1185 — a class assignment and a class comma are
+// LVALUES ([expr.ass]/3, [expr.comma]/1): `d = (b, a)` runs the copy
+// `operator=` from `a`, `Q z = (a = b)` copies from `a` and destroys `z`
+// once, `return (a = b)` copies from `a`, and `(a = s).y = 77` stores
+// into `a`.
+int gone = 0, cp = 0, asg = 0;
+struct Q {
+  int v;
+  Q() : v(0) {}
+  Q(int a) : v(a) {}
+  Q(const Q& o) : v(o.v) { ++cp; }
+  Q& operator=(const Q& o) { v = o.v; ++asg; return *this; }
+  ~Q() { ++gone; }
+};
+struct I { int v; I(int a) : v(a) {} I(const I& o) : v(o.v) {} ~I() { ++gone; } };
+int mv = 0;
+struct S {
+  int v;
+  S(int x) : v(x) {}
+  S(const S& o) : v(o.v) {}
+  S& operator=(const S& o) { v = o.v; ++asg; return *this; }
+  S& operator=(S&& o) { v = o.v; ++mv; return *this; }
+};
+struct O {
+  int* p;
+  O(int v) : p(new int(v)) {}
+  O(const O& o) : p(new int(*o.p)) {}
+  O& operator=(const O& o) { *p = *o.p; return *this; }
+  ~O() { delete p; }
+};
+struct P { int x; int y; };
+int byval(Q q) { return q.v; }
+Q a(4), b(7);
+Q rf() { return (a = b); }
+Q& rr() { return (a = b); }
+I ia(4), ib(7);
+I rfi() { return (ia = ib); }
+int side = 0;
+int f() { return ++side; }
+int main() {
+  { gone = 0; Q z = (a = b); if (gone != 0 || z.v != 7 || cp != 1) return 50; }
+  if (gone != 1) return 51;
+  gone = 0;
+  if (byval(a = b) != 7) return 52;
+  if (gone != 1 || cp != 2) return 53;
+  gone = 0; (a = b); if (gone != 0) return 54;
+  gone = 0; { Q z = rf(); if (z.v != 7 || cp != 3) return 55; } if (gone != 1) return 56;
+  a.v = 1; rr().v = 99; if (a.v != 99) return 57;
+  gone = 0; { Q z = (f(), a); if (z.v != 99 || cp != 4) return 58; } if (gone != 1) return 59;
+  Q d(3); asg = 0; d = (b, a); if (d.v != 99 || asg != 1 || cp != 4) return 60;
+  asg = 0; d = (f(), b); if (d.v != 7 || asg != 1 || cp != 4) return 61;
+  Q& r = (f(), a); r.v = 5; if (a.v != 5) return 62;
+  (b, a).v = 6; if (a.v != 6) return 63;
+  (a = b).v = 8; if (a.v != 8 || b.v != 7) return 64;
+  if (&(a = b) != &a) return 65;
+  if (&(f(), a) != &a) return 66;
+  gone = 0; { I z = (ia = ib); z.v = 9; } if (gone != 1 || ia.v != 7) return 67;
+  ib.v = 11; gone = 0; { I z = rfi(); if (z.v != 11) return 68; } if (gone != 1) return 69;
+  S s1(1), s2(2), sd(3); asg = 0;
+  sd = (s2, s1); if (sd.v != 1 || asg != 1 || mv != 0) return 70;
+  { O o1(1), o2(2), od(3); od = (o2, o1); if (*od.p != 1 || *o1.p != 1) return 71; *o1.p = 5; if (*od.p != 1) return 72; }
+  P pa{1, 2}, ps{7, 8};
+  int* py = &pa.y;
+  (pa = ps).y = 77;
+  if (pa.y != 77 || *py != 77) return 73;
+  return 42;
+}
