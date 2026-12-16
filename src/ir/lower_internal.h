@@ -226,6 +226,14 @@ IrNodePtr pointer_operand_value(IrNodePtr e);
 // land in the chosen operand.
 bool is_glvalue_ternary(const IrNode& n);
 
+// #1000 — is EVERY arm of this conditional (a non-conditional node: the
+// node itself) a class prvalue built in, or copied into, ONE slot of
+// type `t` (lower_stmt.cpp): a temporary `Construct` / `Materialize`, a
+// block owning its slot, a by-value call, a throw-expression (#3178).
+// The gate of `elide_conditional_into_slot`, and of a conditional in
+// `same_class_prvalue`.
+bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t);
+
 // #1890 — the ONE leaf rule for "this conditional ARM is a glvalue"
 // ([expr.cond]/4): an lvalue kind, a `Deref`, or a REFERENCE-typed
 // node (a call returning `C&` / `C&&` yields the bound storage as a
@@ -2897,6 +2905,19 @@ private:
         const IrNode& a = *args[0];
         if (a.type->kind != TypeKind::Struct || a.type->class_def != cls)
             return false;
+        // A CONDITIONAL is such a prvalue only when EVERY arm is one the
+        // consumer can build in one slot (`elide_conditional_into_slot`).
+        // `has_producer` answers for a conditional when EITHER arm is a
+        // producer — right for the executor, which lends to the arm that
+        // runs — so `new T(c ? s : mk())` and `: m(c ? s : mk())` stored
+        // `s` as a bitwise image when the lvalue arm ran: no copy
+        // constructor, `this` not the object's.
+        const IrNode* e = &a;
+        while (e->kind == IrKind::LValueToRValue && e->children.size() == 1
+               && e->children[0])
+            e = e->children[0].get();
+        if (e->kind == IrKind::Ternary)
+            return ternary_arms_all_elidable(*e, a.type);
         return result_lend::has_producer(&a, a.type)
             || builds_own_result_slot(a);
     }

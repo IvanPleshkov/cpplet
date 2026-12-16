@@ -2143,8 +2143,14 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
         // makes the element the one owner on both paths; a conditional
         // whose arms cannot be retargeted is COPIED into the element's
         // slot below, its arms left to the full-expression.
+        // So is a new-expression's object and a member's (or a
+        // delegated-to object's) constructing store, `AssignRhs` under
+        // `ConsumerOwns`: `new T(c ? T(4) : T(5))` and `: m(c ? T(7) :
+        // throw 5)` build the chosen arm in the object, once.
         const bool elide_cond = tr.elide_conditional
-            || (kind == ConsumerKind::AggregateElement
+            || ((kind == ConsumerKind::AggregateElement
+                 || kind == ConsumerKind::NewInit
+                 || kind == ConsumerKind::AssignRhs)
                 && policy == SlotPolicy::ConsumerOwns);
         if (elide_cond && raw->kind == IrKind::Ternary) {
             if (Variable* slot = elide_conditional_into_slot(

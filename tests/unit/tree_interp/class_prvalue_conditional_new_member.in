@@ -1,0 +1,42 @@
+// A class prvalue conditional initialising a new-expression's object or a
+// member builds the chosen arm IN that object, once ([expr.cond]/7,
+// [dcl.init.general]/16.6.1); an lvalue arm is copied into it with the
+// copy constructor, never stored as a bitwise image. #1165: a member
+// initialised from a prvalue CALL (`: m(mk(8))`) is that call's result
+// object too.
+int lg[32]; int n = 0;
+struct T {
+  int v; T* self;
+  T(int x) : v(x), self(this) { lg[n++] = x; }
+  T(const T& o) : v(o.v + 100), self(this) { lg[n++] = v; }
+  ~T() { lg[n++] = self == this ? -v : -1000 - v; }
+};
+T mk(int x) { return T(x); }
+bool ok(int v) { return n == 2 && lg[0] == v && lg[1] == -v; }
+struct M1 { T m; M1(bool c) : m(c ? T(7) : T(8)) {} };
+struct M2 { T m; M2(bool c) : m{c ? T(7) : T(8)} {} };
+struct M3 { T m; M3(bool c) : m(c ? T(7) : throw 5) {} };
+struct M5 { T m; M5() : m(mk(8)) {} };
+struct M6 { T m; M6(bool c) : m(c ? mk(3) : mk(4)) {} };
+struct M4 { T m; M4(bool c, T& s) : m(c ? s : mk(8)) {} };
+int main(int argc, char**) {
+  bool c = argc > 0;
+  n = 0; { T* p = new T(c ? T(4) : T(5)); if (p->self != p) return 50; delete p; } if (!ok(4)) return 51;
+  n = 0; { T* p = new T(!c ? T(4) : T(5)); delete p; } if (!ok(5)) return 52;
+  n = 0; { M1 m(c); if (m.m.self != &m.m) return 53; } if (!ok(7)) return 54;
+  n = 0; { M1 m(!c); } if (!ok(8)) return 55;
+  n = 0; { M2 m(c); if (m.m.self != &m.m) return 56; } if (!ok(7)) return 57;
+  n = 0; { M3 m(c); } if (!ok(7)) return 58;
+  n = 0; { try { M3 m(!c); return 59; } catch (int e) { if (e != 5) return 60; } } if (n != 0) return 61;
+  n = 0; { T x = T(c ? T(4) : T(5)); if (x.self != &x) return 62; } if (!ok(4)) return 63;
+  n = 0; { T* p = new T(c ? T(4) : throw 5); delete p; } if (!ok(4)) return 64;
+  T s(1);
+  n = 0; { T* p = new T(c ? s : mk(5)); if (p->v != 101 || p->self != p) return 65; delete p; } if (!ok(101)) return 66;
+  n = 0; { T* p = new T(!c ? s : mk(5)); if (p->v != 5 || p->self != p) return 67; delete p; } if (!ok(5)) return 68;
+  n = 0; { M4 m(c, s); if (m.m.v != 101 || m.m.self != &m.m) return 69; } if (!ok(101)) return 70;
+  n = 0; { M4 m(!c, s); if (m.m.v != 8 || m.m.self != &m.m) return 71; } if (!ok(8)) return 72;
+  n = 0; { M5 m; if (m.m.v != 8 || m.m.self != &m.m) return 73; } if (!ok(8)) return 74;
+  n = 0; { M6 m(c); if (m.m.v != 3 || m.m.self != &m.m) return 75; } if (!ok(3)) return 76;
+  n = 0; { T* p = new T(mk(6)); if (p->self != p) return 77; delete p; } if (!ok(6)) return 78;
+  return 42;
+}

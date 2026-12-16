@@ -712,7 +712,7 @@ void Lowerer::elide_prvalue_into(IrNode& init, Variable* dst,
 // (a by-value call result, a read of somebody else's object) still
 // yields its own value, and retargeting the others would leave the
 // destination slot unwritten on that arm's path.
-static bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t) {
+bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t) {
     // The `to_rvalue` wrapper `elide_prvalue_into` looks through.
     if (n.kind == IrKind::LValueToRValue && n.children.size() == 1
         && n.children[0]) {
