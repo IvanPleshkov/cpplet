@@ -26028,7 +26028,14 @@ bool function_is_nothrow(const Node& function, SymbolTable& st,
         SubstitutionResult sub = substitute(*spec->children[0],
             mapping ? *mapping : SubstitutionMap{}, packs ? *packs : no_packs,
             st.target_info());
-        if (sub.ok && sub.tree) substituted = std::move(sub.tree);
+        if (sub.ok && sub.tree) {
+            substituted = std::move(sub.tree);
+            // A member of a specialisation the substitution produced
+            // (`sizeof(typename W<long>::type)`, `U = typename
+            // W<T>::type`) is read through the primary's body, as a
+            // substituted constraint atom is (constraint.cpp).
+            reduce_alias_types_deep(substituted, st);
+        }
     }
     const Node& condition = substituted ? *substituted : *spec->children[0];
     // #2943 — a specialisation's condition (substituted here, or one of

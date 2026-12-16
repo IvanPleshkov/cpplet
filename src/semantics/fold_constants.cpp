@@ -3103,6 +3103,11 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
                                     const NoexceptIndex& index, bool settle) {
     NodePtr condition = substituted_condition(d, call, call_scope, st);
     if (!condition) return std::nullopt;
+    // #2899 — a member of a specialisation the substitution produced
+    // (`sizeof(typename W<long>::type)`) is read through the primary's
+    // body, as `function_is_nothrow` and a substituted constraint atom
+    // read it.
+    reduce_alias_types_deep(condition, st);
     // #2943 — a condition over a dependent `noexcept(e)` operand
     // (`noexcept(noexcept(T()))`) waited on the pattern; with the
     // arguments substituted its operand is the selected

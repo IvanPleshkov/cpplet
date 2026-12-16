@@ -1,0 +1,44 @@
+// #2899 — [except.spec]/13, [temp.inst]/14: the exception specification
+// of the constructor (or function) template specialisation a trait or a
+// call selects is the primary's condition with the deduced arguments
+// substituted — including a member of a class template specialisation
+// the substitution produces (`sizeof(typename W<long>::type)`, a
+// defaulted parameter `U = typename W<T>::type`), read for that
+// specialisation (the explicit `W<int>` or the primary's `char`).
+template <class T> struct W { using type = char; };
+template <> struct W<int> { using type = int; };
+template <class T> constexpr bool four() { return sizeof(T) == 4; }
+
+struct X { template <class T> X(T) noexcept(sizeof(typename W<T>::type) == 4) {} };
+struct D { template <class T, class U = typename W<T>::type> D(T) noexcept(sizeof(U) == 4) {} };
+struct F { template <class T> F(T) noexcept(four<T>()) {} };
+struct V { template <class T> V(T&&) noexcept(__is_nothrow_constructible(long, T)) {} };
+template <class T> struct B { template <class U> B(U) noexcept(sizeof(U) == 4) {} };
+template <class T> void g(T) noexcept(sizeof(typename W<T>::type) == 4) {}
+template <class T> struct C { C() noexcept(sizeof(typename W<T>::type) == 4) {} };
+
+int main() {
+  if (!__is_nothrow_constructible(X, int)) return 50;
+  if (__is_nothrow_constructible(X, long)) return 51;
+  if (!__is_nothrow_constructible(D, int)) return 52;
+  if (__is_nothrow_constructible(D, long)) return 53;
+  if (!__is_nothrow_constructible(F, int)) return 54;
+  if (__is_nothrow_constructible(F, char)) return 55;
+  if (!__is_nothrow_constructible(V, int)) return 56;
+  if (__is_nothrow_constructible(B<int>, char)) return 57;
+  if (!__is_nothrow_constructible(B<char>, int)) return 58;
+  if (!noexcept(X(1))) return 59;
+  if (noexcept(X(1L))) return 60;
+  if (!noexcept(g(1))) return 61;
+  if (noexcept(g(1L))) return 62;
+  if (!noexcept(D(1))) return 63;
+  if (noexcept(D(1L))) return 64;
+  if (!__is_nothrow_constructible(C<int>)) return 65;
+  if (__is_nothrow_constructible(C<long>)) return 66;
+  if (!noexcept(C<int>())) return 67;
+  if (noexcept(C<long>())) return 68;
+  X x(1);
+  D d(1L);
+  g(1);
+  return 42;
+}
