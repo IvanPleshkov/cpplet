@@ -3016,6 +3016,13 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
         append_ctor_default_args(*call, *ctor, 1);
         auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
         stmt->children.push_back(std::move(call));
+        // [except.ctor]/2 (#696, #1146) — as on the ctor-call route
+        // (`build_class_ctor_call_block`): `v_ptr` is a constructed
+        // object only once this call returns, so its scope-exit dtor is
+        // guarded on it and an initializer-list constructor that throws
+        // — after its own subobject unwind (#764) destroyed what it had
+        // built — leaves nothing for the scope to destroy again.
+        mark_ctor_progress(*stmt, v_ptr, 0);
         block->children.push_back(std::move(stmt));
     }
     return block;

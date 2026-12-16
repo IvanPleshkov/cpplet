@@ -1,0 +1,45 @@
+// #1146 — [except.ctor]/2: a declared object whose initializer-list
+// constructor throws is never destroyed by its scope; only the subobjects
+// that constructor had built are, once, by its own unwind (#764).
+#include <initializer_list>
+static int list_d = 0, copy_d = 0, dbl = 0, hd = 0;
+struct E {
+    int v; int tag;
+    E(int x) : v(x), tag(x) {}
+    E(const E& o) : v(o.v), tag(o.tag + 10) {}
+    ~E() { if (v < 0) ++dbl; else if (tag >= 10) ++copy_d; else ++list_d; v = -1; }
+};
+struct H {
+    E a; E b;
+    H(std::initializer_list<E> il) : a(*il.begin()), b(*(il.begin() + 1)) {
+        if (a.v == 1) throw 5;
+    }
+    ~H() { ++hd; }
+};
+int take(const H& h) { return h.a.v; }
+static void reset() { list_d = copy_d = dbl = hd = 0; }
+int main() {
+    // The declaration: the copies a/b die through the ctor's unwind, the
+    // list's elements with the list; ~H never runs.
+    try { H h{E(1), E(2)}; return 50; } catch (int e) { if (e != 5) return 51; }
+    if (list_d != 2 || copy_d != 2 || dbl != 0 || hd != 0) return 52;
+    reset();
+    // No throw: ~H runs once at scope exit, a and b once each.
+    { H h{E(3), E(4)}; if (h.a.tag != 13 || h.b.tag != 14) return 53; }
+    if (hd != 1 || copy_d != 2 || list_d != 2 || dbl != 0) return 54;
+    reset();
+    // A loop whose second turn throws: the first turn's object was
+    // destroyed at its scope exit, the second's never.
+    for (int i = 0; i < 2; ++i) {
+        try { H h{E(i == 0 ? 3 : 1), E(2)}; } catch (int) {}
+    }
+    if (hd != 1 || copy_d != 4 || list_d != 4 || dbl != 0) return 55;
+    reset();
+    // A temporary built by the initializer-list constructor (an argument).
+    try { take(H{E(1), E(2)}); return 56; } catch (int) {}
+    if (hd != 0 || copy_d != 2 || list_d != 2 || dbl != 0) return 57;
+    reset();
+    if (take(H{E(7), E(8)}) != 7) return 58;
+    if (hd != 1 || copy_d != 2 || list_d != 2 || dbl != 0) return 59;
+    return 42;
+}
