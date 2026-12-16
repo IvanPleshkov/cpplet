@@ -1,0 +1,50 @@
+// C03 r2 — [except.ctor]/3 for an array member whose elements are
+// aggregates built member by member in a mem-initializer: a member that
+// throws destroys the members of its element already built, then the
+// complete elements, last first; and a later member that throws destroys
+// every element.
+int lg[64]; int n = 0;
+struct T {
+    int v;
+    T(int x) : v(x) { if (x == 99) throw 1; lg[n++] = x; }
+    ~T() { lg[n++] = -v; }
+};
+struct P { T a; T b; };
+struct H2 { P ps[2]; H2(int x) : ps{{T(1), T(2)}, {T(3), T(x)}} {} };
+struct H5 { P ps[1]; T z; H5(int x) : ps{{T(1), T(2)}}, z(x) {} };
+struct H6 { P ps[2][1]; H6(int x) : ps{{{T(1), T(2)}}, {{T(3), T(x)}}} {} };
+struct H7 { P ps[3]; H7(int x) : ps{P{T(1), T(2)}, {T(3), T(4)}, {T(5), T(x)}} {} };
+struct H1 { T ts[3]; H1(int x) : ts{T(1), T(2), T(x)} {} };
+
+bool chk(const int* e, int m) {
+    if (n != m) return false;
+    for (int i = 0; i < m; ++i)
+        if (lg[i] != e[i]) return false;
+    return true;
+}
+
+int main() {
+    try { H2 h(99); return 50; } catch (int) {}
+    { int e[] = {1, 2, 3, -3, -2, -1}; if (!chk(e, 6)) return 51; }
+
+    n = 0;
+    { H2 h(4); }
+    { int e[] = {1, 2, 3, 4, -4, -3, -2, -1}; if (!chk(e, 8)) return 52; }
+
+    n = 0;
+    try { H5 h(99); return 53; } catch (int) {}
+    { int e[] = {1, 2, -2, -1}; if (!chk(e, 4)) return 54; }
+
+    n = 0;
+    try { H6 h(99); return 55; } catch (int) {}
+    { int e[] = {1, 2, 3, -3, -2, -1}; if (!chk(e, 6)) return 56; }
+
+    n = 0;
+    try { H7 h(99); return 57; } catch (int) {}
+    { int e[] = {1, 2, 3, 4, 5, -5, -4, -3, -2, -1}; if (!chk(e, 10)) return 58; }
+
+    n = 0;
+    try { H1 h(99); return 59; } catch (int) {}
+    { int e[] = {1, 2, -2, -1}; if (!chk(e, 4)) return 60; }
+    return 42;
+}

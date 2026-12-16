@@ -8039,8 +8039,10 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
     // `v` is a class object, or (#1145) an array whose elements the
     // statements build one by one; or `root` is the class lvalue a
     // mem-initializer builds (C03 r2).
-    if (root ? (v || !root->type || root->type->kind != TypeKind::Struct
-                || !root->type->class_def)
+    if (root ? (v || !root->type
+                || !((root->type->kind == TypeKind::Struct
+                      && root->type->class_def)
+                     || root->type->kind == TypeKind::Array))
              : (!v || !v->type
                 || !((v->type->kind == TypeKind::Struct && v->type->class_def)
                      || v->type->kind == TypeKind::Array))) {
@@ -8381,7 +8383,25 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
                 std::size_t flat = 0;
                 const TypePtr& et = g.lv->type;
                 bool marked = true;   // a ctor-call element carries one (#705)
-                if (et && et->kind == TypeKind::Struct && et->class_def
+                if (!v) {
+                    // `root`, an array MEMBER (`: ps{{T(1), T(2)}, …}`):
+                    // the constructor's element ladder (#3171,
+                    // `collect_member_element_inits`) marks the ONE
+                    // statement that completes each element. An element
+                    // built member by member gets one: `&this->ps[i];`,
+                    // evaluated for nothing once its last member is built.
+                    if (et && et->kind == TypeKind::Struct && et->class_def
+                        && class_needs_destruction(et->class_def)
+                        && !(whole && mine.size() == 1)) {
+                        auto addr = make_node(IrKind::UnaryOp, src);
+                        addr->un_op = UnOp::AddrOf;
+                        addr->type = module_->types.pointer_to(et);
+                        addr->children.push_back(clone_lvalue_ir(*g.lv, src));
+                        auto done = make_node(IrKind::ExprStmt, src);
+                        done->children.push_back(std::move(addr));
+                        mine.push_back(std::move(done));
+                    }
+                } else if (et && et->kind == TypeKind::Struct && et->class_def
                     && class_needs_destruction(et->class_def)
                     && array_lvalue_flat_index(*g.lv, flat)) {
                     marked = false;
@@ -8437,7 +8457,8 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
         entries[i - first].stmt = std::move(block.children[i]);
     std::vector<IrNodePtr> out =
         level(all, 0, nullptr,
-              element_marks && v && v->type->kind == TypeKind::Array);
+              element_marks
+                  && (v ? v->type : root->type)->kind == TypeKind::Array);
     block.children.resize(first);
     for (auto& s : out) block.children.push_back(std::move(s));
     if (!v) return true;   // `root`: the constructor's ladder owns it now

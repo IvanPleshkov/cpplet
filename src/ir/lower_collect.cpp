@@ -8999,6 +8999,12 @@ void Lowerer::collect_member_element_inits(
         lv = e.children[0]->children[0].get();
     } else if (e.kind == IrKind::Assign && !e.children.empty()) {
         lv = e.children[0].get();
+    } else if (e.kind == IrKind::UnaryOp && e.un_op == UnOp::AddrOf
+               && !e.children.empty()) {
+        // C03 r2 — `&this->m[i];`: the completion statement the aggregate
+        // ladder appends after an element built member by member
+        // (`ladder_aggregate_init` with an array `root`).
+        lv = e.children[0].get();
     }
     // The Subscript chain, innermost dimension first.
     std::vector<std::size_t> ix;

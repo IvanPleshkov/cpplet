@@ -1880,6 +1880,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     block->children.push_back(std::move(st));
                 }
             }
+            const std::size_t elems_first = block->children.size();
             for (std::size_t k = 0; k < covered; ++k) {
                 const Node* elem_ast = args_n.children[k].get();
                 if (!elem_ast) continue;
@@ -1924,6 +1925,22 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                cls->fields[fi].name.size());
                     msg += "'";
                     report_lowering_error(diag_loc(*c), std::move(msg));
+                }
+            }
+            // C03 r2 — [except.ctor]/3: an element built member by member
+            // (`: ps{{T(1), T(2)}, {T(3), T(x)}}`) is laddered inside
+            // and ends in one completion statement, so the constructor's
+            // element ladder (#3171) destroys exactly the complete
+            // elements — when a later element throws, or a later member.
+            {
+                TypePtr leaf = field_type;
+                while (leaf && leaf->kind == TypeKind::Array)
+                    leaf = leaf->array.elem;
+                if (leaf && leaf->kind == TypeKind::Struct && leaf->class_def
+                    && class_needs_destruction(leaf->class_def)) {
+                    auto root = build_field_lvalue();
+                    ladder_aggregate_init(*block, elems_first, nullptr, *c,
+                                          /*element_marks=*/true, root.get());
                 }
             }
             continue;

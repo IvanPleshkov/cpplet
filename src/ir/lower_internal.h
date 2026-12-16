@@ -3442,7 +3442,11 @@ private:
     // `root` (C03 r2, a mem-initializer `H(int x) : p{T(1), T(x)} {}`):
     // the object is the lvalue `root` (`this->p`) rather than a variable;
     // `v` is null then, and nothing is marked — the constructor's own
-    // ladder owns the member once it is complete.
+    // ladder owns the member once it is complete. An ARRAY `root` with
+    // `element_marks` (`: ps{{T(1), T(2)}, …}`) ladders only the inside
+    // of each element and ends an element built member by member with
+    // `&this->ps[i];`, the one statement per element the constructor's
+    // element ladder (#3171) marks.
     bool ladder_aggregate_init(IrNode& block, std::size_t first, Variable* v,
                                const Node& src, bool element_marks = false,
                                const IrNode* root = nullptr);
