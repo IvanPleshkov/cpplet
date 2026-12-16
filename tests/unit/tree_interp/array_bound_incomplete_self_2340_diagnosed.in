@@ -1,0 +1,10 @@
+// #2340: an array member whose bound is `sizeof` of its own class,
+// incomplete inside its member list ([class.mem.general]/7), is a loud
+// error at the bound, not a folded zero-length member — in a class and
+// in a class template (g++ and clang++ reject both). (Still accepted,
+// see #2340: `sizeof` of a class declared but completed only LATER, as
+// a member's or a local array's bound, and a non-constexpr call as a
+// member array bound.)
+struct S { char c; char buf[sizeof(S)]; };
+template<class T> struct ST { char c; char buf[sizeof(ST)]; };
+int main() { ST<int> t; return sizeof(S) + sizeof(t); }

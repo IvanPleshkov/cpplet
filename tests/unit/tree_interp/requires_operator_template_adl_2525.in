@@ -1,0 +1,25 @@
+// #2525: a requirement `!t` is satisfied by a namespace-scope `operator!`
+// TEMPLATE found by ADL — in a concept, a constrained overload, a
+// requires-expression in a constexpr function, a static_assert, and a
+// compound requirement whose result satisfies another such concept; a
+// class with no such operator does not satisfy it. The ordinary-lookup
+// form is requires_operator_template_global_2525. (A constrained
+// `operator!` template whose constraint rejects T still satisfies the
+// requirement: see #2525.)
+namespace Q { struct Z {}; template <class T> bool operator!(T) { return true; } template <class T> int operator~(const T&) { return 3; } struct Y {}; }
+struct W {};
+template <class T> concept Notable = requires(T t) { !t; };
+template <class T> concept Tildable = requires(const T& t) { ~t; { ~t } -> Notable; };
+template <class T> requires Notable<T> int pick(T) { return 1; }
+template <class T> int pick(T) { return 2; }
+template <class T> constexpr bool nb() { return requires(T t) { !t; }; }
+int main() {
+  if (pick(Q::Z{}) != 1) return 50;
+  if (pick(W{}) != 2) return 51;
+  if (!nb<Q::Y>()) return 52;
+  if (nb<W>()) return 53;
+  static_assert(Notable<Q::Z>);
+  static_assert(!Notable<W>);
+  if (!Tildable<Q::Z>) return 54;
+  return 42;
+}

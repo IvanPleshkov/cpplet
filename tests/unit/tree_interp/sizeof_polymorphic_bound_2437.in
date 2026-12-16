@@ -1,0 +1,33 @@
+// #2437: `sizeof` of a POLYMORPHIC class counts its vptr in every bound
+// folded before the function bodies: a class template member's
+// dependent bound `b[sizeof(T)]` (plain, `alignas`, a derived and a
+// virtual-base class), a non-template member bound, a namespace-scope
+// array, a template argument and a local array. (A member bound spelled
+// through a namespace-scope `constexpr unsigned long kA = sizeof(A);` is
+// still folded without the vptr: see #2437.)
+struct P { virtual ~P() {} int v = 3; };
+struct Q { int v; long w; };
+template<class T> struct Raw { unsigned char b[sizeof(T)]; };
+template<class T> constexpr unsigned long sz() { return sizeof(T); }
+struct A { virtual int f() { return 1; } long a = 0; };
+struct G { int g[sizeof(A)]; };
+template<int N> struct T { static constexpr int n = N; };
+struct B2 : P { int w; };
+struct VB : virtual Q { int z; };
+template<class X> struct Raw2 { alignas(X) unsigned char b[sizeof(X)]; static constexpr unsigned long n = sizeof(X); };
+int arr[sizeof(P)];
+static_assert(sizeof(P) == 2 * sizeof(void*));
+int main() {
+    if (sizeof(P) != 2 * sizeof(void*)) return 50;
+    if (sz<P>() != sizeof(P)) return 51;
+    if (sizeof(Raw<Q>) != sizeof(Q)) return 52;
+    if (sizeof(Raw<P>) != sizeof(P)) return 53;
+    if (sizeof(G) != sizeof(A) * sizeof(int)) return 55;
+    if (T<sizeof(A)>::n != (int)sizeof(A)) return 56;
+    unsigned char loc[sizeof(A)]; if (sizeof(loc) != sizeof(A)) return 57;
+    if (sizeof(Raw<B2>) != sizeof(B2)) return 58;
+    if (sizeof(Raw<VB>) != sizeof(VB)) return 59;
+    if (Raw2<P>::n != sizeof(P) || sizeof(Raw2<P>) != sizeof(P)) return 60;
+    if (sizeof(arr) != sizeof(P) * sizeof(int)) return 61;
+    return 42;
+}

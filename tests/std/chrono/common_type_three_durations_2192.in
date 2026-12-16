@@ -1,0 +1,32 @@
+// #2192: the three-argument `common_type_t<seconds, milliseconds,
+// microseconds>` ([meta.trans.other]/3.4) holds microseconds as a
+// variable, a return type, a parameter type and, through an alias, in a
+// functional cast, like the two-argument and nested two-step forms;
+// `int, long, short` is `long`. (Still wrong, see #2192: its identity
+// under a user trait and its `::period` / `::rep`, the cast spelled
+// `std::common_type_t<s, ms, us>(x)`, `<minutes, seconds, milliseconds>`
+// and the four-argument `<hours, minutes, seconds, milliseconds>`.)
+#include <chrono>
+#include <type_traits>
+using namespace std::chrono;
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+std::common_type_t<seconds, milliseconds, microseconds> ret() { return seconds(1); }
+int take(std::common_type_t<seconds, milliseconds, microseconds> d) { return (int)d.count(); }
+int main() {
+    std::common_type_t<seconds, milliseconds> a = seconds(2);
+    if (a.count() != 2000) return 50;
+    std::common_type_t<std::common_type_t<seconds, milliseconds>, microseconds> b = seconds(2);
+    if (b.count() != 2000000) return 51;
+    std::common_type_t<seconds, milliseconds, microseconds> c = seconds(2);
+    if (c.count() != 2000000) return 52;
+    if (ret().count() != 1000000) return 53;
+    if (take(seconds(1)) != 1000000) return 54;
+    using M = std::common_type_t<seconds, milliseconds, microseconds>;
+    auto d = M(seconds(3));
+    if (d.count() != 3000000) return 55;
+    if (!same<std::common_type_t<int, long, short>, long>::v) return 57;
+    std::common_type_t<std::common_type_t<minutes, seconds>, milliseconds> e = minutes(1);
+    if (e.count() != 60000) return 58;
+    return 42;
+}

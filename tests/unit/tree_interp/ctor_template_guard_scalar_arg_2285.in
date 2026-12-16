@@ -1,0 +1,32 @@
+// #2285 (item 1): the scalar-argument constructor-template path honours
+// a type-constraint, a requires-clause, an `enable_if` non-type template
+// parameter and an `enable_if_t<…>*` default: an `int` takes `R(bool)`,
+// a `double` takes the template — in direct- and copy-init, a by-value
+// argument, a return, an NSDMI, a `new`, a lambda argument and a class
+// template. Item 2 (`co_return local;` moves) is
+// co_return_implicit_move_2091.
+#include <type_traits>
+template<class T> concept Fl = std::is_floating_point_v<T>;
+struct R6 { int k; template<Fl U> R6(const U&):k(50){} R6(bool):k(42){} };
+struct R3 { int k; template<class U, std::enable_if_t<std::is_floating_point_v<U>, bool> = true> R3(const U&):k(50){} R3(bool):k(42){} };
+struct R4 { int k; template<class U> R4(const U&, std::enable_if_t<std::is_floating_point_v<U>>* = nullptr):k(50){} R4(bool):k(42){} };
+struct R7 { int k; template<class U> requires Fl<U> R7(const U&):k(50){} R7(bool):k(42){} };
+template<class X> struct RT { int k; template<Fl U> RT(const U&):k(50){} RT(bool):k(42){} };
+int take(R6 r) { return r.k; }
+R3 ret(int i) { return i; }
+struct H { R7 m = 1; };
+int main(){ int i = 1; double d = 2;
+  R6 a(i); if (a.k != 42) return 51;
+  R3 b(i); if (b.k != 42) return 52;
+  R4 c(i); if (c.k != 42) return 53;
+  R7 e(i); if (e.k != 42) return 54;
+  RT<int> f(i); if (f.k != 42) return 55;
+  if (take(i) != 42) return 56;
+  if (ret(i).k != 42) return 57;
+  H h; if (h.m.k != 42) return 58;
+  R6 g = i; if (g.k != 42) return 59;
+  R6 x(d); if (x.k != 50) return 60;
+  R3 y(d); if (y.k != 50) return 61;
+  R6* p = new R6(i); int pk = p->k; delete p; if (pk != 42) return 62;
+  auto l = [](R3 r) { return r.k; }; if (l(i) != 42) return 63;
+  return 42; }

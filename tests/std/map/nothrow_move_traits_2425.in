@@ -1,0 +1,24 @@
+// #2425: the ordered containers' nothrow-move traits agree with g++ and
+// clang: map / set / multimap / multiset are nothrow move constructible
+// and map / set / multimap nothrow move assignable, and a direct
+// `noexcept(a = std::move(a))` is true for map and set. (Still wrong,
+// see #2425: a direct `noexcept` of their move CONSTRUCTION and of
+// `a.swap(a)` reads false.)
+#include <map>
+#include <set>
+#include <type_traits>
+#include <utility>
+int main() {
+    if (!std::is_nothrow_move_constructible_v<std::map<int, int>>) return 50;
+    if (!std::is_nothrow_move_assignable_v<std::map<int, int>>) return 51;
+    if (!std::is_nothrow_move_constructible_v<std::set<int>>) return 52;
+    if (!std::is_nothrow_move_assignable_v<std::set<int>>) return 53;
+    if (!std::is_nothrow_move_constructible_v<std::multimap<int, int>>) return 54;
+    if (!std::is_nothrow_move_constructible_v<std::multiset<int>>) return 55;
+    if (!std::is_nothrow_move_assignable_v<std::multimap<int, int>>) return 56;
+    std::map<int, int> a;
+    std::set<int> b;
+    if (!noexcept(a = static_cast<std::map<int, int>&&>(a))) return 57;
+    if (!noexcept(b = std::move(b))) return 58;
+    return 42;
+}

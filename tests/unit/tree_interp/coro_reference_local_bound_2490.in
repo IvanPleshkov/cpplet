@@ -1,0 +1,49 @@
+// #2490: a reference LOCAL of a coroutine is bound before its first use
+// — `const int&` to a call's prvalue, `const long&` to a converted int,
+// `S* const&` to `this`, `const int&` to another local, `const B&` to a
+// derived local — and one bound to a local keeps it across a `co_yield`.
+// (Still open, see #2490: a reference bound to a TEMPORARY and used
+// after a suspension point reads a released allocation.)
+#include <coroutine>
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+struct Gen {
+  struct promise_type {
+    int cur = -1;
+    Gen get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+int result = 0;
+int forty() { return 40; }
+Task run(int k) { const int& r = forty(); const long& r2 = k; result = r + (int)r2; co_return; }
+struct S { int v; Task run() { S* const& r = this; result = r->v; co_return; } };
+Task co() { int x = 42; const int& b = x; result = b; co_return; }
+struct B { int b = 5; }; struct D : B { int d = 1; };
+Task co2() { D local; const B& b = local; result = b.b; co_return; }
+Gen g(int k) {
+  int x = 7; const int& b = x;
+  co_yield 1;
+  co_yield b + k;
+}
+int main() {
+  run(2); if (result != 42) return 50;
+  S s{43}; s.run(); if (result != 43) return 51;
+  co(); if (result != 42) return 52;
+  co2(); if (result != 5) return 53;
+  Gen x = g(2); x.next(); int v = x.next(); x.h.destroy(); if (v != 9) return 54;
+  return 42;
+}

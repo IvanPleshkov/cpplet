@@ -1,0 +1,48 @@
+// #2489: a `[this]` lambda (and `[=]`, `[&]`, `[*this]`) built and called
+// inside a member COROUTINE reads and writes the object through the
+// frame's `this`, in a suspend_never task and across `co_yield`
+// suspensions of a generator. (A member coroutine of a class TEMPLATE
+// is refused at compile time: #1419.)
+#include <coroutine>
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+struct Gen {
+  struct promise_type {
+    int cur = -1;
+    Gen get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+int result = 0;
+struct S {
+    int v;
+    Task run() { auto l = [this] { return this->v; }; result = l(); co_return; }
+    Task run2() { auto l = [=] { return v + 1; }; result = l(); co_return; }
+    Task run3() { auto l = [&] { return v + 2; }; result = l(); co_return; }
+    Task run4() { auto l = [this] { v = 7; }; l(); result = v; co_return; }
+    Gen gen() { auto l = [this] { return v; }; co_yield l(); co_yield l() + 1; }
+    Task run5() { auto l = [*this] { return v + 3; }; result = l(); co_return; }
+};
+int main() {
+  S s{42};
+  s.run(); if (result != 42) return 50;
+  s.run2(); if (result != 43) return 51;
+  s.run3(); if (result != 44) return 52;
+  Gen g = s.gen(); if (g.next() != 42) return 53; if (g.next() != 43) return 54; g.h.destroy();
+  s.run5(); if (result != 45) return 55;
+  s.run4(); if (result != 7 || s.v != 7) return 57;
+  return 42;
+}

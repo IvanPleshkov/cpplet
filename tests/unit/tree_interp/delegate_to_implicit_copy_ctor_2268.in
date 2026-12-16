@@ -1,0 +1,35 @@
+// #2268 (item 1): a constructor delegating to the IMPLICITLY declared
+// copy constructor runs it ([class.base.init]/6), from a named object
+// and from a temporary, in a class and a class template, and with a
+// class-type member; item 3 (a delegating ctor run for a base
+// subobject leaves the virtual base alone) is pinned by
+// t7d3_delegating_ctor_virtual_base. (Still open, see #2268: delegation
+// to an explicitly DEFAULTED copy or move constructor, and delegation
+// when a base has the class's own leaf name.)
+struct D {
+    int v, tag;
+    D(int a, int t) : v(a), tag(t) {}
+    D(const D& o, int e) : D(o) { tag += e; }
+};
+struct W { int v; W(int x) : v(x) {} W(const char*) : W(W(3)) {} };
+template<class T> struct TD {
+    T v; int tag;
+    TD(T a, int t) : v(a), tag(t) {}
+    TD(const TD& o, int e) : TD(o) { tag += e; }
+};
+struct M { int m; };
+struct H { M m; int k; H(int a) : m{a}, k(1) {} H(const H& o, int e) : H(o) { k += e; } };
+int main() {
+    D d(2, 77);
+    D c(d, 3);
+    if (c.v != 2 || c.tag != 80) return 50;
+    W w("x");
+    if (w.v != 3) return 51;
+    TD<long> t(4L, 10);
+    TD<long> u(t, 5);
+    if (u.v != 4 || u.tag != 15) return 52;
+    H h(9);
+    H g(h, 2);
+    if (g.m.m != 9 || g.k != 3) return 53;
+    return 42;
+}

@@ -1,0 +1,27 @@
+// #2592: a braced ARGUMENT whose constructor pair `O(const Str&)` /
+// `O(Str&&)` shares one user-defined conversion is ranked by the second
+// standard conversion ([over.ics.rank]/3.3): `O(Str&&)` is chosen for
+// `{"abc"}` passed to a free, member, template or lambda by-value
+// parameter, returned, as a default argument, an NSDMI, copy- and
+// direct-list-init and a `new`.
+struct Str { const char* p; Str(const char* s) : p(s) {} };
+struct O { int k; O(const Str&) : k(1) {} O(Str&&) : k(2) {} };
+int take(O o) { return o.k; }
+struct M { int f(O o) { return o.k; } };
+template<class X> int tt(O o, X) { return o.k; }
+O ret() { return {"abc"}; }
+int dflt(O o = {"q"}) { return o.k; }
+struct H { O m = {"z"}; };
+int main() {
+    if (take({"abc"}) != 2) return 50;
+    M m; if (m.f({"abc"}) != 2) return 51;
+    if (tt({"abc"}, 0) != 2) return 52;
+    if (ret().k != 2) return 53;
+    if (dflt() != 2) return 54;
+    H h; if (h.m.k != 2) return 55;
+    O o = {"x"}; if (o.k != 2) return 56;
+    O o2{"x"}; if (o2.k != 2) return 57;
+    auto l = [](O o) { return o.k; }; if (l({"abc"}) != 2) return 58;
+    O* p = new O{"y"}; int pk = p->k; delete p; if (pk != 2) return 59;
+    return 42;
+}

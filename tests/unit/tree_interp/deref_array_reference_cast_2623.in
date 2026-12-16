@@ -1,0 +1,25 @@
+// #2623: unary `*` of a reference cast of an ARRAY decays the array
+// first ([conv.array]) and yields its first element — `static_cast` to
+// `S(&)[2]`, `S(&&)[2]` and `const S(&)[2]`, of a global, a local, a
+// reference parameter and in a function template, read and written;
+// an `int(&)[2]` cast likewise. (Still open, see #2623: the C-style
+// cast `(*(S(&)[2])arr).m`. `static_cast<S(&)[2]>(arr)->m` is #2565.)
+struct S { int m = 4; };
+S arr[2];
+S (&get())[2] { return arr; }
+template<class T> int tf(T& a) { return (*static_cast<S(&)[2]>(a)).m; }
+int byref(S (&r)[2]) { return (*r).m + (*static_cast<S(&)[2]>(r)).m; }
+int main() {
+  if ((*arr).m != 4) return 60;
+  if ((*static_cast<S(&)[2]>(arr)).m != 4) return 50;
+  if ((*static_cast<S(&&)[2]>(arr)).m != 4) return 51;
+  if ((*get()).m != 4) return 61;
+  if (get()[1].m != 4) return 62;
+  if (tf(arr) != 4) return 52;
+  if (byref(arr) != 8) return 53;
+  S loc[2]; loc[0].m = 9; if ((*static_cast<S(&)[2]>(loc)).m != 9) return 54;
+  int ia[2] = {7, 8}; if (*static_cast<int(&)[2]>(ia) != 7) return 55;
+  if ((*static_cast<const S(&)[2]>(arr)).m != 4) return 56;
+  (*static_cast<S(&)[2]>(arr)).m = 5; if (arr[0].m != 5) return 57;
+  return 42;
+}

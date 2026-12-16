@@ -1,0 +1,19 @@
+// #2533: a static_assert condition of class type is contextually
+// converted to bool through a constexpr `operator bool` (implicit or
+// explicit) at namespace, class, block and template-instance scope, and
+// `if constexpr (S{})` takes it too. (The noexcept-specifier half,
+// `void f() noexcept(S{})`, still reads potentially-throwing: see #2533.)
+struct S { constexpr operator bool() const { return true; } };
+struct F { constexpr explicit operator bool() const { return false; } };
+static_assert(S{});
+static_assert(!F{});
+struct C { static_assert(S{}); };
+template<class T> struct TT { static_assert(T{}); static constexpr int v = 1; };
+int main() {
+    static_assert(S{});
+    static_assert(!F{});
+    if constexpr (S{}) {} else return 50;
+    if constexpr (F{}) return 51;
+    if (TT<S>::v != 1) return 52;
+    return 42;
+}

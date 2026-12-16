@@ -1,0 +1,40 @@
+// #2519: pointer-to-member access on frame-spilled locals of a
+// coroutine is lowered in the resume function: `&(s.*pm)`, `&(ps->*pm)`,
+// a call through a pointer to member function, and a store `s.*pm = 9`,
+// each read back across `co_yield` suspensions.
+#include <coroutine>
+struct S { int m = 5; int n = 6; int get() const { return m + 1; } };
+struct Gen {
+    struct promise_type {
+        int* cur = nullptr;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int* p) { cur = p; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+Gen g() {
+    int S::* pm = &S::m;
+    S s;
+    co_yield &(s.*pm);
+    S* ps = &s;
+    pm = &S::n;
+    co_yield &(ps->*pm);
+    int (S::*mf)() const = &S::get;
+    static int r; r = (s.*mf)();
+    co_yield &r;
+    s.*pm = 9;
+    co_yield &s.n;
+}
+int main() {
+    Gen gen = g();
+    gen.h.resume(); if (*gen.h.promise().cur != 5) return 50;
+    gen.h.resume(); if (*gen.h.promise().cur != 6) return 51;
+    gen.h.resume(); if (*gen.h.promise().cur != 6) return 52;
+    gen.h.resume(); if (*gen.h.promise().cur != 9) return 53;
+    return 42;
+}

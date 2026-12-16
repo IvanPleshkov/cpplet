@@ -1,0 +1,39 @@
+// #2431: a DECLARED aggregate built from a brace list runs each default
+// member initializer the list leaves out exactly ONCE, and builds a
+// class-type member with a constructor from its initializer: `A a{1};`,
+// `A a = {1};`, `A a(1);`, a namespace-scope, a static and an NSDMI
+// aggregate, `new A{1}`, and an element that needs destruction ahead of
+// the initializer. (Still open, see #2431: a declared ARRAY of
+// aggregates, `A arr[2] = {{1}, {2}};`, a copied subobject (#2459), and
+// class elements the list does not reach in `A a{{C(5)}};` with
+// `C cs[3]` and a user `~C`.)
+int calls = 0;
+int f() { ++calls; return 3; }
+struct A { int x; int y = f(); };
+A g{1};
+struct H { A m{2}; };
+struct T { T* self; int v; explicit T(int x) : self(this), v(x) {} T(const T& o) : self(this), v(o.v) {} ~T() {} };
+T mk(int k) { return T(k); }
+struct W { int x; T t = mk(5); };
+struct D { int v; ~D() {} };
+struct AD { D d; int y = f(); };
+int main() {
+    if (calls != 1) return 50;
+    A a{1};
+    if (a.y != 3 || calls != 2) return 51;
+    A b = {1};
+    A c(1);
+    if (calls != 4) return 52;
+    H h;
+    if (h.m.y != 3 || calls != 5) return 53;
+    static A s{5};
+    if (calls != 6) return 54;
+    A* p = new A{1};
+    delete p;
+    if (calls != 7) return 55;
+    W w{1};
+    if (w.t.self != &w.t || w.t.v != 5) return 56;
+    AD ad{{1}};
+    if (ad.y != 3 || calls != 8) return 57;
+    return 42;
+}

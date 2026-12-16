@@ -1,0 +1,6 @@
+// #2525: a requirement `!t` is satisfied by a GLOBAL `operator!` template
+// found by ordinary unqualified lookup, and the expression calls it.
+struct S {};
+template <class T> int operator!(T) { return 7; }
+template <class T> concept Not = requires(T t) { !t; };
+int main() { if (!Not<S>) return 50; S s; if (!s != 7) return 51; return 42; }
