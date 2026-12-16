@@ -1,0 +1,43 @@
+// d15 (follow-up of #3165, 932b6395): an explicit specialisation of a
+// member template of a class template, every template argument deduced
+// from the declarator ([temp.expl.spec]/11, [temp.deduct.decl]):
+// `template<> template<> int C<int>::m(char)` is `C<int>::m<char>`.
+template<class T> struct C {
+  template<class U> int m(U) { return 1; }
+  template<class U> static int s(U) { return 2; }
+  template<class U> int p(U) { return 3; }
+  template<class U> int p(U*) { return 4; }
+  struct In { template<class U> int f(U) { return 5; } };
+};
+template<> template<> int C<int>::m(char) { return 11; }
+template<> template<> int C<int>::s(double) { return 12; }
+template<> template<> int C<int>::p(int*) { return 14; }   // specialises p(U*)
+template<> template<> int C<long>::m(int) { return 21; }
+template<> template<> int C<int>::In::f(short) { return 15; }
+namespace n {
+  template<class T> struct D { template<class U> int g(U, T) { return 6; } };
+}
+template<> template<> int n::D<char>::g(int, char) { return 16; }
+int main() {
+  C<int> c;
+  if (c.m('x') != 11) return 50;
+  if (c.m(1) != 1) return 51;
+  C<long> d;
+  if (d.m('x') != 1) return 52;
+  if (d.m(1) != 21) return 53;
+  if (C<int>::s(1.0) != 12) return 54;
+  if (C<int>::s(1) != 2) return 55;
+  int i = 0;
+  if (c.p(&i) != 14) return 56;
+  if (c.p(i) != 3) return 57;
+  long l = 0;
+  if (c.p(&l) != 4) return 58;
+  if (c.m<char>('y') != 11) return 59;                      // explicit arguments
+  C<int>::In in;
+  if (in.f(short(1)) != 15) return 60;
+  if (in.f(1) != 5) return 61;
+  n::D<char> nd;
+  if (nd.g(1, 'a') != 16) return 62;
+  if (nd.g(1L, 'a') != 6) return 63;
+  return 42;
+}

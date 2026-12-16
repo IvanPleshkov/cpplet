@@ -889,6 +889,13 @@ Node* specialization_func_def(Node& wrapped) {
 // `template <> int Q::f(char)`), the name slot is the bare
 // `QualifiedName(Q…, f)`; `member_template_spec_position` then decides
 // whether `f` names a member template at all.
+// The `QualifiedName(Q…, f)` of that name slot: the slot itself when
+// the arguments are deduced, else the template-id's head.
+const Node& member_template_spec_qualified_name(const Node& fn) {
+    const Node& tid = *fn.children[1];
+    return tid.kind == NodeKind::QualifiedName ? tid : *tid.children[0];
+}
+
 bool member_template_spec_name(const Node& fn, const Node*& member,
                                std::vector<QualComp>& comps) {
     const Node& tid = *fn.children[1];
@@ -899,7 +906,7 @@ bool member_template_spec_name(const Node& fn, const Node*& member,
             || tid.children[1]->kind != NodeKind::TemplateArgList)) {
         return false;
     }
-    const Node& qn = deduced ? tid : *tid.children[0];
+    const Node& qn = member_template_spec_qualified_name(fn);
     if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
         return false;
     }
@@ -1689,8 +1696,11 @@ bool member_specialization_of(const Node& d, MemberSpecialization& out) {
             // #2990 — a member template of a class NESTED in the
             // instance (`W<int>::In::f<int>`): plain class names between
             // the template-id and the member, walked down by
-            // `splice_member_specialization`.
-            const Node& qn = *fn->children[1]->children[0];
+            // `splice_member_specialization`. With every argument
+            // deduced (`template <> template <> int W<int>::f(char)`,
+            // [temp.expl.spec]/11) the name slot is the bare qualified
+            // name itself (#3165's form, under a template-id qualifier).
+            const Node& qn = member_template_spec_qualified_name(*fn);
             bool plain_nested = qn.children.size() >= 2
                 && qn.children[0]->kind == NodeKind::TemplateId;
             for (std::size_t k = 1; plain_nested && k + 1 < qn.children.size();
@@ -1883,7 +1893,7 @@ Node* splice_member_specialization(Node& class_decl, const Node& def) {
         // #2990 — `W<int>::In::f<int>`: down through the instance's
         // nested classes (`member_specialization_of` let only plain
         // names through between the template-id and the member).
-        const Node& qn = *fn->children[1]->children[0];
+        const Node& qn = member_template_spec_qualified_name(*fn);
         for (std::size_t k = 1; k + 1 < qn.children.size(); ++k) {
             Node* next = nullptr;
             for (auto& m : tbody->children) {
