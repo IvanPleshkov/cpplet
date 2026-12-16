@@ -1,0 +1,51 @@
+// d15: an array bound is a converted constant expression and part of the
+// type ([dcl.array]/1), so `int[1 + 1]`, `int[one + 1]`, `int[2u]` and
+// `int[sizeof(S)]` ARE `int[2]` / `int[8]` wherever two types are
+// compared: a specialisation match, `__is_same`, a `T[N]` partial
+// specialisation, `extent`, `decltype` of a declared array.
+#include <type_traits>
+struct S { int a, b; };
+constexpr int one = 1;
+enum E { e0, e1, e2 };
+template<class T> struct X { static constexpr int v = 0; int w = 0; };
+template<> struct X<int[2]> { static constexpr int v = 1; int w = 1; };
+template<class T, int N> struct X<T[N]> { static constexpr int v = 10 + N; int w = 10 + N; };
+template<class T> struct Z { static constexpr int v = 0; };
+template<class T> struct Z<T[1 + 1]> { static constexpr int v = 2; };   // non-dependent bound in a pattern
+template<class T, class U> constexpr bool same = false;
+template<class T> constexpr bool same<T, T> = true;
+using A3 = long[1 + 2];
+template<int N> bool inst() { return std::is_same_v<int[N + 1], int[3]>; }
+template<class T> int tsz() { return X<char[sizeof(T) * 2]>::v; }
+int main() {
+  if (X<int[1 + 1]>::v != 1) return 50;
+  if (X<int[one + 1]>::v != 1) return 51;
+  if (X<int[2u]>::v != 1) return 52;
+  if (X<long[1 + 2]>::v != 13) return 53;
+  if (X<A3>::v != 13) return 54;
+  if (!__is_same(int[1 + 1], int[2])) return 55;
+  if (!__is_same(int[one + 1], int[2])) return 56;
+  if (!std::is_same_v<int[1 + 1], int[2]>) return 57;
+  if (!same<int[1 + 1], int[2]>) return 58;
+  if (std::extent_v<int[2 + 3]> != 5) return 59;
+  if (std::extent_v<int[3][2 * 2], 1> != 4) return 60;
+  X<int[1 + 1]> x1;
+  if (x1.w != 1) return 61;
+  X<int[one + 1]> x2;
+  if (x2.w != 1) return 62;
+  X<long[1 + 2]> x3;
+  if (x3.w != 13) return 63;
+  if (Z<int[2]>::v != 2) return 64;
+  if (Z<int[3]>::v != 0) return 65;
+  if (X<char[sizeof(S)]>::v != 10 + int(sizeof(S))) return 66;
+  if (X<int[e2]>::v != 1) return 67;          // the enumerator's value
+  if (X<int[e1 + e2]>::v != 13) return 74;
+  int a[2 + 3];
+  if (!std::is_same_v<decltype(a), int[5]>) return 68;
+  if (sizeof(a) != 5 * sizeof(int)) return 69;
+  if (!inst<2>()) return 70;
+  if (inst<3>()) return 71;
+  if (tsz<short>() != 14) return 72;
+  if (!std::is_same_v<int[2][1 + 2], int[2][3]>) return 73;
+  return 42;
+}

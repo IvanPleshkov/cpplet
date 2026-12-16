@@ -74,9 +74,7 @@
     (VarDecl
       (ArrayType
         (BuiltinType char)
-        (BinaryOp +
-          (IntegerLit 3)
-          (IntegerLit 1)))
+        (IntegerLit 4))
       (NameRef d))
     (FuncDef const
       (BuiltinType unsigned long int)

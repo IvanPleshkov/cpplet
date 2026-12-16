@@ -325,6 +325,11 @@ NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st);
 // (`array<int, Big<char> + 4>`) was folded, so they matched the bound
 // as written and took the primary. Idempotent; the later pass folds
 // what instantiation creates.
+// The same walk reduces EVERY non-dependent array bound it can evaluate
+// to its value, a bare IntegerLit (`int[1 + 1]`, `int[one + 1]`,
+// `int[e2]`, `int[sizeof(S)]`, `int[2u]` are `int[2]` …, [dcl.array]/1),
+// so a type compared by its spelling is compared by its value; a
+// dependent bound (`T[N + 1]` in a pattern) stays as written.
 void fold_concept_id_args(Node& root, SymbolTable& st);
 
 // Diagnose proven volatile reads in concrete value template arguments before

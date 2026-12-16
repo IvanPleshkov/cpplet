@@ -3901,21 +3901,38 @@ bool fold_concept_ids_in_bound(NodePtr& slot, SymbolTable& st) {
     return folded;
 }
 
-// d15 — a bound whose concept-ids were folded is then reduced to its
-// VALUE, a bare literal: the bound of a type-id is part of the type
-// ([dcl.array]/1), and every reader that compares two types (the
-// specialisation matcher, `__is_same`, the partial-spec deducer) reads
-// a bound by its spelling, so `int[Yes<int> + 1]` kept as `int[true +
-// 1]` was still not `int[2]`. A bound the folder cannot evaluate keeps
-// the `true + 1` form, which both value folders read (#3154).
-void reduce_folded_bound_to_value(NodePtr& bound, SymbolTable& st) {
-    NodePtr v = try_fold_constant(*bound, st.target_info());
-    if (!v) return;
+// d15 — an array bound is reduced to its VALUE, a bare literal: the
+// bound is a converted constant expression of type size_t and part of
+// the type ([dcl.array]/1), so `int[1 + 1]`, `int[one + 1]`,
+// `int[Yes<int> + 1]` and `int[2u]` all ARE `int[2]`. Every reader that
+// compares two types (the specialisation matcher, `__is_same`, the
+// partial-spec deducer in strict mode, the structural identity) reads a
+// bound by its spelling, so they took the primary for any bound not
+// written as a bare literal. A dependent bound (`T[N + 1]` in a
+// pattern) and one the folder cannot evaluate (`int a[n]` over a
+// runtime `n`) stay as written; a concept-id the verdict could not
+// decide keeps the `true + 1` form both value folders read (#3154).
+// `sizeof` / `alignof` of a class is asked of the record engine, as
+// `fold_template_arg_constants` does for a non-type argument.
+void reduce_bound_to_value(NodePtr& bound, SymbolTable& st) {
+    if (bound->kind == NodeKind::IntegerLit && bound->type_modifiers == 0) {
+        return;
+    }
+    if (bound->is_dependent || tree_has_dependent_name_ref(*bound)) return;
+    const SizeofQuery q = [&st](const Node& query) {
+        return ast_sizeof_query(query, st, nullptr);
+    };
+    EvalCtx ctx(st.target_info());
+    ctx.sizeof_query = &q;
+    // The bound's VALUE, an enumerator's included (`int[e2]` is
+    // `int[2]`): it is a size, never an argument keyed by its spelling.
+    ctx.leg = EnumLeg::Any;
+    const FoldedValue v = eval(*bound, 0, ctx);
     long long value = 0;
-    if (v->kind == NodeKind::BoolLit) {   // `int[Yes<int>]`
-        value = v->keyword_id == KeywordId::True ? 1 : 0;
-    } else if (v->kind == NodeKind::IntegerLit && v->int_value >= 0) {
-        value = v->int_value;
+    if (v.kind == FoldedValue::Bool) {   // `int[Yes<int>]`
+        value = v.bool_val ? 1 : 0;
+    } else if (v.kind == FoldedValue::Int && v.int_val >= 0) {
+        value = v.int_val;
     } else {
         return;
     }
@@ -3938,9 +3955,9 @@ bool is_operator_expression(const Node& n) {
 
 bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
     if (n.kind == NodeKind::ArrayType && n.children.size() >= 2
-        && n.children[1]
-        && fold_concept_ids_in_bound(n.children[1], st)) {
-        reduce_folded_bound_to_value(n.children[1], st);
+        && n.children[1]) {
+        fold_concept_ids_in_bound(n.children[1], st);
+        reduce_bound_to_value(n.children[1], st);
     }
     bool list_changed = false;
     for (auto& c : n.children) {
