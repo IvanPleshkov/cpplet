@@ -6212,7 +6212,16 @@ private:
         const bool bclass = !scalar && byte_repr(pe);
         const std::uint64_t al =
             static_cast<std::uint64_t>(type_byte_align(module_->target, pe));
-        for (std::int64_t j = 0; j < cnt; ++j) {
+        // #2439 — [dcl.init.aggr]/7 + [expr.new]/24: a braced
+        // `new T[n]{a, b}` initializes its elements in subscript order, the
+        // ones the list leaves out (copy-initialized from `{}`) AFTER the
+        // braced ones. Those are the block's stores, so the tail [skip, n)
+        // of a class array is handed to the block's guard, which builds it
+        // after the last store (`KNewInitProgress`, `build_new_init_tail`).
+        const bool defer = bclass && skip < cnt && nn.new_array_init_count > 0
+                           && defer_new_init_tail(nn, gptr_val(nn.type, g), cnt, true);
+        const std::int64_t built = defer ? skip : cnt;
+        for (std::int64_t j = 0; j < built; ++j) {
             GuestAddr e = g;
             e.addr += static_cast<std::uint64_t>(j * es);
             if (bclass) {
@@ -6227,6 +6236,10 @@ private:
                 else gmem().check_access(e, static_cast<std::uint64_t>(es), al, fail);
             }
         }
+        if (defer) {
+            reg_ = gptr_val(nn.type, g);
+            return;
+        }
         if (!scalar && nn.callee && nn.callee->body && cnt > skip) {
             Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = &nn;
             k.held = gptr_val(nn.type, g);
@@ -6238,6 +6251,71 @@ private:
             return;
         }
         reg_ = gptr_val(nn.type, g);
+    }
+    // #2439 — the guard of the braced block whose allocation `nn` is
+    // running now (the innermost: a recursive activation of the same block
+    // sits above an outer one) takes the elements [skip, cnt) of the array
+    // at `p`, to build after the stores; false (build them now) for a bare
+    // allocation, which has no guard. `storage`:
+    // the elements' bytes are still to be default-initialised
+    // (`build_array_in_storage`) rather than already allocated as such
+    // (`alloc_bytes`, which leaves only their default member initializers).
+    bool defer_new_init_tail(const IrNode& nn, const Value& p, std::int64_t cnt,
+                             bool storage) {
+        for (std::size_t i = ctrl_.size(); i > 0; --i) {
+            Ctrl& c = ctrl_[i - 1];
+            if (c.tag != Ctrl::KNewInitGuard || !c.node
+                || new_init_allocation(*c.node) != &nn)
+                continue;
+            c.aux = &nn;
+            c.held = p;
+            Value n; n.payload = Wide::from_i64(cnt);
+            Value m; m.payload = Wide::from_i64(storage ? 1 : 0);
+            c.args.clear();
+            c.args.push_back(std::move(n));
+            c.args.push_back(std::move(m));
+            return true;
+        }
+        return false;
+    }
+    // #2439 — the braced stores of the guard at `gi` are done: build the
+    // elements the list left out, in subscript order, exactly as the
+    // allocation would have (`build_array_in_storage`). The storage stays
+    // the guard's: an element constructor that throws destroys the tail
+    // elements built (`KNewArrayCtor`'s unwind, which owns nothing), then
+    // the guard the braced ones and the storage (`unwind_new_init`).
+    void build_new_init_tail(std::size_t gi) {
+        const IrNode& nn = *ctrl_[gi].aux;
+        const GuestAddr g = ir::get<GuestAddr>(ctrl_[gi].held.payload);
+        const std::int64_t cnt = static_cast<std::int64_t>(to_wide(ctrl_[gi].args[0]).lo);
+        std::int64_t skip = static_cast<std::int64_t>(nn.new_array_init_count);
+        if (skip > cnt) skip = cnt;
+        const FailFn& fail = boom_fail();
+        TypePtr pe = nn.type->pointee;
+        const std::int64_t es = type_byte_size(module_->target, pe);
+        const std::uint64_t al =
+            static_cast<std::uint64_t>(type_byte_align(module_->target, pe));
+        const bool storage = to_wide(ctrl_[gi].args[1]).lo != 0;
+        const NsdmiMode mode = (nn.callee && nn.callee->body) ? NsdmiMode::CtorOwned
+                                                              : NsdmiMode::Eager;
+        for (std::int64_t j = skip; j < cnt; ++j) {
+            GuestAddr e = g;
+            e.addr += static_cast<std::uint64_t>(j * es);
+            if (storage) {
+                gmem().check_access(e, static_cast<std::uint64_t>(es), al, fail);
+                default_init_bytes(e, pe, mode, nn.bool_value);
+            } else {
+                init_bytes_nsdmi(e, pe, mode);
+            }
+        }
+        if (nn.callee && nn.callee->body && cnt > skip) {
+            Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = &nn;
+            k.held = gptr_val(nn.type, g);
+            k.idx = static_cast<std::size_t>(skip);
+            k.base_idx = static_cast<std::size_t>(cnt);
+            k.flag = false;   // the guard owns the storage
+            push(std::move(k));
+        }
     }
     // A braced `new T[n]{…}` (`IrNode::new_array_init_block`) left by an
     // exception after `done` of its statements (the first: the allocation,
@@ -6333,7 +6411,8 @@ private:
         }
     }
     void unwind_new_init(const IrNode& blk, std::size_t done,
-                         std::optional<std::uint64_t> placement_count) {
+                         std::optional<std::uint64_t> placement_count,
+                         bool tail_deferred) {
         Place bp;
         if (!var_bytes(blk.var_ref, bp) || bp.bit_width) return;
         const Value pv = gmem().load(blk.var_ref->type, bp.gaddr(), boom_fail());
@@ -6381,8 +6460,11 @@ private:
                 destroy_bytes(e, pe);
             }
             // The uncovered tail was default-initialized by the allocation
-            // (completed before the first store began).
-            for (std::uint64_t i = n; i > covered; --i) {
+            // (completed before the first store began) — unless it is
+            // built after the stores (#2439): then a throw out of a store
+            // finds it unbuilt, and one out of its own construction
+            // destroyed the tail elements already (`KNewArrayCtor`).
+            for (std::uint64_t i = tail_deferred ? covered : n; i > covered; --i) {
                 GuestAddr e = g;
                 e.addr += (i - 1) * es;
                 destroy_bytes(e, pe);
@@ -7525,6 +7607,11 @@ private:
                             // to its stores.
                             if (pe->kind == TypeKind::Struct
                                 || pe->kind == TypeKind::Array) {
+                                // #2439 — the tail comes after the braced
+                                // stores (`defer_new_init_tail`).
+                                if (skip < cnt && nn.new_array_init_count > 0
+                                    && defer_new_init_tail(nn, reg_, cnt, false))
+                                    break;
                                 const GuestAddr g = ir::get<GuestAddr>(reg_.payload);
                                 const std::int64_t es = type_byte_size(module_->target, pe);
                                 const bool ctor = nn.callee && nn.callee->body;
@@ -7650,6 +7737,13 @@ private:
                     if (c.base_idx < ctrl_.size()
                         && ctrl_[c.base_idx].tag == Ctrl::KNewInitGuard) {
                         ctrl_[c.base_idx].idx = c.idx;
+                        // #2439 — the last braced store is done: the
+                        // elements the list left out come next.
+                        if (ctrl_[c.base_idx].aux && ctrl_[c.base_idx].node
+                            && c.idx + 1 == ctrl_[c.base_idx].node->children.size()) {
+                            build_new_init_tail(c.base_idx);
+                            break;
+                        }
                         // #2512 — the allocation (the first statement) yielded
                         // null: a `noexcept` class `operator new[]` failed
                         // ([expr.new]/20), so the covered elements' stores —
@@ -8704,7 +8798,8 @@ private:
         }
         if (c.tag == Ctrl::KNewInitGuard && c.idx > 0 && c.node && c.node->var_ref)
             unwind_new_init(*c.node, c.idx, c.flag ? std::optional<std::uint64_t>(c.base_idx)
-                                                    : std::nullopt);
+                                                    : std::nullopt,
+                            c.aux != nullptr);
         if (c.tag == Ctrl::KConstructArg && c.node && !c.node->callee
             && uw_.kind == Unwind::Throw && !c.args.empty())
             unwind_aggregate_elements(*c.node, c.args);

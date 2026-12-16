@@ -1,0 +1,74 @@
+// #2439 — [dcl.init.aggr]/7, [expr.new]/24: a braced `new T[n]{…}`
+// initializes its elements in subscript order — the braced ones, then
+// the ones the list leaves out — and an exception destroys the elements
+// built, last first, before the storage is freed.
+#include <new>
+using std::size_t;
+int log_[64]; int n = 0;
+static void put(int x) { if (n < 64) log_[n++] = x; }
+static int reset() { n = 0; return 0; }
+int made = 0, bomb = -1;
+struct T {
+    int id;
+    T() : id(made++) { if (id == bomb) throw 1; put(id); }
+    T(int x) : id(x) { ++made; if (x == bomb) throw 2; put(id); }
+    ~T() { put(-1 - id); }
+};
+int seq = 0;
+struct S { int a = seq++; int b; };
+struct C {
+    int id;
+    C() : id(made++) { put(id); }
+    C(int x) : id(x) { ++made; put(id); }
+    ~C() { put(-1 - id); }
+    static void* operator new[](size_t s) { put(1000); return ::operator new[](s); }
+    static void operator delete[](void* p) { put(2000); ::operator delete[](p); }
+};
+static bool is(const int* w, int k) {
+    if (n != k) return false;
+    for (int i = 0; i < k; ++i) if (log_[i] != w[i]) return false;
+    return true;
+}
+int main(int argc, char**) {
+    made = 0;
+    T* p = new T[4]{T(0), T(1)};        // the default ctor runs third and fourth
+    { const int w[] = {0, 1, 2, 3}; if (!is(w, 4)) return 50; }
+    reset();
+    delete[] p;
+    { const int w[] = {-4, -3, -2, -1}; if (!is(w, 4)) return 51; }
+    reset();
+    // A braced element throws: the tail was never built.
+    made = 10; bomb = 21;
+    try { T* q = new T[4]{T(20), T(21), T(22)}; delete[] q; return 52; } catch (int e) { if (e != 2) return 53; }
+    { const int w[] = {20, -21}; if (!is(w, 2)) return 54; }
+    reset();
+    // The tail's second default ctor throws: the tail's first, then the
+    // braced elements, last first.
+    made = 30; bomb = 33;
+    try { T* q = new T[5]{T(7), T(8)}; delete[] q; return 55; } catch (int e) { if (e != 1) return 56; }
+    { const int w[] = {7, 8, 32, -33, -9, -8}; if (!is(w, 6)) return 57; }
+    reset(); bomb = -1;
+    // A runtime count.
+    made = 40;
+    int cnt = argc + 2;
+    T* r = new T[cnt]{T(5)};
+    { const int w[] = {5, 41, 42}; if (!is(w, 3)) return 58; }
+    reset();
+    delete[] r;
+    { const int w[] = {-43, -42, -6}; if (!is(w, 3)) return 59; }
+    reset();
+    // Default member initializers of the omitted elements run after the
+    // braced element's.
+    seq = 0;
+    S* s = new S[3]{S{seq++, 9}};
+    if (s[0].a != 0 || s[1].a != 1 || s[2].a != 2) return 60;
+    delete[] s;
+    // A class `operator new[]`: allocation, then the elements in order.
+    made = 50;
+    C* c = new C[3]{C(4)};
+    { const int w[] = {1000, 4, 51, 52}; if (!is(w, 4)) return 61; }
+    reset();
+    delete[] c;
+    { const int w[] = {-53, -52, -5, 2000}; if (!is(w, 4)) return 62; }
+    return 42;
+}
