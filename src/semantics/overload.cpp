@@ -25652,10 +25652,26 @@ bool user_conversion_exists(const Node& from_type,
                             mapping[name] = storage.back().get();
                         }
                         specialization += '|';
-                        if (!mapping[name] || (!canonical::spell_nttp_argument(*mapping[name], *parameter,
-                                specialization, st.target_info())
-                            && !canonical::spell(*mapping[name], canonical::registry_key(st.target_info()),
-                                specialization, canonical::Pos::Arg))) { complete = false; break; }
+                        // #3143 r2 — `T V`: what `T` is bound to.
+                        const std::size_t tj = canonical::nttp_param_type_index(
+                            parameter.get(), &parameters);
+                        const Node* type_binding = nullptr;
+                        if (tj != SIZE_MAX) {
+                            auto bit = mapping.find(ast_helpers::template_param_name(
+                                *parameters.children[tj]));
+                            if (bit != mapping.end()) type_binding = bit->second;
+                        }
+                        NodePtr reduced_binding;
+                        type_binding = reduced_type_binding(type_binding, st, reduced_binding);
+                        if (!mapping[name]) { complete = false; break; }
+                        if (!canonical::spell_nttp_argument(*mapping[name], *parameter,
+                                specialization, st.target_info(), type_binding)) {
+                            const std::size_t pre = specialization.size();
+                            if (!canonical::spell(*mapping[name], canonical::registry_key(st.target_info()),
+                                    specialization, canonical::Pos::Arg)) { complete = false; break; }
+                            canonical::respell_enumerator_by_value(specialization, pre,
+                                parameter.get(), type_binding, st.target_info());
+                        }
                     }
                     if (!complete || request_key_is_dependent(mapping, packs)) continue;
                     if (d->associated_constraints() && !evaluate_associated_constraints(d->associated_constraints(), mapping, packs, st, d->owning_scope).satisfied)

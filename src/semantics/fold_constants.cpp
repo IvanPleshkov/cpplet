@@ -804,6 +804,34 @@ const Declaration* plain_class_member(const Declaration* cls,
     if (!hit || hit->size() != 1 || !hit->front()) return nullptr;
     return hit->front();
 }
+// #3143 r3 — and the ENUMERATOR a name reaches through an enumeration
+// or through any alias of one: `E::c` with `using E = typename
+// X::type;` in the instance `G<H>` (its `c` never looked up, `E`
+// pinned to the instance's alias of `H::type`), `EA::c` with `using EA
+// = E;`. The enumeration is the one `enumeration_type_decl_named`
+// peels the alias to — the same chain the key's own speller follows —
+// and, as above, not one declared in a template's pattern.
+const Declaration* plain_enumerator_member(const Declaration* cur,
+                                           std::string_view name) {
+    if (!cur || cur->kind != DeclKind::Type || !cur->ast_node) {
+        return nullptr;
+    }
+    const Declaration* e = nullptr;
+    if (cur->ast_node->kind == NodeKind::EnumDecl) {
+        e = cur;
+    } else if (const Node* tgt = ast_helpers::alias_target_of(*cur->ast_node)) {
+        e = enumeration_type_decl_named(*tgt);
+    }
+    if (!e || !e->introduced_scope || !enumeration_value_keyable(*e)) {
+        return nullptr;
+    }
+    const auto* hit = e->introduced_scope->find_direct(name);
+    if (!hit || hit->size() != 1 || !hit->front()
+        || hit->front()->kind != DeclKind::Enumerator) {
+        return nullptr;
+    }
+    return hit->front();
+}
 const Declaration* constant_name_decl(const Node& name) {
     const Declaration* d = name.resolved_decl;
     if (d || name.children.empty() || !name.children.back()) return d;
@@ -834,7 +862,8 @@ const Declaration* constant_name_decl(const Node& name) {
     }
     const Declaration* cur = head->resolved_decl;
     for (std::size_t k = j + 1; cur && k < name.children.size(); ++k) {
-        cur = plain_class_member(cur, name.children[k]->text);
+        const Declaration* m = plain_class_member(cur, name.children[k]->text);
+        cur = m ? m : plain_enumerator_member(cur, name.children[k]->text);
     }
     if (!cur
         || (cur->kind != DeclKind::Variable
@@ -2096,6 +2125,15 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
                 && arg.keyword_id != KeywordId::StaticCast) return std::nullopt;
             const Node* t = arg.children.empty() ? nullptr
                                                 : arg.children[0].get();
+            // #3143 — a cast to an enumeration has the enumeration's type.
+            if (t && arg.children.size() == 2) {
+                if (const Declaration* e = enumeration_type_decl_named(*t)) {
+                    // r4 — only where the enumerator form provably keys
+                    // the same way (`enumeration_value_keyable`).
+                    if (!enumeration_value_keyable(*e)) return std::nullopt;
+                    return NttpLiteralType{4, 0, e};
+                }
+            }
             t = t ? nttp_param_builtin(*t) : nullptr;
             if (!t) return std::nullopt;
             const std::optional<IntKind> k = int_kind_of(*t);
@@ -2103,6 +2141,18 @@ std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
         }
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {
+            // #3143 — an enumerator has its enumeration's type
+            // ([dcl.enum]/5). An unnamed enumeration has no type to
+            // name: its enumerators are read as before.
+            // `enumerator_decl`: a pinned one, or one reached through
+            // the enumeration's alias (#3143 r3).
+            const Declaration* d = enumerator_decl(arg);
+            if (d && d->enum_type_decl) {
+                if (!enumeration_value_keyable(*d->enum_type_decl)) {
+                    return std::nullopt;   // r4 — as above
+                }
+                return NttpLiteralType{4, 0, d->enum_type_decl};
+            }
             const Node* t = integral_object_type(arg);
             if (!t) return std::nullopt;
             const std::optional<IntKind> k = int_kind_of(*t);
@@ -2161,7 +2211,8 @@ NodePtr fold_template_arg_q(const Node& arg, const target::TargetInfo& ti,
     // type, not the promoted evaluation type. Placeholder NTTPs keep
     // this type in both their key and their substituted expression.
     if (folded && folded->kind == NodeKind::IntegerLit) {
-        if (const auto type = nttp_literal_type(arg, ti)) {
+        if (const auto type = nttp_literal_type(arg, ti);
+            type && type->category == 3) {
             stamp_int_literal_kind(*folded, static_cast<IntKind>(type->detail));
         }
     }
@@ -2507,6 +2558,54 @@ const Node* underlying_type_intrinsic_arg(const Node& n) {
 }
 
 const Node* enumeration_named(const Node& type) {
+    const Declaration* d = enumeration_type_decl_named(type);
+    return d ? d->ast_node : nullptr;
+}
+
+bool enumeration_value_keyable(const Declaration& enumeration) {
+    if (enumeration.kind != DeclKind::Type || !enumeration.ast_node
+        || enumeration.ast_node->kind != NodeKind::EnumDecl
+        || enumeration.name.empty()) {
+        return false;
+    }
+    for (const Scope* s = enumeration.owning_scope; s; s = s->parent) {
+        switch (s->kind) {
+            case ScopeKind::Namespace:
+                // r5 — an INLINE or UNNAMED namespace is left out of the
+                // type's key spelling, so `p::E` and `p::<anon>::E`
+                // (or `v::E` beside the inline `v::v1::E`) spell one
+                // type: their values would merge, where base kept them
+                // apart by the enumerator's name.
+                if (s->is_inline_namespace || s->is_unnamed_namespace) {
+                    return false;
+                }
+                break;
+            case ScopeKind::Global:
+            case ScopeKind::ModulePurview:
+                break;
+            case ScopeKind::Class: {
+                const Declaration* oc = s->owning_decl;
+                if (!oc || oc->name.empty() || oc->template_decl_node
+                    || oc->is_template || oc->is_specialization
+                    || oc->is_dependent
+                    || oc->name.find('<') != std::string_view::npos) {
+                    return false;
+                }
+                break;
+            }
+            default:   // a function / block / template-parameter scope
+                return false;
+        }
+    }
+    return true;
+}
+
+const Declaration* enumerator_named_in(const Declaration& enumeration,
+                                       std::string_view name) {
+    return plain_enumerator_member(&enumeration, name);
+}
+
+const Declaration* enumeration_type_decl_named(const Node& type) {
     // The enumeration the node names: `const E` / `volatile E` peel to
     // E (cv is not part of the underlying type), and a pinned alias of
     // an enum (`using XA = XE;`, `typedef BigE BA;`) to its target —
@@ -2533,7 +2632,7 @@ const Node* enumeration_named(const Node& type) {
         || d->ast_node->kind != NodeKind::EnumDecl) {
         return nullptr;
     }
-    return d->ast_node;
+    return d;
 }
 
 NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti) {

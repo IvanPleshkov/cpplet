@@ -80,11 +80,19 @@ NttpIdentity nttp_identity_of_argument(const Node& param, const Node& arg);
 // The integral type of a constant non-type argument, including casts,
 // constexpr objects and foldable arithmetic. Nullopt leaves non-integral
 // or unresolved expressions to structural comparison.
+// #3143 — or its ENUMERATION type: an enumerator, or a cast of a
+// constant to an enumeration (`E(1)`, `(E)1`, `static_cast<E>(1)`,
+// through pinned aliases of `E`), so that under a placeholder parameter
+// (`template<auto V>`) `E(1)` and `E::b` are one argument
+// ([temp.type]/1.3, [expr.type.conv]/2) and spell one key.
 struct NttpLiteralType {
-    int category = 0;            // 3 integral (including bool/character)
-    std::uint32_t detail = 0;    // target::IntKind
+    int category = 0;            // 3 integral (including bool/character),
+                                 // 4 enumeration (#3143)
+    std::uint32_t detail = 0;    // category 3: target::IntKind
+    const Declaration* enumeration = nullptr;   // category 4: its Type decl
     bool operator==(const NttpLiteralType& o) const {
-        return category == o.category && detail == o.detail;
+        return category == o.category && detail == o.detail
+            && enumeration == o.enumeration;
     }
 };
 std::optional<NttpLiteralType> nttp_literal_type(const Node& arg,
@@ -254,6 +262,31 @@ NodePtr underlying_type_for(const Node& type, const target::TargetInfo& ti);
 // #2893 — the enumeration (its EnumDecl) a TYPE node names through cv
 // and pinned aliases; null when it does not provably name one.
 const Node* enumeration_named(const Node& type);
+// #3143 — the same answer as the enumeration's Type Declaration (the
+// one scope_builder files for the EnumDecl's name), for a caller that
+// must name or compare the enumeration TYPE.
+const Declaration* enumeration_type_decl_named(const Node& type);
+// #3143 r4 — whether a VALUE of `enumeration` may be keyed by value
+// ([temp.type]/1.3): only when every spelling of every argument of
+// that type provably reaches the same Declaration at spelling time.
+// That holds for an enumeration at namespace scope or in a (chain of)
+// plain non-template classes, no INLINE or UNNAMED namespace anywhere
+// in its owner chain (the key's spelling omits those, so two such
+// enumerations spell one type — r5); it does NOT for one inside a class
+// template's pattern, an instance (`W<int>::type`), an explicit
+// specialisation, or a function: there `W<int>::type::c` written
+// outside the instance has no pin to the instance's enumerator, so
+// keying the cast `W<int>::type(1)` by value would file a second
+// instance beside the enumerator's by-name key. Such a value keeps
+// base's behaviour — the enumerator spelled as written, the cast left
+// with no identity (a loud trap, never a silent second instance).
+bool enumeration_value_keyable(const Declaration& enumeration);
+// #3143 r3 — the enumerator `name` of `enumeration` (its Type
+// Declaration, or an alias of one), as a qualified name `E::name`
+// reaches it; null when there is none or the enumeration belongs to a
+// template's pattern.
+const Declaration* enumerator_named_in(const Declaration& enumeration,
+                                       std::string_view name);
 
 // #2893 — the enumeration whose type the operand of `sizeof` / `alignof`
 // has or names: an enumerator (after its enumeration's closing brace,

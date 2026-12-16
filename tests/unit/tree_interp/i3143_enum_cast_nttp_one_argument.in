@@ -1,0 +1,183 @@
+// #3143 — `E(1)` is an explicit type conversion with the value `E::b`
+// ([expr.type.conv]/2), so as a non-type template argument it names the
+// same specialisation as `E::b` ([temp.type]/1.3) — for a placeholder
+// parameter `template<auto V>` (whose type is deduced as `E`), and for
+// the member class of a specialisation of a `template<E V>`, and for a
+// parameter `T V` whose `T` is an enumeration: one entity, one key —
+// however the enumeration is spelled (a namespace, member or dependent
+// member alias, a typedef, an alias of an alias, an alias template,
+// `decltype` of an enumerator), in `T`'s argument and in a parameter's
+// own declared type alike. An enumeration that is a member of a class
+// template instance keeps base's by-name key (its enumerator, written
+// outside the instance, has no pin to the instance's enumerator, so a
+// value key for a cast would split it): the enumerator forms below
+// each name one entity. So does one in an inline or unnamed namespace,
+// which the type's key leaves out: its value must not merge with a
+// same-named enumeration's beside it.
+namespace ns { enum class E { a, b, c }; struct S { enum In { ia, ib }; }; }
+enum class E { a, b, c };
+enum U { ua, ub };
+enum { K1 = 1 };
+using EA = E;
+template<class A, class B> struct same { static constexpr bool v = false; };
+template<class A> struct same<A, A> { static constexpr bool v = true; };
+template<auto V> struct abox { static constexpr int v = 0; int f() { return 10; } };
+template<> struct abox<E::b> { static constexpr int v = 4; int f() { return 14; } };
+template<> struct abox<1> { static constexpr int v = 6; int f() { return 16; } };
+template<> struct abox<ub> { static constexpr int v = 7; int f() { return 17; } };
+template<> struct abox<ns::E::c> { static constexpr int v = 8; int f() { return 18; } };
+template<E V> struct ebox { static constexpr int v = 0; };
+template<> struct ebox<E::b> { static constexpr int v = 1; };
+template<E V> struct OE { struct I { using type = long; }; };
+template<> struct OE<E::c>::I { using type = int; };
+template<auto V> struct tbox { using type = decltype(V); };
+template<class T, T V> struct tv { static int n; };
+template<class T, T V> int tv<T, V>::n = 0;
+template<class T, T V> struct tk { static constexpr int k = 0; };
+template<> struct tk<E, E::c> { static constexpr int k = 5; };
+template<class T, T V> struct pk { static constexpr int k = 0; };
+template<E V> struct pk<E, V> { static constexpr int k = int(V) + 10; };
+template<class T, T V> struct ic2 { static constexpr T value = V; };
+struct HG { using type = E; };
+struct HUG { using type = U; };
+template<class X> struct GG {
+    using M = typename X::type;
+    static int get() { return tv<M, M::c>::n; }
+    static int getcast() { return tv<M, M(2)>::n; }
+};
+template<class X> int tgetg() { using M = typename X::type; return tk<M, M(2)>::k; }
+template<class X> int ugetg() { using M = typename X::type; return tv<M, M::ub>::n; }
+template<auto V> struct abn { static int n; };
+template<auto V> int abn<V>::n = 0;
+template<class T> struct IW {
+    enum class type { a, c };
+    struct In { enum class E { x, y }; };
+};
+template<> struct IW<char> { enum class type { a, c, d }; };
+template<typename IW<int>::type V> struct ieb { static int n; };
+template<typename IW<int>::type V> int ieb<V>::n = 0;
+namespace ip {
+enum class E { a, c };
+namespace { enum class E { x, y }; int& inner() { return tv<E, E::y>::n; } int& innera() { return abn<E::y>::n; } }
+}
+namespace iv {
+enum class E { x, y };
+int& outer() { return tv<E, E::y>::n; }
+inline namespace v1 { enum class E { a, c }; int& inner() { return tv<E, E::c>::n; } }
+}
+namespace al {
+enum class F { a, b, c };
+using EA = F; typedef F ET; using EAA = EA;
+template<class> using AT = F;
+struct S { using M = F; };
+struct H { using type = F; };
+struct HU { enum type { u0, u1, u2 }; };
+template<class> struct W { using type = F; };
+template<class T, T V> struct ic { static int n; };
+template<class T, T V> int ic<T, V>::n = 0;
+template<class X> struct G {
+    using M = typename X::type;
+    static int get() { return ic<M, M::c>::n; }
+};
+template<class X> struct G2 { using M = typename X::type; using M2 = M; static int get() { return ic<M2, M2::c>::n; } };
+template<class X> struct GA { template<class> using A = typename X::type; static int get() { return ic<A<int>, A<int>::c>::n; } };
+template<class X> int fget() { using M = typename X::type; return ic<M, M::c>::n; }
+template<class X> int fdirect() { return ic<typename X::type, X::type::c>::n; }
+template<class X> int wget() { return ic<typename W<X>::type, W<X>::type::c>::n; }
+template<class X> int dtget() { using D = decltype(F::a); return ic<D, D::c>::n; }
+using E2 = F;
+template<E2 V> struct d2 { static int n; };
+template<E2 V> int d2<V>::n = 0;
+template<EAA V> struct d3 { static int n; };
+template<EAA V> int d3<V>::n = 0;
+template<class X> int dget() { using M = typename X::type; return d2<M::c>::n; }
+template<auto V> struct ab { static int n; };
+template<auto V> int ab<V>::n = 0;
+template<class X> int aget() { using M = typename X::type; return ab<M::c>::n; }
+template<class T, T V> struct tk { static constexpr int k = 0; };
+template<> struct tk<F, F::c> { static constexpr int k = 9; };
+}
+int main() {
+    if (abox<E(1)>::v != 4) return 50;
+    if (!same<abox<E(1)>, abox<E::b>>::v) return 51;
+    if (ebox<EA(1)>::v != 1) return 52;
+    if (!same<OE<E(2)>::I::type, int>::v) return 53;
+    if (abox<(E)1>::v != 4) return 54;
+    if (abox<static_cast<E>(1)>::v != 4) return 55;
+    if (abox<EA(1)>::v != 4) return 56;
+    if (abox<1>::v != 6) return 57;
+    if (same<abox<1>, abox<E::b>>::v) return 58;
+    if (abox<E::a>::v != 0) return 59;
+    if (abox<U(1)>::v != 7) return 60;
+    if (same<abox<ub>, abox<1>>::v) return 61;
+    if (abox<ns::E(2)>::v != 8) return 62;
+    if (!same<abox<E(7)>, abox<(E)7>>::v) return 63;
+    if (same<abox<E(1)>, abox<ns::E(1)>>::v) return 64;
+    if (!same<abox<ns::S::In(1)>, abox<ns::S::ib>>::v) return 65;
+    abox<E(1)> x;
+    if (x.f() != 14) return 66;
+    abox<E(0)> y;
+    if (y.f() != 10) return 67;
+    if (!same<tbox<E(1)>::type, E>::v) return 68;
+    if (!same<OE<static_cast<E>(2)>::I::type, int>::v) return 69;
+    if (!same<OE<E(1)>::I::type, long>::v) return 70;
+    if (!same<OE<E::c>::I::type, int>::v) return 71;
+    {
+        using namespace ns;
+        if (abox<ns::E::c>::v != 8) return 72;
+    }
+    // An enumerator of an unnamed enumeration keeps its own type too.
+    if (abox<K1>::v != 0) return 73;
+    if (same<abox<K1>, abox<1>>::v) return 74;
+    tv<E, E::c>::n = 3;
+    if (tv<E, E(2)>::n != 3) return 75;
+    tv<U, ub>::n = 4;
+    if (tv<U, U(1)>::n != 4) return 76;
+    if (!same<tv<E, static_cast<E>(2)>, tv<E, (E)2>>::v) return 77;
+    if (same<tv<E, E(1)>, tv<E, E(2)>>::v) return 78;
+    if (tk<E, E(2)>::k != 5 || tk<E, E::a>::k != 0) return 79;
+    if (pk<E, E(2)>::k != 12 || pk<E, E::c>::k != 12) return 80;
+    if (!same<ic2<E, E(1)>, ic2<E, E::b>>::v) return 81;
+    if (ic2<E, E(1)>::value != E::b) return 82;
+    if (same<tv<int, 2>, tv<E, E(2)>>::v) return 83;
+    if (tv<EA, EA(2)>::n != 3 || tv<int, 2>::n != 0) return 84;
+    if (same<tv<ns::E, ns::E(2)>, tv<E, E(2)>>::v) return 85;
+    al::ic<al::F, al::F::c>::n = 3;
+    if (al::ic<al::EA, al::EA::c>::n != 3 || al::ic<al::ET, al::ET(2)>::n != 3) return 86;
+    if (al::ic<al::EAA, al::EAA::c>::n != 3 || al::ic<al::AT<int>, al::AT<int>::c>::n != 3) return 87;
+    if (al::ic<al::S::M, al::S::M::c>::n != 3 || al::ic<al::W<int>::type, al::W<int>::type::c>::n != 3) return 88;
+    if (al::G<al::H>::get() != 3) return 89;
+    if (al::fget<al::H>() != 3 || al::fdirect<al::H>() != 3) return 90;
+    if (al::G2<al::H>::get() != 3 || al::GA<al::H>::get() != 3) return 91;
+    if (al::wget<int>() != 3 || al::dtget<int>() != 3) return 92;
+    if (al::ic<decltype(al::F::a), al::F::c>::n != 3 || al::ic<al::F, al::F::b>::n != 0) return 93;
+    al::d2<al::F::c>::n = 5;
+    if (al::d2<al::E2(2)>::n != 5 || al::d2<al::EA::c>::n != 5 || al::dget<al::H>() != 5) return 94;
+    al::d3<al::F(2)>::n = 7;
+    if (al::d3<al::F::c>::n != 7 || al::d3<al::ET::c>::n != 7) return 95;
+    al::ab<al::F::c>::n = 6;
+    if (al::ab<al::EA::c>::n != 6 || al::aget<al::H>() != 6 || al::ab<al::AT<int>::c>::n != 6) return 96;
+    al::ic<al::HU::type, al::HU::u2>::n = 8;
+    if (al::ic<al::HU::type, al::HU::type(2)>::n != 8) return 97;
+    if (al::tk<al::EA, al::EA::c>::k != 9) return 98;
+    if (al::tk<al::AT<int>, al::AT<int>::c>::k != 9 || al::tk<al::ET, al::ET::b>::k != 0) return 99;
+    if (GG<HG>::get() != 3 || GG<HG>::getcast() != 3) return 100;
+    if (tgetg<HG>() != 5) return 101;
+    if (ugetg<HUG>() != 4) return 102;
+    tv<IW<int>::type, IW<int>::type::c>::n = 8;
+    abox<IW<int>::type::c> iw;
+    if (tv<IW<int>::type, IW<int>::type::c>::n != 8 || tv<IW<long>::type, IW<long>::type::c>::n != 0) return 103;
+    if (iw.f() != 10 || !same<abox<IW<int>::type::c>, decltype(iw)>::v || same<abox<IW<int>::type::c>, abox<IW<long>::type::c>>::v) return 104;
+    tv<IW<int>::In::E, IW<int>::In::E::y>::n = 11;
+    if (tv<IW<int>::In::E, IW<int>::In::E::y>::n != 11 || tv<IW<int>::In::E, IW<int>::In::E::x>::n != 0) return 105;
+    tv<IW<char>::type, IW<char>::type::d>::n = 12;
+    if (tv<IW<char>::type, IW<char>::type::d>::n != 12 || tv<IW<char>::type, IW<char>::type::c>::n != 0) return 106;
+    ieb<IW<int>::type::c>::n = 13;
+    if (ieb<IW<int>::type::c>::n != 13 || ieb<IW<int>::type::a>::n != 0) return 107;
+    tv<ip::E, ip::E::c>::n = 5;
+    abn<ip::E::c>::n = 6;
+    if (ip::inner() != 0 || ip::innera() != 0) return 108;
+    iv::outer() = 5;
+    if (iv::v1::inner() != 0) return 109;
+    return 42;
+}

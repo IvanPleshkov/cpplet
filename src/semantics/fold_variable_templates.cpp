@@ -4473,8 +4473,10 @@ const Declaration* declare_var_template_object(
                 param = nullptr;
         }
         if (i) name += ", ";
-        if (!spell_template_argument_for_key(*requested[i], param, name,
-                                             *st)) {
+        const std::size_t tj = canonical::nttp_param_type_index(param, params);
+        if (!spell_template_argument_for_key(
+                *requested[i], param, name, *st,
+                tj < requested.size() ? requested[tj] : nullptr)) {
             return nullptr;
         }
     }

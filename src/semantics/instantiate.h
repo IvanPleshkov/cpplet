@@ -250,8 +250,18 @@ canonical::PreSpellHook alias_reduce_hook(SymbolTable& st);
 // `int`. For identities that are not registry instances but must agree
 // with them (a variable-template specialisation's object). False: the
 // argument has no identity (`out` restored).
+// #3143 r3 — a `T V`'s binding (canonical_name.h `spell_nttp_argument`)
+// reduced the way the key spells it (`alias_reduce_hook`): `D` with
+// `using D = decltype(E::a)` in an instance body, whose `D` no pin
+// reaches, is `E`. `storage` owns a reduced tree; the binding itself
+// when nothing reduces.
+const Node* reduced_type_binding(const Node* type_binding, SymbolTable& st,
+                                 NodePtr& storage);
+// `type_binding`: canonical_name.h `spell_nttp_argument` (#3143 r2),
+// reduced here by `reduced_type_binding`.
 bool spell_template_argument_for_key(const Node& arg, const Node* param,
-                                     std::string& out, SymbolTable& st);
+                                     std::string& out, SymbolTable& st,
+                                     const Node* type_binding = nullptr);
 
 // C-5a (#1193) — the environment half of the canonical engine's
 // instance-member alias leg (`canonical::MemberAliasReduceFn`), and

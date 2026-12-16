@@ -11,6 +11,7 @@
 #include "semantics/scope_builder.h"
 #include "text_format.h"
 
+#include <cctype>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -2077,15 +2078,58 @@ const Node* template_param_at(const Node* params, std::size_t i) {
     return last && last->is_pack ? last : nullptr;
 }
 
+// #3143 r3 — the enumerator `P::c` names when `P` is an enumeration
+// only the key's reduction reaches (`AT<int>::c`, `AT` an alias
+// template of the enumeration); null otherwise.
+const ::Declaration* enumerator_through_reduction(const Node& arg,
+                                                  const target::TargetInfo& ti) {
+    const std::size_t n = arg.children.size();
+    if (arg.kind != NodeKind::QualifiedName || n < 2 || !arg.children[n - 1]
+        || arg.children[n - 1]->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    for (const auto& c : arg.children) {
+        if (!c) return nullptr;
+    }
+    // The prefix `P` of `P::c` as the TYPE node it is: the one component,
+    // or a QualifiedName of the leading ones (`W<int>::type`), copied
+    // with their pins.
+    const Node* prefix = arg.children[0].get();
+    NodePtr built;
+    if (n > 2) {
+        built = std::make_unique<Node>();
+        built->kind = NodeKind::QualifiedName;
+        built->start_loc = arg.start_loc;
+        built->end_loc = arg.children[n - 2]->end_loc;
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            built->children.push_back(deep_copy(*arg.children[i]));
+        }
+        prefix = built.get();
+    }
+    const ::Declaration* e = enumeration_of_binding(prefix, ti);
+    return e ? semantics::enumerator_named_in(*e, arg.children[n - 1]->text)
+             : nullptr;
+}
+
 bool spell_integral_nttp(const Node& arg, const Node* param,
-                      std::string& out, const target::TargetInfo& ti) {
+                      std::string& out, const target::TargetInfo& ti,
+                      const Node* type_binding = nullptr) {
     if (!param) return false;
-    const auto identity = semantics::nttp_identity_of_argument(*param, arg);
+    const auto identity = nttp_identity_bound(
+        semantics::nttp_identity_of_argument(*param, arg), type_binding, ti);
     if (identity == semantics::NttpIdentity::Structural)
         return spell_fixed_float_nttp(arg, *param, out, ti);   // #2605
     if (identity == semantics::NttpIdentity::TypedValue
         && spell_typed_float_nttp(arg, out, ti)) return true;   // #2604
-    const auto value = semantics::nttp_value(arg, ti);
+    auto value = semantics::nttp_value(arg, ti);
+    // #3143 r3 — an enumerator named through an alias TEMPLATE of its
+    // enumeration (`AT<int>::c`), which no pin reaches: its value
+    // through the reduction the key spells the alias with.
+    const ::Declaration* reduced_enumerator =
+        value ? nullptr : enumerator_through_reduction(arg, ti);
+    if (reduced_enumerator) {
+        value = semantics::enumerator_value(*reduced_enumerator, ti);
+    }
     if (!value) return false;
     // Defaults can reach the registry before the ordinary folding pass.
     // A fixed integral parameter must identify a named constant and its
@@ -2098,8 +2142,30 @@ bool spell_integral_nttp(const Node& arg, const Node* param,
         else out += std::to_string(*value);
         return true;
     }
-    const auto type = semantics::nttp_literal_type(arg, ti);
+    auto type = semantics::nttp_literal_type(arg, ti);
+    if (!type && reduced_enumerator && reduced_enumerator->enum_type_decl) {
+        type = semantics::NttpLiteralType{4, 0,
+                                          reduced_enumerator->enum_type_decl};
+    }
     if (!type) return false;
+    if (type->category == 4) {
+        // #3143 — an enumeration-typed value under a placeholder
+        // parameter: `(E)1` for `E::b`, `E(1)` and `(E)1` alike, the
+        // enumeration spelled as an ARGUMENT naming it is (#657 / #989
+        // owner prefix), as `(int)1` spells an `int`. As written
+        // (`E::b`), each spelling of the one value filed its own key —
+        // and a cast had none at all.
+        const ::Declaration* e = type->enumeration;
+        if (!e || !semantics::enumeration_value_keyable(*e)) return false;
+        std::string prefix;   // as in `respell_enumerator_by_value`
+        spell_owner_class_prefix(*e, prefix, /*with_namespace=*/true);
+        out += '(';
+        out += prefix;
+        out.append(e->name.data(), e->name.size());
+        out += ')';
+        out += std::to_string(*value);
+        return true;
+    }
     NodePtr t = semantics::int_kind_type_node(
         static_cast<target::IntKind>(type->detail), arg);
     std::string name;
@@ -2174,6 +2240,31 @@ std::optional<target::IntKind> nttp_cast_target(const Node& t, const target::Tar
 // #1228 they collapsed onto one `<expr>` key instead). Returns false
 // for anything not a pure integer constant (e.g. an unsubstituted
 // NameRef) — the caller then falls back to its prior behaviour.
+// #3143 — a cast of a constant to an ENUMERATION (`E(1)`, `(E)1`,
+// `static_cast<E>(1)`, through pinned aliases of `E`): its value, as the
+// folder reads it — the identity a parameter of that enumeration type
+// keys by (`OE<E(2)>` is `OE<E::c>`, `OE<2>`). Without it such an
+// argument had NO identity where it is spelled without its parameter
+// (lower_type's per-argument key, the instance-member leg).
+bool eval_enum_cast_nttp(const Node& n, std::int64_t& out,
+                         const target::TargetInfo& ti) {
+    if (n.children.size() != 2 || !n.children[0] || !n.children[1]) {
+        return false;
+    }
+    if (n.kind == NodeKind::NamedCast
+        && n.keyword_id != KeywordId::StaticCast) {
+        return false;
+    }
+    const ::Declaration* e =
+        semantics::enumeration_type_decl_named(*n.children[0]);
+    // r4 — no value where the enumerator form cannot key the same way.
+    if (!e || !semantics::enumeration_value_keyable(*e)) return false;
+    const std::optional<std::int64_t> v = semantics::nttp_value(n, ti);
+    if (!v) return false;
+    out = *v;
+    return true;
+}
+
 bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo& ti) {
     switch (n.kind) {
         case NodeKind::IntegerLit:
@@ -2218,6 +2309,7 @@ bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo&
             // lowers with no type at all. Value-initialising any builtin
             // yields 0, which is what the interpreter computes for the
             // same expression.
+            if (eval_enum_cast_nttp(n, out, ti)) return true;   // #3143
             if (n.children.size() != 2 || !n.children[0] || !n.children[1]) {
                 return false;
             }
@@ -2251,6 +2343,7 @@ bool eval_const_nttp(const Node& n, std::int64_t& out, const target::TargetInfo&
                 && n.keyword_id != KeywordId::StaticCast) {
                 return false;
             }
+            if (eval_enum_cast_nttp(n, out, ti)) return true;   // #3143
             const std::optional<target::IntKind> tgt =
                 nttp_cast_target(*n.children[0], ti);
             if (!tgt) return false;
@@ -2808,9 +2901,20 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 
             auto spell_argument = [&](const Node& arg, std::size_t i,
                                       std::string& dest) {
-                return spell_integral_nttp(arg, template_param_at(fill_params, i),
-                                        dest, *c.target_info)
-                    || spell_arg_via_hook(arg, dest, c);
+                const Node* p = template_param_at(fill_params, i);
+                const std::size_t tj = nttp_param_type_index(p, fill_params);
+                const Node* binding =
+                    (args && tj < args->children.size())
+                        ? args->children[tj].get() : nullptr;
+                if (spell_integral_nttp(arg, p, dest, *c.target_info,
+                                        binding)) {
+                    return true;
+                }
+                const std::size_t pre = dest.size();
+                if (!spell_arg_via_hook(arg, dest, c)) return false;
+                respell_enumerator_by_value(dest, pre, p, binding,
+                                            *c.target_info);
+                return true;
             };
 
             // #1346 — a TemplateId that IS an argument spells its head
@@ -3419,8 +3523,147 @@ const Node& template_id_head_leaf(const Node& head) {
 
 bool spell_nttp_argument(const Node& arg, const Node& param,
                                      std::string& out,
-                                     const target::TargetInfo& ti) {
-    return spell_integral_nttp(arg, &param, out, ti);
+                                     const target::TargetInfo& ti,
+                                     const Node* type_binding) {
+    return spell_integral_nttp(arg, &param, out, ti, type_binding);
+}
+
+semantics::NttpIdentity nttp_identity_bound(semantics::NttpIdentity identity,
+                                            const Node* type_binding,
+                                            const target::TargetInfo& ti) {
+    if (identity == semantics::NttpIdentity::Structural) {
+        // r4 — only an enumeration whose enumerators key by value on
+        // every spelling (`semantics::enumeration_value_keyable`); any
+        // other keeps base's structural identity.
+        const ::Declaration* e = enumeration_of_binding(type_binding, ti);
+        if (e && semantics::enumeration_value_keyable(*e)) {
+            return semantics::NttpIdentity::Value;
+        }
+    }
+    return identity;
+}
+
+bool respell_enumerator_by_value(std::string& out, std::size_t pre,
+                                 const Node* param, const Node* type_binding,
+                                 const target::TargetInfo& ti) {
+    if (!param || param->kind != NodeKind::TemplateNonTypeParam
+        || pre > out.size()
+        || out.find("::", pre) == std::string::npos) {
+        return false;
+    }
+    // The enumeration the parameter has: `T`'s binding for a `T V`, else
+    // its declared type (`template<E V>`, through any alias of `E`).
+    const ::Declaration* e = nullptr;
+    if (type_binding) {
+        e = enumeration_of_binding(type_binding, ti);
+    } else if (!param->children.empty() && param->children[0]) {
+        e = enumeration_of_binding(param->children[0].get(), ti);
+    }
+    if (!e || !semantics::enumeration_value_keyable(*e)) return false;
+    // `enumeration_value_keyable` admits only owners this spells in
+    // full (namespaces and plain classes); its false return means "no
+    // prefix", not a failure.
+    std::string head;
+    spell_owner_class_prefix(*e, head, /*with_namespace=*/true);
+    head.append(e->name.data(), e->name.size());
+    head += "::";
+    if (out.size() <= pre + head.size()
+        || out.compare(pre, head.size(), head) != 0) {
+        return false;
+    }
+    const std::string_view rest(out.data() + pre + head.size(),
+                                out.size() - pre - head.size());
+    for (const char ch : rest) {
+        if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_')) {
+            return false;
+        }
+    }
+    const ::Declaration* en = semantics::enumerator_named_in(*e, rest);
+    const std::optional<std::int64_t> v =
+        en ? semantics::enumerator_value(*en, ti) : std::nullopt;
+    if (!v) return false;
+    out.resize(pre);
+    out += std::to_string(*v);
+    return true;
+}
+
+std::optional<std::int64_t> enumeration_nttp_value(const Node& arg,
+                                                   const target::TargetInfo& ti) {
+    if (auto v = semantics::nttp_value(arg, ti)) return v;
+    if (const ::Declaration* en = enumerator_through_reduction(arg, ti)) {
+        return semantics::enumerator_value(*en, ti);
+    }
+    return std::nullopt;
+}
+
+const ::Declaration* enumeration_of_binding(const Node* type,
+                                            const target::TargetInfo& ti) {
+    // The pinned chain first (`enumeration_type_decl_named`: cv, a
+    // namespace / member / dependent-member alias the instance pinned),
+    // then the hops the key's own argument spelling takes
+    // (`spell_arg_via_hook`'s environment reduction — an alias
+    // template, `AT<int>`). Bounded like every alias chase.
+    const Node* t = type;
+    for (int hop = 0; t && hop < 4; ++hop) {
+        // A type that cannot name an enumeration answers at once — the
+        // common `integral_constant<bool, …>` binding never reaches the
+        // reduction below.
+        const Node* k = ast_helpers::peel_cv(t);
+        if (!k) return nullptr;
+        switch (k->kind) {
+            case NodeKind::BuiltinType:
+            case NodeKind::PointerType:
+            case NodeKind::ReferenceType:
+            case NodeKind::ArrayType:
+            case NodeKind::FunctionType:
+            case NodeKind::MemberPointerType:
+                return nullptr;
+            default:
+                break;
+        }
+        if (const ::Declaration* e = semantics::enumeration_type_decl_named(*t)) {
+            return e;
+        }
+        // `decltype(E::a)`: an enumerator has its enumeration's type
+        // ([dcl.enum]/5) — the engine's DecltypeExpr leg spells it so.
+        if (t->kind == NodeKind::DecltypeExpr && t->children.size() == 1
+            && t->children[0]) {
+            const auto lt = semantics::nttp_literal_type(*t->children[0], ti);
+            if (lt && lt->category == 4 && lt->enumeration) {
+                return lt->enumeration;
+            }
+        }
+        // The engine's own alias peel (an alias whose target no pin
+        // chain reaches: `using D = decltype(E::a)`, `W<int>::type`).
+        if (const Node* p = peel_alias_target(*t); p && p != t) {
+            t = p;
+            continue;
+        }
+        InstanceLookupState& env = instance_lookup();
+        if (!env.reduce_arg) return nullptr;
+        const Node* r = reduce_arg_memo(env, *t, ti);
+        if (!r || r == t) return nullptr;
+        t = r;
+    }
+    return nullptr;
+}
+
+std::size_t nttp_param_type_index(const Node* param, const Node* params) {
+    if (!param || !params || param->kind != NodeKind::TemplateNonTypeParam
+        || param->children.empty() || !param->children[0]) {
+        return SIZE_MAX;
+    }
+    const Node* t = ast_helpers::peel_cv(param->children[0].get());
+    if (!t || t->kind != NodeKind::NameRef) return SIZE_MAX;
+    for (std::size_t j = 0; j < params->children.size(); ++j) {
+        const Node* p = params->children[j].get();
+        if (p == param) break;   // only an EARLIER parameter
+        if (p && p->kind == NodeKind::TemplateTypeParam && !p->is_pack
+            && ast_helpers::template_param_name(*p) == t->text) {
+            return j;
+        }
+    }
+    return SIZE_MAX;
 }
 
 bool spell_template_id(const Node& head_leaf,
@@ -3433,8 +3676,13 @@ bool spell_template_id(const Node& head_leaf,
     for (std::size_t i = 0; i < args.size(); ++i) {
         if (i) out += ", ";
         if (!args[i]) return false;
-        if (!spell_integral_nttp(*args[i], template_param_at(params, i), out, ti)
-            && !spell_arg(*args[i], out, ti)) return false;
+        const Node* p = template_param_at(params, i);
+        const std::size_t tj = nttp_param_type_index(p, params);
+        const Node* binding = tj < args.size() ? args[tj] : nullptr;
+        if (spell_integral_nttp(*args[i], p, out, ti, binding)) continue;
+        const std::size_t pre = out.size();
+        if (!spell_arg(*args[i], out, ti)) return false;
+        respell_enumerator_by_value(out, pre, p, binding, ti);
     }
     out += '>';
     return true;

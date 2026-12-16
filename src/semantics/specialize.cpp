@@ -1384,12 +1384,22 @@ bool try_match_spec_list(SymbolTable& st,
         // argument whose type is not certain) keeps the structural
         // compare below.
         value_decided = false;
+        // #3143 r2 — and a `T V` whose `T` the request binds to an
+        // enumeration is one of that enumeration type (the key's rule,
+        // `canonical::nttp_identity_bound`): `tk<E, E(2)>` takes the
+        // explicit specialisation `tk<E, E::c>`.
+        const std::size_t tj =
+            canonical::nttp_param_type_index(cur_param, primary_params);
         const semantics::NttpIdentity ident =
-            cur_param ? semantics::nttp_identity_of_param(*cur_param)
+            cur_param ? canonical::nttp_identity_bound(
+                            semantics::nttp_identity_of_param(*cur_param),
+                            tj < requested_args.size() ? requested_args[tj]
+                                                       : nullptr,
+                            st.target_info())
                       : semantics::NttpIdentity::Structural;
         if (ident == semantics::NttpIdentity::Value) {
-            if (const auto pv = semantics::nttp_value(pattern, st.target_info())) {
-                if (const auto av = semantics::nttp_value(arg, st.target_info())) {
+            if (const auto pv = canonical::enumeration_nttp_value(pattern, st.target_info())) {
+                if (const auto av = canonical::enumeration_nttp_value(arg, st.target_info())) {
                     value_decided = true;
                     return *pv == *av;
                 }

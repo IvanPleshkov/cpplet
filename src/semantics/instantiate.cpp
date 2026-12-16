@@ -2249,6 +2249,28 @@ bool explicit_member_class_spec_for(
     out = nullptr;
     const Node* root = st.tu_root();
     if (!root || head.children.empty() || !head.children[0]) return false;
+    // #3143 — each argument is spelled against ITS PARAMETER, as the
+    // instance key spells it (`spell_template_argument_for_key`): a
+    // value parameter's argument by value, so the head `OE<E(2)>` and
+    // the owner `OE<E::c>` of `template<> struct OE<E::c>::I` are one
+    // argument list, as their instance `OE<2>` is one instance. Spelled
+    // alone, the enumerator kept its written name and the cast its
+    // value, and the specialisation was missed.
+    const Node* params =
+        (primary.template_decl_node
+         && primary.template_decl_node->kind == NodeKind::TemplateDecl
+         && !primary.template_decl_node->children.empty())
+            ? primary.template_decl_node->children[0].get()
+            : nullptr;
+    auto param_at = [&](std::size_t i) -> const Node* {
+        if (!params || params->kind != NodeKind::TemplateParamList
+            || params->children.empty()) {
+            return nullptr;
+        }
+        if (i < params->children.size()) return params->children[i].get();
+        const Node* last = params->children.back().get();
+        return (last && last->is_pack) ? last : nullptr;
+    };
     auto spelled_args = [&](const Node& tid,
                             std::vector<std::string>& out) -> bool {
         NodePtr completed = complete_defaulted_template_args(tid,
@@ -2258,13 +2280,21 @@ bool explicit_member_class_spec_for(
             || full.children[1]->kind != NodeKind::TemplateArgList) {
             return false;
         }
-        for (const auto& a : full.children[1]->children) {
+        const auto& list = full.children[1]->children;
+        std::size_t k = 0;
+        for (const auto& a : list) {
             std::string sp;
+            const std::size_t tj =
+                canonical::nttp_param_type_index(param_at(k), params);
             if (!a || a->kind == NodeKind::PackExpansion
-                || !spell_with_st(*a, sp, st) || sp.empty()) {
+                || !spell_template_argument_for_key(
+                       *a, param_at(k), sp, st,
+                       tj < list.size() ? list[tj].get() : nullptr)
+                || sp.empty()) {
                 return false;
             }
             out.push_back(std::move(sp));
+            ++k;
         }
         return true;
     };
@@ -4660,10 +4690,29 @@ bool spell_canonical(const Node& template_decl,
     bool first = true;
     std::size_t param_index = 0;
     for (const auto& p : params.children) {
+        // #3143 r2 — `T V`: the argument `T` is bound to (canonical_name.h
+        // `spell_nttp_argument`).
+        const Node* type_binding = nullptr;
+        if (const std::size_t tj =
+                canonical::nttp_param_type_index(p.get(), &params);
+            tj != SIZE_MAX) {
+            auto bit = mapping.find(
+                ast_helpers::template_param_name(*params.children[tj]));
+            if (bit != mapping.end()) type_binding = bit->second;
+        }
+        NodePtr reduced_binding;
+        type_binding = reduced_type_binding(type_binding, st, reduced_binding);
         auto spell_argument = [&](const Node& arg) {
-            return canonical::spell_nttp_argument(
-                       arg, *p, out, st.target_info())
-                || spell_with_st(arg, out, st, noid);
+            if (canonical::spell_nttp_argument(arg, *p, out, st.target_info(),
+                                               type_binding)) {
+                return true;
+            }
+            const std::size_t pre = out.size();
+            if (!spell_with_st(arg, out, st, noid)) return false;
+            canonical::respell_enumerator_by_value(out, pre, p.get(),
+                                                   type_binding,
+                                                   st.target_info());
+            return true;
         };
         const Node* name_node = ast_helpers::template_param_name_node(*p);
         const Node* unnamed_default =
@@ -4735,15 +4784,32 @@ bool spell_canonical(const Node& template_decl,
 
 }  // namespace
 
+const Node* reduced_type_binding(const Node* type_binding, SymbolTable& st,
+                                 NodePtr& storage) {
+    if (!type_binding) return nullptr;
+    if (NodePtr r = alias_reduce_hook(st)(*type_binding)) {
+        storage = std::move(r);
+        return storage.get();
+    }
+    return type_binding;
+}
+
 bool spell_template_argument_for_key(const Node& arg, const Node* param,
-                                     std::string& out, SymbolTable& st) {
+                                     std::string& out, SymbolTable& st,
+                                     const Node* type_binding) {
+    NodePtr reduced_storage;
+    type_binding = reduced_type_binding(type_binding, st, reduced_storage);
     const std::size_t pre = out.size();
     if (param
-        && canonical::spell_nttp_argument(arg, *param, out, st.target_info())) {
+        && canonical::spell_nttp_argument(arg, *param, out, st.target_info(),
+                                          type_binding)) {
         return true;
     }
     out.resize(pre);
-    return spell_with_st(arg, out, st);
+    if (!spell_with_st(arg, out, st)) return false;
+    canonical::respell_enumerator_by_value(out, pre, param, type_binding,
+                                           st.target_info());
+    return true;
 }
 
 namespace {

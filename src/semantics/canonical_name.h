@@ -6,10 +6,13 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 struct Declaration;
+
+namespace semantics { enum class NttpIdentity; }   // fold_constants.h
 
 namespace canonical {
 
@@ -910,9 +913,62 @@ const Node& template_id_head_leaf(const Node& head);
 // Spell a foldable integral NTTP by value, including its deduced type
 // for a placeholder parameter. This also folds defaults which have not
 // visited the ordinary folding pass. False requests structural spelling.
+//
+// #3143 r2 — `type_binding`: for a parameter whose TYPE is an earlier
+// type parameter of the same list (`template<class T, T V>`, the
+// `std::integral_constant` shape), the argument bound to that type
+// parameter (`nttp_param_type_index` finds its position). When it names
+// an ENUMERATION the parameter is one of that enumeration type, so its
+// argument is spelled by value as for `template<E V>`: `ns::E::c`,
+// `ns::E(2)`, `(ns::E)2` and `static_cast<ns::E>(2)` are one key.
 bool spell_nttp_argument(const Node& arg, const Node& param,
                                      std::string& out,
-                                     const target::TargetInfo& ti);
+                                     const target::TargetInfo& ti,
+                                     const Node* type_binding = nullptr);
+// #3143 r2 — the position, in `params`, of the type parameter a
+// non-type parameter's type names (`T` of `T V`); SIZE_MAX for any
+// other parameter.
+std::size_t nttp_param_type_index(const Node* param, const Node* params);
+// #3143 r2 — THE rule for such a parameter, shared by the speller and
+// the specialisation matcher (specialize.cpp `match_once`): a `T V`
+// whose `T` is bound to an enumeration is a parameter of that
+// enumeration type, so its argument is converted to it
+// ([temp.arg.nontype]/2) and its VALUE identifies it ([temp.type]/1.3),
+// as for `template<E V>`. Any other identity, or binding, is returned
+// unchanged.
+//
+// r3 — "is an enumeration" is decided on the binding REDUCED the way the
+// key spells it (`enumeration_of_binding`): through cv, every pinned
+// alias (namespace, member, typedef, alias of an alias, the member
+// alias of a dependent type in an instance) and the environment's
+// alias-template reduction.
+semantics::NttpIdentity nttp_identity_bound(semantics::NttpIdentity identity,
+                                            const Node* type_binding,
+                                            const target::TargetInfo& ti);
+// #3143 r3 — the enumeration (its Type Declaration) a type node names,
+// reduced as above; null when it does not provably name one.
+const ::Declaration* enumeration_of_binding(const Node* type,
+                                            const target::TargetInfo& ti);
+// #3143 r3 — a non-type argument's value as the key reads it: the
+// folder's (`semantics::nttp_value`), or, for `P::c` whose prefix only
+// the reduction above shows to be an enumeration (`AT<int>::c`,
+// `W<int>::type::c`, `D::c` with `using D = decltype(E::a)`), the value
+// of that enumeration's enumerator `c`. The specialisation matcher
+// reads the same answer.
+std::optional<std::int64_t> enumeration_nttp_value(const Node& arg,
+                                                   const target::TargetInfo& ti);
+// #3143 r3 — the one fix-up after a STRUCTURAL fallback spelled a
+// non-type argument into `out` from `pre`: when the parameter has an
+// enumeration type (`T V` with `T` bound to one — `type_binding` — or
+// `template<E V>` through any alias of `E`) and the fallback spelled
+// `<that enumeration>::<enumerator>` — the argument's prefix reduced by
+// the key's own reduction (`D::c`, `using D = decltype(E::a)`, whose
+// `D` no pin reaches) — it is respelled as the enumerator's value, the
+// spelling every other form of the same argument gets. Every caller of
+// `spell_nttp_argument` (and the engine) runs it after its fallback.
+bool respell_enumerator_by_value(std::string& out, std::size_t pre,
+                                 const Node* param, const Node* type_binding,
+                                 const target::TargetInfo& ti);
 
 bool spell_template_id(const Node& head_leaf,
                        const std::vector<const Node*>& args,
