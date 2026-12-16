@@ -5457,12 +5457,26 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // single-element InitList (`One x{13}`) — without this the
     // generic init-path lowers `{13}` as a scalar IntConst and the
     // VarDecl stores `13` instead of a struct value.
+    //
+    // An EMPTY parenthesised initializer is value-initialisation too
+    // ([dcl.init.general]: "if the initializer is `()`, the object
+    // is value-initialized"). The parser never folds `T x();` — that is a
+    // function declaration — so the only empty `ParenExpr` here is a
+    // pack expansion that expanded to nothing: `T tmp(static_cast<Args&&>(
+    // args)...);` with an empty `Args`, as `vector` / `deque::emplace` of
+    // a default-constructed element spells it. It takes the empty-brace
+    // route below, whose result for an empty list is the same
+    // value-initialisation ([dcl.init.list]/3.5), and the generic emission
+    // reads it as the absent initializer `{}` lowers to.
+    const bool empty_paren_init = n.children.size() >= 3 && n.children[2]
+        && n.children[2]->kind == NodeKind::ParenExpr
+        && n.children[2]->children.empty();
     if (v_ptr->type
         && v_ptr->type->kind == TypeKind::Struct
         && v_ptr->type->class_def
         && n.children.size() >= 3
         && n.children[2]
-        && n.children[2]->kind == NodeKind::InitList) {
+        && (n.children[2]->kind == NodeKind::InitList || empty_paren_init)) {
         // Empty brace `A a{}` — value-init. If the class has a
         // user-declared default ctor, call it; otherwise leave
         // the default-init VarDecl alone (storage already zeroed
@@ -6176,7 +6190,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // an overloaded function name used as the initializer
             // (`int (*p)(double) = f;`) narrows to one candidate.
             IrNodePtr init;
-            {
+            if (!empty_paren_init) {   // `()`: value-initialised, as `{}`
                 TargetTypeScope tts(*this, v_ptr->type);
                 init = lower_expr(*n.children[2]);
             }

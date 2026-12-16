@@ -1,0 +1,42 @@
+// [dcl.init.general]: an initializer `()` value-initialises the object.
+// A declaration `T tmp(args...);` whose pack expands to nothing has
+// exactly that initializer — the shape `vector::emplace(pos)` /
+// `deque::emplace(pos)` build their default element with. A scalar is
+// zero, a class with a user-provided default constructor runs it, and
+// one without is zero-initialised first.
+struct E { int v; E() : v(7) {} E(int x) : v(x) {} };
+struct P { int a; int b; };
+struct Q { E e; int k; };
+struct N { int a = 5; int b; };
+
+template<class T, class... Args> T make(Args&&... args) {
+    T tmp(static_cast<Args&&>(args)...);
+    return tmp;
+}
+template<class T, class... Args> T make_static(Args&&... args) {
+    static T s(static_cast<Args&&>(args)...);
+    return s;
+}
+template<class T, class... Args> int count(Args&&... args) {
+    T tmp(static_cast<Args&&>(args)...);
+    return static_cast<int>(sizeof...(Args)) + (tmp ? 1 : 0);
+}
+
+int main() {
+    if (make<int>() != 0) return 50;
+    if (make<double>() != 0.0) return 51;
+    if (make<int*>() != nullptr) return 52;
+    if (make<E>().v != 7) return 53;
+    if (make<E>(5).v != 5) return 54;
+    { P p = make<P>(); if (p.a != 0 || p.b != 0) return 55; }
+    { Q q = make<Q>(); if (q.e.v != 7 || q.k != 0) return 56; }
+    { N x = make<N>(); if (x.a != 5 || x.b != 0) return 57; }
+    if (make<int>(3) != 3) return 58;
+    if (make_static<int>() != 0) return 59;
+    if (make_static<E>().v != 7) return 60;
+    { P p = make_static<P>(); if (p.a != 0 || p.b != 0) return 61; }
+    { Q q = make_static<Q>(); if (q.e.v != 7 || q.k != 0) return 62; }
+    if (count<bool>() != 0) return 63;
+    if (count<bool>(true) != 2) return 64;
+    return 42;
+}

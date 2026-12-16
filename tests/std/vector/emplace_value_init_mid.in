@@ -1,0 +1,23 @@
+// `v.emplace(pos)` with no arguments value-initialises the new element
+// ([sequence.reqmts]: `T(std::forward<Args>(args)...)` with an empty
+// pack is `T()`): an `int` reads 0, a class runs its default
+// constructor, and the elements after it shift up.
+#include <vector>
+
+struct E { int v; E() : v(7) {} E(int x) : v(x) {} };
+struct P { int a; int b; };
+
+int main() {
+    std::vector<int> d{1, 2, 3};
+    d.emplace(d.begin() + 1);
+    if (d.size() != 4 || d[1] != 0 || d[2] != 2 || d[3] != 3) return 50;
+    std::vector<E> e;
+    e.emplace_back(1);
+    e.emplace_back(2);
+    e.emplace(e.begin() + 1);
+    if (e.size() != 3 || e[0].v != 1 || e[1].v != 7 || e[2].v != 2) return 51;
+    std::vector<P> p(2, P{3, 4});
+    p.emplace(p.begin());
+    if (p.size() != 3 || p[0].a != 0 || p[0].b != 0 || p[1].b != 4) return 52;
+    return 42;
+}

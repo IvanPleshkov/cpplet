@@ -7642,9 +7642,13 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     bool written_empty_braces = false;
     for (const auto& c : var_decl_ast.children)
         if (c.get() == &args_holder) written_empty_braces = true;
+    // A written EMPTY `ParenExpr` is `T v(args...)` whose pack expanded
+    // to nothing — `()`, value-initialisation as well ([dcl.init.general]).
     bool zero_first = false;
     if (arg_irs.empty() && written_empty_braces
-        && args_holder.kind == NodeKind::InitList
+        && (args_holder.kind == NodeKind::InitList
+            || (args_holder.kind == NodeKind::ParenExpr
+                && args_holder.children.empty()))
         && (ctor->implicitly_declared
             || callable_select::is_explicitly_defaulted(ctor)
             || (ctor->ast_back && ctor->ast_back == cls->ast_back)))
