@@ -1,0 +1,50 @@
+// C03 r2 — [except.ctor]/3 for the other two mem-initializers that build
+// an aggregate element by element: a PARENTHESISED list for an aggregate
+// member (P0960, `: p(T(1), T(x))`) and a braced list for an aggregate
+// BASE (`: P{T(1), T(x)}`). An element that throws destroys the elements
+// already built, last first; the subobject is never destroyed whole.
+int lg[64]; int n = 0;
+struct T {
+    int v;
+    T(int x) : v(x) { if (x == 99) throw 1; lg[n++] = x; }
+    ~T() { lg[n++] = -v; }
+};
+struct P { T a; T b; };
+struct Q { T a; P p; };
+struct HP { P p; HP(int x) : p(T(1), T(x)) {} };
+struct DB : P { DB(int x) : P{T(1), T(x)} {} };
+struct DQ : Q { DQ(int x) : Q{T(1), {T(2), T(x)}} {} };
+struct DM : P { T z; DM(int x) : P{T(1), T(2)}, z(x) {} };
+
+bool chk(const int* e, int m) {
+    if (n != m) return false;
+    for (int i = 0; i < m; ++i)
+        if (lg[i] != e[i]) return false;
+    return true;
+}
+
+int main() {
+    try { HP h(99); return 50; } catch (int) {}
+    { int e[] = {1, -1}; if (!chk(e, 2)) return 51; }
+
+    n = 0;
+    { HP h(5); }
+    { int e[] = {1, 5, -5, -1}; if (!chk(e, 4)) return 52; }
+
+    n = 0;
+    try { DB d(99); return 53; } catch (int) {}
+    { int e[] = {1, -1}; if (!chk(e, 2)) return 54; }
+
+    n = 0;
+    { DB d(5); }
+    { int e[] = {1, 5, -5, -1}; if (!chk(e, 4)) return 55; }
+
+    n = 0;
+    try { DQ d(99); return 56; } catch (int) {}
+    { int e[] = {1, 2, -2, -1}; if (!chk(e, 4)) return 57; }
+
+    n = 0;
+    try { DM d(99); return 58; } catch (int) {}
+    { int e[] = {1, 2, -2, -1}; if (!chk(e, 4)) return 59; }
+    return 42;
+}

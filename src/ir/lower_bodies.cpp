@@ -1382,11 +1382,19 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // object's mode unchanged (`CtorOwned` while a constructor
             // runs), so a constructor-owned base's initialisers are the
             // list's to apply.
+            const std::size_t agg_first = block->children.size();
             if (emit_class_aggregate_assigns(*block, base, *blv,
                                              *mem_init->children[1], nullptr,
                                              false,
-                                             /*storage_skips_nsdmi=*/true))
+                                             /*storage_skips_nsdmi=*/true)) {
+                // C03 r2 — [except.ctor]/3: `D(int x) : P{T(1), T(x)}`
+                // whose `T(x)` throws destroys the base's `a` (the
+                // member form's ladder, over the base's lvalue).
+                ladder_aggregate_init(*block, agg_first, nullptr,
+                                      *src_for_call, /*element_marks=*/false,
+                                      blv.get());
                 continue;
+            }
         }
         if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts)) {
             continue;
@@ -2311,10 +2319,14 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 fa->children.push_back(std::move(deref));
                 // #2300 T7c — value-initialised first, as above.
                 emit_value_init_store(*block, field_cls, *fa, *c);
+                const std::size_t agg_first = block->children.size();
                 if (emit_class_aggregate_assigns(*block, field_cls, *fa,
                                                  args_n, nullptr,
                                                  member_nsdmi_applied,
                                                  member_storage_skips_nsdmi)) {
+                    // C03 r2 — [except.ctor]/3, as for `: p{…}` above.
+                    ladder_aggregate_init(*block, agg_first, nullptr, *c,
+                                          /*element_marks=*/false, fa.get());
                     continue;
                 }
             }
