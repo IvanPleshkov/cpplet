@@ -1,0 +1,12 @@
+// #2636: C++23 (P2266) — in `return r;` an implicitly movable entity is an
+// XVALUE. An xvalue of `const int` binds none of R's three constructors
+// (`const volatile int&` cannot bind an rvalue; `int&&` / `volatile int&&`
+// would drop const), so each return below is ill-formed. g++ / clang: error.
+struct R { int k; R(const volatile int&) : k(1) {} R(int&&) : k(2) {} R(volatile int&&) : k(3) {} };
+R f8(const int&& r) { return r; }
+R local(int n) { const int x = n; return x; }
+struct H { R m(const int&& r) { return r; } };
+int main() {
+  auto l = [](const int&& r) -> R { return r; };
+  return f8(1).k + local(1).k + H{}.m(1).k + l(1).k + 40;
+}

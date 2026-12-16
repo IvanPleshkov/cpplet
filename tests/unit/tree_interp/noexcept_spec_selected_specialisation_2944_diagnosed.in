@@ -1,0 +1,16 @@
+// #2944: the exception specification of the function template
+// specialisation a call selects is instantiated ([except.spec]/13), so
+// `noexcept(T::value)` with T = int is ill-formed — deduced by value, by
+// pointer, by const reference, with an explicit argument, and in a namespace
+// variable's initializer. g++ / clang: an error at each of the five sites.
+template<class T> void a(T) noexcept(T::value) {}
+template<class T> void p(T*) noexcept(T::value) {}
+template<class T> void r(const T&) noexcept(T::value) {}
+template<class T> void e(T) noexcept(T::value) {}
+template<class T> int v(T) noexcept(T::value) { return 1; }
+int x = v(1);
+int main() {
+  int i = 0;
+  a(1); p(&i); r(1); e<int>(1);
+  return 42;
+}

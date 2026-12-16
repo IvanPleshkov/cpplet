@@ -1,0 +1,34 @@
+// #2698: a reference non-type template parameter binds the OBJECT, not its
+// value — contexts beyond nttp_reference_param_binds_object: constexpr int,
+// a default template argument, an alias template, `const double&`, a class
+// object, a reference to an array, a static data member, a non-static member
+// function, a lambda in the template, a reference return. g++ / clang: 42.
+const int c1 = 3, c2 = 3;
+constexpr int k1 = 5, k2 = 5;
+const double d1 = 1.5, d2 = 1.5;
+struct P { int x; };
+constexpr P p1{7}, p2{7};
+const int arr1[2] = {1, 2}, arr2[2] = {1, 2};
+struct X { static constexpr int s1 = 4; static inline const int s2 = 4; };
+template <const int& R> struct S { static const int* addr() { return &R; } const int* inst() const { return &R; } };
+template <const int& R = c2> struct D { static const int* addr() { return &R; } };
+template <const int& R> using SA = S<R>;
+template <const double& R> struct Dd { static const double* addr() { return &R; } };
+template <const P& R> struct Ps { static const P* addr() { return &R; } static int x() { return R.x; } };
+template <const int (&A)[2]> struct Ar { static const int* addr() { return &A[1]; } };
+template <const int& R> const int* lam() { return [] { return &R; }(); }
+template <const int& R> const int& ref() { return R; }
+int main() {
+  if (S<k1>::addr() != &k1 || S<k2>::addr() != &k2) return 50;
+  if (D<>::addr() != &c2 || D<c1>::addr() != &c1) return 51;
+  if (SA<c1>::addr() != &c1 || SA<c2>::addr() != &c2) return 52;
+  if (Dd<d1>::addr() != &d1 || Dd<d2>::addr() != &d2) return 53;
+  if (Ps<p1>::addr() != &p1 || Ps<p2>::addr() != &p2 || Ps<p1>::x() != 7) return 54;
+  if (Ar<arr1>::addr() != &arr1[1] || Ar<arr2>::addr() != &arr2[1]) return 55;
+  if (S<X::s1>::addr() != &X::s1 || S<X::s2>::addr() != &X::s2) return 56;
+  S<c1> s;
+  if (s.inst() != &c1) return 57;
+  if (lam<c1>() != &c1 || lam<c2>() != &c2) return 58;
+  if (&ref<c2>() != &c2) return 59;
+  return 42;
+}

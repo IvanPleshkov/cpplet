@@ -1,0 +1,13 @@
+// #2942: a noexcept-specifier's constant expression is contextually
+// converted to bool and may not narrow ([except.spec]/2, [expr.const]/12):
+// an int literal, sizeof, a constexpr long, on a free function, a
+// constructor, a static member function and a destructor. g++ / clang: an
+// error at each of the five sites.
+constexpr long three = 3;
+void f() noexcept(2) {}
+struct X { X(int) noexcept(sizeof(int)) {} static void s() noexcept(three) {} ~X() noexcept(5) {} };
+void g() noexcept(sizeof(double)) {}
+int main() {
+  f(); X x(1); X::s(); g();
+  return 42;
+}

@@ -1,0 +1,5 @@
+// #2800: `return p;` of a `const std::unique_ptr` local needs the deleted copy
+// constructor even under NRVO. g++ / clang: "call to deleted constructor".
+#include <memory>
+std::unique_ptr<int> f() { const std::unique_ptr<int> p(new int(42)); return p; }
+int main() { return *f(); }

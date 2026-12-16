@@ -1,0 +1,55 @@
+// #2625: a coroutine frame member for a spilled local or a parameter copy has
+// the declaration's COMPLETED / ADJUSTED type, not its spelling: a bound
+// deduced from the initializer, a bound naming a const / constexpr local, and
+// an array-declared parameter (adjusted to a pointer). g++ / clang: 42.
+#include <coroutine>
+struct Gen {
+  struct promise_type {
+    int cur = -1;
+    Gen get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { cur = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+};
+Gen deduced() { int arr[] = {1, 2, 3}; co_yield 0; co_yield arr[1] + (int)sizeof(arr); }   // 2 + 12
+Gen str() { char cs[] = "abc"; co_yield 0; co_yield cs[1] + (int)sizeof(cs); }             // 98 + 4
+Gen constk() { const int K = 4; int k[K] = {}; co_yield 0; co_yield (int)sizeof(k) + K; }   // 16 + 4
+Gen param(int a[], int n) { int s = 0; for (int i = 0; i < n; ++i) s += a[i]; co_yield s; } // int* param
+constexpr int N = 3;
+Gen two_d() { int m[][2] = {{1, 2}, {3, 4}, {5, 6}}; co_yield 0; co_yield m[2][1] + (int)sizeof(m); }    // 6 + 24
+Gen constexprk() { constexpr int K = 2; int k[K + 1] = {7}; co_yield 0; co_yield k[0] + (int)sizeof(k); } // 7 + 12
+Gen nsk() { int k[N]{}; k[2] = 5; co_yield 0; co_yield k[2] + (int)sizeof(k); }                          // 5 + 12
+Gen charlist() { char cs[] = {'x', 'y'}; co_yield 0; co_yield cs[1] + (int)sizeof(cs); }                 // 121 + 2
+Gen param_bound(int a[3]) { co_yield a[2] + (int)sizeof(a); }  // 3 + sizeof(int*)
+Gen param_2d(int a[][2], int n) { int s = 0; for (int i = 0; i < n; ++i) s += a[i][1]; co_yield s; }     // 2+4
+template<class T> Gen tmpl(T x) { T arr[] = {x, x + 1}; co_yield 0; co_yield arr[1] + (int)sizeof(arr); } // 6 + 8
+template<int M> Gen tmplk() { int k[M] = {}; k[M - 1] = 1; co_yield 0; co_yield k[M - 1] + (int)sizeof(k); } // 1 + 16
+struct S {
+  int base = 10;
+  Gen mem() { int arr[] = {base, 2}; co_yield 0; co_yield arr[0] + (int)sizeof(arr); }                  // 10 + 8
+};
+int main() {
+  int v[3] = {1, 2, 3};
+  int w[2][2] = {{1, 2}, {3, 4}};
+  { Gen g = deduced(); g.next(); if (g.next() != 14) return 50; g.h.destroy(); }
+  { Gen g = str(); g.next(); if (g.next() != 102) return 51; g.h.destroy(); }
+  { Gen g = constk(); g.next(); if (g.next() != 20) return 52; g.h.destroy(); }
+  { Gen g = param(v, 3); if (g.next() != 6) return 53; g.h.destroy(); }
+  { Gen g = two_d(); g.next(); if (g.next() != 30) return 54; g.h.destroy(); }
+  { Gen g = constexprk(); g.next(); if (g.next() != 19) return 55; g.h.destroy(); }
+  { Gen g = nsk(); g.next(); if (g.next() != 17) return 56; g.h.destroy(); }
+  { Gen g = charlist(); g.next(); if (g.next() != 123) return 57; g.h.destroy(); }
+  { Gen g = param_bound(v); if (g.next() != 3 + (int)sizeof(int*)) return 58; g.h.destroy(); }
+  { Gen g = param_2d(w, 2); if (g.next() != 6) return 59; g.h.destroy(); }
+  { Gen g = tmpl(5); g.next(); if (g.next() != 14) return 60; g.h.destroy(); }
+  { Gen g = tmplk<4>(); g.next(); if (g.next() != 17) return 61; g.h.destroy(); }
+  { S s; Gen g = s.mem(); g.next(); if (g.next() != 18) return 62; g.h.destroy(); }
+  { auto lam = []() -> Gen { int arr[] = {4, 5, 6}; co_yield 0; co_yield arr[2] + (int)sizeof(arr); };
+    Gen g = lam(); g.next(); if (g.next() != 18) return 63; g.h.destroy(); }
+  return 42;
+}

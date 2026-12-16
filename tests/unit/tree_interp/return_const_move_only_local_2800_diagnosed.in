@@ -1,0 +1,19 @@
+// #2800: `return m;` of a `const` move-only local is an xvalue of `const M`
+// ([class.copy.elision]/3): it binds neither `M(M&&)` nor `Box(M&&)`, and the
+// deleted copy constructor must be usable even under NRVO. A handler that
+// catches by value a class with a deleted copy constructor is ill-formed too
+// ([except.handle]/15). Free, user move ctor, function template, member
+// function, lambda. g++ / clang: an error at each of the seven sites.
+struct M { int v; M(int x) : v(x) {} M(const M&) = delete; M(M&&) = default; };
+struct Box { int v; Box(M&& m) : v(m.v) {} };
+struct P { int* q; P(int* x) : q(x) {} P(const P&) = delete; P(P&& o) : q(o.q) { o.q = nullptr; } };
+Box f() { const M m(42); return m; }
+M same() { const M m(42); return m; }
+P user() { static int x = 42; const P p(&x); return p; }
+int g() { try { throw M(1); } catch (M m) { return m.v; } return 0; }
+template <class T> T tm() { const T m(42); return m; }
+struct H { Box mem() { const M m(1); return m; } };
+int main() {
+  auto lam = []() -> Box { const M m(42); return m; };
+  return f().v + same().v + *user().q + g() + tm<M>().v + H{}.mem().v + lam().v;
+}

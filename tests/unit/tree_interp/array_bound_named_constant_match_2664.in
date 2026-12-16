@@ -1,0 +1,63 @@
+// #2664: an array bound spelled as a named constant / constant expression is
+// compared by VALUE in non-template overload viability and in partial-
+// specialisation matching (class and variable templates), in every spelling:
+// a const / constexpr global, a const local, an enumerator, a constexpr call,
+// sizeof, an element of a constexpr array, an alias. g++ / clang: 42.
+const int N = 4;
+constexpr int sq(int x) { return x * x; }
+enum { E4 = 4, E5 = 5 };
+int f(const int (&)[5]) { return 1; }
+int f(const int*) { return 2; }
+struct C {
+  int m(const int (&)[4]) { return 3; }
+  int m(const int (&)[5]) { return 4; }
+  static int s(const int (&)[5]) { return 5; }
+  static int s(const int*) { return 6; }
+};
+template <class T> struct Ext { static constexpr int v = -1; };
+template <class T> struct Ext<T[3]> { static constexpr int v = 3; };
+template <class T, int K> struct Ext<T[K]> { static constexpr int v = 100 + K; };
+template <class T> constexpr int vt = -1;
+template <class T> constexpr int vt<T[4]> = 4;
+template <class T, int K> constexpr int vt<T[K]> = 200 + K;
+template <class U> int inner() { constexpr int M = 3; return Ext<U[M]>::v; }
+template <int L> using Arr2 = int[L];
+using A3 = int[3];
+template <class T> struct Id { static const int value = 0; };
+template <class T, int K> struct Id<T[K]> { static const int value = K; };
+struct P { int x; };
+constexpr int n = 3;
+constexpr int arr[2] = {2, 4};
+int main() {
+  int g[N] = {};
+  if (f(g) != 2) return 50;
+  const int L = 4;
+  int h[L] = {};
+  if (f(h) != 2) return 51;
+  int e[E4] = {};
+  if (f(e) != 2) return 52;
+  int s[sq(2)] = {};
+  if (f(s) != 2) return 53;
+  int z[sizeof(int) * 2 - 4] = {};
+  if (f(z) != 2) return 54;
+  C c;
+  if (c.m(g) != 3 || c.m(h) != 3 || c.m(e) != 3) return 55;
+  int five[E5] = {};
+  if (c.m(five) != 4) return 56;
+  if (C::s(g) != 6 || C::s(h) != 6) return 57;
+  if (Ext<int[N - 1]>::v != 3) return 58;
+  if (Ext<int[E5 - 2]>::v != 3) return 59;
+  if (Ext<int[sq(2) - 1]>::v != 3) return 60;
+  if (vt<int[N]> != 4) return 61;
+  if (vt<int[N + 1]> != 205) return 62;
+  if (inner<char>() != 3) return 63;
+  if (Ext<A3>::v != 3 || Ext<Arr2<3>>::v != 3 || Ext<Arr2<5>>::v != 105) return 64;
+  auto lam = [](const int (&a)[N]) { return sizeof(a) / sizeof(a[0]); };
+  if (lam(g) != 4) return 65;
+  if (Id<int[n + 1]>::value != 4) return 66;
+  if (Id<P[sizeof(int)]>::value != 4) return 67;
+  using A = Id<P[n + 1]>;
+  if (A::value != 4) return 68;
+  if ((Id<int[arr[1]]>::value) != 4) return 69;
+  return 42;
+}

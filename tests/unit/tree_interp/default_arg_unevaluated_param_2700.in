@@ -1,0 +1,36 @@
+// #2700: a parameter named in an UNEVALUATED operand of a later default
+// argument ([dcl.fct.default]/9 forbids only a potentially-evaluated use) is
+// typed — sizeof, decltype, alignof, a reference-to-array, a class member,
+// a function template, a member function, a constructor, a parameter type
+// spelled `decltype(a)`, a lambda. g++ / clang: 42.
+#include <cstddef>
+struct S { char c[5]; };
+int f(int a, int b = sizeof(a)) { return a + b; }
+int g(int a, int b = sizeof(a) + sizeof(decltype(a))) { return a + b; }
+long h(double d, long n = sizeof(d) * 2) { return n; }
+int arr(int (&r)[3], int n = sizeof(r) / sizeof(r[0])) { return n; }
+int cls(S s, int n = sizeof(s.c)) { return n; }
+int al(long a, int n = alignof(decltype(a))) { return n; }
+template <class T> int t(T x, int n = sizeof(x)) { return n; }
+struct M {
+  int m(short a, int n = sizeof(a)) { return n; }
+  M(char c, int n = sizeof(c) + 1) : v(n) {}
+  int v;
+};
+int dt(int a, decltype(a) b = 3) { return a + b; }
+int main() {
+  if (f(38) != 42) return 50;
+  if (g(34) != 42) return 51;
+  if (h(1.0) != 16) return 52;
+  int r[3] = {};
+  if (arr(r) != 3) return 53;
+  if (cls(S{}) != 5) return 54;
+  if (al(1) != (int)alignof(long)) return 55;
+  if (t<char>('a') != 1 || t(2.0) != 8) return 56;
+  M m('x');
+  if (m.m(1) != 2 || m.v != 2) return 57;
+  if (dt(39) != 42) return 58;
+  auto lam = [](int a, int n = sizeof(a)) { return n; };
+  if (lam(1) != 4) return 59;
+  return 42;
+}

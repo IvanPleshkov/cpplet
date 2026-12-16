@@ -1,0 +1,41 @@
+// #2820: an enumeration non-type template argument written as a functional
+// cast `E(1)` is converted ([expr.type.conv]/2): `X<E(1)>` and `X<e1>` are
+// the same specialisation — variable template (global and namespace enum,
+// scoped enum), static data member, function-local static, NSDMI, explicit
+// specialisation, `X V` with `class X`, a member template, an alias.
+// g++ / clang: 42.
+enum E { e0, e1 };
+namespace ns { enum E { e0, e1 }; }
+enum class C : short { a, b };
+template<E V> int obj = 40;
+template<ns::E V> int nobj = 40;
+template<E V> struct T { static int n; int k = V; };
+template<E V> int T<V>::n = 40;
+template<E V> int fn() { static int n = 40; return ++n; }
+template<C V> int cobj = 40;
+template<E V> struct Sp { static constexpr int v = 0; };
+template<> struct Sp<e1> { static constexpr int v = 7; };
+template<class X, X V> struct Gen { static constexpr X val = V; };
+struct Mem { template<E V> static int get() { return V == e1 ? 9 : 0; } };
+int main() {
+  int& a = obj<e1>;
+  int& b = obj<E(1)>;
+  a = 42;
+  if (b != 42) return 50;
+  nobj<ns::e1> = 42;
+  if (nobj<ns::E(1)> != 42) return 51;
+  T<e1>::n = 42;
+  if (T<E(1)>::n != 42) return 52;
+  fn<e1>();
+  if (fn<E(1)>() != 42) return 53;
+  T<E(1)> t;
+  if (t.k + 41 != 42) return 54;
+  cobj<C::b> = 42;
+  if (cobj<C(1)> != 42) return 55;
+  if (Sp<E(1)>::v != 7) return 56;
+  if (Gen<E, E(1)>::val != e1) return 57;
+  if (Mem::get<E(1)>() != 9) return 58;
+  using A = T<E(1)>;
+  if (&A::n != &T<e1>::n) return 60;
+  return 42;
+}

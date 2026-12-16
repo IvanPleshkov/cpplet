@@ -1,0 +1,43 @@
+// #2671: a template argument `decltype(x)` naming an enclosing function's
+// local (or parameter, or a member of a local) inside a lambda body
+// resolves — class template partial / explicit specialisation, variable
+// template, function template, through an alias, nested lambda, sizeof,
+// with every capture default, and with `x` also captured BY COPY and used.
+// g++ / clang: 42.
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+template <class T> struct Tag { static constexpr int v = 0; };
+template <> struct Tag<int> { static constexpr int v = 42; };
+template <> struct Tag<const double&> { static constexpr int v = 7; };
+template <class T> constexpr int vt = 0;
+template <> constexpr int vt<long> = 3;
+template <class T> int pick() { return 9; }
+template <> int pick<short>() { return 5; }
+struct S { int m; };
+int run(const double& r) {
+  return [] { return Tag<decltype(r)>::v; }();
+}
+template <class P> int tpl(P p) {
+  return [] { return same<decltype(p), P>::v ? 11 : 0; }();
+}
+int main() {
+  int x = 1;
+  long L = 0;
+  short sh = 0;
+  S s{1};
+  if (![] { return same<decltype(x), int>::v; }()) return 50;
+  if (![=] { return same<decltype(x), int>::v; }()) return 51;
+  if (![&] { return same<decltype(x), int>::v; }()) return 52;
+  if ([] { return Tag<decltype(x)>::v; }() != 42) return 53;
+  if ([] { using X = decltype(x); return Tag<X>::v; }() != 42) return 54;
+  if ([] { return vt<decltype(L)>; }() != 3) return 55;
+  if ([] { return pick<decltype(sh)>(); }() != 5) return 56;
+  if ([] { return same<decltype(s.m), int>::v; }() != true) return 57;
+  if (run(1.0) != 7) return 58;
+  if (tpl(3) != 11) return 59;
+  if ([] { return [] { return Tag<decltype(x)>::v; }(); }() != 42) return 60;
+  if ([](int) { return sizeof(Tag<decltype(x)>); }(0) != 1) return 61;
+  int y = 0;
+  if ([=] { return Tag<decltype(y)>::v + y; }() != 42) return 62;
+  return 42;
+}

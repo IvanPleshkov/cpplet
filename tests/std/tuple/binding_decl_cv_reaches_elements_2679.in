@@ -1,0 +1,42 @@
+// #2679: a tuple-like structured binding takes the cv of the declaration
+// itself ([dcl.struct.bind]/4: E is `const X` for `const auto&`), whatever
+// the initializer's cv — pair and tuple, by value, `&`, `&&`, range-for,
+// in a function template, a member function and a lambda. g++ / clang: 42.
+#include <tuple>
+#include <utility>
+#include <type_traits>
+#include <vector>
+int hl(int&) { return 1; }
+int hl(const int&) { return 2; }
+template <class P> int in_tpl(P& p) {
+  const auto& [a, b] = p;
+  return hl(b) * 10 + (std::is_const_v<std::remove_reference_t<decltype(a)>> ? 1 : 0);
+}
+struct Holder {
+  std::pair<int, int> p{3, 4};
+  int m() { const auto& [a, b] = p; return hl(a); }
+};
+int main() {
+  std::pair<int, int> p{1, 2};
+  { const auto& [e, f] = p; if (hl(f) != 2) return 50; }
+  std::tuple<int, long> tv{1, 2L};
+  { const auto& [c1, c2] = tv;
+    if (!std::is_same_v<decltype(c1), const int>) return 51;
+    if (!std::is_same_v<decltype(c2), const long>) return 52; }
+  { const auto [v1, v2] = p; if (hl(v1) != 2 || !std::is_same_v<decltype(v2), const int>) return 53; }
+  { const auto&& [r1, r2] = std::pair<int, int>{5, 6}; if (hl(r1) != 2) return 54; }
+  { auto& [m1, m2] = p; if (hl(m1) != 1 || !std::is_same_v<decltype(m2), int>) return 55; }
+  { const std::pair<int, int> cp{1, 2}; auto& [e, f] = cp; if (hl(f) != 2) return 56; }
+  std::vector<std::pair<int, int>> vs{{1, 2}, {3, 4}};
+  int sum = 0;
+  for (const auto& [k, v] : vs) { sum += hl(v); }
+  if (sum != 4) return 57;
+  if (in_tpl(p) != 21) return 58;
+  Holder h;
+  if (h.m() != 2) return 59;
+  if ([&] { const auto& [a, b] = p; return hl(a); }() != 2) return 60;
+  int x = 1;
+  std::tuple<int&&, int> tz{std::move(x), 1};
+  { auto& [z, w] = tz; if (!std::is_same_v<decltype(z), int&&>) return 61; }
+  return 42;
+}

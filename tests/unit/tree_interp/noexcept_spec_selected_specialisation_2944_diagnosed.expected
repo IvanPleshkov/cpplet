@@ -1,0 +1,5 @@
+<unknown>:10:37: error: type 'int' cannot be used prior to '::' because it has no members
+<unknown>:6:38: error: type 'int' cannot be used prior to '::' because it has no members
+<unknown>:7:39: error: type 'int' cannot be used prior to '::' because it has no members
+<unknown>:8:45: error: type 'int' cannot be used prior to '::' because it has no members
+<unknown>:9:38: error: type 'int' cannot be used prior to '::' because it has no members

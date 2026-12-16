@@ -1,0 +1,48 @@
+// #3034: a class with more than one initializer_list constructor is list-
+// initialised from a nested braced list — copy-list-init, a parenthesised
+// one-element list, a return statement (also into a class with ONE il
+// constructor and into std::unordered_map), the (il, n) constructor; a
+// parenthesised one-element braced list reaches an initializer_list
+// constructor (`U u({5})`, `std::vector<int> v({5})`,
+// `std::unordered_map<int, int> m({{1, 2}})`, `initializer_list<Color>` from
+// `{Green}`). g++ / clang: 42.
+#include <initializer_list>
+#include <unordered_map>
+#include <vector>
+struct P { int k; int v; };
+struct T {
+  int which = 0;
+  T(std::initializer_list<P>) : which(1) {}
+  T(std::initializer_list<P>, unsigned long, int = 0) : which(2) {}
+};
+struct One { int n = 0; One(std::initializer_list<P> l) : n((int)l.size()) {} };
+struct U { int n = 0, first = 0; U(std::initializer_list<int> l) : n((int)l.size()), first(*l.begin()) {} };
+enum Color { Red, Green };
+struct CL { int n = -1; CL(std::initializer_list<Color> l) : n((int)l.size()) {} };
+T mk() { return {{1, 2}, {3, 4}}; }
+One mk1() { return {{1, 2}, {3, 4}}; }
+std::unordered_map<int, int> mu() { return {{1, 2}, {3, 4}}; }
+int main() {
+  T a = {{1, 2}, {3, 4}};
+  if (a.which != 1) return 50;
+  T b({{1, 2}});
+  if (b.which != 1) return 51;
+  if (mk().which != 1) return 52;
+  if (mk1().n != 2) return 53;
+  if (mu().size() != 2) return 54;
+  U u({5});
+  if (u.n != 1 || u.first != 5) return 55;
+  std::vector<int> vv({5});
+  if (vv.size() != 1 || vv[0] != 5) return 56;
+  std::unordered_map<int, int> m({{1, 2}});
+  if (m.size() != 1 || m[1] != 2) return 57;
+  One o = {{1, 2}, {3, 4}, {5, 6}};
+  if (o.n != 3) return 58;
+  One o2({{1, 2}, {3, 4}, {5, 6}});
+  if (o2.n != 3) return 59;
+  T t2({{1, 2}}, 5ul);
+  if (t2.which != 2) return 60;
+  CL c({Green});
+  if (c.n != 1) return 61;
+  return 42;
+}

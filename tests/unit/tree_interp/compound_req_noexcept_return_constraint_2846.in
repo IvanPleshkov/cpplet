@@ -1,0 +1,33 @@
+// #2846: a compound requirement `{ E } noexcept -> C;` checks the
+// return-type-requirement `C<decltype((E))>` after `noexcept` (overload
+// pick, concept, satisfied twin), and `{ E } noexcept` holds for a noexcept
+// call and a non-throwing construction and fails for a bare throw-
+// expression. g++ / clang: 42.
+template<class T> T&& declval() noexcept;
+struct Box {};
+struct T {};
+int nothrow() noexcept;
+template<class U> concept isbox = __is_same(U, Box);
+template<class U> concept isbox2 = __is_same(U, Box&&);
+template<class T> requires requires { { declval<T>() } noexcept -> isbox; }
+int f(T) { return 1; }
+int f(long) { return 2; }
+template<class T> concept C = requires { { declval<T>() } noexcept -> isbox; };
+template<class T> requires requires { { declval<T>() } -> isbox; } int k(T) { return 1; }
+int k(long) { return 2; }
+template<class T> requires requires { { declval<T>() } noexcept -> isbox2; } int m(T) { return 1; }
+int m(long) { return 2; }
+template<class X> concept b = requires { { nothrow() } noexcept; };
+template<class X> concept d = requires(X t) { { throw t } noexcept; };
+template<class X> concept e = requires(X t) { { X() } noexcept; };
+int main() {
+  if (f(1) != 2) return 50;   // isbox<int&&> is false: f(long)
+  if (C<int>) return 51;
+  if (C<Box>) return 52;      // isbox<Box&&> is false too
+  if (k(1) != 2) return 53;
+  if (m(Box{}) != 1) return 54;
+  if (!b<int>) return 55;
+  if (d<T>) return 56;
+  if (!e<T>) return 57;
+  return 42;
+}

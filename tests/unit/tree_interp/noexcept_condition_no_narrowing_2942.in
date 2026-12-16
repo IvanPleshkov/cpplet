@@ -1,0 +1,16 @@
+// #2942 (valid twins): a noexcept condition of value 0 or 1, or of type bool,
+// does not narrow and is accepted — literal, sizeof comparison, constexpr
+// bool, class template. g++ / clang: 42.
+constexpr bool yes = true;
+void z() noexcept(0) {}
+void o() noexcept(1) {}
+void c() noexcept(sizeof(int) >= 2) {}
+void y() noexcept(yes) {}
+template<class T> struct Y { Y(int) noexcept(sizeof(T) == 1) {} };
+int main() {
+  if (noexcept(z())) return 50;
+  if (!noexcept(o()) || !noexcept(c()) || !noexcept(y())) return 51;
+  if (!noexcept(Y<char>(1)) || noexcept(Y<long>(1))) return 52;
+  z(); o(); c(); y();
+  return 42;
+}

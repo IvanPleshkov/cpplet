@@ -1,0 +1,33 @@
+// #2667: an array bound given by a constexpr function call is folded where
+// template deduction reads it — `int a[sq(3)]` deduces K = 9 for a free,
+// const-ref, two-parameter, two-dimensional, unsigned-long, member-template
+// and CTAD-constructor parameter, and for `T&`. g++ / clang: 42.
+constexpr int sq(int x) { return x * x; }
+struct Q { static constexpr int three() { return 3; } };
+template <int K> int len(int (&)[K]) { return K; }
+template <int K> int cnt(const int (&)[K]) { return K; }
+template <class T, int K> int both(T (&)[K]) { return K * 10 + (int)sizeof(T); }
+template <int R, int C> int rc(int (&)[R][C]) { return R * 10 + C; }
+template <unsigned long K> unsigned long ul(int (&)[K]) { return K; }
+struct M { template <int K> int m(int (&)[K]) { return K; } };
+template <int K> struct Box { Box(int (&)[K]) {} static constexpr int v = K; int get() const { return K; } };
+template <class T> int byt(T&) { return sizeof(T) / sizeof(int); }
+int main() {
+  int a[sq(3)] = {};
+  int b[7] = {};
+  if (len(a) != 9) return 50;
+  if (cnt(b) * 10 + cnt(a) != 79) return 51;
+  char c[sq(2)] = {};
+  if (both(c) != 41) return 52;
+  int m2[sq(2)][Q::three()] = {};
+  if (rc(m2) != 43) return 53;
+  if (ul(a) != 9) return 54;
+  M mm;
+  if (mm.m(a) != 9) return 55;
+  Box bx(a);
+  if (bx.get() != 9) return 56;
+  if (byt(a) != 9) return 58;
+  int d[Q::three() + sq(1)] = {};
+  if (len(d) != 4) return 59;
+  return 42;
+}

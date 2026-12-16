@@ -1,0 +1,7 @@
+<unknown>:11:34: error: call to deleted constructor 'M'
+<unknown>:12:53: error: call to deleted constructor 'P'
+<unknown>:13:38: error: call to deleted constructor 'M'
+<unknown>:14:51: error: call to deleted constructor 'M'
+<unknown>:17:43: error: no viable conversion from 'const M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:10:26: error: no viable conversion from 'const M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:15:38: error: no viable conversion from 'const M' to 'Box' in copy-initialization: no converting constructor of 'Box' accepts it ([over.match.copy], [dcl.init.ref]/5)

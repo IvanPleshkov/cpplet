@@ -1,0 +1,35 @@
+// #2831: a variable and a class or enumeration of the SAME name in one scope
+// — in an expression the name is the variable ([basic.lookup.general]/4,
+// [basic.scope.hiding]/2), declared before or after the class, at namespace
+// or block scope: comparison, default argument, function template, lambda
+// with an explicit return type, decltype, address-of, sizeof; the class
+// stays reachable through an elaborated-type-specifier. g++ / clang: 42.
+struct S { int v; };
+int S = 7;
+enum E { A = 1 };
+int E = 5;
+int dflt(int x = S) { return x; }
+template <class T> int tpl() { return S + E + (int)sizeof(T); }
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+int main() {
+  if (S != 7 || E != 5) return 50;
+  if (dflt() != 7) return 51;
+  if (tpl<char>() != 13) return 52;
+  if ([]() -> int { return S * 2; }() != 14) return 53;
+  if (!same<decltype(S), int>::v || !same<decltype(E), int>::v) return 54;
+  int* p = &S;
+  *p = 8;
+  if (S != 8) return 55;
+  struct S s{3};
+  enum E e = A;
+  if (s.v + e != 4) return 56;
+  if (sizeof S != sizeof(int)) return 57;
+  struct W { int v; };
+  int W = 2;
+  struct W w{40};
+  if (w.v + W != 42) return 58;
+  if ([]() -> int { int S2 = 7; struct S2 { int v; }; return S2; }() != 7) return 59;
+  if ([]() -> int { enum E2 { B = 1 }; int E2 = 7; return E2; }() != 7) return 60;
+  return 42;
+}

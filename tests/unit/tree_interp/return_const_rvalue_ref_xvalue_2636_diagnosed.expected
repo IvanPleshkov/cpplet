@@ -1,0 +1,4 @@
+<unknown>:10:37: error: no viable conversion from '(Int int)' to 'R' in copy-initialization: no converting constructor of 'R' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:6:23: error: no viable conversion from '(Int int)' to 'R' in copy-initialization: no converting constructor of 'R' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:7:35: error: no viable conversion from '(Int int)' to 'R' in copy-initialization: no converting constructor of 'R' accepts it ([over.match.copy], [dcl.init.ref]/5)
+<unknown>:8:33: error: no viable conversion from '(Int int)' to 'R' in copy-initialization: no converting constructor of 'R' accepts it ([over.match.copy], [dcl.init.ref]/5)

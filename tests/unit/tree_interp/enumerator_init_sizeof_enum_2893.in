@@ -1,0 +1,25 @@
+// #2893 part 1: sizeof / alignof of an enumeration, an enumerator or an
+// enumeration prvalue folds in an enumerator initialiser — namespace, class
+// member, class template, block-scope enum, scoped enum, inside the
+// enumerator's own enum (`b1 = sizeof(a1)` is sizeof(long)), and as a
+// template argument. g++ / clang: 42.
+enum E { a = 3 };
+enum class Sc : char { p };
+enum G { x = sizeof(E), y = sizeof(a), z = sizeof(+a), w = sizeof(E{}), al = alignof(E) };
+enum E1 { a1 = 3L, b1 = sizeof(a1) };
+enum H { s1 = sizeof(Sc), s2 = sizeof(Sc::p) };
+template <int N> struct K { static constexpr int v = N; };
+struct In { enum Q { q1 = sizeof(E) * 2 }; };
+template <class T> struct TT { enum { v = sizeof(T) + sizeof(a) }; };
+int main() {
+  if (x != sizeof(int) || y != sizeof(int) || z != sizeof(int) || w != sizeof(int)) return 50;
+  if (al != alignof(int)) return 51;
+  if (b1 != sizeof(long)) return 52;
+  if (s1 != 1 || s2 != 1) return 53;
+  if (K<sizeof(E)>::v != 4) return 54;
+  if (In::q1 != 8) return 55;
+  if (TT<E>::v != 8) return 56;
+  enum L { l1 = sizeof(G) + sizeof(x) };
+  if (l1 != 8) return 57;
+  return 42;
+}

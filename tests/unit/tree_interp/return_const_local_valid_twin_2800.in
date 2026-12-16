@@ -1,0 +1,17 @@
+// #2800 (valid twins): `return m;` of a `const` local picks `Box(const M&)`
+// when both `Box(M&&)` and `Box(const M&)` exist, and a HANDLER parameter is
+// an implicitly movable entity, so `catch (M m) { return m; }` binds
+// `Box(M&&)` ([class.copy.elision]/3). g++ / clang: 42.
+struct M { int v; M(int x) : v(x) {} };
+struct Box { int v; Box(M&& m) : v(m.v) {} Box(const M& m) : v(m.v + 100) {} };
+Box from_const() { const M m(5); return m; }
+Box from_handler() { try { throw M(42); } catch (M m) { return m; } return Box(M(0)); }
+template <class T> Box tpl_handler() { try { throw T(7); } catch (T m) { return m; } return Box(M(0)); }
+int main() {
+  if (from_const().v != 105) return 50;
+  if (from_handler().v != 42) return 51;
+  if (tpl_handler<M>().v != 7) return 52;
+  auto lam = []() -> Box { try { throw M(3); } catch (M m) { return m; } return Box(M(0)); };
+  if (lam().v != 3) return 53;
+  return 42;
+}

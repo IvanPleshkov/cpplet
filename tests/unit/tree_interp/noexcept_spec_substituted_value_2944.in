@@ -1,0 +1,17 @@
+// #2944 (valid twin): the substituted `T::value` of a selected
+// specialisation's noexcept condition is evaluated — `noexcept(f<Yes>(Yes{}))`
+// is true and `noexcept(f(No{}))` false, also for a member of a class
+// template and a constructor. g++ / clang: 42.
+struct Yes { static constexpr bool value = true; };
+struct No { static constexpr bool value = false; };
+template<class T> void f(T) noexcept(T::value) {}
+template<class T> struct X { X(int) noexcept(T::value) {} void m() noexcept(T::value) {} };
+int main() {
+  if (!noexcept(f<Yes>(Yes{}))) return 50;
+  if (noexcept(f(No{}))) return 51;
+  if (!noexcept(X<Yes>(1)) || noexcept(X<No>(1))) return 52;
+  X<Yes> y(1);
+  if (!noexcept(y.m())) return 53;
+  f(Yes{}); f(No{}); y.m();
+  return 42;
+}
