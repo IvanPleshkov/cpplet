@@ -1,0 +1,88 @@
+// Pins for issues of the C03 ticket (wave d16) that main already
+// handles: each section is an issue's own shape.
+#include <new>
+using std::size_t;
+int log_[32]; int n = 0;
+static void put(int x) { if (n < 32) log_[n++] = x; }
+static int reset() { n = 0; return 0; }
+static bool is(const int* w, int k) {
+    if (n != k) return false;
+    for (int i = 0; i < k; ++i) if (log_[i] != w[i]) return false;
+    return true;
+}
+// #1060 — `new T[n]{…}` whose element COPY throws destroys the elements
+// already copied.
+struct T1 {
+    int v;
+    T1(int x) : v(x) {}
+    T1(const T1& o) : v(o.v) { if (o.v == 2) throw 1; put(v); }
+    ~T1() { put(-v); }
+};
+// #890 — an array member's elements are constructed in declaration
+// order and destroyed.
+struct M { int v; M(int x) : v(x) { put(v); } ~M() { put(-v); } };
+struct S8 { M a{7}; S8() {} };
+struct H8 { S8 arr[2]; H8() {} };
+struct B8 { B8() { put(9); } };
+struct Q8 { Q8() { put(8); } };
+struct K8 { K8(int) { put(1); } };
+struct H82 : B8 { Q8 arr[1]; K8 k{1}; };
+// #966 — the ctor-unwind ladder destroys an array-of-class member.
+int r6 = 0;
+struct R6 { int id; R6() : id(++r6) {} ~R6() { put(-100 - id); } };
+struct T6 { R6 arr[2]; R6 last; T6() { throw 1; } };
+// #1163 — a synthesized memberwise copy whose element copy throws
+// destroys the elements already copied.
+int ic = 0;
+struct I3 { int v; I3() : v(0) {} I3(const I3& o) : v(o.v + 1) { if (++ic == 3) throw 1; put(10 + ic); } ~I3() { put(-10); } };
+struct W3 { I3 a[5]; };
+// #2618 — a new-expression whose initialization throws calls the
+// matching `operator delete` and destroys the members already built.
+int deletes = 0;
+int thrower() { throw 5; }
+struct MD { ~MD() { put(-77); } };
+struct A8 {
+    A8(int) { throw 5; }
+    static void* operator new(size_t s) { return ::operator new(s); }
+    static void operator delete(void* p) { ++deletes; ::operator delete(p); }
+};
+struct B9 {
+    MD m; int y = thrower();
+    static void* operator new(size_t s) { return ::operator new(s); }
+    static void operator delete(void* p) { ++deletes; ::operator delete(p); }
+};
+int main() {
+    {
+        T1 a(1), b(2);
+        try { T1* p = new T1[2]{a, b}; delete[] p; return 50; } catch (int) {}
+        const int w[] = {1, -1};
+        if (!is(w, 2)) return 51;
+        reset();
+    }
+    reset();
+    { H8 h; }
+    { const int w[] = {7, 7, -7, -7}; if (!is(w, 4)) return 52; }
+    reset();
+    { H82 h; }
+    { const int w[] = {9, 8, 1}; if (!is(w, 3)) return 53; }
+    reset();
+    try { T6 t; return 54; } catch (int) {}
+    // ids 1, 2 (arr) and 3 (last): last first, then arr[1], arr[0]
+    { const int w[] = {-103, -102, -101}; if (!is(w, 3)) return 55; }
+    reset();
+    {
+        W3 w;
+        try { W3 c = w; return 56; } catch (int) {}
+        const int x[] = {11, 12, -10, -10};
+        if (!is(x, 4)) return 57;
+        reset();
+    }
+    { const int w[] = {-10, -10, -10, -10, -10}; if (!is(w, 5)) return 58; }
+    reset();
+    try { new A8(1); return 59; } catch (int) {}
+    if (deletes != 1) return 60;
+    try { new B9; return 61; } catch (int) {}
+    if (deletes != 2) return 62;
+    { const int w[] = {-77}; if (!is(w, 1)) return 63; }
+    return 42;
+}
