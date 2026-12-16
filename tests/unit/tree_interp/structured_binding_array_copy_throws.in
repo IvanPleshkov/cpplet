@@ -1,0 +1,92 @@
+// #3170: copying the hidden array `e` of `auto [a, b, c] = arr;` (and
+// `T b[3] = {x, y, z}` from lvalues) element by element, a copy that
+// throws midway destroys only the elements already copied, last first
+// ([except.ctor]/3) — never the one whose copy threw, nor those after
+// it — and then the source as usual.
+int lg[64];
+int n = 0;
+int throw_on = 2;
+struct T {
+  int v;
+  T(int x) : v(x) {}
+  T(const T& o) : v(o.v) {
+    if (v == throw_on) throw 7;
+    lg[n++] = 10 + v;
+  }
+  ~T() { lg[n++] = 20 + v; }
+};
+bool log_is(const int* want, int m) {
+  if (n != m) return false;
+  for (int i = 0; i < m; ++i)
+    if (lg[i] != want[i]) return false;
+  return true;
+}
+int main() {
+  // The copy of arr[1] throws: e[0] is unwound, then arr.
+  try {
+    T arr[3] = {T(1), T(2), T(3)};
+    n = 0;
+    auto [a, b, c] = arr;
+    return 50;
+  } catch (int e) {
+    if (e != 7) return 51;
+  }
+  { int want[] = {11, 21, 23, 22, 21}; if (!log_is(want, 5)) return 52; }
+  // The first copy throws: no element of e is destroyed.
+  throw_on = 1;
+  try {
+    T arr[2] = {T(1), T(2)};
+    n = 0;
+    auto [a, b] = arr;
+    return 53;
+  } catch (int) {}
+  { int want[] = {22, 21}; if (!log_is(want, 2)) return 54; }
+  // A 2-D array: the copy of m[1][1] throws after three elements.
+  throw_on = 4;
+  try {
+    T m[2][2] = {{T(1), T(2)}, {T(3), T(4)}};
+    n = 0;
+    auto [r0, r1] = m;
+    return 55;
+  } catch (int) {}
+  { int want[] = {11, 12, 13, 23, 22, 21, 24, 23, 22, 21};
+    if (!log_is(want, 10)) return 56; }
+  // No throw: every copy is destroyed at block exit, last first.
+  throw_on = 99;
+  {
+    T arr[2] = {T(1), T(2)};
+    n = 0;
+    {
+      auto [a, b] = arr;
+      if (a.v != 1 || b.v != 2) return 57;
+    }
+    int want[] = {11, 12, 22, 21};
+    if (!log_is(want, 4)) return 58;
+  }
+  // A loop: the first turn copies both, the second throws on the
+  // second copy — only that turn's first copy is unwound.
+  throw_on = 99;
+  try {
+    T arr[2] = {T(1), T(2)};
+    n = 0;
+    for (int i = 0; i < 2; ++i) {
+      if (i == 1) throw_on = 2;
+      auto [a, b] = arr;
+      (void)a;
+    }
+    return 59;
+  } catch (int) {}
+  { int want[] = {11, 12, 22, 21, 11, 21, 22, 21};
+    if (!log_is(want, 8)) return 60; }
+  // `T b[3] = {x, y, z}`: the same rule for an array declared from
+  // lvalues of its element class.
+  throw_on = 2;
+  try {
+    T x(1), y(2), z(3);
+    n = 0;
+    T b[3] = {x, y, z};
+    return 61;
+  } catch (int) {}
+  { int want[] = {11, 21, 23, 22, 21}; if (!log_is(want, 5)) return 62; }
+  return 42;
+}

@@ -4917,6 +4917,7 @@ void Lowerer::emit_array_assigns(IrNode& block,
     auto rhs = own_converted_aggregate_element(lower_expr(elem_ast),
                                                elem_type, elem_ast);
     if (!rhs) return;
+    const IrNode* lhs_slot = lhs_prefix.get();
     auto assign = make_node(IrKind::Assign, src);
     assign->type = elem_type;
     assign->children.push_back(std::move(lhs_prefix));
@@ -4924,6 +4925,13 @@ void Lowerer::emit_array_assigns(IrNode& block,
     auto stmt = make_node(IrKind::ExprStmt, src);
     stmt->children.push_back(std::move(assign));
     block.children.push_back(std::move(stmt));
+    // #3170 — a class element copied, moved or converted here is
+    // constructed by this statement, like the two ctor-call routes
+    // above: mark its slot, so a later element whose initialisation
+    // throws leaves this one to be destroyed and the unreached ones
+    // alone ([except.ctor]/3). Unmarked, the whole array was destroyed.
+    if (elem_type && elem_type->kind == TypeKind::Struct && lhs_slot)
+        stamp_slot_progress(*lhs_slot);
 }
 
 const Node& Lowerer::own_synth_node(NodePtr n) {
@@ -6790,7 +6798,15 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         // constructor on an xvalue's — `array_elem_cat` above); an
         // element that is itself an array is copied element-wise
         // ([dcl.init]/17.5 applied to each element).
+        //
+        // #3170 — each class element's statement marks its slot
+        // constructed (`mark_ctor_progress`, row-major flat index — the
+        // one `emit_array_dtor_calls` guards `e`'s destruction with), so
+        // a copy that throws midway destroys only the elements already
+        // built, last first ([except.ctor]/3), never the one whose copy
+        // threw or those after it.
         std::vector<std::uint32_t> path;
+        std::size_t flat = 0;
         std::function<void(TypePtr)> copy_elements = [&](TypePtr t) {
             if (t && t->kind == TypeKind::Array) {
                 for (std::uint32_t i = 0; i < t->array.size; ++i) {
@@ -6800,8 +6816,10 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
                 }
                 return;
             }
+            const std::size_t slot = flat++;
+            const bool is_class = t && t->kind == TypeKind::Struct;
             IrNodePtr rhs;
-            if (t && t->kind == TypeKind::Struct) {
+            if (is_class) {
                 OwnedValue owned = own_into(place(sb_ptr, path), t, init_ast,
                                             ConsumerKind::AggregateElement,
                                             SlotPolicy::ConsumerOwns,
@@ -6817,6 +6835,7 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
             assign->children.push_back(std::move(rhs));
             auto stmt = make_node(IrKind::ExprStmt, n);
             stmt->children.push_back(std::move(assign));
+            if (is_class) mark_ctor_progress(*stmt, copy, slot);
             wrap_block->children.push_back(std::move(stmt));
         };
         copy_elements(src_type);
