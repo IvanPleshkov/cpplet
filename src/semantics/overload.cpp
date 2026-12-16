@@ -15511,6 +15511,12 @@ refbind::Category argument_value_category(const Node& arg,
     return arg_category(arg, inferred, st, scope);
 }
 
+// d15 — see overload.h.
+NodePtr non_class_prvalue_type(const Node& t, SymbolTable& st,
+                               const Scope* scope) {
+    return prvalue_cv_adjusted_type(t, st, scope);
+}
+
 // refbind S5 (#2275) — see overload.h.
 bool reference_param_refuses_argument(const Node& param_ref,
                                       const Node& arg_type,

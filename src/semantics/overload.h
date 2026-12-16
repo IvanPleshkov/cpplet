@@ -437,6 +437,16 @@ refbind::Category argument_value_category(const Node& arg,
                                           const Node* inferred,
                                           SymbolTable& st,
                                           const Scope* scope);
+// `non_class_prvalue_type`: [expr.type]/2 — the type a PRVALUE whose
+// type is `t` has: when `t` is cv-qualified (directly or through
+// aliases: `using CI = const int;`) and names a builtin, pointer,
+// pointer-to-member or enumeration type, that type without its cv; null
+// otherwise (no cv, a class or an array — whose prvalues keep their cv —
+// or an end that is not concrete). The ONE answer the reference-binding
+// ranker, call deduction and `decltype` / `auto&&` deduction read; the
+// caller decides the expression is a prvalue.
+NodePtr non_class_prvalue_type(const Node& t, SymbolTable& st,
+                               const Scope* scope);
 // `reference_param_refuses_argument`: true when the reference parameter
 // type `param_ref` (a stamped ReferenceType from the parameter's
 // declaration) provably cannot bind an argument of type `arg_type` and

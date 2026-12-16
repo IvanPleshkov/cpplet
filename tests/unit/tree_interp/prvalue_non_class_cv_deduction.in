@@ -1,0 +1,63 @@
+// d15: a prvalue of cv-qualified non-class, non-array type has the
+// unqualified type ([expr.type]/2) — for template argument deduction,
+// `decltype` and `auto&&` as for reference binding: `dd(mki())` with
+// `CI mki();` (`using CI = const int;`) deduces `T = int`, and
+// `decltype(mki())` is `int`. A class prvalue, a const lvalue and a
+// const xvalue keep their const.
+#include <type_traits>
+#include <utility>
+using CI = const int;
+enum E { e0, e1 };
+using CE = const E;
+using CP = int* const;
+struct B { int v; };
+using CB = const B;
+CI mki() { return 5; }
+const int mkc() { return 6; }
+CE mke() { return e1; }
+CP mkp() { return nullptr; }
+CB mkb() { return B{1}; }
+const B mkb2() { return B{2}; }
+template<class T> int dd(T&&) {
+  return std::is_same_v<T, int> ? 1 : std::is_same_v<T, const int> ? 2
+       : std::is_same_v<T, const int&> ? 3 : 4;
+}
+template<class T> int tk(T&&) { return std::is_const_v<std::remove_reference_t<T>> ? 2 : 1; }
+template<class T> int lv(T&) { return 1; }
+int lv(...) { return 2; }
+template<class T> decltype(auto) pass(T&& t) { return std::forward<T>(t); }
+int main() {
+  CI ci = 3;
+  if (dd(mki()) != 1) return 50;
+  if (dd(mkc()) != 1) return 51;
+  if (dd(static_cast<CI>(3)) != 1) return 52;
+  if (dd(CI(4)) != 1) return 53;
+  if (dd((const int)4) != 1) return 54;
+  if (dd(ci) != 3) return 55;                       // a const lvalue
+  if (dd(std::move(ci)) != 2) return 56;            // a const xvalue
+  if (tk(mke()) != 1) return 57;                    // an enumeration
+  if (tk(mkp()) != 1) return 58;                    // a pointer
+  if (tk(mkb()) != 2) return 59;                    // a class keeps const
+  if (tk(mkb2()) != 2) return 60;
+  if (lv(mki()) != 2) return 61;                    // `T&` cannot bind an int prvalue
+  if (!std::is_same_v<decltype(mki()), int>) return 62;
+  if (!std::is_same_v<decltype(mkc()), int>) return 63;
+  if (!std::is_same_v<decltype(static_cast<CI>(3)), int>) return 64;
+  if (!std::is_same_v<decltype(CI(3)), int>) return 65;
+  if (!std::is_same_v<decltype(mke()), E>) return 66;
+  if (!std::is_same_v<decltype(mkp()), int*>) return 67;
+  if (!std::is_same_v<decltype(mkb()), const B>) return 68;
+  auto&& x = mki();
+  if (!std::is_same_v<decltype(x), int&&>) return 69;
+  auto&& y = ci;
+  if (!std::is_same_v<decltype(y), const int&>) return 70;
+  auto&& z = std::move(ci);
+  if (!std::is_same_v<decltype(z), const int&&>) return 71;
+  auto&& w = mkb();
+  if (!std::is_same_v<decltype(w), const B&&>) return 72;
+  decltype(auto) d = mki();
+  if (!std::is_same_v<decltype(d), int>) return 73;
+  if (!std::is_same_v<decltype(pass(mki())), int&&>) return 74;
+  if (x != 5 || d != 5) return 75;
+  return 42;
+}

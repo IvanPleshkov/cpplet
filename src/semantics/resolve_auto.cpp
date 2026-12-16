@@ -611,6 +611,32 @@ bool category_is_template_dependent(const Node& e) {
 }
 }  // namespace
 
+// d15 — [expr.type]/2: the type of `e`, inferred as `inferred`, once a
+// PRVALUE of cv-qualified non-class, non-array type has lost its cv
+// (`mki()` with `CI mki();`, `using CI = const int;`, is an `int`
+// prvalue). Anything else — a reference-typed answer, an lvalue, an
+// xvalue, a dependent operand, a class or an array — is kept.
+NodePtr non_class_prvalue_adjusted(NodePtr inferred, const Node& e,
+                                   const DecltypeCategoryContext& ctx) {
+    if (!inferred || !ctx.st || inferred->kind == NodeKind::ReferenceType)
+        return inferred;
+    if (category_is_template_dependent(e) || is_xvalue_expr(e, ctx)
+        || is_lvalue_expr(e, ctx)) {
+        return inferred;
+    }
+    if (NodePtr adj = non_class_prvalue_type(*inferred, *ctx.st, ctx.scope))
+        return adj;
+    return inferred;
+}
+
+// d15 — see resolve_auto.h.
+NodePtr forwarding_auto_prvalue_type(const Node& pattern, NodePtr inferred,
+                                     const Node& init,
+                                     const DecltypeCategoryContext& ctx) {
+    if (!is_forwarding_placeholder(pattern)) return inferred;
+    return non_class_prvalue_adjusted(std::move(inferred), init, ctx);
+}
+
 // #2740 — see resolve_auto.h.
 bool forwarding_auto_deduces_lvalue_ref(const Node& pattern,
                                         const Node* inferred,
@@ -770,7 +796,17 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
         // NON-CLASS, non-array type has the unqualified type, so
         // `decltype(g())` for `const long g();` is `long`. Only a
         // provably non-class core (a builtin or a pointer) is
-        // stripped; a class, an enumeration or an alias keeps its cv.
+        // stripped; a class keeps its cv. d15 — the core is proved
+        // through aliases and for an enumeration too, by the one
+        // predicate the ranker and call deduction read
+        // (`non_class_prvalue_type`): `decltype(mki())` with `CI
+        // mki();` (`using CI = const int;`) is `int`.
+        if (ctx.st) {
+            if (NodePtr adj = non_class_prvalue_type(*inferred, *ctx.st,
+                                                     ctx.scope)) {
+                return adj;
+            }
+        }
         const Node* core = inferred.get();
         while (core && core->kind == NodeKind::QualifiedType
                && core->children.size() == 1 && core->children[0]
@@ -1305,6 +1341,11 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
                 DecltypeCategoryContext{&st, scope, reg})) {
             type.punct_id = PunctuatorId::Amp;
             fwd_lvalue = true;
+        } else {
+            // d15 — `auto&& x = mki();` is `int&&` ([expr.type]/2).
+            inferred = forwarding_auto_prvalue_type(
+                type, std::move(inferred), init,
+                DecltypeCategoryContext{&st, scope, reg});
         }
         inferred = strip_top_reference(std::move(inferred));
         inferred = strip_reference_pattern_cv(type, std::move(inferred), st,
@@ -1907,6 +1948,10 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
                 DecltypeCategoryContext{&st, returns[ref].scope, reg})) {
             type.punct_id = PunctuatorId::Amp;
             fwd_lvalue = true;
+        } else {
+            inferred = forwarding_auto_prvalue_type(      // d15
+                type, std::move(inferred), *returns[ref].expr,
+                DecltypeCategoryContext{&st, returns[ref].scope, reg});
         }
         inferred = strip_top_reference(std::move(inferred));
     } else {

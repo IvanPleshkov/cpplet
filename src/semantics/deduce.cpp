@@ -1768,6 +1768,12 @@ NodePtr infer_through_auto_init(const Declaration& d,
     const bool fwd_lvalue = forwarding_auto_deduces_lvalue_ref(
         *slot, inferred.get(), *vd->children[2],
         DecltypeCategoryContext{&st, init_scope, st.instance_registry()});
+    if (!fwd_lvalue) {   // d15 — `auto&& x = mki();` is `int&&`
+        inferred = forwarding_auto_prvalue_type(
+            *slot, std::move(inferred), *vd->children[2],
+            DecltypeCategoryContext{&st, init_scope, st.instance_registry()});
+        if (!inferred) return nullptr;
+    }
     if (inferred->kind == NodeKind::ReferenceType
         && inferred->children.size() == 1) {
         hoist_child(inferred, 0);
@@ -13341,6 +13347,18 @@ bool deduce_template_args(const Node& template_decl,
         bool arg_is_lvalue =
             arg_is_lvalue_for_deduction(*call_args.children[i], *inferred,
                                         st, scope);
+        // d15 — [expr.type]/2: a prvalue of cv-qualified non-class,
+        // non-array type has the unqualified type, so `dd(mki())` with
+        // `CI mki();` (`using CI = const int;`) deduces `T = int` for
+        // `dd(T&&)`, and `f(T&)` cannot bind it. The ranker binds the
+        // same answer (`non_class_prvalue_type`).
+        if (!arg_is_lvalue
+            && argument_value_category(*call_args.children[i],
+                                       inferred.get(), st, scope)
+                   == refbind::Category::PRValue) {
+            if (NodePtr adj = non_class_prvalue_type(*inferred, st, scope))
+                inferred = std::move(adj);
+        }
         inferred = adjust_arg_for_param(
             *call_args.children[i], std::move(inferred), &param_type,
             st, scope, &type_param_names);

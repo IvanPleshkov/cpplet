@@ -106,6 +106,16 @@ bool forwarding_auto_deduces_lvalue_ref(const Node& pattern,
                                         const Node& init,
                                         const DecltypeCategoryContext& ctx);
 
+// d15 — the other half of the same forwarding rule, [expr.type]/2: for a
+// forwarding placeholder (`auto&&`) whose initializer is a PRVALUE of
+// cv-qualified non-class, non-array type, that type without its cv
+// (`auto&& x = mki();` with `CI mki();`, `using CI = const int;`, is
+// `int&&`; overload.h `non_class_prvalue_type`). `inferred` unchanged for
+// any other pattern or initializer. Asked by the same three legs.
+NodePtr forwarding_auto_prvalue_type(const Node& pattern, NodePtr inferred,
+                                     const Node& init,
+                                     const DecltypeCategoryContext& ctx);
+
 // M5 (narrow): infer `auto` types from initializers and rewrite the
 // type slots in place. Runs after overload resolution so call sites
 // have their `resolved_decl` populated and `infer_type` can see
