@@ -270,9 +270,8 @@ const Declaration* enumeration_type_decl_named(const Node& type);
 // ([temp.type]/1.3): only when every spelling of every argument of
 // that type provably reaches the same Declaration at spelling time.
 // That holds for an enumeration at namespace scope or in a (chain of)
-// plain non-template classes, no INLINE or UNNAMED namespace anywhere
-// in its owner chain (the key's spelling omits those, so two such
-// enumerations spell one type — r5); it does NOT for one inside a class
+// plain non-template classes (an inline or unnamed namespace included:
+// the key spells it since #3169); it does NOT for one inside a class
 // template's pattern, an instance (`W<int>::type`), an explicit
 // specialisation, or a function: there `W<int>::type::c` written
 // outside the instance has no pin to the instance's enumerator, so

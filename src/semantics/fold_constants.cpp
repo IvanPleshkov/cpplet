@@ -2570,16 +2570,10 @@ bool enumeration_value_keyable(const Declaration& enumeration) {
     }
     for (const Scope* s = enumeration.owning_scope; s; s = s->parent) {
         switch (s->kind) {
+            // An inline or unnamed namespace is spelled too (#3169:
+            // `v::v1::E`, `p::{anonymous}::E`), so `p::E` and the `E`
+            // of an unnamed namespace in `p` key their values apart.
             case ScopeKind::Namespace:
-                // r5 — an INLINE or UNNAMED namespace is left out of the
-                // type's key spelling, so `p::E` and `p::<anon>::E`
-                // (or `v::E` beside the inline `v::v1::E`) spell one
-                // type: their values would merge, where base kept them
-                // apart by the enumerator's name.
-                if (s->is_inline_namespace || s->is_unnamed_namespace) {
-                    return false;
-                }
-                break;
             case ScopeKind::Global:
             case ScopeKind::ModulePurview:
                 break;
