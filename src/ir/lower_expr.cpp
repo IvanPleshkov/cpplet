@@ -4104,10 +4104,13 @@ IrNodePtr Lowerer::lower_named_static_local(const Declaration& d,
         var = it->second;
     } else {
         // Made here only for a closure's body: the owner's own uses
-        // follow its declaration and find it in `var_map_`.
+        // follow its declaration and find it in `var_map_`. The closure
+        // test reads the LEAF (#3169): `name` carries the owner prefix,
+        // `nn::__lambda_0` in a namespace, `{anonymous}::__lambda_0` in
+        // an unnamed one.
         const Node& vd = *d.ast_node;
         if (static_locals_finished_ || !current_fn_ || !current_class_
-            || current_class_->name.rfind("__lambda_", 0) != 0
+            || current_class_->leaf.rfind("__lambda_", 0) != 0
             || vd.children.size() < 2 || !vd.children[0]
             || !vd.children[1] || vd.children[1]->kind != NodeKind::NameRef) {
             return nullptr;

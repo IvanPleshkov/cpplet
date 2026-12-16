@@ -165,13 +165,19 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     // Namespace qualification is derived from declaration identity for
     // std as well as user namespaces (#2308/#2161). Omitting std split
     // written qualified arguments from defaults produced inside std.
-    // The remaining namespace exclusions are transparent scopes:
-    //   * transparent namespaces: an unnamed namespace has no NAME to
-    //     spell — its cross-TU separation is carried by the TU marker
-    //     below instead (#1026) — and an inline namespace's members are
-    //     visible in the parent as if declared there
-    //     ([namespace.def]/8), so folding one in would make
-    //     `std::__1::x` and `std::x` — one entity — mint two keys.
+    // #3169 — an INLINE or UNNAMED namespace is part of the identity
+    // too. Its members are visible in the parent for LOOKUP
+    // ([namespace.def]/5-8), but they are distinct entities: `v::S` and
+    // `v::v1::S` (inline `v1`), or `::G` and the `G` of an unnamed
+    // namespace ([namespace.unnamed]/1: a unique name), are two classes.
+    // Skipping those scopes keyed `bx<v::S>` and `bx<v::v1::S>` as ONE
+    // instance with ONE static. The qualification is read from the
+    // DECLARATION, never from a written qualifier, so `std::x` and
+    // `std::__1::x` naming one entity still spell one key. An inline
+    // namespace contributes its name; an unnamed one contributes
+    // `{anonymous}` (no identifier can spell it), and its per-TU
+    // separation stays the TU marker below (#1026): one TU's unnamed
+    // namespace is ONE namespace (every block re-opens it, #763).
     const bool is_class_or_enum =
         with_namespace
         && d.ast_node
@@ -181,7 +187,10 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
     if (is_class_or_enum) {
         for (const Scope* p = s; p && p->kind == ScopeKind::Namespace;
              p = p->parent) {
-            if (p->is_unnamed_namespace || p->is_inline_namespace) continue;
+            if (p->is_unnamed_namespace) {
+                ns.push_back("{anonymous}");
+                continue;
+            }
             if (p->name.empty()) {
                 ns.clear();
                 break;

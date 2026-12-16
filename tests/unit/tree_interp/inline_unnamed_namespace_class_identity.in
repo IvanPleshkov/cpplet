@@ -1,0 +1,65 @@
+// #3169 — a class (or enumeration) declared in an inline or unnamed
+// namespace is a different entity from the same-named one of the
+// enclosing namespace ([namespace.def]/5-8 make its members visible in
+// the parent for lookup only; [namespace.unnamed]/1 gives the unnamed
+// one a unique name), so a template specialised on each is a different
+// specialisation with its own static members.
+template<class T> struct bx {
+    static int n;
+    int get() const { return n; }
+    template<class U> static int m() { return n + sizeof(U) * 0; }
+};
+template<class T> int bx<T>::n = 0;
+template<class T> struct pk { static constexpr int k = 0; };
+template<class T> int& fs() { static int s = 0; return s; }
+namespace v {
+struct S {};
+enum class E { a };
+int& outer() { return bx<S>::n; }
+int& oute() { return bx<E>::n; }
+constexpr int pko() { return pk<S>::k; }
+inline namespace v1 {
+struct S {};
+enum class E { b };
+struct Box { struct In {}; };
+int& inner() { return bx<S>::n; }
+int& inne() { return bx<E>::n; }
+}
+}
+template<> struct pk<v::v1::S> { static constexpr int k = 7; };
+namespace w { inline namespace w1 { struct T {}; } }
+struct G {};
+namespace { struct G {}; int& ginner() { return bx<G>::n; } int& gfs() { return fs<G>(); } }
+namespace q { struct H {}; namespace { struct H {}; int& hinner() { return bx<H>::n; } } }
+namespace { int& ginner2() { return bx<G>::n; } }
+// A closure in a namespace names its enclosing function's static
+// without capturing it: the closure's class carries the namespace in
+// its name, the static is still the one object.
+namespace { int lam() { static int s = 13; auto l = [&] { return ++s; }; l(); return s; } }
+namespace nn { int lam() { static int s = 20; auto l = [&] { return ++s; }; l(); return s; } }
+int main() {
+    v::outer() = 5;
+    if (v::v1::inner() != 0) return 50;
+    bx<::G>::n = 6;
+    if (ginner() != 0) return 51;
+    if (v::outer() != 5 || bx<v::v1::S>::n != 0) return 52;
+    v::oute() = 3;
+    if (v::v1::inne() != 0 || bx<v::v1::E>::n != 0) return 53;
+    if (pk<v::v1::S>::k != 7 || v::pko() != 0) return 54;
+    bx<w::T>::n = 8;
+    if (bx<w::w1::T>::n != 8) return 55;
+    ginner() = 9;
+    if (ginner2() != 9 || bx<::G>::n != 6) return 56;
+    q::hinner() = 4;
+    if (bx<q::H>::n != 0) return 57;
+    fs<::G>() = 2;
+    if (gfs() != 0) return 58;
+    bx<v::v1::S> o;
+    v::v1::inner() = 11;
+    if (o.get() != 11 || bx<v::v1::S>::m<int>() != 11) return 59;
+    bx<v::v1::Box::In>::n = 12;
+    if (bx<v::Box::In>::n != 12) return 60;
+    if (lam() != 14 || lam() != 15) return 61;
+    if (nn::lam() != 21) return 62;
+    return 42;
+}
