@@ -3863,6 +3863,114 @@ void collect_decltype_operands(const Node& n,
     }
 }
 
+// #3158 — the TemplateIds a class instance's body names only as the
+// pointee of a data member's pointer / reference type, that are
+// specialisations of the instance's OWN template, and whose argument
+// list strictly GROWS the instance's own (`Node<T*>* q` in `Node<int>`,
+// `Wrap<Wrap<T>>* up` in `Wrap<char>`, `G<T, T, Ts...>*` in `G<T,
+// Ts...>`), once the instance sits `kPointeeDeferDepth` deep:
+// `scan_for_requests` files no request for them. A pointer to a
+// specialisation does not require it to be complete, so it is not
+// implicitly instantiated ([temp.inst]/2, /11) — and instantiating it
+// eagerly never ends when each specialisation names a bigger one
+// ("instantiation depth exceeded"; `Wrap<Wrap<T>>* up` grew its keys
+// until the run timed out). A chain that shrinks (`TL<T...>*` in
+// `TL<H, T...>`) or moves sideways (`L<N + 1>*`) may end on its own and
+// is never cut, nor is a growing one whose template has a specialisation
+// to end it at; only a growing chain of a specialisation-free template
+// already this deep is, so every finite chain a program reached before
+// stays eager.
+constexpr int kPointeeDeferDepth = 16;
+const std::unordered_set<const Node*>* g_deferred_pointee_ids = nullptr;
+
+std::size_t type_node_count(const Node& n) {
+    std::size_t k = 1;
+    for (const auto& c : n.children) {
+        if (c) k += type_node_count(*c);
+    }
+    return k;
+}
+
+bool contains_subterm(const Node& hay, const Node& needle) {
+    if (types_equal(hay, needle)) return true;
+    for (const auto& c : hay.children) {
+        if (c && contains_subterm(*c, needle)) return true;
+    }
+    return false;
+}
+
+// Does the argument list `grown` strictly grow `own`: larger, and every
+// argument of `own` a sub-term of some argument of `grown`? Both are
+// TemplateArgLists (or null: no).
+bool template_args_grow(const Node* grown, const Node* own) {
+    if (!grown || !own || grown->kind != NodeKind::TemplateArgList
+        || own->kind != NodeKind::TemplateArgList || own->children.empty()) {
+        return false;
+    }
+    std::size_t grown_size = 0;
+    std::size_t own_size = 0;
+    for (const auto& c : grown->children) {
+        if (!c) return false;
+        grown_size += type_node_count(*c);
+    }
+    for (const auto& a : own->children) {
+        if (!a) return false;
+        own_size += type_node_count(*a);
+        bool found = false;
+        for (const auto& c : grown->children) {
+            if (contains_subterm(*c, *a)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+    return grown_size > own_size;
+}
+
+// A growing chain can still END, at an explicit or partial
+// specialisation (`template<> struct P<int********> { … };`), so it is
+// cut only for a template that has none: then every link is the
+// primary, and the primary names a bigger link every time.
+bool template_has_no_specialization(const SymbolTable& st,
+                                    const Node* template_decl) {
+    if (!template_decl) return false;
+    const Declaration* primary = st.primary_for_template_decl(template_decl);
+    if (!primary || primary->name.empty()) return false;
+    return st.specializations_of(primary).empty()
+        && st.qualified_specializations_named(primary->name).empty();
+}
+
+void collect_deferred_pointee_ids(const Node& tree, std::string_view self,
+                                  const Node* own_args,
+                                  std::unordered_set<const Node*>& out) {
+    if (tree.kind != NodeKind::ClassDecl || self.empty() || !own_args) return;
+    for (const auto& body : tree.children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& m : body->children) {
+            if (!m || m->kind != NodeKind::VarDecl || m->children.empty()
+                || !m->children[0]) {
+                continue;
+            }
+            const Node* t = m->children[0].get();
+            bool under_pointer = false;
+            while (t && (t->kind == NodeKind::PointerType
+                         || t->kind == NodeKind::ReferenceType
+                         || t->kind == NodeKind::QualifiedType)
+                   && !t->children.empty()) {
+                if (t->kind != NodeKind::QualifiedType) under_pointer = true;
+                t = t->children[0].get();
+            }
+            if (under_pointer && t && t->kind == NodeKind::TemplateId
+                && t->children.size() >= 2
+                && template_name_of(*t) == self
+                && template_args_grow(t->children[1].get(), own_args)) {
+                out.insert(t);
+            }
+        }
+    }
+}
+
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
@@ -3890,6 +3998,7 @@ void scan_for_requests(const Node& n,
     // levels.
     constexpr int kMaxAliasDepth = 8;
     if (alias_depth > kMaxAliasDepth) return;
+    if (g_deferred_pointee_ids && g_deferred_pointee_ids->count(&n)) return;
     // CB-206 — when a TemplateId reference inside a primary class
     // template body names a template DECLARED INSIDE THAT SAME
     // primary body (e.g. `Iter<1>` in `Wrap<V>`'s alias `iterator
@@ -12045,7 +12154,15 @@ int instantiate_all(SymbolTable& st,
         // mentioning `pair<U1,U2>` where U1/U2 aren't seen as dependent),
         // every cache hit would otherwise re-queue the same children and
         // grow the worklist by a constant forever.
-        if (inst->scan_done) continue;
+        // #3158 — an instance whose scan deferred a member pointee is
+        // scanned again, in full, when it is requested from shallower
+        // than `kPointeeDeferDepth` (a type named directly restarts
+        // the chain there).
+        if (inst->scan_done
+            && !(inst->scan_deferred_pointees
+                 && req.depth < kPointeeDeferDepth)) {
+            continue;
+        }
         inst->scan_done = true;
         // CB-206 — same local-template override as the seed
         // instance-scan loop above. Nested class templates in the
@@ -12056,10 +12173,29 @@ int instantiate_all(SymbolTable& st,
         std::unordered_map<std::string_view, const Node*>
             inst_local_templates;
         collect_templates(*inst->tree, inst_local_templates);
+        // #3158 — a deep chain of self-specialisations named only
+        // through a member pointer stops here (see above).
+        std::unordered_set<const Node*> deferred_pointees;
+        if (req.depth >= kPointeeDeferDepth && req.template_id
+            && req.template_id->kind == NodeKind::TemplateId
+            && req.template_id->children.size() >= 2
+            && template_has_no_specialization(st,
+                                              effective_template_decl)) {
+            collect_deferred_pointee_ids(*inst->tree,
+                                         template_name_of(*req.template_id),
+                                         req.template_id->children[1].get(),
+                                         deferred_pointees);
+        }
+        inst->scan_deferred_pointees = !deferred_pointees.empty();
+        const std::unordered_set<const Node*>* saved_deferred =
+            g_deferred_pointee_ids;
+        if (!deferred_pointees.empty())
+            g_deferred_pointee_ids = &deferred_pointees;
         scan_for_requests(*inst->tree, templates, req.depth + 1, queue, st,
                           &alias_templates, &alias_expanded_storage,
                           /*alias_depth=*/0,
                           &inst_local_templates);
+        g_deferred_pointee_ids = saved_deferred;
     }
 
     return created;

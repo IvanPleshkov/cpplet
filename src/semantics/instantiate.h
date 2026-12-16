@@ -76,6 +76,11 @@ struct Instance {
     // queue the same nested requests forever, growing the queue by a
     // constant per iteration.
     bool scan_done = false;
+    // #3158 — the scan above filed no request for the pointee of a
+    // self-specialisation member pointer (`kPointeeDeferDepth`,
+    // instantiate.cpp): a later request for this instance from a
+    // shallower depth scans it again, in full.
+    bool scan_deferred_pointees = false;
     // Synthesised TemplateArgList from the instantiation mapping
     // (`<P, allocator<P>>` for `vector<P, allocator<P>>`). Kept so
     // downstream member-template instantiations under this class can

@@ -1,0 +1,74 @@
+// #3158 — a pointer (or reference) to a class-template specialisation
+// does not require that specialisation to be complete, so it is not
+// implicitly instantiated ([temp.inst]/2, /11): `Node<int>` needs
+// `Node<int*>` declared only, and the growing chain never ends.
+template<class T> struct Node { Node<T*>* q; int v; };
+template<class T> struct Wrap { Wrap<Wrap<T>>* up = nullptr; T t{}; };
+template<class T> struct Pair {             // a finite chain, still used
+    Pair<const T>* other = nullptr;
+    int v = 3;
+    int read() const { return other ? other->v : v; }
+};
+template<class T, class... Ts> struct G {  // grows through its pack
+    G<T, T, Ts...>* p = nullptr;
+    int v = sizeof...(Ts);
+};
+template<class... T> struct TL;            // SHRINKS: TL<T...> is finite and
+template<> struct TL<> { int n = 0; };     // every link is used in full
+template<class H, class... T> struct TL<H, T...> {
+    H h{}; TL<T...>* rest = nullptr; int n = sizeof...(T) + 1;
+};
+using Big = TL<char, short, int, long, char, short, int, long, char, short,
+               int, long, char, short, int, long, char, short, int, long>;
+template<class T> struct End {             // grows, but ENDS at a
+    End<T*>* n = nullptr;                   // specialisation 20 links down
+    int v = 1;
+};
+template<> struct End<int********************> { int v = 2; };
+template<class T> struct Holder {           // names a deep link itself
+    int run() {
+        Node<T****************> deep{};
+        deep.v = 3;
+        deep.q = nullptr;
+        return (deep.q || deep.v != 3) ? 1 : static_cast<int>(sizeof(deep));
+    }
+};
+
+int main() {
+    Node<int> n;
+    n.q = nullptr;
+    n.v = 7;
+    if (n.q || n.v != 7) return 50;
+    Wrap<char> w;
+    w.t = 'x';
+    if (w.up || w.t != 'x') return 51;
+    Pair<const int> pc;
+    pc.v = 11;
+    Pair<int> p;
+    p.other = &pc;
+    if (p.read() != 11) return 52;
+    Node<int*> m;
+    m.v = 5;
+    n.q = &m;
+    if (n.q->v != 5) return 53;
+    Holder<int> h;
+    if (h.run() != static_cast<int>(sizeof(Node<int>))) return 54;
+    if (sizeof(Node<int****************>) != sizeof(Node<int>)) return 55;
+    G<int> g;
+    G<int, int> g2;
+    g.p = &g2;
+    if (g.v != 0 || g.p->v != 1 || g.p->p) return 56;
+    Big b;                                   // 19 hops down a finite list
+    if (sizeof(b.rest->rest->rest->rest->rest->rest->rest->rest->rest->rest
+               ->rest->rest->rest->rest->rest->rest->rest->rest->rest->h)
+        != sizeof(long)) return 57;
+    if (b.n != 20 || b.rest) return 58;
+    if (sizeof(n.q->q->q->q->q->q->q->q->q->q->q->q->q->q->v) != sizeof(int))
+        return 59;                           // 14 hops down the growing chain
+    End<int> e;
+    if (sizeof(e.n->n->n->n->n->n->n->n->n->n->n->n->n->n->n->n->n->n->n->n->v)
+        != sizeof(int)) return 60;           // 20 hops: the specialisation
+    End<int********************> last;
+    if (e.v != 1 || last.v != 2) return 61;
+    return 42;
+}
