@@ -6616,11 +6616,10 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         // directly. Without a ref-qualifier the bindings name the
         // elements of a COPY ([dcl.struct.bind]/1: "each element is
         // copy-initialized ... from the corresponding element"), built
-        // element-wise below for a scalar element type; a class or
-        // array element still aliases the source.
+        // element-wise below — a class element by its copy constructor
+        // and an array element element-wise in turn (#3168: both used
+        // to alias the source).
         array_copy = !wants_ref && array_elem
-            && array_elem->kind != TypeKind::Struct
-            && array_elem->kind != TypeKind::Array
             && array_elem->kind != TypeKind::Void;
         wants_ref = true;
     } else {
@@ -6669,6 +6668,19 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     // `VarDecl(__sb) = bind/copy of init`.
     auto sb_decl = make_node(IrKind::VarDecl, n);
     sb_decl->var_ref = sb_ptr;
+    // #3168 — the category the copied elements of `auto [a, b] = arr;`
+    // are read in: an element of an xvalue array (`std::move(arr)`,
+    // `make().arr`, [expr.ref]/6 proven on the lowered initializer) is
+    // an xvalue and is MOVED, a const one copied; the element-wise
+    // copies below read `__sb`, whose own shape says lvalue.
+    InitCategory array_elem_cat = InitCategory::AsWritten;
+    if (array_copy && init_ir && init_ir->kind != IrKind::Placeholder) {
+        const value_category::MemberProof proof = member_proof_of(init_ir.get());
+        if (!value_category::is_lvalue_expr_shape(init_ast, proof)) {
+            array_elem_cat = argument_is_const(init_ast, proof)
+                ? InitCategory::ConstRvalue : InitCategory::Rvalue;
+        }
+    }
     if (wants_ref) {
         sb_decl->children.push_back(
             bind_ref(std::move(init_ir), sb_ptr->type, n, RefBind::Initialise,
@@ -6680,6 +6692,18 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
         if (!block_locals_.empty())
             mark_temps_the_reference_does_not_bind(
                 sb_decl->children.back().get(), block_locals_.back());
+        // #3168 — the by-value form over an array: `__sb_N` is only the
+        // internal reference the element-wise copy below reads through,
+        // and `e` is that COPY, so no reference binds the initializer
+        // and every temporary of it (the whole `make()` of `make().arr`)
+        // dies at the end of the declaration, after the copy — as for
+        // the class form below.
+        if (array_copy && !block_locals_.empty()
+            && !type_may_hold_binding(src_type)) {
+            for (Variable* v : block_locals_.back())
+                if (v && v->is_temp && !v->lives_with_declaration)
+                    v->discarded_operand_temp = true;
+        }
     } else {
         // #1048 — the by-value form `auto [a, b] = s;` declares a real
         // OBJECT ([dcl.struct.bind]/1: "a variable with a unique name
@@ -6742,29 +6766,63 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
             idx->int_value = static_cast<std::int64_t>(i);
             return idx;
         };
-        for (std::uint32_t i = 0; i < array_size; ++i) {
-            auto dref = make_node(IrKind::VarRef, n);
-            dref->var_ref = copy;
-            dref->type = src_type;
-            auto dsub = make_node(IrKind::Subscript, n);
-            dsub->type = array_elem;
-            dsub->children.push_back(std::move(dref));
-            dsub->children.push_back(index(i));
-            auto sref = make_node(IrKind::VarRef, n);
-            sref->var_ref = sb_ptr;
-            sref->type = src_type;
-            auto ssub = make_node(IrKind::Subscript, n);
-            ssub->type = array_elem;
-            ssub->children.push_back(std::move(sref));
-            ssub->children.push_back(index(i));
+        // The element of `v` (`copy` or `__sb`) at `path`, one index per
+        // array dimension.
+        auto place = [&](Variable* v, const std::vector<std::uint32_t>& path) {
+            auto ref = make_node(IrKind::VarRef, n);
+            ref->var_ref = v;
+            ref->type = src_type;
+            IrNodePtr cur = std::move(ref);
+            TypePtr t = src_type;
+            for (std::uint32_t i : path) {
+                t = t->array.elem;
+                auto sub = make_node(IrKind::Subscript, n);
+                sub->type = t;
+                sub->children.push_back(std::move(cur));
+                sub->children.push_back(index(i));
+                cur = std::move(sub);
+            }
+            return cur;
+        };
+        // #3168 — each scalar element is copied; a class element is
+        // copy- or move-initialised through the ownership funnel (its
+        // copy constructor runs on an lvalue source's element, its move
+        // constructor on an xvalue's — `array_elem_cat` above); an
+        // element that is itself an array is copied element-wise
+        // ([dcl.init]/17.5 applied to each element).
+        std::vector<std::uint32_t> path;
+        std::function<void(TypePtr)> copy_elements = [&](TypePtr t) {
+            if (t && t->kind == TypeKind::Array) {
+                for (std::uint32_t i = 0; i < t->array.size; ++i) {
+                    path.push_back(i);
+                    copy_elements(t->array.elem);
+                    path.pop_back();
+                }
+                return;
+            }
+            IrNodePtr rhs;
+            if (t && t->kind == TypeKind::Struct) {
+                OwnedValue owned = own_into(place(sb_ptr, path), t, init_ast,
+                                            ConsumerKind::AggregateElement,
+                                            SlotPolicy::ConsumerOwns,
+                                            array_elem_cat);
+                rhs = owned.as_value(*this, init_ast);
+            } else {
+                rhs = to_rvalue(place(sb_ptr, path));
+            }
+            if (!rhs) return;
             auto assign = make_node(IrKind::Assign, n);
-            assign->type = array_elem;
-            assign->children.push_back(std::move(dsub));
-            assign->children.push_back(to_rvalue(std::move(ssub)));
+            assign->type = t;
+            assign->children.push_back(place(copy, path));
+            assign->children.push_back(std::move(rhs));
             auto stmt = make_node(IrKind::ExprStmt, n);
             stmt->children.push_back(std::move(assign));
             wrap_block->children.push_back(std::move(stmt));
-        }
+        };
+        copy_elements(src_type);
+        // The copy is the declared object `e`: an array of class type is
+        // destroyed element-wise at block exit, last element first.
+        if (array_element_needs_dtor_call(src_type)) register_with_frame(copy);
         sb_ptr = copy;
     }
 

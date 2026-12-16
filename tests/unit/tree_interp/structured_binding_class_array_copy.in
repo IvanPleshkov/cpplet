@@ -1,0 +1,88 @@
+// #3168: a by-value structured binding of a built-in array copies the
+// ARRAY ([dcl.struct.bind]/1: `e` is copy-initialised from it, each
+// element from the corresponding element, [dcl.init]/17.5), so a class
+// element is copy-constructed and the bindings name the copy's elements;
+// the copy is destroyed with the block; an xvalue array's elements are
+// moved, and a temporary of the initializer dies with the declaration.
+// `auto&` / `const auto&` alias.
+int copies = 0;
+int dtors = 0;
+int order[16];
+struct S {
+  int v;
+  S(int v) : v(v) {}
+  S(const S& o) : v(o.v + 10) { ++copies; }
+  ~S() { order[dtors++] = v; }
+};
+struct H { S a[2]; int k; };
+int mcopies = 0, mmoves = 0, mdtors = 0;
+struct M {
+  int v;
+  M(int v) : v(v) {}
+  M(const M& o) : v(o.v) { ++mcopies; }
+  M(M&& o) : v(o.v) { ++mmoves; o.v = -1; }
+  ~M() { ++mdtors; }
+};
+struct HM { M a[2]; };
+HM mk() { return HM{{M(1), M(2)}}; }
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+int main() {
+  {
+    S arr[2] = {S(1), S(2)};
+    {
+      auto [x, y] = arr;
+      if (copies != 2) return 50;
+      if (x.v != 11 || y.v != 12) return 51;
+      x.v = 99;
+      if (arr[0].v != 1) return 52;              // the original is untouched
+      if (dtors != 0) return 53;
+    }
+    if (dtors != 2) return 54;                   // the copy, last element first
+    if (order[0] != 12 || order[1] != 99) return 55;
+    auto& [r0, r1] = arr;                         // aliases
+    r0.v = 7;
+    if (arr[0].v != 7 || copies != 2) return 56;
+    const auto& [c0, c1] = arr;
+    if (&c1 != &arr[1] || copies != 2) return 57;
+  }
+  if (dtors != 4) return 58;
+  copies = 0; dtors = 0;
+  {
+    S m[2][2] = {{S(1), S(2)}, {S(3), S(4)}};
+    {
+      auto [row0, row1] = m;                    // a 2-D array: copied element-wise
+      if (copies != 4) return 59;
+      if (row0[1].v != 12 || row1[0].v != 13) return 60;
+      row1[1].v = 50;
+      if (m[1][1].v != 4) return 61;
+    }
+    if (dtors != 4) return 62;
+    if (order[0] != 50 || order[3] != 11) return 63;
+  }
+  copies = 0; dtors = 0;
+  {
+    H h{{S(5), S(6)}, 3};
+    copies = 0;
+    {
+      auto [a, k] = h;                          // an array member, through H's copy
+      if (copies != 2 || a[0].v != 15 || k != 3) return 64;
+      a[0].v = 0;
+      if (h.a[0].v != 5) return 65;
+    }
+  }
+  int ia[2][2] = {{1, 2}, {3, 4}};
+  auto [i0, i1] = ia;                           // a 2-D scalar array is a copy too
+  i0[0] = 9;
+  if (ia[0][0] != 1 || i1[1] != 4) return 66;
+  M ma[2] = {M(1), M(2)};
+  auto [m0, m1] = mv(ma);                       // an xvalue array: elements moved
+  if (mcopies != 0 || mmoves != 2 || m1.v != 2 || ma[1].v != -1) return 67;
+  mcopies = mmoves = mdtors = 0;
+  {
+    auto [p0, p1] = mk().a;                     // a member of a prvalue: an xvalue
+    if (mcopies != 0 || mmoves != 2 || p0.v != 1 || p1.v != 2) return 68;
+    if (mdtors != 2) return 69;                 // `mk()` died with the declaration
+  }
+  if (mdtors != 4) return 70;
+  return 42;
+}
