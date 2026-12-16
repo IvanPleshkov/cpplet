@@ -1,0 +1,82 @@
+// #1174 / #1369 — [except.ctor]/3 + [dcl.init.aggr]: an aggregate
+// PRVALUE whose element initialization exits by an exception destroys
+// the elements already built, last first, each once — a returned
+// `{…}`, `T t = T{…}`, a discarded temporary, an argument, a
+// new-expression, a nested aggregate, an array member.
+int log_[32]; int n = 0;
+static void put(int x) { if (n < 32) log_[n++] = x; }
+static bool is(int a = -1000, int b = -1000, int c = -1000) {
+    const int want[3] = {a, b, c};
+    int k = 0;
+    while (k < 3 && want[k] != -1000) ++k;
+    if (n != k) return false;
+    for (int i = 0; i < k; ++i) if (log_[i] != want[i]) return false;
+    return true;
+}
+struct T {
+    T* self; int v;
+    T(int x) : self(this), v(x) { if (x == 99) throw 1; }
+    T(const T& o) : self(this), v(o.v) { put(1000 + o.v); }
+    ~T() { put(self == this ? -v : -500); }
+};
+struct Two { T a; T b; };
+struct Three { T a; T b; T c; };
+struct In { T a; T b; };
+struct Out { T x; In in; };
+struct ArrM { T a[3]; };
+struct D { int v; ~D() { put(-v); } };
+struct A { D d; int y; };
+int thrower() { throw 5; }
+int take(const A&) { return 0; }
+int take2(const Two&) { return 0; }
+static Two mk() { return {T(1), T(99)}; }
+static Three mk3() { return Three{T(1), T(2), T(99)}; }
+T g(bool t) { if (t) throw 1; return T(3); }
+static int reset() { n = 0; return 0; }
+int main() {
+    try { Two t = mk(); return 50; } catch (int) {}
+    if (!is(-1)) return 51;
+    reset();
+    try { Three t = mk3(); return 52; } catch (int) {}
+    if (!is(-2, -1)) return 53;
+    reset();
+    try { Two t = Two{T(1), T(99)}; return 54; } catch (int) {}
+    if (!is(-1)) return 55;
+    reset();
+    try { (void)A{D{1}, thrower()}; return 56; } catch (int) {}
+    if (!is(-1)) return 57;
+    reset();
+    try { take(A{D{2}, thrower()}); return 58; } catch (int) {}
+    if (!is(-2)) return 59;
+    reset();
+    try { take2(Two{T(4), T(99)}); return 60; } catch (int) {}
+    if (!is(-4)) return 61;
+    reset();
+    try { Two* p = new Two{T(5), g(true)}; delete p; return 62; } catch (int) {}
+    if (!is(-5)) return 63;
+    reset();
+    try { Out o = Out{T(1), {T(2), T(99)}}; return 64; } catch (int) {}
+    if (!is(-2, -1)) return 65;
+    reset();
+    try { ArrM m = ArrM{{T(1), T(2), T(99)}}; return 66; } catch (int) {}
+    if (!is(-2, -1)) return 67;
+    reset();
+    // The first element throws: nothing to destroy.
+    try { Two t = Two{T(99), T(1)}; return 68; } catch (int) {}
+    if (!is()) return 69;
+    reset();
+    // No throw: each element once, at the object's end, in place.
+    reset();
+    { Two t = Two{T(7), T(8)}; }
+    if (!is(-8, -7)) return 70;
+    reset();
+    if (take2(Two{T(9), T(6)}) != 0) return 71;
+    if (!is(-6, -9)) return 72;
+    reset();
+    // A loop whose second turn throws.
+    for (int i = 0; i < 2; ++i) {
+        try { Two t = Two{T(10 + i), T(i == 0 ? 5 : 99)}; } catch (int) {}
+    }
+    if (!is(-5, -10, -11)) return 73;
+    return 42;
+}

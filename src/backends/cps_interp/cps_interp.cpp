@@ -6274,6 +6274,64 @@ private:
     // `operator delete[](void*, void*)` does nothing ([expr.new]/26-28,
     // [new.delete.placement]). `placement_count`: the element count the
     // allocation recorded on the guard (`note_placement_array_count`).
+    // #1174 / #1369 — [except.ctor]/3 + [dcl.init.aggr] for an aggregate
+    // PRVALUE (`Construct` with no constructor: `return {R(1), R(2)}`,
+    // `Two t = Two{…}`, `take(A{…})`, `new Agg{…}`): an element whose
+    // initialization exits by an exception leaves the elements before it
+    // (`done`, in child order) fully constructed, and nothing else owns
+    // them — the aggregate is assembled only after its last child — so
+    // they are destroyed here, last first. An element built as its
+    // result object (a funnel slot's relocating read, a lent element —
+    // `ObjectImage::built_at`) is destroyed where it was built; one that
+    // is only a value (a nested aggregate assembled in its own released
+    // block) is destroyed in a scratch copy of its bytes.
+    void unwind_aggregate_elements(const IrNode& n, const std::vector<Value>& done) {
+        TypePtr at = n.type;
+        const Class* cls = n.class_ref;
+        const bool array = !cls && at && at->kind == TypeKind::Array;
+        if (!cls && !array) return;
+        const std::vector<int> slots = aggregate_child_slots(n);
+        for (std::size_t k = std::min(done.size(), slots.size()); k-- > 0;) {
+            if (slots[k] < 0) continue;
+            TypePtr ft = nullptr;
+            if (array) {
+                ft = at->array.elem;
+            } else {
+                const std::size_t i = static_cast<std::size_t>(slots[k]);
+                if (i >= cls->fields.size() || cls->fields[i].bit_width >= 0
+                    || cls->is_union_shadow_slot(i)
+                    || (i < cls->field_union_rep.size() && cls->field_union_rep[i] >= 0))
+                    continue;   // a union's element is no object to destroy here
+                // A non-own slot (a base subobject's flattened member) is
+                // destroyed with its base's destructor, which this
+                // positional view cannot name: left alone (a leak, never a
+                // double destruction).
+                if (i < cls->field_origin.size() && cls->field_origin[i] != cls)
+                    continue;
+                ft = cls->fields[i].type;
+            }
+            if (!ft || (ft->kind != TypeKind::Struct && ft->kind != TypeKind::Array))
+                continue;
+            const Value& v = done[k];
+            const ObjectImage* img = get_image_if(&v.payload);
+            if (!img || !byte_repr(ft)) continue;
+            if (img->built_at) {
+                GuestAddr g;
+                g.addr = img->built_at;   // its block, by address
+                destroy_bytes(g, ft);
+                continue;
+            }
+            const GuestAddr s = gmem().allocate(
+                static_cast<std::uint64_t>(type_byte_size(module_->target, ft)),
+                static_cast<std::uint64_t>(type_byte_align(module_->target, ft)),
+                mem::BlockKind::Heap, ft);
+            const AssemblyBlock scratch(gmem(), s, true);
+            gmem().write_image(ft, s, *img,
+                               static_cast<std::uint64_t>(type_byte_size(module_->target, ft)),
+                               boom_fail());
+            destroy_bytes(s, ft);
+        }
+    }
     void unwind_new_init(const IrNode& blk, std::size_t done,
                          std::optional<std::uint64_t> placement_count) {
         Place bp;
@@ -8647,6 +8705,9 @@ private:
         if (c.tag == Ctrl::KNewInitGuard && c.idx > 0 && c.node && c.node->var_ref)
             unwind_new_init(*c.node, c.idx, c.flag ? std::optional<std::uint64_t>(c.base_idx)
                                                     : std::nullopt);
+        if (c.tag == Ctrl::KConstructArg && c.node && !c.node->callee
+            && uw_.kind == Unwind::Throw && !c.args.empty())
+            unwind_aggregate_elements(*c.node, c.args);
         switch (c.tag) {
             case Ctrl::KVarBind: {
                 // [stmt.dcl]/4 (#651) — the initializer of a
