@@ -1,0 +1,56 @@
+// #2891 — [expr.unary.noexcept]/3, [except.spec]/6: a call through a
+// pointer to (or an object of) function type is potentially-throwing
+// unless that function TYPE is non-throwing. The type is read where the
+// operand spells it — a cast `(*(F*)nullptr)()`, a parameter
+// `void (*f)()` — and in a template after substitution: `H<void()>` is
+// false, `H<void() noexcept>` true, and a function template's parameter
+// of deduced pointer type follows its argument, a local of a function
+// type whose condition names a parameter its specialisation's.
+void g() {}
+void gn() noexcept {}
+void (*p)() = g;
+void (*q)() noexcept = gn;
+
+template <class F> struct H { static constexpr bool nt = noexcept((*(F*)nullptr)()); };
+template <class F> constexpr bool call_nt(F f) { return noexcept(f()); }
+template <class F> constexpr bool ref_nt(F& f) { return noexcept(f()); }
+bool param(void (*f)()) { return noexcept(f()); }
+bool param_nt(void (*f)() noexcept) { return noexcept(f()); }
+bool param_fn(void f()) { return noexcept(f()); }
+template <class T> int dependent_type() {
+  void (*tp)() noexcept(sizeof(T) < 8) = nullptr;
+  return noexcept(tp()) ? 1 : 0;
+}
+struct Big { char c[16]; };
+using FP = void (*)();
+using FPN = void (*)() noexcept;
+FP get_fp() noexcept { return g; }
+FPN get_fpn() noexcept { return gn; }
+
+static_assert(!H<void()>::nt && H<void() noexcept>::nt);
+
+int main() {
+  if (noexcept(p())) return 50;
+  if (!noexcept(q())) return 51;
+  if (H<void()>::nt) return 52;
+  if (!H<void() noexcept>::nt) return 53;
+  if (call_nt(g)) return 54;
+  if (!call_nt(gn)) return 55;
+  if (ref_nt(g)) return 56;
+  if (!ref_nt(gn)) return 57;
+  if (param(g)) return 58;
+  if (!param_nt(gn)) return 59;
+  if (param_fn(g)) return 60;
+  if (noexcept((*(void (*)())nullptr)())) return 61;
+  if (!noexcept((*(void (*)() noexcept)nullptr)())) return 62;
+  if (dependent_type<int>() != 1) return 63;
+  if (dependent_type<Big>() != 0) return 64;
+  if (noexcept(static_cast<void (*)()>(p)())) return 65;
+  if (!noexcept(static_cast<void (*)() noexcept>(q)())) return 66;
+  if (noexcept(reinterpret_cast<void (*)()>(q)())) return 67;
+  if (noexcept(get_fp()())) return 68;
+  if (!noexcept(get_fpn()())) return 69;
+  get_fp()();
+  get_fpn()();
+  return 42;
+}

@@ -2714,8 +2714,16 @@ private:
         }
         // `void (*fp)() noexcept(c);` — a call `fp()` goes through the
         // pointer's function type, whose specification is the type's
-        // ([dcl.fct]/13).
-        if (n.kind == NodeKind::VarDecl && n.children.size() >= 2
+        // ([dcl.fct]/13). A parameter is such a variable too (#2891:
+        // `bool h(void (*f)()) { return noexcept(f()); }`), and one of
+        // function type is a pointer to it ([dcl.fct]/5).
+        const bool var_like = n.kind == NodeKind::VarDecl || n.kind == NodeKind::ParamDecl;
+        if (n.kind == NodeKind::ParamDecl && n.children.size() >= 2
+            && n.children[0] && n.children[1]
+            && n.children[1]->kind == NodeKind::NameRef
+            && n.children[0]->kind == NodeKind::FunctionType) {
+            add_variable(n, n.children[0].get(), scope);
+        } else if (var_like && n.children.size() >= 2
             && n.children[0] && n.children[1]
             && n.children[1]->kind == NodeKind::NameRef
             && (n.children[0]->kind == NodeKind::PointerType
@@ -2723,7 +2731,7 @@ private:
             && n.children[0]->children.size() == 1 && n.children[0]->children[0]
             && n.children[0]->children[0]->kind == NodeKind::FunctionType) {
             add_variable(n, n.children[0]->children[0].get(), scope);
-        } else if (n.kind == NodeKind::VarDecl && n.children.size() >= 2
+        } else if (var_like && n.children.size() >= 2
                    && n.children[0] && n.children[1]
                    && n.children[1]->kind == NodeKind::NameRef) {
             // #3026 — the same call through a function type an ALIAS
@@ -3005,6 +3013,20 @@ std::optional<bool> decide_for_call(const IndexedDecl& d, const Node& call,
 // What evaluating an operand may do, as far as the index can tell.
 enum class Throws { No, Yes, Undecided };
 
+// The function type a call through an object of declared type `t` goes
+// through: `t` itself, or the function type a pointer or reference to
+// one names (aliases read through their pins); null for anything else.
+const Node* called_function_type(const Node* t) {
+    t = through_pinned_aliases(t);
+    if (t && t->kind == NodeKind::FunctionType) return t;
+    if (!t || (t->kind != NodeKind::PointerType && t->kind != NodeKind::ReferenceType)
+        || t->children.size() != 1) {
+        return nullptr;
+    }
+    t = through_pinned_aliases(t->children[0].get());
+    return t && t->kind == NodeKind::FunctionType ? t : nullptr;
+}
+
 Throws merge(Throws a, Throws b) {
     if (a == Throws::Yes || b == Throws::Yes) return Throws::Yes;
     if (a == Throws::Undecided || b == Throws::Undecided) return Throws::Undecided;
@@ -3084,6 +3106,43 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     }
     if (!peeled) return Throws::No;
     const Node& callee = *peeled;
+    // #2891 — a call through a function type the operand spells, not a
+    // name: `(*(F*)nullptr)()` with `F = void()` calls through the
+    // cast's `void (*)()` (a `static_cast` / `reinterpret_cast` alike);
+    // `get_fp()()` through the pointer type `get_fp` returns; and a call
+    // `f()` of a variable whose declaration the index never saw (a
+    // parameter of a template instance, `F f` with `F = void (*)()`),
+    // through its declared type. [except.spec]/6: the type's exception
+    // specification is the call's.
+    const Node* through_type = nullptr;
+    if ((callee.kind == NodeKind::CastExpr || callee.kind == NodeKind::NamedCast)
+        && !callee.children.empty()) {
+        through_type = called_function_type(callee.children[0].get());
+    } else if (callee.kind == NodeKind::CallExpr && !callee.children.empty()
+               && callee.children[0]) {
+        // Before pins nothing names the inner call's function; the
+        // inner call's own specification is its operand's (below).
+        if (!st) return Throws::Undecided;
+        const Declaration* d = callee.children[0]->resolved_decl;
+        const Node* fn = d && !d->is_template ? d->ast_node : nullptr;
+        if (fn && (fn->kind == NodeKind::FuncDecl || fn->kind == NodeKind::FuncDef)
+            && !fn->children.empty()) {
+            through_type = called_function_type(fn->children[0].get());
+        }
+    } else if (st && callee.kind == NodeKind::NameRef && callee.resolved_decl) {
+        const Node* var = callee.resolved_decl->ast_node;
+        if (var && (var->kind == NodeKind::ParamDecl || var->kind == NodeKind::VarDecl)
+            && !index.variable(var) && var->children.size() >= 2) {
+            through_type = called_function_type(var->children[0].get());
+        }
+    }
+    if (through_type) {
+        switch (spec_state(*through_type)) {
+            case SpecState::Nothrow: return Throws::No;
+            case SpecState::Throwing: return Throws::Yes;
+            case SpecState::Undecided: return settle ? Throws::No : Throws::Undecided;
+        }
+    }
     if (callee.kind == NodeKind::NameRef && index.names_variable(callee.text)) {
         if (!st) return Throws::Undecided;
         const Declaration* v = callee.resolved_decl;
