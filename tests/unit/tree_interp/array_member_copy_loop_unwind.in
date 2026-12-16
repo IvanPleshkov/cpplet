@@ -1,0 +1,34 @@
+// #1163 (C03 r2) — [except.ctor]/3 for an array member past the unroll
+// bound (`kArrayMemberUnrollLimit`, 4096 elements), whose implicit copy
+// constructor copies in a counted loop: an element copy that throws
+// destroys the elements already copied, last first — one dimension or
+// several.
+int ic = 0, dt = 0, bomb = 0, first_dt = 0, last_dt = 0;
+struct BigI {
+    int id;
+    BigI() : id(0) {}
+    BigI(const BigI&) : id(++ic) { if (ic == bomb) throw 1; }
+    ~BigI() {
+        if (dt++ == 0) first_dt = id;
+        last_dt = id;
+    }
+};
+struct W1 { BigI a[5000]; };
+struct W2 { int k; BigI a[100][50]; };
+
+int main() {
+    static W1 g1;
+    static W2 g2;
+    bomb = 3;
+    try { W1 x = g1; return 50; } catch (int) {}
+    if (dt != 2) return 51;
+    if (first_dt != 2 || last_dt != 1) return 52;
+    ic = 0; dt = 0; bomb = 61;
+    try { W2 y = g2; return 53; } catch (int) {}
+    if (dt != 60) return 54;
+    if (first_dt != 60 || last_dt != 1) return 55;
+    ic = 0; dt = 0; bomb = 1;
+    try { W2 y = g2; return 56; } catch (int) {}
+    if (dt != 0) return 57;
+    return 42;
+}

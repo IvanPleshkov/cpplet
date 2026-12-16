@@ -5959,6 +5959,36 @@ void Lowerer::synthesize_implicit_constructors() {
                     inner->children.push_back(call_stmt(
                         ec, elem_addr_dyn(this_v), std::move(src_addr),
                         /*subobject=*/false, *anchor));
+                    // #1163 (C03 r2) — [except.ctor]/3: an element whose
+                    // copy throws leaves the elements before it built, and
+                    // the unrolled form's ladder (`collect_member_element_
+                    // inits`) cannot see into a loop. `__arr_n` counts the
+                    // elements built, in the same row-major order; the
+                    // loop's handler destroys `[0, __arr_n)` last first and
+                    // rethrows.
+                    Function* edtor =
+                        class_needs_destruction(elem->class_def)
+                            ? find_dtor(elem->class_def) : nullptr;
+                    Variable* built = nullptr;
+                    if (edtor) {
+                        auto bv = std::make_unique<Variable>();
+                        bv->name = st_.intern("__arr_n");
+                        bv->type = idx_t;
+                        bv->start_loc = c->start_loc;
+                        bv->ast_back = anchor;
+                        built = bv.get();
+                        owner_fn->locals.push_back(std::move(bv));
+                        auto bref = make_node(IrKind::VarRef, *anchor);
+                        bref->var_ref = built;
+                        bref->type = idx_t;
+                        auto inc = make_node(IrKind::UnaryOp, *anchor);
+                        inc->un_op = UnOp::PreInc;
+                        inc->type = idx_t;
+                        inc->children.push_back(std::move(bref));
+                        auto inc_stmt = make_node(IrKind::ExprStmt, *anchor);
+                        inc_stmt->children.push_back(std::move(inc));
+                        inner->children.push_back(std::move(inc_stmt));
+                    }
                     for (std::size_t d = dims.size(); d > 0; --d) {
                         const std::size_t di = d - 1;
                         auto decl = make_node(IrKind::VarDecl, *anchor);
@@ -5999,6 +6029,100 @@ void Lowerer::synthesize_implicit_constructors() {
                         loop->children.push_back(std::move(inner));
                         inner = make_node(IrKind::Block, *anchor);
                         inner->children.push_back(std::move(loop));
+                    }
+                    if (built) {
+                        auto read_n = [&]() {
+                            auto r = make_node(IrKind::VarRef, *anchor);
+                            r->var_ref = built;
+                            r->type = idx_t;
+                            auto rv = make_node(IrKind::LValueToRValue, *anchor);
+                            rv->type = idx_t;
+                            rv->children.push_back(std::move(r));
+                            return rv;
+                        };
+                        auto int_k = [&](std::int64_t k) {
+                            auto i = make_node(IrKind::IntConst, *anchor);
+                            i->int_value = k;
+                            i->type = idx_t;
+                            return i;
+                        };
+                        auto bin = [&](BinOp op, IrNodePtr a, IrNodePtr b,
+                                       TypePtr t) {
+                            auto o = make_node(IrKind::BinaryOp, *anchor);
+                            o->bin_op = op;
+                            o->type = t;
+                            o->children.push_back(std::move(a));
+                            o->children.push_back(std::move(b));
+                            return o;
+                        };
+                        // `this->f[n / s0 % d0][n / s1 % d1]…` for the flat
+                        // index `n` (`s_k`: the elements one step of
+                        // dimension k spans).
+                        auto elem_at_n = [&]() -> IrNodePtr {
+                            IrNodePtr cur =
+                                slot_lvalue(this_v, c, fidx, ft, *anchor);
+                            std::size_t stride = total;
+                            for (std::size_t d = 0; d < dims.size(); ++d) {
+                                stride /= dims[d];
+                                TypePtr cur_t = cur->type;
+                                TypePtr next_t =
+                                    (cur_t && cur_t->kind == TypeKind::Array)
+                                        ? cur_t->array.elem : nullptr;
+                                IrNodePtr ix = read_n();
+                                if (stride != 1)
+                                    ix = bin(BinOp::Div, std::move(ix),
+                                             int_k(static_cast<std::int64_t>(stride)),
+                                             idx_t);
+                                if (d != 0)
+                                    ix = bin(BinOp::Mod, std::move(ix),
+                                             int_k(static_cast<std::int64_t>(dims[d])),
+                                             idx_t);
+                                auto subs = make_node(IrKind::Subscript, *anchor);
+                                subs->type = next_t;
+                                subs->children.push_back(std::move(cur));
+                                subs->children.push_back(std::move(ix));
+                                cur = std::move(subs);
+                            }
+                            return cur;
+                        };
+                        IrNodePtr one = build_complete_destruction(
+                            elem->class_def, elem, edtor, elem_at_n, *anchor);
+                        auto init_n = make_node(IrKind::VarDecl, *anchor);
+                        init_n->var_ref = built;
+                        init_n->children.push_back(int_k(0));
+                        if (one) {
+                            auto bref = make_node(IrKind::VarRef, *anchor);
+                            bref->var_ref = built;
+                            bref->type = idx_t;
+                            auto dec = make_node(IrKind::UnaryOp, *anchor);
+                            dec->un_op = UnOp::PreDec;
+                            dec->type = idx_t;
+                            dec->children.push_back(std::move(bref));
+                            auto dec_stmt = make_node(IrKind::ExprStmt, *anchor);
+                            dec_stmt->children.push_back(std::move(dec));
+                            auto wbody = make_node(IrKind::Block, *anchor);
+                            wbody->children.push_back(std::move(dec_stmt));
+                            wbody->children.push_back(std::move(one));
+                            auto wloop = make_node(IrKind::While, *anchor);
+                            wloop->children.push_back(
+                                bin(BinOp::Gt, read_n(), int_k(0),
+                                    module_->types.bool_t()));
+                            wloop->children.push_back(std::move(wbody));
+                            auto hbody = make_node(IrKind::Block, *anchor);
+                            hbody->children.push_back(std::move(wloop));
+                            hbody->children.push_back(
+                                make_node(IrKind::Throw, *anchor));
+                            auto handler = make_node(IrKind::Catch, *anchor);
+                            handler->children.push_back(std::move(hbody));
+                            auto guarded = make_node(IrKind::Try, *anchor);
+                            guarded->children.push_back(std::move(inner));
+                            guarded->children.push_back(std::move(handler));
+                            inner = std::move(guarded);
+                        }
+                        auto seq = make_node(IrKind::Block, *anchor);
+                        seq->children.push_back(std::move(init_n));
+                        seq->children.push_back(std::move(inner));
+                        inner = std::move(seq);
                     }
                     body->children.push_back(std::move(inner));
                     return true;
