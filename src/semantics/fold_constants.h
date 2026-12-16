@@ -461,6 +461,16 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
                                                           SymbolTable& st,
                                                           const Scope* scope);
 
+// #3166 — [expr.prim.req.compound]/1.2 for `{ T() } noexcept` /
+// `{ T{} } noexcept`: true only when the verdict cannot depend on a
+// member, a base or an initialiser — T is a non-template class whose
+// ONE non-template constructor admitting no argument is user-provided
+// (declared, not defaulted or deleted) and potentially-throwing (no
+// specification, `noexcept(false)`, or a condition decided false).
+// Every other operand answers false: the requirement keeps its
+// "satisfied".
+bool value_initialization_known_throwing(const Node& operand, SymbolTable& st);
+
 // #3139 — while one of these is alive, the folder binds a constexpr
 // function's parameters to its arguments (the #2945 CallExpr leg that
 // `evaluate_exception_condition` enables): a constraint atom's VALUE

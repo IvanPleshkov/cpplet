@@ -1,0 +1,100 @@
+// #3166 — four noexcept shapes that read a silent wrong verdict:
+// a call through a cast to an ALIAS of a function-pointer type,
+// `decltype(x)()` (in a function, a function template and a generic
+// lambda), and the compound requirement `{ T() } noexcept`.
+void th() {}
+void tn() noexcept {}
+using THP = void (*)();
+using TNP = void (*)() noexcept;
+typedef void (*TDP)();
+namespace ns { using NP = void (*)(); }
+using THR = void (&)();
+template<class F> struct W { using P = F*; };
+
+struct Thr { Thr() noexcept(false) {} void f() {} void g() noexcept {} };
+struct Nt { Nt() noexcept {} void f() noexcept {} void g() noexcept {} };
+struct V0 { V0() noexcept {} template<class... A> V0(A&&...) {} };
+struct V1 { V1() {} template<class... A> V1(A&&...) noexcept {} };
+struct V8 { V8() noexcept(false) {} template<class... A> V8(A&&...) noexcept {} };
+struct T7 { T7() = default; int x = []() noexcept { return 1; }(); };
+struct Ex { explicit Ex() {} };
+struct Od { Od(); };
+Od::Od() {}
+namespace nq { struct Q { Q() {} }; }
+struct Lit { int v; };
+
+template<class T> bool tf(T x) { return noexcept(decltype(x)()); }
+
+template<class T> concept NT = requires { { T() } noexcept; };
+template<class T> concept NB = requires { { T{} } noexcept; };
+template<class T> concept NG = requires(T a) { { a.g() } noexcept; };
+template<class T> int pick(T) requires NT<T> { return 1; }
+template<class T> concept Any = true;
+template<class T> int pick(T) { return 2; }
+
+int main() {
+    // a cast to an alias of a function-pointer type
+    if (noexcept(((THP)th)())) return 50;
+    if (noexcept(static_cast<THP>(th)())) return 51;
+    if (!noexcept(((TNP)tn)())) return 52;
+    if (!noexcept(static_cast<TNP>(tn)())) return 53;
+    if (noexcept(((TDP)th)())) return 54;
+    if (noexcept(((ns::NP)th)())) return 55;
+    if (noexcept(reinterpret_cast<THP>(tn)())) return 56;
+    if (noexcept(static_cast<THR>(th)())) return 57;
+    if (noexcept(((W<void()>::P)th)())) return 58;
+    if (!noexcept(((W<void() noexcept>::P)tn)())) return 59;
+    if (noexcept((*(THP)th)())) return 60;
+
+    // decltype(x)() constructs x's declared type
+    Thr t; Nt n;
+    if (noexcept(decltype(t)())) return 61;
+    if (!noexcept(decltype(n)())) return 62;
+    if (tf(Thr{})) return 63;
+    if (!tf(Nt{})) return 64;
+    auto gl = [](auto x) { return noexcept(decltype(x)()); };
+    if (gl(Thr{})) return 65;
+    if (!gl(Nt{})) return 66;
+    auto gr = [](const auto x) { return noexcept(Thr()) || noexcept(decltype(x)()); };
+    if (gr(Thr{})) return 67;
+    if (!gr(Nt{})) return 68;
+
+    // { T() } noexcept
+    if (NT<Thr>) return 69;
+    if (!NT<Nt>) return 70;
+    if (!NG<Thr>) return 71;
+    if (pick(Thr{}) != 2) return 72;
+    if (pick(Nt{}) != 1) return 73;
+    if (!NB<Lit>) return 74;
+    if (!NT<int>) return 75;
+    if (!NB<int*>) return 76;
+    if (!NT<V0>) return 77;
+    if (NT<V1>) return 78;
+    if (NT<nq::Q>) return 79;
+    if (NB<nq::Q>) return 80;
+    if (!noexcept(V0())) return 81;
+
+    // an `auto` local, a constrained and an explicit template lambda
+    auto ta = Thr{};
+    auto na = Nt{};
+    if (noexcept(decltype(ta)())) return 82;
+    if (!noexcept(decltype(na)())) return 83;
+    auto gc = [](Any auto x) { return noexcept(decltype(x)()); };
+    if (gc(Thr{})) return 84;
+    if (!gc(Nt{})) return 85;
+    auto gt = []<class T>(T) { return noexcept(T()); };
+    if (gt(Thr{})) return 86;
+    if (!gt(Nt{})) return 87;
+
+    // { T() } / { T{} } noexcept is refused only on the written
+    // specification of a user-provided non-template constructor
+    if (!NT<T7>) return 88;
+    if (!NB<V0>) return 89;
+    if (NB<V1>) return 90;
+    if (NT<V8>) return 91;
+    if (NB<V8>) return 92;
+    if (!noexcept(V0{})) return 93;
+    if (NB<Ex>) return 94;
+    if (NT<Od>) return 95;
+    return 42;
+}

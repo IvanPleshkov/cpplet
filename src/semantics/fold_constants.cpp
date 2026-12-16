@@ -3322,6 +3322,21 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         }
     }
     if (!peeled) return Throws::No;
+    // #3166 — `((THP)th)()` parses as an Ambiguous cast-or-parenthesis
+    // that only resolve_ambiguous (after scopes) settles: it waits.
+    // One it leaves (a target `W<void()>::P` it cannot classify) is read
+    // as the cast when the cast's target names a function type below: a
+    // type is never an expression, so the other reading cannot be the
+    // program's.
+    if (peeled->kind == NodeKind::Ambiguous) {
+        if (!st) return Throws::Undecided;
+        for (const auto& alt : peeled->children) {
+            if (alt && alt->kind == NodeKind::CastExpr) {
+                peeled = alt.get();
+                break;
+            }
+        }
+    }
     const Node& callee = *peeled;
     // #2891 — a call through a function type the operand spells, not a
     // name: `(*(F*)nullptr)()` with `F = void()` calls through the
@@ -3335,6 +3350,33 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
     if ((callee.kind == NodeKind::CastExpr || callee.kind == NodeKind::NamedCast)
         && !callee.children.empty()) {
         through_type = called_function_type(callee.children[0].get());
+        // #3166 — a target spelled through a NAME (`(THP)th` with
+        // `using THP = void (*)();`) is an alias only pins can read:
+        // before them the cast waits rather than reading the callee as
+        // nameless (= "cannot throw").
+        if (!through_type && !st && callee.children[0]) {
+            const Node* tgt = ast_helpers::peel_cv(callee.children[0].get());
+            if (tgt && (tgt->kind == NodeKind::NameRef || tgt->kind == NodeKind::QualifiedName
+                        || tgt->kind == NodeKind::TemplateId)) {
+                return Throws::Undecided;
+            }
+        }
+        // A member alias of a specialisation (`(W<void()>::P)th`) names
+        // its type only once reduced; the reduction never guesses.
+        if (!through_type && st && callee.children[0]
+            && (callee.children[0]->kind == NodeKind::QualifiedName
+                || callee.children[0]->kind == NodeKind::TemplateId)
+            && !tree_has_dependent_name_ref(*callee.children[0])) {
+            NodePtr reduced = deep_copy(*callee.children[0]);
+            reduce_inferred_alias_ids(reduced, *st);
+            if (const Node* ft = called_function_type(reduced.get())) {
+                switch (spec_state(*ft)) {
+                    case SpecState::Nothrow: return Throws::No;
+                    case SpecState::Throwing: return Throws::Yes;
+                    case SpecState::Undecided: return settle ? Throws::No : Throws::Undecided;
+                }
+            }
+        }
     } else if (callee.kind == NodeKind::CallExpr && !callee.children.empty()
                && callee.children[0]) {
         // Before pins nothing names the inner call's function; the
@@ -3373,14 +3415,67 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
             }
         }
     }
-    const std::string_view name = callee_name(callee);
+    std::string_view name = callee_name(callee);
+    // #3166 — `decltype(x)(…)` constructs x's declared type
+    // ([dcl.type.decltype]/1.3: an unparenthesized id-expression names
+    // the declared type of the entity), so it calls that class's
+    // constructor, read like `Thr(…)`. Before pins nothing names x.
+    if (callee.kind == NodeKind::DecltypeExpr && callee.children.size() == 1
+        && callee.children[0] && callee.children[0]->kind == NodeKind::NameRef) {
+        if (!st) return Throws::Undecided;
+        const Declaration* d = callee.children[0]->resolved_decl;
+        const Node* var = d ? d->ast_node : nullptr;
+        if (var && (var->kind == NodeKind::ParamDecl || var->kind == NodeKind::VarDecl)
+            && var->children.size() >= 2 && var->children[0]) {
+            const Node* t = through_pinned_aliases(var->children[0].get());
+            if (t && ast_helpers::is_auto_builtin(*t)) {
+                // A deduced declaration's type is the initializer's: read
+                // when that constructs a named class (`auto t = Thr{};`),
+                // otherwise nothing here reads it.
+                const Node* init = var->kind == NodeKind::VarDecl && var->children.size() >= 3
+                    ? var->children[2].get() : nullptr;
+                const Node* ctor = init && init->kind == NodeKind::CallExpr
+                    && !init->children.empty() ? init->children[0].get() : nullptr;
+                if (ctor && ctor->resolved_decl
+                    && ctor->resolved_decl->kind == DeclKind::Type) {
+                    name = callee_name(*ctor);
+                } else if (!settle) {
+                    return Throws::Undecided;
+                }
+            } else if (t) {
+                name = callee_name(*t);
+            }
+        }
+    }
     if (name.empty()) return Throws::No;
     const auto* decls = index.lookup(name);
     if (!decls) return Throws::No;
-    const std::optional<std::size_t> nargs = call_arg_count(call);
+    std::optional<std::size_t> nargs = call_arg_count(call);
+    // #3166 — empty braces value-initialise through a default
+    // constructor when the class has one ([dcl.init.list]/3.5): `T{}`
+    // is then the zero-argument call `T()`. Without one (an
+    // initializer-list constructor, an aggregate) every candidate stays.
+    if (!nargs && call.children.size() == 2 && call.children[1]
+        && call.children[1]->kind == NodeKind::InitList && call.children[1]->children.empty()) {
+        for (const IndexedDecl& d : *decls) {
+            if (arity_admits(*d.fn, 0)) nargs = 0;
+        }
+    }
+    // #3166 — with no argument every viable candidate's conversion
+    // sequences are equal, so a non-template one is better than any
+    // template specialisation ([over.match.best.general]/2.4): `V()`
+    // beside `template<class... A> V(A&&...)` calls the default
+    // constructor, and the template's specification is not the call's.
+    bool zero_arg_non_template = false;
+    if (nargs && *nargs == 0) {
+        for (const IndexedDecl& d : *decls) {
+            if (!d.template_params && arity_admits(*d.fn, 0)) zero_arg_non_template = true;
+        }
+    }
     Throws out = Throws::No;
     for (const IndexedDecl& d : *decls) {
         if (nargs && !arity_admits(*d.fn, *nargs)) continue;
+        if (zero_arg_non_template && d.template_params) continue;
         switch (spec_state(*d.fn)) {
             case SpecState::Nothrow:
                 break;
@@ -3563,6 +3658,36 @@ DependentNames extend_dependent_names(const Node& tdecl, const DependentNames* o
     return names;
 }
 
+// A placeholder `auto` anywhere in a parameter's type (`auto`,
+// `const auto&`, `auto&&`, `auto*`).
+bool mentions_auto(const Node& t) {
+    if (ast_helpers::is_auto_builtin(t) || t.kind == NodeKind::ConstrainedAutoType
+        || (t.kind == NodeKind::BuiltinType && t.text == "auto")) {
+        return true;
+    }
+    for (const auto& c : t.children) {
+        if (c && mentions_auto(*c)) return true;
+    }
+    return false;
+}
+
+// A lambda whose call operator is a template: an explicit template
+// parameter list, or a parameter declared with a placeholder.
+bool is_generic_lambda(const Node& lambda) {
+    for (const auto& c : lambda.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::TemplateParamList) return true;
+        if (c->kind != NodeKind::ParamList) continue;
+        for (const auto& p : c->children) {
+            if (p && p->kind == NodeKind::ParamDecl && !p->children.empty()
+                && p->children[0] && mentions_auto(*p->children[0])) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Replace each decidable NoexceptExpr under `n` with its BoolLit.
 // Returns true when anything changed. `dep` names what the enclosing
 // template patterns' operands depend on (null outside every template):
@@ -3594,6 +3719,40 @@ bool fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index,
             // before any instance tree is folded, so it keeps the
             // pattern's answer (left open, #2943).
             if (fold_noexcept_operator_rec(*slot, index, st, scope, settle, nullptr)) {
+                changed = true;
+            }
+            continue;
+        }
+        if (slot->kind == NodeKind::LambdaExpr && is_generic_lambda(*slot)) {
+            // #3166 — a generic lambda's call operator is a template
+            // ([expr.prim.lambda.closure]/3): an operand naming an
+            // `auto` parameter is each specialisation's, as in a
+            // TemplateDecl.
+            if (!holds_noexcept_expr(*slot)) continue;
+            DependentNames inner;
+            if (dep) inner = *dep;
+            for (const auto& c : slot->children) {
+                if (!c) continue;
+                if (c->kind == NodeKind::TemplateParamList) {
+                    for (const auto& p : c->children) {
+                        if (!p) continue;
+                        for (const auto& pc : p->children) {
+                            if (pc && pc->kind == NodeKind::NameRef) inner.insert(pc->text);
+                        }
+                    }
+                } else if (c->kind == NodeKind::ParamList) {
+                    for (const auto& p : c->children) {
+                        if (p && p->kind == NodeKind::ParamDecl && p->children.size() >= 2
+                            && p->children[0] && p->children[1]
+                            && p->children[1]->kind == NodeKind::NameRef
+                            && mentions_auto(*p->children[0])) {
+                            inner.insert(p->children[1]->text);
+                        }
+                    }
+                }
+            }
+            collect_dependent_declarations(*slot, inner);
+            if (fold_noexcept_operator_rec(*slot, index, st, scope, settle, &inner)) {
                 changed = true;
             }
             continue;
@@ -3790,6 +3949,74 @@ std::optional<bool> evaluate_instance_exception_condition(const Node& condition,
     const NoexceptIndex index(*root, &st);
     fold_noexcept_operator_rec(*holder, index, &st, scope, /*settle=*/true, nullptr);
     return evaluate_exception_condition(*holder->children[0], st, scope);
+}
+
+bool value_initialization_known_throwing(const Node& operand, SymbolTable& st) {
+    const Node* p = &operand;
+    while (p->kind == NodeKind::ParenExpr && p->children.size() == 1 && p->children[0]) {
+        p = p->children[0].get();
+    }
+    if (p->kind != NodeKind::CallExpr || p->children.size() != 2 || !p->children[0]
+        || !p->children[1]
+        || (p->children[1]->kind != NodeKind::ArgList
+            && p->children[1]->kind != NodeKind::InitList)
+        || !p->children[1]->children.empty()) {
+        return false;
+    }
+    // A NON-template class named directly: a specialisation's
+    // constructor may read its arguments, and an alias is not followed.
+    const Node* callee = p->children[0].get();
+    const Declaration* d = nullptr;
+    if (callee->kind == NodeKind::NameRef) {
+        d = callee->resolved_decl;
+    } else if (callee->kind == NodeKind::QualifiedName && !callee->children.empty()) {
+        for (const auto& c : callee->children) {
+            if (!c || c->kind != NodeKind::NameRef) return false;
+        }
+        d = callee->resolved_decl ? callee->resolved_decl
+                                  : callee->children.back()->resolved_decl;
+    }
+    const Node* cls = d && d->kind == DeclKind::Type ? d->ast_node : nullptr;
+    if (!cls || cls->kind != NodeKind::ClassDecl) return false;
+    const Node* body = nullptr;
+    for (const auto& c : cls->children) {
+        if (c && c->kind == NodeKind::ClassBody) body = c.get();
+    }
+    if (!body) return false;
+    // The constructors declared in the class that admit no argument. A
+    // template one loses to a non-template one ([over.match.best.general]
+    // /2.4) and is never the trusted verdict; two non-template ones are
+    // ambiguous; none means an implicit or a template constructor.
+    const Node* chosen = nullptr;
+    for (const auto& m : body->children) {
+        const Node* f = m.get();
+        if (f && f->kind == NodeKind::DeclModifierList && !f->children.empty()) {
+            f = f->children.back().get();
+        }
+        if (!f || (f->kind != NodeKind::CtorDecl && f->kind != NodeKind::CtorDef)) continue;
+        if (!arity_admits(*f, 0)) continue;
+        if (chosen) return false;
+        chosen = f;
+    }
+    // User-provided: not defaulted or deleted on its first declaration
+    // ([dcl.fct.def.default]/5). Only then is the specification the
+    // written one alone, independent of members, bases and their
+    // initialisers.
+    if (!chosen || chosen->is_defaulted || chosen->is_deleted) return false;
+    switch (spec_state(*chosen)) {
+        case SpecState::Throwing: return true;
+        case SpecState::Nothrow: return false;
+        case SpecState::Undecided: break;
+    }
+    Node* spec = exception_spec_child(const_cast<Node&>(*chosen));
+    if (!spec || spec->children.empty() || !spec->children[0]
+        || tree_has_dependent_name_ref(*spec->children[0])) {
+        return false;
+    }
+    const Scope* where = st.scope_for(chosen);
+    const std::optional<bool> v = evaluate_exception_condition(*spec->children[0], st,
+                                                               where ? where : &st.root());
+    return v && !*v;
 }
 
 FoldCallArgumentsScope::FoldCallArgumentsScope()

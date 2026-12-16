@@ -2902,6 +2902,18 @@ ConstraintResult eval_requires_expr(const Node& re,
                     && compound_operand_known_throwing(*sub_e.tree)) {
                     return {false, body.children[k].get()};
                 }
+                // #3166 — and for a value-initialisation `T()` / `T{}`
+                // whose constructor's verdict is the written
+                // specification alone (`Thr() noexcept(false) {}`):
+                // `value_initialization_known_throwing`. Every other
+                // operand keeps the requirement satisfied — the
+                // `noexcept(E)` folder's name-keyed answer (#2701) and
+                // its reading of members and initialisers are not
+                // trusted here.
+                if (sub_e.ok && sub_e.tree
+                    && semantics::value_initialization_known_throwing(*sub_e.tree, st)) {
+                    return {false, body.children[k].get()};
+                }
                 ++k;
             }
             if (k < i + n && body.children[k]
