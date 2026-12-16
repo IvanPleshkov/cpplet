@@ -504,6 +504,33 @@ bool class_template_has_body(const Node& wrapped) {
     return false;
 }
 
+// The name node of a class template's ClassDecl: its NameRef head,
+// or — #1229 — the leaf of a QUALIFIED head (`template<class U> struct
+// ns::Q { … };`) that scope building joined to the template its owner
+// declares: the head is pinned to that Declaration, and this ClassDecl
+// is its definition. Such a definition is filed, keyed and spelled by
+// its leaf name, exactly as the unqualified redefinition inside the
+// owner is, so the body-bearing definition beats the body-less forward
+// declaration (CB-119). Null for any other shape.
+const Node* class_template_name_node(const Node& wrapped) {
+    if (wrapped.kind != NodeKind::ClassDecl || wrapped.children.empty()
+        || !wrapped.children[0]) {
+        return nullptr;
+    }
+    const Node& head = *wrapped.children[0];
+    if (head.kind == NodeKind::NameRef) return &head;
+    if (head.kind != NodeKind::QualifiedName || head.children.empty()) {
+        return nullptr;
+    }
+    const Node* leaf = head.children.back().get();
+    const Declaration* d = head.resolved_decl;
+    if (leaf && leaf->kind == NodeKind::NameRef && d && d->is_template
+        && d->ast_node == &wrapped && d->name == leaf->text) {
+        return leaf;
+    }
+    return nullptr;
+}
+
 // Name of the declaration a TemplateDecl wraps — the key both
 // `collect_templates` and the namespaced index below use.
 std::string_view template_decl_name(const Node& wrapped) {
@@ -513,11 +540,8 @@ std::string_view template_decl_name(const Node& wrapped) {
             && wrapped.children[1]->kind == NodeKind::NameRef) {
             return wrapped.children[1]->text;
         }
-    } else if (wrapped.kind == NodeKind::ClassDecl) {
-        if (!wrapped.children.empty()
-            && wrapped.children[0]->kind == NodeKind::NameRef) {
-            return wrapped.children[0]->text;
-        }
+    } else if (const Node* name = class_template_name_node(wrapped)) {
+        return name->text;
     }
     return {};
 }
@@ -642,8 +666,13 @@ void collect_namespaced_templates(const Node& n, const std::string& prefix,
     }
     if (n.kind == NodeKind::TemplateDecl && n.children.size() >= 2) {
         const Node* wrapped = template_wrapped_decl(n);
+        // A qualified head (#1229) is filed by its leaf name, but the
+        // enclosing NamespaceDecls are not its namespace: leave it to
+        // the head's pin (`pinned_namespace_template`).
         if (wrapped && wrapped->kind == NodeKind::ClassDecl
-            && class_template_has_body(*wrapped)) {
+            && class_template_has_body(*wrapped)
+            && !wrapped->children.empty() && wrapped->children[0]
+            && wrapped->children[0]->kind == NodeKind::NameRef) {
             const std::string_view nm = template_decl_name(*wrapped);
             if (!nm.empty()) out.push_back({nm, prefix, &n});
         }
@@ -4536,10 +4565,7 @@ bool spell_canonical(const Node& template_decl,
             }
         }
     } else if (wrapped.kind == NodeKind::ClassDecl) {
-        if (!wrapped.children.empty()
-            && wrapped.children[0]->kind == NodeKind::NameRef) {
-            tmpl_name_node = wrapped.children[0].get();
-        }
+        tmpl_name_node = class_template_name_node(wrapped);
     } else if (wrapped.kind == NodeKind::CtorDef
                || wrapped.kind == NodeKind::CtorDecl) {
         if (!wrapped.children.empty()
@@ -5119,10 +5145,7 @@ NodePtr synth_template_id(const Node& template_decl,
             }
         }
     } else if (wrapped.kind == NodeKind::ClassDecl) {
-        if (!wrapped.children.empty()
-            && wrapped.children[0]->kind == NodeKind::NameRef) {
-            tmpl_name_node = wrapped.children[0].get();
-        }
+        tmpl_name_node = class_template_name_node(wrapped);
     } else if (wrapped.kind == NodeKind::CtorDef
                || wrapped.kind == NodeKind::CtorDecl) {
         // Ctor template: name slot is children[0] (the class name).
@@ -11216,11 +11239,14 @@ Instance* materialize_one(const Node& template_decl,
         if (slot.kind == NodeKind::NameRef) {
             slot.text = name_for_decl;
         } else if (slot.kind == NodeKind::TemplateId
-                    || slot.kind == NodeKind::OperatorName) {
+                    || slot.kind == NodeKind::OperatorName
+                    || (slot.kind == NodeKind::QualifiedName
+                        && inst->tree->kind == NodeKind::ClassDecl)) {
             // Replace the original name (TemplateId for class
             // partial-spec heads, OperatorName for generic-lambda
-            // `operator()`) with a fresh NameRef carrying the
-            // canonical instance name.
+            // `operator()`, QualifiedName for a class template defined
+            // through a qualified name — #1229) with a fresh NameRef
+            // carrying the canonical instance name.
             auto fresh_name = std::make_unique<Node>();
             fresh_name->kind = NodeKind::NameRef;
             fresh_name->text = name_for_decl;

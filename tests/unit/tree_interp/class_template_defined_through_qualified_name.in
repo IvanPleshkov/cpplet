@@ -1,0 +1,67 @@
+// #1229: a class template declared in a namespace (or a class) and
+// DEFINED outside it through a qualified name ([class.pre]/3,
+// [namespace.memdef]/2: `template<class U> struct ns::Q { … };`) is the
+// definition of THAT template: `ns::Q<int>` instantiates its body, whose
+// own parameters (`U`, not the forward's `T`) name its members and whose
+// names are looked up from `ns` (`Helper`). Also a nested namespace with
+// a default argument on the forward declaration, a non-template class, a
+// member class template, a non-type parameter, a same-named template in
+// another namespace, specialisations declared before and after the
+// definition, and a template of an inline namespace.
+namespace a { template <class T> struct Q { int f() const { return 1; } }; }
+namespace ns {
+template <class T> struct Q;
+struct Helper { int h = 5; };
+namespace inner { template <class T, class D = long> struct Q2; }
+struct P;
+struct O { template <class T> struct In; };
+template <int N> struct A;
+template <class T> struct S;
+inline namespace v2 { template <class T> struct IQ; }
+}
+template <> struct ns::S<char> { int f() const { return 30; } };
+template <class U> struct ns::Q {
+    U v;
+    Helper hp;
+    Q* self = nullptr;
+    U get() const { return v; }
+    int f() const { return 2; }
+};
+template <class X, class Y> struct ns::inner::Q2 { X x; Y y; int size() const { return sizeof(Y); } };
+struct ns::P { int p = 9; };
+template <class T> struct ns::O::In { T t; T twice() const { return t + t; } };
+template <> struct ns::Q<char> { int v = 7; };
+template <int N> struct ns::A { int n = N; };
+template <class T> struct ns::S { int f() const { return 31; } };
+template <class T> struct ns::S<T*> { int f() const { return 32; } };
+template <class T> struct ns::IQ { T t; };
+
+int main() {
+    ns::Q<int> q{42};
+    if (q.get() != 42) return 50;
+    if (q.hp.h != 5) return 51;
+    ns::Q<long> ql{3};
+    if (ql.get() != 3 || sizeof(ql.v) != sizeof(long)) return 52;
+    ns::inner::Q2<int> i2{1, 2};
+    if (i2.x != 1 || i2.y != 2 || i2.size() != sizeof(long)) return 53;
+    ns::inner::Q2<int, char> i3{1, 'c'};
+    if (i3.size() != 1) return 54;
+    ns::P p;
+    if (p.p != 9) return 55;
+    ns::O::In<int> in{21};
+    if (in.twice() != 42) return 56;
+    ns::Q<char> qc;
+    if (qc.v != 7) return 57;
+    if (a::Q<int>{}.f() != 1) return 58;
+    if (q.f() != 2) return 59;
+    q.self = &q;
+    if (q.self->v != 42) return 60;
+    ns::A<7> an;
+    if (an.n != 7) return 61;
+    if (ns::S<char>{}.f() != 30) return 62;
+    if (ns::S<int>{}.f() != 31) return 63;
+    if (ns::S<int*>{}.f() != 32) return 64;
+    ns::IQ<int> iq{3};
+    if (iq.t != 3) return 65;
+    return 42;
+}

@@ -4113,12 +4113,51 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         }
     }
 
+    // #1229 — a class template DEFINED through a qualified name outside
+    // the scope that declares it (`namespace ns { template<class T>
+    // struct Q; } template<class U> struct ns::Q { … };`, [class.pre]/3,
+    // [namespace.memdef]/2) defines the template that scope declares:
+    // the visit below (`register_struct_decl`) completes THAT
+    // Declaration in the owner, so step 3 must find it there by its
+    // leaf name and splice its class scope under THIS head's
+    // parameters — the body's `U` is this head's, not the forward's
+    // `T` — and those parameters move under the owner, from which the
+    // body's names are looked up ([dcl.meaning.general]/2). A TemplateId
+    // qualifier names no single scope and keeps the old path.
+    Scope* qualified_owner = nullptr;
+    std::string_view qualified_leaf;
+    if (inner_decl.kind == NodeKind::ClassDecl
+        && !inner_decl.children.empty() && inner_decl.children[0]
+        && inner_decl.children[0]->kind == NodeKind::QualifiedName) {
+        const Node& qn = *inner_decl.children[0];
+        const Node* last =
+            qn.children.empty() ? nullptr : qn.children.back().get();
+        if (last && last->kind == NodeKind::NameRef) {
+            Scope* owner = out_of_line_owner_scope(st, qn, parent);
+            if (owner
+                && (owner->kind == ScopeKind::Namespace
+                    || owner->kind == ScopeKind::Global
+                    || owner->kind == ScopeKind::Class)) {
+                qualified_owner = owner;
+                qualified_leaf = last->text;
+            }
+        }
+    }
+
     // 2. Visit the wrapped declaration with `parent` so the inner
     //    declaration name lives in the outer scope.
     const std::size_t scopes_before = parent->children.size();
     ++g_template_wrapped_depth;
     visit(st, wrapped, parent);
     --g_template_wrapped_depth;
+    if (qualified_owner && qualified_owner != parent) {
+        auto& sib = parent->children;
+        sib.erase(std::remove(sib.begin(), sib.end(), tparam_scope),
+                  sib.end());
+        tparam_scope->parent = qualified_owner;
+        qualified_owner->children.push_back(tparam_scope);
+        parent = qualified_owner;
+    }
     // #3068 — a variable template has no scope of its own to splice
     // under `tparam_scope` (step 3 splices a class's or a function's),
     // so a scope its INITIALIZER opens — the body Block of a
@@ -4144,7 +4183,11 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     std::string_view nm;
     switch (inner_decl.kind) {
         case NodeKind::ClassDecl:
-            if (!inner_decl.children.empty()) nm = name_of(*inner_decl.children[0], st);
+            if (qualified_owner) {
+                nm = qualified_leaf;
+            } else if (!inner_decl.children.empty()) {
+                nm = name_of(*inner_decl.children[0], st);
+            }
             break;
         case NodeKind::FuncDef:
         case NodeKind::FuncDecl:
@@ -4228,6 +4271,12 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         }
     }
     if (!d) return;
+    // #1229 — a qualified definition only completes a TEMPLATE its owner
+    // already declares; one naming a non-template class is ill-formed
+    // and makes nothing a template.
+    if (qualified_owner && (!d->is_template || d->ast_node != &inner_decl)) {
+        return;
+    }
     d->is_template = true;
     if (inner_decl.kind == NodeKind::ClassDecl) {
         retire_pattern_friend_declarations(d);
