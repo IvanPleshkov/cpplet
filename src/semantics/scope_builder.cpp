@@ -3068,6 +3068,73 @@ bool wrapped_template_id_head(const Node& wrapped,
     return true;
 }
 
+// #3165 — the head of a specialisation declared through a QUALIFIED
+// name, outside the scope of its template: an explicit specialisation
+// may be declared in any scope in which the primary may be defined
+// ([temp.expl.spec]/3), a partial one likewise
+// ([temp.spec.partial.general]/6), and its name is then looked up in
+// the scope the qualifier nominates ([dcl.meaning.general]/2):
+// `template<> struct ns::End<int*>`, `template<class T> struct
+// ns::Outer::In<T*>`, `template<> int ns::f<int>(int)`. The parser
+// spells the head either `(TemplateId (QualifiedName ns End) args)` or
+// `(QualifiedName ns (TemplateId End args))`. Returns the namespace or
+// class scope the qualifier names, with the leaf name and the argument
+// list in the out-params; null when the head is not that shape or the
+// qualifier denotes no single scope — a TemplateId qualifier (a member
+// of a class template's specialisation, `template<> template<> struct
+// A<int>::B<char>`) among them, whose head stays unregistered.
+Scope* qualified_template_id_head(SymbolTable& st, const Node& wrapped,
+                                  Scope* parent, const Node*& out_name,
+                                  const Node*& out_args) {
+    const Node* head = nullptr;
+    if (wrapped.kind == NodeKind::ClassDecl) {
+        if (!wrapped.children.empty()) head = wrapped.children[0].get();
+    } else if (wrapped.kind == NodeKind::FuncDef
+                || wrapped.kind == NodeKind::FuncDecl
+                || wrapped.kind == NodeKind::VarDecl) {
+        if (wrapped.children.size() >= 2) head = wrapped.children[1].get();
+    }
+    if (!head) return nullptr;
+    const Node* qn = nullptr;
+    const Node* tid = nullptr;
+    const Node* leaf = nullptr;
+    if (head->kind == NodeKind::TemplateId && head->children.size() >= 2
+        && head->children[0]
+        && head->children[0]->kind == NodeKind::QualifiedName
+        && head->children[0]->children.size() >= 2) {
+        qn = head->children[0].get();
+        tid = head;
+        leaf = qn->children.back().get();
+    } else if (head->kind == NodeKind::QualifiedName
+               && head->children.size() >= 2 && head->children.back()
+               && head->children.back()->kind == NodeKind::TemplateId
+               && head->children.back()->children.size() >= 2) {
+        qn = head;
+        tid = head->children.back().get();
+        leaf = tid->children[0].get();
+    }
+    if (!leaf || !tid->children[1]
+        || tid->children[1]->kind != NodeKind::TemplateArgList) {
+        return nullptr;
+    }
+    // The same leaf shapes `wrapped_template_id_head` accepts (#3065).
+    if (leaf->kind != NodeKind::NameRef
+        && !(leaf->kind == NodeKind::OperatorName
+             && !conv_target_of_operator_name(*leaf))) {
+        return nullptr;
+    }
+    Scope* owner = out_of_line_owner_scope(st, *qn, parent);
+    if (!owner
+        || (owner->kind != ScopeKind::Namespace
+            && owner->kind != ScopeKind::Global
+            && owner->kind != ScopeKind::Class)) {
+        return nullptr;
+    }
+    out_name = leaf;
+    out_args = tid->children[1].get();
+    return owner;
+}
+
 // #2842 — the redeclaration test for a class specialisation. A
 // specialisation may be declared without a body and defined later
 // ([temp.expl.spec]/1, [temp.spec.partial]/1); both declare ONE entity,
@@ -3750,14 +3817,37 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         // a DeclModifierList, and the TemplateId declarator sits on
         // the inner VarDecl. For class / function specs the two are
         // the same node.
-        // #2150 r3 — a QUALIFIED class specialisation head
-        // (`template<class T> struct O::in<false, T> { … };`) is not
+        // #3165 — a QUALIFIED specialisation head whose qualifier
+        // names a namespace or a class (`template<> struct
+        // ns::End<int*>`, `template<> int ns::f<int>(int)`) declares a
+        // member of THAT scope: its primary is looked up there, the
+        // spec is filed there, and the names after its declarator-id
+        // are looked up from there ([dcl.meaning.general]/2,
+        // [basic.lookup.general]/2), so the TemplateParams scope moves
+        // under the owner — the shape the same specialisation written
+        // inside `namespace ns { … }` gets.
+        bool qualified_head = false;
+        if (Scope* owner = qualified_template_id_head(st, inner_decl, parent,
+                                                      spec_name, spec_args)) {
+            qualified_head = true;
+            if (owner != parent) {
+                auto& sib = parent->children;
+                sib.erase(std::remove(sib.begin(), sib.end(), tparam_scope),
+                          sib.end());
+                tparam_scope->parent = owner;
+                owner->children.push_back(tparam_scope);
+                parent = owner;
+            }
+        }
+        // #2150 r3 — a QUALIFIED class specialisation head the helper
+        // above cannot place (`template<class T> struct O::in<false, T>
+        // { … };` with a TemplateId among the qualifiers) is not
         // registered below: record that the primary named by its leaf
         // has a specialisation `specializations_of` does not list.
         // The parser spells the head either way round:
         // `(TemplateId (QualifiedName O in) args)` or
         // `(QualifiedName O (TemplateId in args))`.
-        if (inner_decl.kind == NodeKind::ClassDecl
+        if (!qualified_head && inner_decl.kind == NodeKind::ClassDecl
             && !inner_decl.children.empty() && inner_decl.children[0]) {
             const Node* h = inner_decl.children[0].get();
             const Node* tid = nullptr;
@@ -3783,7 +3873,8 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 st.note_qualified_specialization(leaf->text, args);
             }
         }
-        if (wrapped_template_id_head(inner_decl, spec_name, spec_args)) {
+        if (qualified_head
+            || wrapped_template_id_head(inner_decl, spec_name, spec_args)) {
             // Class/variable specializations use the named primary.
             // Function overloads additionally match the declared signature
             // and use function-template partial ordering if several match.
@@ -3878,6 +3969,15 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                     primary = cand;
                     break;
                 }
+            }
+            // #3165 — a qualified class head placed in its owner but
+            // naming no primary found there is in no
+            // `specializations_of` list: keep the #2150 r3 record, so a
+            // completeness proof still declines for its leaf name.
+            if (qualified_head && !primary
+                && inner_decl.kind == NodeKind::ClassDecl
+                && spec_name->kind == NodeKind::NameRef) {
+                st.note_qualified_specialization(spec_name->text, spec_args);
             }
             // #1785: a FUNCTION specialization spelling a decl-specifier
             // (`template <> constexpr bool s<int>() { … }`, `inline`,

@@ -1,0 +1,46 @@
+// #2558 (and #3165): a `std::tuple_size` / `std::tuple_element`
+// specialisation declared at global scope through the qualified name
+// (`template <> struct std::tuple_element<0, Q>`) is the one a structured
+// binding reads ([dcl.struct.bind]/4), exactly as one written inside
+// `namespace std { … }`: Q's binding is a `const long long&` to a
+// converted temporary, and S, with `tuple_size<S>::value == 2`, is
+// decomposed through `get<I>` rather than by its three data members.
+namespace std {
+using size_t = decltype(sizeof 0);
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+}
+struct Q { int v = 2; template <std::size_t I> const int& get() const { return v; } };
+template <> struct std::tuple_size<Q> { static constexpr std::size_t value = 1; };
+template <> struct std::tuple_element<0, Q> { using type = const long long; };
+
+struct S { int a, b, c; };
+template <std::size_t I> int& get(S& s) { return I == 0 ? s.c : s.a; }
+template <> struct std::tuple_size<S> { static constexpr std::size_t value = 2; };
+template <std::size_t I> struct std::tuple_element<I, S> { using type = int; };
+
+namespace L {
+template <class T> struct Z { int f() { return 1; } };
+template <class T> struct W { int f() { return 2; } };
+}
+template <> struct L::Z<int> { int f() { return 3; } };
+template <class T> struct L::W<T*> { int f() { return 4; } };
+
+int main() {
+    Q q;
+    auto& [qv] = q;
+    q.v = 1;
+    if (qv != 2) return 50;
+    S s{1, 30, 12};
+    auto& [x, y] = s;
+    if (x != 12 || y != 1) return 51;
+    y = 30;
+    if (s.a != 30) return 52;
+    if (L::Z<int>{}.f() != 3) return 53;
+    if (L::Z<long>{}.f() != 1) return 54;
+    L::W<int*> w;
+    if (w.f() != 4) return 55;
+    L::W<int> w2;
+    if (w2.f() != 2) return 56;
+    return 42;
+}

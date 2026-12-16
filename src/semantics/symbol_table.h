@@ -273,10 +273,13 @@ public:
     //   - an out-of-line function definition (`int A::f(long a, int b
     //     = 2) { … }`, `int N::f(…) { … }`): [dcl.fct.default]/4,6 —
     //     its defaults ADD to the declaration's; nothing merges them;
-    //   - a class-template specialisation whose head is QUALIFIED
-    //     (`template<class T> struct O::in<false, T> { … };`, `template<>
-    //     struct N::X<int> { … };`): `wrapped_template_id_head` reads a
-    //     bare TemplateId only, so it is never in `specializations_of`.
+    //   - a class-template specialisation whose head is QUALIFIED and
+    //     joins no primary: since #3165 a qualifier naming a namespace or
+    //     a class places the spec in that scope (`template<> struct
+    //     N::X<int> { … };` is in `specializations_of(N::X)`), so this
+    //     records one with a TemplateId among its qualifiers
+    //     (`template<class T> struct A<T>::in<false, T> { … };`) or
+    //     whose owner declares no matching primary.
     // `owner` is the scope the qualifier names (null when the scope
     // builder could not resolve it — then it may be any).
     struct OutOfLineFunction {

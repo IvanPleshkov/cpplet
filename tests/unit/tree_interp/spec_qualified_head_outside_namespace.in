@@ -1,0 +1,112 @@
+// #3165: an explicit or partial specialisation declared OUTSIDE its
+// template's namespace (or class) through a qualified head
+// ([temp.expl.spec]/3, [temp.spec.partial.general]/6) is a member of the
+// scope the qualifier names: `ns::End<int*>` selects
+// `template<> struct ns::End<int*>`, never the primary. Covers a partial
+// specialisation, a nested namespace, a member class template, an inline
+// namespace reached through its enclosing one, a `::`-qualified function
+// specialisation, function and variable template specialisations, and
+// member templates of a class qualified by the class, and constrained
+// partial specialisations.
+namespace ns {
+template <class T> struct End { int v = 1; };
+template <class T> struct Part { int f() { return 1; } };
+struct Outer { template <class T> struct In { int v = 1; }; };
+inline namespace v1 { template <class T> struct Inl { int v = 1; }; }
+template <class T> int fn(T) { return 1; }
+template <class T> constexpr int var = 1;
+struct R {
+    int k = 7;
+    template <class U> int g(U) { return 1; }
+    template <class U> static constexpr int w = 5;
+};
+}
+namespace a { namespace b { template <class T, class U = int> struct E { int v = 1; }; } }
+struct S {
+    int base = 40;
+    template <class T> int g(T) { return 1; }
+    template <class T> static int h(T) { return 3; }
+    template <class T> struct In { int v = 1; };
+};
+
+template <> struct ns::End<int*> { int v = 2; };
+template <> struct ns::End<char> { int w = 3; int v = 4; };
+template <class T> struct ns::Part<T*> { int f() { return sizeof(T) == sizeof(long) ? 5 : 6; } };
+template <> struct ns::Outer::In<int> { int v = 7; };
+template <> struct ns::Inl<long> { int v = 8; };
+template <> struct ns::End<short> { int v = 9; };
+template <class T> struct a::b::E<T, T> { int v = 10; };
+template <> struct a::b::E<char> { int v = 11; };
+template <> int ns::fn<int>(int) { return 12; }
+template <> constexpr int ns::var<int> = 13;
+template <> int ::ns::fn<long>(long) { return 14; }
+template <> int ns::R::g<long>(long) { return k + 8; }
+template <> constexpr int ns::R::w<char> = 16;
+template <> int S::g<int>(int x) { return base + x; }
+template <> int S::h<int>(int) { return 17; }
+template <> struct S::In<char> { int v = 18; };
+namespace L {
+template <class T> concept wide = sizeof(T) >= 8;
+template <class T> struct Z { static constexpr int v = 19; };
+}
+template <L::wide T> struct L::Z<T*> { static constexpr int v = 20; };
+template <class T> requires (sizeof(T) == 1) struct L::Z<T*> { static constexpr int v = 21; };
+
+int main() {
+    ns::End<int*> e1;
+    if (e1.v != 2) return 50;
+    ns::End<char> e2;
+    if (e2.v != 4 || e2.w != 3) return 51;
+    ns::End<long> e3;
+    if (e3.v != 1) return 52;
+    ns::Part<long*> p1;
+    if (p1.f() != 5) return 53;
+    ns::Part<char*> p2;
+    if (p2.f() != 6) return 54;
+    ns::Part<long> p3;
+    if (p3.f() != 1) return 55;
+    ns::Outer::In<int> i1;
+    if (i1.v != 7) return 56;
+    ns::Outer::In<char> i2;
+    if (i2.v != 1) return 57;
+    ns::Inl<long> n1;
+    if (n1.v != 8) return 58;
+    ns::v1::Inl<long> n2;
+    if (n2.v != 8) return 59;
+    ns::Inl<int> n3;
+    if (n3.v != 1) return 60;
+    ::ns::End<short> s1;
+    if (s1.v != 9) return 61;
+    a::b::E<long, long> b1;
+    if (b1.v != 10) return 62;
+    a::b::E<long> b2;
+    if (b2.v != 1) return 63;
+    a::b::E<char> b3;
+    if (b3.v != 11) return 64;
+    a::b::E<int> b4;
+    if (b4.v != 10) return 65;
+    if (ns::fn(5) != 12) return 66;
+    if (ns::fn('c') != 1) return 67;
+    if (ns::var<int> != 13) return 68;
+    if (ns::var<char> != 1) return 69;
+    if (::ns::fn(5L) != 14) return 70;
+    ns::R r;
+    if (r.g(1L) != 15) return 71;
+    if (r.g(1) != 1) return 72;
+    if (ns::R::w<char> != 16) return 73;
+    if (ns::R::w<int> != 5) return 74;
+    S s;
+    if (s.g(2) != 42) return 75;
+    if (s.g('a') != 1) return 76;
+    if (S::h(1) != 17) return 77;
+    if (S::h('a') != 3) return 78;
+    S::In<char> c1;
+    if (c1.v != 18) return 79;
+    S::In<int> c2;
+    if (c2.v != 1) return 80;
+    if (L::Z<long long*>::v != 20) return 81;
+    if (L::Z<char*>::v != 21) return 82;
+    if (L::Z<int*>::v != 19) return 83;
+    if (L::Z<long>::v != 19) return 84;
+    return 42;
+}
