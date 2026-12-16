@@ -3374,7 +3374,33 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 }
             }
             auto value = lower_expr(*n.children[last]);
-            if (value) eb->type = value->type;
+            if (value) {
+                eb->type = value->type;
+                // #1143 / #2663 — [expr.comma]/1: the result IS the right
+                // operand, an lvalue when that is one. A PLACE-shaped tail
+                // (a variable, a member, `*p`, an assignment) that names a
+                // reference keeps the reference's declared type as a
+                // label — `VarRef q` of `int& q` is `(Reference int)` and
+                // designates the referent, whose value is what evaluating
+                // it yields. On a block, which is no place kind, the same
+                // label claims the block's VALUE is the bound address (a
+                // reference-returning call's convention): `bind_ref`
+                // returned `(a, q)` as that address and the interpreter
+                // trapped ("bound to a value that is no address"), in
+                // `int& r = (a, q)`, `return (f(), d)` and a by-value
+                // class argument `take((f(), d))` alike. The block is the
+                // lvalue of the referent type its tail designates, as
+                // `(a, b)` over a plain `int b` already is.
+                const IrNode& t = *value;
+                if (t.type && t.type->kind == TypeKind::Reference
+                    && t.type->pointee
+                    && (is_lvalue_kind(t.kind)
+                        || (t.kind == IrKind::UnaryOp
+                            && t.un_op == UnOp::Deref)
+                        || yields_operand_lvalue(t))) {
+                    eb->type = t.type->pointee;
+                }
+            }
             eb->children.push_back(std::move(value));
             return eb;
         }

@@ -1,0 +1,83 @@
+// #1143 / #2663 — [expr.comma]/1: a comma whose right operand names a
+// REFERENCE (a reference variable, parameter, member or global) is an
+// lvalue designating the referent. Binding it to a reference, passing
+// it by value or returning it used to trap "bound to a value that is no
+// address": the lowered block kept the reference's declared type as if
+// its value were the bound address.
+int lb = 0, copies = 0;
+struct B { int v; B(int x) : v(x) { ++lb; } B(const B& o) : v(o.v) { ++lb; ++copies; } ~B() { --lb; } };
+struct D : B { int w; D(int x) : B(x), w(x + 1) {} };
+int side = 0;
+int f() { return ++side; }
+B r_comma_derived(D& d) { return (f(), d); }
+B r_comma_same(B& d) { return (f(), d); }
+B& r_comma_ref(B& d) { return (f(), d); }
+int take(B b) { return b.v; }
+int byv(int v) { return v; }
+int byr(int& v) { v += 100; return v; }
+int g = 2;
+int& gr = g;
+int& rf(int& q) { int a = 0; return (a, q); }
+int pick(int& z, int& q) { int& r = (z, q); r = 40; return q + 2; }
+struct S { int& m; };
+struct X { long x = 7; };
+struct D2 : X, B { D2(int v) : B(v) {} };
+int main() {
+  {
+    D d(1);
+    { B b = r_comma_derived(d); if (b.v != 1 || copies != 1 || lb != 2 || side != 1) return 50; }
+    if (lb != 1) return 51;
+  }
+  lb = 0; copies = 0;
+  {
+    B d(3);
+    { B b = r_comma_same(d); if (b.v != 3 || copies != 1 || lb != 2) return 52; }
+    if (take((f(), d)) != 3) return 53;
+    if (copies != 2 || lb != 1) return 79;
+    B& rd = d;
+    if (take((f(), rd)) != 3) return 54;
+    if (copies != 3 || lb != 1) return 80;
+    if (&r_comma_ref(rd) != &d) return 55;
+    const B& cr = (f(), rd);
+    if (&cr != &d || copies != 3) return 56;
+    B&& xr = static_cast<B&&>(d);
+    B& lr = (f(), xr);
+    if (&lr != &d) return 57;
+  }
+  if (lb != 0) return 58;
+  {
+    D2 d2(5); D2& rd2 = d2; copies = 0;
+    B& rb = (f(), rd2);
+    if (&rb != static_cast<B*>(&d2) || rb.v != 5) return 81;
+    if (take((f(), rd2)) != 5 || copies != 1) return 82;
+    X& rx2 = (f(), rd2);
+    if (rx2.x != 7) return 83;
+  }
+  long x = 5; long& rx = x; int a = 0;
+  auto& z = (a, rx); z = 8; if (x != 8) return 59;
+  int b = 2;
+  int& q = b;
+  int& r = (a, q); r = 40; if (b != 40) return 60;
+  if (pick(a, b) != 42 || b != 40) return 61;
+  int xv = (a, q); if (xv != 40) return 62;
+  long yv = (a, q); if (yv != 40) return 63;
+  if (byv((a, q)) != 40) return 64;
+  if (byr((a, q)) != 140 || b != 140) return 65;
+  rf(q) = 7; if (b != 7) return 66;
+  (a, q) = 5; if (b != 5) return 67;
+  if (&(a, q) != &b) return 68;
+  (a, q)++; if (b != 6) return 69;
+  const long& cl = (a, q); if (cl != 6) return 70;
+  S s{b};
+  int& r2 = (a, s.m); r2 = 9; if (b != 9) return 71;
+  int c = 1;
+  int& r3 = c ? (a, q) : a; r3 = 11; if (b != 11) return 72;
+  (c ? (a, q) : a) = 12; if (b != 12) return 73;
+  int&& rr = static_cast<int&&>(b);
+  int& r4 = (a, rr); r4 = 13; if (b != 13) return 74;
+  int& r5 = (a, gr); r5 = 14; if (g != 14) return 75;
+  int& r6 = (a, (side, q)); r6 = 15; if (b != 15) return 76;
+  int& r7 = (a, q = 16); r7 = 17; if (b != 17) return 77;
+  auto&& r8 = (a, q); r8 = 18; if (b != 18) return 78;
+  return 42;
+}
