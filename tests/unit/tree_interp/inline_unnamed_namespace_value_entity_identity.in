@@ -1,0 +1,91 @@
+// #3174 — a variable, function or member declared in an inline or
+// unnamed namespace is a different entity from the same-named one of
+// the enclosing namespace, so an address, reference or pointer-to-member
+// template argument naming each is a different specialisation
+// ([temp.type]/1.4) with its own static members. So is a member of one
+// class beside the same-named member of another class or a namespace
+// variable of that name.
+template<int* P> struct ax { static int n; };
+template<int* P> int ax<P>::n = 0;
+template<int& R> struct rx { static int n; };
+template<int& R> int rx<R>::n = 0;
+template<int (*F)()> struct fx { static int n; };
+template<int (*F)()> int fx<F>::n = 0;
+template<int (&F)()> struct fr { static int n; };
+template<int (&F)()> int fr<F>::n = 0;
+template<auto V> struct av { static int n; };
+template<auto V> int av<V>::n = 0;
+namespace v {
+int x = 1;
+int f() { return 1; }
+struct S { static int m; int d; };
+int S::m = 0;
+int& ox() { return ax<&x>::n; }
+int& orx() { return rx<x>::n; }
+int& of() { return fx<&f>::n; }
+int& ofr() { return fr<f>::n; }
+int& om() { return ax<&S::m>::n; }
+int& oauto() { return av<&x>::n; }
+int& opm() { return av<&S::d>::n; }
+inline namespace v1 {
+int x = 2;
+int f() { return 2; }
+struct S { static int m; int d; };
+int S::m = 0;
+int& ix() { return ax<&x>::n; }
+int& irx() { return rx<x>::n; }
+int& if_() { return fx<&f>::n; }
+int& ifr() { return fr<f>::n; }
+int& im() { return ax<&S::m>::n; }
+int& iauto() { return av<&x>::n; }
+int& ipm() { return av<&S::d>::n; }
+}
+}
+namespace w { inline namespace w1 { int y = 3; } }
+int g = 3;
+int h() { return 3; }
+namespace { int g = 4; int h() { return 4; }
+  int& ag() { return ax<&g>::n; } int& arg() { return rx<g>::n; } int& ah() { return fx<&h>::n; } }
+namespace { int& ag2() { return ax<&g>::n; } }
+namespace q { int z = 5; namespace { int z = 6; int& qz() { return ax<&z>::n; } } }
+namespace c {
+int m = 1;
+int sf() { return 1; }
+struct S { static int m; static int sf() { return 2; } int mf() { return 3; } struct In { static int m; }; };
+struct T { static int sf() { return 4; } int mf() { return 5; } struct In { static int m; }; };
+int S::m = 2; int S::In::m = 3; int T::In::m = 4;
+}
+int main() {
+    v::ox() = 5;
+    if (v::v1::ix() != 0 || ax<&v::v1::x>::n != 0) return 50;
+    v::orx() = 6;
+    if (v::v1::irx() != 0) return 51;
+    v::of() = 7;
+    if (v::v1::if_() != 0 || fx<&v::v1::f>::n != 0) return 52;
+    v::ofr() = 8;
+    if (v::v1::ifr() != 0) return 53;
+    v::om() = 9;
+    if (v::v1::im() != 0 || ax<&v::v1::S::m>::n != 0) return 54;
+    v::oauto() = 10;
+    if (v::v1::iauto() != 0) return 55;
+    v::opm() = 11;
+    if (v::v1::ipm() != 0 || av<&v::v1::S::d>::n != 0) return 56;
+    ax<&w::y>::n = 12;
+    if (ax<&w::w1::y>::n != 12) return 57;
+    ax<&::g>::n = 13; rx<::g>::n = 14; fx<&::h>::n = 15;
+    if (ag() != 0 || arg() != 0 || ah() != 0) return 58;
+    ag() = 16;
+    if (ag2() != 16 || ax<&::g>::n != 13) return 59;
+    ax<&q::z>::n = 17;
+    if (q::qz() != 0) return 60;
+    if (v::ox() != 5 || v::v1::ix() != 0) return 61;
+    ax<&c::m>::n = 18;
+    if (ax<&c::S::m>::n != 0) return 62;
+    av<&c::S::sf>::n = 19;
+    if (av<&c::T::sf>::n != 0 || av<&c::sf>::n != 0) return 63;
+    av<&c::S::mf>::n = 20;
+    if (av<&c::T::mf>::n != 0) return 64;
+    ax<&c::S::In::m>::n = 21;
+    if (ax<&c::T::In::m>::n != 0 || ax<&c::S::In::m>::n != 21) return 65;
+    return 42;
+}

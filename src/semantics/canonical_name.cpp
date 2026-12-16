@@ -1318,28 +1318,59 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 // Address and reference NTTPs name an entity. Use its declaration's
 // scope, so qualified and unqualified spellings share an identity and
 // same-named objects in different namespaces never share an instance.
+// #3174 — every scope that makes the entity a DIFFERENT one is spelled
+// ([temp.type]/1.4: same entity, same argument): an inline namespace
+// by its name and an unnamed one as `{anonymous}`, as
+// `spell_owner_class_prefix` qualifies a class (#3169), so `&v::x`
+// and `&v::v1::x`, or `&::g` and an unnamed namespace's `g`, key
+// apart; and an enclosing plain CLASS, whose scope has no
+// `Scope::name` (that is a namespace's), so `&S::m`, `&T::m` and a
+// namespace's `&m` no longer spell one `&m`. A class TEMPLATE's
+// pattern, an instance or explicit specialisation of one, and a
+// dependent class are still left out, as before: a static member of
+// an instance names a PER-INSTANCE constant, and where the folder
+// cannot reduce one (`std::ratio`'s `num`, a constexpr call) its own
+// `using type = ratio<num, den>;` keyed `ratio<ratio<1, 1000>::num,
+// …>`, whose `type` keyed one level deeper, without end. That shape is
+// the C-4 refusal's (instantiate.cpp), and stays as it was.
 bool spell_value_entity(const Node& n, std::string& out) {
     const Declaration* d = n.resolved_decl;
     if (!d && n.kind == NodeKind::QualifiedName && !n.children.empty()
         && n.children.back()) d = n.children.back()->resolved_decl;
     if (!d || (d->kind != DeclKind::Variable && d->kind != DeclKind::Function)
         || d->is_dependent) return false;
-    std::vector<const Scope*> owners;
+    std::vector<std::string_view> owners;
+    std::string local;
     for (const Scope* s = d->owning_scope; s; s = s->parent) {
-        if (s->kind == ScopeKind::TemplateParams || s->kind == ScopeKind::Global
-            || s->is_inline_namespace || s->is_unnamed_namespace) continue;
+        if (s->kind == ScopeKind::TemplateParams || s->kind == ScopeKind::Global)
+            continue;
         // Local entities need a lexical identity even in unnamed blocks.
         if (s->kind == ScopeKind::Block || s->kind == ScopeKind::Function) {
             if (!d->ast_node) return false;
-            out += "$local" + std::to_string(d->ast_node->tu_order) + "::";
+            local = "$local" + std::to_string(d->ast_node->tu_order) + "::";
             break;
         }
-        if (!s->name.empty()) owners.push_back(s);
+        if (s->kind == ScopeKind::Class) {
+            const ::Declaration* oc = s->owning_decl;
+            if (oc && !oc->name.empty() && !oc->template_decl_node
+                && !oc->is_template && !oc->is_specialization
+                && !oc->is_dependent
+                && oc->name.find('<') == std::string_view::npos) {
+                owners.push_back(oc->name);
+            }
+            continue;
+        }
+        if (s->is_unnamed_namespace) {
+            owners.push_back("{anonymous}");
+            continue;
+        }
+        if (!s->name.empty()) owners.push_back(s->name);
     }
+    out += local;
     const std::uint32_t tu = tu_local_ordinal(*d);
     if (tu) out += "$tu" + std::to_string(tu) + "::";
     for (std::size_t i = owners.size(); i-- > 0;) {
-        out.append(owners[i]->name.data(), owners[i]->name.size());
+        out.append(owners[i].data(), owners[i].size());
         out += "::";
     }
     out.append(d->name.data(), d->name.size());
