@@ -4979,6 +4979,20 @@ bool nttp_param_type_is_placeholder(const Node& t) {
     return false;
 }
 
+// #3175 — a bare name of a class-scope static member of an instance
+// (`num` in `using type = ratio<num, den>;` inside `ratio<2, 4>`,
+// re-pinned to that instance's own member): a constant of THAT
+// instance, the C-4 shape.
+bool names_per_instance_static_member(const Node& a) {
+    if (a.kind != NodeKind::NameRef) return false;
+    const Declaration* d = a.resolved_decl;
+    if (!d || d->kind != DeclKind::Variable) return false;
+    const Scope* home = d->owning_scope;
+    if (!home || !scope_pred::is_class(home)) return false;
+    return scope_inside_template(home)
+        || (home->owning_decl && home->owning_decl->is_specialization);
+}
+
 bool nttp_arg_needs_value_fold(const Node& a, const target::TargetInfo& ti) {
     // A qualified ENUMERATOR (`E::One`) already IS a value — the one
     // `nttp_value` reads for the pick — though the key's folder keeps a
@@ -5187,6 +5201,50 @@ void fold_nttp_args_in_instance_body(Node& n, SymbolTable& st,
         }
         // #2171 — the one slot / argument test (instantiate.h).
         if (!nttp_arg_wants_evaluation(*a, *params, i, st.target_info())) continue;
+        (void)fold_nttp_slot_to_value(a, st, tu_root);
+    }
+}
+
+// #3175 — every non-type argument slot of `n` that names this
+// instance's own static member (`names_per_instance_static_member`,
+// read AFTER the instance's names are re-pinned to its declarations),
+// folded to its value: `ratio<num, den>` in `ratio<2, 4>` is
+// `ratio<1, 2>`. Before, `fold_template_arg_constants` left a member
+// whose initialiser calls a constexpr function with arguments as its
+// name, and the key `ratio<std::num, std::den>` was ONE instance for
+// every ratio. Only a value parameter: a placeholder's type and a
+// reference's object are not this question.
+void fold_per_instance_member_args(Node& n, SymbolTable& st,
+                                   const Node* tu_root) {
+    for (auto& c : n.children) {
+        if (c) fold_per_instance_member_args(*c, st, tu_root);
+    }
+    if (n.kind != NodeKind::TemplateId || n.children.size() < 2
+        || !n.children[1]
+        || n.children[1]->kind != NodeKind::TemplateArgList) {
+        return;
+    }
+    const Node* params = nullptr;
+    Node& args = *n.children[1];
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        NodePtr& a = args.children[i];
+        if (!a || !names_per_instance_static_member(*a)) continue;
+        if (!params) params = template_param_list_of_head(n);
+        if (!params || params->children.empty()) return;
+        const std::size_t pi = std::min(i, params->children.size() - 1);
+        const Node* p = params->children[pi].get();
+        if (!p || p->kind != NodeKind::TemplateNonTypeParam) continue;
+        if (i >= params->children.size() && !p->is_pack) continue;
+        if (!p->children.empty() && p->children[0]
+            && nttp_param_type_is_placeholder(*p->children[0])) {
+            continue;
+        }
+        if (semantics::nttp_param_binds_object(*params, i)) continue;
+        // Such a member's initialiser is a constant expression that may
+        // CALL a constexpr function (`… / std::__ratio_gcd(N, D)`): its
+        // value is asked as #3167 asks an array bound's, with the call's
+        // parameters bound to its arguments.
+        const semantics::FoldCallArgumentsScope call_arguments;
         (void)fold_nttp_slot_to_value(a, st, tu_root);
     }
 }
@@ -11673,6 +11731,9 @@ Instance* materialize_one(const Node& template_decl,
     // silently runs the first's body. [temp.type]/1: the identity of
     // a non-type argument is its VALUE, and the name is only a
     // stand-in for it. ONE folder serves both sides.
+    if (registry.root_ast()) {
+        fold_per_instance_member_args(*inst->tree, st, registry.root_ast());
+    }
     semantics::fold_template_arg_constants(*inst->tree, st);
 
     // C++20 pack-capture lambdas — per-instance closure synthesis.
