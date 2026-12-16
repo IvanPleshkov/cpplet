@@ -1669,6 +1669,15 @@ private:
     // dtors` (it reuses that pass's per-subobject dtor-call builders)
     // and after body lowering (the ladder rewrites the finished body).
     void wrap_ctors_for_subobject_unwind();
+    // #2483 — [except.ctor]/4: a delegating constructor's body runs
+    // under a handler that invokes the destructor (lower_collect.cpp).
+    bool wrap_delegating_ctor_for_unwind(Function& fn, Class& cls,
+                                         Variable& this_var);
+    // #2483 — the ladder of the Phase-1 virtual-base block itself: a
+    // virtual base's constructor that throws destroys the virtual bases
+    // built before it (lower_collect.cpp).
+    void ladder_vbase_block(Function& fn, Class& cls, Variable& this_var,
+                            IrNode& target);
     void insert_vptr_stores();
 
     // Build `Call(~Base, &this->base_subobject)`. The base subobject

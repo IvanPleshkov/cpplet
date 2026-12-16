@@ -97,27 +97,7 @@
       (Block
         (ExprStmt
           (Call D delegating
-            (VarRef this)))
-        (Try
-          (Block)
-          (Catch
-            (Block
-              (ExprStmt
-                (Call ~A
-                  (UnaryOp AddrOf
-                    (FieldAccess D.A
-                      (UnaryOp Deref
-                        (VarRef this))))))
-              (If
-                (VarRef __most_derived)
-                (Block
-                  (ExprStmt
-                    (Call ~V
-                      (UnaryOp AddrOf
-                        (FieldAccess D.V complete
-                          (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+            (VarRef this))))))
   (Function G::G
     (Returns (Void))
     (Param this (Pointer (Struct G)))
@@ -178,27 +158,7 @@
             (VarRef this)))
         (ExprStmt
           (Call G delegating
-            (VarRef this)))
-        (Try
-          (Block)
-          (Catch
-            (Block
-              (ExprStmt
-                (Call ~A
-                  (UnaryOp AddrOf
-                    (FieldAccess G.A
-                      (UnaryOp Deref
-                        (VarRef this))))))
-              (If
-                (VarRef __most_derived)
-                (Block
-                  (ExprStmt
-                    (Call ~V
-                      (UnaryOp AddrOf
-                        (FieldAccess G.V complete
-                          (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+            (VarRef this))))))
   (Function get
     (Returns (Int int))
     (Param a (Reference (Struct A)))

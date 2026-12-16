@@ -1271,6 +1271,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         for (Class* vb : cls->virtual_subobjects) {
             if (!vb) continue;
             SpanFrame item(*this, *vb_block, mem_init_list);   // #1001
+            // #2483 — each virtual base's last statement carries its slot,
+            // so the ladder can unwind the virtual bases already built
+            // when a later one's constructor throws (`ladder_vbase_block`).
+            // The block's own stamp above stays the boundary of all of them.
+            SlotStamp vb_item_stamp{vb_block.get(), vb_block->children.size(),
+                                    -1};
+            for (std::size_t vi = 0; vi < cls->fields.size(); ++vi) {
+                if (vi < cls->field_origin.size() && cls->field_origin[vi] == vb) {
+                    vb_item_stamp.slot = static_cast<int>(vi);
+                    break;
+                }
+            }
             const Node* mi = find_meminit_for(vb->name);
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;

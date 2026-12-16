@@ -8253,6 +8253,188 @@ void Lowerer::insert_vptr_stores() {
     }
 }
 
+// #2483 — [except.ctor]/4: "If the compound-statement of the
+// function-body of a delegating constructor for an object exits via an
+// exception, the object's destructor is invoked." Once the target
+// constructor returned, the object IS constructed, so the rest of the
+// body runs under a handler that calls `~X` on it — its body, then its
+// members and bases — and rethrows; the per-subobject rungs the general
+// ladder would give the delegation boundary destroyed the subobjects
+// but never ran `~X`'s own body. Entered as a base subobject (the
+// runtime `__most_derived` is false) the destructor is the base-object
+// one, which leaves the virtual bases to the complete object's
+// constructor; entered for the complete object it destroys them too
+// (the D1 / D2 split, `append_member_destruction_to_dtors`). A throw
+// from the target constructor itself is raised before the `Try` is
+// entered: the target's own ladder unwinds what it built, and `~X` does
+// not run. Returns false (nothing done) when `fn` does not delegate or
+// destroying an `X` runs nothing.
+bool Lowerer::wrap_delegating_ctor_for_unwind(Function& fn, Class& cls,
+                                              Variable& this_var) {
+    IrNode* target = fn.body.get();
+    if (target->children.size() == 1 && target->children[0]
+        && target->children[0]->kind == IrKind::Try
+        && !target->children[0]->children.empty()
+        && target->children[0]->children[0]
+        && target->children[0]->children[0]->kind == IrKind::Block) {
+        target = target->children[0]->children[0].get();
+    }
+    std::size_t deleg = SIZE_MAX;
+    for (std::size_t j = 0; j < target->children.size(); ++j) {
+        const IrNode* s = target->children[j].get();
+        if (s && s->ctor_inits_slot == kCtorInitsAllSlots) { deleg = j; break; }
+    }
+    if (deleg == SIZE_MAX) return false;
+    if (!class_needs_destruction(&cls)) return false;
+    Function* dtor = find_dtor(&cls);
+    if (!dtor) return false;
+    const Node* src = fn.ast_back ? fn.ast_back : cls.ast_back;
+    if (!src) return false;
+    // Nothing after the delegation: nothing can throw past it.
+    if (deleg + 1 >= target->children.size() && target->cleanup.empty())
+        return true;
+
+    auto dtor_call = [&](bool subobject) {
+        auto this_ref = make_node(IrKind::VarRef, *src);
+        this_ref->var_ref = &this_var;
+        this_ref->type = this_var.type;
+        auto call = make_node(IrKind::Call, *src);
+        call->callee = dtor;
+        call->type = module_->types.void_t();
+        call->ctor_subobject_call = subobject;
+        call->children.push_back(std::move(this_ref));
+        auto stmt = make_node(IrKind::ExprStmt, *src);
+        stmt->children.push_back(std::move(call));
+        return stmt;
+    };
+    auto handler_body = make_node(IrKind::Block, *src);
+    if (fn.most_derived_local) {
+        auto cond = make_node(IrKind::VarRef, *src);
+        cond->var_ref = fn.most_derived_local;
+        cond->type = fn.most_derived_local->type;
+        auto complete = make_node(IrKind::Block, *src);
+        complete->children.push_back(dtor_call(false));
+        auto as_base = make_node(IrKind::Block, *src);
+        as_base->children.push_back(dtor_call(true));
+        auto if_stmt = make_node(IrKind::If, *src);
+        if_stmt->children.push_back(std::move(cond));
+        if_stmt->children.push_back(std::move(complete));
+        if_stmt->children.push_back(std::move(as_base));
+        handler_body->children.push_back(std::move(if_stmt));
+    } else {
+        handler_body->children.push_back(dtor_call(false));
+    }
+    // Operand-less Throw = rethrow.
+    handler_body->children.push_back(make_node(IrKind::Throw, *src));
+    auto handler = make_node(IrKind::Catch, *src);
+    handler->children.push_back(std::move(handler_body));
+
+    // Statements through the delegation stay outside; the body's rest —
+    // and the scope-exit destruction of what it declares, so a body
+    // local dies BEFORE `~X` runs — moves into the guarded Block.
+    std::vector<IrNodePtr> stmts = std::move(target->children);
+    std::vector<IrNodePtr> saved_cleanup = std::move(target->cleanup);
+    target->children.clear();
+    target->cleanup.clear();
+    auto inner = make_node(IrKind::Block, *src);
+    for (std::size_t j = deleg + 1; j < stmts.size(); ++j)
+        if (stmts[j]) inner->children.push_back(std::move(stmts[j]));
+    for (auto& cl : saved_cleanup) {
+        if (!cl) continue;
+        bool outer = false;
+        if (Variable* v = cleanup_stmt_target(cl.get())) {
+            for (std::size_t j = 0; j <= deleg; ++j)
+                if (stmts[j] && subtree_declares(*stmts[j], v)) { outer = true; break; }
+        }
+        (outer ? target->cleanup : inner->cleanup).push_back(std::move(cl));
+    }
+    for (std::size_t j = 0; j <= deleg; ++j)
+        if (stmts[j]) target->children.push_back(std::move(stmts[j]));
+    auto guarded = make_node(IrKind::Try, *src);
+    guarded->children.push_back(std::move(inner));
+    guarded->children.push_back(std::move(handler));
+    target->children.push_back(std::move(guarded));
+    return true;
+}
+
+// #2483 — [except.ctor]/3, the virtual bases of the most-derived object
+// included: Phase 1 builds them inside ONE `if (__most_derived) { … }`
+// block, which the ladder treats as a single boundary, so a throw from
+// the second virtual base's constructor destroyed none of them — the
+// first, fully constructed, leaked. Each virtual base's last statement in
+// that block carries its slot (`build_ctor_mem_init_prologue`); here the
+// block's own statements get a ladder of their own: after the virtual
+// base `V` whose destruction runs code, the rest of the block runs under
+// a handler that destroys `V` and rethrows. Inside the block this
+// constructor is the most-derived one, so no runtime guard is needed.
+// Once the block completes, the ladder's shared boundary takes over.
+void Lowerer::ladder_vbase_block(Function& fn, Class& cls, Variable& this_var,
+                                 IrNode& target) {
+    if (cls.virtual_subobjects.empty() || !fn.most_derived_local) return;
+    const Node* src = fn.ast_back ? fn.ast_back : cls.ast_back;
+    if (!src) return;
+    auto vbase_of = [&](int slot) -> Class* {
+        if (slot < 0 || static_cast<std::size_t>(slot) >= cls.field_origin.size())
+            return nullptr;
+        Class* o = cls.field_origin[static_cast<std::size_t>(slot)];
+        for (Class* vb : cls.virtual_subobjects)
+            if (vb == o) return o;
+        return nullptr;
+    };
+    for (auto& top : target.children) {
+        if (!top || top->kind != IrKind::If || top->children.size() != 2
+            || !top->children[0] || top->children[0]->kind != IrKind::VarRef
+            || top->children[0]->var_ref != fn.most_derived_local
+            || !top->children[1] || top->children[1]->kind != IrKind::Block)
+            continue;
+        IrNode& blk = *top->children[1];
+        // (statement index, its virtual base) for every stamped statement
+        // whose base needs destroying, in construction order.
+        std::vector<std::pair<std::size_t, Class*>> cuts;
+        for (std::size_t j = 0; j < blk.children.size(); ++j) {
+            const IrNode* s = blk.children[j].get();
+            if (!s) continue;
+            Class* vb = vbase_of(s->ctor_inits_slot);
+            if (vb && find_dtor(vb)) cuts.push_back({j, vb});
+        }
+        // The last one's rest would be empty: nothing after it can throw.
+        while (!cuts.empty() && cuts.back().first + 1 >= blk.children.size())
+            cuts.pop_back();
+        if (cuts.empty()) continue;
+        std::vector<IrNodePtr> stmts = std::move(blk.children);
+        blk.children.clear();
+        // Innermost-out: the statements after the last cut, then each
+        // cut's Try around everything after it.
+        auto inner = make_node(IrKind::Block, *src);
+        for (std::size_t j = cuts.back().first + 1; j < stmts.size(); ++j)
+            if (stmts[j]) inner->children.push_back(std::move(stmts[j]));
+        for (std::size_t k = cuts.size(); k-- > 0;) {
+            IrNodePtr d = emit_base_dtor_call(&this_var, &cls, cuts[k].second,
+                                              find_dtor(cuts[k].second));
+            auto outer = make_node(IrKind::Block, *src);
+            const std::size_t from = k == 0 ? 0 : cuts[k - 1].first + 1;
+            for (std::size_t j = from; j <= cuts[k].first; ++j)
+                if (stmts[j]) outer->children.push_back(std::move(stmts[j]));
+            if (d) {
+                stamp_complete_vbase_slots(*d, &cls);
+                auto handler_body = make_node(IrKind::Block, *src);
+                handler_body->children.push_back(std::move(d));
+                handler_body->children.push_back(make_node(IrKind::Throw, *src));
+                auto handler = make_node(IrKind::Catch, *src);
+                handler->children.push_back(std::move(handler_body));
+                auto guarded = make_node(IrKind::Try, *src);
+                guarded->children.push_back(std::move(inner));
+                guarded->children.push_back(std::move(handler));
+                outer->children.push_back(std::move(guarded));
+            } else {
+                for (auto& c : inner->children) outer->children.push_back(std::move(c));
+            }
+            inner = std::move(outer);
+        }
+        blk.children = std::move(inner->children);
+    }
+}
+
 void Lowerer::wrap_ctors_for_subobject_unwind() {
     // `array` (#3171): a class-ARRAY member, destroyed element-wise.
     // `guarded`: its handler destroys only the elements whose
@@ -8324,6 +8506,7 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
             if (Function* d = find_dtor(origin))
                 subs.push_back({i, origin, d, false});
         }
+        if (wrap_delegating_ctor_for_unwind(*fn, *cls, *this_var)) continue;
         if (subs.empty()) continue;
 
         // A constructor function-try-block already wraps the whole
@@ -8338,6 +8521,7 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
             && target->children[0]->children[0]->kind == IrKind::Block) {
             target = target->children[0]->children[0].get();
         }
+        ladder_vbase_block(*fn, *cls, *this_var, *target);
 
         // Where each subobject becomes constructed, as an index INTO
         // the statement list (the boundary sits just after it).

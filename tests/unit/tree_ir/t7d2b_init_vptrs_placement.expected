@@ -224,18 +224,7 @@
         (ExprStmt
           (Call Del delegating
             (VarRef this)
-            (IntConst 7)))
-        (Try
-          (Block)
-          (Catch
-            (Block
-              (ExprStmt
-                (Call ~R
-                  (UnaryOp AddrOf
-                    (FieldAccess Del.R
-                      (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+            (IntConst 7))))))
   (Function main
     (Returns (Int int))
     (Local r (Struct R))

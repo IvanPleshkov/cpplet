@@ -1,0 +1,94 @@
+// #2483 — [except.ctor]/4: when the compound-statement of a delegating
+// constructor's body exits by an exception, the object's destructor is
+// invoked — its body, then its members and bases, and, for a complete
+// object, its virtual bases. [except.ctor]/3: a virtual base whose
+// constructor throws leaves the virtual bases built before it to be
+// destroyed, last first.
+int log_[32]; int n = 0;
+static void put(int x) { if (n < 32) log_[n++] = x; }
+static bool is(int a = -1000, int b = -1000, int c = -1000, int d = -1000) {
+    const int want[4] = {a, b, c, d};
+    int k = 0;
+    while (k < 4 && want[k] != -1000) ++k;
+    if (n != k) return false;
+    for (int i = 0; i < k; ++i) if (log_[i] != want[i]) return false;
+    return true;
+}
+static int reset() { n = 0; return 0; }
+struct M { int v; M(int x) : v(x) {} ~M() { put(-v); } };
+struct X {
+    M m;
+    X(int k) : m(k) { if (k == 99) throw 2; }
+    X() : X(1) { throw 1; }
+    X(char) : X(99) {}
+    X(long) : X(3) {}
+    ~X() { put(10); }
+};
+struct Y {
+    int a;
+    Y(int x) : a(x) {}
+    Y() : Y(2) { M local(7); if (a == 2) throw 1; }
+    ~Y() { put(20 + a); }
+};
+struct V { int v; V(int x = 1) : v(x) { put(100 + x); } virtual ~V() { put(-100 - v); } };
+struct A : virtual V {
+    int a;
+    A(int x) : a(x) {}
+    A() : A(5) { if (a == 5) throw 1; }
+    ~A() { put(30); }
+};
+struct B : virtual V { ~B() { put(40); } };
+struct C : B, A { C() : V(9), A() {} ~C() { put(50); } };
+struct P { int id; P(int i) : id(i) { if (i >= 90) throw 3; put(i); } ~P() { put(-id); } };
+struct Q { int id; Q(int i) : id(i) { if (i >= 90) throw 4; put(i); } ~Q() { put(-id); } };
+struct R { int id; R(int i) : id(i) { if (i >= 90) throw 5; put(i); } ~R() { put(-id); } };
+struct S0 { int z; S0(int k) : z(k) { put(k); } };   // no destructor to run
+struct VA : virtual P { VA() : P(0) { put(300); } ~VA() { put(-300); } };
+struct VB : virtual Q { VB() : Q(0) { put(400); } ~VB() { put(-400); } };
+struct VC : virtual R { VC() : R(0) { put(500); } ~VC() { put(-500); } };
+struct VS : virtual S0 { VS() : S0(0) {} };
+struct E3 : VA, VB, VC { E3(int a, int b, int c) : P(a), Q(b), R(c) {} };
+struct E2 : VA, VS, VB { E2(int a, int b) : P(a), S0(7), Q(b) {} };
+struct Mid : VA, VB { Mid() : P(1), Q(2) {} };
+struct Top : Mid { Top(int q) : P(5), Q(q) {} };
+int main() {
+    try { X x; return 50; } catch (int e) { if (e != 1) return 51; }
+    if (!is(10, -1)) return 52;                 // ~X, then its member
+    reset();
+    try { X x('c'); return 53; } catch (int e) { if (e != 2) return 54; }
+    if (!is(-99)) return 55;                    // the target threw: no ~X
+    reset();
+    { X x(3L); }
+    if (!is(10, -3)) return 56;                 // no throw: once, at scope exit
+    reset();
+    try { Y y; return 57; } catch (int) {}
+    if (!is(-7, 22)) return 58;                 // the body's local first, then ~Y
+    reset();
+    try { A a; return 59; } catch (int) {}
+    if (!is(101, 30, -101)) return 60;          // V built; ~A, then V
+    reset();
+    try { C c; return 61; } catch (int) {}
+    if (!is(109, 30, 40, -109)) return 62;      // A's ~A as a base; C destroys B, V
+    reset();
+    try { X* p = new X; delete p; return 63; } catch (int) {}
+    if (!is(10, -1)) return 64;
+    reset();
+    try { E3 e(1, 2, 99); return 65; } catch (int e) { if (e != 5) return 66; }
+    if (!is(1, 2, -2, -1)) return 67;           // R throws: Q, then P
+    reset();
+    try { E3 e(1, 98, 3); return 68; } catch (int e) { if (e != 4) return 69; }
+    if (!is(1, -1)) return 70;
+    reset();
+    try { E3 e(97, 2, 3); return 71; } catch (int e) { if (e != 3) return 72; }
+    if (!is()) return 73;                       // the first throws: nothing built
+    reset();
+    try { E2 e(1, 99); return 74; } catch (int) {}
+    if (!is(1, 7, -1)) return 75;               // S0 has nothing to destroy
+    reset();
+    try { Top t(99); return 76; } catch (int) {}
+    if (!is(5, -5)) return 77;                  // Top is the most-derived one
+    reset();
+    { E3 e(1, 2, 3); }
+    if (n != 12 || log_[11] != -1) return 78;   // no throw: built and destroyed whole
+    return 42;
+}
