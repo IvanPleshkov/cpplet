@@ -3439,8 +3439,13 @@ private:
     // element is marked constructed instead (#696 / #705, flat index), so
     // the scope-exit destruction, guarded per element, destroys exactly
     // the built ones; only the inside of an element is laddered.
+    // `root` (C03 r2, a mem-initializer `H(int x) : p{T(1), T(x)} {}`):
+    // the object is the lvalue `root` (`this->p`) rather than a variable;
+    // `v` is null then, and nothing is marked — the constructor's own
+    // ladder owns the member once it is complete.
     bool ladder_aggregate_init(IrNode& block, std::size_t first, Variable* v,
-                               const Node& src, bool element_marks = false);
+                               const Node& src, bool element_marks = false,
+                               const IrNode* root = nullptr);
     // #1145 — ladder the element stores of the promoted backing array
     // `arr` found under `n` (lower_stmt.cpp, `wrap_static_local_once`).
     bool ladder_promoted_array_init(IrNode& n, Variable* arr, const Node& src);

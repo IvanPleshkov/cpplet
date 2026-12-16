@@ -1,0 +1,45 @@
+// C03 r2 — [except.ctor]/3 for a member an initializer list builds in a
+// mem-initializer: an element that throws destroys the elements of the
+// member already built, last first, and the member itself is never
+// destroyed whole (it was never complete).
+int lg[64]; int n = 0;
+struct T {
+    int v;
+    T(int x) : v(x) { if (x == 99) throw 1; lg[n++] = x; }
+    ~T() { lg[n++] = -v; }
+};
+struct P { T a; T b; };
+struct Q { T a; P p; };
+struct H1 { P p; H1(int x) : p{T(1), T(x)} {} };
+struct H2 { Q q; H2(int x) : q{T(1), {T(2), T(x)}} {} };
+struct H3 { T t; P p; H3(int x) : t(7), p{T(1), T(x)} {} };
+struct H4 { P p; T t; H4(int x) : p{T(1), T(2)}, t(x) {} };
+
+bool chk(const int* e, int m) {
+    if (n != m) return false;
+    for (int i = 0; i < m; ++i)
+        if (lg[i] != e[i]) return false;
+    return true;
+}
+
+int main() {
+    try { H1 h(99); return 50; } catch (int) {}
+    { int e[] = {1, -1}; if (!chk(e, 2)) return 51; }
+
+    n = 0;
+    { H1 h(5); }
+    { int e[] = {1, 5, -5, -1}; if (!chk(e, 4)) return 52; }
+
+    n = 0;
+    try { H2 h(99); return 53; } catch (int) {}
+    { int e[] = {1, 2, -2, -1}; if (!chk(e, 4)) return 54; }
+
+    n = 0;
+    try { H3 h(99); return 55; } catch (int) {}
+    { int e[] = {7, 1, -1, -7}; if (!chk(e, 4)) return 56; }
+
+    n = 0;
+    try { H4 h(99); return 57; } catch (int) {}
+    { int e[] = {1, 2, -2, -1}; if (!chk(e, 4)) return 58; }
+    return 42;
+}

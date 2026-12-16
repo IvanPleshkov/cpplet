@@ -1954,11 +1954,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 // (`: m{}` was zero-filled above.)
                 if (!args_n.children.empty())
                     emit_value_init_store(*block, field_cls, *fa, *c);
+                const std::size_t agg_first = block->children.size();
                 if (emit_class_aggregate_assigns(*block, field_cls, *fa,
                                                  args_n, nullptr,
                                                  member_nsdmi_applied,
-                                                 member_storage_skips_nsdmi))
+                                                 member_storage_skips_nsdmi)) {
+                    // C03 r2 — [except.ctor]/3: `: p{T(1), T(x)}` whose
+                    // `T(x)` throws destroys `p.a` (the declaration's
+                    // ladder, over the member's lvalue).
+                    ladder_aggregate_init(*block, agg_first, nullptr, *c,
+                                          /*element_marks=*/false, fa.get());
                     continue;
+                }
             }
         }
         if (field_cls) {

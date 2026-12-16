@@ -8035,14 +8035,47 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
 // as it was.
 bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
                                     Variable* v, const Node& src,
-                                    bool element_marks) {
+                                    bool element_marks, const IrNode* root) {
     // `v` is a class object, or (#1145) an array whose elements the
-    // statements build one by one.
-    if (!v || !v->type || first > block.children.size()
-        || !((v->type->kind == TypeKind::Struct && v->type->class_def)
-             || v->type->kind == TypeKind::Array)) {
+    // statements build one by one; or `root` is the class lvalue a
+    // mem-initializer builds (C03 r2).
+    if (root ? (v || !root->type || root->type->kind != TypeKind::Struct
+                || !root->type->class_def)
+             : (!v || !v->type
+                || !((v->type->kind == TypeKind::Struct && v->type->class_def)
+                     || v->type->kind == TypeKind::Array))) {
         return false;
     }
+    if (first > block.children.size()) return false;
+    // Is `lv` the very lvalue `root` (`this->p`: the same member steps
+    // over the same `*this`)?
+    std::function<bool(const IrNode*, const IrNode*)> same_lv;
+    same_lv = [&](const IrNode* a, const IrNode* b) -> bool {
+        if (!a || !b || a->kind != b->kind
+            || a->children.size() != b->children.size()) return false;
+        switch (a->kind) {
+        case IrKind::VarRef:
+            return a->var_ref && a->var_ref == b->var_ref;
+        case IrKind::IntConst:
+            return a->int_value == b->int_value;
+        case IrKind::FieldAccess:
+            if (a->class_ref != b->class_ref
+                || a->field_index != b->field_index) return false;
+            break;
+        case IrKind::UnaryOp:
+            if (a->un_op != b->un_op) return false;
+            break;
+        case IrKind::Subscript:
+        case IrKind::LValueToRValue:
+            break;
+        default:
+            return false;
+        }
+        for (std::size_t i = 0; i < a->children.size(); ++i)
+            if (!same_lv(a->children[i].get(), b->children[i].get()))
+                return false;
+        return true;
+    };
     struct Step { const IrNode* lv; };   // the lvalue AT this depth
     struct Entry { IrNodePtr stmt; std::vector<Step> path; bool neutral; };
     // The path of lvalue `lv` from `v`, outermost step first.
@@ -8051,6 +8084,7 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
     auto path_of = [&](const IrNode* lv, std::vector<Step>& out) -> bool {
         std::vector<Step> rev;
         while (lv) {
+            if (root && same_lv(lv, root)) break;
             if (lv->kind == IrKind::FieldAccess && lv->children.size() == 1
                 && lv->children[0] && lv->class_ref) {
                 const Class* c = lv->class_ref;
@@ -8086,7 +8120,9 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
             }
             break;
         }
-        if (!lv || lv->kind != IrKind::VarRef || lv->var_ref != v) return false;
+        if (root ? !same_lv(lv, root)
+                 : (!lv || lv->kind != IrKind::VarRef || lv->var_ref != v))
+            return false;
         out.assign(rev.rbegin(), rev.rend());
         return true;
     };
@@ -8189,6 +8225,8 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
         fa->type = ni.class_ref->fields[ni.field_index].type;
         if (encl) {
             fa->children.push_back(clone_lvalue_ir(*encl, src));
+        } else if (root) {
+            fa->children.push_back(clone_lvalue_ir(*root, src));
         } else {
             auto vr = make_node(IrKind::VarRef, src);
             vr->var_ref = v;
@@ -8341,9 +8379,10 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
         entries[i - first].stmt = std::move(block.children[i]);
     std::vector<IrNodePtr> out =
         level(all, 0, nullptr,
-              element_marks && v->type->kind == TypeKind::Array);
+              element_marks && v && v->type->kind == TypeKind::Array);
     block.children.resize(first);
     for (auto& s : out) block.children.push_back(std::move(s));
+    if (!v) return true;   // `root`: the constructor's ladder owns it now
     // [except.ctor]/2 (#696): `v` is a constructed object once the last
     // element is; its scope-exit destructor is guarded on this mark. (An
     // array's elements carry marks of their own.)
