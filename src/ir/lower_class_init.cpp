@@ -8293,6 +8293,7 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
     // at depth 0: `v`).
     // `chain`: this level's groups are elements of an automatic array
     // under `element_marks` (still inside its Subscript chain).
+    std::vector<IrNodePtr> synth_lvs;   // the lvalues of statement-less groups
     std::function<std::vector<IrNodePtr>(const std::vector<Entry*>&,
                                          std::size_t, const IrNode*, bool)> level;
     level = [&](const std::vector<Entry*>& es, std::size_t depth,
@@ -8300,6 +8301,61 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
         std::vector<Group> groups;
         std::vector<Entry*> trailing;
         group(es, depth, groups, trailing);
+        // C03 r2 — a direct base no statement builds (`D1 d{{}, T(1),
+        // T(99)}` with an empty `struct EB { ~EB(); }`: nothing to run)
+        // is still an element built in its place ([dcl.init.aggr]/2: the
+        // bases first, in order), so it gets a group of its own, with no
+        // statement — its handler destroys it when a later element throws.
+        const Class* here = nullptr;
+        {
+            const TypePtr& ht = encl ? encl->type
+                              : root ? root->type : v->type;
+            if (ht && ht->kind == TypeKind::Struct) here = ht->class_def;
+        }
+        if (here && here->virtual_subobjects.empty()) {
+            for (std::size_t fi = 0; fi < here->fields.size()
+                                     && fi < here->field_origin.size(); ++fi) {
+                const Class* o = here->field_origin[fi];
+                const TypePtr& ft = here->fields[fi].type;
+                if (o == here || !o || !ft || ft->kind != TypeKind::Struct
+                    || ft->class_def != o || !o->virtual_subobjects.empty()
+                    || !class_needs_destruction(ft->class_def)) continue;
+                if (fi < here->field_union_rep.size()
+                    && here->field_union_rep[fi] >= 0) continue;
+                std::size_t at = groups.size();
+                bool seen = false;
+                for (std::size_t gi = 0; gi < groups.size(); ++gi) {
+                    const IrNode* l = groups[gi].lv;
+                    if (l->kind == IrKind::Subscript || l->class_ref != here)
+                        continue;
+                    if (static_cast<std::size_t>(l->field_index) == fi)
+                        seen = true;
+                    else if (static_cast<std::size_t>(l->field_index) > fi
+                             && at == groups.size())
+                        at = gi;
+                }
+                if (seen) continue;
+                auto fa = make_node(IrKind::FieldAccess, src);
+                fa->class_ref = const_cast<Class*>(here);
+                fa->field_index = static_cast<std::uint32_t>(fi);
+                fa->type = ft;
+                if (encl) {
+                    fa->children.push_back(clone_lvalue_ir(*encl, src));
+                } else if (root) {
+                    fa->children.push_back(clone_lvalue_ir(*root, src));
+                } else {
+                    auto vr = make_node(IrKind::VarRef, src);
+                    vr->var_ref = v;
+                    vr->type = v->type;
+                    fa->children.push_back(std::move(vr));
+                }
+                Group sg;
+                sg.lv = fa.get();
+                synth_lvs.push_back(std::move(fa));
+                groups.insert(groups.begin() + static_cast<std::ptrdiff_t>(at),
+                              std::move(sg));
+            }
+        }
         // Built innermost-out: a group's handler covers every later one.
         std::vector<IrNodePtr> tail;
         for (Entry* p : trailing) tail.push_back(std::move(p->stmt));
@@ -8309,7 +8365,9 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
             whole_of(g, depth, whole);
             const bool elem = chain && g.lv->kind == IrKind::Subscript;
             std::vector<IrNodePtr> mine;
-            if (whole) {
+            if (g.es.empty()) {
+                // A base no statement builds (above): nothing to run.
+            } else if (whole) {
                 for (Entry* e : g.es) mine.push_back(std::move(e->stmt));
             } else {
                 mine = level(g.es, depth + 1, g.lv,

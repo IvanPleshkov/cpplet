@@ -1,0 +1,55 @@
+// C03 r2 — [dcl.init.aggr]/2 + [except.ctor]/3: an aggregate's base that
+// no statement builds (an empty class with a destructor, from `{}`) is
+// still an element built first, so an element after it that throws
+// destroys it, after the members built before the throw — in a
+// declaration, a prvalue, a mem-initializer and an array element alike.
+int lg[64]; int n = 0;
+struct T {
+    int v;
+    T(int x) : v(x) { if (x == 99) throw 1; lg[n++] = x; }
+    ~T() { lg[n++] = -v; }
+};
+struct EB { ~EB() { lg[n++] = -500; } };
+struct EB2 { ~EB2() { lg[n++] = -501; } };
+struct B1 { T b; };
+struct D1 : EB { T x; T y; };
+struct D5 : EB, EB2 { T x; };
+struct D6 : B1, EB { T x; };
+struct H { D1 d; H(int k) : d{{}, T(1), T(k)} {} };
+
+bool chk(const int* e, int m) {
+    if (n != m) return false;
+    for (int i = 0; i < m; ++i)
+        if (lg[i] != e[i]) return false;
+    return true;
+}
+
+int main() {
+    try { D1 d{{}, T(1), T(99)}; return 50; } catch (int) {}
+    { int e[] = {1, -1, -500}; if (!chk(e, 3)) return 51; }
+
+    n = 0;
+    { D1 d{{}, T(1), T(2)}; }
+    { int e[] = {1, 2, -2, -1, -500}; if (!chk(e, 5)) return 52; }
+
+    n = 0;
+    try { (void)D1{{}, T(1), T(99)}; return 53; } catch (int) {}
+    { int e[] = {1, -1, -500}; if (!chk(e, 3)) return 54; }
+
+    n = 0;
+    try { D5 d{{}, {}, T(99)}; return 55; } catch (int) {}
+    { int e[] = {-501, -500}; if (!chk(e, 2)) return 56; }
+
+    n = 0;
+    try { D6 d{{T(1)}, {}, T(99)}; return 57; } catch (int) {}
+    { int e[] = {1, -500, -1}; if (!chk(e, 3)) return 58; }
+
+    n = 0;
+    try { H h(99); return 59; } catch (int) {}
+    { int e[] = {1, -1, -500}; if (!chk(e, 3)) return 60; }
+
+    n = 0;
+    try { D1 arr[2] = {{{}, T(1), T(2)}, {{}, T(3), T(99)}}; return 61; } catch (int) {}
+    { int e[] = {1, 2, 3, -3, -500, -2, -1, -500}; if (!chk(e, 8)) return 62; }
+    return 42;
+}
