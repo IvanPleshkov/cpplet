@@ -1610,6 +1610,7 @@ int Compiler::run_pipeline(Stage stop) {
         // the underlying type BEFORE the var-template fold below matches
         // specializations against the arg nodes — the symbolic form always
         // fell through to the primary (#494).
+        STEP("fold_concept_id_args", semantics::fold_concept_id_args(*root, st));
         STEP("reduce_member_alias_args", reduce_member_alias_args(*root, st));
         STEP("validate_volatile_template_args", semantics::validate_volatile_template_args(*root, diagnostics_, st.target_info()));
         // A fold may free the root of a requires-clause; no re-bind is

@@ -1,0 +1,48 @@
+// d15 (follow-up of #3154): a concept-id in the array bound of a
+// TYPE-ID, or inside a non-type template argument, is folded before
+// the variable-template fold, the intrinsic fold and the specialisation
+// matcher compare types: `int[Yes<int> + 1]` is `int[2]`.
+#include <type_traits>
+#include <array>
+template<class T> concept Yes = true;
+template<class T> concept Big = sizeof(T) >= 8;
+template<class T> concept I = std::is_integral_v<T>;
+template<class T> concept HasF = requires(T t) { t.f(); };
+struct S { void f() {} };
+template<class T> struct X { static constexpr int v = 0; };
+template<> struct X<int[2]> { static constexpr int v = 1; };
+template<class T, int N> struct X<T[N]> { static constexpr int v = 10 + N; };
+template<int N> struct Y { static constexpr int v = 0; };
+template<> struct Y<2> { static constexpr int v = 1; };
+using A2 = int[Yes<char> + 1];
+template<class T> int f() { return X<int[Big<T> + 1]>::v; }
+template<class T> bool g() { return std::is_same_v<int[Big<T> + 1], int[2]>; }
+template<class T> int h() { X<int[Big<T> + 1]> x; return x.v; }
+int main() {
+  if (!std::is_same_v<int[Yes<int> + 1], int[2]>) return 50;
+  if (X<int[Yes<int> + 1]>::v != 1) return 51;
+  if (X<long[Big<long long> + 2]>::v != 13) return 52;
+  if (X<A2>::v != 1) return 53;
+  if (std::extent_v<int[Big<double> * 5]> != 5) return 54;
+  if (std::extent_v<int[Yes<int>]> != 1) return 55;
+  std::array<int, Big<char> + 4> sa{};
+  if (sa.size() != 4) return 56;
+  if (!std::is_same_v<decltype(sa), std::array<int, 4>>) return 57;
+  std::array<int, Yes<int>> sb{};
+  if (sb.size() != 1) return 58;
+  if (Y<Yes<int> + 1>::v != 1) return 59;
+  if (X<int[I<int> + 1]>::v != 1) return 60;
+  if (X<int[I<double> + 1]>::v != 11) return 61;
+  if (X<int[HasF<S> + 1]>::v != 1) return 62;
+  if (X<int[HasF<int> + 1]>::v != 11) return 63;
+  if (std::extent_v<char[HasF<S> * 7]> != 7) return 64;
+  if (f<long long>() != 1) return 65;
+  if (f<char>() != 11) return 66;
+  if (!g<long long>()) return 67;
+  if (g<char>()) return 68;
+  if (h<long long>() != 1) return 69;
+  if (h<char>() != 11) return 70;
+  int a[Yes<int> + 1];                  // #3154's declaration still folds
+  if (sizeof(a) != 2 * sizeof(int)) return 71;
+  return 42;
+}

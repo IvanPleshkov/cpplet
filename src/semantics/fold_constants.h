@@ -316,6 +316,17 @@ void fold_template_arg_constants(Node& root, SymbolTable& st);
 // constexpr` folding and the IR lowering use (`evaluate_concept_id_to_bool`).
 NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st);
 
+// d15 — the concept-id half of `fold_template_arg_constants` alone, as
+// its own pass BEFORE the variable-template fold, the member-alias
+// reduction and the intrinsic fold: those compare types and read
+// argument values (`X<int[Yes<int> + 1]>::v`, `is_same_v<int[Yes<int>
+// + 1], int[2]>`, `extent_v<int[Big<double> * 5]>`), and they ran
+// before a concept-id in an array bound or inside a non-type argument
+// (`array<int, Big<char> + 4>`) was folded, so they matched the bound
+// as written and took the primary. Idempotent; the later pass folds
+// what instantiation creates.
+void fold_concept_id_args(Node& root, SymbolTable& st);
+
 // Diagnose proven volatile reads in concrete value template arguments before
 // variable-template folding can replace the enclosing expression.
 void validate_volatile_template_args(const Node& root, Diagnostics& diag,

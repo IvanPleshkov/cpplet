@@ -3888,21 +3888,59 @@ bool is_concept_id_expression(const Node& n) {
 // type size_t ([dcl.array]/1), but neither the IR folder nor the layout
 // engine reads a concept-id and the bound was refused as non-constant.
 // Each maximal concept-id expression becomes its literal; anything the
-// verdict cannot decide stays as written.
-void fold_concept_ids_in_bound(NodePtr& slot, SymbolTable& st) {
+// verdict cannot decide stays as written. Answers whether one did.
+bool fold_concept_ids_in_bound(NodePtr& slot, SymbolTable& st) {
     if (NodePtr v = fold_concept_id_argument(*slot, st)) {
         slot = std::move(v);
+        return true;
+    }
+    bool folded = false;
+    for (auto& c : slot->children) {
+        if (c && fold_concept_ids_in_bound(c, st)) folded = true;
+    }
+    return folded;
+}
+
+// d15 — a bound whose concept-ids were folded is then reduced to its
+// VALUE, a bare literal: the bound of a type-id is part of the type
+// ([dcl.array]/1), and every reader that compares two types (the
+// specialisation matcher, `__is_same`, the partial-spec deducer) reads
+// a bound by its spelling, so `int[Yes<int> + 1]` kept as `int[true +
+// 1]` was still not `int[2]`. A bound the folder cannot evaluate keeps
+// the `true + 1` form, which both value folders read (#3154).
+void reduce_folded_bound_to_value(NodePtr& bound, SymbolTable& st) {
+    NodePtr v = try_fold_constant(*bound, st.target_info());
+    if (!v) return;
+    long long value = 0;
+    if (v->kind == NodeKind::BoolLit) {   // `int[Yes<int>]`
+        value = v->keyword_id == KeywordId::True ? 1 : 0;
+    } else if (v->kind == NodeKind::IntegerLit && v->int_value >= 0) {
+        value = v->int_value;
+    } else {
         return;
     }
-    for (auto& c : slot->children) {
-        if (c) fold_concept_ids_in_bound(c, st);
-    }
+    auto lit = std::make_unique<Node>();
+    lit->kind = NodeKind::IntegerLit;
+    lit->int_value = value;
+    lit->start_loc = bound->start_loc;
+    lit->end_loc = bound->end_loc;
+    bound = std::move(lit);
+}
+
+// d15 — the operator shapes a non-type template argument written around
+// a concept-id takes (`array<int, Big<char> + 4>`, `Y<(C<int>) * 2>`):
+// only these are walked for a concept-id SUB-expression, never a type
+// argument (a type-constraint `C<int> auto` names a concept too).
+bool is_operator_expression(const Node& n) {
+    return n.kind == NodeKind::BinaryOp || n.kind == NodeKind::UnaryOp
+           || n.kind == NodeKind::ParenExpr || n.kind == NodeKind::CastExpr;
 }
 
 bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
     if (n.kind == NodeKind::ArrayType && n.children.size() >= 2
-        && n.children[1]) {
-        fold_concept_ids_in_bound(n.children[1], st);
+        && n.children[1]
+        && fold_concept_ids_in_bound(n.children[1], st)) {
+        reduce_folded_bound_to_value(n.children[1], st);
     }
     bool list_changed = false;
     for (auto& c : n.children) {
@@ -3919,6 +3957,11 @@ bool fold_concept_id_template_args_rec(Node& n, SymbolTable& st) {
         if (NodePtr v = fold_concept_id_argument(*a, st)) {
             a = std::move(v);
             changed = true;
+        } else if (is_operator_expression(*a)
+                   && fold_concept_ids_in_bound(a, st)) {
+            // `Big<char> + 4` reads `false + 4`; the literal folder
+            // (`fold_template_arg_constants`) gives it its value.
+            changed = true;
         }
     }
     return changed;
@@ -3928,6 +3971,10 @@ void fold_concept_id_template_args(Node& n, SymbolTable& st) {
 }
 
 }  // namespace
+
+void fold_concept_id_args(Node& root, SymbolTable& st) {
+    fold_concept_id_template_args(root, st);
+}
 
 NodePtr fold_concept_id_argument(const Node& arg, SymbolTable& st) {
     if (!is_concept_id_expression(arg) || tree_has_dependent_name_ref(arg)
