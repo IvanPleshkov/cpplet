@@ -1,0 +1,37 @@
+// #2871 — a noexcept-specifier's condition is evaluated, never matched
+// for a `true` token: `noexcept(true && false)` and `noexcept(!true)`
+// are potentially-throwing, and a LAMBDA keeps its condition like a
+// function does — `noexcept(false)`, `noexcept(1 > 2)`, a named
+// constant, and `noexcept(noexcept(outer()))` over a captured call.
+int f() noexcept(true && false) { return 0; }
+int f2() noexcept(!true) { return 0; }
+int f3() noexcept(false || true) { return 0; }
+void outer() {}
+void outer_nt() noexcept {}
+constexpr bool yes = true;
+
+int main() {
+  auto l = []() noexcept(false) { return 0; };
+  auto l2 = []() noexcept(1 > 2) { return 0; };
+  auto l3 = []() noexcept(true) { return 0; };
+  auto l4 = []() noexcept(false || false) { return 0; };
+  auto l5 = []() noexcept(yes && !false) { return 0; };
+  auto l6 = []() noexcept(!yes) { return 0; };
+  auto cap = [&]() noexcept(noexcept(outer())) { outer(); };
+  auto cap_nt = [&]() noexcept(noexcept(outer_nt())) { outer_nt(); };
+  if (noexcept(f())) return 50;
+  if (noexcept(f2())) return 51;
+  if (!noexcept(f3())) return 52;
+  if (noexcept(l())) return 53;
+  if (noexcept(l2())) return 54;
+  if (!noexcept(l3())) return 55;
+  if (noexcept(l4())) return 56;
+  if (!noexcept(l5())) return 57;
+  if (noexcept(l6())) return 58;
+  if (noexcept(cap())) return 59;
+  if (!noexcept(cap_nt())) return 60;
+  cap();
+  cap_nt();
+  if (f() + f2() + f3() + l() + l2() + l3() + l4() + l5() + l6() != 0) return 61;
+  return 42;
+}
