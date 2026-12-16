@@ -309,6 +309,23 @@ const Declaration* call_operator_for_object_expression(
 // True while the request is PENDING — recorded now, or recorded
 // earlier and not drained yet; false for a key that was drained
 // already (materialised or refused) or that has no identity.
+// #3163 — ONE explicit template argument against ONE template
+// parameter, by KIND ([temp.arg]/1-3, [temp.deduct]/2): a template
+// template parameter takes a template's name, a type parameter a type,
+// a value parameter a value. The function-template picker
+// (`rank_template_candidate`) and the request scanner's choice among a
+// name's overloaded arms (instantiate.cpp `scan_for_requests`) both ask
+// it, so the scanner files no instance of an arm the picker rejects.
+// `injected` says whether a class template's name may be the
+// injected-class-name at the use site (a type there, [temp.local]/1):
+// `No` outside every class, `Maybe` inside one or where it is unknown.
+enum class InjectedName { No, Maybe };
+InjectedName injected_name_at(const Scope* scope);
+enum class ExplicitArgFit { Fits, Misfits, Unknown };
+ExplicitArgFit explicit_template_arg_fit(const Node& tp, const Node& arg,
+                                         InjectedName injected,
+                                         const target::TargetInfo& ti);
+
 bool defer_object_call_request(SymbolTable& st,
                                const Node& template_decl,
                                const SubstitutionMap& mapping,

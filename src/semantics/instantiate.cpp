@@ -4209,11 +4209,58 @@ void scan_for_requests(const Node& n,
                     // overloads.
                     const Scope* home = st.scope_for(chosen);
                     const Scope* home_parent = home ? home->parent : nullptr;
+                    // #3163 — and whose explicit arguments FIT its
+                    // parameters by kind, by the picker's own predicate
+                    // (`explicit_template_arg_fit`), so no instance is
+                    // filed for an arm the picker rejects (`m<int>` from
+                    // `template<int N> int m()`, which then shared the
+                    // key `m<int>` with the `template<class T>` arm the
+                    // call is pinned to). The scanner does not know the
+                    // use site's scope, so a class template's name is
+                    // first read as NO type — the template template arm
+                    // is its exact fit, and where a type arm could take
+                    // the injected-class-name too the call is ambiguous
+                    // ([temp.local]/1) — and only when no arm fits that
+                    // way, as possibly the injected-class-name.
+                    const auto explicit_args_fit = [&](const Node& arm,
+                                                       InjectedName inj) {
+                        const Node* params = arm.children.empty()
+                            ? nullptr : arm.children[0].get();
+                        if (!params
+                            || params->kind != NodeKind::TemplateParamList) {
+                            return true;
+                        }
+                        std::size_t pi = 0;
+                        for (const auto& a : n.children[1]->children) {
+                            if (!a) continue;
+                            // No fixed position past an expansion; the
+                            // arity is `build_mapping`'s question.
+                            if (a->kind == NodeKind::PackExpansion
+                                || pi >= params->children.size()) {
+                                return true;
+                            }
+                            const Node* tp = params->children[pi].get();
+                            if (tp && explicit_template_arg_fit(
+                                          *tp, *a, inj, st.target_info())
+                                          == ExplicitArgFit::Misfits) {
+                                return false;
+                            }
+                            if (!tp || !tp->is_pack) ++pi;
+                        }
+                        return true;
+                    };
                     if (oit != g_fn_overloads.end() && oit->second.size() >= 2
                         && args_are_concrete(*n.children[1])) {
+                        bool arm_found = false;
+                        for (int pass = 0; pass < 2 && !arm_found; ++pass)
                         for (const Node* arm : oit->second) {
                             const Scope* as = st.scope_for(arm);
                             if (!as || !home_parent || as->parent != home_parent) {
+                                continue;
+                            }
+                            if (!explicit_args_fit(*arm, pass == 0
+                                                       ? InjectedName::No
+                                                       : InjectedName::Maybe)) {
                                 continue;
                             }
                             SubstitutionMap m;
@@ -4230,6 +4277,7 @@ void scan_for_requests(const Node& n,
                                 continue;
                             }
                             chosen = arm;
+                            arm_found = true;
                             break;
                         }
                     }

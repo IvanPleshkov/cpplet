@@ -1,0 +1,31 @@
+// #3163 — a class template's name is a template argument only for a
+// template template parameter outside the class ([temp.arg.template]/1,
+// [temp.arg.type]/1, [temp.local]/1), so `m<Box>()` picks the
+// `template<template<class> class>` overload beside a `template<int>`
+// and a `template<class>` one. cpplet left the call unpinned (the
+// `class T` arm tied) and ran the `template<int N>` arm's instance.
+template<class U> struct Box { static constexpr int w = 1; };
+template<class U> struct Bag { static constexpr int w = 2; };
+template<int N> int m() { return N; }
+template<class T> int m() { return 7; }
+template<template<class> class TT> int m() { return 8 + TT<int>::w; }
+template<class T> int k() { return 20; }
+template<template<class> class TT> int k() { return 30 + TT<int>::w; }
+namespace ns {
+template<template<class> class TT> int q() { return 40 + TT<int>::w; }
+template<class T> int q() { return 50; }
+}
+int viaFunc() { return m<Bag>(); }
+int main() {
+    if (m<Box>() != 9) return 50;
+    if (m<Bag>() != 10) return 51;
+    if (m<int>() != 7) return 52;
+    if (m<3>() != 3) return 53;
+    if (m<Box<int>>() != 7) return 54;
+    if (k<Box>() != 31) return 55;
+    if (k<Box<char>>() != 20) return 56;
+    if (ns::q<Bag>() != 42) return 57;
+    if (ns::q<Bag<int>>() != 50) return 58;
+    if (viaFunc() != 10) return 59;
+    return 42;
+}

@@ -1,0 +1,131 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef U dependent)))
+    (ClassDecl struct
+      (NameRef Box)
+      (ClassBody struct
+        (DeclModifierList
+          (TokenKw static)
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType int)
+            (NameRef w)
+            (IntegerLit 1))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType int)
+        (NameRef N dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef m)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (NameRef N dependent)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef m)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (IntegerLit 7)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTemplateParam
+        (TemplateParamList
+          (TemplateTypeParam class))
+        (NameRef TT dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef m)
+      (ParamList)
+      (Block
+        (ReturnStmt
+          (BinaryOp +
+            (IntegerLit 8)
+            (QualifiedName
+              (TemplateId
+                (NameRef TT dependent)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (NameRef w)))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp +
+            (CallExpr -> m@9:36
+              (TemplateId -> m@9:36
+                (NameRef m -> m@9:36)
+                (TemplateArgList
+                  (NameRef Box -> Box@6:19)))
+              (ArgList))
+            (CallExpr -> m@8:19
+              (TemplateId -> m@8:19
+                (NameRef m -> m@8:19)
+                (TemplateArgList
+                  (BuiltinType int)))
+              (ArgList)))
+          (CallExpr -> m@7:17
+            (TemplateId -> m@7:17
+              (NameRef m -> m@7:17)
+              (TemplateArgList
+                (IntegerLit 3)))
+            (ArgList)))))))
+
+== Instance: m<Box> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef m<Box>)
+  (ParamList)
+  (Block
+    (ReturnStmt
+      (BinaryOp +
+        (IntegerLit 8)
+        (QualifiedName
+          (TemplateId
+            (NameRef Box -> Box@6:19)
+            (TemplateArgList
+              (BuiltinType int)))
+          (NameRef w))))))
+
+== Instance: m<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef m<int>)
+  (ParamList)
+  (Block
+    (ReturnStmt
+      (IntegerLit 7))))
+
+== Instance: m<3> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef m<3>)
+  (ParamList)
+  (Block
+    (ReturnStmt
+      (IntegerLit 3))))
+
+== Instance: Box<int> ==
+(ClassDecl struct
+  (NameRef Box<int>)
+  (ClassBody struct
+    (DeclModifierList
+      (TokenKw static)
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef w)
+        (IntegerLit 1)))))
+

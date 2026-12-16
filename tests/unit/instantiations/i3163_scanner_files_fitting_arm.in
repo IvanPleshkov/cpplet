@@ -1,0 +1,10 @@
+// #3163 — the request scanner files each explicit template-id from the
+// overloaded arm its arguments FIT by kind (the picker's predicate):
+// `m<Box>` from the template template arm, `m<int>` from the type arm,
+// `m<3>` from the value arm — one instance each, never a second one
+// from an arm the picker rejects under the same key.
+template<class U> struct Box { static constexpr int w = 1; };
+template<int N> int m() { return N; }
+template<class T> int m() { return 7; }
+template<template<class> class TT> int m() { return 8 + TT<int>::w; }
+int main() { return m<Box>() + m<int>() + m<3>(); }

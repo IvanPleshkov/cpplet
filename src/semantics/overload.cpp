@@ -7547,6 +7547,132 @@ bool constraint_requests_pending(const AssociatedConstraints& ac,
     return w == NormalFormWalk::Pending;
 }
 
+// #3145 r3 — whether an explicit template argument names a TEMPLATE: a
+// name pinned to a class / alias template or a template template
+// parameter. A name whose kind is not pinned down (unpinned, a pack
+// expansion of one) is Unknown.
+enum class TemplArg { Template, NotTemplate, Unknown };
+TemplArg template_arg_kind(const Node* a) {
+    if (!a) return TemplArg::Unknown;
+    // `f<TTs...>()`: the expansion's pattern decides.
+    if (a->kind == NodeKind::PackExpansion) {
+        a = a->children.empty() ? nullptr : a->children[0].get();
+        if (!a || a->kind == NodeKind::PackExpansion) {
+            return TemplArg::Unknown;
+        }
+    }
+    if (a->kind != NodeKind::NameRef
+        && a->kind != NodeKind::QualifiedName) {
+        return TemplArg::NotTemplate;
+    }
+    const Declaration* d = a->resolved_decl;
+    if (!d && a->kind == NodeKind::QualifiedName
+        && !a->children.empty() && a->children.back()) {
+        d = a->children.back()->resolved_decl;
+    }
+    if (!d) return TemplArg::Unknown;
+    if (d->kind == DeclKind::TemplateParam) {
+        if (!d->ast_node) return TemplArg::Unknown;
+        return d->ast_node->kind == NodeKind::TemplateTemplateParam
+                   ? TemplArg::Template : TemplArg::NotTemplate;
+    }
+    if (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias) {
+        return d->is_template ? TemplArg::Template
+                              : TemplArg::NotTemplate;
+    }
+    return TemplArg::NotTemplate;
+}
+}  // namespace
+
+// #3163 — see overload.h.
+InjectedName injected_name_at(const Scope* scope) {
+    if (!scope) return InjectedName::Maybe;
+    for (const Scope* s = scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::Class) return InjectedName::Maybe;
+    }
+    return InjectedName::No;
+}
+
+ExplicitArgFit explicit_template_arg_fit(const Node& tp, const Node& arg,
+                                         InjectedName injected,
+                                         const target::TargetInfo& ti) {
+    // #3145 r3 — a template template parameter takes only a TEMPLATE
+    // name ([temp.arg.template]/1): `k<int>(1)` beside `template<template
+    // <class> class TT> int k(int)` makes that candidate non-viable. A
+    // name whose kind is not pinned down is Unknown (the caller leaves
+    // the parameter unbound, as before).
+    if (tp.kind == NodeKind::TemplateTemplateParam) {
+        switch (template_arg_kind(&arg)) {
+            case TemplArg::NotTemplate: return ExplicitArgFit::Misfits;
+            case TemplArg::Unknown: return ExplicitArgFit::Unknown;
+            case TemplArg::Template: return ExplicitArgFit::Fits;
+        }
+    }
+    const bool tp_is_type = tp.kind == NodeKind::TemplateTypeParam;
+    const bool tp_is_value = tp.kind == NodeKind::TemplateNonTypeParam;
+    if (!tp_is_type && !tp_is_value) return ExplicitArgFit::Fits;
+    // ... and symmetrically a template's name is no VALUE, and an alias
+    // template's or a template template parameter's name no TYPE. A
+    // class template's name is a type only as the injected-class-name
+    // (#3163, [temp.local]/1), found inside the class template or a
+    // class derived from one; outside every class it is a template and
+    // no type ([temp.arg.type]/1), so `m<Box>()` beside `template<class
+    // T> int m()` and `template<template<class> class> int m()` is the
+    // template template overload alone — the tie between the two left
+    // the call unpinned, and the by-name rescue bound it to whichever
+    // `m<Box>` instance the scanner had filed (the `template<int N>`
+    // arm's). Inside a class the old answer stays: the scope chain does
+    // not say which class names are injected there.
+    if (template_arg_kind(&arg) == TemplArg::Template) {
+        const Declaration* d = arg.resolved_decl;
+        if (!d && arg.kind == NodeKind::QualifiedName
+            && !arg.children.empty() && arg.children.back()) {
+            d = arg.children.back()->resolved_decl;
+        }
+        const bool class_template = d && d->ast_node
+            && d->ast_node->kind == NodeKind::ClassDecl;
+        if (tp_is_value || !class_template
+            || injected == InjectedName::No) {
+            return ExplicitArgFit::Misfits;
+        }
+    }
+    // Kind check: type slot wants a type-shaped node;
+    // value slot wants an integer-literal-shaped node.
+    if (tp_is_type) {
+        if (arg.kind == NodeKind::IntegerLit
+            || arg.kind == NodeKind::BoolLit
+            || arg.kind == NodeKind::FloatLit
+            || arg.kind == NodeKind::CharLit) {
+            return ExplicitArgFit::Misfits;
+        }
+        return ExplicitArgFit::Fits;
+    }
+    // #847 — the mirror rule. Rejecting only `BuiltinType` let every
+    // USER-DEFINED type name (a class, an enum, an alias, `S*`) bind to a
+    // `size_t` NTTP slot, so `std::get<E1>(v)` / `emplace<S1>()` crowned
+    // the BY-INDEX overload with `I = E1` and an EMPTY deduced pack — the
+    // instance's body then folded to Placeholders ("call target
+    // unresolved", or a `variant_alternative_t<E1, …>` that never
+    // resolves). Every non-scalar variant alternative died this way.
+    if (explicit_arg_names_type(arg)) return ExplicitArgFit::Misfits;
+    // #2605 r3 — [temp.arg.nontype]/1, [expr.const]/10: a floating
+    // argument (`f<0.5>`, `f<2.5 * 2>`) is never a converted constant
+    // expression of an INTEGRAL type, so this candidate is not viable
+    // ([temp.deduct]/2: an invalid explicitly-specified argument), and
+    // another one (a `template<double D>` overload, found by ordinary
+    // lookup or ADL) may be. None viable stays loud: the call has no
+    // target. Before, the int candidate took the argument truncated
+    // (`h<0.5>()` picked `h<0>`).
+    if (semantics::nttp_parameter_int_kind(tp)
+        && (arg.kind == NodeKind::FloatLit
+            || semantics::fold_floating_constant(arg, ti))) {
+        return ExplicitArgFit::Misfits;
+    }
+    return ExplicitArgFit::Fits;
+}
+
+namespace {
+
 int rank_template_candidate(const Declaration& cand,
                              const std::vector<const Node*>& args,
                              SymbolTable& st,
@@ -7599,6 +7725,9 @@ int rank_template_candidate(const Declaration& cand,
         && template_decl.children.size() >= 1
         && template_decl.children[0]->kind == NodeKind::TemplateParamList) {
         const Node& tps = *template_decl.children[0];
+        // #3163 — whether a class template's name can be the
+        // injected-class-name here (`explicit_template_arg_fit`).
+        const InjectedName injected = injected_name_at(scope);
         std::size_t filled = 0;
         for (const auto& tp : tps.children) {
             if (filled >= explicit_template_args->children.size()) break;
@@ -7627,47 +7756,18 @@ int rank_template_candidate(const Declaration& cand,
             // argument only when each one is a template. A name whose
             // kind is not pinned down (unpinned, a pack expansion)
             // leaves the parameter unbound, as before.
-            enum class TemplArg { Template, NotTemplate, Unknown };
-            const auto template_arg_kind = [](const Node* a) {
-                if (!a) return TemplArg::Unknown;
-                // `f<TTs...>()`: the expansion's pattern decides.
-                if (a->kind == NodeKind::PackExpansion) {
-                    a = a->children.empty() ? nullptr : a->children[0].get();
-                    if (!a || a->kind == NodeKind::PackExpansion) {
-                        return TemplArg::Unknown;
-                    }
-                }
-                if (a->kind != NodeKind::NameRef
-                    && a->kind != NodeKind::QualifiedName) {
-                    return TemplArg::NotTemplate;
-                }
-                const Declaration* d = a->resolved_decl;
-                if (!d && a->kind == NodeKind::QualifiedName
-                    && !a->children.empty() && a->children.back()) {
-                    d = a->children.back()->resolved_decl;
-                }
-                if (!d) return TemplArg::Unknown;
-                if (d->kind == DeclKind::TemplateParam) {
-                    if (!d->ast_node) return TemplArg::Unknown;
-                    return d->ast_node->kind == NodeKind::TemplateTemplateParam
-                               ? TemplArg::Template : TemplArg::NotTemplate;
-                }
-                if (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias) {
-                    return d->is_template ? TemplArg::Template
-                                          : TemplArg::NotTemplate;
-                }
-                return TemplArg::NotTemplate;
-            };
             if (tp->kind == NodeKind::TemplateTemplateParam) {
                 bool unknown = false;
                 const std::size_t last = tp->is_pack
                     ? explicit_template_args->children.size() : filled + 1;
                 for (std::size_t k = filled; k < last; ++k) {
-                    switch (template_arg_kind(
-                                explicit_template_args->children[k].get())) {
-                        case TemplArg::NotTemplate: return kRankIncompat;
-                        case TemplArg::Unknown: unknown = true; break;
-                        case TemplArg::Template: break;
+                    const Node* a = explicit_template_args->children[k].get();
+                    if (!a) { unknown = true; continue; }
+                    switch (explicit_template_arg_fit(*tp, *a, injected,
+                                                      st.target_info())) {
+                        case ExplicitArgFit::Misfits: return kRankIncompat;
+                        case ExplicitArgFit::Unknown: unknown = true; break;
+                        case ExplicitArgFit::Fits: break;
                     }
                 }
                 if (unknown) {
@@ -7680,57 +7780,13 @@ int rank_template_candidate(const Declaration& cand,
                     continue;
                 }
             }
-            // ... and symmetrically a template's name is no VALUE, and
-            // an alias template's or a template template parameter's
-            // name no TYPE. (A class template's name stays as before: in
-            // its own scope it is the injected-class-name, a type.)
+            // The kind rules for a type or a value parameter — the same
+            // predicate the request scanner asks (#3163).
             if ((tp_is_value || tp_is_type)
-                && template_arg_kind(&arg) == TemplArg::Template) {
-                const Declaration* d = arg.resolved_decl;
-                if (!d && arg.kind == NodeKind::QualifiedName
-                    && !arg.children.empty() && arg.children.back()) {
-                    d = arg.children.back()->resolved_decl;
-                }
-                const bool class_template = d && d->ast_node
-                    && d->ast_node->kind == NodeKind::ClassDecl;
-                if (tp_is_value || !class_template) return kRankIncompat;
-            }
-            // Kind check: type slot wants a type-shaped node;
-            // value slot wants an integer-literal-shaped node.
-            if (tp_is_type) {
-                if (arg.kind == NodeKind::IntegerLit
-                    || arg.kind == NodeKind::BoolLit
-                    || arg.kind == NodeKind::FloatLit
-                    || arg.kind == NodeKind::CharLit) {
-                    return kRankIncompat;
-                }
-            } else if (tp_is_value) {
-                // #847 — the mirror rule. Rejecting only `BuiltinType`
-                // let every USER-DEFINED type name (a class, an enum,
-                // an alias, `S*`) bind to a `size_t` NTTP slot, so
-                // `std::get<E1>(v)` / `emplace<S1>()` crowned the
-                // BY-INDEX overload with `I = E1` and an EMPTY
-                // deduced pack — the instance's body then folded to
-                // Placeholders ("call target unresolved", or a
-                // `variant_alternative_t<E1, …>` that never resolves).
-                // Every non-scalar variant alternative died this way.
-                if (explicit_arg_names_type(arg)) {
-                    return kRankIncompat;
-                }
-                // #2605 r3 — [temp.arg.nontype]/1, [expr.const]/10: a
-                // floating argument (`f<0.5>`, `f<2.5 * 2>`) is never a
-                // converted constant expression of an INTEGRAL type, so
-                // this candidate is not viable ([temp.deduct]/2: an
-                // invalid explicitly-specified argument), and another one
-                // (a `template<double D>` overload, found by ordinary
-                // lookup or ADL) may be. None viable stays loud: the call
-                // has no target. Before, the int candidate took the
-                // argument truncated (`h<0.5>()` picked `h<0>`).
-                if (semantics::nttp_parameter_int_kind(*tp)
-                    && (arg.kind == NodeKind::FloatLit
-                        || semantics::fold_floating_constant(arg, st.target_info()))) {
-                    return kRankIncompat;
-                }
+                && explicit_template_arg_fit(*tp, arg, injected,
+                                             st.target_info())
+                       == ExplicitArgFit::Misfits) {
+                return kRankIncompat;
             }
             if (!name_node || name_node->kind != NodeKind::NameRef) {
                 // #2235 — an UNNAMED pack (`template<class...>`) has no
