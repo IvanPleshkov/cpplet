@@ -1,0 +1,54 @@
+// #3165 / #1229 follow-up: an out-of-line member definition whose class
+// is a class template, or a specialisation, DEFINED through a qualified
+// name in the same scope (`template <class U> struct ns::Q { U get()
+// const; };` then `template <class U> U ns::Q<U>::get() const { … }`;
+// `template <> struct ns::End<int*> { int f(); };` then `int
+// ns::End<int*>::f() { … }`) is that member's definition: the call runs
+// it instead of "function has no body". Covers a primary, an explicit
+// and a partial specialisation, a member class template and a nested
+// class of a qualified definition, a member class template defined
+// through a qualifier relative to its namespace, and a nested namespace.
+namespace ns {
+template <class T> struct Q;
+template <class T> struct End { int f() { return 1; } };
+struct O { template <class T> struct In; };
+struct O2 { template <class T> struct In2; };
+namespace b { template <class T> struct R; }
+}
+template <class U> struct ns::Q {
+    U v;
+    U get() const;
+    struct Nest { int g() const; };
+};
+template <class U> U ns::Q<U>::get() const { return v + 1; }
+template <class U> int ns::Q<U>::Nest::g() const { return sizeof(U); }
+template <> struct ns::End<int*> { int f(); int g() { return 3; } };
+int ns::End<int*>::f() { return 2; }
+template <class T> struct ns::End<T**> { int f(); };
+template <class T> int ns::End<T**>::f() { return sizeof(T) + 3; }
+template <class T> struct ns::O::In { T t; T twice() const; };
+template <class T> T ns::O::In<T>::twice() const { return t + t; }
+namespace ns { template <class T> struct O2::In2 { T t; T thrice() const; }; }
+template <class T> T ns::O2::In2<T>::thrice() const { return 3 * t; }
+template <class T> struct ns::b::R { int f() const; };
+template <class T> int ns::b::R<T>::f() const { return sizeof(T) * 10; }
+
+int main() {
+    ns::Q<int> q{41};
+    if (q.get() != 42) return 50;
+    ns::Q<char>::Nest n;
+    if (n.g() != 1) return 51;
+    ns::End<int*> e;
+    if (e.g() != 3) return 52;
+    if (e.f() != 2) return 53;
+    ns::End<char**> p;
+    if (p.f() != 4) return 54;
+    ns::End<long> l;
+    if (l.f() != 1) return 55;
+    ns::O::In<int> in{21};
+    if (in.twice() != 42) return 56;
+    ns::O2::In2<int> in2{14};
+    if (in2.thrice() != 42) return 57;
+    if (ns::b::R<char>{}.f() != 10) return 58;
+    return 42;
+}

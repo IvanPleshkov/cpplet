@@ -312,9 +312,22 @@ bool step_plain_name(const std::vector<ChildList*>& cur, std::string_view name,
 // `template <class Y> … S<Y*>::`), or, with no head left to consume,
 // the explicit specialisation spelling the same arguments (`C<int>`).
 // Exactly one hit, or no step.
+//
+// #3165 #1229 — with `prefix`, the candidates are instead the class
+// templates and specialisations DEFINED through a qualified name that
+// spells `prefix` and then `name` (`template <class U> struct ns::Q
+// { … };`, `template <> struct ns::E<int*> { … };`), read from `cur` =
+// the lists of a namespace the owner walk passed through, `prefix`
+// being the components it walked from there.
+struct QualComp;
+bool reduce_qualified_class_head(const Node& h,
+                                 const std::vector<QualComp>& prefix,
+                                 std::string_view& leaf, const Node*& args);
+
 bool step_template_id(const std::vector<ChildList*>& cur, std::string_view name,
                       const Node& args, const HeadParams* head, Owner& acc,
-                      Node*& body_out) {
+                      Node*& body_out,
+                      const std::vector<QualComp>* prefix = nullptr) {
     if (args.kind != NodeKind::TemplateArgList) return false;
     bool restates = head && args.children.size() == head->names.size();
     if (restates) {
@@ -350,17 +363,32 @@ bool step_template_id(const std::vector<ChildList*>& cur, std::string_view name,
             const Node& h = *cd.children[0];
             const bool tpl_empty = d->children[0]->children.empty();
             HeadParams here;
-            if (h.kind == NodeKind::NameRef) {
-                // The primary.
-                if (!restates || h.text != name) continue;
-                if (!head_params(*d->children[0], here)) continue;
-                if (!same_head_shape(here, *head)) continue;
+            // The head as (leaf name, specialisation arguments or null).
+            std::string_view hname;
+            const Node* hargs = nullptr;
+            if (prefix) {
+                if (!reduce_qualified_class_head(h, *prefix, hname, hargs)) {
+                    continue;
+                }
+            } else if (h.kind == NodeKind::NameRef) {
+                hname = h.text;
             } else if (h.kind == NodeKind::TemplateId) {
                 if (h.children.size() < 2 || !h.children[0] || !h.children[1]) {
                     continue;
                 }
                 if (h.children[0]->kind != NodeKind::NameRef) continue;
-                if (h.children[0]->text != name) continue;
+                hname = h.children[0]->text;
+                hargs = h.children[1].get();
+            } else {
+                continue;
+            }
+            if (!hargs) {
+                // The primary.
+                if (!restates || hname != name) continue;
+                if (!head_params(*d->children[0], here)) continue;
+                if (!same_head_shape(here, *head)) continue;
+            } else {
+                if (hname != name) continue;
                 if (head) {
                     // A partial specialisation restated by the head. Its
                     // arguments may LOOK like a restatement
@@ -376,17 +404,15 @@ bool step_template_id(const std::vector<ChildList*>& cur, std::string_view name,
                     to.insert(to.end(), here.names.begin(), here.names.end());
                     std::string mine, theirs;
                     spell_type(args, from, to, mine);
-                    spell_type(*h.children[1], {}, {}, theirs);
+                    spell_type(*hargs, {}, {}, theirs);
                     if (mine != theirs) continue;
                 } else {
                     // An explicit specialisation.
                     if (!tpl_empty) continue;
                     std::string theirs;
-                    spell_type(*h.children[1], {}, {}, theirs);
+                    spell_type(*hargs, {}, {}, theirs);
                     if (want != theirs) continue;
                 }
-            } else {
-                continue;
             }
             Node* body = class_body_of(cd);
             if (!body) continue;              // forward declaration
@@ -438,6 +464,31 @@ bool flatten_qualifier(const Node& q, std::vector<QualComp>& out) {
     }
 }
 
+// #3165 #1229 — `h`, the head of a class template or specialisation
+// written through a qualified name, reduced to its leaf name and its
+// specialisation arguments (null for a primary) when its qualifier is
+// exactly the plain names `prefix`.
+bool reduce_qualified_class_head(const Node& h,
+                                 const std::vector<QualComp>& prefix,
+                                 std::string_view& leaf, const Node*& args) {
+    if (h.kind != NodeKind::QualifiedName && h.kind != NodeKind::TemplateId) {
+        return false;
+    }
+    std::vector<QualComp> comps;
+    if (!flatten_qualifier(h, comps) || comps.size() != prefix.size() + 1) {
+        return false;
+    }
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        if (comps[i].args || prefix[i].args
+            || comps[i].name != prefix[i].name) {
+            return false;
+        }
+    }
+    leaf = comps.back().name;
+    args = comps.back().args;
+    return true;
+}
+
 // THE owner walk of an out-of-line member definition (#1934 #1933 #2142
 // #1874): the ClassBody its qualifier `comps` names, walked one
 // component at a time from `scope` (every declaration list of the
@@ -461,15 +512,47 @@ bool find_owner_body(const std::vector<ChildList*>& scope,
     std::vector<ChildList*> cur = scope;
     Node* body = nullptr;
     bool saw_template = false;
+    // (the lists of a namespace the walk reached, the index of the
+    // component after it) — the walk's start first.
+    std::vector<std::pair<std::vector<ChildList*>, std::size_t>> anchors{
+        {scope, 0}};
     for (const QualComp& c : comps) {
         if (c.args) {
-            saw_template = true;
             Node* hit = nullptr;
-            if (head && step_template_id(cur, c.name, *c.args, head, acc, hit)) {
+            // #3165 #1229 — a class template (or specialisation) whose
+            // definition is written through a qualified name
+            // (`template <class U> struct ns::Q { … };` beside `template
+            // <class U> U ns::Q<U>::get() { … }`, or `namespace ns {
+            // template <class T> struct O::In { … }; }`) is not in the
+            // owner's own lists: with a qualifier of plain names so far,
+            // look for it, by the rest of that qualifier, in the lists of
+            // each namespace the walk passed through — innermost first.
+            const std::size_t k =
+                static_cast<std::size_t>(&c - comps.data());
+            const bool plain_so_far = !saw_template;
+            auto step = [&](const HeadParams* h) {
+                if (step_template_id(cur, c.name, *c.args, h, acc, hit)) {
+                    return true;
+                }
+                if (!plain_so_far) return false;
+                for (std::size_t a = anchors.size(); a-- > 0;) {
+                    const std::size_t j = anchors[a].second;
+                    if (j >= k) continue;
+                    const std::vector<QualComp> prefix(
+                        comps.begin() + static_cast<std::ptrdiff_t>(j),
+                        comps.begin() + static_cast<std::ptrdiff_t>(k));
+                    if (step_template_id(anchors[a].first, c.name, *c.args,
+                                         h, acc, hit, &prefix)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            saw_template = true;
+            if (head && step(head)) {
                 head = inner_head;            // consumed; the member
                 inner_head = nullptr;         // template's head is next
-            } else if (!step_template_id(cur, c.name, *c.args, nullptr, acc,
-                                         hit)) {
+            } else if (!step(nullptr)) {
                 return false;
             }
             body = hit;
@@ -478,6 +561,10 @@ bool find_owner_body(const std::vector<ChildList*>& scope,
             std::vector<ChildList*> next;
             if (!step_plain_name(cur, c.name, next, body)) return false;
             cur = std::move(next);
+            if (!body) {
+                anchors.emplace_back(
+                    cur, static_cast<std::size_t>(&c - comps.data()) + 1);
+            }
         }
     }
     if (!body) return false;                  // the last component is a namespace
