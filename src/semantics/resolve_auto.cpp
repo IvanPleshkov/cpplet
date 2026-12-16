@@ -1954,8 +1954,40 @@ NodePtr infer_func_def_return(const Node& fd, SymbolTable& st, const Scope* oute
                                   returns[i].scope);
             if (agree) {
                 reduce_inferred_alias_ids(other, st);
-                agree = same_deduced_type(*recursive_ref_type, *other,
-                                          st.target_info());
+                if (is_decltype_auto(type)) {
+                    // d15 — a `decltype(auto)` slot deduces each return's
+                    // `decltype` ([dcl.type.decltype]/1), its value
+                    // category included: `return (gv);` deduces `int&`
+                    // and the recursive `return dref(n - 1);` reads that
+                    // stamped `int&` back, so the two are compared with
+                    // the category applied to both — not the category-
+                    // free reference type against a call's `int&`.
+                    other = apply_decltype_category(
+                        std::move(other), *returns[i].expr,
+                        DecltypeCategoryContext{&st, returns[i].scope,
+                                                reg});
+                    agree = other
+                        && same_deduced_type(*owner.children[0], *other,
+                                             st.target_info());
+                } else {
+                    // An `auto&` / `auto&&` slot stamps a REFERENCE the
+                    // recursive call reads back (`aref(n - 1)` infers
+                    // `int&` after `return gv;`), while the reference
+                    // return's type is an expression's, never a
+                    // reference ([expr.type]/1): both are deduced from
+                    // the referent, so the referents are compared, cv-
+                    // unqualified (`const auto& cref` reads `const int&`
+                    // back after `return gv;`).
+                    NodePtr want = strip_top_reference(
+                        deep_copy(*recursive_ref_type));
+                    other = strip_top_reference(std::move(other));
+                    const Node* w =
+                        want ? ast_helpers::peel_cv(want.get()) : nullptr;
+                    const Node* o =
+                        other ? ast_helpers::peel_cv(other.get()) : nullptr;
+                    agree = w && o
+                        && same_deduced_type(*w, *o, st.target_info());
+                }
             }
         }
         result = std::move(owner.children[0]);

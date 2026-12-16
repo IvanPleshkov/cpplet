@@ -1,0 +1,41 @@
+// d15 (follow-up of #3153, 84fe095a): a recursive `decltype(auto)`
+// function deduces from its first return ([dcl.spec.auto.general]/11),
+// value category included ([dcl.type.decltype]/1): `return (gv);`
+// deduces `int&`, and the recursive `return dref(n - 1);` is `int&` too;
+// an `auto&` / `const auto&` / `auto&&` slot reads its own reference back.
+#include <type_traits>
+int gv = 7;
+int arr[4] = {1, 2, 3, 4};
+struct S { int m = 3; };
+S gs;
+decltype(auto) dref(int n) { if (n <= 0) return (gv); return dref(n - 1); }
+decltype(auto) dval(int n) { if (n <= 0) return gv; return dval(n - 1); }
+decltype(auto) delem(int n) { if (n <= 0) return arr[2]; return delem(n - 1); }
+decltype(auto) dmem(int n) { if (n <= 0) return (gs.m); return dmem(n - 1); }
+decltype(auto) dpr(int n) { if (n <= 0) return gv + 1; return dpr(n - 1); }
+auto& aref(int n) { if (n <= 0) return gv; return aref(n - 1); }
+const auto& cref(int n) { if (n <= 0) return gv; return cref(n - 1); }
+auto&& fref(int n) { if (n <= 0) return gv; return fref(n - 1); }
+int main() {
+  if (!std::is_same_v<decltype(dref(3)), int&>) return 50;
+  dref(3) = 9;
+  if (gv != 9) return 51;
+  if (!std::is_same_v<decltype(dval(3)), int>) return 52;
+  if (dval(2) != 9) return 53;
+  if (!std::is_same_v<decltype(delem(1)), int&>) return 54;
+  delem(2) = 30;
+  if (arr[2] != 30) return 55;
+  if (!std::is_same_v<decltype(dmem(1)), int&>) return 56;
+  dmem(5) = 11;
+  if (gs.m != 11) return 57;
+  if (!std::is_same_v<decltype(dpr(1)), int>) return 58;
+  if (dpr(4) != 10) return 59;
+  aref(2) = 12;
+  if (gv != 12) return 60;
+  if (!std::is_same_v<decltype(cref(1)), const int&>) return 61;
+  if (&cref(3) != &gv) return 62;
+  if (!std::is_same_v<decltype(fref(1)), int&>) return 63;
+  fref(1) = 13;
+  if (gv != 13) return 64;
+  return 42;
+}
