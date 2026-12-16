@@ -4465,14 +4465,25 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
     // `ends_spilled_local`). A spilled local (`__frame->member`) is
     // destroyed in its member, as its declaration's scope exit would
     // have; a reference member destroys nothing, and a local that stayed
-    // a plain local (`NameRef`) is destroyed by its own scope.
+    // a plain local (`NameRef`) is destroyed by its own scope. An array
+    // member's elements are destroyed in reverse order (#2614).
     if (n.ends_spilled_local) {
         if (n.children.size() != 1 || !n.children[0]
             || n.children[0]->kind != NodeKind::MemberAccess)
             return make_node(IrKind::Block, n);
         const Node& place_n = *n.children[0];
         IrNodePtr place = lower_expr(place_n);
-        if (!place || !place->type || place->type->kind != TypeKind::Struct
+        if (!place || !place->type) return make_node(IrKind::Block, n);
+        if (place->type->kind == TypeKind::Array) {
+            // A completed frame object, not a stack Variable: no
+            // ctor-progress owner guards the elements.
+            if (!array_element_needs_dtor_call(place->type))
+                return make_node(IrKind::Block, n);
+            auto seq = make_node(IrKind::Block, n);
+            emit_array_dtor_calls(*seq, *place, place->type, n, nullptr, 0);
+            return seq;
+        }
+        if (place->type->kind != TypeKind::Struct
             || !place->type->class_def)
             return make_node(IrKind::Block, n);
         Class* cls = place->type->class_def;

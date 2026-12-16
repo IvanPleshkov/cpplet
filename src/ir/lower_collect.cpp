@@ -778,10 +778,12 @@ void Lowerer::flatten_one_class(Class* cls) {
                         f.name = m->children[1]->text;
                         f.type = lower_type(*m->children[0]);
                         f.start_loc = m->start_loc;
-                        // #2095 — a CLASS member only: an array or scalar
-                        // frame member keeps the frame's own construction.
+                        // #2095 — a class member (scalar or an array of
+                        // class elements, #2614) only: any other frame
+                        // member keeps the frame's own construction.
                         f.constructed_by_owner = m->is_init_assign && f.type
-                            && f.type->kind == TypeKind::Struct;
+                            && (f.type->kind == TypeKind::Struct
+                                || is_class_array(f.type));
                         // c8 (#1735) — a data member written as
                         // `[ns::]X<args>::m` (any declarator) where the
                         // class template `X` has no definition anywhere:

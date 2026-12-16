@@ -2119,6 +2119,14 @@ private:
     // unrolling below — see the definition for why `find_dtor`
     // alone can't answer it (#629).
     bool array_element_needs_dtor_call(TypePtr arr_type);
+    // Is `t` an array of class objects — the shape a spilled
+    // coroutine local's declaration constructs and destroys
+    // element-wise, never the frame's bitwise image (#2614).
+    static bool is_class_array(TypePtr t) {
+        if (!t || t->kind != TypeKind::Array) return false;
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        return t && t->kind == TypeKind::Struct;
+    }
     // #787 — innermost element class has `nsdmi_ctor_owned` set.
     bool array_elem_nsdmi_ctor_owned(TypePtr arr_type);
 

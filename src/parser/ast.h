@@ -1460,7 +1460,8 @@ struct NodePayload {
     // `trivial_bitwise` 0 (a constructing store, ir.h). Also set on the
     // frame class's member `VarDecl` of such a spilled local: the member
     // is constructed by that store, never by the frame's implicit default
-    // constructor (ir `Field::constructed_by_owner`, class members only).
+    // constructor (ir `Field::constructed_by_owner` — a class member or an
+    // array of class elements, #2614).
     bool is_init_assign = false;
     // #2095 — set on an `ExprStmt` lower_coroutines.cpp synthesizes where a
     // coroutine local's LIFETIME ENDS (the end of its block, a `break` /

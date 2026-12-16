@@ -2330,8 +2330,10 @@ void rewrite_local_refs(Node& node,
 // (`build_resume_body`, state `coroutine_frame::kStateUnwind`) destroys
 // the flagged ones in reverse declaration order — the construction order
 // of locals alive together, since each one's scope encloses the next one's
-// declaration. A reference, scalar, pointer or array local has no flag:
-// its lifetime end destroys nothing (lower_stmt.cpp). Returns the
+// declaration. A reference, scalar, pointer or array-of-non-class local
+// has no flag: its lifetime end destroys nothing (lower_stmt.cpp). An
+// array of class objects gets one flag for the whole member, covering
+// every element's destruction (#2614). Returns the
 // flagged members in declaration order.
 std::vector<std::string_view> add_liveness_flags(
         SymbolTable& st, Node& user_body, const std::vector<SpilledLocal>& spilled,
@@ -2348,7 +2350,22 @@ std::vector<std::string_view> add_liveness_flags(
                 break;
             }
         if (!member || !member->children[0]) continue;
-        const Node& t = *member->children[0];
+        const Node* tp = member->children[0].get();
+        while (tp->kind == NodeKind::QualifiedType && !tp->children.empty()
+               && tp->children[0])
+            tp = tp->children[0].get();
+        if (tp->kind == NodeKind::ArrayType) {
+            // #2614 — an ARRAY member's flag covers its ELEMENTS'
+            // destruction, so the leaf answers the exclusions below: a
+            // `T a[2][3]` asks the questions of `T`. A static array's
+            // storage is not the frame's to end.
+            if (s.decl->is_static_local) continue;
+            while (!tp->children.empty() && tp->children[0]
+                   && (tp->kind == NodeKind::ArrayType
+                       || tp->kind == NodeKind::QualifiedType))
+                tp = tp->children[0].get();
+        }
+        const Node& t = *tp;
         if (t.kind == NodeKind::ReferenceType || t.kind == NodeKind::PointerType
             || t.kind == NodeKind::MemberPointerType || t.kind == NodeKind::ArrayType
             || (t.kind == NodeKind::BuiltinType && t.keyword_id != KeywordId::Auto))

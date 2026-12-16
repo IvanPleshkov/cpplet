@@ -1456,8 +1456,10 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
     // A bare `T x;` of a non-class type: default-initialisation constructs
     // nothing ([dcl.init]/7), and reading its indeterminate value back
     // for the store would trap — the member is left as the frame made it.
+    // A bare array of class objects does construct: it takes the
+    // declaration route below like a class member (#2614).
     if (spilled_decl && (init_n.children.size() < 3 || !init_n.children[2])
-        && !class_member) {
+        && !class_member && !is_class_array(dt)) {
         auto noop = make_node(IrKind::IntConst, n);
         noop->int_value = 0;
         noop->type = module_->types.void_t();

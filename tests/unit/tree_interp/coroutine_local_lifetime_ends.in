@@ -7,6 +7,12 @@
 // in a block (an `if` branch) still ends its init declaration, and a
 // declaration with no initializer is constructed where it is declared,
 // not by the frame's allocation (round 3).
+// #2614 — an ARRAY of class objects spilled into the frame behaves the
+// same: each element is constructed once at the declaration (the frame
+// does not default-construct the array first) and destroyed in reverse
+// order when the scope ends or a suspended coroutine is destroyed —
+// including a brace-initialised array of aggregates whose members have
+// destructors.
 #include <coroutine>
 int ctors = 0, dtors = 0, live = 0;
 struct D {
@@ -61,6 +67,29 @@ Gen arrays() {
     D ds[2] = {D(1), D(2)};
     co_yield (ds[0].self == &ds[0] && ds[1].self == &ds[1]) ? ds[1].v : -1;
 }
+int c_ctors = 0, c_dtors = 0;
+struct C {
+    int v;
+    C() : v(0) { ++c_ctors; }
+    C(int x) : v(x) { ++c_ctors; }
+    ~C() { ++c_dtors; }
+};
+Gen bare() {
+    { C a[2]; co_yield a[0].v + a[1].v; }
+    co_return;
+}
+Gen init() {
+    { C a[2] = {C(3), C(4)}; co_yield a[0].v + a[1].v; }
+    co_return;
+}
+int lg[8]; int ln = 0;
+struct T { int v; T(int x) : v(x) { lg[ln++] = x; } ~T() { lg[ln++] = -v; } };
+struct P { T a; T b; };
+Gen aggregate() {
+    P arr[1] = {{T(5), T(6)}};
+    (void)arr;
+    co_return;
+}
 int main() {
     {
         Gen a = loop(3);
@@ -92,9 +121,36 @@ int main() {
         if (b.next() != 1) return 65;    // `G gd;` is built where declared…
         if (b.next() != 0) return 66;    // …and dies at its closing brace
     }
+    ctors = dtors = 0;
     {
         Gen c = arrays();
         if (c.next() != 2) return 60;    // elements built in the member
     }
+    if (ctors != 2 || dtors != 2 || live != 0) return 67;  // …and die with the suspended frame
+    {
+        Gen g = bare();
+        if (c_ctors != 0 || c_dtors != 0) return 68; // nothing before the first resume
+        if (g.next() != 0) return 69;    // `C a[2];` yields 0
+        if (c_ctors != 2 || c_dtors != 0) return 70; // built at the declaration
+        if (g.next() != -1) return 71;   // the block's end ran to `co_return`
+        if (c_ctors != 2 || c_dtors != 2) return 72; // scope exit destroyed both
+    }
+    if (c_ctors != 2 || c_dtors != 2) return 73;     // destroy() does not repeat it
+    c_ctors = c_dtors = 0;
+    {
+        Gen g = init();
+        if (c_ctors != 0 || c_dtors != 0) return 74;
+        if (g.next() != 7) return 75;    // `C a[2] = {C(3), C(4)}` yields 7
+        if (c_ctors != 2 || c_dtors != 0) return 76; // each element built once
+        if (g.next() != -1) return 77;
+        if (c_ctors != 2 || c_dtors != 2) return 78;
+    }
+    if (c_ctors != 2 || c_dtors != 2) return 79;
+    {
+        Gen p = aggregate();
+        if (p.next() != -1) return 80;   // straight to the final suspend
+    }
+    if (ln != 4) return 81;
+    if (lg[0] != 5 || lg[1] != 6 || lg[2] != -6 || lg[3] != -5) return 82;
     return 42;
 }
