@@ -1,0 +1,26 @@
+// [tuple.assign] — the move assignment is noexcept(the AND of
+// is_nothrow_move_assignable_v<Ti>); optional / variant / swap derive
+// their own noexcept from it. The copy assignment's noexcept follows
+// libstdc++ (an extension g++ and clang++ both show).
+#include <tuple>
+#include <optional>
+#include <variant>
+#include <string>
+#include <type_traits>
+#include <utility>
+struct Throwy {
+    Throwy& operator=(const Throwy&) { return *this; }
+    Throwy& operator=(Throwy&&) { return *this; }
+};
+int main() {
+    std::tuple<int, int> a, b;
+    if (!noexcept(a = std::move(b))) return 50;
+    if (!std::is_nothrow_move_assignable_v<std::tuple<int>>) return 51;
+    if (!std::is_nothrow_move_assignable_v<std::tuple<int, std::string>>) return 52;
+    if (std::is_nothrow_move_assignable_v<std::tuple<int, Throwy>>) return 53;
+    if (!std::is_nothrow_copy_assignable_v<std::tuple<int, double>>) return 54;
+    if (std::is_nothrow_copy_assignable_v<std::tuple<int, Throwy>>) return 55;
+    if (!std::is_nothrow_move_assignable_v<std::optional<std::tuple<int>>>) return 56;
+    if (!std::is_nothrow_move_assignable_v<std::variant<std::tuple<int>, int>>) return 57;
+    return 42;
+}

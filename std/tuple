@@ -172,6 +172,7 @@ public:
     // the move and converting assignments take part only when every
     // element is assignable from the source's.
     constexpr tuple& operator=(const tuple& u)
+        noexcept((is_nothrow_copy_assignable_v<Types> && ...))
         requires (is_copy_assignable_v<Types> && ...)
     {
         __tuple_detail::assign<__tuple_detail::storage<Types...>,
@@ -181,6 +182,7 @@ public:
     constexpr tuple& operator=(const tuple&)
         requires (!(is_copy_assignable_v<Types> && ...)) = delete;
     constexpr tuple& operator=(tuple&& u)
+        noexcept((is_nothrow_move_assignable_v<Types> && ...))
         requires (is_move_assignable_v<Types> && ...)
     {
         __tuple_detail::assign<__tuple_detail::storage<Types...>,
