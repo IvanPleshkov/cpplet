@@ -1369,12 +1369,25 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 const unsigned source_cv = i == index(CopyOperation::Dtor) ? 0u : current.parameter_cv | member_cv;
                 const CopyOperationState* selected = nullptr;
                 bool ambiguous = false;
+                int viable = 0;
+                bool by_value_viable = false;
                 auto consider = [&](const CopyOperationState& candidate, bool rvalue) {
                     if (!candidate.viable) return;
                     if (!candidate.by_value && (source_cv & ~candidate.parameter_cv)) return;
                     if (assign && (member_cv & ~candidate.object_cv)) return;
                     if (rvalue && !candidate.by_value && (candidate.parameter_cv != 1u)) return;
+                    // D3 (#1406, #1446) — a by-value `M` parameter is an
+                    // identity conversion for an `M` source of either
+                    // category ([over.best.ics]/6); /3.2.3 and /3.2.6
+                    // order two REFERENCE bindings only, so it ties with
+                    // every other viable candidate: `operator=(M)` beside
+                    // `operator=(const M&)` (or `operator=(M&&)` for an
+                    // rvalue) is ambiguous, not "the less cv-qualified".
+                    ++viable;
+                    if (candidate.by_value) by_value_viable = true;
                     if (!selected) { selected = &candidate; ambiguous = false; return; }
+                    if (candidate.by_value) return;
+                    if (selected->by_value) { selected = &candidate; return; }
                     const unsigned a = candidate.parameter_cv, b = selected->parameter_cv;
                     if (a != b && (a & b) == a) { selected = &candidate; ambiguous = false; }
                     else if (a == b || (a & b) != b) ambiguous = true;
@@ -1385,8 +1398,14 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                     if (move && !candidate.eligible && (!candidate.declared || candidate.defaulted)) continue;
                     consider(candidate, false);
                 }
-                if (move && !selected)
-                    for (const auto& candidate : sub.operations[i - 1]) consider(candidate, true);
+                // The copy list's by-value `M` competes with a move
+                // candidate too (it holds no reference to lose to).
+                if (move) {
+                    const bool fallback = !selected;
+                    for (const auto& candidate : sub.operations[i - 1])
+                        if (fallback || candidate.by_value) consider(candidate, true);
+                }
+                if (by_value_viable && viable > 1) ambiguous = true;
                 if (!selected || ambiguous || !selected->eligible || !accessible(*selected)
                     || (union_type && !selected->trivial)) current.eligible = false;
                 if (selected) current.trivial &= selected->trivial;

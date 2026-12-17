@@ -1,0 +1,111 @@
+// D3 (#1406, #1446) — [class.copy.assign]/7.4, /12: an implicit (or
+// `= default`ed) copy / move assignment assigns each subobject with the
+// operator overload resolution SELECTS for a `const M` lvalue (copy) or
+// an `M` xvalue (move), and is deleted only when that selection is
+// ambiguous or picks a deleted function. Every class here is VALID;
+// cpplet used to take the first-declared operator of each reference
+// form: `M& operator=(M&) = delete;` before `operator=(const M&)` deleted
+// the holder's copy (a false rejection), and `operator=(M&)` before
+// `operator=(M)` was called with a const source.
+int calls = 0;
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+// a copy and a move operator: not ambiguous for either category
+struct CR { CR() = default; CR(const CR&) = default; CR(CR&&) = default;
+  CR& operator=(const CR&) { calls += 1; return *this; }
+  CR& operator=(CR&&) { calls += 10; return *this; } };
+struct T1 { CR m; };
+// the by-value operator alone serves both categories
+struct TV { TV() = default; TV(const TV&) = default;
+  TV& operator=(TV) { calls += 100; return *this; } };
+struct T2 { TV m; };
+struct T2b : TV { int pad = 0; };
+// a template that loses the tie to the non-template ([over.match.best]/2.4)
+struct TT { TT() = default; TT(const TT&) = default;
+  TT& operator=(const TT&) { calls += 1000; return *this; }
+  template <class U> TT& operator=(const U&) { calls += 100000; return *this; } };
+struct T3 { TT m; };
+// a deleted `LD&` operator a const source cannot bind
+struct LD { LD() = default; LD(const LD&) = default;
+  LD& operator=(LD&) = delete;
+  LD& operator=(const LD&) { calls += 10000; return *this; } };
+struct T4 { LD m; };
+struct T4d { LD m; T4d() = default; T4d& operator=(const T4d&) = default; };
+// `VL&` cannot bind a const source; the by-value operator is selected
+struct VL { VL() = default; VL(const VL&) = default;
+  VL& operator=(VL&) { calls += 1000000; return *this; }
+  VL& operator=(VL) { calls += 2000000; return *this; } };
+struct T5 { VL m; };
+// by-value + move: the rvalue is ambiguous, so the holder's move is
+// deleted and IGNORED ([over.match.funcs]/8): an rvalue holder copies
+struct BM { BM() = default; BM(const BM&) = default; BM(BM&&) = default;
+  BM& operator=(BM) { calls += 3; return *this; }
+  BM& operator=(BM&&) { calls += 30; return *this; } };
+struct T6 { BM m; };
+// `const M&&` declared first: `M&&` is the better binding (/3.2.6)
+struct RR { RR() = default; RR(const RR&) = default;
+  RR& operator=(const RR&&) { calls += 5; return *this; }
+  RR& operator=(RR&&) { calls += 50; return *this; }
+  RR& operator=(const RR&) { calls += 500; return *this; } };
+struct T7 { RR m; };
+// `const volatile M&` declared first: `const M&` is the better binding
+struct CV { CV() = default; CV(const CV&) = default;
+  CV& operator=(const volatile CV&) { calls += 7; return *this; }
+  CV& operator=(const CV&) { calls += 70; return *this; } };
+struct T8 { CV m; };
+// a reference member with a user-provided assignment
+struct T9 { int& r; TV m; T9(int& x) : r(x) {}
+  T9& operator=(const T9& o) { r = o.r; m = o.m; calls += 9; return *this; } };
+union U { int i; float f; };
+// a class-template member and an array member of the deleted-`X&` shape
+template <class T> struct MT { T v{}; MT() = default; MT(const MT&) = default;
+  MT(MT&&) = default;
+  MT& operator=(MT&) = delete;
+  MT& operator=(const MT& o) { v = o.v; calls += 1; return *this; }
+  MT& operator=(MT&& o) { v = o.v; calls += 10; return *this; } };
+template <class T> struct HT { MT<T> m; };
+struct HArr { LD a[2]; };
+// volatile scalar beside a class member; a const member still deletes
+struct H1 { volatile int v = 0; CR m; };
+struct HC { const int c = 1; TV m; };
+// the ambiguous pairs, asked through the trait (the assignments
+// themselves are implicit_assign_ambiguous_member_diagnosed)
+struct AB { AB() = default; AB(const AB&) = default;
+  AB& operator=(AB) { return *this; }
+  AB& operator=(const AB&) { return *this; } };
+struct DA { AB b; };
+struct EA : AB {};
+struct DB { BM m; DB() = default; DB& operator=(DB&&) = default; };
+int main() {
+  T1 a1, b1; a1 = b1; if (calls != 1) return 50;
+  a1 = mv(b1); if (calls != 11) return 51;
+  calls = 0; T2 a2, b2; a2 = b2; if (calls != 100) return 52;
+  a2 = mv(b2); if (calls != 200) return 53;
+  calls = 0; T2b a2b, b2b; a2b = b2b; if (calls != 100) return 54;
+  calls = 0; T3 a3, b3; a3 = b3; if (calls != 1000) return 55;
+  calls = 0; T4 a4, b4; a4 = b4; if (calls != 10000) return 56;
+  calls = 0; T4d a4d, b4d; a4d = b4d; if (calls != 10000) return 57;
+  calls = 0; T5 a5, b5; a5 = b5; if (calls != 2000000) return 58;
+  calls = 0; T6 a6, b6; a6 = b6; if (calls != 3) return 59;
+  a6 = mv(b6); if (calls != 6) return 60;
+  calls = 0; T7 a7, b7; a7 = mv(b7); if (calls != 50) return 61;
+  a7 = b7; if (calls != 550) return 62;
+  calls = 0; T8 a8, b8; a8 = b8; if (calls != 70) return 63;
+  int x = 1, y = 2; T9 a9(x), b9(y); calls = 0; a9 = b9;
+  if (calls != 109 || x != 2) return 64;
+  U u1, u2; u1.i = 1; u2.i = 7; u1 = u2; if (u1.i != 7) return 65;
+  if (!__is_assignable(T1&, const T1&) || !__is_assignable(T1&, T1&&)) return 66;
+  if (!__is_assignable(T2&, const T2&) || !__is_assignable(T2&, T2&&)) return 67;
+  if (!__is_assignable(T4&, const T4&)) return 68;
+  if (!__is_assignable(T5&, const T5&)) return 69;
+  if (!__is_assignable(T6&, const T6&) || !__is_assignable(T6&, T6&&)) return 70;
+  if (!__is_assignable(T7&, T7&&) || !__is_assignable(T8&, const T8&)) return 71;
+  calls = 0; H1 h1, h2; h2.v = 5; h1 = h2; if (calls != 1 || h1.v != 5) return 72;
+  if (__is_assignable(HC&, const HC&)) return 73;
+  if (__is_assignable(DA&, const DA&) || __is_assignable(DA&, DA&&)) return 74;
+  if (__is_assignable(EA&, const EA&)) return 75;
+  if (__is_assignable(DB&, DB&&)) return 76;
+  calls = 0; HT<int> t1, t2; t1 = t2; if (calls != 1) return 77;
+  t1 = mv(t2); if (calls != 11) return 78;
+  calls = 0; HArr r1, r2; r1 = r2; if (calls != 20000) return 79;
+  return 42;
+}

@@ -1,0 +1,55 @@
+// D3 (#1406, #1446) — [class.copy.assign]/7.4: a defaulted copy / move
+// assignment is deleted when overload resolution for a subobject's
+// assignment is AMBIGUOUS. A by-value `operator=(B)` is an identity
+// conversion for a `B` source ([over.best.ics]/6), so beside
+// `operator=(const B&)` it ties for a const lvalue and beside
+// `operator=(B&&)` for an rvalue ([over.ics.rank]/3.2.3 and /3.2.6
+// order two reference bindings only). cpplet used to call the
+// first-declared operator; g++ and clang reject each assignment below.
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+struct B {      // #1406: by-value first
+    int v = 0;
+    B() = default;
+    B(const B& o) : v(o.v) {}
+    B& operator=(B o) { v = o.v; return *this; }
+    B& operator=(const B& o) { v = o.v; return *this; }
+};
+struct D { B b; int w = 0; };
+struct B1 {     // #1446: by-reference first
+    int v = 0;
+    B1() = default;
+    B1(const B1& o) : v(o.v) {}
+    B1& operator=(const B1& o) { v = o.v; return *this; }
+    B1& operator=(B1 o) { v = o.v; return *this; }
+};
+struct D1 : B1 { int w = 0; };
+struct Dd { B b; Dd() = default; Dd& operator=(const Dd&) = default; };
+struct BM {     // by-value + move: only an rvalue is ambiguous
+    BM() = default;
+    BM(const BM&) = default;
+    BM(BM&&) = default;
+    BM& operator=(BM) { return *this; }
+    BM& operator=(BM&&) { return *this; }
+};
+struct DM { BM m; DM() = default; DM& operator=(DM&&) = default; };
+struct Nested { D d; };
+// #1446 item 2: a reference member
+struct BR { int v = 0; BR() = default; BR(const BR& o) : v(o.v) {}
+            BR& operator=(BR o) { v = o.v; return *this; } };
+struct DR { BR b; int& r; DR(int& x) : r(x) {} };
+int main() {
+    D a, c;
+    c = a;
+    D1 a1, c1;
+    c1 = a1;
+    Dd a2, c2;
+    c2 = a2;
+    DM a3, c3;
+    c3 = mv(a3);
+    Nested a4, c4;
+    c4 = a4;
+    int i = 1, j = 2;
+    DR x(i), y(j);
+    y = x;
+    return 42;
+}

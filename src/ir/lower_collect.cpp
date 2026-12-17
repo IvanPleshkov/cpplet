@@ -4829,6 +4829,29 @@ bool assign_param_is_self(const Variable& pv, const Class* cls) {
     return t && t->kind == TypeKind::Struct && t->class_def == cls;
 }
 
+// D3 (#1406, #1446) — the cv-qualification of the type a REFERENCE
+// source parameter of copy / move assignment operator `m` refers to,
+// the datum [over.ics.rank]/3.2.6 orders and [dcl.init.ref]/5 tests for
+// an rvalue (bit 1 = const, bit 2 = volatile), read off the declared
+// type node because IR types carry no cv. -1 = not readable. The
+// implicitly-declared operators take `const X&` and `X&&`
+// ([class.copy.assign]/2, /4).
+int assign_param_referent_cv(const Function& m) {
+    const Variable& pv = *m.params[1];
+    if (m.implicitly_declared) {
+        return pv.type && pv.type->ref_is_rvalue ? 0 : 1;
+    }
+    if (!pv.ast_back || pv.ast_back->children.empty()
+        || !pv.ast_back->children[0]) {
+        return -1;
+    }
+    const Node* t = pv.ast_back->children[0].get();
+    return (value_category::is_cv_qualified_type(t, KeywordId::Const, {})
+                ? 1 : 0)
+         | (value_category::is_cv_qualified_type(t, KeywordId::Volatile, {})
+                ? 2 : 0);
+}
+
 // [except.ctor]/3 (#764) — record that the statement just appended to
 // a constructor body completes the construction of the subobject at
 // flattened slot `slot`. `wrap_ctors_for_subobject_unwind` reads the
@@ -5542,20 +5565,94 @@ void Lowerer::synthesize_implicit_constructors() {
         // The candidate `find_own_assign` (below) would find, WITHOUT
         // its callable filter — the deleted operator is exactly what
         // that filter drops and exactly what this question is about.
-        auto best_assign_of = [&](Class* f, bool want_move) -> Function* {
+        //
+        // D3 (#1406, #1446) — that candidate is the one overload
+        // resolution SELECTS for the source the defaulted operator hands
+        // the subobject ([class.copy.assign]/7.4, /12): an xvalue `F`
+        // for the move kind, a `const F` lvalue for the copy kind (the
+        // implicit operator's `const X&`, /2). Viable: the by-value
+        // `F` always (an identity conversion, [over.best.ics]/6); an
+        // rvalue reference for the xvalue; a reference to `const` (not
+        // `volatile`, [dcl.init.ref]/5) for the xvalue, to `const` or
+        // `const volatile` for the const lvalue. Best: an rvalue
+        // reference over an lvalue one for the xvalue (/3.2.3), then the
+        // less cv-qualified referent (/3.2.6) — orderings that hold only
+        // between two REFERENCE bindings, so the by-value `F` beside any
+        // viable reference is AMBIGUOUS (`operator=(F)` + `operator=(
+        // const F&)`, `operator=(F)` + `operator=(F&&)` for an rvalue),
+        // which deletes the defaulted operator exactly as a deleted pick
+        // does; `*ambiguous` says so. Before this the first-declared
+        // operator of each reference form answered: the pair above was
+        // never deleted, `operator=(F&) = delete;` declared before
+        // `operator=(const F&)` deleted the enclosing class's copy, and
+        // `operator=(F&)` declared before `operator=(F)` was CALLED with
+        // a const source. One-sided: a parameter whose cv cannot be read,
+        // or no candidate viable for the modelled source (an implicit
+        // `X& operator=(X&)` hands its subobjects a non-const lvalue,
+        // /2), keeps the first-declared answer; `operator=` templates
+        // are not candidates here (#2905).
+        auto best_assign_of = [&](Class* f, bool want_move,
+                                  bool* ambiguous = nullptr) -> Function* {
+            if (ambiguous) *ambiguous = false;
             Function* copy_op = nullptr;
             Function* move_op = nullptr;
+            Function* by_value = nullptr;
+            Function* best_ref = nullptr;
+            int best_rank = 0;
+            int best_cv = 0;
+            bool ref_tie = false;
+            bool cv_known = true;
             for (Function* m : f->methods) {
                 if (!m || m->owning_class != f) continue;
                 if (m->is_constructor || m->is_destructor) continue;
                 if (m->name != "operator=") continue;
                 if (m->params.size() != 2 || !m->params[1]) continue;
                 if (!assign_param_is_self(*m->params[1], f)) continue;   // #1392 r2
-                if (callable_select::param_is_rvalue_ref(*m->params[1])) {
+                const bool rref =
+                    callable_select::param_is_rvalue_ref(*m->params[1]);
+                if (rref) {
                     if (!move_op) move_op = m;
                 } else {
                     if (!copy_op) copy_op = m;
                 }
+                TypePtr pt = m->params[1]->type;
+                if (pt && pt->kind == TypeKind::Struct) {
+                    by_value = m;
+                    continue;
+                }
+                const int cv = pt && pt->kind == TypeKind::Reference
+                    ? assign_param_referent_cv(*m) : -1;
+                if (cv < 0) {
+                    cv_known = false;
+                    continue;
+                }
+                int rank = 0;
+                if (want_move) {
+                    if (rref) rank = 2;
+                    else if (cv == 1) rank = 1;
+                    else continue;
+                } else {
+                    if (rref || !(cv & 1)) continue;
+                    rank = 1;
+                }
+                if (!best_ref || rank > best_rank
+                    || (rank == best_rank && cv != best_cv
+                        && (cv & best_cv) == cv)) {
+                    best_ref = m;
+                    best_rank = rank;
+                    best_cv = cv;
+                    ref_tie = false;
+                } else if (rank == best_rank
+                           && !((cv & best_cv) == best_cv
+                                && cv != best_cv)) {
+                    ref_tie = true;
+                }
+            }
+            if (cv_known && (best_ref || by_value)) {
+                if (best_ref && (by_value || ref_tie) && ambiguous) {
+                    *ambiguous = true;
+                }
+                return best_ref ? best_ref : by_value;
             }
             if (want_move && move_op) return move_op;
             return copy_op;
@@ -5584,6 +5681,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 Class* sub = ft->class_def;
                 Function* pick = nullptr;
                 bool sub_deleted = false;
+                bool sub_ambiguous = false;
                 if (kind == kCopyCtor || kind == kMoveCtor) {
                     TypePtr st = module_->types.struct_of(sub);
                     // Same probe convention `build_body`'s `probe_for`
@@ -5609,8 +5707,12 @@ void Lowerer::synthesize_implicit_constructors() {
                     // `best_assign_of` already models [over.match.oper]
                     // for the rvalue source: no move assignment ⇒ the
                     // COPY assignment operator is the candidate.
-                    pick = best_assign_of(sub, kind == kMoveAssign);
-                    if (pick) {
+                    bool ambiguous = false;
+                    pick = best_assign_of(sub, kind == kMoveAssign,
+                                          &ambiguous);
+                    if (ambiguous) {
+                        sub_ambiguous = true;
+                    } else if (pick) {
                         sub_deleted =
                             callable_select::is_deleted_function(pick);
                     } else {
@@ -5642,10 +5744,10 @@ void Lowerer::synthesize_implicit_constructors() {
                 // #2964 — or the selected one is inaccessible from here:
                 // `class M { M(M&&); … }` as a member deletes the
                 // implicit move, which overload resolution then ignores.
-                const bool sub_inaccessible = !sub_deleted
+                const bool sub_inaccessible = !sub_deleted && !sub_ambiguous
                     && selected_special_inaccessible(st_, c, sub, pick,
                                                      is_base);
-                if (!sub_deleted && !sub_inaccessible) {
+                if (!sub_deleted && !sub_inaccessible && !sub_ambiguous) {
                     continue;
                 }
                 std::string why;
@@ -5658,6 +5760,14 @@ void Lowerer::synthesize_implicit_constructors() {
                                c->fields[i].name.size());
                     why += "' of type '";
                     why.append(sub->name.data(), sub->name.size());
+                }
+                if (sub_ambiguous) {
+                    // D3 — /7.4: overload resolution "results in an
+                    // ambiguity".
+                    why += kind == kCopyAssign
+                        ? "' has an ambiguous copy assignment"
+                        : "' has an ambiguous move assignment";
+                    return why;
                 }
                 why += sub_inaccessible ? "' has an inaccessible "
                                         : "' has a deleted ";
