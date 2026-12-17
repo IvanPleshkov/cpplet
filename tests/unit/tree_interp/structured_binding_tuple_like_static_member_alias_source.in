@@ -1,0 +1,49 @@
+// #2788 — the source of a structured binding typed through a member
+// alias of a PLAIN class (`struct W { using R = M&; static R f(); }`:
+// `W::f()` is an lvalue of type M) has E = M, and a tuple-like M is
+// decomposed with `get` ([dcl.struct.bind]/4). 42 = all checks passed.
+#include <utility>
+
+struct M { int x, y; template <std::size_t I> int get() & { return 20 + (int)I; } };
+namespace std {
+template <> struct tuple_size<M> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, M> { using type = int; };
+}
+M gm{0, 0};
+std::pair<int, long> gp{5, 7L};
+struct W {
+    using R = M&;
+    static R f() { return gm; }
+    R g() { return gm; }
+    struct In { using P = std::pair<int, long>&; static P h() { return gp; } };
+};
+template <class T> struct TW { using R = T&; R ref() { return gm; } };
+
+int main() {
+    {
+        auto& [a, b] = W::f();              // E = M: get<0>, get<1>
+        if (a != 20 || b != 21) return 50;
+    }
+    {
+        W w;
+        auto& [a, b] = w.g();               // control: a non-static member
+        if (a != 20 || b != 21) return 51;
+    }
+    {
+        auto& [a, b] = W::In::h();          // a nested plain class's alias to a pair
+        a = 6;
+        if (gp.first != 6 || b != 7) return 52;
+    }
+    {
+        TW<M> t;
+        auto& [a, b] = t.ref();             // control: a class template's alias
+        if (a != 20 || b != 21) return 53;
+    }
+    {
+        using LR = M&;
+        LR q = gm;
+        auto& [a, b] = q;                   // control: a block-scope alias
+        if (a != 20 || b != 21) return 54;
+    }
+    return 42;
+}

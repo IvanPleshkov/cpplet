@@ -373,6 +373,23 @@ bool names_template_parameter(const Node& t, SymbolTable& st,
     return false;
 }
 
+// #2788 — is the class-member alias `ad` a member of a PLAIN class: no
+// enclosing class is a template, a partial / explicit specialisation
+// or an instance (`is_specialization`), and no template parameter is
+// in reach? Such an alias means one type wherever it is named
+// (`struct W { using R = M&; static R f(); };` — `W::f()` infers `R`),
+// unlike an instance's member alias (an iterator's `reference`), which
+// #2741 r3 keeps member-wise.
+bool alias_class_is_plain(const Declaration& ad) {
+    for (const Scope* s = ad.owning_scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::TemplateParams) return false;
+        if (s->kind != ScopeKind::Class) continue;
+        const Declaration* cls = s->owning_decl;
+        if (!cls || cls->is_template || cls->is_specialization) return false;
+    }
+    return true;
+}
+
 // #2741 — E's class as the trigger asks about it: the reference and cv
 // wrappers of the inferred type peeled, and an ALIAS that hides one of
 // them seen through (`using MR = M&; MR fr();` infers `MR`, and
@@ -407,8 +424,11 @@ const Node* peel_to_binding_class(const Node* t, SymbolTable& st,
         // unpeeled: the tuple-like rewrite cannot yet type
         // `get<i>(__sb)` over a source spelled through an instance's
         // member alias, and the member-wise route it keeps is right for
-        // every such std:: source (`pair`).
+        // every such std:: source (`pair`). #2788 — a member alias of
+        // a PLAIN class (`alias_class_is_plain`) is seen through: it is
+        // what a static member function's return type infers as.
         if (t->kind != NodeKind::NameRef) break;
+        bool class_member_alias = false;
         {
             const Declaration* ad = t->resolved_decl;
             if (!ad) {
@@ -423,14 +443,34 @@ const Node* peel_to_binding_class(const Node* t, SymbolTable& st,
                 ad = res.candidates[0];
             }
             if (!ad || ad->kind != DeclKind::Type || !ad->owning_scope
-                || ad->owning_scope->kind == ScopeKind::Class)
+                || (ad->owning_scope->kind == ScopeKind::Class
+                    && !alias_class_is_plain(*ad)))
                 break;
+            class_member_alias = ad->owning_scope->kind == ScopeKind::Class;
         }
         const Node* peeled = peel_type_alias_chain(t, st, scope, nullptr);
         if (!peeled || peeled == t
             || (peeled->kind != NodeKind::ReferenceType
                 && peeled->kind != NodeKind::QualifiedType))
             break;
+        // #2788 — a plain class's member alias is seen through only to
+        // a class that is not a template instance: `auto& __sb =
+        // W::h();` through `using P = std::pair<int, long>&;` deduces
+        // `__sb` through the alias, and `get<0>(__sb)` is then not
+        // typed (the namespace-alias spelling of that source, `GP
+        // hf();`, is the same open gap) — the member-wise route it
+        // keeps is right for `pair`.
+        if (class_member_alias) {
+            const Node* core = peeled;
+            while ((core->kind == NodeKind::ReferenceType
+                    || core->kind == NodeKind::QualifiedType)
+                   && core->children.size() == 1 && core->children[0])
+                core = core->children[0].get();
+            const Node* leaf = core->kind == NodeKind::QualifiedName
+                    && !core->children.empty() && core->children.back()
+                ? core->children.back().get() : core;
+            if (leaf->kind == NodeKind::TemplateId) break;
+        }
         t = peeled;
     }
     return t;
