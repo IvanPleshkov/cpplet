@@ -1,0 +1,52 @@
+// #3191 — [basic.start.dynamic]/1,3: an inline static data member is
+// defined by its in-class declaration and has PARTIALLY-ordered
+// initialisation, so it is initialised before every ordered or
+// partially-ordered variable defined after it — `L SM::s;` follows the
+// class, so `SM::t` is built first. Only the orders the standard fixes
+// are checked: an ordered variable defined BEFORE an inline one may be
+// initialised after it (clang initialises inline variables first, g++
+// in textual order; the numbers are g++'s).
+int seq = 0;
+struct L {
+    int at;
+    L() : at(++seq) {}
+    L(int) : at(++seq) {}
+};
+L g0;                                          // 1
+struct SM {
+    static L s;
+    static inline L t{};                       // 2
+    static inline L u;                         // 3 (#3190: no initializer)
+};
+L SM::s;                                       // 4
+namespace ns {
+L n0;                                          // 5
+struct C { static inline L m{1}; };            // 6
+L n1;                                          // 7
+}
+struct O {
+    static inline L a{};                       // 8
+    struct I { static inline L b{}; };         // 9
+    static inline L c{};                       // 10
+};
+struct P { static L p; };
+L P::p;                                        // 11
+struct Q { static inline L q = L(1); };        // 12
+L g1;                                          // 13
+inline int k = ++seq;                          // 14 (a namespace-scope inline)
+struct K { static inline int j = ++seq; };     // 15
+
+int main() {
+    // Partially-ordered before everything defined after it.
+    if (!(SM::t.at < SM::u.at && SM::u.at < SM::s.at)) return 50;
+    if (!(SM::t.at < ns::n0.at && SM::u.at < g1.at)) return 51;
+    if (!(ns::C::m.at < ns::n1.at && ns::C::m.at < O::a.at)) return 52;
+    if (!(O::a.at < O::I::b.at && O::I::b.at < O::c.at)) return 53;
+    if (!(O::c.at < P::p.at && O::c.at < Q::q.at)) return 54;
+    if (!(Q::q.at < g1.at && k < K::j)) return 55;
+    // Ordered variables in definition order.
+    if (!(g0.at < SM::s.at && SM::s.at < ns::n0.at && ns::n0.at < ns::n1.at
+          && ns::n1.at < P::p.at && P::p.at < g1.at)) return 56;
+    if (seq != 15) return 57;
+    return 42;
+}

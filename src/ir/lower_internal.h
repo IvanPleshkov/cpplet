@@ -1394,6 +1394,11 @@ private:
     void collect_globals_inner(const Node& n, Scope* parent_scope,
                                 bool is_thread_local = false,
                                 bool is_inline = false);
+    // #3191 — record, for each static data member declared in the body
+    // of a class definition `collect_globals_inner` walks past (nested
+    // classes included), where among `module_->globals` its in-class
+    // definition belongs (`in_class_static_pos_`).
+    void note_in_class_static_positions(const Node& class_decl);
     // [basic.start.dynamic]/2 — stamp `GlobalVar::ordered_dynamic_init`
     // once every initialiser is lowered (`lower_global_initializers`).
     void stamp_ordered_dynamic_init();
@@ -8216,6 +8221,16 @@ private:
     // associated `GlobalVar` and emit `IrKind::GlobalRef`. The
     // GlobalVar itself lives in `module_->globals`.
     std::unordered_map<const Declaration*, GlobalVar*> global_var_map_;
+    // #3191 — [basic.start.dynamic]/1,3: an in-class definition of a
+    // static data member (`static inline L t{};`) is DEFINED where the
+    // class body declares it, so it is initialised in that order with the
+    // namespace-scope definitions around it. Keyed by the member's
+    // in-class VarDecl: the `module_->globals` index the namespace walk
+    // had reached at the class (insert before it), then a walk sequence
+    // number (source order among members at the same index). Filled by
+    // `collect_globals`, consumed by `collect_static_data_members`.
+    std::unordered_map<const Node*, std::pair<std::size_t, std::size_t>>
+        in_class_static_pos_;
     // Declaring scope for lazily discovered constexpr member initializers.
     std::unordered_map<const GlobalVar*, Scope*> constexpr_member_scopes_;
     // #2940 — a static data member's initializer is in the scope of its

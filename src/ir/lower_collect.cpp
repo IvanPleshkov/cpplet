@@ -3475,6 +3475,9 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             }
             return;
         }
+        case NodeKind::ClassDecl:
+            note_in_class_static_positions(n);
+            return;
         case NodeKind::VarDecl: {
             if (n.children.size() < 2 || !n.children[1]) return;
             const Node& name_n = *n.children[1];
@@ -3697,7 +3700,44 @@ bool Lowerer::static_definition_on_use(const Scope* scope) {
     return false;
 }
 
+void Lowerer::note_in_class_static_positions(const Node& class_decl) {
+    for (const auto& body : class_decl.children) {
+        if (!body || body->kind != NodeKind::ClassBody) continue;
+        for (const auto& mem : body->children) {
+            if (!mem) continue;
+            if (mem->kind == NodeKind::ClassDecl) {
+                note_in_class_static_positions(*mem);
+                continue;
+            }
+            bool has_static = false;
+            const Node* vd = mem.get();
+            while (vd && vd->kind == NodeKind::DeclModifierList) {
+                for (const auto& kw : vd->children) {
+                    if (kw && kw->kind == NodeKind::TokenKw
+                        && kw->keyword_id == KeywordId::Static) {
+                        has_static = true;
+                    }
+                }
+                vd = wrapped_decl(*vd);
+            }
+            if (!has_static || !vd || vd->kind != NodeKind::VarDecl) continue;
+            in_class_static_pos_.emplace(
+                vd, std::make_pair(module_->globals.size(),
+                                   in_class_static_pos_.size()));
+        }
+    }
+}
+
 void Lowerer::collect_static_data_members(const Node& root) {
+    // #3191 — the in-class definitions `note_in_class_static_positions`
+    // placed: (globals index, walk sequence, storage), merged into
+    // `module_->globals` at their source positions after the walk.
+    struct Placed {
+        std::size_t pos;
+        std::size_t seq;
+        std::unique_ptr<GlobalVar> gv;
+    };
+    std::vector<Placed> placed;
     // Iterating `module_->classes` covers source-level classes and
     // template instances alike — `collect_classes` already walked the
     // InstanceRegistry trees. New globals are appended to
@@ -3810,10 +3850,41 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 gv->definition_on_use = definition_on_use;
                 global_var_map_[d] = gv.get();
                 static_member_access_scopes_[gv.get()] = cls_scope;
+                // #3191 — an in-class DEFINITION of a class the namespace
+                // walk passed is initialised at its own position, not
+                // after every namespace-scope definition (`struct SM {
+                // static L s; static inline L t{}; }; L SM::s;` builds
+                // `t` first). An instance's member (unordered, never
+                // walked) and an out-of-line definition keep their place.
+                if (def == vd) {
+                    if (auto it = in_class_static_pos_.find(vd);
+                        it != in_class_static_pos_.end()) {
+                        placed.push_back(Placed{it->second.first,
+                                                it->second.second,
+                                                std::move(gv)});
+                        continue;
+                    }
+                }
                 module_->globals.push_back(std::move(gv));
             }
         }
     }
+    if (placed.empty()) return;
+    std::stable_sort(placed.begin(), placed.end(),
+                     [](const Placed& a, const Placed& b) {
+                         return a.pos != b.pos ? a.pos < b.pos : a.seq < b.seq;
+                     });
+    std::vector<std::unique_ptr<GlobalVar>> merged;
+    merged.reserve(module_->globals.size() + placed.size());
+    std::size_t k = 0;
+    for (std::size_t i = 0; i < module_->globals.size(); ++i) {
+        while (k < placed.size() && placed[k].pos <= i) {
+            merged.push_back(std::move(placed[k++].gv));
+        }
+        merged.push_back(std::move(module_->globals[i]));
+    }
+    while (k < placed.size()) merged.push_back(std::move(placed[k++].gv));
+    module_->globals = std::move(merged);
 }
 
 // Ctor-running initializer for a class-typed object lowered outside
