@@ -4387,6 +4387,17 @@ private:
             for (const Value& a : args)
                 if (a.is_indeterminate())
                     indeterminate_use("an argument of `" + std::string(fn.name) + "`");
+        // #2419 — a replaceable form the program did not replace whose
+        // default behaviour calls another form the program DID replace.
+        if (!fn.body && !fn.owning_class && replaced_alloc_fns().any
+            && detail::callable_select::is_executor_served_allocation_fn(fn)) {
+            std::vector<Value> fargs;
+            if (const Function* to = forwarded_alloc_fn(fn, args, fargs)) {
+                pending_result_dst_ = result_dst;
+                enter_function(*to, fargs, most_derived, is_entry);
+                return;
+            }
+        }
         if (Value out; try_intrinsic(fn, args, out)) { reg_ = out; return; }
         if (!fn.body) {
             if (symbols_) {
@@ -6121,6 +6132,49 @@ private:
         if (!shared_->replaced_alloc)
             shared_->replaced_alloc = find_replaced_global_alloc_fns(*module_);
         return *shared_->replaced_alloc;
+    }
+    // #2419 — [new.delete.single], [new.delete.array]: the DEFAULT behaviour
+    // of a replaceable form calls another replaceable form —
+    //   `operator new(size[, al], nothrow)`      → `operator new(size[, al])`
+    //   `operator new[](size[, al], nothrow)`    → `operator new[](size[, al])`
+    //   `operator new[](size[, al])`             → `operator new(size[, al])`
+    //   `operator delete(p, size[, al])`         → `operator delete(p[, al])`
+    //   `operator delete(p[, al], nothrow)`      → `operator delete(p[, al])`
+    //   `operator delete[](p, size[, al])`       → `operator delete[](p[, al])`
+    //   `operator delete[](p[, al], nothrow)`    → `operator delete[](p[, al])`
+    //   `operator delete[](p[, al])`             → `operator delete(p[, al])`
+    // — so a call of the executor-served `fn` is a call of the first
+    // program's replacement down that chain, given `fargs` (the pointer or
+    // the size, and the alignment). Null: none on the chain, the executor
+    // serves `fn` itself. The nothrow allocation form's "returns a null
+    // pointer" when its callee throws is not modelled: the exception leaves.
+    const Function* forwarded_alloc_fn(const Function& fn, const std::vector<Value>& args,
+                                       std::vector<Value>& fargs) {
+        const AllocFnForm form = alloc_fn_form(fn);
+        if (form.other || args.empty()) return nullptr;
+        const ReplacedAllocFns& r = replaced_alloc_fns();
+        const bool is_new = fn.name.rfind("operator new", 0) == 0;
+        const bool array = fn.name.back() == ']';
+        const bool al = form.align;
+        // The alignment argument: after the size / the pointer, and after
+        // the size of a sized deallocation function.
+        const std::size_t al_idx = (!is_new && form.size) ? 2 : 1;
+        if (al && args.size() <= al_idx) return nullptr;
+        const Function* to = nullptr;
+        if (is_new) {
+            if (form.size) return nullptr;
+            if (form.nothrow) to = r.alloc[array][al];
+            if (!to && array) to = r.alloc[0][al];
+        } else {
+            if (form.size && form.nothrow) return nullptr;
+            if (form.size || form.nothrow) to = r.dealloc[array][al][0];
+            if (!to && array) to = r.dealloc[0][al][0];
+        }
+        if (!to) return nullptr;
+        fargs.clear();
+        fargs.push_back(args[0]);
+        if (al) fargs.push_back(args[al_idx]);
+        return to;
     }
     // Does class-member lookup of `want` from the element class of `t`
     // find a declaration ([expr.new]/12, [expr.delete]/9: then the global

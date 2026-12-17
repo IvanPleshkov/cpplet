@@ -2648,25 +2648,35 @@ struct ReplacedAllocFns {
     bool any = false;
     // The allocation function a new-expression of a type with
     // (`extended_align`) or without new-extended alignment selects in the
-    // global scope ([expr.new]/19), when the program replaced it.
+    // global scope ([expr.new]/19), resolved to the program's function that
+    // runs: its replacement, else — [new.delete.array]: the default
+    // `operator new[]` returns `operator new(size[, alignment])` — the
+    // replacement of the single-object form. Null: the executor allocates.
     const Function* select_alloc(bool array, bool extended_align) const {
-        return alloc[array][extended_align];
+        if (const Function* f = alloc[array][extended_align]) return f;
+        return array ? alloc[0][extended_align] : nullptr;
     }
     // The deallocation function a delete-expression selects in the global
-    // scope ([expr.delete]/10.2: the `std::align_val_t` forms for a type
-    // with new-extended alignment, the others otherwise — both are always
-    // declared), when the program replaced it: the unsized one, else
-    // (/10.5: unspecified which, for a complete type) the sized one when
-    // `size_known`. `sized`: the one selected takes the size.
+    // scope, resolved the same way. [expr.delete]/10.2: the
+    // `std::align_val_t` forms for a type with new-extended alignment, the
+    // others otherwise; /10.5: of those, the one with a `std::size_t`
+    // parameter when the type is complete (`size_known`: always for a single
+    // object; for an array, an array of a class with a non-trivial
+    // destructor — the one the array cookie records the count of), /10.6:
+    // otherwise the unsized one here, as g++ and clang choose. Then the
+    // defaults ([new.delete.single], [new.delete.array]): a sized form
+    // forwards to the unsized one, `operator delete[](void*[, alignment])`
+    // to `operator delete(void*[, alignment])`. `sized`: the function
+    // returned takes the size. Null: the executor releases the storage.
     const Function* select_dealloc(bool array, bool extended_align, bool size_known,
                                    bool* sized) const {
         *sized = false;
-        if (const Function* f = dealloc[array][extended_align][0]) return f;
         if (size_known && dealloc[array][extended_align][1]) {
             *sized = true;
             return dealloc[array][extended_align][1];
         }
-        return nullptr;
+        if (const Function* f = dealloc[array][extended_align][0]) return f;
+        return array ? dealloc[0][extended_align][0] : nullptr;
     }
 };
 ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m);

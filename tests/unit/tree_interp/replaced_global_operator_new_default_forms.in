@@ -1,0 +1,61 @@
+// #2419 — [new.delete.single], [new.delete.array]: the default behaviour of a
+// replaceable form the program does NOT replace calls another form, so a
+// program replacing only `operator new(std::size_t)` and
+// `operator delete(void*)` sees every allocation and deallocation:
+//   `operator new[]`            returns `operator new(size)`,
+//   the nothrow `operator new`  calls `operator new(size)`,
+//   `operator delete[]`         calls `operator delete(ptr)`,
+//   the sized forms             call the unsized ones,
+//   the nothrow `operator delete` calls `operator delete(ptr)` —
+// through new- and delete-expressions and through explicit calls alike, and
+// so std::allocator's `::operator new(n)` / sized `::operator delete(p, n)`
+// stay in balance.
+#include <new>
+#include <vector>
+alignas(16) static unsigned char arena[1 << 14];
+static std::size_t top = 0;
+static int nn = 0, nd = 0;
+void* operator new(std::size_t n) {
+    void* p = arena + top;
+    top += (n + 15) & ~std::size_t(15);
+    ++nn;
+    return p;
+}
+void operator delete(void* p) noexcept { if (p) ++nd; }
+struct S { int v; S(int x) : v(x) {} ~S() { v = -1; } };
+struct Y { int y = 3; };
+int main() {
+    const S* s = new const S(4);
+    if (s->v != 4) return 50;
+    delete s;
+    S* arr = new S[2]{S(1), S(2)};                  // operator new[] -> operator new
+    if (arr[1].v != 2) return 51;
+    delete[] arr;                                   // operator delete[] -> operator delete
+    int* ia = new int[3]{7, 8, 9};
+    if (ia[2] != 9) return 52;
+    delete[] ia;
+    if (nn != 3 || nd != 3) return 53;
+    int* i = new (std::nothrow) int(4);             // nothrow -> operator new
+    if (!i || *i != 4) return 54;
+    delete i;                                       // sized -> unsized
+    Y* y = new (std::nothrow) Y;
+    if (!y || y->y != 3) return 55;
+    delete y;
+    if (nn != 5 || nd != 5) return 56;
+    void* r = ::operator new(8, std::nothrow);
+    ::operator delete(r, std::nothrow);
+    void* q = ::operator new[](24);
+    ::operator delete[](q, 24);                     // sized [] -> [] -> operator delete
+    void* w = ::operator new[](8, std::nothrow);
+    ::operator delete[](w);
+    void* z = ::operator new(16);
+    ::operator delete(z, 16);
+    if (nn != 9 || nd != 9) return 57;
+    {
+        std::vector<int> v;
+        for (int k = 0; k < 10; ++k) v.push_back(k);
+        if (v[9] != 9) return 58;
+    }
+    if (nn == 9 || nn != nd) return 59;
+    return 42;
+}

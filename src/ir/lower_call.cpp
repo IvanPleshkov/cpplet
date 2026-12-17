@@ -204,9 +204,9 @@ Function* Lowerer::find_class_alloc_fn(Class* cls,
 // (non-placement) `operator new` is the one the normal deallocation lookup
 // of a delete-expression of the class finds ([expr.delete]/9-10): the
 // class's usual `operator delete` (unsized preferred, /10.4), else the
-// global one. Of the global ones the unsized `operator delete(void*)` is
-// taken: the executor serves the declared ones alike, and a program that
-// replaces only that one (the common replacement) sees its call.
+// global one: the program's replacement the sized form for the complete
+// type resolves to (/10.5 and the defaults' forwarding, `select_dealloc`),
+// else the unsized `operator delete(void*)` the executor serves.
 const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
                                               bool extended_align, bool* aligned) const {
     *sized = false;

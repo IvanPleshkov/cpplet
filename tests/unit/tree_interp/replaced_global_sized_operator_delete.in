@@ -1,0 +1,46 @@
+// #2419 — [expr.delete]/10.5: a delete-expression whose deallocation
+// function lookup reaches the global scope selects, for a complete type, the
+// form WITH a `std::size_t` parameter — for `delete[]` only when the elements
+// are of a class with a non-trivial destructor (the array cookie records how
+// many) — and the program's replacement of it is called with the size
+// ([expr.delete]/11: for an array, the elements plus the cookie). /10.6: an
+// array of trivially destructible elements gets the unsized form, as g++
+// (and clang with sized deallocation) choose. The cleanup of a new-expression
+// whose initialization throws selects the same way ([expr.new]/28).
+// [expr.delete]/10.4's "unsized first" is the CLASS-scope rule only.
+typedef decltype(sizeof 0) size_t;
+alignas(16) static unsigned char arena[1 << 12];
+static size_t top = 0;
+static int code = 0;
+void* operator new(size_t n) { void* p = arena + top; top += (n + 15) & ~size_t(15); return p; }
+void* operator new[](size_t n) { void* p = arena + top; top += (n + 15) & ~size_t(15); return p; }
+void operator delete(void*) noexcept { code = 1; }
+void operator delete[](void*) noexcept { code = 2; }
+void operator delete(void*, size_t n) noexcept { code = 1000 + (int)n; }
+void operator delete[](void*, size_t n) noexcept { code = 2000 + (int)n; }
+struct S { int a[3]; };
+struct N { int a[3]; ~N() {} };
+struct B { virtual ~B() {} int b = 1; };
+struct D : B { int d[5] = {}; };
+struct T { int t; explicit T(int x) : t(x) { if (x < 0) throw 5; } };
+int main() {
+    int* i = new int(3);
+    delete i;
+    if (code != 1000 + (int)sizeof(int)) return 50;
+    S* s = new S{};
+    delete s;
+    if (code != 1000 + (int)sizeof(S)) return 51;
+    int* ia = new int[4];
+    delete[] ia;
+    if (code != 2) return 52;
+    N* na = new N[2];
+    delete[] na;
+    if (code != 2000 + 2 * (int)sizeof(N) + (int)sizeof(size_t)) return 53;
+    B* b = new D;
+    delete b;   // the dynamic type's size ([expr.delete]/11)
+    if (code != 1000 + (int)sizeof(D)) return 54;
+    code = 0;
+    try { new T(-1); } catch (int) {}
+    if (code != 1000 + (int)sizeof(T)) return 55;
+    return 42;
+}
