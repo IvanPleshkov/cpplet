@@ -1,0 +1,5 @@
+<unknown>:13:21: error: cannot call non-const member function 'm' from a const member function
+<unknown>:14:21: error: cannot call non-const member function 'n' from a const member function
+<unknown>:19:31: error: cannot call non-const 'operator()' of const object 'f'
+<unknown>:20:31: error: cannot call non-const 'operator()' of const object 'g'
+<unknown>:21:32: error: cannot call non-const 'operator()' of const object 'h'

@@ -15472,6 +15472,11 @@ void resolve_member_call(SymbolTable& st,
 
 }  // namespace
 
+// #1483 — see overload.h.
+bool class_provably_has_no_conversion_function(const Declaration& cls, SymbolTable& st) {
+    return class_has_no_conversion_function(cls, 0, &st, st.instance_registry());
+}
+
 // refbind S5 (#2275) — see overload.h.
 NodePtr argument_binding_type(const Node& arg, IrOperandShape operand,
                               SymbolTable& st, const Scope* scope,

@@ -1,0 +1,22 @@
+// #1255 / #1483: a call whose implicit object argument is const and
+// whose candidates are all NON-const member functions is ill-formed
+// ([over.match.funcs]/4-5: a non-const member is not viable for a const
+// object). `m()` named bare in a const member function is `(*this).m()`
+// on a const object ([class.mfct.non.static]/2); `f()` on a `const F&`
+// calls `F::operator()` ([over.call.object]/1). g++ and clang reject
+// each call; the valid twins are const_receiver_call_valid.
+struct W {
+    int v = 42;
+    void m() {}
+    void n(int) {}
+    void n(long) {}
+    int f() const { m(); return v; }
+    int g() const { n(1); return v; }
+};
+struct F { int operator()() { return 42; } };
+struct G { int operator()(int x) { return x; } int operator()(long x) { return int(x); } };
+struct H : F {};
+int call(const F& f) { return f(); }
+int call2(const G g) { return g(1); }
+int call3(const H& h) { return h(); }
+int main() { W w; F f; G g; H h; return w.f() + w.g() + call(f) + call2(g) + call3(h); }

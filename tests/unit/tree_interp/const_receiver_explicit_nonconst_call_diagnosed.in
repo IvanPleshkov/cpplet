@@ -1,0 +1,20 @@
+// #1255: a non-const member function called on an explicitly named
+// const object — a const variable, a const reference, a pointer to
+// const, a non-mutable lambda's copy of `*this` — has no viable
+// candidate ([over.match.funcs]/4-5); g++ and clang reject all four.
+// The implicit-`this` form is const_receiver_nonconst_call_diagnosed.
+struct Box {
+    int v = 1;
+    int plus() { return ++v; }
+    int run() { return [*this] { return plus(); }(); }
+};
+int main() {
+    const Box b;
+    b.plus();
+    Box c;
+    const Box& r = c;
+    r.plus();
+    const Box* p = &c;
+    p->plus();
+    return c.run();
+}

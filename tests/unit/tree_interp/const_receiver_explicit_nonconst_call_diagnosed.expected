@@ -1,0 +1,4 @@
+<unknown>:9:41: error: no viable member function 'plus': the object is const (an lvalue) and no candidate's implicit object parameter binds it
+<unknown>:13:7: error: no viable member function 'plus': the object is const (an lvalue) and no candidate's implicit object parameter binds it
+<unknown>:16:7: error: no viable member function 'plus': the object is const (an lvalue) and no candidate's implicit object parameter binds it
+<unknown>:18:8: error: no viable member function 'plus': the object is const (an lvalue) and no candidate's implicit object parameter binds it

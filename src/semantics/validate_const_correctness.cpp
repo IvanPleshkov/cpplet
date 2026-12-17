@@ -192,6 +192,9 @@ struct Checker {
     // The DeclModifierList the node being walked sits in (its `constexpr`
     // / `extern`), or null.
     mutable const Node* modifiers_ = nullptr;
+    // How many LambdaExpr nodes enclose the node being walked: a lambda's
+    // ORIGINAL body is judged through its hoisted closure instead.
+    mutable int lambda_depth_ = 0;
 
     // Exactly one declaration for `name` as seen from `s`, or null.
     // Ambiguity and overload sets both mean "not pinned down".
@@ -509,6 +512,108 @@ struct Checker {
                                       + "' requires an initializer");
     }
 
+    // #1255 / #1483 — a plain non-static member function that is not
+    // const-qualified: not viable for a const implicit object argument
+    // ([over.match.funcs]/4-5). Templates, static members, const
+    // members, an explicit object parameter and anything that is not a
+    // written member function answer false.
+    static bool plain_nonconst_member_function(const Declaration* d) {
+        if (!d || d->kind != DeclKind::Function || d->is_template
+            || d->is_static_member || d->is_const_method || !d->owning_scope
+            || d->owning_scope->kind != ScopeKind::Class || !d->ast_node) {
+            return false;
+        }
+        const Node& fn = *d->ast_node;
+        if (fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) return false;
+        return !ast_helpers::has_explicit_object_parameter(fn);
+    }
+
+    // #1255 — the innermost function enclosing `s` is a `const` member
+    // function DEFINED in the class whose scope is `owner` (an
+    // out-of-line definition, a constructor, a destructor or an explicit
+    // object parameter answer false).
+    static bool enclosing_const_member_of(const Scope* owner, const Scope* s) {
+        for (const Scope* sc = s; sc; sc = sc->parent) {
+            if (sc->kind != ScopeKind::Function) continue;
+            const Node* fn = sc->ast_node;
+            if (!fn || fn->kind != NodeKind::FuncDef || fn->keyword_id != KeywordId::Const
+                || ast_helpers::has_explicit_object_parameter(*fn)) {
+                return false;
+            }
+            const Scope* cls = sc->parent;
+            while (cls && cls->kind == ScopeKind::TemplateParams) cls = cls->parent;
+            return cls == owner;
+        }
+        return false;
+    }
+
+    // #1255 / #1483 — a call whose implicit object argument is provably
+    // const and every candidate of which is a plain non-const member:
+    //   * `m(args)` named bare in a const member function is
+    //     `(*this).m(args)` ([class.mfct.non.static]/2) on a const
+    //     object, when ordinary lookup finds nothing but such members of
+    //     the class the const member function is defined in (ADL is not
+    //     performed once a class member is found, [basic.lookup.argdep]/3);
+    //   * `f(args)` on a variable whose written type is `const C` /
+    //     `const C&` calls `C::operator()` ([over.call.object]/1), when
+    //     `C` (own or inherited) declares only such `operator()`s and has
+    //     no conversion function — so no surrogate call function.
+    // A non-static member function that is not const-qualified is not
+    // viable ([over.match.funcs]/4-5), so the call is ill-formed. Not
+    // judged inside a template or a lambda's original body.
+    void check_const_receiver_call(const Node& call, Scope* s, bool in_const_method) const {
+        if (lambda_depth_ > 0 || scope_inside_template(s)) return;
+        const Node* callee = child_at(call, 0);
+        if (!callee || callee->kind != NodeKind::NameRef || callee->text.empty()) return;
+        LookupRequest req;
+        req.path.push_back(callee->text);
+        req.from_scope = s;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup_declared_before(st, req, callee->tu_order);
+        if (res.is_ambiguous || res.candidates.empty()) return;
+        if (res.candidates.size() == 1 && res.candidates[0]
+            && res.candidates[0]->kind == DeclKind::Variable) {
+            check_const_callable_object(*callee, *res.candidates[0], s);
+            return;
+        }
+        if (!in_const_method) return;
+        const Scope* owner = nullptr;
+        for (const Declaration* d : res.candidates) {
+            if (!plain_nonconst_member_function(d)) return;
+            if (owner && owner != d->owning_scope) return;
+            owner = d->owning_scope;
+        }
+        if (!owner || !enclosing_const_member_of(owner, s)) return;
+        if (diag.has_error_at(loc_of(*callee))) return;
+        diag.error(loc_of(*callee), "cannot call non-const member function '"
+                                        + std::string(callee->text)
+                                        + "' from a const member function");
+    }
+
+    void check_const_callable_object(const Node& callee, const Declaration& var,
+                                     Scope* s) const {
+        const Node* type = declared_type_of(var);
+        if (!type || !declared_const(type)) return;
+        const Declaration* cls = class_decl_for_type(*type, st, s, st.instance_registry());
+        if (!cls || cls->is_template) return;
+        const Scope* body = class_scope_of(*cls);
+        if (!body || !class_provably_has_no_conversion_function(*cls, st)) return;
+        std::vector<Declaration*> members;
+        class_own_member_set(body, "operator()", members);
+        bool ambiguous = false;
+        bool undecided = false;
+        if (members.empty()) {
+            collect_class_base_members(cls, "operator()", members, ambiguous, &undecided);
+        }
+        if (ambiguous || undecided || members.empty()) return;
+        for (const Declaration* d : members) {
+            if (!plain_nonconst_member_function(d)) return;
+        }
+        if (diag.has_error_at(loc_of(callee))) return;
+        diag.error(loc_of(callee), "cannot call non-const 'operator()' of const object '"
+                                       + std::string(callee.text) + "'");
+    }
+
     // ---- #518: mutation through a `const T&`-returning `operator*` -----
     //
     // The PRE segment has no types, so the whole chain below is name
@@ -665,6 +770,9 @@ struct Checker {
                     check_deduced_binding(n, s);
                 }
                 break;
+            case NodeKind::CallExpr:
+                if (!deduced_mutations_only) check_const_receiver_call(n, s, in_const_method);
+                break;
             default:
                 if (is_assignment(n)) {
                     check_mutation(n, s, in_const_method, "assign to");
@@ -677,6 +785,7 @@ struct Checker {
                 }
                 break;
         }
+        if (n.kind == NodeKind::LambdaExpr) ++lambda_depth_;
         for (auto& c : n.children) {
             if (!c) continue;
             const Node* saved = modifiers_;
@@ -684,6 +793,7 @@ struct Checker {
             walk(*c, s, inner_const);
             modifiers_ = saved;
         }
+        if (n.kind == NodeKind::LambdaExpr) --lambda_depth_;
     }
 };
 

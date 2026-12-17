@@ -1,0 +1,35 @@
+// #1255 / #1483 valid twins: each call below has a viable candidate for
+// its object — a const overload beside a non-const one, a static
+// member, a call in a non-const member function, a `mutable` lambda's
+// copy of `*this` in a non-const member, a const member function
+// calling a member of ANOTHER object, a const `operator()`, a non-const
+// object, a captureless
+// mutable lambda through a const reference (its conversion to a
+// function pointer is a surrogate call function). g++ and clang run it
+// to 42.
+struct W {
+    int v = 1;
+    int m() { return 10; }
+    int m() const { return 1; }
+    static int s() { return 2; }
+    int k() { return 3; }
+    int f() const { return m() + s(); }
+    int g() { return k(); }
+    int h() const { W other; return other.k(); }
+    int l() { return [*this]() mutable { return k(); }(); }
+};
+struct F { int operator()() { return 1; } int operator()() const { return 2; } };
+struct N { int operator()() { return 3; } };
+int callf(const F& f) { return f(); }
+int calln(N& n) { return n(); }
+int main() {
+    W w;
+    if (w.f() != 3 || w.g() != 3 || w.h() != 3 || w.l() != 3) return 50;
+    F f;
+    N n;
+    if (callf(f) != 2 || calln(n) != 3) return 51;
+    auto lam = []() mutable { return 5; };
+    const auto& cl = lam;
+    if (cl() != 5) return 52;
+    return 42;
+}

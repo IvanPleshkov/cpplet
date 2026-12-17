@@ -748,6 +748,13 @@ const char* implicit_conversion_access_error(const Node& argument, const Node& t
 // exceptions. False includes an unknown receiver.
 bool expression_object_provably_const(const Node& expr, SymbolTable& st, const Scope* scope);
 
+// #1483 — no conversion function ([class.conv.fct]) anywhere in `cls`
+// or its bases, so a call through an object of the class has no
+// surrogate call function ([over.call.object]/2). A closure (a
+// captureless one converts to a function pointer), a member template,
+// an unresolved base or a missing body answers false.
+bool class_provably_has_no_conversion_function(const Declaration& cls, SymbolTable& st);
+
 // Compare implicit copy/move assignments with an already-selected assignment
 // template through the ordinary candidate ranker. None means no proven
 // implicit winner (including unsupported class analysis).
