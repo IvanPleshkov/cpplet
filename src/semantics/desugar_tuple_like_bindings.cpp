@@ -338,6 +338,40 @@ bool has_tuple_size_spec(SymbolTable& st, const Scope* scope,
         && tuple_size_spec_names_value(st, scope, *primary, match, depth);
 }
 
+// #2727 — does the type `t` name a template parameter visible from
+// `scope` (one of an enclosing function or class template)? Asked of a
+// structured binding's E before it is decomposed: a DEPENDENT E is
+// decided per instance ([temp.res], [dcl.struct.bind]/1), never in the
+// template itself. The scope builder has not resolved the names yet,
+// so a NameRef is looked up; a later component of a qualified name
+// names a member, not something found from here.
+bool names_template_parameter(const Node& t, SymbolTable& st,
+                              const Scope* scope) {
+    if (t.kind == NodeKind::NameRef) {
+        if (t.is_dependent) return true;
+        if (const Declaration* d = t.resolved_decl)
+            return d->kind == DeclKind::TemplateParam;
+        LookupRequest req;
+        req.path = {t.text};
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.found_any() || res.is_ambiguous) return false;
+        for (const Declaration* d : res.candidates)
+            if (d && d->kind == DeclKind::TemplateParam) return true;
+        return false;
+    }
+    for (std::size_t i = 0; i < t.children.size(); ++i) {
+        const Node* c = t.children[i].get();
+        if (!c) continue;
+        if (t.kind == NodeKind::QualifiedName && i > 0
+            && c->kind == NodeKind::NameRef)
+            continue;
+        if (names_template_parameter(*c, st, scope)) return true;
+    }
+    return false;
+}
+
 // #2741 — E's class as the trigger asks about it: the reference and cv
 // wrappers of the inferred type peeled, and an ALIAS that hides one of
 // them seen through (`using MR = M&; MR fr();` infers `MR`, and
@@ -879,6 +913,14 @@ struct Walker {
             NodePtr inner = std::move(src_type->children[0]);
             src_type = std::move(inner);
         }
+        // #2727 — a dependent E (`n::P<T, int>`, `std::pair<T, int>`)
+        // may well match a partial `tuple_size` specialisation, but the
+        // rewrite in the TEMPLATE leaves `get<0>(__sb)` to a definition
+        // context where only ADL could find it, and the instance's
+        // binding lowered to `get<...>&`, a type. Leave it to the late
+        // pass, which decomposes each instance's binding once E is
+        // known — as it already did for a fully dependent `T&`.
+        if (names_template_parameter(*src_type, st, current)) return false;
         // The standard's tuple-like trigger: a matching specialisation
         // of `std::tuple_size<E>` exists — the ONE predicate the
         // member-wise typer asks too (#2678). Asked of the type as

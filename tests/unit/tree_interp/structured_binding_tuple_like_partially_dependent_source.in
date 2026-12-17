@@ -1,0 +1,62 @@
+// #2727 — in a template, a structured binding whose E is a PARTIALLY
+// dependent template-id (`n::P<T, int>`, `std::pair<T, int>`) is
+// decomposed per instance, once E is known ([dcl.struct.bind]/1,
+// [temp.res]); `get<i>` is found by ADL in the instance.
+// 42 = all checks passed.
+#include <utility>
+#include <tuple>
+
+namespace n {
+template <class A, class B> struct P { A a; B b; };
+template <std::size_t I, class A, class B> auto& get(P<A, B>& p) {
+    if constexpr (I == 0) return p.a; else return p.b;
+}
+}
+namespace std {
+template <class A, class B> struct tuple_size<n::P<A, B>> { static constexpr size_t value = 2; };
+template <class A, class B> struct tuple_element<0, n::P<A, B>> { using type = A; };
+template <class A, class B> struct tuple_element<1, n::P<A, B>> { using type = B; };
+}
+
+template <class T> int by_ref(n::P<T, int>& p) {
+    auto& [x, y] = p;
+    y = 5;                                    // a reference to p.b
+    return (int)x + y;
+}
+template <class T> int both(n::P<T, T>& p) { auto& [x, y] = p; return (int)(x + y); }
+template <class T> int fully(T& p) { auto& [x, y] = p; return (int)x + (int)y; }
+template <class T> int pair_copy(std::pair<T, int> p) { auto [a, b] = p; return (int)a + b; }
+template <class T> int pair_tt(std::pair<T, T> p) { auto [a, b] = p; return (int)(a + b); }
+template <class T> int tuple_copy(std::tuple<T, int> p) { auto [a, b] = p; return (int)a + b; }
+template <class T> int local(T x) {
+    std::pair<T, int> p{x, 2};
+    auto& [a, b] = p;
+    a += 1;
+    return (int)p.first + b;
+}
+template <class T> int in_lambda(T x) {
+    return [&] { std::pair<T, int> p{x, 3}; auto [a, b] = p; return (int)a + b; }();
+}
+template <class T> struct Box {
+    std::pair<T, int> p;
+    int sum() { auto& [a, b] = p; return (int)a + b; }
+};
+int concrete(n::P<long, int>& p) { auto& [x, y] = p; return (int)x + y; }   // control
+
+int main() {
+    n::P<long, int> p{40L, 2};
+    if (by_ref(p) != 45 || p.b != 5) return 50;
+    n::P<long, long> q{40L, 2L};
+    if (both(q) != 42) return 51;
+    n::P<long, int> r{40L, 2};
+    if (fully(r) != 42) return 52;
+    if (pair_copy(std::pair<long, int>{40L, 2}) != 42) return 53;
+    if (pair_tt(std::pair<short, short>{40, 2}) != 42) return 54;
+    if (tuple_copy(std::tuple<long, int>{40L, 2}) != 42) return 55;
+    if (local(39L) != 42) return 56;
+    if (in_lambda(39L) != 42) return 57;
+    Box<long> b{{40L, 2}};
+    if (b.sum() != 42) return 58;
+    if (concrete(r) != 42) return 59;
+    return 42;
+}
