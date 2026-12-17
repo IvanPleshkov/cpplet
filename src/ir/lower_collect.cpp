@@ -5318,6 +5318,22 @@ bool class_holds_vptr(const Class* c, int depth) {
     return false;
 }
 
+namespace {
+// One viable subobject `operator=` for `best_assign_of` in
+// `synthesize_implicit_constructors` (#1406 #1446). At namespace scope,
+// not local to that lambda: cpplet compiling itself leaves the members
+// of a class local to a lambda untyped inside `std::vector<Cand>`'s
+// instance (`reverse_iterator<const Cand*>`, CPPLET_UNTYPED_STRICT) —
+// the d16 gate-e lower/execute rungs and the untyped ratchet.
+struct AssignCand {
+    Function* fn;
+    bool by_value;
+    int rank;      // 2 = `F&&` for the xvalue, 1 = an lvalue ref
+    int src_cv;
+    int obj_cv;
+};
+}  // namespace
+
 void Lowerer::synthesize_implicit_constructors() {
     std::unordered_set<Class*> done;
     std::unordered_set<Class*> visiting;
@@ -5686,13 +5702,7 @@ void Lowerer::synthesize_implicit_constructors() {
         auto best_assign_of = [&](Class* f, bool want_move,
                                   bool* ambiguous = nullptr) -> Function* {
             if (ambiguous) *ambiguous = false;
-            struct Cand {
-                Function* fn;
-                bool by_value;
-                int rank;      // 2 = `F&&` for the xvalue, 1 = an lvalue ref
-                int src_cv;
-                int obj_cv;
-            };
+            using Cand = AssignCand;
             std::vector<Cand> viable;
             Function* copy_op = nullptr;
             Function* move_op = nullptr;
