@@ -712,7 +712,14 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
         // Re-point the existing binding Declaration at the new
         // VarDecl so the lowerer's `lower_var_decl` (which keys
         // `var_map_` by `d->ast_node == &n`) finds it.
+        // #2705 — the binding is still declared where the structured
+        // binding declaration is ([basic.scope.pdecl]): the synthesized
+        // VarDecl carries no `tu_order`, so without the stamp lookup.cpp
+        // `declared_in_block_after` saw it as declared before every use
+        // in the block, and `int r = a;` ahead of `auto [a, b] = …;`
+        // bound the binding instead of an outer `a`.
         if (Declaration* d = find_binding_decl(parent_scope, bname, sbd)) {
+            if (!d->first_decl_order) d->first_decl_order = sbd.tu_order;
             d->ast_node = bvd_ptr;
             d->synthesized_type.reset();
         }

@@ -1,0 +1,50 @@
+// #2705 — a tuple-like structured binding is declared where its
+// declaration is ([basic.scope.pdecl]): a use of the same name EARLIER
+// in the block names the outer entity, as it does for an aggregate
+// source. 42 = all checks passed.
+#include <tuple>
+
+namespace std {
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+}
+struct Q { long x; int y; template <std::size_t I> auto get() const { if constexpr (I == 0) return x; else return y; } };
+namespace std {
+template <> struct tuple_size<Q> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, Q> { using type = decltype(Q{}.get<I>()); };
+}
+struct P { long x; int y; };
+
+int a = 40;
+long c = 30;
+
+int from_tuple() {
+    int r = a;                                   // the global
+    auto [a, b] = std::tuple<long, int>{7, 2};
+    return r + b == 42 && a == 7 ? 0 : 1;
+}
+
+int from_user_class() {
+    int u = 11;
+    {
+        int r = u;                               // the outer local
+        long s = c;                              // the global
+        auto [u, c] = Q{5, 3};
+        if (r != 11 || s != 30) return 1;
+        if (u != 5 || c != 3) return 2;          // later uses: the bindings
+    }
+    return u == 11 ? 0 : 3;
+}
+
+int from_aggregate() {                          // control: already right
+    int r = a;
+    auto [a, b] = P{7, 2};
+    return r + b == 42 && a == 7 ? 0 : 1;
+}
+
+int main() {
+    if (from_tuple() != 0) return 50;
+    if (int e = from_user_class(); e != 0) return 50 + e;
+    if (from_aggregate() != 0) return 54;
+    return 42;
+}
