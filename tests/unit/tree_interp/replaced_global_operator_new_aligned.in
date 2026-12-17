@@ -1,0 +1,23 @@
+// #2419 — the program's replacements of the ALIGNED global allocation
+// functions are what a new- / delete-expression of a type with new-extended
+// alignment calls ([expr.new]/19, [expr.delete]/10.2), with the type's
+// alignment; a type without extended alignment keeps the executor's plain
+// (unreplaced) forms.
+#include <new>
+#include <cstddef>
+struct alignas(64) Arena { unsigned char b[1024]; };
+Arena arena; std::size_t used = 0; int an = 0, ad = 0, aan = 0, aad = 0; std::size_t lastal = 0;
+void* operator new(std::size_t n, std::align_val_t a) { ++an; lastal = std::size_t(a); void* p = arena.b + used; used += (n + 63) & ~std::size_t(63); return p; }
+void operator delete(void*, std::align_val_t a) noexcept { ++ad; lastal = std::size_t(a); }
+void* operator new[](std::size_t n, std::align_val_t a) { ++aan; void* p = arena.b + used; used += (n + 63) & ~std::size_t(63); return p; }
+void operator delete[](void*, std::align_val_t) noexcept { ++aad; }
+struct alignas(32) T { int v = 5; ~T() {} };
+struct U { int u = 1; };
+int main() {
+  T* t = new T; if (an != 1 || lastal != 32 || t->v != 5) return 50;
+  delete t; if (ad != 1) return 51;
+  T* ta = new T[2]; if (aan != 1 || ta[1].v != 5) return 52;
+  delete[] ta; if (aad != 1) return 53;
+  U* u = new U; if (an != 1) return 54; delete u; if (ad != 1) return 55;
+  return 42;
+}

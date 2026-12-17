@@ -1,0 +1,86 @@
+// #2419 — a program's replacement of the global allocation functions
+// ([replacement.functions], [new.delete.single], [new.delete.array]) is what
+// a new-expression calls when its lookup reaches the global scope
+// ([expr.new]/12: T no class, or a class declaring no `operator new`), and
+// the delete-expression hands the storage to the replaced deallocation
+// function. The array form asks for the elements plus the array cookie
+// (Itanium §2.7: one `size_t` for an element with a non-trivial destructor)
+// and gets the same pointer back. A class's own `operator new` still wins.
+#include <cstddef>
+#include <new>
+
+struct alignas(16) Arena { unsigned char b[4096]; };   // (#2386: not `alignas`
+Arena arena;                                            // on the variable)
+std::size_t used = 0;
+void* take(std::size_t n) {
+    void* p = arena.b + used;
+    used += (n + 15) & ~std::size_t(15);
+    return p;
+}
+int news = 0, arr_news = 0, deletes = 0, arr_deletes = 0;
+std::size_t last_n = 0;
+void* last_del = nullptr;
+
+void* operator new(std::size_t n) { ++news; last_n = n; return take(n ? n : 1); }
+void* operator new[](std::size_t n) { ++arr_news; last_n = n; return take(n ? n : 1); }
+// (the deallocation functions are defined below `main`)
+
+int dtors = 0;
+struct D { int x = 1; ~D() { ++dtors; } };
+struct S { int v; S(int a) : v(a) {} };
+struct B { virtual ~B() {} int b = 1; };
+struct Dd : B { long long e[3] = {}; };
+struct Thr { int v; Thr(int x) : v(x) { if (x < 0) throw 5; } };
+struct Own {
+    int v = 9;
+    static void* operator new(std::size_t n) { return take(n); }
+    static void operator delete(void*) {}
+};
+
+int main() {
+    int* p = new int(3);
+    if (news != 1 || last_n != sizeof(int) || *p != 3) return 50;
+    delete p;
+    if (deletes != 1 || last_del != p) return 51;
+    D* d = new D[2];
+    if (arr_news != 1 || last_n != 2 * sizeof(D) + sizeof(std::size_t)) return 52;
+    if (d[1].x != 1) return 53;
+    unsigned char* base = reinterpret_cast<unsigned char*>(d) - sizeof(std::size_t);
+    delete[] d;
+    if (arr_deletes != 1 || last_del != base || dtors != 2) return 54;
+    S* s = new S(5);
+    if (news != 2 || last_n != sizeof(S) || s->v != 5) return 55;
+    delete s;
+    if (deletes != 2 || last_del != s) return 56;
+    Own* o = new Own;
+    if (news != 2 || o->v != 9) return 57;
+    delete o;
+    if (deletes != 2) return 58;
+    int* a = new int[3]{1, 2, 3};
+    if (arr_news != 2 || last_n != 3 * sizeof(int) || a[2] != 3) return 59;
+    delete[] a;
+    if (arr_deletes != 2 || last_del != a) return 60;
+    int* z = new int();
+    if (news != 3 || *z != 0) return 61;
+    double* q = new double{2.5};
+    if (news != 4 || *q != 2.5) return 62;
+    int* u = new int;
+    if (news != 5) return 63;
+    *u = 4;
+    delete z; delete q; delete u;
+    if (deletes != 5) return 64;
+    void* r = ::operator new(8);
+    if (news != 6) return 65;
+    ::operator delete(r);
+    if (deletes != 6) return 66;
+    B* b = new Dd;   // through a virtual destructor: the dynamic object's storage
+    if (news != 7 || last_n != sizeof(Dd)) return 67;
+    delete b;
+    if (deletes != 7 || last_del != b) return 68;
+    try { new Thr(-1); return 69; } catch (int) {}   // the matching deallocation
+    if (news != 8 || deletes != 8) return 70;
+    return 42;
+}
+
+void operator delete(void* p) noexcept { ++deletes; last_del = p; }
+void operator delete[](void* p) noexcept { ++arr_deletes; last_del = p; }

@@ -2631,6 +2631,46 @@ const Function* find_usual_class_dealloc_fn(const Class* cls, std::string_view w
 const Function* find_usual_class_alloc_fn(const Class* cls, std::string_view want,
                                           bool extended_align, bool* aligned);
 
+// #2419 — the replaceable global allocation / deallocation functions the
+// PROGRAM defines ([replacement.functions], [new.delete.single],
+// [new.delete.array]): one slot per usual form, null where the program does
+// not replace it — the implicit declaration is then served by the executor
+// (`callable_select::is_executor_served_allocation_fn`). A new- /
+// delete-expression whose lookup reaches the global scope ([expr.new]/12,
+// [expr.delete]/9) calls the slot's function when it is set.
+struct ReplacedAllocFns {
+    // [array][aligned]: `operator new(std::size_t[, std::align_val_t])`.
+    const Function* alloc[2][2] = {{nullptr, nullptr}, {nullptr, nullptr}};
+    // [array][aligned][sized]:
+    // `operator delete(void*[, std::size_t][, std::align_val_t])`.
+    const Function* dealloc[2][2][2] = {{{nullptr, nullptr}, {nullptr, nullptr}},
+                                        {{nullptr, nullptr}, {nullptr, nullptr}}};
+    bool any = false;
+    // The allocation function a new-expression of a type with
+    // (`extended_align`) or without new-extended alignment selects in the
+    // global scope ([expr.new]/19), when the program replaced it.
+    const Function* select_alloc(bool array, bool extended_align) const {
+        return alloc[array][extended_align];
+    }
+    // The deallocation function a delete-expression selects in the global
+    // scope ([expr.delete]/10.2: the `std::align_val_t` forms for a type
+    // with new-extended alignment, the others otherwise — both are always
+    // declared), when the program replaced it: the unsized one, else
+    // (/10.5: unspecified which, for a complete type) the sized one when
+    // `size_known`. `sized`: the one selected takes the size.
+    const Function* select_dealloc(bool array, bool extended_align, bool size_known,
+                                   bool* sized) const {
+        *sized = false;
+        if (const Function* f = dealloc[array][extended_align][0]) return f;
+        if (size_known && dealloc[array][extended_align][1]) {
+            *sized = true;
+            return dealloc[array][extended_align][1];
+        }
+        return nullptr;
+    }
+};
+ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m);
+
 // =============================================================================
 // Backend interface
 // =============================================================================

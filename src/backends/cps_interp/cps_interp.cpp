@@ -614,6 +614,9 @@ struct Shared {
     // codec (guest_memory.h). Created on first use from the module's
     // target (`Machine::mem`).
     std::unique_ptr<GuestMemory> memory;
+    // #2419 — the global allocation / deallocation functions the program
+    // replaces (`Machine::replaced_alloc_fns`), found once.
+    std::optional<ReplacedAllocFns> replaced_alloc;
     // #2300 T7c-2c review r1 F2 — a coroutine frame in bytes, by address:
     // its frame class (a `coroutine_handle` holds it as a `void*`). Filed
     // by the ramp's `__cpplet_set_current_frame(__frame)`.
@@ -6112,15 +6115,36 @@ private:
         return static_cast<std::uint64_t>(type_byte_align(module_->target, t))
                > tinfo().default_new_align;
     }
+    // #2419 — the replaceable global (de)allocation functions the program
+    // defines, found once per run.
+    const ReplacedAllocFns& replaced_alloc_fns() {
+        if (!shared_->replaced_alloc)
+            shared_->replaced_alloc = find_replaced_global_alloc_fns(*module_);
+        return *shared_->replaced_alloc;
+    }
+    // Does class-member lookup of `want` from the element class of `t`
+    // find a declaration ([expr.new]/12, [expr.delete]/9: then the global
+    // scope is not searched)?
+    static bool class_declares(TypePtr t, std::string_view want) {
+        std::vector<const Function*> fs;
+        class_alloc_overloads(array_elem_class(t), want, fs);
+        return !fs.empty();
+    }
     // The usual `operator new[]` of a non-placement `new T[n]` (null: the
-    // class declares none — the global one allocates): `(std::size_t)`, or
-    // for an over-aligned element type `(std::size_t, std::align_val_t)`
-    // when the class declares it ([expr.new]/19). `aligned`: it takes the
-    // alignment.
-    const Function* class_array_new_fn(TypePtr t, bool* aligned = nullptr) const {
+    // executor's own allocation): the class's `(std::size_t)`, or for an
+    // over-aligned element type `(std::size_t, std::align_val_t)` when the
+    // class declares it ([expr.new]/19); a class declaring none reaches the
+    // global scope, where the program's replacement is called (#2419).
+    // `aligned`: it takes the alignment.
+    const Function* class_array_new_fn(TypePtr t, bool* aligned = nullptr) {
         bool al = false;
+        const bool ext = new_extended_align(t);
         const Function* f = find_usual_class_alloc_fn(array_elem_class(t), "operator new[]",
-                                                      new_extended_align(t), &al);
+                                                      ext, &al);
+        if (!f && !class_declares(t, "operator new[]")) {
+            f = replaced_alloc_fns().select_alloc(true, ext);
+            al = f && ext;
+        }
         if (aligned) *aligned = al;
         return f;
     }
@@ -6129,10 +6153,26 @@ private:
     // over-aligned element type, then of class-scope ones the one without a
     // `std::size_t` parameter; the sized one when it is the only one).
     // `sized` / `aligned`: the one selected takes the size / the alignment.
+    // CLASS scope only: the array cookie reads it (Itanium §2.7).
     const Function* class_array_dealloc_fn(TypePtr t, bool* sized = nullptr,
                                            bool* aligned = nullptr) {
         return find_usual_class_dealloc_fn(array_elem_class(t), "operator delete[]", sized,
                                            new_extended_align(t), aligned);
+    }
+    // #2419 — the same, reaching the global scope when the class declares
+    // no `operator delete[]`: the program's replacement, given the size
+    // only when the array cookie records it.
+    const Function* array_dealloc_fn(TypePtr t, bool* sized = nullptr,
+                                     bool* aligned = nullptr) {
+        if (const Function* f = class_array_dealloc_fn(t, sized, aligned)) return f;
+        if (class_declares(t, "operator delete[]")) return nullptr;
+        const bool ext = new_extended_align(t);
+        bool sz = false;
+        const Function* f = replaced_alloc_fns().select_dealloc(
+            true, ext, array_cookie_of(t).size != 0, &sz);
+        if (sized) *sized = f && sz;
+        if (aligned) *aligned = f && ext;
+        return f;
     }
     // The `std::align_val_t` argument of an aligned allocation /
     // deallocation function `fn` (its parameter `i`): the type's alignment.
@@ -6152,7 +6192,7 @@ private:
     // `operator new[]` returned.
     void deallocate_class_array(GuestAddr base, TypePtr t, std::uint64_t count) {
         bool sized = false, aligned = false;
-        if (const Function* ad = class_array_dealloc_fn(t, &sized, &aligned)) {
+        if (const Function* ad = array_dealloc_fn(t, &sized, &aligned)) {
             const ::target::CXXABI::ArrayCookie ck = array_cookie_of(t);
             std::vector<Value> args;
             args.push_back(gptr_val(ad->params[0] ? ad->params[0]->type : nullptr, base));
@@ -7932,10 +7972,11 @@ private:
                                 pe = struct_type_of(const_cast<Class*>(r.complete));
                             }
                         }
-                        if (c.flag && pe
-                            && (pe->kind == TypeKind::Struct || pe->kind == TypeKind::Array)
-                            && byte_repr(pe)
-                            && (class_array_new_fn(pe) || class_array_dealloc_fn(pe))) {
+                        // #2419 — or of any element type whose storage a
+                        // program's replacement of the global `operator new[]`
+                        // / `operator delete[]` provides / takes back.
+                        if (c.flag && pe && byte_repr(pe)
+                            && (class_array_new_fn(pe) || array_dealloc_fn(pe))) {
                             // #2512 — `delete[]` of an array of a class with
                             // its own `operator new[]` / `operator delete[]`
                             // ([expr.delete]/9: looked up in the class first):
@@ -8009,6 +8050,15 @@ private:
                             if (!dealloc && c.node && c.node->callee
                                 && c.node->callee->owning_class)
                                 dealloc = c.node->callee;
+                            // #2419 — no class-scope `operator delete`: the
+                            // global one, the program's replacement when it
+                            // has one ([expr.delete]/9).
+                            if (!dealloc && !c.flag && !class_declares(pe, "operator delete")) {
+                                dealloc = const_cast<Function*>(
+                                    replaced_alloc_fns().select_dealloc(
+                                        false, new_extended_align(pe), true, &sized));
+                                aligned = dealloc && new_extended_align(pe);
+                            }
                             if (dealloc && dealloc->body) {
                                 // #2512 — a usual one took the branch above.
                                 if (c.flag)
@@ -8039,6 +8089,30 @@ private:
                             // has no object to delete (Q9 a: refused where it
                             // would have been created).
                             refuse_no_layout(pe->class_def);
+                        } else if (!c.flag && pe && byte_repr(pe)) {
+                            // #2419 — a scalar object (no destructor): the
+                            // global `operator delete` takes the storage, the
+                            // program's replacement when it has one.
+                            bool sized = false;
+                            const bool ext = new_extended_align(pe);
+                            if (const Function* rd = replaced_alloc_fns().select_dealloc(
+                                    false, ext, true, &sized)) {
+                                std::vector<Value> args;
+                                args.push_back(gptr_val(rd->params[0] ? rd->params[0]->type
+                                                                      : pt, g));
+                                if (sized)
+                                    args.push_back(make_int_value(
+                                        tinfo(),
+                                        rd->params[1] && rd->params[1]->type
+                                            ? rd->params[1]->type : size_type(),
+                                        Wide::from_u64(static_cast<std::uint64_t>(
+                                            type_byte_size(module_->target, pe)))));
+                                if (ext) args.push_back(align_arg(*rd, args.size(), pe));
+                                Machine sub(*this, Nested{});
+                                sub.run_entry(*rd, std::move(args));
+                                reg_ = voidv;
+                                break;
+                            }
                         }
                         mem::Block* b = gmem().block_for(g);
                         if (!b) {

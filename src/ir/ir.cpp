@@ -479,4 +479,37 @@ const Function* find_usual_class_alloc_fn(const Class* cls, std::string_view wan
     return plain;
 }
 
+ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m) {
+    ReplacedAllocFns r;
+    for (const auto& up : m.functions) {
+        const Function* f = up.get();
+        if (!f || f->owning_class || f->params.empty()) continue;
+        const std::string_view nm = f->name;
+        const bool is_new = nm == "operator new" || nm == "operator new[]";
+        const bool is_delete = nm == "operator delete" || nm == "operator delete[]";
+        if (!is_new && !is_delete) continue;
+        // A DEFINITION of the program's: a body, or one still queued (a
+        // definition below its first use).
+        if (!f->body && !f->has_pending_definition
+            && !(f->ast_back && f->ast_back->kind == NodeKind::FuncDef))
+            continue;
+        const AllocFnForm form = alloc_fn_form(*f);
+        if (form.nothrow || form.other) continue;   // not a usual one
+        const std::size_t want_params =
+            1u + (form.size ? 1u : 0u) + (form.align ? 1u : 0u);
+        if (f->params.size() != want_params) continue;
+        const bool array = nm.back() == ']';
+        if (is_new) {
+            if (form.size) continue;   // `(std::size_t, std::size_t)`: not usual
+            const Function*& slot = r.alloc[array][form.align];
+            if (!slot) slot = f;
+        } else {
+            const Function*& slot = r.dealloc[array][form.align][form.size];
+            if (!slot) slot = f;
+        }
+        r.any = true;
+    }
+    return r;
+}
+
 }  // namespace ir

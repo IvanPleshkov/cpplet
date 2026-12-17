@@ -216,6 +216,15 @@ const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
         return f;
     *sized = false;
     if (aligned) *aligned = false;
+    // #2419 — the program's replacement, also one defined below this use
+    // (its body not lowered yet).
+    bool rsized = false;
+    if (const Function* f = ir::find_replaced_global_alloc_fns(*module_).select_dealloc(
+            false, extended_align, true, &rsized)) {
+        *sized = rsized;
+        if (aligned) *aligned = extended_align;
+        return f;
+    }
     const Function* found = nullptr;
     for (const auto& f : module_->functions) {
         if (!f || f->owning_class || f->name != "operator delete" || f->params.size() != 1
@@ -244,11 +253,17 @@ const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
 IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     if (!out || out->kind != IrKind::New) return out;
     const std::int64_t mode = out->int_value;
-    if (mode != 0 && mode != 3 && mode != 5) return out;
     TypePtr ptr_t = out->type;
     if (!ptr_t || ptr_t->kind != TypeKind::Pointer) return out;
     TypePtr pointee = ptr_t->pointee;
-    if (!pointee || pointee->kind != TypeKind::Struct) return out;
+    if (!pointee) return out;
+    const bool is_class = pointee->kind == TypeKind::Struct && pointee->class_def;
+    // #2419 — a scalar (non-class, non-array) `new T` / `new T(init)`:
+    // mode 0 without children, mode 2 with the initializer.
+    const bool is_scalar = !is_class && pointee->kind != TypeKind::Array
+        && pointee->kind != TypeKind::Void && pointee->kind != TypeKind::Function
+        && ((mode == 0 && out->children.empty()) || (mode == 2 && out->children.size() == 1));
+    if (is_class ? (mode != 0 && mode != 3 && mode != 5) : !is_scalar) return out;
     // #2978 — [expr.new]/19: the usual one, and for a type with
     // new-extended alignment ([basic.align]/3) the `(std::size_t,
     // std::align_val_t)` form when the class declares it, given the type's
@@ -257,9 +272,24 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     const bool extended_align =
         static_cast<std::uint64_t>(type_align) > module_->target.info.default_new_align;
     bool opnew_aligned = false;
-    Function* opnew = const_cast<Function*>(ir::find_usual_class_alloc_fn(
-        pointee->class_def, "operator new", extended_align, &opnew_aligned));
-    if (!opnew) opnew = find_class_alloc_fn(pointee->class_def, "operator new");
+    Function* opnew = nullptr;
+    std::vector<const Function*> class_decls;
+    if (is_class) {
+        opnew = const_cast<Function*>(ir::find_usual_class_alloc_fn(
+            pointee->class_def, "operator new", extended_align, &opnew_aligned));
+        if (!opnew) opnew = find_class_alloc_fn(pointee->class_def, "operator new");
+        ir::class_alloc_overloads(pointee->class_def, "operator new", class_decls);
+    }
+    // #2419 — [expr.new]/12: when the class scope declares no `operator new`
+    // (or T is no class) the name is looked up in the global scope, where a
+    // program's REPLACEMENT is the allocation function ([replacement.
+    // functions]); one the program does not replace is the executor's own
+    // allocation, which the unrewritten New performs.
+    if (!opnew && class_decls.empty()) {
+        opnew = const_cast<Function*>(
+            ir::find_replaced_global_alloc_fns(*module_).select_alloc(false, extended_align));
+        opnew_aligned = opnew && extended_align;
+    }
     if (!opnew) return out;
 
     // `S::operator new(sizeof(S))`, then reinterpret the returned
@@ -318,11 +348,15 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     //
     // (also below the null check of a `noexcept` allocation function).
     bool dealloc_sized = false, dealloc_aligned = false;
-    const Function* dealloc = new_init_dealloc_fn(pointee->class_def, &dealloc_sized,
+    const Function* dealloc = new_init_dealloc_fn(is_class ? pointee->class_def : nullptr,
+                                                  &dealloc_sized,
                                                   extended_align, &dealloc_aligned);
+    // #2419 — a scalar's initializer is a store through the pointer, which
+    // needs it twice.
+    const bool scalar_init = is_scalar && (mode == 2 || out->bool_value);
     Variable* checked = nullptr;
     IrNodePtr checked_mat;
-    if (opnew->is_noexcept || dealloc) {
+    if (opnew->is_noexcept || dealloc || scalar_init) {
         checked_mat = make_materialize(std::move(place), ptr_t, n);
         if (checked_mat && checked_mat->kind == IrKind::Materialize
             && checked_mat->var_ref) {
@@ -330,6 +364,9 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
         } else {
             // No slot: unchecked and unguarded, as before.
             place = std::move(checked_mat);
+            // #2419 — a scalar with an initializer needs the slot: keep the
+            // executor's allocation.
+            if (scalar_init) return out;
         }
     }
     auto checked_ref = [&]() {
@@ -415,6 +452,30 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
         return eb;
     };
 
+    if (is_scalar) {
+        // #2419 — the scalar object: default-initialised (`new T`: its
+        // bytes indeterminate, nothing to do), else its initial value
+        // stored through the pointer, as the scalar placement form does.
+        if (!scalar_init) return finish(std::move(place));
+        IrNodePtr value = mode == 2 ? std::move(out->children[0])
+                                    : zero_init_const(pointee, n);
+        if (!value) return placeholder(n, "new-expression: scalar value-initialization");
+        auto deref = make_node(IrKind::UnaryOp, n);
+        deref->un_op = UnOp::Deref;
+        deref->type = pointee;
+        deref->children.push_back(std::move(place));
+        auto assign = make_node(IrKind::Assign, n);
+        assign->type = pointee;
+        assign->children.push_back(std::move(deref));
+        assign->children.push_back(std::move(value));
+        auto asg_stmt = make_node(IrKind::ExprStmt, n);
+        asg_stmt->children.push_back(std::move(assign));
+        auto eb = make_node(IrKind::ExprBlock, n);
+        eb->type = ptr_t;
+        eb->children.push_back(std::move(asg_stmt));
+        eb->children.push_back(checked_ref());
+        return finish(std::move(eb));
+    }
     if (mode != 5) {
         // Modes 0 and 3 already carry exactly the ctor args (none for
         // 0) as their children, which is what mode 4 expects after the
@@ -1639,7 +1700,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             if (auto zero = zero_init_const(pointee, n)) {
                 out->int_value = 2;  // scalar-with-init marker
                 out->children.push_back(std::move(zero));
-                return out;
+                return apply_class_operator_new(std::move(out), n);   // #2419
             }
         }
         // #1914 / #2160 — `new long(s)` direct-initialises the scalar
