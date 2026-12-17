@@ -1,0 +1,38 @@
+// #3178 (review) — [expr.cond]/2.1: a conditional with a throw arm has
+// the OTHER arm's value category. `T t(c ? std::move(a) : throw 5)`
+// direct-initialises `t` from an XVALUE, so the move constructor runs,
+// not the copy one; an lvalue arm (also under a nested conditional
+// whose other arm throws) is copied once; a prvalue arm, nested or not,
+// is built in `t` with no copy and no move.
+int copies = 0, moves = 0;
+struct L {
+    int v; L* self;
+    L(int x) : v(x), self(this) {}
+    L(const L& o) : v(o.v), self(this) { ++copies; }
+    L(L&& o) : v(o.v), self(this) { ++moves; }
+    ~L() {}
+};
+L mk(int x) { return L(x); }
+L&& xv(L& r) { return static_cast<L&&>(r); }
+L& lv(L& r) { return r; }
+bool c, d;
+L a(1), b(2);
+bool counted(const L& t, int cp, int mv, int v) {
+    bool ok = copies == cp && moves == mv && t.v == v && t.self == &t;
+    copies = moves = 0;
+    return ok;
+}
+int main(int argc, char**) {
+    c = argc > 0;
+    d = argc > 5;
+    { L t(c ? xv(a) : throw 5);               if (!counted(t, 0, 1, 1)) return 50; }
+    { L t(d ? throw 5 : xv(b));               if (!counted(t, 0, 1, 2)) return 51; }
+    { L t(c ? lv(a) : throw 5);               if (!counted(t, 1, 0, 1)) return 52; }
+    { L t(c ? a : throw 5);                   if (!counted(t, 1, 0, 1)) return 53; }
+    { L t(d ? throw 5 : b);                   if (!counted(t, 1, 0, 2)) return 54; }
+    { L t(c ? (d ? throw 5 : a) : b);         if (!counted(t, 1, 0, 1)) return 55; }
+    { L t(c ? (d ? L(7) : mk(8)) : throw 5);  if (!counted(t, 0, 0, 8)) return 56; }
+    { L t(c ? (d ? a : L(9)) : throw 5);      if (!counted(t, 0, 0, 9)) return 57; }
+    { L t(c ? L(4) : throw 5);                if (!counted(t, 0, 0, 4)) return 58; }
+    return 42;
+}

@@ -1,0 +1,37 @@
+// #3178 — a class prvalue conditional builds its result object once: a
+// throw-expression arm yields nothing ([expr.cond]/2.1), and a direct-
+// initialised declaration takes the conditional as `T t = …` does.
+int lg[32]; int n = 0;
+struct T {
+  int v; T* self;
+  T(int x) : v(x), self(this) { lg[n++] = x; }
+  T(const T& o) : v(o.v + 100), self(this) { lg[n++] = v; }
+  ~T() { lg[n++] = self == this ? -v : -1000 - v; }
+};
+struct Q { T a; int k; };
+bool ok(int v) { return n == 2 && lg[0] == v && lg[1] == -v; }
+T mkT(int x) { return T(x); }
+T rt2(bool c) { return c ? mkT(6) : throw 5; }
+T rt3(bool c, bool d) { return c ? (d ? T(1) : throw 1) : T(2); }
+T rt(bool c) { return c ? T(6) : throw 5; }
+int main(int argc, char**) {
+  bool c = argc > 0;
+  n = 0; { T t = c ? T(4) : throw 5; } if (!ok(4)) return 50;
+  n = 0; { T t(c ? T(4) : throw 5); } if (!ok(4)) return 51;
+  n = 0; { (void)Q{c ? T(4) : throw 5, 1}; } if (!ok(4)) return 52;
+  n = 0; { Q q{c ? T(4) : throw 5, 1}; } if (!ok(4)) return 53;
+  n = 0; { Q* p = new Q{c ? T(4) : throw 5, 1}; delete p; } if (!ok(4)) return 54;
+  n = 0; { T t = rt(c); } if (!ok(6)) return 55;
+  n = 0; { T t(c ? T(3) : T(9)); } if (!ok(3)) return 56;
+  n = 0; { T t(!c ? T(3) : T(9)); } if (!ok(9)) return 57;
+  n = 0; { try { T t(!c ? T(4) : throw 5); return 58; } catch (int e) { if (e != 5) return 59; } } if (n != 0) return 60;
+  n = 0; { try { (void)Q{!c ? T(4) : throw 5, 1}; return 61; } catch (int) {} } if (n != 0) return 62;
+  T s(8);
+  n = 0; { T t(c ? s : T(2)); if (t.v != 108) return 63; } if (n != 2 || lg[0] != 108 || lg[1] != -108) return 64;
+  n = 0; { T t(c ? s : s); if (t.v != 108) return 65; } if (n != 2) return 66;
+  n = 0; { (void)Q{c ? mkT(4) : throw 5, 1}; } if (!ok(4)) return 67;
+  n = 0; { T t = rt2(c); } if (!ok(6)) return 68;
+  n = 0; { T t = rt3(c, c); } if (!ok(1)) return 69;
+  n = 0; { T t(c ? mkT(3) : throw 5); } if (!ok(3)) return 70;
+  return 42;
+}

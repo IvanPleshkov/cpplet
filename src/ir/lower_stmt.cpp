@@ -730,6 +730,12 @@ static bool ternary_arms_all_elidable(const IrNode& n, const TypePtr& t) {
         Variable* v = expr_block_owned_temp(n);
         return v && v->is_temp && v->type == t;
     }
+    // #3178 — a THROW arm ([expr.cond]/2.1) yields no value at all: the
+    // conditional is the other arm's prvalue, and when the throw runs
+    // nothing is built. Refusing it sent `Q{c ? T(4) : throw 5, 1}` to
+    // the copy fallback, which destroyed the arm's temporary AND its
+    // copy in the element.
+    if (n.kind == IrKind::Throw) return true;
     // #1000 (round 2) — a by-value class-returning CALL is a prvalue
     // too. Its result object is built by the CALLEE and handed back as
     // a value, so it cannot be RETARGETED at the shared slot the way a

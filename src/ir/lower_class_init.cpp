@@ -7444,8 +7444,58 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // d(make())` ran `P(const P&)`. The prvalue goes through the
     // declared-object funnel like `T t = e;` (lower_stmt.cpp), which
     // builds it in `t`.
+    // #3178 — so is a class PRVALUE conditional (`T t(c ? T(4) : throw
+    // 5)`, `T t(c ? s : T(2))`), which that funnel builds in `t` arm by
+    // arm (`elide_prvalue_into`, #1000): the pick materialised it into
+    // a temporary and copied that, destroying the arm's temporary and
+    // the copy's source both. A GLVALUE conditional (`c ? s1 : s2`)
+    // names an object and is copied by the pick as before.
+    // The funnel builds a GLVALUE arm by COPYING it, which is right for
+    // an lvalue arm of the conditional itself and for nothing else:
+    // [expr.cond]/2.1 gives a conditional with a throw arm the OTHER
+    // arm's category, so `c ? std::move(a) : throw 5` is an xvalue the
+    // pick MOVES from (the funnel ran the copy constructor, and a
+    // move-only class was rejected), and a nested conditional arm
+    // naming objects (`c ? (d ? std::move(a) : std::move(b)) : throw
+    // 5`) reached it as a bitwise image — no constructor at all. Those
+    // stay with the pick: an xvalue arm anywhere, and a nested
+    // conditional that is itself a glvalue. A nested conditional with a
+    // throw arm and an lvalue arm (`c ? (d ? throw 5 : a) : b`) is an
+    // lvalue arm too, and the funnel copies it.
+    std::function<bool(const IrNode&)> arms_fit_funnel =
+        [&](const IrNode& t) -> bool {
+        if (t.children.size() != 3) return false;
+        for (int i = 1; i <= 2; ++i) {
+            const IrNode* arm = t.children[i].get();
+            // The arm's own category, under the read a prvalue
+            // conditional wraps a glvalue arm in.
+            while (arm && arm->kind == IrKind::LValueToRValue
+                   && arm->children.size() == 1)
+                arm = arm->children[0].get();
+            if (!arm) return false;
+            if (arm->kind == IrKind::Throw) continue;
+            if (arm->kind == IrKind::Ternary) {
+                if (is_glvalue_ternary(*arm) || !arms_fit_funnel(*arm))
+                    return false;
+                continue;
+            }
+            if (ternary_arm_category(*arm) == TernaryArmCategory::XValue)
+                return false;
+        }
+        return true;
+    };
+    auto prvalue_conditional = [&] {
+        if (arg_irs.size() != 1 || !arg_irs[0]) return false;
+        const IrNode* e = arg_irs[0].get();
+        while (e->kind == IrKind::LValueToRValue && e->children.size() == 1
+               && e->children[0])
+            e = e->children[0].get();
+        return e->kind == IrKind::Ternary && e->type
+            && e->type->kind == TypeKind::Struct && e->type->class_def == cls
+            && !is_glvalue_ternary(*e) && arms_fit_funnel(*e);
+    };
     if (arg_asts.size() == 1 && arg_asts[0]
-        && same_class_prvalue(arg_irs, cls)) {
+        && (same_class_prvalue(arg_irs, cls) || prvalue_conditional())) {
         auto blk = make_node(IrKind::Block, var_decl_ast);
         auto vd = make_node(IrKind::VarDecl, var_decl_ast);
         vd->var_ref = v_ptr;
