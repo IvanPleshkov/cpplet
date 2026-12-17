@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 struct Node;
 class SymbolTable;
 class Diagnostics;
@@ -55,3 +57,7 @@ struct Scope;
 // unresolved-overload guard with builtin_selected.
 const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
                                           const Scope* scope, bool builtin_selected = false);
+// #3096 — the object phrase of the diagnostic for a target returned
+// above: "const variable 'x'" for a name, "a const lvalue" for a
+// built-in `*p` / `p[i]`.
+std::string const_mutation_subject(const Node& target);

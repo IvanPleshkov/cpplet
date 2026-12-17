@@ -1,0 +1,30 @@
+// #3096 / #888: a write through a pointer to const that only a SFINAE
+// probe, a requires-expression or a discarded `if constexpr` branch sees
+// is not a hard error — the probe is false and the branch is dropped.
+template <class T> struct is_const_t { static constexpr bool value = false; };
+template <class T> struct is_const_t<const T> { static constexpr bool value = true; };
+template <class T> auto can_assign(int) -> decltype(*T() = 1, true) { return true; }
+template <class T> bool can_assign(...) { return false; }
+template <class T> concept Writable = requires(T p) { *p = 1; p[0] = 1; };
+template <class T> int maybe_write(T* p) {
+    if constexpr (!is_const_t<T>::value) { *p = 5; p[0] += 1; }
+    return *p;
+}
+template <class T> int write_if(T* p) {
+    if constexpr (is_const_t<T>::value) return 1;
+    else { *p = 3; return *p; }
+}
+int main() {
+    if (!can_assign<int*>(0)) return 50;
+    if (can_assign<const int*>(0)) return 51;
+    if (!Writable<int*>) return 52;
+    if (Writable<const int*>) return 53;
+    int z = 0; const int cz = 7;
+    if (maybe_write(&z) != 6) return 54;
+    if (maybe_write(&cz) != 7) return 55;
+    if (write_if(&z) != 3 || write_if(&cz) != 1) return 56;
+    auto g = [](auto* p) { *p = 9; };
+    g(&z);
+    if (z != 9) return 57;
+    return 42;
+}

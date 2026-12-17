@@ -153,6 +153,38 @@ bool builtin_scalar_type(const Node* type, bool& is_const) {
         return type && (type->kind == NodeKind::PointerType || concrete_builtin(type));
 }
 
+// #3096 / #888 — `t` (an inferred type) is, through references, cv and
+// aliases, a pointer or an array: the operand of a BUILT-IN `*` / `[]`.
+static bool pointer_or_array_type(const Node* t) {
+    for (int hops = 0; t && hops != 16; ++hops) {
+        if (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType) {
+            t = child_at(*t, 0);
+        } else if (const Node* alias = value_category::alias_hop_through_pin(t)) {
+            t = alias;
+        } else break;
+    }
+    return t && (t->kind == NodeKind::PointerType || t->kind == NodeKind::ArrayType);
+}
+
+// #3096 / #888 — `*p` / `p[i]` whose operand `p` is provably a pointer
+// or an array: the built-in indirection, whose result is an lvalue of
+// the pointee / element type with ITS cv ([expr.unary.op]/1,
+// [expr.sub]/2). A class operand (an overloaded `operator*` /
+// `operator[]`), `i[p]` and anything whose operand type is unknown are
+// not judged.
+static bool builtin_indirection(const Node& e, SymbolTable& st, const Scope* scope) {
+    const Node* operand = nullptr;
+    if (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Star
+        && e.children.size() == 1) {
+        operand = child_at(e, 0);
+    } else if (e.kind == NodeKind::SubscriptExpr && e.children.size() == 2) {
+        operand = child_at(e, 0);
+    }
+    if (!operand) return false;
+    NodePtr t = infer_type(*operand, st, scope, st.instance_registry());
+    return pointer_or_array_type(t.get());
+}
+
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
@@ -241,7 +273,7 @@ struct Checker {
             if (const Node* name = const_builtin_mutation_target(op, st, s);
                 name && !diag.has_error_at(loc_of(*name))) {
                 diag.error(loc_of(*name), "cannot " + std::string(verb)
-                    + " const variable '" + std::string(name->text) + "'");
+                    + " " + const_mutation_subject(*name));
             }
             return;
         }
@@ -508,14 +540,24 @@ void validate_deduced_const_mutations(SymbolTable& st, Diagnostics& diag,
     ck.walk(root, &st.root(), false);
 }
 
+std::string const_mutation_subject(const Node& target) {
+    if (target.kind == NodeKind::NameRef && !target.text.empty())
+        return "const variable '" + std::string(target.text) + "'";
+    return "a const lvalue";
+}
+
 const Node* const_builtin_mutation_target(const Node& op, SymbolTable& st,
                                           const Scope* scope, bool builtin_selected) {
     if ((!is_assignment(op) && !is_inc_dec(op))
         || (op.resolved_decl && op.resolved_decl->kind == DeclKind::Function))
         return nullptr;
     const Node* name = ast_helpers::peel_parens(child_at(op, 0));
-    if (!name || (name->kind != NodeKind::NameRef
-                  && name->kind != NodeKind::MemberAccess)) return nullptr;
+    if (!name) return nullptr;
+    const bool indirection = (name->kind == NodeKind::UnaryOp
+                              || name->kind == NodeKind::SubscriptExpr)
+                             && builtin_indirection(*name, st, scope);
+    if (name->kind != NodeKind::NameRef && name->kind != NodeKind::MemberAccess
+        && !indirection) return nullptr;
     NodePtr type = infer_type(*name, st, scope, st.instance_registry());
     bool is_const = false;
     if (!builtin_scalar_type(type.get(), is_const)) return nullptr;

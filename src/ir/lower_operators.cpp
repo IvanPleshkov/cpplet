@@ -3934,8 +3934,8 @@ static const Node* peel_ast_type_alias(const Node* ty) {
 void Lowerer::check_constexpr_mutation(const IrNode* target, const Node& src) {
     if (!target) return;
     if (const Node* name = const_builtin_mutation_target(src, st_, current_scope_, true)) {
-        report_lowering_error(diag_loc(*name), "cannot modify const variable '"
-            + std::string(name->text) + "'");
+        report_lowering_error(diag_loc(*name), "cannot modify "
+            + const_mutation_subject(*name));
         return;
     }
     if (target->kind == IrKind::GlobalRef && target->global_ref

@@ -1,0 +1,15 @@
+<unknown>:38:22: error: cannot assign to a const lvalue
+<unknown>:8:25: error: cannot assign to a const lvalue
+<unknown>:12:5: error: cannot assign to a const lvalue
+<unknown>:13:5: error: cannot assign to a const lvalue
+<unknown>:14:7: error: cannot modify a const lvalue
+<unknown>:15:6: error: cannot modify a const lvalue
+<unknown>:16:5: error: cannot assign to a const lvalue
+<unknown>:18:5: error: cannot assign to a const lvalue
+<unknown>:20:5: error: cannot assign to a const lvalue
+<unknown>:22:5: error: cannot assign to a const lvalue
+<unknown>:25:5: error: cannot assign to a const lvalue
+<unknown>:27:5: error: cannot assign to a const lvalue
+<unknown>:30:5: error: cannot assign to a const lvalue
+<unknown>:33:5: error: cannot assign to a const lvalue
+<unknown>:36:5: error: cannot assign to a const lvalue

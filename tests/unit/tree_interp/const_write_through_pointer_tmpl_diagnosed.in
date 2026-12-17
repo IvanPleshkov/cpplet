@@ -1,0 +1,16 @@
+// #3096 / #888: the same writes in a template instance, where only the
+// argument makes the pointee const — `tw<const int>` and
+// `ts<const int*>` are ill-formed (g++ / clang reject both), while the
+// `int` instances beside them are not.
+template <class T> int tw(T* p) { *p = 7; return *p; }
+template <class T> int ts(T p) { p[0] += 7; return p[0]; }
+int main() {
+    int z = 0;
+    const int cz = 1;
+    const int* p = &cz;
+    tw(&z);
+    ts(&z);
+    tw(&cz);
+    ts(p);
+    return 42;
+}
