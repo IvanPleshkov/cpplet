@@ -1,0 +1,31 @@
+// #3190 — an `inline` static data member declared WITHOUT an initializer
+// is defined by its in-class declaration ([class.static.data]/4) and
+// default-initialised: `static inline L t;` runs `L()`, a scalar one is
+// zero-initialised, and a class template's instance has one too.
+int seq = 0;
+int dtors = 0;
+struct L {
+    int at;
+    L() : at(++seq) {}
+    ~L() { ++dtors; }
+};
+struct SM { static inline L t; };
+struct SZ { static inline int z; static inline int arr[3]; };
+template <class T> struct ST { static inline L t; static inline T v; };
+struct Outer { struct In { static inline L t; }; };
+struct Unused { static inline L u; };
+
+int main() {
+    if (SM::t.at < 1 || SM::t.at > 4) return 50;
+    if (SZ::z != 0 || SZ::arr[2] != 0) return 51;
+    SZ::z = 7;
+    if (SZ::z != 7) return 52;
+    if (ST<long>::t.at < 1 || ST<long>::t.at > 4) return 53;
+    if (ST<long>::v != 0) return 54;
+    if (Outer::In::t.at < 1 || Outer::In::t.at > 4) return 55;
+    if (&ST<long>::t == &SM::t) return 56;
+    // Every one of the four `L` members is constructed exactly once.
+    if (seq != 4) return 57;
+    if (dtors != 0) return 58;
+    return 42;
+}

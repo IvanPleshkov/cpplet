@@ -3727,12 +3727,17 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 // `static` may sit on any level of a nested
                 // DeclModifierList chain (`static inline T m = …;`).
                 bool has_static = false;
+                bool has_inline = false;
                 const Node* vd = mem.get();
                 while (vd && vd->kind == NodeKind::DeclModifierList) {
                     for (const auto& kw : vd->children) {
                         if (kw && kw->kind == NodeKind::TokenKw
                             && kw->keyword_id == KeywordId::Static) {
                             has_static = true;
+                        }
+                        if (kw && kw->kind == NodeKind::TokenKw
+                            && kw->keyword_id == KeywordId::Inline) {
+                            has_inline = true;
                         }
                     }
                     vd = wrapped_decl(*vd);
@@ -3767,10 +3772,15 @@ void Lowerer::collect_static_data_members(const Node& root) {
                 // definition even without an initialiser (`template
                 // <class T> int X<T>::z;` — zero-initialised static
                 // storage, [basic.start.static]/2).
+                // #3190 — an `inline` member's in-class declaration is
+                // its definition with or without an initializer
+                // ([class.static.data]/4): `static inline L t;` is
+                // default-initialised, and there is no other definition.
                 const Node* def = d->ast_node;
                 if (!def || def->kind != NodeKind::VarDecl
                     || ((def->children.size() < 3 || !def->children[2])
-                        && !def->is_out_of_line_static_def)) {
+                        && !def->is_out_of_line_static_def
+                        && !(has_inline && def == vd))) {
                     def = find_out_of_line_member_def(root, base_name,
                                                        member_name);
                 }
