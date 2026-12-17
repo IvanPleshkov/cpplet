@@ -3631,7 +3631,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     }
     fd.children[3] = build_ramp_body(st, fd, func_scope,
                                        frame_class_name, resume_fn_name,
-                                       !owner_class.empty(),
+                                       !owner_class.empty()
+                                           && !fn_decl->is_static_member,
                                        promise_ctor_type, promise_ctor_this);
     st.bind_node_scope(fd.children[3].get(), func_scope);
 
@@ -4121,17 +4122,34 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
             }
             continue;
         }
-        if (c->kind != NodeKind::FuncDef) continue;
-        if (c->children.size() < 4) continue;
-        const Node& body = *c->children[3];
+        // #1305 — a definition with decl-specifier keywords (`static`,
+        // `inline`, `virtual`, …) is `DeclModifierList(TokenKw…, FuncDef)`:
+        // its frame class and resume fn go in front of the wrapper, in
+        // the same body. A STATIC member has no implicit object
+        // ([class.static.mfct]/2): its frame has no `__this` and its
+        // resume fn is static too, so `__cpplet_coro_resume` passes no
+        // receiver (cps_interp.cpp `coro_resume_fn`).
+        Node* fdef = c.get();
+        bool is_static = false;
+        if (c->kind == NodeKind::DeclModifierList && !c->children.empty()
+            && c->children.back() && c->children.back()->kind == NodeKind::FuncDef) {
+            for (const NodePtr& m : c->children)
+                if (m && m->kind == NodeKind::TokenKw && m->keyword_id == KeywordId::Static)
+                    is_static = true;
+            fdef = c->children.back().get();
+        }
+        if (fdef->kind != NodeKind::FuncDef) continue;
+        if (fdef->children.size() < 4) continue;
+        const Node& body = *fdef->children[3];
         if (!body_has_co(body)) continue;
         // Skip if the function name isn't a plain NameRef — member
         // function out-of-line definitions etc. are Tier 2b — or a
         // member `operator()` (a coroutine lambda's closure, #738).
-        const std::string_view fn_name = coroutine_name_of(*c);
+        const std::string_view fn_name = coroutine_name_of(*fdef);
         if (fn_name.empty()
-            || (c->children[1]->kind != NodeKind::NameRef && owner_class.empty()))
+            || (fdef->children[1]->kind != NodeKind::NameRef && owner_class.empty()))
             continue;
+        const bool static_member = is_static && !owner_class.empty();
         // Key the synth names on <Owner>_<fn> for a member: the IR
         // module holds methods under their UNQUALIFIED name, so two
         // classes each with a `gen()` coroutine would otherwise both
@@ -4140,9 +4158,19 @@ void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
         std::string key = coro_synth_key(owner_class, fn_name);
         std::string_view class_name = st.intern("__CoroFrame_" + key);
         std::string_view resume_fn_name = st.intern("__" + key + "_resume");
-        NodePtr frame = build_frame_class(st, *c, class_name,
-                                            *c->children[0], owner_class);
-        NodePtr resume_fn = build_resume_fn(*c, resume_fn_name, class_name);
+        NodePtr frame = build_frame_class(st, *fdef, class_name,
+                                            *fdef->children[0],
+                                            static_member ? std::string_view{}
+                                                          : owner_class);
+        NodePtr resume_fn = build_resume_fn(*fdef, resume_fn_name, class_name);
+        if (static_member) {
+            auto mods = make_node(NodeKind::DeclModifierList, *fdef);
+            auto kw = make_node(NodeKind::TokenKw, *fdef);
+            kw->keyword_id = KeywordId::Static;
+            mods->children.push_back(std::move(kw));
+            mods->children.push_back(std::move(resume_fn));
+            resume_fn = std::move(mods);
+        }
         // Splice `frame` then `resume_fn` into `parent.children`
         // BEFORE the FuncDef. Order matters: the frame class must be
         // visible to the resume function's parameter type, and the

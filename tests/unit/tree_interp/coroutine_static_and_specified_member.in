@@ -1,0 +1,69 @@
+// #1305 — a coroutine whose definition carries decl-specifier keywords
+// (`static`, `inline`, `virtual`) lowers like any other: a static member
+// coroutine (no implicit object, [class.static.mfct]/2), with parameters
+// and a lazy start, naming its class's static members; a global-qualified
+// `static ::Task` return type (#1279's shape); a namespace-scope `static`
+// and `inline` coroutine; a `virtual` member coroutine called through a
+// base pointer, and an `inline` one. The non-static member coroutine next
+// to the static one is unchanged.
+#include <coroutine>
+struct Task {
+    struct promise_type {
+        int v = 0;
+        Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_value(int x) { v = x; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct Lazy {
+    struct promise_type {
+        int v = 0;
+        Lazy get_return_object() { return Lazy{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int x) { v = x; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+};
+struct Outer {
+    static int base;
+    static int twice(int x) { return 2 * x; }
+    static Task run() { co_return 40; }
+    static Lazy gen(int a, int b) {
+        co_yield a + base;
+        co_yield twice(b);
+    }
+    int k = 3;
+    Task mem() { co_return k; }
+};
+int Outer::base = 100;
+struct Outer2 { static ::Task run() { co_return 2; } };
+static Task sf() { co_return 5; }
+inline Task inf() { co_return 6; }
+struct V {
+    int k = 7;
+    virtual Task vr() { co_return k; }
+    inline Task in() { co_return k + 1; }
+    virtual ~V() {}
+};
+struct W : V { Task vr() override { co_return k * 10; } };
+int main() {
+    Task t = Outer::run(); if (t.h.promise().v != 40) return 50; t.h.destroy();
+    Lazy g = Outer::gen(1, 4);
+    g.h.resume(); if (g.h.promise().v != 101) return 51;
+    g.h.resume(); if (g.h.promise().v != 8) return 52;
+    g.h.destroy();
+    Outer o; Task m = o.mem(); if (m.h.promise().v != 3) return 53; m.h.destroy();
+    Task w = Outer2::run(); if (w.h.promise().v != 2) return 54; w.h.destroy();
+    Task a = sf(); if (a.h.promise().v != 5) return 55; a.h.destroy();
+    Task b = inf(); if (b.h.promise().v != 6) return 56; b.h.destroy();
+    V v; Task c = v.vr(); if (c.h.promise().v != 7) return 57; c.h.destroy();
+    Task d = v.in(); if (d.h.promise().v != 8) return 58; d.h.destroy();
+    W x; V* p = &x; Task e = p->vr(); if (e.h.promise().v != 70) return 59; e.h.destroy();
+    return 42;
+}
