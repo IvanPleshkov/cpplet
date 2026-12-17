@@ -2608,14 +2608,28 @@ AllocFnForm alloc_fn_form(const Function& fn);
 void class_alloc_overloads(const Class* cls, std::string_view want,
                            std::vector<const Function*>& out);
 
-// #2512 / #2478 / #2618 — the USUAL deallocation function named `want`
-// ("operator delete" / "operator delete[]") class-member lookup finds from
-// `cls`, as a delete-expression selects it ([expr.delete]/10.4: of
-// class-scope ones the one WITHOUT a `std::size_t` parameter; the sized
-// `(void*, std::size_t)` when it is the only one), or null when `cls`
-// declares none with a body. `sized`: the one selected takes the size.
+// #2512 / #2478 / #2618 / #2978 — the USUAL deallocation function named
+// `want` ("operator delete" / "operator delete[]") class-member lookup finds
+// from `cls`, as a delete-expression selects it, or null when `cls` declares
+// none with a body. [expr.delete]/10.2: for a type with new-extended
+// alignment (`extended_align`) the forms with a `std::align_val_t` parameter
+// are preferred, otherwise those without; then /10.4: of class-scope ones
+// the one WITHOUT a `std::size_t` parameter. `sized` / `aligned`: the one
+// selected takes the size / the alignment (in that order, after the
+// pointer).
 const Function* find_usual_class_dealloc_fn(const Class* cls, std::string_view want,
-                                            bool* sized = nullptr);
+                                            bool* sized = nullptr,
+                                            bool extended_align = false,
+                                            bool* aligned = nullptr);
+
+// #2978 — the usual (non-placement) allocation function named `want`
+// ("operator new" / "operator new[]") a new-expression of class `cls` (or an
+// array of it) selects from the class scope ([expr.new]/19): for a type with
+// new-extended alignment the `(std::size_t, std::align_val_t)` form when the
+// class declares one with a body, else the `(std::size_t)` one; null when
+// there is neither. `aligned`: the one selected takes the alignment.
+const Function* find_usual_class_alloc_fn(const Class* cls, std::string_view want,
+                                          bool extended_align, bool* aligned);
 
 // =============================================================================
 // Backend interface

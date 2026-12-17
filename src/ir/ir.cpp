@@ -425,23 +425,58 @@ void class_alloc_overloads(const Class* cls, std::string_view want,
 }
 
 const Function* find_usual_class_dealloc_fn(const Class* cls, std::string_view want,
-                                            bool* sized) {
+                                            bool* sized, bool extended_align,
+                                            bool* aligned) {
     std::vector<const Function*> fs;
     class_alloc_overloads(cls, want, fs);
-    const Function* two = nullptr;
+    // pick[a][z]: the first usual one with (a) an alignment, (z) a size.
+    const Function* pick[2][2] = {{nullptr, nullptr}, {nullptr, nullptr}};
     for (const Function* f : fs) {
         if (!f->body) continue;
         if (f->params.size() == 1) {
-            if (sized) *sized = false;
-            return f;
+            if (!pick[0][0]) pick[0][0] = f;
+            continue;
         }
-        if (f->params.size() == 2 && !two) {
-            const AllocFnForm form = alloc_fn_form(*f);
-            if (form.size && !form.align && !form.nothrow && !form.other) two = f;
-        }
+        const AllocFnForm form = alloc_fn_form(*f);
+        if (form.nothrow || form.other) continue;
+        if (f->params.size() != 1u + (form.size ? 1u : 0u) + (form.align ? 1u : 0u)) continue;
+        const Function*& slot = pick[form.align ? 1 : 0][form.size ? 1 : 0];
+        if (!slot) slot = f;
     }
-    if (sized) *sized = two != nullptr;
-    return two;
+    const bool any_aligned = pick[1][0] || pick[1][1];
+    const bool any_plain = pick[0][0] || pick[0][1];
+    // [expr.delete]/10.2: the preferred kind eliminates the other, when any
+    // preferred one is found.
+    const int a = extended_align ? (any_aligned ? 1 : 0) : (any_plain ? 0 : 1);
+    const Function* r = pick[a][0] ? pick[a][0] : pick[a][1];
+    if (sized) *sized = r && r == pick[a][1];
+    if (aligned) *aligned = r && a == 1;
+    return r;
+}
+
+const Function* find_usual_class_alloc_fn(const Class* cls, std::string_view want,
+                                          bool extended_align, bool* aligned) {
+    std::vector<const Function*> fs;
+    class_alloc_overloads(cls, want, fs);
+    const Function* plain = nullptr;
+    const Function* with_align = nullptr;
+    for (const Function* f : fs) {
+        if (!f->body) continue;
+        if (f->params.size() == 1) {
+            if (!plain) plain = f;
+            continue;
+        }
+        if (f->params.size() != 2) continue;
+        const AllocFnForm form = alloc_fn_form(*f);
+        if (form.align && !form.size && !form.nothrow && !form.other && !with_align)
+            with_align = f;
+    }
+    if (extended_align && with_align) {
+        if (aligned) *aligned = true;
+        return with_align;
+    }
+    if (aligned) *aligned = false;
+    return plain;
 }
 
 }  // namespace ir

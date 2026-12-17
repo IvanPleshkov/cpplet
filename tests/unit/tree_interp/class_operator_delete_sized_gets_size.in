@@ -1,0 +1,70 @@
+// #2478 — a delete-expression that selects a class-scope usual
+// deallocation function with a `std::size_t` parameter passes it the size
+// of the object deleted ([expr.delete]/11), and through a virtual
+// destructor that is the size of the most-derived object ([class.free]/4,
+// the deleting destructor). Of a class's two usual ones the unsized one
+// is selected ([expr.delete]/10.4). The sized one may forward to the
+// global sized `operator delete`, which checks the size against the
+// allocation.
+#include <cstddef>
+#include <new>
+
+alignas(16) unsigned char arena[512];
+std::size_t used = 0;
+std::size_t seen = 12345;
+int calls = 0;
+
+struct B {   // arena storage, sized-only delete, virtual destructor
+    static void* operator new(std::size_t n) { void* p = arena + used; used += 64; return p; }
+    static void operator delete(void* p, std::size_t n) { seen = n; ++calls; }
+    virtual ~B() {}
+    int b = 1;
+};
+struct D : B { long long extra[4] = {}; };
+
+struct F {   // forwards to the global sized operator delete
+    static void* operator new(std::size_t n) { ++calls; return ::operator new(n); }
+    static void operator delete(void* p, std::size_t n) { calls += 10; seen = n; ::operator delete(p, n); }
+    virtual ~F() {}
+    int f = 1;
+};
+struct G : F { char pad[24] = {}; };
+
+struct N {   // not polymorphic: the static type is the dynamic one
+    static void operator delete(void* p, std::size_t n) { seen = n; ::operator delete(p, n); }
+    int a = 1; double d = 2;
+};
+struct M : N { int m = 3; };   // inherits N's sized operator delete
+
+struct Both {   // both usual forms: the unsized one is selected
+    static void operator delete(void* p) { seen = 1; ::operator delete(p); }
+    static void operator delete(void* p, std::size_t n) { seen = 2; ::operator delete(p, n); }
+    int x = 0;
+};
+
+int main() {
+    B* q = new B;
+    delete q;
+    if (seen != sizeof(B)) return 50;
+    B* p = new D;
+    delete p;
+    if (seen != sizeof(D)) return 51;
+    if (calls != 2) return 52;
+    calls = 0;
+    F* f = new G;
+    delete f;
+    if (seen != sizeof(G) || calls != 11) return 53;
+    F* f2 = new F;
+    delete f2;
+    if (seen != sizeof(F) || calls != 22) return 54;
+    N* n = new N;
+    delete n;
+    if (seen != sizeof(N)) return 55;
+    M* m = new M;
+    delete m;
+    if (seen != sizeof(M)) return 56;
+    Both* b2 = new Both;
+    delete b2;
+    if (seen != 1) return 57;
+    return 42;
+}

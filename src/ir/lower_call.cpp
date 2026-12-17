@@ -207,11 +207,15 @@ Function* Lowerer::find_class_alloc_fn(Class* cls,
 // global one. Of the global ones the unsized `operator delete(void*)` is
 // taken: the executor serves the declared ones alike, and a program that
 // replaces only that one (the common replacement) sees its call.
-const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized) const {
+const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
+                                              bool extended_align, bool* aligned) const {
     *sized = false;
-    if (const Function* f = ir::find_usual_class_dealloc_fn(cls, "operator delete", sized))
+    if (aligned) *aligned = false;
+    if (const Function* f = ir::find_usual_class_dealloc_fn(cls, "operator delete", sized,
+                                                            extended_align, aligned))
         return f;
     *sized = false;
+    if (aligned) *aligned = false;
     const Function* found = nullptr;
     for (const auto& f : module_->functions) {
         if (!f || f->owning_class || f->name != "operator delete" || f->params.size() != 1
@@ -245,7 +249,17 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     if (!ptr_t || ptr_t->kind != TypeKind::Pointer) return out;
     TypePtr pointee = ptr_t->pointee;
     if (!pointee || pointee->kind != TypeKind::Struct) return out;
-    Function* opnew = find_class_alloc_fn(pointee->class_def, "operator new");
+    // #2978 — [expr.new]/19: the usual one, and for a type with
+    // new-extended alignment ([basic.align]/3) the `(std::size_t,
+    // std::align_val_t)` form when the class declares it, given the type's
+    // alignment. A class declaring no usual one keeps the first it declares.
+    const std::int64_t type_align = type_byte_align(module_->target, pointee);
+    const bool extended_align =
+        static_cast<std::uint64_t>(type_align) > module_->target.info.default_new_align;
+    bool opnew_aligned = false;
+    Function* opnew = const_cast<Function*>(ir::find_usual_class_alloc_fn(
+        pointee->class_def, "operator new", extended_align, &opnew_aligned));
+    if (!opnew) opnew = find_class_alloc_fn(pointee->class_def, "operator new");
     if (!opnew) return out;
 
     // `S::operator new(sizeof(S))`, then reinterpret the returned
@@ -260,6 +274,14 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
                    ? opnew->params[0]->type
                    : size_t_ir_type();
     call->children.push_back(std::move(sz));
+    auto align_arg = [&](const Function& fn, std::size_t i) {
+        auto al = make_node(IrKind::IntConst, n);
+        al->int_value = type_align;
+        al->type = fn.params.size() > i && fn.params[i] && fn.params[i]->type
+                       ? fn.params[i]->type : size_t_ir_type();
+        return al;
+    };
+    if (opnew_aligned) call->children.push_back(align_arg(*opnew, 1));
     auto place = make_node(IrKind::Convert, n);
     place->type = ptr_t;
     place->children.push_back(std::move(call));
@@ -295,8 +317,9 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     //              tmp)
     //
     // (also below the null check of a `noexcept` allocation function).
-    bool dealloc_sized = false;
-    const Function* dealloc = new_init_dealloc_fn(pointee->class_def, &dealloc_sized);
+    bool dealloc_sized = false, dealloc_aligned = false;
+    const Function* dealloc = new_init_dealloc_fn(pointee->class_def, &dealloc_sized,
+                                                  extended_align, &dealloc_aligned);
     Variable* checked = nullptr;
     IrNodePtr checked_mat;
     if (opnew->is_noexcept || dealloc) {
@@ -339,6 +362,8 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
                             : size_t_ir_type();
             call->children.push_back(std::move(dsz));
         }
+        if (dealloc_aligned)
+            call->children.push_back(align_arg(*dealloc, call->children.size()));
         auto call_stmt = make_node(IrKind::ExprStmt, n);
         call_stmt->children.push_back(std::move(call));
         auto handler_body = make_node(IrKind::Block, n);

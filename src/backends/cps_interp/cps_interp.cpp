@@ -6104,22 +6104,44 @@ private:
         while (t && t->kind == TypeKind::Array) t = t->array.elem;
         return t && t->kind == TypeKind::Struct ? t->class_def : nullptr;
     }
-    // The usual `operator new[](std::size_t)` of a non-placement `new T[n]`
-    // (null: the class declares none — the global one allocates; the
-    // `std::align_val_t` form of an over-aligned type is not selected).
-    static const Function* class_array_new_fn(TypePtr t) {
-        std::vector<const Function*> fs;
-        class_alloc_overloads(array_elem_class(t), "operator new[]", fs);
-        for (const Function* f : fs)
-            if (f->body && f->params.size() == 1) return f;
-        return nullptr;
+    // #2978 — [basic.align]/3: a type whose alignment exceeds
+    // `__STDCPP_DEFAULT_NEW_ALIGNMENT__` has new-extended alignment, and a
+    // new- / delete-expression of it selects the `std::align_val_t` forms
+    // ([expr.new]/19, [expr.delete]/10.2).
+    bool new_extended_align(TypePtr t) const {
+        return static_cast<std::uint64_t>(type_byte_align(module_->target, t))
+               > tinfo().default_new_align;
+    }
+    // The usual `operator new[]` of a non-placement `new T[n]` (null: the
+    // class declares none — the global one allocates): `(std::size_t)`, or
+    // for an over-aligned element type `(std::size_t, std::align_val_t)`
+    // when the class declares it ([expr.new]/19). `aligned`: it takes the
+    // alignment.
+    const Function* class_array_new_fn(TypePtr t, bool* aligned = nullptr) const {
+        bool al = false;
+        const Function* f = find_usual_class_alloc_fn(array_elem_class(t), "operator new[]",
+                                                      new_extended_align(t), &al);
+        if (aligned) *aligned = al;
+        return f;
     }
     // The usual `operator delete[]` of `delete[]` / of a new-expression's
-    // cleanup ([expr.delete]/10.4: of class-scope ones, the one without a
-    // `std::size_t` parameter; the sized `(void*, std::size_t)` when it is
-    // the only one). `sized`: the one selected takes the size.
-    const Function* class_array_dealloc_fn(TypePtr t, bool* sized = nullptr) {
-        return find_usual_class_dealloc_fn(array_elem_class(t), "operator delete[]", sized);
+    // cleanup ([expr.delete]/10: the `std::align_val_t` forms for an
+    // over-aligned element type, then of class-scope ones the one without a
+    // `std::size_t` parameter; the sized one when it is the only one).
+    // `sized` / `aligned`: the one selected takes the size / the alignment.
+    const Function* class_array_dealloc_fn(TypePtr t, bool* sized = nullptr,
+                                           bool* aligned = nullptr) {
+        return find_usual_class_dealloc_fn(array_elem_class(t), "operator delete[]", sized,
+                                           new_extended_align(t), aligned);
+    }
+    // The `std::align_val_t` argument of an aligned allocation /
+    // deallocation function `fn` (its parameter `i`): the type's alignment.
+    Value align_arg(const Function& fn, std::size_t i, TypePtr t) {
+        TypePtr at = fn.params.size() > i && fn.params[i] && fn.params[i]->type
+                         ? fn.params[i]->type : size_type();
+        return make_int_value(tinfo(), at,
+                              Wide::from_u64(static_cast<std::uint64_t>(
+                                  type_byte_align(module_->target, t))));
     }
     // #2512 — the storage of `new T[n]` the class's `operator new[]`
     // returned (`base`: the cookie's address, `count` elements of `t`)
@@ -6129,8 +6151,8 @@ private:
     // global `operator delete[]`, which takes only storage the global
     // `operator new[]` returned.
     void deallocate_class_array(GuestAddr base, TypePtr t, std::uint64_t count) {
-        bool sized = false;
-        if (const Function* ad = class_array_dealloc_fn(t, &sized)) {
+        bool sized = false, aligned = false;
+        if (const Function* ad = class_array_dealloc_fn(t, &sized, &aligned)) {
             const ::target::CXXABI::ArrayCookie ck = array_cookie_of(t);
             std::vector<Value> args;
             args.push_back(gptr_val(ad->params[0] ? ad->params[0]->type : nullptr, base));
@@ -6142,6 +6164,7 @@ private:
                 args.push_back(make_int_value(tinfo(), st,
                                               Wide::from_u64(ck.size + es * count)));
             }
+            if (aligned) args.push_back(align_arg(*ad, args.size(), t));
             Machine sub(*this, Nested{});
             sub.run_entry(*ad, std::move(args));
             return;
@@ -7586,7 +7609,8 @@ private:
                             // with the size of the elements plus the array
                             // cookie (/16), and its result is the storage the
                             // elements are built in (continued at idx 3).
-                            if (const Function* an = class_array_new_fn(pe)) {
+                            bool an_aligned = false;
+                            if (const Function* an = class_array_new_fn(pe, &an_aligned)) {
                                 const std::uint64_t es = static_cast<std::uint64_t>(
                                     type_byte_size(module_->target, pe));
                                 const ::target::CXXABI::ArrayCookie ck = array_cookie_of(pe);
@@ -7602,6 +7626,8 @@ private:
                                 std::vector<Value> args;
                                 args.push_back(make_int_value(
                                     tinfo(), st, Wide::from_u64(ck.size + es * ucnt)));
+                                // #2978 — [expr.new]/19: and the alignment.
+                                if (an_aligned) args.push_back(align_arg(*an, 1, pe));
                                 enter_function(*an, args);
                                 break;
                             }
@@ -7960,9 +7986,26 @@ private:
                             // released below. #2300 T7c-2c: the class is not
                             // polymorphic, so its static type IS its dynamic
                             // type ([expr.delete]/3) and names the destructor.
-                            Function* dealloc = find_class_alloc_fn(
-                                pe->class_def, c.flag ? "operator delete[]"
-                                                      : "operator delete");
+                            // #2478 — [expr.delete]/10: of the class's usual
+                            // deallocation functions the one without a size
+                            // parameter, else the sized `(void*, std::size_t)`
+                            // one, which is given the size of the object
+                            // deleted ([expr.delete]/11) — `pe` is the dynamic
+                            // class here, so through a virtual destructor
+                            // that is the most-derived object's size.
+                            bool sized = false, aligned = false;
+                            const Function* usual = c.flag
+                                ? nullptr
+                                : find_usual_class_dealloc_fn(pe->class_def,
+                                                              "operator delete", &sized,
+                                                              new_extended_align(pe),
+                                                              &aligned);
+                            Function* dealloc = usual
+                                ? const_cast<Function*>(usual)
+                                : find_class_alloc_fn(
+                                      pe->class_def, c.flag ? "operator delete[]"
+                                                            : "operator delete");
+                            if (!usual) sized = aligned = false;
                             if (!dealloc && c.node && c.node->callee
                                 && c.node->callee->owning_class)
                                 dealloc = c.node->callee;
@@ -7975,6 +8018,17 @@ private:
                                 destroy_bytes(g, pe);
                                 std::vector<Value> args;
                                 args.push_back(gptr_val(pt, g));
+                                if (sized) {
+                                    TypePtr st = dealloc->params.size() > 1 && dealloc->params[1]
+                                                         && dealloc->params[1]->type
+                                                     ? dealloc->params[1]->type : size_type();
+                                    args.push_back(make_int_value(
+                                        tinfo(), st,
+                                        Wide::from_u64(static_cast<std::uint64_t>(
+                                            type_byte_size(module_->target, pe)))));
+                                }
+                                // #2978 — [expr.delete]/10.2: and the alignment.
+                                if (aligned) args.push_back(align_arg(*dealloc, args.size(), pe));
                                 Machine sub(*this, Nested{});
                                 sub.run_entry(*dealloc, std::move(args));
                                 reg_ = voidv;

@@ -1,0 +1,108 @@
+// #2978 — a new-expression of a type with new-extended alignment
+// (alignas(32) > __STDCPP_DEFAULT_NEW_ALIGNMENT__, [basic.align]/3) selects
+// the class's `operator new(std::size_t, std::align_val_t)` /
+// `operator new[](std::size_t, std::align_val_t)` and passes it the type's
+// alignment ([expr.new]/19); the delete-expression prefers the
+// `std::align_val_t` deallocation forms ([expr.delete]/10.2), sized ones
+// given the size too. A type without extended alignment keeps the plain
+// forms, and an over-aligned type whose class declares only the plain one
+// gets it (the alignment argument is dropped, /19).
+#include <cstddef>
+#include <new>
+
+struct alignas(64) Arena { unsigned char b[2048]; };   // (#2386: not `alignas`
+Arena arena;                                            // on the variable)
+std::size_t used = 0;
+void* take(std::size_t n) { void* p = arena.b + used; used += (n + 63) & ~std::size_t(63); return p; }
+
+int which = 0, dwhich = 0;
+std::size_t got_al = 0, got_n = 0, dsize = 0, dal = 0;
+
+struct alignas(32) T {
+    int v = 1;
+    static void* operator new(std::size_t n) { which = 1; return take(n); }
+    static void* operator new(std::size_t n, std::align_val_t a) {
+        which = 2; got_al = static_cast<std::size_t>(a); return take(n); }
+    static void* operator new[](std::size_t n) { which = 3; return take(n); }
+    static void* operator new[](std::size_t n, std::align_val_t a) {
+        which = 4; got_al = static_cast<std::size_t>(a); got_n = n; return take(n); }
+    static void operator delete(void*) { dwhich = 1; }
+    static void operator delete(void*, std::align_val_t a) { dwhich = 2; dal = static_cast<std::size_t>(a); }
+    static void operator delete[](void*) { dwhich = 3; }
+    static void operator delete[](void*, std::align_val_t a) { dwhich = 4; dal = static_cast<std::size_t>(a); }
+};
+
+struct U {   // default alignment: the plain forms
+    int v = 2;
+    static void* operator new(std::size_t n, std::align_val_t) { which = 5; return take(n); }
+    static void* operator new(std::size_t n) { which = 6; return take(n); }
+    static void* operator new[](std::size_t n, std::align_val_t) { which = 7; return take(n); }
+    static void* operator new[](std::size_t n) { which = 8; return take(n); }
+    static void operator delete(void*, std::align_val_t) { dwhich = 5; }
+    static void operator delete(void*) { dwhich = 6; }
+    static void operator delete[](void*, std::align_val_t) { dwhich = 7; }
+    static void operator delete[](void*) { dwhich = 8; }
+};
+
+struct alignas(32) V {   // over-aligned, plain forms only
+    int v = 3;
+    static void* operator new(std::size_t n) { which = 9; return take(n); }
+    static void operator delete(void*) { dwhich = 9; }
+};
+
+struct alignas(32) W {   // sized + aligned deallocation only
+    int v = 4;
+    ~W() {}
+    static void* operator new(std::size_t n, std::align_val_t) { which = 10; return take(n); }
+    static void* operator new[](std::size_t n, std::align_val_t) { which = 11; got_n = n; return take(n); }
+    static void operator delete(void*, std::size_t n, std::align_val_t a) {
+        dwhich = 10; dsize = n; dal = static_cast<std::size_t>(a); }
+    static void operator delete[](void*, std::size_t n, std::align_val_t a) {
+        dwhich = 11; dsize = n; dal = static_cast<std::size_t>(a); }
+};
+
+struct alignas(32) X {   // the initialization throws: the matching aligned delete
+    int v;
+    X(int x) : v(x) { if (x < 0) throw 7; }
+    static void* operator new(std::size_t n, std::align_val_t) { which = 12; return take(n); }
+    static void operator delete(void*, std::align_val_t a) { dwhich = 12; dal = static_cast<std::size_t>(a); }
+};
+
+bool aligned32(const void* p) { return reinterpret_cast<unsigned long>(p) % 32 == 0; }
+
+int main() {
+    T* t = new T;
+    if (which != 2 || got_al != 32 || !aligned32(t) || t->v != 1) return 50;
+    delete t;
+    if (dwhich != 2 || dal != 32) return 51;
+    T* ta = new T[3];
+    if (which != 4 || got_al != 32 || got_n != 3 * sizeof(T) || !aligned32(ta)) return 52;
+    delete[] ta;
+    if (dwhich != 4 || dal != 32) return 53;
+    U* u = new U;
+    if (which != 6) return 54;
+    delete u;
+    if (dwhich != 6) return 55;
+    U* ua = new U[2];
+    if (which != 8) return 56;
+    delete[] ua;
+    if (dwhich != 8) return 57;
+    V* v = new V;
+    if (which != 9 || v->v != 3) return 58;
+    delete v;
+    if (dwhich != 9) return 59;
+    W* w = new W;
+    if (which != 10 || w->v != 4) return 60;
+    delete w;
+    if (dwhich != 10 || dsize != sizeof(W) || dal != 32) return 61;
+    W* wa = new W[2];
+    if (which != 11) return 62;
+    const std::size_t asked = got_n;
+    delete[] wa;
+    if (dwhich != 11 || dsize != asked || dal != 32 || asked != 2 * sizeof(W) + 32) return 63;
+    try { new X(-1); return 64; } catch (int e) { if (e != 7) return 65; }
+    if (which != 12 || dwhich != 12 || dal != 32) return 66;
+    X* x = new X(5);
+    if (x->v != 5) return 67;
+    return 42;
+}

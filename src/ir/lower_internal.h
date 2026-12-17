@@ -4164,7 +4164,9 @@ private:
     // of `cls` ([expr.new]/28): the class's usual `operator delete`
     // (`sized`: it takes the size), else the global `operator delete(void*)`,
     // else null (none declared: the storage is not freed).
-    const Function* new_init_dealloc_fn(const Class* cls, bool* sized) const;
+    const Function* new_init_dealloc_fn(const Class* cls, bool* sized,
+                                        bool extended_align = false,
+                                        bool* aligned = nullptr) const;
 
     // `typeid(Type-or-Expr)` → IrKind::TypeId (#626). Static types
     // spell their identity at lowering; a polymorphic-class glvalue
