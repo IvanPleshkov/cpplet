@@ -1,0 +1,8 @@
+// #1797: a constexpr object declared in a for- / if-init-statement is
+// const ([dcl.constexpr]/10) — writing to it is ill-formed (g++ and
+// clang reject both writes).
+int main() {
+    for (constexpr int f = 0; f < 1;) { f = 1; }
+    if (constexpr int g = 1; g) g = 2;
+    return 42;
+}

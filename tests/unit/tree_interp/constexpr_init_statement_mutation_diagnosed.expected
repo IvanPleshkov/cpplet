@@ -1,0 +1,2 @@
+<unknown>:5:41: error: cannot assign to const variable 'f'
+<unknown>:6:33: error: cannot assign to const variable 'g'

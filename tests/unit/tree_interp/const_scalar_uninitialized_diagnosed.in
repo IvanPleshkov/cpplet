@@ -1,0 +1,18 @@
+// #1797: a block-scope const or constexpr object of scalar type needs
+// an initializer — a const non-class object is never
+// const-default-constructible ([dcl.init]/7) and a constexpr object
+// shall be initialized ([dcl.constexpr]/10). g++ and clang reject each
+// declaration below; the valid twins are const_scalar_initialized.
+template <class T> int tf() { const long n; return 0; }
+int main() {
+    constexpr int k;
+    const int j;
+    int* const p;
+    const double d;
+    static const int s;
+    constexpr char c;
+    auto l = []() { const unsigned u; return 0; };
+    (void)l;
+    tf<int>();
+    return 3;
+}

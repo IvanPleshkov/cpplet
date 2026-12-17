@@ -189,6 +189,9 @@ struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
     bool deduced_mutations_only = false;
+    // The DeclModifierList the node being walked sits in (its `constexpr`
+    // / `extern`), or null.
+    mutable const Node* modifiers_ = nullptr;
 
     // Exactly one declaration for `name` as seen from `s`, or null.
     // Ambiguity and overload sets both mean "not pinned down".
@@ -461,6 +464,51 @@ struct Checker {
         diag.error(loc_of(*src), "cannot bind non-const reference to a const lvalue");
     }
 
+    // #1797 — a block-scope `const T x;` / `constexpr T x;` with no
+    // initializer, `T` a built-in scalar or a pointer: a const object of
+    // non-class type is never const-default-constructible ([dcl.init]/7,
+    // "a program that calls for default-initialization of an object of a
+    // const-qualified type T, T shall be a const-default-constructible
+    // class type"), and a constexpr object shall be initialized
+    // ([dcl.constexpr]/10). A class `T` (`const S s;` is valid with a
+    // user-provided default constructor), an array, a reference, `auto`,
+    // a dependent type, an `extern` declaration, a qualified name and
+    // anything outside a block scope (a static member declaration) are
+    // not judged.
+    void check_uninitialized_const(const Node& var, Scope* s,
+                                   const Node* mods) const {
+        if (var.children.size() != 2 || !s
+            || (s->kind != ScopeKind::Block && s->kind != ScopeKind::Function)) {
+            return;
+        }
+        bool is_constexpr = false;
+        if (mods) {
+            for (const auto& m : mods->children) {
+                if (!m || m->kind != NodeKind::TokenKw) continue;
+                if (m->keyword_id == KeywordId::Extern) return;
+                if (m->keyword_id == KeywordId::Constexpr) is_constexpr = true;
+            }
+        }
+        const Node* type = child_at(var, 0);
+        const Node* name = child_at(var, 1);
+        if (!type || !name || name->kind != NodeKind::NameRef || name->text.empty()
+            || type->kind == NodeKind::ReferenceType) {
+            return;
+        }
+        if (!is_constexpr && !declared_const(type)) return;
+        const Node* bare = type;
+        while (bare && bare->kind == NodeKind::QualifiedType) bare = child_at(*bare, 0);
+        if (!bare || (bare->kind != NodeKind::PointerType && !concrete_builtin(bare))) {
+            return;
+        }
+        // A lambda's body is walked twice — the original next to its
+        // hoisted closure `operator()` — so report a declaration once.
+        if (diag.has_error_at(loc_of(*name))) return;
+        diag.error(loc_of(*name), std::string(is_constexpr ? "constexpr" : "const")
+                                      + " variable '" + std::string(name->text)
+                                      + "' requires an initializer");
+    }
+
     // ---- #518: mutation through a `const T&`-returning `operator*` -----
     //
     // The PRE segment has no types, so the whole chain below is name
@@ -610,8 +658,12 @@ struct Checker {
                 inner_const = n.keyword_id == KeywordId::Const;
                 break;
             case NodeKind::VarDecl:
-                if (!deduced_mutations_only) check_binding(n, s);
-                else check_deduced_binding(n, s);
+                if (!deduced_mutations_only) {
+                    check_binding(n, s);
+                    check_uninitialized_const(n, s, modifiers_);
+                } else {
+                    check_deduced_binding(n, s);
+                }
                 break;
             default:
                 if (is_assignment(n)) {
@@ -626,7 +678,11 @@ struct Checker {
                 break;
         }
         for (auto& c : n.children) {
-            if (c) walk(*c, s, inner_const);
+            if (!c) continue;
+            const Node* saved = modifiers_;
+            modifiers_ = n.kind == NodeKind::DeclModifierList ? &n : nullptr;
+            walk(*c, s, inner_const);
+            modifiers_ = saved;
         }
     }
 };

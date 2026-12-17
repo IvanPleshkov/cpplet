@@ -1,0 +1,35 @@
+// #1797 valid twins: every const / constexpr declaration below is
+// initialized or needs no initializer — an `extern` declaration, a
+// static data member declared in its class and defined outside it, a
+// class with a user-provided default constructor, a pointer to const,
+// a structured binding, a range-for variable, a handler parameter, a
+// dependent `const T` instantiated with such a class, a const array
+// with a brace list. g++ and clang run it to 42.
+extern const int e = 5;
+struct S { static const int k; static constexpr int k2 = 2; };
+const int S::k = 3;
+struct D { int v; D() : v(7) {} };
+struct P { int a, b; };
+template <class T> int def() { const T t; return t.v; }
+int main() {
+    extern const int e;
+    const D dd;
+    const int* p;
+    p = &e;
+    P pr{1, 2};
+    const auto [a, b] = pr;
+    int arr[2] = {3, 4};
+    int sum = 0;
+    for (const int x : arr) sum += x;
+    try { throw 6; } catch (const int c) { sum += c; }
+    constexpr int k = 1;
+    const int m = 1, n = 2;
+    const int x(5);
+    const int y{};
+    const int ca[2] = {};
+    if (const int i = 1; i) sum += i;
+    for (constexpr int z = 0; z < 0;) {}
+    if (*p != 5 || S::k != 3 || S::k2 != 2 || dd.v != 7 || a + b != 3) return 50;
+    if (sum != 14 || k + m + n + x + y + ca[1] != 9 || def<D>() != 7) return 51;
+    return 42;
+}
