@@ -2663,6 +2663,55 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             };
             if (!then_throws) settle_assignment_arm(then_lv, *n.children[1]);
             if (!else_throws) settle_assignment_arm(else_lv, *n.children[2]);
+            // #1820 — [expr.cond]/4: an array lvalue and a string literal
+            // of the SAME array type `charT[N]` are two lvalues of one
+            // type, so the conditional is an lvalue of it (`c ? g_arr :
+            // "zz"` with `const char g_arr[3]`). The literal arm is still
+            // the decayed `StringConst`; bind it as the static array
+            // object it is (`bind_ref`'s #1696 leg) so both arms are
+            // glvalues. Left a prvalue, both arms decayed to pointers and
+            // a `const char (&)[3]` bound to the conditional held one. The
+            // IR array types are the proof of "same type" here (character
+            // KIND and bound; a `char[3]` arm binds `const char(&)[3]`
+            // directly, /4.1, so cv does not change the category), and
+            // the AST oracle below reads the literal as decayed.
+            bool literal_array_arm = false;
+            // A literal arm is a string literal, or a conditional of
+            // literals (`c ? g : (d ? "ab" : "cd")`), each of type `want`.
+            const std::function<bool(const IrNode*, TypePtr)> literal_tree =
+                [&](const IrNode* e, TypePtr want) {
+                    if (!e) return false;
+                    if (e->kind == IrKind::StringConst)
+                        return string_literal_array_type(e) == want;
+                    return e->kind == IrKind::Ternary
+                        && e->children.size() == 3
+                        && literal_tree(e->children[1].get(), want)
+                        && literal_tree(e->children[2].get(), want);
+                };
+            const auto literal_as_array_arm = [&](IrNodePtr& lit,
+                                                  const IrNode* other,
+                                                  const Node& ast) {
+                if (!lit || !other
+                    || (lit->kind != IrKind::StringConst
+                        && lit->kind != IrKind::Ternary))
+                    return;
+                if (!is_glvalue_ternary_arm_leaf(*other)
+                    && other->kind != IrKind::Ternary) return;
+                TypePtr ot = other->type;
+                if (ot && ot->kind == TypeKind::Reference) ot = ot->pointee;
+                if (!ot || ot->kind != TypeKind::Array) return;
+                if (!literal_tree(lit.get(), ot)) return;
+                lit = bind_ref(std::move(lit),
+                               module_->types.reference_to(ot, RefKind::LValue),
+                               ast, RefBind::SameObject,
+                               /*dest_type_ast=*/nullptr);  // no declared
+                                                            // reference
+                literal_array_arm = true;
+            };
+            if (!then_throws && !else_throws) {
+                literal_as_array_arm(then_lv, else_lv.get(), *n.children[1]);
+                literal_as_array_arm(else_lv, then_lv.get(), *n.children[2]);
+            }
             auto arm_is_glvalue = [](const IrNode* arm) {
                 if (!arm) return false;
                 // #965 (now in the shared leaf rule, #1890) — a
@@ -2768,7 +2817,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 // here and `auto&& r = c ? e : i; r = 9;` wrote into `e`.
                 // The AST-type half is the value-category authority's one
                 // predicate, the same one its own TernaryExpr arm asks.
-                && !value_category::ternary_arms_provably_differ_in_type(n);
+                && (literal_array_arm   // #1820, above
+                    || !value_category::ternary_arms_provably_differ_in_type(n));
             // #1890 r2 — and of the SAME value category ([expr.cond]/4–5):
             // `c ? a : std::move(b)` is a PRVALUE, built below with a
             // copy from `a` and a move from `b` (see

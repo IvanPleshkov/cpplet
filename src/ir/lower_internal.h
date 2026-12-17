@@ -5378,11 +5378,12 @@ private:
     // typed rvalue (e.g. a call returning `T&`), keep it — the
     // payload is already `Value*`.
     // #1696 — is `expr` a string literal (still in its decayed
-    // `StringConst : Pointer(charT)` form) that a reference to ARRAY
-    // binds as the lvalue array it is ([lex.string]/10)?
-    static bool string_literal_binds_as_array(const target::TargetInfo& ti,
-                                              const IrNode* expr,
-                                              const TypePtr& ref_type) {
+    // `StringConst : Pointer(charT)` form) bound to a reference to ARRAY?
+    // `string_literal_binds_as_array` is the binding; this is only the
+    // shape, so `bind_ref` can refuse the ones that do not bind.
+    static bool string_literal_to_array_ref(const target::TargetInfo& ti,
+                                            const IrNode* expr,
+                                            const TypePtr& ref_type) {
         if (!expr || expr->kind != IrKind::StringConst) return false;
         if (!ref_type || ref_type->kind != TypeKind::Reference
             || !ref_type->pointee
@@ -5395,6 +5396,27 @@ private:
         // encodes with that same size, lexer/literal_encoding.h).
         const std::size_t eb = ti.int_rep(expr->type->pointee->int_.kind).size;
         return eb > 0 && expr->text.size() % eb == 0;
+    }
+    // ... and does the reference bind it as the lvalue array it is
+    // ([lex.string]/10)? #1819 — only when the referenced array is the
+    // literal's own type `charT[N]` up to cv ([dcl.init.ref]/4-5): the
+    // same character type and the same bound, or an unknown bound
+    // ([dcl.init.ref]/4: `cv T[]` is reference-compatible with `T[N]`
+    // since P0388). `const char (&)[4] = "hi"` and `const signed char
+    // (&)[3] = "hi"` are not reference-related, and no conversion makes
+    // an array lvalue of another type: ill-formed (`bind_ref` reports
+    // them).
+    static bool string_literal_binds_as_array(const target::TargetInfo& ti,
+                                              const IrNode* expr,
+                                              const TypePtr& ref_type) {
+        if (!string_literal_to_array_ref(ti, expr, ref_type)) return false;
+        const TypePtr& want = ref_type->pointee;
+        const TypePtr& ch = expr->type->pointee;
+        if (!want->array.elem || want->array.elem->enum_of
+            || !same_int_kind_identity(want->array.elem, ch)) return false;
+        const std::size_t eb = ti.int_rep(ch->int_.kind).size;
+        return want->array.size == 0
+            || want->array.size == expr->text.size() / eb + 1;
     }
 
     // The literal's own array type `charT[N]` ([lex.string]/10) for a
@@ -5887,6 +5909,27 @@ private:
         // object holding the literal's cells — and bind its address
         // like any other lvalue. A reference to a non-array (`const
         // char* const&`) still binds a materialised pointer.
+        if (string_literal_to_array_ref(module_->target.info, expr.get(),
+                                        ref_type)
+            && !string_literal_binds_as_array(module_->target.info,
+                                              expr.get(), ref_type)) {
+            const TypePtr lit_t = string_literal_array_type(expr.get());
+            const TypePtr want = ref_type->pointee;
+            const char* we = scalar_kind_spelling(want->array.elem);
+            const char* le = lit_t ? scalar_kind_spelling(lit_t->array.elem)
+                                   : nullptr;
+            report_lowering_error(diag_loc(src),
+                std::string("a reference to an array of ")
+                + (want->array.size ? std::to_string(want->array.size) + " "
+                                    : std::string("unknown bound of "))
+                + "`" + (we ? we : "?") + "` cannot bind a string literal "
+                "of type `const " + (le ? le : "?") + "["
+                + (lit_t ? std::to_string(lit_t->array.size) : "?")
+                + "]` ([dcl.init.ref]/5: not reference-related)");
+            return hard_placeholder(src,
+                "string literal bound to a reference to another array type "
+                "(ill-formed)");
+        }
         if (string_literal_binds_as_array(module_->target.info, expr.get(),
                                           ref_type)) {
             expr->type = string_literal_array_type(expr.get());

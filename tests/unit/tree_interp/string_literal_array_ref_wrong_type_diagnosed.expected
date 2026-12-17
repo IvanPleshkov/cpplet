@@ -1,0 +1,3 @@
+<unknown>:11:3: error: a reference to an array of 4 `char` cannot bind a string literal of type `const char[3]` ([dcl.init.ref]/5: not reference-related)
+<unknown>:12:3: error: a reference to an array of 3 `signed char` cannot bind a string literal of type `const char[3]` ([dcl.init.ref]/5: not reference-related)
+<unknown>:13:3: error: a reference to an array of 3 `wchar_t` cannot bind a string literal of type `const char[3]` ([dcl.init.ref]/5: not reference-related)

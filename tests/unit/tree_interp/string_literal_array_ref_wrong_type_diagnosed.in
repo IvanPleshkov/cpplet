@@ -1,0 +1,15 @@
+// #1819 — [dcl.init.ref]/4-5: a string literal is an lvalue of type
+// `const charT[N]` ([lex.string]/10), and a reference to an array binds
+// it only when the referenced array is that type up to cv (or has an
+// unknown bound). An array of another bound or another element type is
+// not reference-related, and no conversion yields an array lvalue:
+// ill-formed. Before, the literal was retyped to the referenced array and
+// bound silently (42; a read past index 2 of `s` was out of the
+// literal's object). clang: "reference to type 'const char[4]' could not
+// bind to an lvalue of type 'const char[3]'", one per line.
+int main() {
+  const char (&s)[4] = "hi";
+  const signed char (&t)[3] = "hi";
+  const wchar_t (&w)[3] = "hi";
+  return s[0] == 'h' && t[0] == 104 && w[0] == 104 ? 42 : 43;
+}

@@ -1,0 +1,50 @@
+// #1819 / #1820 — a string literal binds a reference to its own array
+// type `const charT[N]` ([lex.string]/10, [dcl.init.ref]/5.1): a
+// declaration, a wide literal, a parameter, a deduced bound (an unknown
+// bound, `const char (&)[]`, does not lower yet: #1823). A conditional
+// whose arms are an array lvalue and a string literal of the SAME array
+// type is an lvalue of that type ([expr.cond]/4), in either order, with
+// a non-const array arm too (/4.1: `char[3]` binds `const char(&)[3]`
+// directly), and with a nested conditional of literals. Before #1820 the
+// mixed conditional trapped "a char[3] value stored into an array object
+// of type char[3]". Checked against g++ / clang++ (-m32, -m64): returns
+// 42.
+#include <cstddef>
+const char g_arr[3] = {'x', 'y', 0};
+char m_arr[3] = {'m', 'n', 0};
+int pick(bool c) {
+  const char (&r)[3] = c ? g_arr : "zz";
+  return r[0];
+}
+int pick2(bool c) {
+  const char (&r)[3] = c ? "zz" : g_arr;
+  return r[1];
+}
+const char* addr(bool c) {
+  const char (&r)[3] = c ? m_arr : "qq";
+  return &r[0];
+}
+int nested(int k) {
+  const char (&r)[3] = k == 0 ? g_arr : (k == 1 ? "ab" : "cd");
+  return r[0];
+}
+int first(const char (&a)[3]) { return a[0]; }
+template <std::size_t N> std::size_t len(const char (&)[N]) { return N; }
+int main() {
+  if (pick(true) != 'x') return 50;
+  if (pick(false) != 'z') return 51;
+  if (pick2(true) != 'z' || pick2(false) != 'y') return 52;
+  if (addr(true) != &m_arr[0]) return 53;
+  if (*addr(false) != 'q') return 54;
+  if (nested(0) != 'x' || nested(1) != 'a' || nested(2) != 'c') return 55;
+  const char (&s)[3] = "hi";
+  if (sizeof(s) != 3 || s[1] != 'i' || s[2] != 0) return 56;
+  const wchar_t (&w)[3] = L"hi";
+  if (w[0] != L'h' || sizeof(w) != 3 * sizeof(wchar_t)) return 58;
+  if (first("ok") != 'o') return 59;
+  if (len("four") != 5) return 60;
+  bool c = false;
+  const char (&cc)[3] = c ? "ab" : "cd";
+  if (cc[0] != 'c') return 61;
+  return 42;
+}
