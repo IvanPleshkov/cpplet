@@ -49,9 +49,17 @@ NodePtr make_int_lit(std::int64_t v, const Node& src) {
 //
 // Returns -1 on failure (source isn't recognisable as decomposable
 // or its arity can't be determined statically).
+//
+// `type_spec` is the declaration's (#2783): the trigger asks
+// `tuple_size<cv E>`, as the rewrite and the member-wise typer do; the
+// count is read from the class's own `tuple_size`, which the library's
+// cv forwarder repeats.
 int infer_source_arity(const Node& src_type, SymbolTable& st,
-                        const Scope* scope) {
-    if (is_tuple_like_binding_source(st, scope, src_type))
+                        const Scope* scope, const Node& type_spec) {
+    bool e_const = false, e_volatile = false, reference = false;
+    structured_binding_written_cv(type_spec, e_const, e_volatile, reference);
+    if (is_tuple_like_binding_source(st, scope, src_type, e_const,
+                                     e_volatile, reference))
         return tuple_like_binding_arity(st, scope, src_type);
     // Array source.
     if (src_type.kind == NodeKind::ArrayType
@@ -280,7 +288,8 @@ struct Walker {
         // Resolve init's type and determine N.
         NodePtr src_type = infer_type(init, st, current);
         if (!src_type) return;
-        int total = infer_source_arity(*src_type, st, current);
+        int total = infer_source_arity(*src_type, st, current,
+                                       *sbd.children[0]);
         if (total < 0) return;
         if (total < static_cast<int>(non_pack_count)) return;
         const std::size_t pack_size = static_cast<std::size_t>(total)

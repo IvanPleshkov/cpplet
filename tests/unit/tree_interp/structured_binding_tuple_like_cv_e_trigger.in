@@ -1,0 +1,86 @@
+// #2783 — [dcl.struct.bind]/4 asks `std::tuple_size<E>` with E's cv:
+// the declaration's own, and for a reference binding the source's. A
+// program that specialises `tuple_size<M>` alone (no `tuple_size<const
+// T>` forwarder) decomposes a const E member-wise. 42 = all passed.
+namespace std {
+using size_t = decltype(sizeof 0);
+template <class T> struct tuple_size;
+template <size_t I, class T> struct tuple_element;
+}
+struct M {
+    int x, y;
+    template <std::size_t I> int get() const { return 20 + (int)I; }
+};
+struct F {   // with a `tuple_size<const F>`: a const E is tuple-like too
+    int x, y;
+    template <std::size_t I> int get() const { return 30 + (int)I; }
+};
+namespace std {
+template <> struct tuple_size<M> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, M> { using type = int; };
+template <> struct tuple_size<F> { static constexpr size_t value = 2; };
+template <size_t I> struct tuple_element<I, F> { using type = int; };
+template <> struct tuple_size<const F> : tuple_size<F> {};
+template <size_t I> struct tuple_element<I, const F> { using type = const int; };
+}
+struct W { M m; };
+using CM = const M;
+CM gcm{9, 10};
+CM& ref() { return gcm; }
+
+int main() {
+    const M cm{1, 2};
+    M m{3, 4};
+    {
+        auto& [a, b] = cm;              // E = const M: member-wise
+        if (a != 1 || b != 2) return 50;
+    }
+    {
+        const auto& [a, b] = m;         // E = const M (written): member-wise
+        if (a != 3 || b != 4) return 51;
+    }
+    {
+        const auto [a, b] = m;          // E = const M, a copy: member-wise
+        if (a != 3 || b != 4) return 52;
+    }
+    {
+        auto [a, b] = cm;               // E = M (a copy drops the cv): get
+        if (a != 20 || b != 21) return 53;
+    }
+    {
+        auto& [a, b] = m;               // E = M: get
+        if (a != 20 || b != 21) return 54;
+    }
+    {
+        auto&& [a, b] = static_cast<const M&&>(cm);   // E = const M
+        if (a != 1 || b != 2) return 55;
+    }
+    const F cf{5, 6};
+    {
+        auto& [a, b] = cf;              // E = const F: the forwarder
+        if (a != 30 || b != 31) return 56;
+    }
+    {
+        F f{7, 8};
+        const auto& [a, b] = f;
+        if (a != 30 || b != 31) return 57;
+    }
+    {
+        const W w{{11, 12}};
+        auto& [a, b] = w.m;             // E = const M: a const object's member
+        if (a != 11 || b != 12) return 58;
+        W v{{13, 14}};
+        auto& [c, d] = v.m;             // E = M: get
+        if (c != 20 || d != 21) return 59;
+    }
+    {
+        CM am{15, 16};
+        auto& [a, b] = am;              // E = const M through an alias
+        if (a != 15 || b != 16) return 60;
+        auto& [c, d] = ref();
+        if (c != 9 || d != 10) return 61;
+        auto [e, f] = am;               // a copy: E = M, get
+        if (e != 20 || f != 21) return 62;
+    }
+    return 42;
+}

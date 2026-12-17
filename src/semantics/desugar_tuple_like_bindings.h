@@ -62,8 +62,29 @@ int desugar_tuple_like_bindings_late_all(SymbolTable& st, Node& root,
 // refuses such a source: member-wise must never type a binding the
 // rewrite will take over, or a deduction made from those types in the
 // meantime (`auto bx = boxit(x);`) stays stale after the rewrite (#2678).
+//
+// #2783 — the trigger is asked of E WITH its cv ([dcl.struct.bind]/4
+// names `std::tuple_size<E>`): `e_const` / `e_volatile` are the cv the
+// caller knows E has (the written decl-specifiers', and for a reference
+// binding the initializer's), and for a `reference_binding` the cv the
+// source type's own wrappers and aliases carry is added here, so
+// `const M cm; auto& [a, b] = cm;` (or `using CM = const M; CM cm;`)
+// asks `tuple_size<const M>`, which only a `tuple_size<const T>`
+// forwarder answers: a program that declares `tuple_size<M>` alone
+// decomposes `cm` member-wise. A by-value e is a copy: only the
+// written cv is E's.
 bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
-                                  const Node& source_type);
+                                  const Node& source_type,
+                                  bool e_const = false,
+                                  bool e_volatile = false,
+                                  bool reference_binding = false);
+
+// The facts of a structured binding declaration's type-specifier that
+// decide E's cv ([dcl.struct.bind]/1: e is declared `type_spec e =
+// init;`): its written `const` / `volatile`, and whether it declares a
+// reference (then the initializer's cv is E's too).
+void structured_binding_written_cv(const Node& type_spec, bool& is_const,
+                                   bool& is_volatile, bool& is_reference);
 
 // #2725 — the element count of a tuple-like E: `std::tuple_size<E>::
 // value`, read from the selected specialisation's own `value`

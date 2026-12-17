@@ -2592,7 +2592,13 @@ static bool compute_structured_binding_types(
     // and `desugar_tuple_like_bindings` rewrites it — early, or from the
     // resolve fixpoint once E is known — before anything is deduced
     // from a member-wise answer that would then go stale.
-    if (class_decl && is_tuple_like_binding_source(st, scope, *source_type))
+    // #2783 — asked of E with its cv: the written one, and for a
+    // reference binding the source's (`const M cm; auto& [a, b] = cm;`
+    // asks `tuple_size<const M>`), the rule the rewrite applies.
+    if (class_decl
+        && is_tuple_like_binding_source(
+               st, scope, *source_type, has_const || (has_ref && source_const),
+               has_volatile || (has_ref && source_volatile), has_ref))
         return false;
     if (class_decl) {
         // #2589 — [dcl.struct.bind]/5: the members are E's direct ones

@@ -7,6 +7,7 @@
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
+#include "semantics/resolve_auto.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"
 #include "semantics/symbol_table.h"
@@ -175,6 +176,18 @@ bool type_spec_has_rvalue_reference(const Node& t) {
     return false;
 }
 
+// True iff the user's type-specifier carries `q_kw` (`const` in
+// `const auto&`, `volatile` in `volatile auto`).
+bool type_spec_has_cv(const Node& t, KeywordId q_kw) {
+    if (t.kind == NodeKind::QualifiedType && t.keyword_id == q_kw)
+        return true;
+    for (const auto& c : t.children)
+        if (c && (c->kind == NodeKind::QualifiedType || c->kind == NodeKind::ReferenceType)
+            && type_spec_has_cv(*c, q_kw))
+            return true;
+    return false;
+}
+
 // Resolve `std::tuple_size` from `scope` and return its primary
 // template Declaration. Skips through using-directives and re-opens
 // — the std namespace is shared across every header that contributes
@@ -331,12 +344,25 @@ bool has_tuple_size_spec(SymbolTable& st, const Scope* scope,
 // `tuple_size<MR>` would be `tuple_size<M&>`, which no specialisation
 // matches). An alias of the class itself is left as spelled:
 // `select_specialization` reads it on its own.
+//
+// #2783 — `peeled_const` / `peeled_volatile`, when given, collect the cv
+// of every wrapper peeled on the way, the ones an alias hid included
+// (`using CM = const M; CM cm;`): the referenced object's cv, which a
+// reference binding's E carries.
 const Node* peel_to_binding_class(const Node* t, SymbolTable& st,
-                                  const Scope* scope) {
+                                  const Scope* scope,
+                                  bool* peeled_const = nullptr,
+                                  bool* peeled_volatile = nullptr) {
     for (int hops = 0; hops < 32; ++hops) {
         while ((t->kind == NodeKind::ReferenceType
                 || t->kind == NodeKind::QualifiedType)
                && t->children.size() == 1 && t->children[0]) {
+            if (t->kind == NodeKind::QualifiedType) {
+                if (peeled_const && t->keyword_id == KeywordId::Const)
+                    *peeled_const = true;
+                if (peeled_volatile && t->keyword_id == KeywordId::Volatile)
+                    *peeled_volatile = true;
+            }
             t = t->children[0].get();
         }
         // #2741 r3 — only an UNQUALIFIED alias declared OUTSIDE a class
@@ -378,13 +404,30 @@ const Node* peel_to_binding_class(const Node* t, SymbolTable& st,
 }  // namespace
 
 bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
-                                  const Node& source_type) {
-    const Node* t = peel_to_binding_class(&source_type, st, scope);
+                                  const Node& source_type, bool e_const,
+                                  bool e_volatile, bool reference_binding) {
+    bool source_const = false, source_volatile = false;
+    const Node* t = peel_to_binding_class(&source_type, st, scope,
+                                          &source_const, &source_volatile);
     if (t->kind != NodeKind::NameRef && t->kind != NodeKind::QualifiedName
         && t->kind != NodeKind::TemplateId) {
         return false;
     }
-    return has_tuple_size_spec(st, scope, *t);
+    e_const |= reference_binding && source_const;
+    e_volatile |= reference_binding && source_volatile;
+    if (!e_const && !e_volatile) return has_tuple_size_spec(st, scope, *t);
+    // #2783 — `std::tuple_size<cv E>`: a cv-qualified E is tuple-like
+    // only through a specialisation that matches it (the library's
+    // `tuple_size<const T>` forwarder, [tuple.helper]/4).
+    NodePtr cv_e = make_cv_qualified(deep_copy(*t), e_const, e_volatile, *t);
+    return has_tuple_size_spec(st, scope, *cv_e);
+}
+
+void structured_binding_written_cv(const Node& type_spec, bool& is_const,
+                                   bool& is_volatile, bool& is_reference) {
+    is_const = type_spec_has_cv(type_spec, KeywordId::Const);
+    is_volatile = type_spec_has_cv(type_spec, KeywordId::Volatile);
+    is_reference = type_spec_has_reference(type_spec);
 }
 
 int tuple_like_binding_arity(SymbolTable& st, const Scope* scope,
@@ -569,18 +612,6 @@ const Node* tuple_element_builtin_type(SymbolTable& st, const Scope* scope,
         return t;
     }
     return nullptr;
-}
-
-// True iff the user's type-specifier carries `q_kw` (`const` in
-// `const auto&`, `volatile` in `volatile auto`).
-bool type_spec_has_cv(const Node& t, KeywordId q_kw) {
-    if (t.kind == NodeKind::QualifiedType && t.keyword_id == q_kw)
-        return true;
-    for (const auto& c : t.children)
-        if (c && (c->kind == NodeKind::QualifiedType || c->kind == NodeKind::ReferenceType)
-            && type_spec_has_cv(*c, q_kw))
-            return true;
-    return false;
 }
 
 // Locate the existing binding Declaration for `name` registered by
@@ -798,6 +829,14 @@ struct Walker {
         // type we can't tell which path applies, so we skip.
         NodePtr src_type = infer_type(init, st, current, registry);
         if (!src_type) return false;
+        // #2783 — a member access's E carries the object's cv, as
+        // `auto& e = w.m;` deduces it ([expr.ref]/6.2): `infer_type`
+        // answers the member's DECLARED type, and the one member-access
+        // cv rule the member-wise typer applies to the same E adds it.
+        src_type = qualify_member_expression_type(
+            std::move(src_type), init,
+            DecltypeCategoryContext{&st, current, registry});
+        if (!src_type) return false;
         // #2588 — E is the initializer's type as `auto& e = init;` /
         // `auto e = init;` deduces it ([dcl.struct.bind]/1): a const
         // `std::tuple` (or a reference to one) is still a class source.
@@ -841,11 +880,13 @@ struct Walker {
             src_type = std::move(inner);
         }
         // The standard's tuple-like trigger: a matching specialisation
-        // of `std::tuple_size<T>` exists — the ONE predicate the
+        // of `std::tuple_size<E>` exists — the ONE predicate the
         // member-wise typer asks too (#2678). Asked of the type as
         // inferred, which `select_specialization` reads through an
-        // alias on its own.
-        if (!is_tuple_like_binding_source(st, current, *src_type))
+        // alias on its own, with E's cv (#2783: the cv found above, and
+        // for a reference binding what an alias of the source hid).
+        if (!is_tuple_like_binding_source(st, current, *src_type, src_const,
+                                          src_volatile, ref_binding))
             return false;
 
         // #2728 — a late source's type can still be spelled through an
