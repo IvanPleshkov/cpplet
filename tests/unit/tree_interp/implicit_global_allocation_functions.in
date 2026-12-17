@@ -1,0 +1,45 @@
+// #2469 / #767 — [basic.stc.dynamic.general]/2: the replaceable global
+// allocation and deallocation functions are implicitly declared in global
+// scope in every translation unit — no `#include <new>` needed — so
+// `::operator new(n)` / `operator delete(p)` name them, and a class's own
+// `operator new` / `operator delete` that forwards to `::operator new` /
+// `::operator delete` calls the GLOBAL one, not itself (which recursed
+// forever).
+typedef decltype(sizeof 0) size_t;
+
+int allocs = 0, frees = 0;
+struct C {
+    int v = 3;
+    static void* operator new(size_t n) { ++allocs; return ::operator new(n); }
+    static void operator delete(void* p) { ++frees; ::operator delete(p); }
+};
+struct T {
+    int v;
+    T(int x) : v(x) {}
+    static void operator delete(void* p) { ++frees; ::operator delete(p); }
+};
+struct A { int a; };
+
+int main() {
+    C* c = new C();
+    int v = c->v;
+    delete c;
+    if (allocs * 10 + v != 13 || frees != 1) return 50;
+    T* t = new T(5);
+    int r = t->v;
+    delete t;
+    if (r != 5 || frees != 2) return 51;
+    A* p = static_cast<A*>(::operator new(sizeof(A)));
+    p->a = 5;
+    if (p->a != 5) return 52;
+    ::operator delete(p);
+    void* q = operator new(16);
+    operator delete(q);
+    int* arr = static_cast<int*>(::operator new[](4 * sizeof(int)));
+    arr[3] = 9;
+    if (arr[3] != 9) return 53;
+    ::operator delete[](arr);
+    void* s = ::operator new(24);
+    ::operator delete(s, 24);
+    return 42;
+}

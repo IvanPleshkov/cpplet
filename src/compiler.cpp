@@ -435,22 +435,58 @@ constexpr LibraryBuiltin kLibraryBuiltins[] = {
      " __d[__e + __i] = '\\0'; return __d; }\n"},
 };
 
+// #2469 — [basic.stc.dynamic.general]/2: the replaceable global
+// allocation and deallocation functions are implicitly declared in global
+// scope in every translation unit, `<new>` or not. Declared here (the forms
+// without `std::align_val_t`, which a TU without `<new>` cannot name) for a
+// TU that spells an `operator new` / `operator delete` (a call, a
+// replacement, a class's own that forwards to `::operator new`) and does
+// not include std/new, which declares all of them itself (`nothrow_t` is
+// its mark). A call of one the program does not define is served by the
+// executor (`callable_select::is_executor_served_allocation_fn`).
+constexpr const char* kImplicitAllocationFunctions =
+    "void* operator new(decltype(sizeof 0));\n"
+    "void* operator new[](decltype(sizeof 0));\n"
+    "void operator delete(void*) noexcept;\n"
+    "void operator delete[](void*) noexcept;\n"
+    "void operator delete(void*, decltype(sizeof 0)) noexcept;\n"
+    "void operator delete[](void*, decltype(sizeof 0)) noexcept;\n";
+
 // The definitions of every library builtin `tokens` names, or "" when
-// it names none.
+// it names none; and the implicit allocation-function declarations
+// (#2469) when the TU needs them.
 std::string library_builtin_prelude(const std::vector<Token>& tokens) {
     constexpr std::size_t kCount = std::size(kLibraryBuiltins);
     std::vector<bool> named(kCount, false);
     bool any = false;
-    for (const Token& t : tokens) {
+    bool names_alloc_fn = false, has_std_new = false;
+    for (std::size_t k = 0; k < tokens.size(); ++k) {
+        const Token& t = tokens[k];
+        if (t.kind == TokenKind::Keyword && k + 1 < tokens.size()
+            && tokens[k + 1].kind == TokenKind::Keyword) {
+            const auto* a = std::get_if<KeywordId>(&t.payload);
+            const auto* b = std::get_if<KeywordId>(&tokens[k + 1].payload);
+            if (a && b && *a == KeywordId::Operator
+                && (*b == KeywordId::New || *b == KeywordId::Delete))
+                names_alloc_fn = true;
+            continue;
+        }
         if (t.kind != TokenKind::Identifier) continue;
+        if (const auto* id = std::get_if<std::string_view>(&t.payload);
+            id && *id == "nothrow_t") {
+            has_std_new = true;
+            continue;
+        }
         const auto* id = std::get_if<std::string_view>(&t.payload);
         if (!id || id->size() < 10 || id->substr(0, 10) != "__builtin_") continue;
         for (std::size_t i = 0; i < kCount; ++i) {
             if (*id == kLibraryBuiltins[i].name) { named[i] = true; any = true; }
         }
     }
-    if (!any) return {};
-    std::string src = kLibraryBuiltinSupport;
+    std::string src;
+    if (names_alloc_fn && !has_std_new) src = kImplicitAllocationFunctions;
+    if (!any) return src;
+    src += kLibraryBuiltinSupport;
     for (std::size_t i = 0; i < kCount; ++i)
         if (named[i]) src += kLibraryBuiltins[i].definition;
     return src;
