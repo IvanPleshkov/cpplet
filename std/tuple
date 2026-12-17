@@ -14,8 +14,8 @@ namespace __tuple_detail {
 // Recursive element storage. Each level holds one element (`head_`) and
 // the storage for the remaining elements (`tail_`). Default member-init
 // value-initialises every element, so a default-constructed tuple holds
-// value-initialised members. (Reference element types — `std::tie` — are
-// not supported by this storage yet.)
+// value-initialised members (a reference element's initialiser is never
+// used: a tuple of references has no usable default constructor).
 template<class... Ts> struct storage;
 template<> struct storage<> {
     constexpr storage() = default;
@@ -88,6 +88,31 @@ template<class Self, class... Us> struct element_ctor_ok : true_type {};
 template<class Self, class U> struct element_ctor_ok<Self, U>
     : bool_constant<!is_same_v<remove_cvref_t<U>, Self>> {};
 
+// [tuple.assign]: element-wise assignment, `get<i>(*this) = get<i>(u)`
+// (copy) or `get<i>(*this) = std::forward<Ui>(get<i>(u))` (move) for
+// every i in order — a reference element assigns THROUGH the reference.
+// Walks both storage chains in step.
+template<class S1, class S2> struct assign;
+template<> struct assign<storage<>, storage<>> {
+    static constexpr void copy(storage<>&, const storage<>&) {}
+    static constexpr void move(storage<>&, storage<>&) {}
+};
+template<class TH, class... TT, class UH, class... UT>
+struct assign<storage<TH, TT...>, storage<UH, UT...>> {
+    static constexpr void copy(storage<TH, TT...>& a, const storage<UH, UT...>& b) {
+        a.head_ = b.head_;
+        assign<storage<TT...>, storage<UT...>>::copy(a.tail_, b.tail_);
+    }
+    static constexpr void move(storage<TH, TT...>& a, storage<UH, UT...>& b) {
+        a.head_ = static_cast<UH&&>(b.head_);
+        assign<storage<TT...>, storage<UT...>>::move(a.tail_, b.tail_);
+    }
+};
+template<bool Move, class Ts, class Us> struct each_assignable : false_type {};
+template<bool Move, class... Ts, class... Us>
+struct each_assignable<Move, tuple<Ts...>, tuple<Us...>>
+    : bool_constant<(is_assignable_v<Ts&, conditional_t<Move, Us&&, const Us&>> && ...)> {};
+
 }  // namespace __tuple_detail
 
 // https://en.cppreference.com/w/cpp/utility/tuple
@@ -136,8 +161,67 @@ public:
 
     tuple(const tuple&) = default;
     tuple(tuple&&) = default;
-    tuple& operator=(const tuple&) = default;
-    tuple& operator=(tuple&&) = default;
+
+    // https://en.cppreference.com/w/cpp/utility/tuple/operator%3D
+    // [tuple.assign]: NOT defaulted — each assigns the elements in order,
+    // so a `tuple<int&, int&>` (`std::tie`) assigns THROUGH its
+    // references, where a defaulted operator is deleted
+    // ([class.copy.assign]/7). The copy assignment is "defined as deleted
+    // unless" every element is copy-assignable (the constrained one plus
+    // its deleted complement, as std/utility's pair spells it, #2912);
+    // the move and converting assignments take part only when every
+    // element is assignable from the source's.
+    constexpr tuple& operator=(const tuple& u)
+        requires (is_copy_assignable_v<Types> && ...)
+    {
+        __tuple_detail::assign<__tuple_detail::storage<Types...>,
+                               __tuple_detail::storage<Types...>>::copy(__elems_, u.__elems_);
+        return *this;
+    }
+    constexpr tuple& operator=(const tuple&)
+        requires (!(is_copy_assignable_v<Types> && ...)) = delete;
+    constexpr tuple& operator=(tuple&& u)
+        requires (is_move_assignable_v<Types> && ...)
+    {
+        __tuple_detail::assign<__tuple_detail::storage<Types...>,
+                               __tuple_detail::storage<Types...>>::move(__elems_, u.__elems_);
+        return *this;
+    }
+    template<class... UTypes>
+        requires (sizeof...(UTypes) == sizeof...(Types)
+                  && __tuple_detail::each_assignable<false, tuple<Types...>,
+                                                     tuple<UTypes...>>::value)
+    constexpr tuple& operator=(const tuple<UTypes...>& u) {
+        __tuple_detail::assign<__tuple_detail::storage<Types...>,
+                               __tuple_detail::storage<UTypes...>>::copy(__elems_, u.__elems_);
+        return *this;
+    }
+    template<class... UTypes>
+        requires (sizeof...(UTypes) == sizeof...(Types)
+                  && __tuple_detail::each_assignable<true, tuple<Types...>,
+                                                     tuple<UTypes...>>::value)
+    constexpr tuple& operator=(tuple<UTypes...>&& u) {
+        __tuple_detail::assign<__tuple_detail::storage<Types...>,
+                               __tuple_detail::storage<UTypes...>>::move(__elems_, u.__elems_);
+        return *this;
+    }
+    // From a pair, for a two-element tuple ([tuple.assign]/15-20).
+    template<class U1, class U2>
+        requires (sizeof...(Types) == 2
+                  && __tuple_detail::each_assignable<false, tuple<Types...>, tuple<U1, U2>>::value)
+    constexpr tuple& operator=(const pair<U1, U2>& u) {
+        __elems_.head_ = u.first;
+        __elems_.tail_.head_ = u.second;
+        return *this;
+    }
+    template<class U1, class U2>
+        requires (sizeof...(Types) == 2
+                  && __tuple_detail::each_assignable<true, tuple<Types...>, tuple<U1, U2>>::value)
+    constexpr tuple& operator=(pair<U1, U2>&& u) {
+        __elems_.head_ = static_cast<U1&&>(u.first);
+        __elems_.tail_.head_ = static_cast<U2&&>(u.second);
+        return *this;
+    }
 
     // https://en.cppreference.com/w/cpp/utility/tuple/swap
     // Blocked: the element-wise recursive swap helper works standalone
@@ -167,10 +251,17 @@ constexpr tuple<unwrap_ref_decay_t<Types>...> make_tuple(Types&&... args) {
 }
 
 // https://en.cppreference.com/w/cpp/utility/tuple/tie
+// https://en.cppreference.com/w/cpp/utility/tuple/forward_as_tuple
+// BLOCKED (#1514, #777) on the parser: a pack expansion of a reference
+// declarator in a template argument list (`tuple<Types&...>`,
+// `tuple<Types&&...>`, `X<const T&...>`) is left as loose tokens, so
+// neither declaration exists and a call is "call target unresolved".
+// The storage holds reference elements and assigns through them
+// ([tuple.assign] above); the bodies are `return tuple<Types&...>(args...);`
+// and `return tuple<Types&&...>(static_cast<Types&&>(args)...);`.
 template<class... Types>
 constexpr tuple<Types&...> tie(Types&... args) noexcept { throw 0; }
 
-// https://en.cppreference.com/w/cpp/utility/tuple/forward_as_tuple
 template<class... Types>
 constexpr tuple<Types&&...> forward_as_tuple(Types&&... args) noexcept { throw 0; }
 

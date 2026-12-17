@@ -1,0 +1,43 @@
+// #1514 (storage half) — the value-tuple assignments that were defaulted keep
+// working now that [tuple.assign]'s operators are user-provided: from a
+// converted scalar and a braced list, nested tuples, a member of a class
+// with an implicit operator=, vector erase / element assignment, the result
+// of a converting assignment, a one-element reference tuple.
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+struct H { std::tuple<int, std::string> t; };
+int main() {
+    std::tuple<int> t1;
+    t1 = 5;
+    if (std::get<0>(t1) != 5) return 50;
+    std::tuple<int, int> t2;
+    t2 = {1, 2};
+    if (std::get<1>(t2) != 2) return 51;
+    std::tuple<std::tuple<int>, int> n1, n2{std::tuple<int>{3}, 4};
+    n1 = n2;
+    if (std::get<0>(std::get<0>(n1)) != 3) return 52;
+    H a, b{{7, "x"}};
+    a = b;
+    if (std::get<1>(a.t) != "x") return 53;
+    int k = 0;
+    std::tuple<int&> r(k);
+    r = std::tuple<long>(4);
+    if (k != 4) return 54;
+    std::vector<std::tuple<int, std::string>> v;
+    v.push_back({1, "a"});
+    v.push_back({2, "b"});
+    v.push_back({3, "c"});
+    v.erase(v.begin());
+    if (std::get<0>(v[0]) != 2 || std::get<1>(v[1]) != "c") return 55;
+    v[0] = v[1];
+    if (std::get<1>(v[0]) != "c") return 56;
+    auto& ret = (t2 = std::make_tuple(8L, 9L));
+    if (&ret != &t2 || std::get<0>(t2) != 8) return 57;
+    std::tuple<std::string, int> s1{"a", 1};
+    std::tuple<std::string, int> s2 = s1;
+    s1 = std::move(s2);
+    if (std::get<0>(s1) != "a") return 58;
+    return 42;
+}

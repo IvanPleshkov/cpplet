@@ -1,0 +1,67 @@
+// #1514 (storage half) — [tuple.assign]: every assignment assigns the
+// elements in order, so a tuple of REFERENCES assigns through them (the
+// defaulted operators were deleted for a reference member,
+// [class.copy.assign]/7, and there were no converting or pair
+// assignments at all). The copy assignment is deleted unless every
+// element is copy-assignable; the others take part only when every
+// element is assignable from the source's.
+#include <memory>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+struct P { int x, y; };
+std::tuple<int, long> make_pt(int x) { return {x, x * 2L}; }
+int main() {
+    int a = 1, b = 2;
+    std::tuple<int&, int&> r(a, b);
+    std::tuple<int, int> s{5, 6};
+    r = s;                                            // converting copy
+    if (a != 5 || b != 6) return 50;
+    int c = 0, d = 0;
+    std::tuple<int&, int&> r2(c, d);
+    r2 = r;                                           // same type: through, not rebinding
+    if (c != 5 || d != 6) return 51;
+    std::get<0>(r2) = 9;
+    if (c != 9 || a != 5) return 52;
+    r = make_pt(3);                                   // a function's prvalue, converting move
+    if (a != 3 || b != 6) return 53;
+    // Mixed element types.
+    std::tuple<long, double, std::string> m{0L, 0.0, "x"};
+    m = std::tuple<int, float, const char*>{7, 1.5f, "seven"};
+    if (std::get<0>(m) != 7 || std::get<1>(m) != 1.5 || std::get<2>(m) != "seven") return 54;
+    std::tuple<long, double, std::string> m2;
+    if ((m2 = m), std::get<2>(m2) != "seven") return 55;
+    if (&(m2 = m) != &m2) return 56;
+    // Move assignment moves each element.
+    std::tuple<std::unique_ptr<int>, int> u1(std::make_unique<int>(11), 1), u2;
+    u2 = std::move(u1);
+    if (std::get<0>(u1) || !std::get<0>(u2) || *std::get<0>(u2) != 11) return 57;
+    std::tuple<std::unique_ptr<int>, long> u3;
+    u3 = std::move(u2);                               // converting move
+    if (std::get<0>(u2) || *std::get<0>(u3) != 11 || std::get<1>(u3) != 1) return 58;
+    // From a pair.
+    std::tuple<int, double> tp;
+    tp = std::make_pair(4, 2.5);
+    if (std::get<0>(tp) != 4 || std::get<1>(tp) != 2.5) return 59;
+    r = std::pair<short, long>(7, 8);
+    if (a != 7 || b != 8) return 60;
+    // std::ignore takes any value.
+    std::tuple<int&, decltype(std::ignore)&> ig(a, std::ignore);
+    ig = std::make_tuple(12, P{1, 2});
+    if (a != 12) return 61;
+    // Self-assignment, the empty tuple.
+    s = s;
+    if (std::get<0>(s) != 5) return 62;
+    std::tuple<> e1, e2;
+    e1 = e2;
+    // Which assignments exist.
+    if (!std::is_copy_assignable_v<std::tuple<int&, int&>>) return 63;
+    if (std::is_copy_assignable_v<std::tuple<int, const int>>) return 64;
+    if (!std::is_assignable_v<std::tuple<int, long>&, std::tuple<short, int>>) return 65;
+    if (std::is_assignable_v<std::tuple<int>&, std::tuple<int, int>>) return 66;
+    if (std::is_assignable_v<std::tuple<int*>&, std::tuple<long>>) return 67;
+    if (std::is_copy_assignable_v<std::tuple<std::unique_ptr<int>>>) return 68;
+    if (!std::is_move_assignable_v<std::tuple<std::unique_ptr<int>>>) return 69;
+    return 42;
+}
