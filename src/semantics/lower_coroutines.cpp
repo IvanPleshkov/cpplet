@@ -805,6 +805,19 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
         for (auto& e : ends) n.children.push_back(std::move(e));
         return;
     }
+    // A header Block (a multi-declarator init-statement, or a split
+    // structured binding, #2624) is no scope of its own: its declarations
+    // are the statement's (`record_header_decls`), so it is walked without
+    // a frame — a frame put their ends at the header's own end, killing
+    // them before the condition, and kept the header from being lifted.
+    auto visit = [&](Node& c) {
+        if (c.kind == NodeKind::Block && header_decl(n) == &c) {
+            for (NodePtr& g : c.children)
+                if (g) mark_local_lifetime_ends(*g, stack, func_scope);
+            return;
+        }
+        mark_local_lifetime_ends(c, stack, func_scope);
+    };
     const bool loop = n.kind == NodeKind::WhileStmt || n.kind == NodeKind::DoStmt
                       || n.kind == NodeKind::ForStmt;
     if (loop || n.kind == NodeKind::SwitchStmt) {
@@ -846,7 +859,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
                 lifetime_end_at_jump[&n] = std::move(exit_ends);
                 continue;
             }
-            mark_local_lifetime_ends(*n.children[i], stack, func_scope);
+            visit(*n.children[i]);
             // The `for` init declaration belongs to the loop's frame: a
             // `co_return` in the body destroys it, a `break` does not.
             // So does a `switch` header declaration: a `break` leaves
@@ -872,7 +885,7 @@ void mark_local_lifetime_ends(Node& n, std::vector<LifetimeFrame>& stack,
     }
     for (auto& c : n.children) {
         if (!c) continue;
-        mark_local_lifetime_ends(*c, stack, func_scope);
+        visit(*c);
         wrap_header_decl_ends(c, func_scope);
     }
     if (if_decl) stack.pop_back();
@@ -1732,6 +1745,22 @@ void rewrite_break_continue(Node& node, std::string_view continue_label,
 void expose_in_enclosing_scope(SymbolTable& st, const Node& stmt,
                                const Node& vd) {
     Scope* own = st.scope_for(&stmt);
+    // #2624 — each name of a structured binding.
+    if (vd.kind == NodeKind::StructuredBindingDecl && own && own->parent
+        && vd.children.size() >= 2 && vd.children[1]
+        && vd.children[1]->kind == NodeKind::BracketGroup) {
+        for (const NodePtr& c : vd.children[1]->children) {
+            if (!c || c->kind != NodeKind::NameRef) continue;
+            const auto* hits = own->find_direct(c->text);
+            if (!hits) continue;
+            auto& bucket = own->parent->by_name[c->text];
+            for (Declaration* d : *hits)
+                if (d && d->ast_node == &vd
+                    && std::find(bucket.begin(), bucket.end(), d) == bucket.end())
+                    bucket.push_back(d);
+        }
+        return;
+    }
     if (vd.kind != NodeKind::VarDecl || vd.children.size() < 2
         || !vd.children[1] || vd.children[1]->kind != NodeKind::NameRef
         || !own || !own->parent)
@@ -1766,8 +1795,10 @@ bool header_is_flattenable(const Node& h) {
     };
     if (plain(h)) return true;
     if (h.kind != NodeKind::Block || h.children.empty()) return false;
+    // #2624 — a split structured binding (`split_structured_bindings`):
+    // `{ E __sb_K = init; auto& [a, b] = __sb_K; }`.
     for (const NodePtr& c : h.children)
-        if (!c || !plain(*c)) return false;
+        if (!c || (!plain(*c) && c->kind != NodeKind::StructuredBindingDecl)) return false;
     return true;
 }
 
@@ -2178,6 +2209,238 @@ Declaration* find_decl_for_vardecl(Scope* root, Node* vd) {
     return nullptr;
 }
 
+// #2624 — the Declarations of a structured binding's names: scope-builder
+// registers one per name, each with the StructuredBindingDecl as its
+// `ast_node` (`register_structured_binding`), in bracket order.
+std::vector<Declaration*> binding_decls(Scope* root, const Node& sbd) {
+    std::vector<Declaration*> out;
+    if (sbd.children.size() < 3 || !sbd.children[1]
+        || sbd.children[1]->kind != NodeKind::BracketGroup)
+        return out;
+    Declaration* any = find_decl_for_vardecl(root, const_cast<Node*>(&sbd));
+    if (!any || !any->owning_scope) return out;
+    for (const NodePtr& c : sbd.children[1]->children) {
+        if (!c || c->kind != NodeKind::NameRef) continue;
+        Declaration* hit = nullptr;
+        if (const auto* ds = any->owning_scope->find_direct(c->text))
+            for (Declaration* d : *ds)
+                if (d && d->ast_node == &sbd) { hit = d; break; }
+        if (!hit) return {};
+        out.push_back(hit);
+    }
+    return out;
+}
+
+// The type of an initializer at the split: `infer_operand_type`, else —
+// for a name of a variable, which `infer_type` looks up from the function
+// scope and so misses in a nested block — the variable's declared type.
+NodePtr operand_or_declared_type(const Node& e, SymbolTable& st) {
+    if (NodePtr t = infer_operand_type(e, st)) return t;
+    if (e.kind != NodeKind::NameRef || !e.resolved_decl) return nullptr;
+    const Declaration* d = e.resolved_decl;
+    if (d->kind != DeclKind::Variable) return nullptr;
+    if (d->synthesized_type) return deep_copy(*d->synthesized_type);
+    const Node* a = d->ast_node;
+    if (a && (a->kind == NodeKind::VarDecl || a->kind == NodeKind::ParamDecl)
+        && !a->children.empty() && a->children[0])
+        return deep_copy(*a->children[0]);
+    return nullptr;
+}
+
+// #2624 — a structured binding whose hidden variable `e` is an OBJECT
+// (`auto [a, b] = init;`, [dcl.struct.bind]/1: `e` is declared as if by
+// `auto e = init;`) becomes, before flattening,
+//   `E __sb_K = init;  auto& [a, b] = __sb_K;`
+// with `E` the declared type of `e`: the hidden object is then an
+// ordinary local — spilled into the frame, its lifetime ended where the
+// declaration's scope ends, destroyed by `destroy()` / an exception — and
+// the declaration left behind is the reference form, whose names
+// `spill_locals` gives frame members. Only a CLASS `e` declared with
+// `=` is split (an array's copy is element-wise, not a declaration the
+// source can spell); anything else is left as it was.
+NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
+                                 int& counter) {
+    if (sbd.kind != NodeKind::StructuredBindingDecl || sbd.children.size() < 3
+        || !sbd.children[0] || !sbd.children[2]
+        || sbd.children[0]->kind == NodeKind::ReferenceType)
+        return nullptr;
+    // `auto` / `const auto` / `volatile auto` …: the qualifiers of `e`.
+    const Node* spec = sbd.children[0].get();
+    while (spec && spec->kind == NodeKind::QualifiedType && !spec->children.empty())
+        spec = spec->children[0].get();
+    if (!spec || spec->kind != NodeKind::BuiltinType || spec->keyword_id != KeywordId::Auto)
+        return nullptr;
+    const Node& init = *sbd.children[2];
+    NodePtr t = operand_or_declared_type(init, st);
+    // A built-in `*p` / `a[i]` (a range-for's `*__begin` over an array):
+    // the element type of the pointer / array operand.
+    if (!t && !init.children.empty() && init.children[0]
+        && ((init.kind == NodeKind::UnaryOp && init.punct_id == PunctuatorId::Star
+             && init.children.size() == 1)
+            || init.kind == NodeKind::SubscriptExpr)) {
+        NodePtr bt = operand_or_declared_type(*init.children[0], st);
+        while (bt && (bt->kind == NodeKind::ReferenceType
+                      || bt->kind == NodeKind::QualifiedType)
+               && !bt->children.empty()) {
+            NodePtr inner = std::move(bt->children[0]);
+            bt = std::move(inner);
+        }
+        if (bt && (bt->kind == NodeKind::PointerType || bt->kind == NodeKind::ArrayType)
+            && !bt->children.empty() && bt->children[0])
+            t = std::move(bt->children[0]);
+    }
+    while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+           && !t->children.empty()) {
+        NodePtr inner = std::move(t->children[0]);
+        t = std::move(inner);
+    }
+    if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
+               && t->kind != NodeKind::QualifiedName))
+        return nullptr;
+    const std::vector<Declaration*> names = binding_decls(func_scope, sbd);
+    if (names.empty() || !names[0]->owning_scope) return nullptr;
+    // E: `t` under the declaration's own cv.
+    NodePtr e_type = std::move(t);
+    std::vector<KeywordId> cv;
+    for (const Node* q = sbd.children[0].get();
+         q && q->kind == NodeKind::QualifiedType && !q->children.empty();
+         q = q->children[0].get())
+        cv.push_back(q->keyword_id);
+    for (auto it = cv.rbegin(); it != cv.rend(); ++it) {
+        auto q = make_node(NodeKind::QualifiedType, sbd);
+        q->keyword_id = *it;
+        q->children.push_back(std::move(e_type));
+        e_type = std::move(q);
+    }
+    std::string_view name = st.intern("__sb_" + std::to_string(counter++));
+    NodePtr vd = make_var_decl(std::move(e_type), name, std::move(sbd.children[2]), sbd);
+    Declaration* e_decl = st.make_declaration(name, DeclKind::Variable,
+                                              names[0]->owning_scope, vd.get());
+    e_decl->location = sbd.start_loc;
+    auto ref = make_node(NodeKind::ReferenceType, *sbd.children[0]);
+    ref->punct_id = PunctuatorId::Amp;
+    auto aut = make_node(NodeKind::BuiltinType, *sbd.children[0]);
+    aut->keyword_id = KeywordId::Auto;
+    ref->children.push_back(std::move(aut));
+    sbd.children[0] = std::move(ref);
+    auto use = make_name_ref(name, sbd);
+    use->resolved_decl = e_decl;
+    sbd.children[2] = std::move(use);
+    return vd;
+}
+
+// Split every structured binding of a statement list that can hold a
+// suspend point (a block with a co_* in it — the only blocks flattening
+// splices into the frame-spilled top level) and of the init-statement of
+// an `if` / `switch` that does (`if (auto [a, b] = p; a < b) { co_yield … }`
+// — the header Block becomes `{ E __sb_K = p; auto& [a, b] = __sb_K; }`,
+// which `header_is_flattenable` lifts as a whole).
+void split_structured_bindings(SymbolTable& st, Node& n, Scope* func_scope,
+                               int& counter) {
+    switch (n.kind) {
+        case NodeKind::LambdaExpr: case NodeKind::FuncDef: case NodeKind::CtorDef:
+        case NodeKind::DtorDef: case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    auto split_list = [&](Node& list) {
+        for (std::size_t i = 0; i < list.children.size(); ++i) {
+            if (!list.children[i]) continue;
+            if (NodePtr vd = split_structured_binding(st, *list.children[i], func_scope,
+                                                      counter)) {
+                list.children.insert(list.children.begin() + static_cast<std::ptrdiff_t>(i),
+                                     std::move(vd));
+                ++i;
+            }
+        }
+    };
+    if (n.kind == NodeKind::Block && body_has_co(n)) split_list(n);
+    // The parser parks a structured-binding init-statement in a Block.
+    if ((n.kind == NodeKind::IfStmt || n.kind == NodeKind::SwitchStmt)
+        && !n.children.empty() && n.children[0]
+        && n.children[0]->kind == NodeKind::Block && header_decl(n) && body_has_co(n))
+        split_list(*n.children[0]);
+    for (NodePtr& c : n.children)
+        if (c) split_structured_bindings(st, *c, func_scope, counter);
+}
+
+// #2624 — a structured binding's name is an lvalue naming a subobject of
+// the hidden `e` ([dcl.struct.bind]/1), which the IR declares as a
+// reference variable bound by the declaration — a resume-function local,
+// gone at the next suspend point. So each name of a REFERENCE-form
+// binding at the top level (`split_structured_binding` turned the object
+// form into one, whose `e` is a frame local) gets a reference member,
+// bound right after the declaration by `__frame->__local_a_K = a;` (a
+// constructing store: `lower_init_store` binds a reference member), and
+// every other use of the name reads the member (`spilled`). The stores
+// are emitted by `bind_spilled_bindings` once the body's names are
+// rewritten, so their own `a` still names the declaration's variable.
+struct BindingStore {
+    const Node* sbd;
+    std::string_view field;
+    Declaration* decl;
+};
+
+void spill_structured_binding(SymbolTable& st, Node& sbd, Scope* search_root,
+                              Node* frame_body, Scope* frame_scope,
+                              std::vector<SpilledLocal>& spilled,
+                              std::vector<BindingStore>& binding_stores,
+                              int& local_counter) {
+    if (!frame_body || sbd.children.empty() || !sbd.children[0]
+        || sbd.children[0]->kind != NodeKind::ReferenceType)
+        return;
+    const std::vector<Declaration*> names = binding_decls(search_root, sbd);
+    if (names.empty()) return;
+    for (const Declaration* d : names)
+        if (!d->synthesized_type) return;
+    for (Declaration* d : names) {
+        for (const SpilledLocal& s : spilled)
+            if (s.decl == d) return;
+    }
+    for (Declaration* d : names) {
+        const Node* t = d->synthesized_type.get();
+        if (t->kind == NodeKind::ReferenceType && !t->children.empty() && t->children[0])
+            t = t->children[0].get();
+        auto member_type = make_node(NodeKind::ReferenceType, sbd);
+        member_type->punct_id = PunctuatorId::Amp;
+        member_type->children.push_back(deep_copy(*t));
+        std::string_view fld = st.intern("__local_" + std::string(d->name) + "_"
+                                         + std::to_string(local_counter++));
+        if (!add_awaiter_field(st, frame_body, member_type.get(), fld, sbd)) return;
+        Node& member = *frame_body->children.back();
+        member.is_init_assign = true;
+        if (frame_scope)
+            st.make_declaration(fld, DeclKind::Variable, frame_scope, &member)->location =
+                sbd.start_loc;
+        spilled.push_back({d, fld});
+        binding_stores.push_back({&sbd, fld, d});
+    }
+}
+
+void bind_spilled_bindings(Node& body, const std::vector<BindingStore>& stores,
+                           Declaration* frame_decl) {
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        const Node* c = body.children[i].get();
+        if (!c || c->kind != NodeKind::StructuredBindingDecl) continue;
+        std::size_t at = i + 1;
+        for (const BindingStore& b : stores) {
+            if (b.sbd != c) continue;
+            auto assign = make_node(NodeKind::BinaryOp, *c);
+            assign->punct_id = PunctuatorId::Assign;
+            assign->is_init_assign = true;
+            assign->children.push_back(
+                make_arrow_access(frame_ref(frame_decl, *c), b.field, *c));
+            auto nm = make_name_ref(b.decl->name, *c);
+            nm->resolved_decl = b.decl;
+            assign->children.push_back(std::move(nm));
+            body.children.insert(body.children.begin() + static_cast<std::ptrdiff_t>(at++),
+                                 make_expr_stmt(std::move(assign), *c));
+        }
+        i = at - 1;
+    }
+}
+
 // Walk top-level user-body statements. For each VarDecl found,
 // add a matching heap-frame field, replace the VarDecl with an
 // assignment to the field (or drop if no init), and record the
@@ -2188,10 +2451,16 @@ void spill_locals(SymbolTable& st, Node& body, Scope* search_root,
                     Node* frame_body, Scope* frame_scope,
                     Declaration* frame_decl,
                     std::vector<SpilledLocal>& spilled,
+                    std::vector<BindingStore>& binding_stores,
                     int& local_counter) {
     for (std::size_t i = 0; i < body.children.size(); ++i) {
         if (!body.children[i]) continue;
         Node& c = *body.children[i];
+        if (c.kind == NodeKind::StructuredBindingDecl) {
+            spill_structured_binding(st, c, search_root, frame_body, frame_scope,
+                                     spilled, binding_stores, local_counter);
+            continue;
+        }
         if (c.kind != NodeKind::VarDecl) continue;
         if (c.children.size() < 2) continue;
         if (c.children[1]->kind != NodeKind::NameRef) continue;
@@ -2289,6 +2558,8 @@ void rewrite_local_refs(Node& node,
         // (`spill_locals`): its declarator is the name being declared,
         // not a use of it.
         if (node.kind == NodeKind::VarDecl && i == 1) continue;
+        // …and a structured binding's names are the names it declares.
+        if (node.kind == NodeKind::StructuredBindingDecl && i == 1) continue;
         Node& c = *node.children[i];
         if (c.kind == NodeKind::NameRef && c.resolved_decl) {
             for (const SpilledLocal& s : spilled) {
@@ -2437,7 +2708,10 @@ void collect_var_decls(Node& n, std::vector<Node*>& out) {
         default:
             break;
     }
-    if (n.kind == NodeKind::VarDecl) out.push_back(&n);
+    // A structured binding's names are Declarations whose `ast_node` is
+    // the StructuredBindingDecl (#2624).
+    if (n.kind == NodeKind::VarDecl || n.kind == NodeKind::StructuredBindingDecl)
+        out.push_back(&n);
     for (auto& c : n.children) {
         if (c) collect_var_decls(*c, out);
     }
@@ -3616,6 +3890,10 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // labels live at the same Block level as the dispatcher's
     // gotos (cpplet's Goto search is direct-children only, then
     // walks UP — it never descends into nested blocks).
+    {
+        int sb_counter = 0;
+        split_structured_bindings(st, *user_body, func_scope, sb_counter);
+    }
     move_implicitly_movable_co_return_operands(st, *user_body, func_scope);
     lifetime_end_at_jump.clear();
     goto_targets = {};
@@ -3633,11 +3911,12 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // moves to a heap-frame field so its value survives across
     // suspends. NameRefs then route through the field.
     std::vector<SpilledLocal> spilled;
+    std::vector<BindingStore> binding_stores;
     int local_counter = 0;
     if (frame_body) {
         spill_locals(st, *user_body, func_scope, frame_body,
                        frame_class_scope(func_scope->parent, frame_class_name),
-                       frame_param, spilled, local_counter);
+                       frame_param, spilled, binding_stores, local_counter);
         rewrite_local_refs(*user_body, spilled, frame_param);
     }
     rewrite_co_constructs(*user_body, frame_param, final_label, st);
@@ -3645,6 +3924,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
     // locals it leaves (`goto_ending_lifetimes`), naming them — route
     // those names through the frame too (idempotent on the rest).
     if (frame_body) rewrite_local_refs(*user_body, spilled, frame_param);
+    bind_spilled_bindings(*user_body, binding_stores, frame_param);
     const std::vector<std::string_view> unwind_fields = add_liveness_flags(
         st, *user_body, spilled, frame_body,
         frame_class_scope(func_scope->parent, frame_class_name), frame_param);

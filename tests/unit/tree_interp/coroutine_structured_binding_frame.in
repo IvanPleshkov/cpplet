@@ -1,0 +1,149 @@
+// #2624 — a structured binding in a coroutine body names its hidden
+// object's subobjects across suspend points: `auto [a, b] = A{i, i + 1};`
+// keeps `e` in the coroutine frame (built once, destroyed where its scope
+// ends, also by `destroy()` at a suspend point), and every binding names
+// the frame object's member. Covers a binding in an `if` init-statement
+// whose body suspends (and a multi-declarator init-statement next to it),
+// the reference form over a frame local (writes go through), a `const
+// auto` copy of a call's result, a binding per loop iteration, a
+// range-for binding over an array, a copy of a named local or of a
+// parameter (later writes to the source do not show), and a lambda
+// capturing a binding.
+#include <coroutine>
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+    ~Gen() { if (h) h.destroy(); }
+};
+struct A { int x, y; };
+int ctors = 0, dtors = 0;
+struct S {
+    S* self; int v;
+    S(int x) : self(this), v(x) { ++ctors; }
+    S(const S& o) : self(this), v(o.v) { ++ctors; }
+    ~S() { ++dtors; }
+};
+struct Q { S s; int k; };
+Q mk(int v) { return Q{S(v), v + 1}; }
+Gen basic(int i) {
+    auto [a, b] = A{i, i + 1};
+    co_yield a;
+    co_yield b;
+}
+Gen header(int x) {
+    if (auto [a, b] = A{x, x + 1}; a + b == 7) { co_yield 1; co_yield a * 10 + b; }
+    if (int c = x, d = x + 2; c < d) { co_yield 2; co_yield c * 10 + d; }
+    co_yield 0;
+}
+Gen ref_form() {
+    A p{1, 2};
+    auto& [x, y] = p;
+    co_yield x + y;
+    x = 10;
+    co_yield p.x;
+    auto&& [u, w] = p;
+    co_yield 0;
+    w = 20;
+    co_yield p.y + u;
+}
+Gen class_copy() {
+    {
+        const auto [s, k] = mk(5);
+        co_yield s.v + k;
+        co_yield s.self == &s ? 1 : 0;
+    }
+    co_yield dtors;
+}
+Gen loop() {
+    for (int i = 1; i <= 2; ++i) {
+        auto [a, b] = A{i, i * 10};
+        co_yield 0;
+        co_yield a + b;
+    }
+}
+Gen range() {
+    A arr[2] = {{1, 2}, {3, 4}};
+    for (auto [a, b] : arr) {
+        co_yield 0;
+        co_yield a * 10 + b;
+    }
+}
+Gen captured() {
+    auto [a, b] = A{3, 4};
+    auto f = [&a, b] { return a * 10 + b; };
+    co_yield 0;
+    a = 5;
+    co_yield f();
+}
+int bdt = 0;
+struct B { int x; int y; ~B() { ++bdt; } };
+Gen named(A q) {
+    { A p{1, 2}; auto [a, b] = p; p.x = 9; co_yield 0; co_yield a * 10 + b; }
+    { auto [c, d] = q; q.y = 0; co_yield 0; co_yield c * 10 + d; }
+    { B p{3, 4}; auto [a, b] = p; co_yield 0; co_yield a * 10 + b + bdt * 100; }
+    co_yield bdt;
+}
+Gen held() { auto [s, k] = mk(7); co_yield s.v; co_yield k; }
+int main() {
+    { Gen x = basic(5); if (x.next() != 5) return 50; if (x.next() != 6) return 51; }
+    {
+        Gen x = header(3);
+        if (x.next() != 1) return 52;
+        if (x.next() != 34) return 53;
+        if (x.next() != 2) return 54;
+        if (x.next() != 35) return 55;
+        if (x.next() != 0) return 56;
+    }
+    {
+        Gen x = ref_form();
+        if (x.next() != 3) return 57;
+        if (x.next() != 10) return 58;
+        x.next();
+        if (x.next() != 30) return 59;
+    }
+    {
+        ctors = dtors = 0;
+        Gen x = class_copy();
+        if (x.next() != 11) return 60;
+        if (x.next() != 1) return 61;
+        int d = x.next();
+        if (d != 1 || ctors != 1) return 62;
+    }
+    {
+        Gen x = loop();
+        x.next(); if (x.next() != 11) return 63;
+        x.next(); if (x.next() != 22) return 64;
+    }
+    {
+        Gen x = range();
+        x.next(); if (x.next() != 12) return 65;
+        x.next(); if (x.next() != 34) return 66;
+    }
+    { Gen x = captured(); x.next(); if (x.next() != 54) return 67; }
+    {
+        ctors = dtors = 0;
+        {
+            Gen x = held();
+            if (x.next() != 7) return 68;
+            if (ctors - dtors != 1) return 69;
+        }                                   // destroy() at the suspend point
+        if (ctors != dtors) return 70;
+    }
+    {
+        Gen x = named(A{5, 6});
+        x.next(); if (x.next() != 12) return 71;
+        x.next(); if (x.next() != 56) return 72;
+        x.next(); if (x.next() != 34) return 73;
+        if (x.next() != 2) return 74;
+    }
+    return 42;
+}
