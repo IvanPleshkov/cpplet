@@ -1,0 +1,43 @@
+// wave d16 D2 — a class's allocation / deallocation functions declared in
+// the class and defined out of line BELOW the new-expression that uses
+// them are still the ones it selects ([expr.new]/12): `new S` calls
+// `S::operator new`, and a throwing initializer hands the storage to the
+// sized `S::operator delete` with `sizeof(S)` ([expr.new]/26, /28), the
+// same as when the definitions come first. (The lowering used to see only
+// a function whose body it had already lowered: `new S` took the
+// executor's heap and only the delete reached the class.)
+typedef decltype(sizeof 0) size_t;
+int calls = 0;
+size_t freed = 0;
+struct S {
+    int v = 1;
+    static void* operator new(size_t n);
+    static void operator delete(void* p, size_t n);
+};
+struct T {
+    int v;
+    T(int x) : v(x) { if (x < 0) throw 3; }
+    static void* operator new(size_t n);
+    static void operator delete(void* p, size_t n);
+    static void* operator new[](size_t n);
+    static void operator delete[](void* p);
+};
+int main() {
+    S* s = new S;
+    if (calls != 1 || s->v != 1) return 50;
+    delete s;
+    if (calls != 11 || freed != sizeof(S)) return 51;
+    try { new T(-1); return 52; } catch (int) {}
+    if (calls != 22 || freed != sizeof(T)) return 53;
+    T* t = new T(4);
+    if (calls != 23 || t->v != 4) return 54;
+    delete t;
+    if (calls != 33) return 55;
+    return 42;
+}
+void* S::operator new(size_t n) { ++calls; return ::operator new(n); }
+void S::operator delete(void* p, size_t n) { calls += 10; freed = n; ::operator delete(p, n); }
+void* T::operator new(size_t n) { ++calls; return ::operator new(n); }
+void T::operator delete(void* p, size_t n) { calls += 10; freed = n; ::operator delete(p, n); }
+void* T::operator new[](size_t n) { return ::operator new[](n); }
+void T::operator delete[](void* p) { ::operator delete[](p); }

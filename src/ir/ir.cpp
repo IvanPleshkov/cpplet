@@ -413,6 +413,14 @@ AllocFnForm alloc_fn_form(const Function& fn) {
     return f;
 }
 
+// A (de)allocation function the program DEFINES: its body, or a definition
+// the lowering has not reached yet — one out of line below its first use
+// (`has_pending_definition`) or a namespace-scope definition (`FuncDef`).
+static bool alloc_fn_defined(const Function& f) {
+    return f.body || f.has_pending_definition
+        || (f.ast_back && f.ast_back->kind == NodeKind::FuncDef);
+}
+
 void class_alloc_overloads(const Class* cls, std::string_view want,
                            std::vector<const Function*>& out) {
     if (!cls) return;
@@ -432,7 +440,7 @@ const Function* find_usual_class_dealloc_fn(const Class* cls, std::string_view w
     // pick[a][z]: the first usual one with (a) an alignment, (z) a size.
     const Function* pick[2][2] = {{nullptr, nullptr}, {nullptr, nullptr}};
     for (const Function* f : fs) {
-        if (!f->body) continue;
+        if (!alloc_fn_defined(*f)) continue;
         if (f->params.size() == 1) {
             if (!pick[0][0]) pick[0][0] = f;
             continue;
@@ -461,7 +469,7 @@ const Function* find_usual_class_alloc_fn(const Class* cls, std::string_view wan
     const Function* plain = nullptr;
     const Function* with_align = nullptr;
     for (const Function* f : fs) {
-        if (!f->body) continue;
+        if (!alloc_fn_defined(*f)) continue;
         if (f->params.size() == 1) {
             if (!plain) plain = f;
             continue;
@@ -490,9 +498,7 @@ ReplacedAllocFns find_replaced_global_alloc_fns(const Module& m) {
         if (!is_new && !is_delete) continue;
         // A DEFINITION of the program's: a body, or one still queued (a
         // definition below its first use).
-        if (!f->body && !f->has_pending_definition
-            && !(f->ast_back && f->ast_back->kind == NodeKind::FuncDef))
-            continue;
+        if (!alloc_fn_defined(*f)) continue;
         const AllocFnForm form = alloc_fn_form(*f);
         if (form.nothrow || form.other) continue;   // not a usual one
         const std::size_t want_params =
