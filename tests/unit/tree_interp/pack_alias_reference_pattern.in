@@ -1,0 +1,21 @@
+// #1959: a PACK of parameters whose reference is formed through an alias
+// template — `LRef<Ts>&&...` (`LRef<X> = X&`, collapsing to `Ts&`) and
+// the forwarding `Id<Ts>&&...` (`Id<X> = X`) — deduces each element
+// through the whole pattern ([temp.deduct.call]/1, /3), as the
+// single-parameter forms already did.
+template <class X> using LRef = X&;
+template <class X> using Id = X;
+struct S { int v = 21; };
+template <class T> struct is_ref { static const int v = 0; };
+template <class T> struct is_ref<T&> { static const int v = 1; };
+template <class... Ts> int f(LRef<Ts>&&... xs) { return (xs.v + ...); }
+template <class... Ts> int g(Id<Ts>&&... xs) { return ((is_ref<Ts>::v * 10) + ...); }
+template <class... Ts> int h(Id<Ts>&&... xs) { return (0 + ... + xs.v); }
+int main() {
+    S a, b;
+    if (f(a, b) != 42) return 50;
+    if (g(a, S{}) != 10) return 51;
+    if (g(S{}, a, b) != 20) return 52;
+    if (h(a, S{}) != 42) return 53;
+    return 42;
+}
