@@ -1,0 +1,66 @@
+// #2543 — the reference-member bindings that create NO temporary stay
+// accepted ([class.base.init]/8 concerns a temporary only): a member bound
+// to an lvalue of its type, to a reference parameter, to `*this`, to a
+// base subobject of a derived lvalue, to an xvalue and to a call
+// returning a reference of its type, to an lvalue conditional, to an
+// enumeration lvalue of the SAME enumeration; a reference member of a
+// const class type bound to a named object; an aggregate's reference
+// member brace-initialised from a temporary in a DECLARATION (the
+// temporary is lifetime-extended, [class.temporary]/6); a lambda's
+// by-reference capture; and a class template whose converting
+// constructor is never used. Checked against g++ / clang++ (-m32,
+// -m64): returns 42.
+#include <utility>
+enum EU : unsigned { EU1 = 1, EU2 = 2 };
+struct B { int v = 4; };
+struct D : B { int w = 5; };
+struct S1 { int v; };
+int g = 9;
+int& gref() { return g; }
+struct L { int& r; L(int& x) : r(x) {} };
+struct P { const int& r; P(const int& x) : r(x) {} };
+struct T { const T& self; int v = 3; T() : self(*this) {} };
+struct Bs { const B& b; Bs(D& d) : b(d) {} };
+struct X { int&& r; X(int& x) : r(std::move(x)) {} };
+struct C { int& r; C() : r(gref()) {} };
+struct Q { int& r; Q(bool c, int& a, int& b) : r(c ? a : b) {} };
+struct E { EU& e; E(EU& x) : e(x) {} };
+struct K { const S1& s; K(const S1& x) : s(x) {} };
+struct Agg { const int& r; int k; };
+template <class U> struct W { const int& r; W(const U& u) : r(u) {} };
+int main() {
+    int i = 1;
+    L l(i); l.r = 2;
+    if (i != 2) return 50;
+    P p(i);
+    if (&p.r != &i) return 51;
+    T t;
+    if (&t.self != &t || t.self.v != 3) return 52;
+    D d;
+    Bs bs(d);
+    if (&bs.b != static_cast<B*>(&d) || bs.b.v != 4) return 53;
+    X x(i);
+    if (&x.r != &i) return 54;
+    C c;
+    if (&c.r != &g) return 55;
+    int j = 7;
+    Q q(false, i, j);
+    if (&q.r != &j) return 56;
+    EU eu = EU1;
+    E ee(eu); ee.e = EU2;
+    if (eu != EU2) return 57;
+    const S1 cs{6};
+    K k(cs);
+    if (&k.s != &cs || k.s.v != 6) return 58;
+    Agg agg{5, 1};
+    if (agg.r != 5) return 59;
+    int cap = 1;
+    auto f = [&cap] { cap = 3; };
+    f();
+    if (cap != 3) return 60;
+    W<int> w(i);
+    if (&w.r != &i) return 61;
+    W<long>* pw = nullptr;   // W<long>(const long&) would bind a temporary
+    if (pw) return 62;
+    return 42;
+}

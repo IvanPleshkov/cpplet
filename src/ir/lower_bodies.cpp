@@ -2378,6 +2378,25 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                            RefBind::Initialise, spelled_field_type(cls, field_idx),
                            args_n.kind == NodeKind::ArgList ? ConvInit::Direct
                                                             : ConvInit::Copy);
+            // #2543 — [class.base.init]/8: "A temporary expression bound
+            // to a reference member in a mem-initializer is ill-formed."
+            // The binding made one exactly when `bind_ref` materialised
+            // the initializer (`AddrOf(Materialize …)`: a prvalue, a
+            // converted value — an enumeration or another arithmetic
+            // type, a conversion function's prvalue — or a class
+            // prvalue), in either arm of a conditional. A glvalue of the
+            // referenced type, a reference parameter and `*this` bind
+            // without one. Filed under the constructor's unit, so an
+            // instance constructor nobody uses is not reported.
+            if (rhs && binds_materialised_temporary(*rhs)) {
+                std::string msg = "reference member '";
+                msg.append(cls->fields[field_idx].name.data(),
+                           cls->fields[field_idx].name.size());
+                msg += "' binds to a temporary object whose lifetime would "
+                       "be shorter than the lifetime of the constructed "
+                       "object ([class.base.init]/8)";
+                report_lowering_error(diag_loc(init_expr), std::move(msg));
+            }
         } else {
             // #2160 — a CLASS initialiser of a scalar member (`W(const
             // S& s) : v(s)` with `S::operator long()`) is converted

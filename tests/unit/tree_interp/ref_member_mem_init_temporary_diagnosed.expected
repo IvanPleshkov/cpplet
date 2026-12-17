@@ -1,0 +1,6 @@
+<unknown>:13:46: error: reference member 're' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object ([class.base.init]/8)
+<unknown>:14:38: error: reference member 'r' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object ([class.base.init]/8)
+<unknown>:15:42: error: reference member 'r' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object ([class.base.init]/8)
+<unknown>:16:36: error: reference member 'r' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object ([class.base.init]/8)
+<unknown>:17:35: error: reference member 's' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object ([class.base.init]/8)
+<unknown>:18:58: error: reference member 'r' binds to a temporary object whose lifetime would be shorter than the lifetime of the constructed object ([class.base.init]/8)

@@ -5494,6 +5494,22 @@ private:
         return false;
     }
 
+    // #2543 — does a `bind_ref` result bind a TEMPORARY it materialised
+    // (`AddrOf(Materialize …)`), directly or in an arm of a conditional?
+    // The one shape `bind_ref` gives a temporary it creates for the
+    // binding ([dcl.init.ref]/5.3-5.4); every direct binding is an
+    // address of the glvalue or the reference value itself.
+    static bool binds_materialised_temporary(const IrNode& n) {
+        if (n.kind == IrKind::UnaryOp && n.un_op == UnOp::AddrOf
+            && n.children.size() == 1 && n.children[0]
+            && n.children[0]->kind == IrKind::Materialize)
+            return true;
+        if (n.kind == IrKind::Ternary && n.children.size() == 3)
+            return (n.children[1] && binds_materialised_temporary(*n.children[1]))
+                || (n.children[2] && binds_materialised_temporary(*n.children[2]));
+        return false;
+    }
+
     // #2300 T7e stage 4 — a bit-field glvalue never binds a reference
     // directly: it has no address ([dcl.init.ref]/5.4.2 makes the
     // reference bind a temporary holding its value). A bit-field as wide

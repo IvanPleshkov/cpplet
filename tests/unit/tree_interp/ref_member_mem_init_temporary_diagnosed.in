@@ -1,0 +1,30 @@
+// #2543 — [class.base.init]/8: a temporary expression bound to a
+// reference member in a mem-initializer is ill-formed. Each of these
+// binds a temporary: an enumeration lvalue to `const unsigned&` (not
+// reference-related, #2548), a conversion function's prvalue, a
+// converted `long`, a literal, a class prvalue, and a prvalue
+// conditional. clang 18 reports the same 6 ("reference member '…' binds
+// to a temporary object whose lifetime would be shorter than the
+// lifetime of the constructed object"); before, cpplet accepted them and
+// the first read of the member trapped as a use after free.
+enum EU : unsigned { EU1 = 1 };
+struct IV { operator int() const { return 7; } };
+struct S1 { int v; };
+struct M { const unsigned& re; M(EU& e) : re(e) {} };
+struct H { const int& r; H(IV v) : r(v) {} };
+struct H2 { const int& r; H2(long x) : r(x) {} };
+struct H3 { const int& r; H3() : r(5) {} };
+struct H4 { const S1& s; H4() : s(S1{3}) {} };
+struct H5 { const int& r; H5(bool c, int& a, long b) : r(c ? a : b) {} };
+int main() {
+    EU e = EU1;
+    M m(e);
+    IV iv;
+    H h(iv);
+    H2 h2(3L);
+    H3 h3;
+    H4 h4;
+    int a = 1;
+    H5 h5(true, a, 2L);
+    return 42;
+}
