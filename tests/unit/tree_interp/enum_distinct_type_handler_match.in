@@ -1,0 +1,67 @@
+// #2548 — an enumeration is a type of its own ([dcl.enum]/1), and its IR
+// type now carries that identity (`Type::enum_of`), so a handler matches
+// an enumeration exception object only by the SAME enumeration
+// ([except.handle]/3): a thrown `E` (`enum E : unsigned`) is not caught by
+// `catch (unsigned)` (check 50) and a thrown `unsigned` is not caught by
+// `catch (E)` (52) — before, the two were one IR type and both were
+// caught. The rest pins that every spelling of one enumeration is ONE
+// type: an enumerator and a variable, an opaque declaration and its
+// definition, a scoped enumeration, a member enumeration of a class
+// template instance, a using-declaration, a template parameter, a
+// generic lambda's `decltype(e)`; and that overload resolution and
+// function pointers still see `E`. Checked against g++ / clang++ (-m32,
+// -m64): returns 42.
+enum E : unsigned { A = 1, B = 2 };
+enum U { U1 = 1, U2 = 2 };
+enum Opq : int;
+enum class Sc : unsigned;
+Opq gq();
+Sc gs();
+enum Opq : int { O1 = 1, O2 = 2 };
+enum class Sc : unsigned { S1 = 1, S2 = 2 };
+Opq gq() { return O2; }
+Sc gs() { return Sc::S2; }
+template <class T> struct O {
+    enum IE { I1 = 1, I2 = 2 };
+    IE v = I2;
+    enum class K : short { k1 = 3 };
+};
+namespace n1 { enum N { NA = 1, NB = 2 }; }
+using n1::N;
+template <class T> int catcher(T v) {
+    try { throw v; } catch (T x) { return (int)x; } catch (...) { return 99; }
+}
+int f(int) { return 1; }
+int f(unsigned) { return 2; }
+int f(E) { return 3; }
+int (*pf)(E) = f;
+int main() {
+    try { throw A; } catch (unsigned) { return 50; } catch (E) { } catch (...) { return 51; }
+    try { throw 5u; } catch (E) { return 52; } catch (unsigned) { } catch (...) { return 53; }
+    try { throw U1; } catch (int) { return 54; } catch (unsigned) { return 55; } catch (U) { }
+    try { throw O1; } catch (Opq) { } catch (...) { return 56; }
+    try { throw gq(); } catch (Opq x) { if (x != O2) return 57; } catch (...) { return 58; }
+    try { throw Sc::S1; } catch (Sc) { } catch (...) { return 59; }
+    try { throw gs(); } catch (Sc) { } catch (...) { return 60; }
+    try { throw O<int>::I1; } catch (O<int>::IE) { } catch (...) { return 61; }
+    O<int> o;
+    try { throw o.v; } catch (O<int>::IE) { } catch (...) { return 62; }
+    try { throw O<long>::K::k1; } catch (O<long>::K) { } catch (...) { return 63; }
+    try { throw n1::NB; } catch (N) { } catch (...) { return 64; }
+    if (catcher(O2) != 2) return 65;
+    if (catcher(o.v) != 2) return 66;
+    auto lam = [](auto e) {
+        try { throw e; } catch (decltype(e)) { return 1; } catch (...) { return 2; }
+    };
+    if (lam(Sc::S2) != 1) return 67;
+    if (lam(O<int>::I2) != 1) return 68;
+    E e = B;
+    if (f(e) != 3 || f(A) != 3) return 69;
+    if (pf(e) != 3) return 70;
+    Opq q = O1;
+    Opq& rq = q;
+    const int& ri = q;            // Opq : int is not int: a temporary
+    q = O2;
+    if (rq != O2 || ri != 1) return 71;
+    return 42;
+}

@@ -169,8 +169,9 @@ struct alignas(32) Type {
     //     but promotes by its VALUE RANGE
     //     (`semantics::unfixed_enum_promoted_kind`) — `enum { a = 1 }`
     //     is stored in `unsigned int` and promotes to `int` (#2314).
-    //     Stamped (`has_enum_promotion`) only when the two kinds differ;
-    //     otherwise the enumeration is its storage kind, as before.
+    //     Stamped (`has_enum_promotion`) only when the two kinds differ.
+    //   An enumeration's own identity is a third decoration, outside this
+    //   payload: `Type::enum_of` (#2548).
     struct IntPayload {
         ::target::IntKind kind;
         std::uint8_t field_bits;
@@ -218,6 +219,23 @@ struct alignas(32) Type {
     const Class* member_of = nullptr;
     TypePtr member_type = nullptr;
 
+    // #2548 — an ENUMERATION is a type of its own ([basic.fundamental]/
+    // [dcl.enum]: "each enumeration defines a type that is different from
+    // all other types"), never its underlying type. Its representation is
+    // its storage kind (`int_.kind`, with the [conv.prom]/3 decoration of
+    // an unfixed enumeration), so every width / signedness / size reader
+    // answers as for the underlying type; `enum_of` — the enumeration's
+    // EnumDecl node, the one `Lowerer::enum_ir_type` reads, as an opaque
+    // tag (a header's enumeration shared by several TUs is one node after
+    // the program merge) — makes it a distinct interned record, so `E` and `unsigned` are two
+    // `TypePtr`s. Read by [dcl.init.ref]'s reference-relatedness
+    // (`Lowerer::arithmetic_lvalue_needs_temporary`): `const unsigned& r =
+    // e;` binds a converted temporary. Built only by `TypeArena::enum_t`
+    // (`Lowerer::enum_ir_type`); null on every other type, and on an
+    // enumeration whose underlying type is `bool` (the IR's `Bool` has no
+    // payload to decorate).
+    const void* enum_of = nullptr;
+
     // Default ctor: a Void type. TypeArena uses this as a starting
     // point then patches the kind / payload.
     Type() : int_{} {}
@@ -254,6 +272,11 @@ public:
     // enum_promotion`). `storage == promoted` is just `int_t(storage)`.
     TypePtr unfixed_enum_t(::target::IntKind storage,
                            ::target::IntKind promoted);
+    // #2548 — the enumeration `tag` (`Type::enum_of`) stored in `storage`;
+    // `has_promo` / `promoted` as `unfixed_enum_t`'s decoration. A record
+    // of its own per tag, never `int_t(storage)`.
+    TypePtr enum_t(::target::IntKind storage, bool has_promo,
+                   ::target::IntKind promoted, const void* tag);
     TypePtr pointer_to(TypePtr pointee);
     // `rk` is deliberately NOT defaulted: every site that builds a
     // reference type must state which form it means. That is the only

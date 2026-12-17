@@ -47,13 +47,14 @@ namespace {
 // decorations (ir.h `IntPayload`).
 TypePtr intern_int(std::vector<std::unique_ptr<Type>>& owned,
                    ::target::IntKind k, std::uint8_t field_bits,
-                   bool has_promo, ::target::IntKind promo) {
+                   bool has_promo, ::target::IntKind promo,
+                   const void* enum_tag = nullptr) {
     for (const auto& t : owned) {
         if (t->kind == TypeKind::Int && t->int_.kind == k
             && t->int_.field_bits == field_bits
             && t->int_.has_enum_promotion == has_promo
             && (!has_promo || t->int_.enum_promotion == promo)
-            && !t->member_of) {
+            && !t->member_of && t->enum_of == enum_tag) {
             return t.get();
         }
     }
@@ -62,6 +63,7 @@ TypePtr intern_int(std::vector<std::unique_ptr<Type>>& owned,
     t->int_.field_bits = field_bits;
     t->int_.has_enum_promotion = has_promo;
     t->int_.enum_promotion = has_promo ? promo : k;
+    t->enum_of = enum_tag;
     return t;
 }
 
@@ -87,6 +89,16 @@ TypePtr TypeArena::unfixed_enum_t(::target::IntKind storage,
                                   ::target::IntKind promoted) {
     if (storage == promoted) return int_t(storage);
     return intern_int(owned_, storage, 0, true, promoted);
+}
+
+TypePtr TypeArena::enum_t(::target::IntKind storage, bool has_promo,
+                          ::target::IntKind promoted, const void* tag) {
+    if (storage == ::target::IntKind::Bool || !tag) {
+        return has_promo ? unfixed_enum_t(storage, promoted) : int_t(storage);
+    }
+    if (has_promo && promoted == storage) has_promo = false;
+    return intern_int(owned_, storage, 0, has_promo,
+                      has_promo ? promoted : storage, tag);
 }
 
 TypePtr TypeArena::float_t(::target::FloatKind k) {

@@ -1,0 +1,16 @@
+// #2548 — an enumeration's IR type carries its identity (`Type::enum_of`);
+// an enumeration defined in a header shared by two TUs is ONE type across
+// them: an exception object of it thrown in one TU is caught by its
+// handler in the other (and not by `catch (unsigned)`), a function of the
+// other TU returns a reference to the caller's object, and a
+// `const unsigned&` parameter of the other TU binds a converted
+// temporary. Checked against g++ / clang++: returns 42.
+#include "aux_2548_enum_identity.h"
+int main() {
+    try { thr2548(B2548); } catch (unsigned) { return 50; } catch (E2548 x) { if (x != B2548) return 51; }
+    try { thrc2548(); } catch (C2548 c) { if (c != C2548::Y) return 52; } catch (...) { return 53; }
+    E2548 e = A2548;
+    if (&pick2548(e) != &e) return 54;
+    if (use2548(e, e) != 1) return 55;
+    return 42;
+}

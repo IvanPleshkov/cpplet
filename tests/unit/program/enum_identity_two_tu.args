@@ -1,0 +1,4 @@
+--program
+tests/unit/program/aux_2548_enum_identity.cpp
+-I
+tests/unit/program

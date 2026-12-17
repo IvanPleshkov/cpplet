@@ -1,0 +1,71 @@
+// #2548 — the IR type of an enumeration carries its identity
+// (`Type::enum_of`), and a reference to that SAME enumeration still binds
+// the object, whatever spelling names the enumeration on either side: the
+// name, an alias, `auto&`, `decltype`, a member alias of a class template
+// (`Vec<E>::value_type&`), a template parameter (`T&`, `const T&`), a
+// class-scope and a namespace-scope enumeration, an opaque declaration
+// followed by its definition, a dereference, a subscript, a member, a
+// call through a function pointer, a range-for over `std::vector<E>`,
+// `std::max`, `std::reference_wrapper`, a tuple of references, an xvalue,
+// a conditional, a lambda, a structured binding. Check 77 is the other
+// side: `std::underlying_type_t<E>` is not `E`, so that reference binds a
+// converted temporary. Checked against g++ / clang++ (-m32, -m64):
+// returns 42.
+#include <vector>
+#include <algorithm>
+#include <functional>
+#include <tuple>
+#include <type_traits>
+enum E : unsigned { A = 1, B = 2 };
+enum class C { X = 1, Y = 2 };
+enum U { U1 = 1, U2 = 2 };
+namespace ns { enum N : long { N1 = 1, N2 = 2 }; }
+struct S { E e = A; C c = C::X; struct In { enum IE { I1 = 1, I2 = 2 }; IE ie = I1; } in; };
+template <class T> struct Vec { using value_type = T; T buf[2]; };
+template <class T> T& self(T& t) { return t; }
+template <class T> const T& cself(const T& t) { return t; }
+E& refE(E& e) { return e; }
+using EA = E;
+enum Opq : int;
+enum Opq : int { O1 = 1, O2 = 2 };
+Opq go = O1;
+Opq& opq_ref() { return go; }
+int main() {
+    E e = A; C c = C::X; U u = U1; ns::N n = ns::N1;
+    E& r1 = e; r1 = B; if (e != B) return 50;
+    const E& r2 = e; e = A; if (r2 != A || &r2 != &e) return 51;
+    auto& r3 = e; if (&r3 != &e) return 52;
+    decltype(e)& r4 = e; if (&r4 != &e) return 53;
+    EA& r5 = e; if (&r5 != &e) return 54;
+    Vec<E>::value_type& r6 = e; if (&r6 != &e) return 55;
+    E* p = &e; E& r7 = *p; if (&r7 != &e) return 56;
+    E arr[2] = {A, B}; E& r8 = arr[1]; if (&r8 != &arr[1]) return 57;
+    S s; E& r9 = s.e; if (&r9 != &s.e) return 58;
+    C& r10 = s.c; if (&r10 != &s.c) return 59;
+    S::In::IE& r11 = s.in.ie; if (&r11 != &s.in.ie) return 60;
+    if (&self(e) != &e) return 61;
+    if (&cself(e) != &e) return 62;
+    if (&cself(c) != &c) return 63;
+    E& (*fp)(E&) = refE; E& r12 = fp(e); if (&r12 != &e) return 64;
+    std::vector<E> v{A, B};
+    for (E& x : v) x = B;
+    if (v[0] != B) return 65;
+    for (auto& x : v) x = A;
+    if (v[1] != A) return 66;
+    const E& mx = std::max(v[0], v[1]); if (&mx != &v[0] && &mx != &v[1]) return 67;
+    std::reference_wrapper<E> rw(e); E& r13 = rw; if (&r13 != &e) return 68;
+    std::tuple<E&, C&> t(e, c); std::get<0>(t) = B; if (e != B) return 69;
+    ns::N& r14 = n; if (&r14 != &n) return 70;
+    U& r15 = u; if (&r15 != &u) return 71;
+    E&& r16 = static_cast<E&&>(e); if (&r16 != &e) return 72;
+    const E& r17 = true ? e : arr[0]; if (&r17 != &e) return 73;
+    auto lam = [&e]() -> E& { return e; }; if (&lam() != &e) return 74;
+    Opq& r18 = opq_ref(); if (&r18 != &go) return 75;
+    Opq& r19 = go; if (&r19 != &go) return 76;
+    std::underlying_type_t<E> ue = 1; (void)ue;
+    const std::underlying_type_t<E>& r20 = e; if ((const void*)&r20 == (const void*)&e) return 77;
+    std::vector<C> vc{C::X}; C& r21 = vc.front(); if (&r21 != &vc[0]) return 78;
+    auto [q1, q2] = std::pair<E, C>(A, C::Y); E& r22 = q1; if (&r22 != &q1) return 79;
+    std::sort(v.begin(), v.end());
+    return 42;
+}

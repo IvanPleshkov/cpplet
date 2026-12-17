@@ -76,8 +76,8 @@ int main() {
     if (ull != 1 || rll != 6) return 63;    // 63: the temporary, not ull
     // 66-69: enumerations. (An enum against a reference to its OWN
     // underlying type — `const unsigned& r = eu` with `enum EU :
-    // unsigned` — must bind a temporary too, but the IR types an enum as
-    // that type and cpplet binds the object: #2548.)
+    // unsigned` — binds a temporary too since #2548:
+    // refbind_enum_to_integer_binds_temporary.)
     EP ep = EP1;
     const int& rep = ep;
     ep = EP5;

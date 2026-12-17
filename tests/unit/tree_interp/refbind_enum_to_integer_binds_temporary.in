@@ -1,0 +1,78 @@
+// #2548 / #2324 / #2545 / #2544 — [dcl.init.ref]/4-5: an enumeration is a
+// type of its own ([dcl.enum]/1), not reference-related to its underlying
+// type or to any other integer type, so a reference to an integer type
+// bound to an enumeration GLVALUE binds a TEMPORARY holding the converted
+// value (5.4.2): a later write to the source is not seen through the
+// reference. The IR type carries the enumeration's identity
+// (`Type::enum_of`); before, `E` and `unsigned` were one IR type and each
+// of these bound the source itself. A reference to the SAME enumeration
+// still binds the object (checks 66-67; more in
+// refbind_enum_glvalue_binds_the_object and
+// refbind_enum_spellings_bind_directly). Checked against g++ / clang++
+// (-m32, -m64): returns 42.
+#include <vector>
+#include <utility>
+enum E : unsigned { A = 1, B = 2 };
+enum EL : long { L1 = 1, L2 = 2 };
+enum U { U1 = 1, U2 = 2 };                    // no fixed type (#2324)
+template <class T> struct Vec { using value_type = T; T buf[2]; };
+struct CE { E* p; operator E&() const { return *p; } };
+struct R { const unsigned& r; };
+struct Holder { E e = A; E& get() { return e; } };
+unsigned by_param(const unsigned& r, E& e) { e = B; return r; }
+template <class T> unsigned by_tparam(const T& r, E& e) { e = B; return r; }
+int main() {
+    E e = A;
+    const unsigned& r1 = e; e = B;
+    if (r1 != 1) return 50;                   // 50: E : unsigned -> const unsigned&
+    EL el = L1;
+    const long& r2 = el; el = L2;
+    if (r2 != 1) return 51;                   // 51: E : long -> const long&
+    e = A;
+    const unsigned& r3 = static_cast<E&&>(e); e = B;
+    if (r3 != 1) return 52;                   // 52: an enum XVALUE
+    e = A;
+    if (by_param(e, e) != 1) return 53;       // 53: a parameter
+    e = A;
+    const unsigned& r4 = static_cast<const unsigned&>(e); e = B;
+    if (r4 != 1) return 54;                   // 54: static_cast<const unsigned&>
+    e = A;
+    CE ce{&e};
+    const unsigned& r5 = ce; e = B;
+    if (r5 != 1) return 55;                   // 55: operator E&() (#2544)
+    U u = U1;
+    const unsigned& r6 = u; u = U2;
+    if (r6 != 1) return 56;                   // 56: no fixed type (#2324)
+    Vec<E>::value_type w = A;
+    const unsigned& r7 = w; w = B;
+    if (r7 != 1) return 57;                   // 57: a member-alias spelling (#2545)
+    std::vector<E> v{A, A};
+    unsigned sum = 0;
+    for (const unsigned& x : v) { v[0] = B; v[1] = B; sum += x; }
+    if (sum != 3) return 58;                  // 58: *it of vector<E> (#2545)
+    e = A;
+    R agg{e}; e = B;
+    if (agg.r != 1) return 59;                // 59: an aggregate's reference member
+    e = A;
+    E e2 = A;
+    bool c = true;
+    const unsigned& r8 = c ? e : e2; e = B;
+    if (r8 != 1) return 60;                   // 60: an lvalue conditional of E
+    e = A;
+    unsigned&& r9 = e; e = B;
+    if (r9 != 1) return 61;                   // 61: unsigned&& binds the temporary
+    r9 = 7;
+    if (e != B) return 62;                    // 62: ... and never writes e
+    Holder h;
+    const unsigned& r10 = h.get(); h.e = B;
+    if (r10 != 1) return 63;                  // 63: a call returning E&
+    e = A;
+    if (by_tparam<unsigned>(e, e) != 1) return 64;   // 64: T = unsigned
+    e = A;
+    if (by_tparam(e, e) != 2) return 65;      // 65: T = E binds e itself
+    const unsigned& r11 = v[0];
+    if ((const void*)&r11 == (const void*)&v[0]) return 66;   // 66: not the element
+    E& r12 = e; const E& r13 = e; e = A;
+    if (&r12 != &e || &r13 != &e || r13 != A) return 67;     // 67: same enum: direct
+    return 42;
+}

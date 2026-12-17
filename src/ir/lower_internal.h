@@ -5424,14 +5424,18 @@ private:
     // Reference-related means the same type up to cv ([dcl.init.ref]/4),
     // whatever the representation: `int` / `long` (one width on i386),
     // `int` / `unsigned` and the three `char`s each bind a converted
-    // temporary. This asks the IR KINDS only. Two consequences: a
-    // bit-field glvalue (which may have its type's full width) is
-    // `bind_ref`'s own question; and an ENUMERATION is not
-    // distinguished from its underlying type, which the IR types it as
-    // — `const unsigned& r = e` with `enum E : unsigned` still binds `e`
-    // directly, as it always did (#2548: the IR type must carry the
-    // enum's identity to decide it; reconstructing it from the AST was
-    // tried and was a guess, three times).
+    // temporary. This asks the IR types only; a bit-field glvalue (which
+    // may have its type's full width) is `bind_ref`'s own question.
+    // #2548 — an ENUMERATION is not reference-related to its underlying
+    // type (or to any other integer type): its IR type carries its
+    // identity (`Type::enum_of`), so `const unsigned& r = e` with `enum E
+    // : unsigned` binds a converted temporary. Only that direction
+    // decides: an enum glvalue (a positive fact of its declaration's type)
+    // bound to a reference to a NON-enumeration integer. The other
+    // directions — an integer glvalue to `const E&`, one enumeration to
+    // another's reference — have no implicit conversion and are
+    // ill-formed, so they keep the direct binding rather than read an
+    // integer type that lost its tag as a different type.
     static bool arithmetic_lvalue_needs_temporary(const target::TargetInfo& ti,
                                                   TypePtr lv,
                                                   const TypePtr& ref_type) {
@@ -5456,7 +5460,8 @@ private:
         // differ too.
         if (lv->kind == TypeKind::Int)
             return lv->int_.kind != to->int_.kind
-                || int_value_bits(ti, lv) != int_value_bits(ti, to);
+                || int_value_bits(ti, lv) != int_value_bits(ti, to)
+                || (lv->enum_of && !to->enum_of);
         if (lv->kind == TypeKind::Float)
             return lv->float_.kind != to->float_.kind
                 || ti.float_format(lv->float_.kind)

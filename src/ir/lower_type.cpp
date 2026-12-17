@@ -517,14 +517,19 @@ TypePtr Lowerer::enum_ir_type(const Node& ed) {
     if (!under) return nullptr;
     TypePtr ut = lower_type(*under);
     if (!ut || ut->kind != TypeKind::Int) return ut;
-    if (ast_helpers::enum_decl_parts(ed).base) return ut;   // fixed: /4
+    // #2548 — the enumeration's own type: its storage kind (and below its
+    // [conv.prom]/3 decoration) tagged with the enumeration, so it is not
+    // its underlying type ([dcl.enum]/1, [dcl.init.ref]/4).
+    const target::IntKind storage_kind = ut->int_.kind;
+    if (ast_helpers::enum_decl_parts(ed).base)   // fixed: /4
+        return module_->types.enum_t(storage_kind, false, storage_kind, &ed);
     NodePtr promo_storage;
     const Node* pn =
         semantics::enum_promotion_type(ed, promo_storage, module_->target.info);
-    if (!pn) return ut;   // scoped: no promotion
-    const std::optional<target::IntKind> pk = semantics::int_kind_of(*pn);
-    if (!pk) return ut;
-    return module_->types.unfixed_enum_t(ut->int_.kind, *pk);
+    std::optional<target::IntKind> pk;
+    if (pn) pk = semantics::int_kind_of(*pn);   // scoped: no promotion
+    return module_->types.enum_t(storage_kind, pk.has_value(),
+                                 pk ? *pk : storage_kind, &ed);
 }
 
 std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {

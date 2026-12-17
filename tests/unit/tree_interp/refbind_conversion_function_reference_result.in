@@ -1,0 +1,43 @@
+// #2544 — a reference initialised from a class object through a
+// conversion function ([dcl.init.ref]/5.1.2, 5.3.2, 5.4.1;
+// [over.match.ref]) binds the object the function returns when it
+// returns a reference (`operator T&()` of a class template, `operator
+// E&()`, `operator int&()`, `operator const int&()` returning a member
+// that is not the first), and a temporary initialised by the result when
+// it returns a prvalue (`operator int()`, in copy-, direct- and rvalue-
+// reference forms). An `operator E&()` result bound to `const unsigned&`
+// is an enumeration glvalue, not reference-related to `unsigned`, so it
+// binds a converted temporary (check 56; #2548). Checked against g++ /
+// clang++ (-m32, -m64): returns 42.
+enum E : unsigned { A = 1, B = 2 };
+E e = A;
+int gi = 3;
+template <class T> struct RW { T* p; operator T&() const { return *p; } };
+struct CE { operator E&() const { return e; } };
+struct CI { operator int&() const { return gi; } };
+struct S { long pad = 0; int g = 42; operator int() const { return g; } };
+struct C { long pad = 0; int g = 42; operator const int&() const { return g; } };
+int main() {
+    RW<E> rw{&e};
+    E& b1 = rw;
+    if ((const void*)&b1 != (const void*)&e) return 50;
+    CE ce;
+    E& b2 = ce;
+    if ((const void*)&b2 != (const void*)&e) return 51;
+    CI ci;
+    int& b3 = ci;
+    if (&b3 != &gi) return 52;
+    S s;
+    const int& r = s;
+    if (r != 42) return 53;
+    const int& r2(s);
+    if (r2 != 42) return 54;
+    int&& r3 = s;
+    if (r3 != 42) return 55;
+    const unsigned& b5 = ce;
+    if ((const void*)&b5 == (const void*)&e) return 56;
+    C c;
+    const int& q = c;
+    if (&q != &c.g) return 57;
+    return 42;
+}

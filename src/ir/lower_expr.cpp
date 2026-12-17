@@ -94,11 +94,11 @@ TypePtr Lowerer::character_literal_type(const Node& lit) {
     return module_->types.int_t(semantics::character_literal_kind_of(lit));
 }
 
-// The IR type of an ENUMERATOR used as a value. The IR has no enum
-// kind, so an enumerator is an IntConst typed as its enum's IR type
-// (`enum_ir_type`: the STORAGE kind, decorated with the [conv.prom]/3
-// promotion where the two differ — the one answer lower_type's enum
-// arm also reads, #2314): `UA` of
+// The IR type of an ENUMERATOR used as a value: an IntConst typed as its
+// enum's IR type (`enum_ir_type`: the STORAGE kind, decorated with the
+// [conv.prom]/3 promotion where the two differ, #2314, and tagged with
+// the enumeration, #2548 — the one answer lower_type's enum arm also
+// reads): `UA` of
 // `enum UL : unsigned long` is an `unsigned long`, so `sizeof(UA + 1)`
 // is 8 and `UA * 2` stays unsigned; `enum : u64 { K = 5 }` makes `K` a
 // u64. A storage NARROWER than int is kept too ([dcl.enum]/5: after
