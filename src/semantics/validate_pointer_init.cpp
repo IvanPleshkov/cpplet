@@ -38,7 +38,14 @@ struct PtrSpell {
     KeywordId kw = KeywordId::Invalid;
     std::uint8_t mods = 0;
     bool is_void = false;
+    // #2498 — the cv written on the BASE type (behind the last pointer
+    // level): `const S*` reads kCvConst. 0 for a string literal, whose
+    // array-to-pointer conversion to `char*` compilers still accept.
+    unsigned base_cv = 0;
 };
+
+constexpr unsigned kCvConst = 1;
+constexpr unsigned kCvVolatile = 2;
 
 // Exactly one declaration for `path` as seen from `s`, or null.
 // Ambiguity and overload sets both mean "not pinned down".
@@ -96,20 +103,25 @@ const Declaration* class_definition_of(SymbolTable& st, const Node& name,
 bool spell_type(SymbolTable& st, const Node* type, Scope* from,
                 PtrSpell& out) {
     const Node* t = type;
+    unsigned cv = 0;
     for (int guard = 0; guard < 32; ++guard) {
         if (!t) return false;
         if (t->kind == NodeKind::QualifiedType) {
+            if (t->keyword_id == KeywordId::Const) cv |= kCvConst;
+            if (t->keyword_id == KeywordId::Volatile) cv |= kCvVolatile;
             t = child_at(*t, 0);
             continue;
         }
         if (t->kind == NodeKind::PointerType) {
             ++out.depth;
+            cv = 0;
             t = child_at(*t, 0);
             continue;
         }
         break;
     }
     if (!t) return false;
+    out.base_cv = cv;
     if (t->kind == NodeKind::BuiltinType) {
         if (t->keyword_id == KeywordId::Auto) return false;
         out.kw = t->keyword_id;
@@ -199,6 +211,19 @@ bool provably_unrelated(SymbolTable& st, const PtrSpell& a,
                   != builtin_identity_modifiers(b.kw, b.mods);
 }
 
+// #2498 — `want` and `got` are one-level pointers to the same or
+// related types (provably_unrelated said no) or `want` is `void*`, and
+// `got`'s pointee is more cv-qualified: [conv.qual] has no conversion
+// that DROPS a qualifier (`const S*` -> `S*`, `const int*` -> `void*`),
+// and [conv.ptr]/2-3 keep the pointee's cv. Deeper pointers (whose rules
+// are [conv.qual]/3's) and a `void*` source are not judged.
+bool drops_pointee_cv(const PtrSpell& want, const PtrSpell& got) {
+    if (want.depth != 1 || got.depth != 1 || got.is_void) return false;
+    return (got.base_cv & ~want.base_cv) != 0;
+}
+
+std::string spell_cv_text(const PtrSpell& s);
+
 std::string spell_text(const PtrSpell& s) {
     std::string base;
     if (s.cls) {
@@ -227,9 +252,22 @@ std::string spell_text(const PtrSpell& s) {
     return base;
 }
 
+// spell_text with the base's cv in front: `const S*`.
+std::string spell_cv_text(const PtrSpell& s) {
+    std::string cv;
+    if (s.base_cv & kCvConst) cv += "const ";
+    if (s.base_cv & kCvVolatile) cv += "volatile ";
+    return cv + spell_text(s);
+}
+
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
+    // #2498 — the class and cv of `this` where the walk knows them: the
+    // body of a member function DEFINED in its class (not a lambda's, not
+    // a nested class's). Null elsewhere.
+    mutable const Declaration* this_cls_ = nullptr;
+    mutable unsigned this_cv_ = 0;
 
     // The declared type of a bare identifier, spelled from the scope the
     // identifier was DECLARED in (a different `C` may be visible at the
@@ -253,9 +291,13 @@ struct Checker {
 
     // A pinned-down operand: an identifier, its address, or an ordinary
     // string literal after array-to-pointer conversion (#2327).
-    bool spell_operand(const Node& e, Scope* s, PtrSpell& out) const {
+    // `allow_this` — `this` (#2498) is read for an initialization and an
+    // assignment only: a call's candidate set may grow by ADL through the
+    // class `this` points to.
+    bool spell_operand(const Node& e, Scope* s, PtrSpell& out,
+                       bool allow_this = false) const {
         if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
-            && e.children[0]) return spell_operand(*e.children[0], s, out);
+            && e.children[0]) return spell_operand(*e.children[0], s, out, allow_this);
         if (e.kind == NodeKind::StringLit && e.ud_suffix.empty()) {
             NodePtr element = semantics::int_kind_type_node(
                 semantics::character_literal_kind_of(e), e);
@@ -265,6 +307,13 @@ struct Checker {
             return true;
         }
         if (e.kind == NodeKind::NameRef) return spell_var(e, s, out);
+        if (allow_this && e.kind == NodeKind::ThisExpr && e.children.empty()
+            && this_cls_) {
+            out.depth = 1;
+            out.cls = this_cls_;
+            out.base_cv = this_cv_;
+            return true;
+        }
         if (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp
             && e.children.size() == 1 && e.children[0]) {
             if (!spell_var(*e.children[0], s, out)) return false;
@@ -286,17 +335,36 @@ struct Checker {
     // `target_type` is written in `type_scope` (the same scope as the
     // use site for a local declaration, the function's scope for a
     // parameter); `source` is read from the use site `s`.
+    // `qualification` — also reject a conversion that drops the
+    // pointee's cv (#2498); a call argument is not judged for it (a
+    // candidate ADL adds may take the more qualified pointer).
     void check(const Node& target_type, const Node& source, Scope* s,
-               const Node& at, Scope* type_scope) const {
+               const Node& at, Scope* type_scope, bool qualification = false) const {
         PtrSpell want;
         PtrSpell got;
         if (!spell_type(st, &target_type, type_scope, want)) return;
         if (want.depth < 1) return;
-        if (!spell_operand(source, s, got)) return;
-        if (!provably_unrelated(st, want, got)) return;
-        diag.error(loc_of(at),
-                   "cannot convert '" + spell_text(got) + "' to '"
-                       + spell_text(want) + "'");
+        if (!spell_operand(source, s, got, qualification)) return;
+        // `T* p = &c;` with a built-in `T` and a const `c` is the const
+        // validator's (`check_binding`, the next STEP): one report.
+        if (qualification && want.kw != KeywordId::Invalid
+            && source.kind == NodeKind::UnaryOp && (got.base_cv & kCvConst)) {
+            qualification = false;
+        }
+        report(want, got, at, qualification);
+    }
+
+    void report(const PtrSpell& want, const PtrSpell& got, const Node& at,
+                bool qualification) const {
+        if (provably_unrelated(st, want, got)) {
+            diag.error(loc_of(at),
+                       "cannot convert '" + spell_text(got) + "' to '"
+                           + spell_text(want) + "'");
+        } else if (qualification && drops_pointee_cv(want, got)) {
+            diag.error(loc_of(at),
+                       "cannot convert '" + spell_cv_text(got) + "' to '"
+                           + spell_cv_text(want) + "': it drops the pointee's qualifiers");
+        }
     }
 
     void check_var_decl(const Node& n, Scope* s) const {
@@ -310,7 +378,7 @@ struct Checker {
             if (init->children.size() != 1 || !init->children[0]) return;
             init = init->children[0].get();
         }
-        check(*type, *init, s, *init, s);
+        check(*type, *init, s, *init, s, /*qualification=*/true);
     }
 
     void check_assign(const Node& n, Scope* s) const {
@@ -337,11 +405,8 @@ struct Checker {
         PtrSpell got;
         if (!spell_type(st, type, type_scope, want)) return;
         if (want.depth < 1) return;
-        if (!spell_operand(*rhs, s, got)) return;
-        if (!provably_unrelated(st, want, got)) return;
-        diag.error(loc_of(*rhs),
-                   "cannot convert '" + spell_text(got) + "' to '"
-                       + spell_text(want) + "'");
+        if (!spell_operand(*rhs, s, got, /*allow_this=*/true)) return;
+        report(want, got, *rhs, /*qualification=*/true);
     }
 
     bool argument_cannot_add_adl(const Node& n, Scope* s) const {
@@ -427,6 +492,22 @@ struct Checker {
         if (n.kind == NodeKind::TemplateDecl) return;
         Scope* s = st.scope_for(&n);
         if (!s) s = outer;
+        const Declaration* saved_cls = this_cls_;
+        const unsigned saved_cv = this_cv_;
+        if (n.kind == NodeKind::ClassDecl || n.kind == NodeKind::LambdaExpr) {
+            this_cls_ = nullptr;
+        } else if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::CtorDef
+                   || n.kind == NodeKind::DtorDef) {
+            this_cls_ = nullptr;
+            const Scope* owner = s ? s->parent : nullptr;
+            if (s && s->kind == ScopeKind::Function && owner
+                && owner->kind == ScopeKind::Class && owner->owning_decl
+                && !ast_helpers::has_explicit_object_parameter(n)) {
+                this_cls_ = owner->owning_decl;
+                this_cv_ = (n.kind == NodeKind::FuncDef
+                            && n.keyword_id == KeywordId::Const) ? kCvConst : 0;
+            }
+        }
         switch (n.kind) {
             case NodeKind::VarDecl:
                 check_var_decl(n, s);
@@ -443,6 +524,8 @@ struct Checker {
         for (auto& c : n.children) {
             if (c) walk(*c, s);
         }
+        this_cls_ = saved_cls;
+        this_cv_ = saved_cv;
     }
 };
 

@@ -1,0 +1,32 @@
+// #2498 valid twins: every pointer conversion below keeps (or adds) the
+// pointee's cv — `const S* p = &s;`, a const POINTER (`S* const`), a
+// non-const member function's `this`, a const member function's `this`
+// into a `const S*`, derived-to-base into `const B*`, `const void*`,
+// const_cast, a pointer to a non-const member of a const object's
+// pointee, assignment of a non-const pointer. g++ and clang run it.
+struct S {
+    int v = 1;
+    int f() const { const S* p = this; return p->v; }
+    int g() { S* p = this; p->v = 2; return p->v; }
+};
+struct B { int v = 7; };
+struct D : B {};
+int main() {
+    S s;
+    const S* cp = &s;
+    S* const pc = &s;
+    const D d;
+    const B* b = &d;
+    const int ci = 3;
+    const void* vp = &ci;
+    const volatile int* cvp = &ci;
+    S* back = const_cast<S*>(cp);
+    int z = 4;
+    int* ip = &z;
+    const int* cz = ip;
+    cz = &ci;
+    ip = &z;
+    if (cp->v != 1 || pc->v != 1 || b->v != 7 || *cz != 3 || !vp || !cvp) return 50;
+    if (s.f() != 1 || s.g() != 2 || back->v != 2 || *ip != 4) return 51;
+    return 42;
+}

@@ -1,0 +1,29 @@
+// #2498: a pointer conversion that drops the pointee's const or
+// volatile is not an implicit conversion ([conv.qual], [conv.ptr]/2-3
+// keep the pointee's cv) — `S* p = cp;` from a `const S*`, `S* p =
+// this;` in a const member function, `B* p = &d;` from a `const D`,
+// `void* v = &ci;`. g++ and clang reject each initialization and
+// assignment below; the valid twins are pointer_init_keeps_const.
+struct S {
+    int v = 0;
+    int f() const { S* p = this; return p->v; }
+};
+struct B { int v = 7; };
+struct D : B {};
+int main() {
+    const S s;
+    const S* cp = &s;
+    S* p = cp;
+    S* q = &s;
+    const D d;
+    B* b = &d;
+    const int ci = 1;
+    void* vp = &ci;
+    volatile int vi = 2;
+    int* ip = &vi;
+    int* r = nullptr;
+    const int* cr = &ci;
+    r = cr;
+    (void)p; (void)q; (void)b; (void)vp; (void)ip; (void)r;
+    return s.f();
+}

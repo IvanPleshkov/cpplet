@@ -1,0 +1,7 @@
+<unknown>:9:28: error: cannot convert 'const S*' to 'S*': it drops the pointee's qualifiers
+<unknown>:16:12: error: cannot convert 'const S*' to 'S*': it drops the pointee's qualifiers
+<unknown>:17:12: error: cannot convert 'const S*' to 'S*': it drops the pointee's qualifiers
+<unknown>:19:12: error: cannot convert 'const D*' to 'B*': it drops the pointee's qualifiers
+<unknown>:23:15: error: cannot convert 'volatile int*' to 'int*': it drops the pointee's qualifiers
+<unknown>:26:9: error: cannot convert 'const int*' to 'int*': it drops the pointee's qualifiers
+<unknown>:21:17: error: cannot bind pointer to non-const to const variable 'ci'
