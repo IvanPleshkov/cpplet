@@ -157,6 +157,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/ast_layout.cpp
              src/semantics/desugar_range_for.cpp
              src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/expand_structured_binding_packs.cpp
              src/semantics/validate_ambiguous_calls.cpp
              src/ir/softtrans.cpp
              src/target/target.cpp
@@ -207,6 +208,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/ast_layout.cpp
              src/semantics/desugar_range_for.cpp
              src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/expand_structured_binding_packs.cpp
              src/semantics/validate_ambiguous_calls.cpp
              src/ir/softtrans.cpp
              src/target/target.cpp
@@ -256,6 +258,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/ast_layout.cpp
              src/semantics/desugar_range_for.cpp
              src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/expand_structured_binding_packs.cpp
              src/semantics/validate_ambiguous_calls.cpp
              src/ir/softtrans.cpp
              src/target/target.cpp
@@ -309,6 +312,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/ast_layout.cpp
              src/semantics/desugar_range_for.cpp
              src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/expand_structured_binding_packs.cpp
              src/semantics/validate_ambiguous_calls.cpp) ;;
 # The execution segment (Tree IR -> the CPS interpreter running a guest
 # program): the lower rung's TU set plus the interpreter, its operator
@@ -365,6 +369,7 @@ execute) probe=$probes/execute_program.cpp
              src/semantics/ast_layout.cpp
              src/semantics/desugar_range_for.cpp
              src/semantics/desugar_tuple_like_bindings.cpp
+             src/semantics/expand_structured_binding_packs.cpp
              src/semantics/validate_ambiguous_calls.cpp) ;;
 *)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|tparser|scopes|resolve|instantiate|lower|execute|driver> [outdir]" >&2; exit 2 ;;
 esac
