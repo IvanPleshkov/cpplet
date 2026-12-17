@@ -2848,7 +2848,8 @@ private:
         if (v.is_indeterminate()) {
             if (t->kind == TypeKind::Void) return out;
             if (indeterminate_copyable(tinfo(), t)) return indeterminate_value(t);
-            indeterminate_use("its conversion to `" + render_type_or_unknown(t) + "`");
+            indeterminate_use("its conversion to "
+                              + indeterminate_dest_text(t, render_type_or_unknown(t)));
         }
         const FailFn& fail = boom_fail();
         // #2300 T7c-2a — `__builtin_bit_cast` to or from a pointer to
@@ -3081,7 +3082,8 @@ private:
                 v.type = t;
                 return v;
             }
-            indeterminate_use("its conversion to `" + render_type_or_unknown(t) + "`");
+            indeterminate_use("its conversion to "
+                              + indeterminate_dest_text(t, render_type_or_unknown(t)));
         }
         // The hot case, integer -> integer, in place: under the
         // representation invariant (ir/wide.h) the value is its own
@@ -8706,9 +8708,10 @@ private:
                     if (reg_.is_indeterminate() && !envs_.empty() && envs_.back().fn) {
                         TypePtr rt = envs_.back().fn->return_type;
                         if (!indeterminate_copyable(tinfo(), rt))
-                            indeterminate_use("its conversion to `"
-                                              + render_type_or_unknown(rt)
-                                              + "` (a return value)");
+                            indeterminate_use("its conversion to "
+                                              + indeterminate_dest_text(
+                                                    rt, render_type_or_unknown(rt))
+                                              + " (a return value)");
                     }
                     // NRVO (#460): the Return IR node carries the
                     // returned block-local (when the operand was that

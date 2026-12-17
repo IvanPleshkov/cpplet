@@ -531,7 +531,10 @@ void GuestMemory::encode(mem::Block& b, std::uint64_t off, TypePtr t,
     // std::byte): its bytes become uninitialised again.
     if (v.is_indeterminate()) {
         if (!indeterminate_copyable(ti, t))
-            indeterminate_use("its store into a `" + type_text(t) + "`");
+            indeterminate_use(t->kind == TypeKind::Int && t->enum_of
+                                  ? "its store into "
+                                        + indeterminate_dest_text(t, type_text(t))
+                                  : "its store into a `" + type_text(t) + "`");
         b.set_init(off, size, false);
         return;
     }

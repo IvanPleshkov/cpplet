@@ -235,6 +235,11 @@ struct alignas(32) Type {
     // enumeration whose underlying type is `bool` (the IR's `Bool` has no
     // payload to decorate).
     const void* enum_of = nullptr;
+    // #2430 — true on the record of `std::byte` ([cstddef.syn]) alone:
+    // the one enumeration [basic.indet]/2 lets copy an indeterminate value
+    // (`interp_ops.cpp` `indeterminate_copyable`). A fact of the tag, set
+    // when its record is interned.
+    bool enum_is_std_byte = false;
 
     // Default ctor: a Void type. TypeArena uses this as a starting
     // point then patches the kind / payload.
@@ -276,7 +281,8 @@ public:
     // `has_promo` / `promoted` as `unfixed_enum_t`'s decoration. A record
     // of its own per tag, never `int_t(storage)`.
     TypePtr enum_t(::target::IntKind storage, bool has_promo,
-                   ::target::IntKind promoted, const void* tag);
+                   ::target::IntKind promoted, const void* tag,
+                   bool std_byte = false);
     TypePtr pointer_to(TypePtr pointee);
     // `rk` is deliberately NOT defaulted: every site that builds a
     // reference type must state which form it means. That is the only

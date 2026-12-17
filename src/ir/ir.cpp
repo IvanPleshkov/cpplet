@@ -48,7 +48,7 @@ namespace {
 TypePtr intern_int(std::vector<std::unique_ptr<Type>>& owned,
                    ::target::IntKind k, std::uint8_t field_bits,
                    bool has_promo, ::target::IntKind promo,
-                   const void* enum_tag = nullptr) {
+                   const void* enum_tag = nullptr, bool std_byte = false) {
     for (const auto& t : owned) {
         if (t->kind == TypeKind::Int && t->int_.kind == k
             && t->int_.field_bits == field_bits
@@ -64,6 +64,7 @@ TypePtr intern_int(std::vector<std::unique_ptr<Type>>& owned,
     t->int_.has_enum_promotion = has_promo;
     t->int_.enum_promotion = has_promo ? promo : k;
     t->enum_of = enum_tag;
+    t->enum_is_std_byte = enum_tag && std_byte;
     return t;
 }
 
@@ -92,13 +93,16 @@ TypePtr TypeArena::unfixed_enum_t(::target::IntKind storage,
 }
 
 TypePtr TypeArena::enum_t(::target::IntKind storage, bool has_promo,
-                          ::target::IntKind promoted, const void* tag) {
+                          ::target::IntKind promoted, const void* tag,
+                          bool std_byte) {
     if (storage == ::target::IntKind::Bool || !tag) {
         return has_promo ? unfixed_enum_t(storage, promoted) : int_t(storage);
     }
     if (has_promo && promoted == storage) has_promo = false;
+    // Whether it is std::byte is a fact of the tag (every request asks
+    // `Lowerer::enum_ir_type`), so the first request's flag is the record's.
     return intern_int(owned_, storage, 0, has_promo,
-                      has_promo ? promoted : storage, tag);
+                      has_promo ? promoted : storage, tag, std_byte);
 }
 
 TypePtr TypeArena::float_t(::target::FloatKind k) {

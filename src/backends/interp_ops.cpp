@@ -155,9 +155,18 @@ bool float_trunc(const Value& v, bool sgn, Wide& out) {
 // #2300 T7c-2b — [basic.indet]/2's narrow exceptions (interp_ops.h).
 bool indeterminate_copyable(const ::target::TargetInfo& ti, TypePtr t) {
     if (!t || t->kind != TypeKind::Int || t->int_.field_bits != 0) return false;
+    // #2430 — of the enumerations, only std::byte: an enumeration over
+    // `unsigned char` is not an unsigned ordinary character type.
+    if (t->enum_of && !t->enum_is_std_byte) return false;
     if (t->int_.kind == ::target::IntKind::UChar) return true;
     return t->int_.kind == ::target::IntKind::Char
            && !ti.is_signed(::target::IntKind::Char);
+}
+
+std::string indeterminate_dest_text(TypePtr t, const std::string& spelled) {
+    if (t && t->kind == TypeKind::Int && t->enum_of)
+        return "an enumeration over `" + spelled + "`";
+    return "`" + spelled + "`";
 }
 
 Value indeterminate_value(TypePtr t) {
@@ -370,7 +379,8 @@ bool convert_scalar(const ::target::TargetInfo& ti, const Value& v,
         }
         indeterminate_use(std::string("its conversion to ")
                           + (to && to->kind == TypeKind::Int
-                                 ? std::string("`") + ::target::spelling(to->int_.kind) + "`"
+                                 ? indeterminate_dest_text(
+                                       to, ::target::spelling(to->int_.kind))
                                  : std::string("another type")));
     }
     if (!is_arith(to)) return false;

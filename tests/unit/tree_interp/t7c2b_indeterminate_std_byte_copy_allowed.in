@@ -1,0 +1,20 @@
+// #2430 — [basic.indet]/2: std::byte (and an unsigned ordinary character
+// type) may COPY an indeterminate value: a conversion to it, an
+// initialisation from it, an element of an indeterminate std::byte array,
+// and a class holding both copied as a whole. Only other enumerations
+// over `unsigned char` became uses with #2430
+// (t7c2b_ub_indeterminate_enum_copy_diagnosed). Returns 42.
+#include <cstddef>
+struct S { std::byte b; unsigned char c; };
+int main() {
+    unsigned char a[4];
+    std::byte b = static_cast<std::byte>(a[0]);
+    std::byte c = b;
+    std::byte arr[2];
+    std::byte d = arr[1];
+    unsigned char u = a[1];
+    S s;
+    S t = s;
+    (void)t; (void)c; (void)d; (void)u;
+    return 42;
+}

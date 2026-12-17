@@ -1813,6 +1813,7 @@ private:
     // operand to `int` though it is stored in `unsigned int`. Null when
     // the values do not fold (the caller keeps its own fallback).
     TypePtr enum_ir_type(const Node& ed);
+    bool is_std_byte_enum(const Node& ed) const;
     // T2 (#2300) — the IR types of literals and of the target's library
     // typedefs, each through the ONE semantics rule on the module's
     // target (lower_expr.cpp): `const_int_type` the first signed kind of

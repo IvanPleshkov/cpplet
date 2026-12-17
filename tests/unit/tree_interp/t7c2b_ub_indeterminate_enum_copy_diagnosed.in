@@ -1,0 +1,16 @@
+// #2430 — [basic.indet]/2: an indeterminate value may be copied only as an
+// unsigned ordinary character type or std::byte. An enumeration over
+// `unsigned char` that is not std::byte is neither, so converting an
+// indeterminate `unsigned char` to it is a USE — undefined behaviour
+// (MSan: use-of-uninitialized-value). Before the IR type carried the
+// enumeration's identity (#2548) any enumeration over `unsigned char`
+// passed as a copy target and the program returned 42.
+// cpplet: an interpreter trap naming the conversion (exit 1).
+enum class E : unsigned char { A, B };
+int main() {
+    unsigned char a[2];
+    E e = static_cast<E>(a[0]);
+    E f = e;
+    (void)f;
+    return 42;
+}

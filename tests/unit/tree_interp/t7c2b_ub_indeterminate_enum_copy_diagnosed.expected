@@ -1,0 +1,2 @@
+cpplet: cps-interp: use of an indeterminate value ([basic.indet]/2): its conversion to an enumeration over `unsigned char` (only an unsigned ordinary character or std::byte may copy one) (near 12:26)
+  #0 main called from <entry>

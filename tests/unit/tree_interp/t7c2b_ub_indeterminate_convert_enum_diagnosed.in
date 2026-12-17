@@ -3,7 +3,9 @@
 // std::byte); the conversion of an enumeration over `unsigned char` is a USE of it — undefined behaviour (MSan:
 // use-of-uninitialized-value). Before the fix the explicit conversion's
 // integer hot-path arm read the zero payload and the program returned 50.
-// cpplet: an interpreter trap naming the conversion (exit 1).
+// Since #2430 an enumeration that is not std::byte never holds an
+// indeterminate register at all, so the read of the uninitialised `e`
+// itself is the trap, at the same point (exit 1).
 enum class E : unsigned char { A, B };
 int main() {
     E e;

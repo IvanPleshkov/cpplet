@@ -45,6 +45,12 @@ using FailFn = std::function<void(const std::string&)>;
 // the readings below, every arithmetic / comparison / conversion, a store
 // into an object of another type — traps.
 bool indeterminate_copyable(const ::target::TargetInfo& ti, TypePtr t);
+// #2430 — the destination of such a use as its diagnostic names it:
+// `` `<spelling>` `` (the IR type's spelling `spelled`), or for an
+// enumeration — whose IR type spells its storage kind — "an enumeration
+// over `<spelling>`", so "its conversion to `unsigned char`" never names
+// the one type that may copy it.
+std::string indeterminate_dest_text(TypePtr t, const std::string& spelled);
 // The register of an indeterminate value of type `t`.
 Value indeterminate_value(TypePtr t);
 // Trap a use of an indeterminate register: `what` names the use. The

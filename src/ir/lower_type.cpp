@@ -510,6 +510,25 @@ static const std::vector<Declaration*>* class_member_type_hit(
 
 namespace detail {
 
+// #2430 — is `ed` the definition of `std::byte` ([cstddef.syn]: `enum
+// class byte : unsigned char {};` in namespace std)? Asked by name in the
+// global `std` namespace scope, so a user `byte` elsewhere is not it.
+bool Lowerer::is_std_byte_enum(const Node& ed) const {
+    const ast_helpers::EnumDeclParts parts = ast_helpers::enum_decl_parts(ed);
+    if (!parts.name || !parts.base || parts.name->text != "byte") return false;
+    const auto* namespaces = st_.root().find_direct("std");
+    if (!namespaces) return false;
+    for (const Declaration* ns : *namespaces) {
+        if (!ns || ns->kind != DeclKind::Namespace || !ns->introduced_scope)
+            continue;
+        const auto* hit = ns->introduced_scope->find_direct("byte");
+        if (!hit) continue;
+        for (const Declaration* d : *hit)
+            if (d && d->ast_node == &ed) return true;
+    }
+    return false;
+}
+
 TypePtr Lowerer::enum_ir_type(const Node& ed) {
     NodePtr storage;
     const Node* under =
@@ -522,7 +541,8 @@ TypePtr Lowerer::enum_ir_type(const Node& ed) {
     // its underlying type ([dcl.enum]/1, [dcl.init.ref]/4).
     const target::IntKind storage_kind = ut->int_.kind;
     if (ast_helpers::enum_decl_parts(ed).base)   // fixed: /4
-        return module_->types.enum_t(storage_kind, false, storage_kind, &ed);
+        return module_->types.enum_t(storage_kind, false, storage_kind, &ed,
+                                     is_std_byte_enum(ed));
     NodePtr promo_storage;
     const Node* pn =
         semantics::enum_promotion_type(ed, promo_storage, module_->target.info);
