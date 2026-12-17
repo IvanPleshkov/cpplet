@@ -3876,6 +3876,34 @@ IrNodePtr Lowerer::build_global_ctor_construct(
             case IrKind::UnaryOp:
                 if (arg_irs[0]->un_op == UnOp::Deref) break;
                 return nullptr;
+            case IrKind::Ternary:
+                // #3184 — a class PRVALUE conditional every arm of which
+                // the ownership funnel builds in one slot
+                // (`same_class_prvalue`: a temporary `Construct`, a call,
+                // an lvalue arm's copy, a throw — `struct NS { L m = c ?
+                // L(2) : mk(3); L k = c ? s : mk(4); };`, `L g{c ? L(1) :
+                // mk(2)};`): the arm it selects initialises the object
+                // directly ([expr.cond]/7, [dcl.init.general]/16.6.1).
+                // Declining it here left the generic tail to store the
+                // conditional's VALUE: each arm built in a temporary of
+                // its own and the object took that temporary's image
+                // (`self != this`), an lvalue arm's image with no copy
+                // constructor run, and `~L` ran on those images. It goes
+                // to the funnel of a mem-initializer's constructing store
+                // (`: m(c ? … : …)`, `ConsumerOwns`), which builds every
+                // arm in the one slot the object's storage is lent to.
+                if (same_class_prvalue(arg_irs, cls)) {
+                    const Node& src = args[0] ? *args[0] : site;
+                    return own_into(std::move(arg_irs[0]), type, src,
+                                    ConsumerKind::AssignRhs,
+                                    SlotPolicy::ConsumerOwns)
+                        .as_value(*this, src);
+                }
+                // A GLVALUE conditional (`L p = c ? s1 : s2;`) names an
+                // object: the pick below copies (or moves) from it, as a
+                // declaration's does, where the tail stored its image.
+                if (is_glvalue_ternary(*arg_irs[0])) break;
+                return nullptr;
             default:
                 return nullptr;         // prvalue — elide
         }

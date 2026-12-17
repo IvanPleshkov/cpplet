@@ -1,0 +1,77 @@
+// #3184 — a default member initializer (and a namespace-scope object)
+// copy- or direct-initialised from a class conditional: a prvalue arm is
+// built in the member ([expr.cond]/7, [dcl.init.general]/16.6.1), an
+// lvalue arm is copied into it by the copy constructor, an xvalue arm is
+// moved, and no destructor runs on an image. g++ and clang++ -std=c++23
+// return 42.
+#include <utility>
+int images = 0, copies = 0, moves = 0, mk_calls = 0;
+struct L {
+    int v; L* self;
+    L(int x) : v(x), self(this) {}
+    L(const L& o) : v(o.v), self(this) { ++copies; }
+    L(L&& o) : v(o.v), self(this) { ++moves; }
+    ~L() { if (self != this) ++images; }
+};
+L mk(int x) { ++mk_calls; return L(x); }
+struct MO {                       // no move: elision is guaranteed
+    int v; MO* self;
+    MO(int x) : v(x), self(this) {}
+    MO(MO&&) = delete;
+    ~MO() { if (self != this) ++images; }
+};
+bool gc = true, gd = false;
+L gs(1), gs2(9);
+bool ok(const L& l, int v) { return l.self == &l && l.v == v; }
+
+struct NS { L m = gc ? L(2) : mk(3); L k = gc ? gs : mk(4); };       // the issue
+struct NB { L m{gc ? L(2) : mk(3)}; L k{gc ? gs : mk(4)}; };         // braces
+struct NG { L p = gc ? gs : gs2; };                                  // glvalue: copied
+struct NU { L m = gc ? L(2) : mk(3); int z; NU(int q) : z(q) {} };   // user ctor uses it
+struct NV { L m = gc ? L(2) : mk(3); NV() : m(7) {} };               // ... or ignores it
+struct NA { int a; L m = gc ? L(2) : mk(3); };                       // aggregate
+struct NX { L x = gc ? std::move(gs) : mk(4); };                     // xvalue arm: moved
+struct NT { L t = gc ? L(5) : throw 5; };                            // throw arm
+struct NN { L n = gc ? (gd ? L(6) : mk(7)) : mk(8); };               // nested
+struct NXX { L x = gc ? std::move(gs) : std::move(gs2); };           // xvalue conditional
+struct NMO { MO m = gc ? MO(1) : MO(2); };
+struct NNL { L n = gc ? (gd ? throw 5 : gs) : mk(3); };
+template <class T> struct TN { T m = gc ? T(2) : mk(3); T k{gd ? gs : T(6)}; };
+struct SM { static inline L s = gc ? L(4) : mk(5); };
+L g1 = gc ? L(2) : mk(3);
+L g2 = gc ? gs : mk(4);
+
+int run(bool c) {
+    gc = c;
+    { NS s; if (!ok(s.m, c ? 2 : 3)) return 53; if (!ok(s.k, c ? 1 : 4)) return 54; }
+    { NB s; if (!ok(s.m, c ? 2 : 3)) return 55; if (!ok(s.k, c ? 1 : 4)) return 56; }
+    { int c0 = copies; NG s; if (!ok(s.p, c ? 1 : 9) || copies != c0 + 1) return 57; }
+    { NU s(3); if (!ok(s.m, c ? 2 : 3) || s.z != 3) return 58; }
+    { int c0 = copies, m0 = moves, k0 = mk_calls; NV s;
+      if (!ok(s.m, 7) || copies != c0 || moves != m0 || mk_calls != k0) return 59; }
+    { NA s{1}; if (!ok(s.m, c ? 2 : 3) || s.a != 1) return 60; }
+    { NA s{}; if (!ok(s.m, c ? 2 : 3)) return 61; }
+    { int c0 = copies, m0 = moves; NX s;
+      if (!ok(s.x, c ? 1 : 4) || copies != c0 || moves != m0 + (c ? 1 : 0)) return 62; }
+    { int r = 0;
+      try { NT s; if (!c || !ok(s.t, 5)) r = 63; }
+      catch (int e) { if (c || e != 5) r = 64; }
+      if (r) return r; }
+    { NN s; if (!ok(s.n, c ? 7 : 8)) return 65; }
+    { int c0 = copies, m0 = moves; NXX s;
+      if (!ok(s.x, c ? 1 : 9) || copies != c0 || moves != m0 + 1) return 66; }
+    { NMO s; if (s.m.self != &s.m || s.m.v != (c ? 1 : 2)) return 67; }
+    { int c0 = copies; NNL s; if (!ok(s.n, c ? 1 : 3) || copies != c0 + (c ? 1 : 0)) return 68; }
+    { TN<L> s; if (!ok(s.m, c ? 2 : 3) || !ok(s.k, 6)) return 69; }
+    if (images != 0) return 70;
+    return 0;
+}
+
+int main() {
+    if (!ok(g1, 2)) return 50;
+    if (!ok(g2, 1) || copies != 1) return 51;
+    if (!ok(SM::s, 4)) return 52;
+    if (int r = run(true)) return r;
+    if (int r = run(false)) return r + 30;    // 83..100
+    return 42;
+}
