@@ -5352,7 +5352,8 @@ namespace {
 // not local to that lambda: cpplet compiling itself leaves the members
 // of a class local to a lambda untyped inside `std::vector<Cand>`'s
 // instance (`reverse_iterator<const Cand*>`, CPPLET_UNTYPED_STRICT) —
-// the d16 gate-e lower/execute rungs and the untyped ratchet.
+// the d16 gate-e lower/execute rungs and the untyped ratchet. That gap
+// is #3189; keep the class here until it closes.
 struct AssignCand {
     Function* fn;
     bool by_value;
