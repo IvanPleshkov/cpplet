@@ -2402,6 +2402,24 @@ NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
     return vd;
 }
 
+// An enumerator's name (`A`, `E::B`) — a prvalue ([expr.prim.id.unqual]/3).
+bool is_enumerator_name(const Node& e) {
+    const Declaration* d = e.resolved_decl;
+    if (!d && e.kind == NodeKind::QualifiedName && !e.children.empty() && e.children.back())
+        d = e.children.back()->resolved_decl;
+    return d && d->kind == DeclKind::Enumerator;
+}
+
+// A type node that names an enumeration.
+bool names_enum(const Node* t) {
+    const Declaration* d = t ? t->resolved_decl : nullptr;
+    if (!d && t && t->kind == NodeKind::QualifiedName && !t->children.empty()
+        && t->children.back())
+        d = t->children.back()->resolved_decl;
+    return d && d->kind == DeclKind::Type && d->ast_node
+           && d->ast_node->kind == NodeKind::EnumDecl;
+}
+
 // #2490 — is `e` provably a PRVALUE (so a reference bound to it binds a
 // materialised temporary, [dcl.init.ref]/5.3)? A non-string literal, a
 // call of a function whose declared return type is PROVABLY no reference
@@ -2441,6 +2459,8 @@ bool is_prvalue_init(const Node& e) {
                    || e.punct_id == PunctuatorId::Tilde || e.punct_id == PunctuatorId::LogicalNot;
         case NodeKind::CallExpr:
             break;
+        case NodeKind::NameRef: case NodeKind::QualifiedName:
+            return is_enumerator_name(e);
         default:
             return false;
     }
@@ -2481,22 +2501,36 @@ NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
         return t;
     };
     NodePtr t;
+    NodePtr to = strip(deep_copy(*vd.children[0]->children[0]));
+    const bool to_auto = to && to->kind == NodeKind::BuiltinType
+                         && to->keyword_id == KeywordId::Auto;
     if (is_prvalue_init(*vd.children[2])) {
-        t = strip(operand_or_declared_type(*vd.children[2], st));
+        // A prvalue of NON-CLASS type binds a temporary of the REFERENCED
+        // type ([dcl.init.ref]/5.4.2: `const long& r = 3;` → a `long`; a
+        // same-type one is the same either way), so a deduced `auto`
+        // aside that is the temporary's type; a class prvalue keeps its
+        // own (`const B& b = D(1)` holds the whole `D`).
+        NodePtr p = strip(operand_or_declared_type(*vd.children[2], st));
+        const bool non_class = is_enumerator_name(*vd.children[2])
+            || (p && (p->kind == NodeKind::BuiltinType || p->kind == NodeKind::PointerType
+                      || names_enum(p.get())));
+        t = non_class && !to_auto ? std::move(to) : std::move(p);
     } else if (vd.children[2]->kind == NodeKind::NameRef) {
         // [dcl.init.ref]/5.4.2 — an lvalue of ANOTHER arithmetic type
-        // (`const long& r = k;` with `int k`): the reference binds a
-        // temporary of the referenced type, copy-initialised from it.
+        // (`const long& r = k;` with `int k`), or of an enumeration
+        // (`const int& r = e;`): the reference binds a temporary of the
+        // referenced type, copy-initialised from it.
         NodePtr from = strip(operand_or_declared_type(*vd.children[2], st));
-        NodePtr to = strip(deep_copy(*vd.children[0]->children[0]));
         auto arith = [](const Node* b) {
             return b && b->kind == NodeKind::BuiltinType && b->keyword_id != KeywordId::Auto
                    && b->keyword_id != KeywordId::Void;
         };
-        if (arith(from.get()) && arith(to.get())
-            && (from->keyword_id != to->keyword_id
-                || builtin_identity_modifiers(from->keyword_id, from->type_modifiers)
-                       != builtin_identity_modifiers(to->keyword_id, to->type_modifiers)))
+        if (arith(to.get())
+            && ((arith(from.get())
+                 && (from->keyword_id != to->keyword_id
+                     || builtin_identity_modifiers(from->keyword_id, from->type_modifiers)
+                            != builtin_identity_modifiers(to->keyword_id, to->type_modifiers)))
+                || names_enum(from.get())))
             t = std::move(to);
     }
     if (!t) return nullptr;

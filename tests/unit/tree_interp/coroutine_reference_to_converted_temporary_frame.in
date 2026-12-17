@@ -1,0 +1,65 @@
+// #2490 — a reference local of a coroutine bound to a temporary of the
+// REFERENCED type ([dcl.init.ref]/5.4.2: the initializer is converted)
+// keeps that temporary in the frame across suspend points: a non-class
+// prvalue of another type (`const long& r = 3;`, `const double& s =
+// forty();`, `const long& u = k + 1;`), an enumerator (`const int& v =
+// A;`, `const E& w = A;`, `const F& x = F::B;`), an lvalue of an
+// enumeration (`const int& y = e;`), and a class built by a converting
+// constructor (`const S& z = 5;`, destroyed once where `z`'s scope ends).
+#include <coroutine>
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+    ~Gen() { if (h) h.destroy(); }
+};
+enum E { A = 3 };
+enum class F : int { B = 4 };
+int forty() { return 40; }
+int ctors = 0, dtors = 0;
+struct S {
+    int v;
+    S(int x) : v(x) { ++ctors; }
+    S(const S& o) : v(o.v) { ++ctors; }
+    ~S() { ++dtors; }
+};
+Gen g(int k, E e) {
+    const long& r = 3;
+    const double& s = forty();
+    const long& u = k + 1;
+    co_yield 1;
+    co_yield static_cast<int>(r * 100 + s + u);
+    const int& v = A;
+    const E& w = A;
+    const F& x = F::B;
+    const int& y = e;
+    co_yield 2;
+    co_yield v * 1000 + w * 100 + static_cast<int>(x) * 10 + y;
+    {
+        const S& z = 5;
+        co_yield 3;
+        co_yield z.v * 10 + dtors;
+    }
+    co_yield dtors;
+}
+int main() {
+    Gen q = g(1, A);
+    if (q.next() != 1) return 50;
+    if (q.next() != 342) return 51;
+    if (q.next() != 2) return 52;
+    if (q.next() != 3343) return 53;
+    if (q.next() != 3) return 54;
+    if (q.next() != 50) return 55;
+    if (q.next() != 1) return 56;
+    if (q.next() != -1) return 57;
+    if (ctors != 1 || dtors != 1) return 58;
+    return 42;
+}
