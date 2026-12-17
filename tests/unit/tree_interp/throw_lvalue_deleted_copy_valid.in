@@ -1,0 +1,39 @@
+// #2972 (throw twin) valid shapes: the deleted-copy report at a throw operand
+// fires only for a provably lvalue operand. The implicit move of `throw
+// local;` ([class.copy.elision]/3), a prvalue, an xvalue, a constructor
+// template beating the deleted copy, a discarded `if constexpr` arm whose
+// condition is `sizeof(<class>)` (#1478, still lowered), and the implicit
+// move of a local in a function with no try-block, in a nested block of the
+// try-block, in a handler, in a lambda and in a loop body all run; so does a
+// used template whose `throw t;` sits in a branch guarded by `requires {
+// T(t); }` that never runs (#2838: cpplet still holds the guard true).
+// g++ / clang: 42.
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; };
+struct C { int v; C(int x) : v(x) {} C(const C&) = delete; template <class T> C(T& t) : v(t.v + 10) {} };
+int f() { try { M m(3); throw m; } catch (M& e) { return e.v; } return 0; }
+int h() { try { throw M(5); } catch (M& e) { return e.v; } return 0; }
+int k() { M a(6); try { throw static_cast<M&&>(a); } catch (M& e) { return e.v; } return 0; }
+int l() { C c(1); try { throw c; } catch (C& e) { return e.v; } return 0; }
+void t1() { M m(1); throw m; }
+int ta() { try { t1(); } catch (M& e) { return e.v; } return 0; }
+int tc() { try { { M m(3); throw m; } } catch (M& e) { return e.v; } return 0; }
+int td() { try { try { throw M(9); } catch (M&) { M m(4); throw m; } } catch (M& e) { return e.v; } return 0; }
+int te() { auto l = [] { M m(5); throw m; }; try { l(); } catch (M& x) { return x.v; } return 0; }
+int tf() { try { for (int i = 0; i < 1; ++i) { M m(6); throw m; } } catch (M& x) { return x.v; } return 0; }
+template <class T> void raise(T& t) { if constexpr (requires { T(t); }) throw t; else throw static_cast<T&&>(t); }
+template <class X> int d(X& x) { if constexpr (sizeof(X) == 1) { throw x; } return 7; }
+int main(int argc, char**) {
+  if (f() != 3) return 50;
+  if (h() != 5) return 51;
+  if (k() != 6) return 52;
+  if (l() != 11) return 53;
+  M g(1);
+  if (d(g) != 7) return 54;
+  if (ta() != 1) return 55;
+  if (tc() != 3) return 56;
+  if (td() != 4) return 57;
+  if (te() != 5) return 58;
+  if (tf() != 6) return 59;
+  if (argc > 100) raise(g);
+  return 42;
+}

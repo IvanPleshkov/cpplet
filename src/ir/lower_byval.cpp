@@ -1258,9 +1258,15 @@ OwnTraits traits_for(ConsumerKind kind) {
         // class whose copy constructor is the memberwise default has a
         // bitwise exception object, destroyed once at the throw site
         // and once when the last handler exits).
+        // #2972 — and the operand copy-initialises the exception object
+        // like a by-value argument, so a DELETED copy constructor an
+        // lvalue operand selects (`throw g;`) is reported on the same
+        // gated terms (the implicit move of `throw local;` is the
+        // consumer's `Rvalue` and selects the move constructor).
         case ConsumerKind::ThrowObject:
             return OwnTraits{TypePos::ThrowOperand,
-                             "exception object of ", false, true, false};
+                             "exception object of ", false, true, false,
+                             false, false, true};
         // #1173 — the DISCARDED value. There is no consumer slot and
         // no conversion: the temporary's type IS the prvalue's own
         // ([class.temporary]/4), so there is no base subobject to
@@ -1726,7 +1732,8 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     // pick there is no error ([stmt.if]/2). Silence leaves the loud
     // Placeholder below, the run-time answer these rows always gave.
     const bool widened_row = kind == ConsumerKind::ByValueParam
-                             || kind == ConsumerKind::AggregateElement;
+                             || kind == ConsumerKind::AggregateElement
+                             || kind == ConsumerKind::ThrowObject;
     // #2838 — and only OUTSIDE a templated entity (instance code, which
     // is what `lowering_error_defers` names: a function template's
     // instance, a member of a class template's instance, a lambda inside

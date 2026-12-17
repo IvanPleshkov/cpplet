@@ -1,0 +1,22 @@
+// #2972 (throw twin): the operand of a throw-expression copy-initialises the
+// exception object ([except.throw]/3), like a by-value argument. An lvalue
+// operand — a global, a const reference, a function parameter (not
+// implicitly movable: its scope contains the try-block,
+// [class.copy.elision]/3), a local of main declared outside the try-block
+// (not implicitly movable for the same reason) —
+// selects the copy constructor, and a deleted one is ill-formed
+// ([dcl.fct.def.delete]/2) instead of a run-time trap. g++ / clang: an error
+// at each of the four sites. (A used template
+// instance is not judged yet: #2838 keeps templated entities on the run-time
+// Placeholder.)
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; };
+M g(2);
+int f(M p) { try { throw p; } catch (M& e) { return e.v; } return 0; }
+int main() {
+  M a(1);
+  const M& r = a;
+  try { throw g; } catch (M&) {}
+  try { throw r; } catch (M&) {}
+  try { throw a; } catch (M&) {}
+  return f(M(1));
+}
