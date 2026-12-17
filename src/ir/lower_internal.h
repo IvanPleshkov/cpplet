@@ -4159,14 +4159,23 @@ private:
     // own `operator new` ([expr.new]/9), leaving `out` untouched when
     // the class declares none. #689.
     // `forced` / `extra_arg` (#2471): the allocation function a
-    // new-placement of a class argument selected, and that argument.
+    // new-placement of a class argument selected, and that argument;
+    // `forced_dealloc` / `dealloc_extra`: its matching placement
+    // deallocation function ([expr.new]/28-29), if any, and the same
+    // argument lowered again for it.
     IrNodePtr apply_class_operator_new(IrNodePtr out, const Node& n,
                                        const Function* forced = nullptr,
-                                       IrNodePtr extra_arg = nullptr);
+                                       IrNodePtr extra_arg = nullptr,
+                                       const Function* forced_dealloc = nullptr,
+                                       IrNodePtr dealloc_extra = nullptr);
     // #2471 — `new (std::nothrow) T(args)` and every new-placement whose
     // one argument is a named CLASS object: null when the argument is no
     // such object (an address: the placement form proper).
     IrNodePtr lower_new_with_class_placement_arg(const Node& n);
+    // #2471 — the new-expression whose plain form that function lowers:
+    // its own selection is the placement one, so the plain lowering must
+    // not route it through the class's (or the replaced global) function.
+    const Node* placement_new_pending_ = nullptr;
 
     // #2618 — the deallocation function matching a class `operator new`
     // of `cls` ([expr.new]/28): the class's usual `operator delete`

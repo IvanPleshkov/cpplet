@@ -251,8 +251,11 @@ const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
 // placement form itself (`::new (p) T`, which allocates nothing) never
 // reach here. #689.
 IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
-                                            const Function* forced, IrNodePtr extra_arg) {
+                                            const Function* forced, IrNodePtr extra_arg,
+                                            const Function* forced_dealloc,
+                                            IrNodePtr dealloc_extra) {
     if (!out || out->kind != IrKind::New) return out;
+    if (!forced && placement_new_pending_ == &n) return out;   // #2471
     const std::int64_t mode = out->int_value;
     TypePtr ptr_t = out->type;
     if (!ptr_t || ptr_t->kind != TypeKind::Pointer) return out;
@@ -358,8 +361,9 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
     bool dealloc_sized = false, dealloc_aligned = false;
     // #2471 — the matching deallocation function of a placement allocation
     // function is the placement one with the same extra parameters
-    // ([expr.new]/28); it is not looked for here, so none is called.
-    const Function* dealloc = forced ? nullptr
+    // ([expr.new]/28-29), chosen by the caller (none: none is called),
+    // and given the placement argument again.
+    const Function* dealloc = forced ? forced_dealloc
         : new_init_dealloc_fn(is_class ? pointee->class_def : nullptr, &dealloc_sized,
                               extended_align, &dealloc_aligned);
     // #2419 — a scalar's initializer is a store through the pointer, which
@@ -402,6 +406,10 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
                        : module_->types.pointer_to(module_->types.void_t());
         vp->children.push_back(checked_ref());
         call->children.push_back(std::move(vp));
+        if (forced && dealloc_extra && dealloc->params.size() == 2 && dealloc->params[1])
+            call->children.push_back(pass_arg(std::move(dealloc_extra),
+                                              dealloc->params[1]->type, *n.children[0],
+                                              InitCategory::AsWritten, dealloc, 1));
         if (dealloc_sized) {
             auto dsz = make_node(IrKind::IntConst, n);
             dsz->int_value = sizeof_of_type(pointee);
@@ -649,7 +657,15 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
     const auto held_iv = mn.int_value;
     mn.is_pack = false;
     mn.int_value = 0;
+    // A defined `af` allocates (below), so the plain lowering must not
+    // pick an allocation function of its own; the executor-served one is
+    // the plain new-expression, whose own selection (a replaced global
+    // `operator new(std::size_t)`, which the default nothrow form calls,
+    // [new.delete.single]/7) stands.
+    const Node* held_pending = placement_new_pending_;
+    if (defined(af)) placement_new_pending_ = &n;
     IrNodePtr out = lower_new_expr(mn);
+    placement_new_pending_ = held_pending;
     mn.is_pack = held_pack;
     mn.int_value = held_iv;
     mn.children.insert(mn.children.begin(), std::move(held));
@@ -671,7 +687,42 @@ IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
         return placeholder(n, "unsupported: an array new-expression whose new-placement "
                               "selects a user-defined `operator new[]` (#2471)");
     }
-    return apply_class_operator_new(std::move(out), n, af, std::move(arg_ir));
+    // [expr.new]/28-29: when the initialization exits by an exception, the
+    // placement deallocation function whose parameters after the first are
+    // the allocation function's (`operator delete(void*, P)`), looked up
+    // as the allocation function was, is called with the storage and the
+    // same argument; without one, none is called. The argument is
+    // evaluated again for it, so only a NAME (no side effect, the same
+    // object) is handed on; any other argument keeps no guard.
+    const Node* bare = &arg_n;
+    while (bare->kind == NodeKind::ParenExpr && bare->children.size() == 1
+           && bare->children[0])
+        bare = bare->children[0].get();
+    const Function* pdel = nullptr;
+    if (bare->kind == NodeKind::NameRef || bare->kind == NodeKind::QualifiedName) {
+        const auto matches = [&](const Function* f) {
+            return f && f->params.size() == 2 && f->params[1] && f->params[1]->type
+                && af->params[1] && f->params[1]->type == af->params[1]->type;
+        };
+        std::vector<const Function*> del_decls;
+        if (elem->kind == TypeKind::Struct && elem->class_def)
+            ir::class_alloc_overloads(elem->class_def, "operator delete", del_decls);
+        for (const Function* f : del_decls)
+            if (matches(f)) { pdel = f; break; }
+        if (del_decls.empty()) {
+            for (const auto& up : module_->functions) {
+                const Function* f = up.get();
+                if (!f || f->owning_class || f->name != "operator delete" || !matches(f))
+                    continue;
+                if (defined(f)) { pdel = f; break; }   // the program's replacement
+                if (!pdel) pdel = f;
+            }
+        }
+    }
+    IrNodePtr del_arg = pdel ? lower_expr(arg_n) : nullptr;
+    if (!del_arg) pdel = nullptr;
+    return apply_class_operator_new(std::move(out), n, af, std::move(arg_ir),
+                                    pdel, std::move(del_arg));
 }
 
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {

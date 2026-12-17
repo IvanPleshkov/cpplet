@@ -1,0 +1,44 @@
+// #2471 — a new-expression whose new-placement argument is a named class
+// object allocates through the `operator new(std::size_t, P)` it selects,
+// GIVEN that argument (the class-scope form used to be called with the size
+// alone, its reference parameter unbound), and when the initialization exits
+// by an exception the matching placement deallocation function
+// `operator delete(void*, P)` — the one whose parameters after the first are
+// the allocation function's, looked up as it was — is called with the
+// storage and the same argument ([expr.new]/28-29), the global one for a
+// global allocation function, the class's for a class's.
+typedef decltype(sizeof 0) size_t;
+struct Arena { alignas(16) unsigned char buf[256]; size_t used = 0; int frees = 0; };
+struct Tag { int id; };
+void* operator new(size_t n, Arena& a) { void* p = a.buf + a.used; a.used += (n + 15) / 16 * 16; return p; }
+void operator delete(void* p, Arena& a) { ++a.frees; (void)p; }
+int tag_news = 0, tag_dels = 0, tag_last = 0;
+struct Pool { static unsigned char store[128]; };
+unsigned char Pool::store[128];
+struct Thrower {
+    int v;
+    explicit Thrower(int x) : v(x) { if (x < 0) throw 7; }
+};
+struct Owned {
+    int w;
+    explicit Owned(int x) : w(x) { if (x < 0) throw 9; }
+    static void* operator new(size_t, const Tag& t) { ++tag_news; tag_last = t.id; return Pool::store; }
+    static void operator delete(void*, const Tag& t) { ++tag_dels; tag_last += t.id; }
+};
+int main() {
+    Arena a;
+    Thrower* t = new (a) Thrower(5);
+    if (t->v != 5 || a.frees != 0) return 50;
+    bool caught = false;
+    try { new (a) Thrower(-1); } catch (int e) { caught = e == 7; }
+    if (!caught) return 51;
+    if (a.frees != 1) return 52;
+    Tag tg{10};
+    Owned* o = new (tg) Owned(3);
+    if (o->w != 3 || tag_news != 1 || tag_dels != 0) return 53;
+    caught = false;
+    try { new (tg) Owned(-2); } catch (int e) { caught = e == 9; }
+    if (!caught) return 54;
+    if (tag_news != 2 || tag_dels != 1 || tag_last != 20) return 55;
+    return 42;
+}
