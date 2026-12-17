@@ -1371,6 +1371,7 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 bool ambiguous = false;
                 int viable = 0;
                 bool by_value_viable = false;
+                const bool by_value_ties = sub.assignment_proof_known && !sub.has_member_templates;
                 auto consider = [&](const CopyOperationState& candidate, bool rvalue) {
                     if (!candidate.viable) return;
                     if (!candidate.by_value && (source_cv & ~candidate.parameter_cv)) return;
@@ -1383,11 +1384,15 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                     // every other viable candidate: `operator=(M)` beside
                     // `operator=(const M&)` (or `operator=(M&&)` for an
                     // rvalue) is ambiguous, not "the less cv-qualified".
+                    // Only for a subobject whose operators carry no
+                    // object cv, ref-qualifier, requires-clause or
+                    // template (`assignment_proof_known`): those rank in
+                    // the implicit object argument too (D3 round 2).
                     ++viable;
                     if (candidate.by_value) by_value_viable = true;
                     if (!selected) { selected = &candidate; ambiguous = false; return; }
-                    if (candidate.by_value) return;
-                    if (selected->by_value) { selected = &candidate; return; }
+                    if (by_value_ties && candidate.by_value) return;
+                    if (by_value_ties && selected->by_value) { selected = &candidate; return; }
                     const unsigned a = candidate.parameter_cv, b = selected->parameter_cv;
                     if (a != b && (a & b) == a) { selected = &candidate; ambiguous = false; }
                     else if (a == b || (a & b) != b) ambiguous = true;
@@ -1403,9 +1408,9 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
                 if (move) {
                     const bool fallback = !selected;
                     for (const auto& candidate : sub.operations[i - 1])
-                        if (fallback || candidate.by_value) consider(candidate, true);
+                        if (fallback || (by_value_ties && candidate.by_value)) consider(candidate, true);
                 }
-                if (by_value_viable && viable > 1) ambiguous = true;
+                if (by_value_ties && by_value_viable && viable > 1) ambiguous = true;
                 if (!selected || ambiguous || !selected->eligible || !accessible(*selected)
                     || (union_type && !selected->trivial)) current.eligible = false;
                 if (selected) current.trivial &= selected->trivial;

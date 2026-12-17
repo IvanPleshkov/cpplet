@@ -1,0 +1,63 @@
+// D3 round 2 (#1406, #1446) — the subobject a defaulted assignment
+// assigns is the IMPLICIT OBJECT argument of its `operator=` too: a
+// non-const, non-volatile lvalue. An `&&`-qualified operator is not
+// viable for it, and a `const` / `volatile` operator loses to the plain
+// one ([over.ics.rank]/3.2.6) instead of tying with it. And the copy
+// kind's source is const only when the holder's copy assignment takes
+// `const X&`: a sibling with only `operator=(M&)` makes it `X&`
+// ([class.copy.assign]/2), and then `operator=(B&)` beats
+// `operator=(const B&)`. Every class here is valid (g++, clang: 42).
+template <class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+// "no assignment to rvalues" on a member and on a base
+struct RQ { int v = 0; int n = 0;
+  RQ() = default; RQ(const RQ&) = default;
+  RQ& operator=(const RQ& o) & { v = o.v; ++n; return *this; }
+  RQ& operator=(const RQ&) && = delete;
+  RQ& operator=(RQ&& o) & { v = o.v + 100; ++n; return *this; }
+  RQ& operator=(RQ&&) && = delete; };
+struct H1 { RQ b; int x = 0; };
+struct H2 : RQ { int w = 0; };
+struct RD { RD& operator=(const RD&) & = default; RD& operator=(const RD&) && = delete; };
+struct H3 { RD b; };
+// a const (proxy-style) and a volatile overload beside the plain one
+struct CO { int v = 0; mutable int n = 0; mutable int cn = 0;
+  CO() = default; CO(const CO&) = default;
+  CO& operator=(const CO& o) { v = o.v; ++n; return *this; }
+  const CO& operator=(const CO&) const { ++cn; return *this; }
+  CO& operator=(CO&& o) { v = o.v + 100; ++n; return *this; }
+  const CO& operator=(CO&&) const { ++cn; return *this; } };
+struct H4 { CO b; };
+struct VO { int v = 0; int n = 0; int vn = 0;
+  VO() = default; VO(const VO&) = default;
+  VO& operator=(const VO& o) { v = o.v; ++n; return *this; }
+  volatile VO& operator=(const VO& o) volatile { v = o.v; ++vn; return *this; } };
+struct H5 { VO b; };
+// a sibling whose only copy assignment takes `M&` makes the holder's `X&`
+int bnc = 0, bc = 0;
+struct M { int v = 0; M() = default; M(M&) {} M& operator=(M& o) { v = o.v; return *this; } };
+struct NB { int v = 0;
+  NB& operator=(NB& o) { v = o.v; ++bnc; return *this; }
+  NB& operator=(const NB& o) { v = o.v; ++bc; return *this; } };
+struct H6 { NB b; M m; };
+struct NR { int v = 0;
+  NR& operator=(const NR& o) { v = o.v; ++bc; return *this; }
+  NR& operator=(NR& o) { v = o.v; ++bnc; return *this; } };
+struct H7 { NR b; M m; };
+// ... while a holder with no such sibling still passes a const source
+struct H8 { NB b; };
+int main() {
+  H1 a1, c1; a1.b.v = 3;
+  c1 = a1; if (c1.b.v != 3 || c1.b.n != 1) return 50;
+  H1 e1; e1.b.v = 4; c1 = mv(e1); if (c1.b.v != 104 || c1.b.n != 2) return 51;
+  H2 a2, c2; a2.v = 5; a2.w = 6; c2 = a2; if (c2.v != 5 || c2.w != 6) return 52;
+  H3 a3, c3; c3 = a3;
+  H4 a4, c4; a4.b.v = 3;
+  c4 = a4; if (c4.b.v != 3 || c4.b.n != 1 || c4.b.cn != 0) return 53;
+  H4 e4; e4.b.v = 5; c4 = mv(e4); if (c4.b.v != 105 || c4.b.n != 2 || c4.b.cn != 0) return 54;
+  H5 a5, c5; a5.b.v = 3;
+  c5 = a5; if (c5.b.v != 3 || c5.b.n != 1 || c5.b.vn != 0) return 55;
+  H6 a6, c6; a6.b.v = 3; c6 = a6; if (c6.b.v != 3 || bnc != 1 || bc != 0) return 56;
+  H7 a7, c7; a7.b.v = 4; c7 = a7; if (c7.b.v != 4 || bnc != 2 || bc != 0) return 57;
+  H8 a8, c8; a8.b.v = 5; c8 = a8; if (c8.b.v != 5 || bnc != 2 || bc != 1) return 58;
+  return 42;
+}

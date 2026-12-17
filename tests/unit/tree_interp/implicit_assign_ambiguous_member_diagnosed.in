@@ -37,6 +37,17 @@ struct Nested { D d; };
 struct BR { int v = 0; BR() = default; BR(const BR& o) : v(o.v) {}
             BR& operator=(BR o) { v = o.v; return *this; } };
 struct DR { BR b; int& r; DR(int& x) : r(x) {} };
+// D3 round 2: an `X&` holder selects the deleted `operator=(B&)`, and a
+// plain + volatile deleted pair (std::atomic's) selects the plain one —
+// a deleted operator, not an ambiguity
+struct BL { int v = 0;
+    BL& operator=(BL&) = delete;
+    BL& operator=(const BL& o) { v = o.v; return *this; } };
+struct DL { BL b; DL() = default; DL& operator=(DL&) = default; };
+struct AT { AT() = default;
+    AT& operator=(const AT&) = delete;
+    AT& operator=(const AT&) volatile = delete; };
+struct DT { AT a; };
 int main() {
     D a, c;
     c = a;
@@ -51,5 +62,9 @@ int main() {
     int i = 1, j = 2;
     DR x(i), y(j);
     y = x;
+    DL a5, c5;
+    c5 = a5;
+    DT a6, c6;
+    c6 = a6;
     return 42;
 }

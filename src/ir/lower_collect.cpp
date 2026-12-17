@@ -4829,17 +4829,21 @@ bool assign_param_is_self(const Variable& pv, const Class* cls) {
     return t && t->kind == TypeKind::Struct && t->class_def == cls;
 }
 
+int copy_assign_param_const(const Class* f, int depth);
+
 // D3 (#1406, #1446) — the cv-qualification of the type a REFERENCE
 // source parameter of copy / move assignment operator `m` refers to,
 // the datum [over.ics.rank]/3.2.6 orders and [dcl.init.ref]/5 tests for
 // an rvalue (bit 1 = const, bit 2 = volatile), read off the declared
 // type node because IR types carry no cv. -1 = not readable. The
-// implicitly-declared operators take `const X&` and `X&&`
-// ([class.copy.assign]/2, /4).
+// implicitly-declared move operator takes `X&&` ([class.copy.assign]/4)
+// and the copy one `const X&` or `X&` as /2 decides
+// (`copy_assign_param_const`).
 int assign_param_referent_cv(const Function& m) {
     const Variable& pv = *m.params[1];
     if (m.implicitly_declared) {
-        return pv.type && pv.type->ref_is_rvalue ? 0 : 1;
+        if (pv.type && pv.type->ref_is_rvalue) return 0;
+        return copy_assign_param_const(m.owning_class, 0);
     }
     if (!pv.ast_back || pv.ast_back->children.empty()
         || !pv.ast_back->children[0]) {
@@ -4850,6 +4854,75 @@ int assign_param_referent_cv(const Function& m) {
                 ? 1 : 0)
          | (value_category::is_cv_qualified_type(t, KeywordId::Volatile, {})
                 ? 2 : 0);
+}
+
+// D3 round 2 — [class.copy.assign]/2: does the copy assignment
+// operator a defaulted one of class `c` would be take `const X&` (1)
+// or `X&` (0)? `const X&` exactly when every direct base and every
+// member of class type `M` (or array thereof) has a copy assignment
+// operator whose parameter is `const M&`, `const volatile M&` or `M`,
+// asked of `M`'s user-declared ones, or recursively of `M`'s own
+// subobjects when it declares none. -1 = not readable. A `= default`ed
+// declaration of `c` itself answers with its own parameter.
+int subobject_copy_params_const(const Class* c, int depth) {
+    int r = 1;
+    for (const Field& fd : c->fields) {
+        TypePtr ft = fd.type;
+        while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+        if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) continue;
+        const int sc = copy_assign_param_const(ft->class_def, depth + 1);
+        if (sc == 0) return 0;
+        if (sc < 0) r = -1;
+    }
+    return r;
+}
+
+int copy_assign_param_const(const Class* f, int depth) {
+    if (!f || depth > 32) return -1;
+    bool declared = f->copy_assign_constrained_out;
+    bool unknown = f->copy_assign_constrained_out;
+    bool any_const = false;
+    for (const Function* m : f->methods) {
+        if (!m || m->owning_class != f || m->implicitly_declared) continue;
+        if (m->is_constructor || m->is_destructor) continue;
+        if (m->name != "operator=") continue;
+        if (m->params.size() != 2 || !m->params[1]) continue;
+        if (!assign_param_is_self(*m->params[1], f)) continue;
+        if (callable_select::param_is_rvalue_ref(*m->params[1])) continue;
+        declared = true;
+        TypePtr pt = m->params[1]->type;
+        if (pt && pt->kind == TypeKind::Struct) {
+            any_const = true;
+            continue;
+        }
+        const int cv = pt && pt->kind == TypeKind::Reference
+            ? assign_param_referent_cv(*m) : -1;
+        if (cv < 0) unknown = true;
+        else if (cv & 1) any_const = true;
+    }
+    if (declared) return any_const ? 1 : unknown ? -1 : 0;
+    return subobject_copy_params_const(f, depth);
+}
+
+// The parameter of `c`'s own DEFAULTED copy assignment — the one the
+// synthesis builds or deletes: a `= default`ed declaration's (1 / 0,
+// -1 = unreadable or two disagreeing), else the implicit one's (/2).
+int defaulted_copy_assign_param_const(const Class* c) {
+    int r = -2;
+    for (const Function* m : c->methods) {
+        if (!m || m->owning_class != c || m->implicitly_declared) continue;
+        if (!m->ast_back || !m->ast_back->is_defaulted) continue;
+        if (m->name != "operator=") continue;
+        if (m->params.size() != 2 || !m->params[1]) continue;
+        if (!assign_param_is_self(*m->params[1], c)) continue;
+        if (callable_select::param_is_rvalue_ref(*m->params[1])) continue;
+        TypePtr pt = m->params[1]->type;
+        const int cv = pt && pt->kind == TypeKind::Reference
+            ? assign_param_referent_cv(*m) : -1;
+        const int mine = cv < 0 ? -1 : (cv & 1);
+        r = r == -2 || r == mine ? mine : -1;
+    }
+    return r == -2 ? subobject_copy_params_const(c, 0) : r;
 }
 
 // [except.ctor]/3 (#764) — record that the statement just appended to
@@ -5569,12 +5642,14 @@ void Lowerer::synthesize_implicit_constructors() {
         // D3 (#1406, #1446) — that candidate is the one overload
         // resolution SELECTS for the source the defaulted operator hands
         // the subobject ([class.copy.assign]/7.4, /12): an xvalue `F`
-        // for the move kind, a `const F` lvalue for the copy kind (the
-        // implicit operator's `const X&`, /2). Viable: the by-value
+        // for the move kind, an `F` lvalue for the copy kind (`const`
+        // when the holder's operator takes `const X&`, /2). Viable: the
+        // by-value
         // `F` always (an identity conversion, [over.best.ics]/6); an
         // rvalue reference for the xvalue; a reference to `const` (not
         // `volatile`, [dcl.init.ref]/5) for the xvalue, to `const` or
-        // `const volatile` for the const lvalue. Best: an rvalue
+        // `const volatile` for the const lvalue, any lvalue reference
+        // for the non-const one. Best: an rvalue
         // reference over an lvalue one for the xvalue (/3.2.3), then the
         // less cv-qualified referent (/3.2.6) — orderings that hold only
         // between two REFERENCE bindings, so the by-value `F` beside any
@@ -5587,21 +5662,41 @@ void Lowerer::synthesize_implicit_constructors() {
         // `operator=(const F&)` deleted the enclosing class's copy, and
         // `operator=(F&)` declared before `operator=(F)` was CALLED with
         // a const source. One-sided: a parameter whose cv cannot be read,
-        // or no candidate viable for the modelled source (an implicit
-        // `X& operator=(X&)` hands its subobjects a non-const lvalue,
-        // /2), keeps the first-declared answer; `operator=` templates
-        // are not candidates here (#2905).
+        // or no candidate viable for the modelled source, keeps the
+        // first-declared answer; `operator=` templates are not
+        // candidates here (#2905).
+        //
+        // D3 round 2 — overload resolution has TWO arguments here: the
+        // subobject is the implicit object argument, a non-const,
+        // non-volatile LVALUE, so an `&&`-qualified operator is not
+        // viable ([over.match.funcs]/5) and a less cv-qualified object
+        // binding is the better one ([over.ics.rank]/3.2.6:
+        // `operator=(const F&)` over its `const` / `volatile` overloads,
+        // `std::atomic`'s plain and `volatile` pair); the copy kind's
+        // source is const exactly when the holder's own copy assignment
+        // takes `const X&` (`defaulted_copy_assign_param_const`, /2: a
+        // sibling with only `operator=(M&)` makes it `X&`, and then
+        // `operator=(F&)` beats `operator=(const F&)`). Best = the
+        // candidate not worse than every other in both arguments and
+        // better in one ([over.match.best]/2.1); none = ambiguous. A
+        // candidate with a requires-clause (subsumption may break the
+        // tie, /2.6), or a holder parameter this cannot read, keeps the
+        // first-declared answer.
+        const int holder_copy_src = defaulted_copy_assign_param_const(c);
         auto best_assign_of = [&](Class* f, bool want_move,
                                   bool* ambiguous = nullptr) -> Function* {
             if (ambiguous) *ambiguous = false;
+            struct Cand {
+                Function* fn;
+                bool by_value;
+                int rank;      // 2 = `F&&` for the xvalue, 1 = an lvalue ref
+                int src_cv;
+                int obj_cv;
+            };
+            std::vector<Cand> viable;
             Function* copy_op = nullptr;
             Function* move_op = nullptr;
-            Function* by_value = nullptr;
-            Function* best_ref = nullptr;
-            int best_rank = 0;
-            int best_cv = 0;
-            bool ref_tie = false;
-            bool cv_known = true;
+            bool known = want_move || holder_copy_src >= 0;
             for (Function* m : f->methods) {
                 if (!m || m->owning_class != f) continue;
                 if (m->is_constructor || m->is_destructor) continue;
@@ -5615,44 +5710,65 @@ void Lowerer::synthesize_implicit_constructors() {
                 } else {
                     if (!copy_op) copy_op = m;
                 }
+                if (!known) continue;
+                if (m->ref_qualifier == Function::RefQualifier::Rvalue) {
+                    continue;
+                }
+                if (m->ast_back && has_requires_clause(*m->ast_back)) {
+                    known = false;
+                    continue;
+                }
+                const int obj_cv = (m->is_const_method ? 1 : 0)
+                    | (m->ast_back && m->ast_back->is_volatile_method ? 2 : 0);
                 TypePtr pt = m->params[1]->type;
                 if (pt && pt->kind == TypeKind::Struct) {
-                    by_value = m;
+                    viable.push_back({m, true, 0, 0, obj_cv});
                     continue;
                 }
                 const int cv = pt && pt->kind == TypeKind::Reference
                     ? assign_param_referent_cv(*m) : -1;
                 if (cv < 0) {
-                    cv_known = false;
+                    known = false;
                     continue;
                 }
-                int rank = 0;
+                int rank = 1;
                 if (want_move) {
                     if (rref) rank = 2;
-                    else if (cv == 1) rank = 1;
-                    else continue;
-                } else {
-                    if (rref || !(cv & 1)) continue;
-                    rank = 1;
+                    else if (cv != 1) continue;
+                } else if (rref || (holder_copy_src == 1 && !(cv & 1))) {
+                    continue;
                 }
-                if (!best_ref || rank > best_rank
-                    || (rank == best_rank && cv != best_cv
-                        && (cv & best_cv) == cv)) {
-                    best_ref = m;
-                    best_rank = rank;
-                    best_cv = cv;
-                    ref_tie = false;
-                } else if (rank == best_rank
-                           && !((cv & best_cv) == best_cv
-                                && cv != best_cv)) {
-                    ref_tie = true;
-                }
+                viable.push_back({m, false, rank, cv, obj_cv});
             }
-            if (cv_known && (best_ref || by_value)) {
-                if (best_ref && (by_value || ref_tie) && ambiguous) {
-                    *ambiguous = true;
+            if (known && !viable.empty()) {
+                // +1: `a` is the better binding, -1: `b`, 0: neither.
+                auto cmp_cv = [](int a, int b) {
+                    if (a == b) return 0;
+                    if ((a & b) == a) return 1;
+                    if ((a & b) == b) return -1;
+                    return 0;
+                };
+                auto beats = [&](const Cand& a, const Cand& b) {
+                    const int o = cmp_cv(a.obj_cv, b.obj_cv);
+                    int s = 0;
+                    if (!a.by_value && !b.by_value) {
+                        s = a.rank != b.rank ? (a.rank > b.rank ? 1 : -1)
+                                             : cmp_cv(a.src_cv, b.src_cv);
+                    }
+                    return o >= 0 && s >= 0 && (o > 0 || s > 0);
+                };
+                for (const Cand& a : viable) {
+                    bool best = true;
+                    for (const Cand& b : viable) {
+                        if (&a != &b && !beats(a, b)) {
+                            best = false;
+                            break;
+                        }
+                    }
+                    if (best) return a.fn;
                 }
-                return best_ref ? best_ref : by_value;
+                if (ambiguous) *ambiguous = true;
+                return viable.front().fn;
             }
             if (want_move && move_op) return move_op;
             return copy_op;
