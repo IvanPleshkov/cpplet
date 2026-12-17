@@ -357,6 +357,43 @@ struct Checker {
                        + "'");
     }
 
+    // #888 — `T& r = e;` with `T` a written non-const built-in scalar or
+    // pointer and `e` an lvalue whose INFERRED type is const: a member of
+    // a const object (`cs.x`, `p->x` through a `const S*`), a built-in
+    // `*p` / `p[i]` over a pointer to const, a constexpr name. A
+    // non-const lvalue reference binds neither a const lvalue
+    // ([dcl.init.ref]/5.1: `T` is less cv-qualified) nor a temporary
+    // (/5.2-5.4 require a const reference), so the declaration is
+    // ill-formed whatever `e`'s own type is; only its const is read. A
+    // class `e` (a conversion function may yield a `T&`) is not judged.
+    void check_deduced_binding(const Node& var, Scope* s) const {
+        const Node* type = child_at(var, 0);
+        if (!type || type->kind != NodeKind::ReferenceType
+            || type->punct_id != PunctuatorId::Amp) {
+            return;
+        }
+        const Node* inner = child_at(*type, 0);
+        if (declared_const(inner)) return;
+        const Node* bare = inner;
+        while (bare && bare->kind == NodeKind::QualifiedType) bare = child_at(*bare, 0);
+        if (!bare || (bare->kind != NodeKind::PointerType && !concrete_builtin(bare))) {
+            return;
+        }
+        const Node* src = ast_helpers::peel_parens(child_at(var, 2));
+        if (!src) return;
+        const bool shape = src->kind == NodeKind::NameRef
+            || src->kind == NodeKind::MemberAccess
+            || ((src->kind == NodeKind::UnaryOp || src->kind == NodeKind::SubscriptExpr)
+                && builtin_indirection(*src, st, s));
+        if (!shape) return;
+        NodePtr t = infer_type(*src, st, s, st.instance_registry());
+        bool is_const = false;
+        if (!builtin_scalar_type(t.get(), is_const)) return;
+        if (!is_const && !expression_object_provably_const(*src, st, s)) return;
+        if (diag.has_error_at(loc_of(*src))) return;
+        diag.error(loc_of(*src), "cannot bind non-const reference to a const lvalue");
+    }
+
     // ---- #518: mutation through a `const T&`-returning `operator*` -----
     //
     // The PRE segment has no types, so the whole chain below is name
@@ -507,6 +544,7 @@ struct Checker {
                 break;
             case NodeKind::VarDecl:
                 if (!deduced_mutations_only) check_binding(n, s);
+                else check_deduced_binding(n, s);
                 break;
             default:
                 if (is_assignment(n)) {

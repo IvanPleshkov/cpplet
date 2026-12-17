@@ -1,0 +1,56 @@
+// #888 valid twins: each reference below binds an object that is NOT
+// const — a `mutable` member, a reference member's referent, a static
+// member, the pointee of a const object's pointer member, a const_cast
+// — or is itself a const reference / deduced as one; a by-copy capture
+// in a `mutable` lambda and a member in a non-const member function are
+// not const either. g++ and clang
+// accept all of it.
+struct S { int x; mutable int m; int& ref; int* ip; static int sm; };
+int S::sm = 5;
+struct U {
+    int x = 1; mutable int m = 2;
+    int g() { int& r = x; r = 5; return x; }
+    int h() const { int& r = m; r = 6; return m; }
+};
+template <class T> int bind_member(T& t) { int& r = t.x; r = 7; return t.x; }
+int main() {
+    int z = 1, w = 2;
+    S s{1, 2, w, &z};
+    const S cs{3, 4, w, &z};
+    const S* p = &cs;
+    int& m1 = cs.m; m1 = 10;
+    int& m2 = p->m; m2 += 1;
+    if (cs.m != 11) return 50;
+    int& f1 = cs.ref; f1 = 12;
+    if (w != 12) return 51;
+    int& s1 = cs.sm; s1 = 13;
+    if (S::sm != 13) return 52;
+    int& q1 = *cs.ip; q1 = 14;
+    int& q2 = p->ip[0]; q2 += 1;
+    if (z != 15) return 53;
+    int* const& pr = cs.ip;
+    if (*pr != 15) return 54;
+    const int& c1 = cs.x;
+    auto& a1 = cs.x;
+    if (c1 != 3 || a1 != 3) return 55;
+    int& cc = const_cast<int&>(s.x); cc = 16;
+    if (s.x != 16) return 56;
+    const int* ptc = &z;
+    const int*& rp = ptc; rp = &w;
+    if (*ptc != 12) return 57;
+    int& n1 = s.x; n1 = 17;
+    if (bind_member(s) != 7) return 58;
+    int arr[2] = {1, 2};
+    int* ap = arr;
+    int& e1 = ap[1]; e1 = 18;
+    int& e2 = *ap; e2 = 19;
+    if (arr[0] != 19 || arr[1] != 18) return 59;
+    int y = 1;
+    auto l1 = [y]() mutable { int& r = y; r = 2; return y; };
+    auto l2 = [&y]() { int& r = y; r = 3; return y; };
+    auto l3 = [=]() mutable { int& r = y; r += 1; return y; };
+    if (l1() != 2 || l2() != 3 || y != 3 || l3() != 2) return 60;
+    U u;
+    if (u.g() != 5 || u.h() != 6) return 61;
+    return 42;
+}

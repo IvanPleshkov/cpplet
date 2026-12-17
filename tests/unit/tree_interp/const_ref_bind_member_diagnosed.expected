@@ -1,0 +1,12 @@
+<unknown>:29:33: error: cannot bind non-const reference to a const lvalue
+<unknown>:10:48: error: cannot bind non-const reference to a const lvalue
+<unknown>:15:15: error: cannot bind non-const reference to a const lvalue
+<unknown>:17:15: error: cannot bind non-const reference to a const lvalue
+<unknown>:18:16: error: cannot bind non-const reference to a const lvalue
+<unknown>:20:15: error: cannot bind non-const reference to a const lvalue
+<unknown>:21:15: error: cannot bind non-const reference to a const lvalue
+<unknown>:23:15: error: cannot bind non-const reference to a const lvalue
+<unknown>:24:24: error: cannot bind non-const reference to a const lvalue
+<unknown>:25:16: error: cannot bind non-const reference to a const lvalue
+<unknown>:27:15: error: cannot bind non-const reference to a const lvalue
+<unknown>:28:17: error: cannot bind non-const reference to a const lvalue

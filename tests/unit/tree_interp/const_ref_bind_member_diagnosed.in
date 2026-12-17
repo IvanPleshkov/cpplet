@@ -1,0 +1,34 @@
+// #888: a non-const lvalue reference cannot bind a const lvalue
+// ([dcl.init.ref]/5.1: the referent would be less cv-qualified) nor a
+// temporary (/5.4: only a const non-volatile one can) — so `T& r = e;`
+// is ill-formed whenever `e` is const: a member of a const object
+// (through `.` and through a pointer to const), a built-in `*p` / `p[i]`
+// over a pointer to const, a constexpr object, a member named in a const
+// member function, a by-copy capture in a non-mutable lambda. g++ and clang reject
+// each; the valid twins are const_ref_bind_member_valid.
+struct S { int x; int* ip; long l; };
+struct M { int x = 1; int f() const { int& r = x; return r; } };
+int main() {
+    int z = 1;
+    S s{1, &z, 2};
+    const S* p = &s;
+    int& r1 = p->x;
+    const S cs{2, &z, 3};
+    int& r2 = cs.x;
+    int& r3 = (cs.x);
+    const int* cp = &z;
+    int& r4 = *cp;
+    int& r5 = cp[0];
+    const int ca[2] = {1, 2};
+    int& r6 = ca[1];
+    volatile int& r7 = cs.x;
+    int*& r8 = cs.ip;
+    constexpr int k = 4;
+    int& r9 = k;
+    long& r10 = p->l;
+    auto lam = [z]() { int& r = z; return r; };   // the copy is const
+    (void)lam;
+    (void)r1; (void)r2; (void)r3; (void)r4; (void)r5;
+    (void)r6; (void)r7; (void)r8; (void)r9; (void)r10;
+    return 42;
+}
