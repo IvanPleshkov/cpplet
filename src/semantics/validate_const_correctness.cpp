@@ -335,10 +335,14 @@ struct Checker {
             // The tree still holds a lambda's ORIGINAL body next to its
             // hoisted closure `operator()` (both are walked), so a `[*this]`
             // write is seen twice — once per copy; report it once.
-            if (const Node* name = const_builtin_mutation_target(op, st, s);
-                name && !diag.has_error_at(loc_of(*name))) {
-                diag.error(loc_of(*name), "cannot " + std::string(verb)
-                    + " " + const_mutation_subject(*name));
+            if (const Node* name = const_builtin_mutation_target(op, st, s)) {
+                if (!diag.has_error_at(loc_of(*name))) {
+                    diag.error(loc_of(*name), "cannot " + std::string(verb)
+                        + " " + const_mutation_subject(*name));
+                }
+            } else if (const Node* rv = rvalue_builtin_mutation_target(op, s);
+                       rv && !diag.has_error_at(loc_of(*rv))) {
+                diag.error(loc_of(*rv), "cannot " + std::string(verb) + " an rvalue");
             }
             return;
         }
@@ -612,6 +616,66 @@ struct Checker {
         if (diag.has_error_at(loc_of(callee))) return;
         diag.error(loc_of(callee), "cannot call non-const 'operator()' of const object '"
                                        + std::string(callee.text) + "'");
+    }
+
+    // #1896 — the target of a built-in `=` / `op=` / `++` / `--` that is
+    // provably an RVALUE of scalar type: `f()` calling a function whose
+    // declared return type is not a reference (a prvalue,
+    // [expr.call]/14), or `g().m` naming a non-static, non-reference data
+    // member of such a call's class prvalue (an xvalue, [expr.ref]/6.2).
+    // A built-in assignment or increment needs a modifiable LVALUE
+    // ([expr.assign]/1, [expr.pre.incr]/1). The callee must be a bare
+    // name that ordinary lookup pins to ONE non-template function (no
+    // overload set whose pick could return a reference); a class
+    // operand, a member call, a functional cast and an unknown type are
+    // not judged. Null otherwise.
+    const Node* rvalue_builtin_mutation_target(const Node& op, Scope* s) const {
+        if (op.is_init_assign
+            || (op.resolved_decl && op.resolved_decl->kind == DeclKind::Function)) {
+            return nullptr;
+        }
+        const Node* target = ast_helpers::peel_parens(child_at(op, 0));
+        if (!target) return nullptr;
+        const InstanceRegistry* registry = st.instance_registry();
+        const Node* call = target;
+        const bool member = target->kind == NodeKind::MemberAccess
+                            && target->punct_id == PunctuatorId::Dot;
+        if (member) {
+            call = ast_helpers::peel_parens(child_at(*target, 0));
+            const Declaration* field = member_access_field_decl(*target, st, s, registry);
+            if (!field || field->kind != DeclKind::Variable || field->is_static_member
+                || !value_category::type_provably_non_reference(declared_type_of(*field))) {
+                return nullptr;
+            }
+        }
+        if (!call || call->kind != NodeKind::CallExpr) return nullptr;
+        const Node* callee = child_at(*call, 0);
+        if (!callee || callee->kind != NodeKind::NameRef || callee->text.empty()) return nullptr;
+        const Declaration* fn = sole(callee->text, s, callee->tu_order);
+        if (!fn || fn->kind != DeclKind::Function || fn->is_template || !fn->ast_node
+            || (fn->ast_node->kind != NodeKind::FuncDef
+                && fn->ast_node->kind != NodeKind::FuncDecl)) {
+            return nullptr;
+        }
+        if (value_category::return_type_category(value_category::decl_return_slot(*fn))
+            != value_category::OpCallCategory::PRValue) {
+            return nullptr;
+        }
+        NodePtr type = infer_type(*target, st, s, registry);
+        bool ignored = false;
+        if (!builtin_scalar_type(type.get(), ignored)) return nullptr;
+        if (member) {
+            NodePtr object = infer_type(*call, st, s, registry);
+            if (!object || !class_decl_for_type(*object, st, s, registry)) return nullptr;
+        }
+        if (is_assignment(op) && op.punct_id != PunctuatorId::Assign) {
+            // A class or enum right operand may supply a free compound
+            // operator taking the scalar by value.
+            const Node* rhs = child_at(op, 1);
+            NodePtr other = rhs ? infer_type(*rhs, st, s, registry) : nullptr;
+            if (!builtin_scalar_type(other.get(), ignored)) return nullptr;
+        }
+        return target;
     }
 
     // ---- #518: mutation through a `const T&`-returning `operator*` -----

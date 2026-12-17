@@ -1,0 +1,28 @@
+// #1896: a built-in assignment or increment needs a modifiable LVALUE
+// ([expr.assign]/1, [expr.pre.incr]/1). A call of a function returning
+// a non-reference type is a prvalue ([expr.call]/14), and a non-static,
+// non-reference data member of a class prvalue is an xvalue
+// ([expr.ref]/6.2): writing to either is ill-formed (g++ and clang
+// reject all seven). The valid twins are assign_to_lvalue_call. The last
+// write, through a conditional whose result is a const lvalue, is the
+// issue's third shape, diagnosed on main and pinned here.
+int f() { return 1; }
+int* fp() { return nullptr; }
+struct S { int m; };
+S g() { return S{1}; }
+struct N { int k; };
+struct Box { N b; const N& get() const { return b; } };
+int main() {
+    f() = 1;
+    ++f();
+    f()++;
+    fp() = nullptr;
+    g().m = 3;
+    g().m += 2;
+    (g().m)--;
+    Box bx{};
+    N b{};
+    bool c = true;
+    (c ? bx.get() : b).k = 5;   // a const lvalue conditional (pinned)
+    return 42;
+}

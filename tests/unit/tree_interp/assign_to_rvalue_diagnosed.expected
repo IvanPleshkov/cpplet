@@ -1,0 +1,8 @@
+<unknown>:16:5: error: cannot assign to an rvalue
+<unknown>:17:7: error: cannot modify an rvalue
+<unknown>:18:5: error: cannot modify an rvalue
+<unknown>:19:5: error: cannot assign to an rvalue
+<unknown>:20:5: error: cannot assign to an rvalue
+<unknown>:21:5: error: cannot assign to an rvalue
+<unknown>:22:6: error: cannot modify an rvalue
+<unknown>:26:24: error: cannot assign to const variable 'k'

@@ -1,0 +1,33 @@
+// #1896 valid twins: each write below goes to an LVALUE a call yields —
+// a function returning `int&`, the pointee of a returned pointer, an
+// element through it, a static member and a reference member's referent
+// named through a class prvalue, a member of a named object — or calls
+// `operator=` on a class prvalue. g++ and clang run it to 42.
+int z = 0;
+int& r() { return z; }
+int* h() { return &z; }
+int w = 0;
+struct S {
+    int m = 0;
+    int& ref;
+    static int st;
+    S& operator=(int v) { m = v; return *this; }
+};
+int S::st = 0;
+S g() { return S{1, w}; }
+int main() {
+    r() = 1;
+    ++r();
+    if (z != 2) return 50;
+    *h() = 5;
+    h()[0] += 1;
+    if (z != 6) return 51;
+    g().st = 7;
+    g().ref = 8;
+    if (S::st != 7 || w != 8) return 52;
+    S s = g();
+    s.m = 9;
+    g() = 10;
+    if (s.m != 9) return 53;
+    return 42;
+}
