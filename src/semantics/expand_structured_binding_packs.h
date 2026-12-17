@@ -30,4 +30,19 @@ class SymbolTable;
 // Runs BEFORE `desugar_tuple_like_bindings` so the downstream
 // rewrite of tuple-like sources sees a normal SBD with all
 // names explicit.
+//
+// #2742 — a source whose type is not known yet (a prvalue `S{1, 2, 3}`
+// or a call before overload resolution) or is DEPENDENT (`T s` in a
+// function template: E is decided per instance, [temp.res]) is left as
+// written, and the late leg below expands it once E is known.
 void expand_structured_binding_packs(SymbolTable& st, Node& root);
+
+// #2742 — the late leg: the same expansion over `tree` (the main tree
+// or an instance body), inferring E with `registry`. Run by
+// `desugar_tuple_like_bindings_late` ahead of its own walk, so a
+// binding pack is expanded before a tuple-like E is decomposed, at
+// post-instantiate and in every resolve fixpoint round. Returns how
+// many packs it expanded.
+struct InstanceRegistry;
+int expand_structured_binding_packs_late(SymbolTable& st, Node& tree,
+                                         const InstanceRegistry* registry);

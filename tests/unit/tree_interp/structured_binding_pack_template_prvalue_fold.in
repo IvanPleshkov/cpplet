@@ -1,0 +1,60 @@
+// #2742 — P1061 binding packs (`auto [x, ...r] = e;`) beyond a named
+// aggregate outside templates: inside a function template and a class
+// template (expanded per instance, once E is known), over a prvalue and
+// a call, over `std::tuple` (whose arity is `sizeof...(Types)`), used
+// in a fold expression, in a pack expansion whose pattern is more than
+// the bare name, in `sizeof...` and through pack indexing. No released
+// g++ / clang runs binding packs; every expected value is spelled out
+// next to its check. 42 = all checks passed.
+#include <tuple>
+
+struct S { int a, b, c; };
+S mk() { return S{1, 2, 3}; }
+int sum() { return 0; }
+template <class H, class... R> int sum(H h, R... r) { return h + sum(r...); }
+
+template <class T> int count(T s) { auto [x, ...r] = s; return sizeof...(r); }
+template <class T> int t_call(T s) { auto [x, ...r] = s; return x + sum(r...); }
+template <class T> int t_fold(T s) { auto [x, ...r] = s; return x + (r + ...); }
+template <class T> int t_left(T s) { auto [...r] = s; return (... - r); }
+template <class T> int t_index(T s) { auto [...r] = s; return r...[1]; }
+template <class T> int t_tuple(T x) {
+    std::tuple<T, int, int> t{x, 1, 1};
+    auto& [a, ...r] = t;
+    return (int)a + (r + ...) + (int)sizeof...(r);
+}
+template <class T> struct Holder {
+    T s;
+    int total() const { auto& [...r] = s; return (r + ... + 0); }
+};
+
+int main() {
+    S s{10, 12, 20};
+    if (count(s) != 2) return 50;                          // 3 - 1
+    if (t_call(s) != 42) return 51;                        // 10 + 12 + 20
+    if (t_fold(s) != 42) return 52;
+    if (t_left(s) != -22) return 53;                       // (10 - 12) - 20
+    if (t_index(s) != 12) return 54;
+    if (t_tuple(38L) != 42) return 55;                     // 38 + 2 + 2
+    Holder<S> h{{1, 2, 3}};
+    if (h.total() != 6) return 56;
+    {
+        auto [x, ...r] = s;
+        if (x + (r + ...) != 42) return 57;                // a fold outside templates
+        if (sum((r * 2)...) != 64) return 58;              // a pattern: 24 + 40
+    }
+    {
+        auto [...r, z] = S{1, 2, 3};                       // a prvalue
+        if (sizeof...(r) != 2 || z != 3 || (r + ...) != 3) return 59;
+        auto [x, ...q] = mk();                             // a call
+        if (sizeof...(q) != 2 || x != 1 || (0 + ... + q) != 5) return 60;
+    }
+    {
+        std::tuple<int, int, int> t{40, 1, 1};
+        auto [x, ...r] = t;
+        if (x + (int)sizeof...(r) != 42) return 61;
+        auto [a, b, c, ...e] = s;                          // an empty pack
+        if (sizeof...(e) != 0 || !(true && ... && e) || (false || ... || e)) return 62;
+    }
+    return 42;
+}

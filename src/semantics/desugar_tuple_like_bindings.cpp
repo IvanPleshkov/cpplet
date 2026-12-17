@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/expand_structured_binding_packs.h"
 #include "semantics/fold_constants.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
@@ -457,6 +458,11 @@ bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
     return has_tuple_size_spec(st, scope, *cv_e);
 }
 
+bool type_names_template_parameter(const Node& t, SymbolTable& st,
+                                   const Scope* scope) {
+    return names_template_parameter(t, st, scope);
+}
+
 void structured_binding_written_cv(const Node& type_spec, bool& is_const,
                                    bool& is_volatile, bool& is_reference) {
     is_const = type_spec_has_cv(type_spec, KeywordId::Const);
@@ -482,6 +488,15 @@ int tuple_like_binding_arity(SymbolTable& st, const Scope* scope,
     // `substitute` gates on `is_dependent`, which these passes run
     // before (`mark_dependent_names`).
     const auto fold = [&](const Node* v) -> int {
+        // #2742 — `sizeof...(Types)` of the specialisation's own pack
+        // (std/tuple's `tuple_size<tuple<Types...>>`): the length the
+        // match bound it to.
+        if (v && v->kind == NodeKind::SizeofPack && !v->children.empty()
+            && v->children[0] && v->children[0]->kind == NodeKind::NameRef) {
+            auto pit = match.spec_pack_mapping.find(v->children[0]->text);
+            return pit == match.spec_pack_mapping.end()
+                ? -1 : static_cast<int>(pit->second.size());
+        }
         if (v && v->kind == NodeKind::NameRef) {
             auto mit = match.spec_mapping.find(v->text);
             if (mit != match.spec_mapping.end() && mit->second)
@@ -999,11 +1014,15 @@ void desugar_tuple_like_bindings(SymbolTable& st, Node& root) {
 int desugar_tuple_like_bindings_late(SymbolTable& st, Node& tree,
                                      const InstanceRegistry* registry) {
     if (!sbd_left_in_place) return 0;
+    // #2742 — a binding pack left for E to be known is expanded first:
+    // the rewrite below then sees every name explicit, as the early
+    // passes order it.
+    const int packs = expand_structured_binding_packs_late(st, tree, registry);
     // `sb_counter` is NOT reset: a late rewrite lands in a scope the
     // early pass may already have given a `__sb_tl_K`.
     Walker w{st, &st.root(), registry};
     w.visit(tree);
-    return w.rewritten;
+    return packs + w.rewritten;
 }
 
 int desugar_tuple_like_bindings_late_all(SymbolTable& st, Node& root,

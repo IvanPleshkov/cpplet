@@ -125,6 +125,100 @@ int infer_source_arity(const Node& src_type, SymbolTable& st,
     return -1;
 }
 
+// True iff `n` mentions the name `name` (a binding pack inside a
+// pattern).
+bool mentions_name(const Node& n, std::string_view name) {
+    if (n.kind == NodeKind::NameRef && n.text == name) return true;
+    for (const auto& c : n.children)
+        if (c && mentions_name(*c, name)) return true;
+    return false;
+}
+
+void rename_in_place(Node& n, std::string_view from, std::string_view to) {
+    if (n.kind == NodeKind::NameRef && n.text == from) {
+        n.text = to;
+        n.resolved_decl = nullptr;
+        n.is_dependent = false;
+    }
+    for (auto& c : n.children)
+        if (c) rename_in_place(*c, from, to);
+}
+
+// #2742 — one element of an expansion: the pattern with the pack
+// replaced by one synth binding ([temp.variadic]/8).
+NodePtr pattern_element(const Node& pattern, std::string_view pack_name,
+                        std::string_view synth) {
+    NodePtr copy = deep_copy(pattern);
+    rename_in_place(*copy, pack_name, synth);
+    return copy;
+}
+
+// #2742 — a fold expression over the binding pack ([expr.prim.fold]/3):
+// `(r op ...)` is `r0 op (r1 op r2)`, `(... op r)` `(r0 op r1) op r2`,
+// and the binary forms start from the init. An empty unary fold is
+// `true` for `&&`, `false` for `||` and `void()` for `,`; any other
+// empty unary fold is ill-formed and stays as written. The same layout
+// substitute.cpp expands a template pack's fold with.
+NodePtr expand_fold(const Node& fold, std::string_view pack_name,
+                    const std::vector<std::string_view>& synth_names) {
+    const int form = static_cast<int>(fold.int_value);
+    bool is_left = form == 1 || form == 3;
+    const Node* pack_side = nullptr;
+    const Node* init_side = nullptr;
+    if (form == 0 || form == 1) {
+        if (fold.children[0] && mentions_name(*fold.children[0], pack_name))
+            pack_side = fold.children[0].get();
+    } else if (fold.children.size() >= 2 && fold.children[0]
+               && fold.children[1]) {
+        // Both binary shapes parse alike: the side naming the pack
+        // decides the direction.
+        if (mentions_name(*fold.children[0], pack_name)) {
+            pack_side = fold.children[0].get();
+            init_side = fold.children[1].get();
+            is_left = false;
+        } else if (mentions_name(*fold.children[1], pack_name)) {
+            pack_side = fold.children[1].get();
+            init_side = fold.children[0].get();
+            is_left = true;
+        }
+    }
+    if (!pack_side) return nullptr;
+    const PunctuatorId op = fold.punct_id;
+    if (synth_names.empty() && !init_side) {
+        if (op == PunctuatorId::LogicalAnd || op == PunctuatorId::LogicalOr) {
+            auto lit = make_node_at(NodeKind::BoolLit, fold);
+            lit->keyword_id = op == PunctuatorId::LogicalAnd ? KeywordId::True
+                                                             : KeywordId::False;
+            return lit;
+        }
+        if (op == PunctuatorId::Comma) return make_int_lit(0, fold);
+        return nullptr;
+    }
+    // The comma operator is a `CommaExpr`, never a `BinaryOp` (CB-220).
+    const auto combine = [&](NodePtr l, NodePtr r) {
+        auto b = make_node_at(op == PunctuatorId::Comma ? NodeKind::CommaExpr
+                                                        : NodeKind::BinaryOp,
+                              fold);
+        b->punct_id = op;
+        b->children.push_back(std::move(l));
+        b->children.push_back(std::move(r));
+        return b;
+    };
+    NodePtr acc = init_side ? deep_copy(*init_side) : nullptr;
+    if (is_left) {
+        for (std::string_view nm : synth_names) {
+            NodePtr e = pattern_element(*pack_side, pack_name, nm);
+            acc = acc ? combine(std::move(acc), std::move(e)) : std::move(e);
+        }
+    } else {
+        for (auto it = synth_names.rbegin(); it != synth_names.rend(); ++it) {
+            NodePtr e = pattern_element(*pack_side, pack_name, *it);
+            acc = acc ? combine(std::move(e), std::move(acc)) : std::move(e);
+        }
+    }
+    return acc;
+}
+
 // Walk the subtree rooted at `n` and rewrite every node referencing
 // `pack_name` into its expanded form. `synth_names` is the list of
 // substitute names that replace the pack at use sites.
@@ -149,18 +243,18 @@ void rewrite_uses(Node& parent,
         if (!parent.children[i]) { ++i; continue; }
         Node& c = *parent.children[i];
 
-        // PackExpansion(NameRef pack_name) — splice in N synth NameRefs.
+        // PackExpansion(pattern) — splice in one copy of the pattern
+        // per synth binding (#2742: any pattern naming the pack, `f(r)
+        // ...` / `(r * 2)...`, not only a bare `r...`).
         if (c.kind == NodeKind::PackExpansion
             && c.children.size() == 1
             && c.children[0]
-            && c.children[0]->kind == NodeKind::NameRef
-            && c.children[0]->text == pack_name) {
+            && mentions_name(*c.children[0], pack_name)) {
             // Build the replacement list and splice into parent.
             std::vector<NodePtr> rep;
             rep.reserve(synth_names.size());
-            const Node& src = c;
             for (std::string_view nm : synth_names) {
-                rep.push_back(make_name_ref(nm, src));
+                rep.push_back(pattern_element(*c.children[0], pack_name, nm));
             }
             parent.children.erase(parent.children.begin() +
                                     static_cast<std::ptrdiff_t>(i));
@@ -196,6 +290,14 @@ void rewrite_uses(Node& parent,
             }
             ++i;
             continue;
+        }
+        // #2742 — FoldExpr over the pack: the expanded chain.
+        if (c.kind == NodeKind::FoldExpr && !c.children.empty()) {
+            if (NodePtr chain = expand_fold(c, pack_name, synth_names)) {
+                parent.children[i] = std::move(chain);
+                ++i;
+                continue;
+            }
         }
         // SizeofPack(NameRef pack_name) — replace with IntegerLit.
         if (c.kind == NodeKind::SizeofPack
@@ -235,6 +337,10 @@ void drop_pack_decl(Scope* parent_scope, std::string_view name,
 struct Walker {
     SymbolTable& st;
     Scope* current = nullptr;
+    // #2742 — null for the build_scopes leg; the late leg hands the
+    // registry so `infer_type` reaches an instance's types.
+    const InstanceRegistry* registry = nullptr;
+    int expanded = 0;
 
     // `header_stmt`: when `n` is the Block the parser wraps around a
     // structured binding init-statement (#2720), the `if` / `switch` /
@@ -286,8 +392,12 @@ struct Walker {
         if (pack_idx == SIZE_MAX) return;
 
         // Resolve init's type and determine N.
-        NodePtr src_type = infer_type(init, st, current);
+        NodePtr src_type = infer_type(init, st, current, registry);
         if (!src_type) return;
+        // #2742 — a dependent E is sized per instance (the late leg):
+        // `T s` has no arity in the template, and `std::tuple<T, Ts...>`
+        // none that one instance's would share.
+        if (type_names_template_parameter(*src_type, st, current)) return;
         int total = infer_source_arity(*src_type, st, current,
                                        *sbd.children[0]);
         if (total < 0) return;
@@ -300,6 +410,7 @@ struct Walker {
         std::vector<std::string_view> synth_names;
         synth_names.reserve(pack_size);
         const int k_id = ++pk_counter;
+        ++expanded;
         const std::string_view pack_name = bracket.children[pack_idx]->text;
         for (std::size_t i = 0; i < pack_size; ++i) {
             std::string nm = "__pk_" + std::to_string(k_id) + "_" +
@@ -363,4 +474,13 @@ void expand_structured_binding_packs(SymbolTable& st, Node& root) {
     pk_counter = 0;
     Walker w{st, &st.root()};
     w.visit(root);
+}
+
+int expand_structured_binding_packs_late(SymbolTable& st, Node& tree,
+                                         const InstanceRegistry* registry) {
+    // `pk_counter` is NOT reset: a late expansion lands in a scope the
+    // early leg may already have given a `__pk_K_i`.
+    Walker w{st, &st.root(), registry};
+    w.visit(tree);
+    return w.expanded;
 }

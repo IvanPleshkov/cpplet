@@ -79,6 +79,14 @@ bool is_tuple_like_binding_source(SymbolTable& st, const Scope* scope,
                                   bool e_volatile = false,
                                   bool reference_binding = false);
 
+// #2727 — does the type `t` (a structured binding's E) name a template
+// parameter visible from `scope`? A dependent E is decided per
+// instance ([temp.res]): both build_scopes-time passes (the tuple-like
+// rewrite and the binding-pack expansion) leave such a declaration to
+// their late legs.
+bool type_names_template_parameter(const Node& t, SymbolTable& st,
+                                   const Scope* scope);
+
 // The facts of a structured binding declaration's type-specifier that
 // decide E's cv ([dcl.struct.bind]/1: e is declared `type_spec e =
 // init;`): its written `const` / `volatile`, and whether it declares a
