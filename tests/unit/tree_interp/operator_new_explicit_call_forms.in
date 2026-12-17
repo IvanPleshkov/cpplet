@@ -1,0 +1,43 @@
+// #767 (pins) — the allocation functions called by name, with `<new>`: the
+// aligned form, raw storage hosting a placed object, the qualified and
+// unqualified calls inside a function template, and a class's own
+// `operator new` / `operator delete` built on `new char[]` / `delete[]`
+// through a cast. All of these already run; the shapes the issue still
+// had open are pinned by implicit_global_allocation_functions.
+#include <cstddef>
+#include <new>
+
+struct S { int a; long b; };
+template<class T> T* a1(std::size_t n) {
+    return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t(alignof(T))));
+}
+template<class T> T* a2(std::size_t n) { return static_cast<T*>(operator new(n * sizeof(T))); }
+int news = 0, dels = 0;
+struct P {
+    int v = 2;
+    static void* operator new(std::size_t sz) { ++news; return new char[sz]; }
+    static void operator delete(void* p) { ++dels; delete[] (char*)p; }
+};
+
+int main() {
+    void* p = ::operator new(64, std::align_val_t{32});
+    if (!p || reinterpret_cast<unsigned long>(p) % 32 != 0) return 50;
+    ::operator delete(p, std::align_val_t{32});
+    void* raw = ::operator new(sizeof(S));
+    S* t = new (raw) S{3, 4};
+    if (t->b != 4 || t->a != 3) return 51;
+    t->~S();
+    ::operator delete(raw);
+    int* x = a1<int>(3);
+    int* y = a2<int>(3);
+    x[2] = 1;
+    y[2] = 2;
+    if (x[2] + y[2] != 3) return 52;
+    ::operator delete(x, std::align_val_t(alignof(int)));
+    ::operator delete(y);
+    P* q = new P;
+    if (q->v != 2 || news != 1) return 53;
+    delete q;
+    if (dels != 1) return 54;
+    return 42;
+}
