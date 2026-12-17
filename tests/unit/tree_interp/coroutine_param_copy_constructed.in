@@ -1,0 +1,89 @@
+// #1005 — [dcl.fct.def.coroutine]/13: each by-value parameter is COPIED
+// (move-constructed from an xvalue of the parameter) into the coroutine
+// frame, never assigned into an unconstructed slot. Pins the issue's
+// shapes: a self-pointer re-pointed by the copy constructor, read after
+// a lazy start; a by-value `std::unique_ptr` (copy assignment deleted);
+// a polymorphic parameter (the frame copy has a vptr); a class whose
+// `operator=` copies only one member; `co_return mk(9)` into a by-value
+// `return_value(S)`.
+#include <coroutine>
+#include <memory>
+struct S {
+    int buf[2]; int* p;
+    S(int a) : buf{a, a + 1}, p(buf) {}
+    S(const S& o) : buf{o.buf[0], o.buf[1]}, p(buf) {}
+    ~S() {}
+};
+S mk(int a) { return S(a); }
+struct Gen {
+    struct promise_type {
+        int current = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int step() { h.resume(); return h.promise().current; }
+    ~Gen() { if (h) h.destroy(); }
+};
+struct Task {
+    struct promise_type {
+        int val = -1; int self = -1;
+        Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_value(S v) { val = v.buf[1]; self = (v.p == v.buf) ? 1 : 0; }
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Task() { if (h) h.destroy(); }
+};
+Gen g(S s) {
+    co_yield s.buf[0];
+    co_yield s.p[1];
+    co_yield (s.p == s.buf) ? 1 : 0;
+}
+Task t() { co_return mk(9); }
+Gen up(std::unique_ptr<int> p) { co_yield *p; }
+struct B { virtual int v() const { return 1; } };
+struct D : B { int k; D(int k) : k(k) {} int v() const override { return k; } };
+Gen poly(D d) { co_yield d.v(); }
+struct Q {
+    Q* self; int v;
+    Q(int x) : self(this), v(x) {}
+    Q(const Q& o) : self(this), v(o.v) {}
+    Q& operator=(const Q& o) { v = o.v; return *this; }
+};
+Gen q(Q a) { co_yield a.v; co_yield a.self == &a ? 1 : 0; }
+int main() {
+    {
+        Gen x = g(mk(3));
+        if (x.step() != 3) return 50;
+        if (x.step() != 4) return 51;
+        if (x.step() != 1) return 52;
+    }
+    {
+        Task y = t();
+        y.h.resume();
+        if (y.h.promise().val != 10) return 53;
+        if (y.h.promise().self != 1) return 54;
+    }
+    {
+        Gen a = up(std::make_unique<int>(77));
+        if (a.step() != 77) return 55;
+    }
+    {
+        D d(9);
+        Gen b = poly(d);
+        if (b.step() != 9) return 56;
+    }
+    {
+        Gen c = q(Q(41));
+        if (c.step() != 41) return 57;
+        if (c.step() != 1) return 58;
+    }
+    return 42;
+}

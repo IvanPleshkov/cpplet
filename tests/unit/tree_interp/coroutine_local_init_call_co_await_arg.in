@@ -1,0 +1,46 @@
+// #2435 — a coroutine local of class type initialised by a call whose
+// ARGUMENT is a `co_await` (`T a = mk(co_await Aw{3});`) lowers and runs:
+// the awaited value reaches the call, the local is built in the frame
+// (its copy constructor's `self` names the frame object), and a
+// `std::map` local initialised the same way survives the next suspend.
+#include <coroutine>
+#include <map>
+struct T { T* self; int v; T(int x) : self(this), v(x) {} T(const T& o) : self(this), v(o.v) {} ~T() {} };
+T mk(int k) { return T(k); }
+std::map<int, int> mm(int k) { std::map<int, int> m; m[k] = k; return m; }
+struct Aw {
+    int v;
+    bool await_ready() { return false; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return v; }
+};
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+Gen gen() {
+    T a = mk(co_await Aw{3});
+    std::map<int, int> m = mm(co_await Aw{9});
+    co_yield a.v;
+    co_yield (int)m.size() + m[9];
+    co_yield a.self == &a ? 1 : 0;
+}
+int main() {
+    Gen g = gen();
+    g.h.resume(); g.h.resume(); g.h.resume();
+    if (g.h.promise().cur != 3) return 50;
+    g.h.resume();
+    if (g.h.promise().cur != 10) return 51;
+    g.h.resume();
+    if (g.h.promise().cur != 1) return 52;
+    return 42;
+}
