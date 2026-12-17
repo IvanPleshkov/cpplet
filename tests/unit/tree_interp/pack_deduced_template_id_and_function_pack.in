@@ -1,0 +1,17 @@
+// #2005 / step 1 neighbour: a pack named by a class-template argument
+// list AND by a function parameter pack (or by two argument lists) is
+// deduced from each pair and the sequences must agree
+// ([temp.deduct.type]/2) — the second pair is checked, not appended.
+template <class... T> struct V {};
+template <class... Ts> int g(V<Ts...>, Ts... a) { return sizeof...(Ts) * 10 + sizeof...(a); }
+template <class... Ts> long gs(const V<Ts...>&, const Ts&... a) { return (0L + ... + a); }
+template <class... Ts> int k(V<Ts...>, V<Ts...>) { return sizeof...(Ts); }
+template <class... Ts> int e(V<Ts...>, Ts... a) { return 7 + sizeof...(Ts); }
+int main() {
+    if (g(V<int, long>{}, 1, 2L) != 22) return 50;
+    int x = 40; long y = 2;
+    if (gs(V<int, long>{}, x, y) != 42) return 51;
+    if (k(V<int, char>{}, V<int, char>{}) != 2) return 52;
+    if (e(V<>{}) != 7) return 53;
+    return 42;
+}
