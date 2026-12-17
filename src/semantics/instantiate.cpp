@@ -10916,34 +10916,77 @@ Instance* materialize_one(const Node& template_decl,
                 pack_wrappers.push_back(pack_type_ptr);
                 pack_type_ptr = pack_type_ptr->children[0].get();
             }
-            if (!pack_type_ptr
-                || pack_type_ptr->kind != NodeKind::NameRef) {
+            // #2813 — a COMPOUND pattern (`const S<T>&...`, `P<T, U>&...`)
+            // expands per element through the shared function-type arm
+            // of substitute ([temp.variadic]/5), which binds every pack
+            // the pattern names to its i-th element; the NameRef-core
+            // path below replays only wrappers around a bare pack name.
+            std::vector<NodePtr> compound_types;
+            if (pack_type_ptr && pack_type_ptr->kind != NodeKind::NameRef) {
+                Node signature;
+                signature.kind = NodeKind::FunctionType;
+                auto spl = std::make_unique<Node>();
+                spl->kind = NodeKind::ParamList;
+                auto spd = std::make_unique<Node>();
+                spd->kind = NodeKind::ParamDecl;
+                spd->is_pack = true;
+                spd->children.push_back(deep_copy(pack_type_raw));
+                spl->children.push_back(std::move(spd));
+                signature.children.push_back(std::move(spl));
+                SubstitutionResult expanded = substitute(
+                    signature, effective_mapping, effective_pack_mapping, st.target_info());
+                bool usable = expanded.ok && expanded.tree
+                    && !expanded.tree->children.empty() && expanded.tree->children[0];
+                if (usable) {
+                    for (auto& epd : expanded.tree->children[0]->children) {
+                        if (!epd || epd->kind != NodeKind::ParamDecl || epd->is_pack
+                            || epd->children.empty() || !epd->children[0]
+                            || epd->children[0]->kind == NodeKind::PackExpansion) {
+                            usable = false;
+                            break;
+                        }
+                        compound_types.push_back(std::move(epd->children[0]));
+                    }
+                }
+                if (!usable) {
+                    new_children.push_back(std::move(pd_ptr));
+                    continue;
+                }
+            } else if (!pack_type_ptr) {
                 new_children.push_back(std::move(pd_ptr));
                 continue;
             }
-            const Node& pack_type = *pack_type_ptr;
-            auto pit = effective_pack_mapping.find(pack_type.text);
-            if (pit == effective_pack_mapping.end()) {
-                new_children.push_back(std::move(pd_ptr));
-                continue;
+            const std::vector<const Node*>* elements = nullptr;
+            if (compound_types.empty() && pack_type_ptr->kind == NodeKind::NameRef) {
+                auto pit = effective_pack_mapping.find(pack_type_ptr->text);
+                if (pit == effective_pack_mapping.end()) {
+                    new_children.push_back(std::move(pd_ptr));
+                    continue;
+                }
+                elements = &pit->second;
             }
-            const std::vector<const Node*>& elements = pit->second;
+            const std::size_t element_count =
+                elements ? elements->size() : compound_types.size();
             std::string_view func_pack_name;
             if (pd.children.size() >= 2
                 && pd.children[1]->kind == NodeKind::NameRef) {
                 func_pack_name = pd.children[1]->text;
             }
             std::vector<const Node*> fresh_refs;
-            for (std::size_t e = 0; e < elements.size(); ++e) {
+            for (std::size_t e = 0; e < element_count; ++e) {
                 auto npd = std::make_unique<Node>();
                 npd->kind = NodeKind::ParamDecl;
                 npd->start_loc = pd.start_loc;
                 npd->end_loc = pd.end_loc;
-                NodePtr elem_type = deep_copy(*elements[e]);
+                NodePtr elem_type = elements ? deep_copy(*(*elements)[e])
+                                             : std::move(compound_types[e]);
                 // Replay the complete declarator, including Ts*&...
                 // and deeper pointer/cv layers, with the shared payload
                 // copy contract (in particular the & versus && stamp).
-                for (auto it = pack_wrappers.rbegin(); it != pack_wrappers.rend(); ++it) {
+                // A compound element is already the whole substituted
+                // pattern.
+                for (auto it = pack_wrappers.rbegin();
+                     elements && it != pack_wrappers.rend(); ++it) {
                     auto wrap = std::make_unique<Node>();
                     copy_node_payload(*wrap, **it, CopyResolvedDecl::No);
                     wrap->children.push_back(std::move(elem_type));

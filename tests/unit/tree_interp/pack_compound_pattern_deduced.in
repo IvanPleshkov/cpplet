@@ -1,0 +1,45 @@
+// #2813: a function parameter pack whose pattern is a class-template
+// id under reference / cv wrappers (`const S<T>&...`, `S<T>&...`,
+// `const P<T, U>&...`) deduces each element through the WHOLE pattern
+// ([temp.deduct.call]/1) and expands per element in the instance
+// ([temp.variadic]/5).
+template <class T> struct S { T v; };
+template <class A, class B> struct P { A a; B b; };
+template <class T> struct B { T v; };
+struct D : B<int> {};
+
+template <class... T> long sum(const S<T>&... s) { return (0L + ... + s.v); }
+template <class... T> int cnt(const S<T>&... s) { return sizeof...(s); }
+template <class... T> int cntt(const S<T>&...) { return sizeof...(T); }
+template <class... T> void inc(S<T>&... s) { ((s.v += 1), ...); }
+template <class U, class... T> long firsts(const P<T, U>&... p) { return (0L + ... + p.a); }
+template <class... T> int base_sum(const B<T>&... b) { return (0 + ... + b.v); }
+template <class X, class... T> long head_then(X x, const S<T>&... s) { return x + (0L + ... + s.v); }
+template <class... T> int none(const S<T>&... s) { return 7 + sizeof...(T); }
+template <class... T> constexpr bool all_long(const S<T>&...) { return (true && ... && (sizeof(T) == sizeof(long))); }
+
+int main() {
+    S<int> a{40};
+    S<long> b{2};
+    S<char> c{0};
+    if (sum(a, b) != 42) return 50;
+    if (cnt(a, b, c) != 3) return 51;
+    if (cntt(a) != 1) return 52;
+    S<int> ia{40};
+    S<long> ib{2};
+    if ((inc(ia, ib), ia.v != 41 || ib.v != 3)) return 53;
+    P<int, char> p1{20, 'x'};
+    P<long, char> p2{22, 'y'};
+    if (firsts(p1, p2) != 42) return 54;
+    D d; d.v = 40;
+    B<int> bb{2};
+    if (base_sum(d, bb) != 42) return 55;
+    if (head_then(1, a, b) != 43) return 56;
+    if (none() != 7) return 57;
+    if (cnt<int, long>(a, b) != 2) return 58;
+    if (sum<int>(a, b) != 42) return 59;
+    S<long> l1{1}, l2{2};
+    if (!all_long(l1, l2)) return 60;
+    if (all_long(c, l1)) return 61;
+    return 42;
+}

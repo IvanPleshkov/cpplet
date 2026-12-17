@@ -1,0 +1,30 @@
+// #2813: compound function-parameter-pack patterns beside overloads —
+// a non-forwarding `S<T>&&...`, a fallback the pack cannot deduce, two
+// packs in one pattern, a pattern naming a non-pack argument, a single
+// element template preferred over the pack ([temp.deduct.partial]/8),
+// and a cv-qualified pattern.
+template <class... T> struct V {};
+template <class T> struct S { T v; };
+template <class A, class B> struct P { A a; B b; };
+template <class... T> int rv(S<T>&&... v) { return sizeof...(T); }
+int nn(long) { return 1; }
+template <class... T> int nn(const S<T>&...) { return 2; }
+template <class... A, class... B> int zz(const P<A, B>&... p) { return sizeof...(A) * 10 + sizeof...(B); }
+template <class... T> int nest(const V<T, int>&...) { return sizeof...(T); }
+template <class... T> int pick(const S<T>&...) { return 3; }
+template <class T> int pick(const S<T>&) { return 4; }
+template <class... T> int cv(const volatile S<T>&...) { return sizeof...(T); }
+int main() {
+    if (rv(S<int>{1}, S<long>{2}) != 2) return 50;
+    if (nn(1) != 1) return 51;
+    S<int> a{1};
+    if (nn(a) != 2) return 52;
+    P<int, char> p1{1, 'a'}; P<long, short> p2{2, 3};
+    if (zz(p1, p2) != 22) return 53;
+    V<char, int> v1; V<long, int> v2;
+    if (nest(v1, v2) != 2) return 54;
+    if (pick(a) != 4) return 55;
+    if (pick(a, a) != 3) return 56;
+    if (cv(a) != 1) return 57;
+    return 42;
+}

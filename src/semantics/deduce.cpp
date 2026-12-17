@@ -13480,10 +13480,121 @@ bool deduce_template_args(const Node& template_decl,
         }
     }
 
+    // #2813 — [temp.deduct.call]/1: for a trailing function parameter
+    // pack, deduction is performed for each remaining argument against
+    // the type P of its declarator-id, whatever P is — `const S<T>&...`
+    // and `P<T, U>&...` as much as `T&&...`. The loop below reads only
+    // the pack's NAME under reference / cv / pointer wrappers, and any
+    // other pattern made the whole call undeducible. A COMPOUND pattern
+    // deduces every argument the way a non-pack parameter of type P
+    // would (`deduce_pattern`, derived-to-base included); each pack the
+    // pattern names takes that argument's binding as its next element,
+    // and a non-pack parameter it names is merged like any other pair.
+    bool compound_pack_done = false;
+    if (pack_param_idx != SIZE_MAX && !param_decls[pack_param_idx]->children.empty()
+        && param_decls[pack_param_idx]->children[0]) {
+        const Node& pattern = *param_decls[pack_param_idx]->children[0];
+        const Node* core = &pattern;
+        while ((core->kind == NodeKind::ReferenceType
+                || core->kind == NodeKind::QualifiedType
+                || core->kind == NodeKind::PointerType)
+               && !core->children.empty() && core->children[0]) {
+            core = core->children[0].get();
+        }
+        if (core->kind != NodeKind::NameRef) {
+            // The packs the pattern expands: names of template parameter
+            // packs outside any nested expansion (an inner `Us...`
+            // expands on its own).
+            std::vector<std::string_view> names;
+            auto collect = [&](auto&& self, const Node& n) -> void {
+                if (n.kind == NodeKind::PackExpansion) return;
+                if (n.kind == NodeKind::NameRef && pack_template_names.count(n.text)
+                    && std::find(names.begin(), names.end(), n.text) == names.end()) {
+                    names.push_back(n.text);
+                }
+                for (const auto& c : n.children) if (c) self(self, *c);
+            };
+            collect(collect, pattern);
+            if (names.empty()) return false;
+            SubstitutionPackMap sequences;
+            for (std::string_view nm : names) {
+                auto eit = explicit_packs.find(nm);
+                sequences[nm] = eit == explicit_packs.end()
+                    ? std::vector<const Node*>{} : eit->second;
+            }
+            const std::size_t pack_end = call_args.children.size() - tail_count;
+            for (std::size_t i = head_count; i < pack_end; ++i) {
+                const std::size_t slot = i - head_count;
+                // [temp.arg.explicit]/6: a position every pack of the
+                // pattern was given explicitly for is not deduced; the
+                // ranker checks its conversion against the substituted
+                // parameter.
+                SubstitutionMap element_mapping = explicit_mapping;
+                bool all_explicit = true;
+                for (std::string_view nm : names) {
+                    auto eit = explicit_packs.find(nm);
+                    if (eit != explicit_packs.end() && slot < eit->second.size())
+                        element_mapping[nm] = eit->second[slot];
+                    else
+                        all_explicit = false;
+                }
+                if (all_explicit) {
+                    for (std::string_view nm : names)
+                        sequences[nm].push_back(element_mapping[nm]);
+                    continue;
+                }
+                const Node& call_arg = *call_args.children[i];
+                if (call_arg.kind == NodeKind::InitList) {
+                    if (braced_non_deduced_failure) {
+                        bool other = false;
+                        for (std::string_view nm : names)
+                            other = other || other_deduction_names.count(nm);
+                        if (!other) *braced_non_deduced_failure = true;
+                    }
+                    return false;
+                }
+                NodePtr inferred = infer_operand_type(call_arg, st, scope);
+                if (!inferred || arg_type_is_void(inferred.get())) return false;
+                bool elem_is_lvalue =
+                    arg_is_lvalue_for_deduction(call_arg, *inferred, st, scope);
+                inferred = adjust_arg_for_param(call_arg, std::move(inferred),
+                                                &pattern, st, scope,
+                                                &type_param_names);
+                if (literal_is_array_lvalue(call_arg, inferred.get()))
+                    elem_is_lvalue = true;
+                const Node* arg_type = inferred.get();
+                owned_storage.push_back(std::move(inferred));
+                const DerivedBaseCtx derived_ctx{
+                    derived_base_top_pattern(&pattern), &st, scope};
+                DerivedBaseCtxScope derived_scope(&derived_ctx);
+                if (!deduce_pattern(pattern, *arg_type, type_param_names,
+                                    element_mapping, owned_storage,
+                                    st.target_info(), elem_is_lvalue,
+                                    /*strict_partial_spec=*/false,
+                                    /*under_reference=*/false, nullptr)) {
+                    return false;
+                }
+                for (std::string_view nm : names) {
+                    auto bound = element_mapping.find(nm);
+                    if (bound == element_mapping.end() || !bound->second) return false;
+                    sequences[nm].push_back(bound->second);
+                    element_mapping.erase(bound);
+                }
+                if (!merge_deductions(element_mapping)) return false;
+            }
+            if (head_count < pack_end) {
+                if (!merge_pack_deductions(sequences)) return false;
+            } else {
+                for (std::string_view nm : names) out_pack_mapping[nm];
+            }
+            compound_pack_done = true;
+        }
+    }
+
     // Pack deduction. The pack-param's type is a bare NameRef
     // pointing to a template pack name (`Args... args`). Args
     // between head and tail bind into the pack's element list.
-    if (pack_param_idx != SIZE_MAX) {
+    if (pack_param_idx != SIZE_MAX && !compound_pack_done) {
         const Node& pd = *param_decls[pack_param_idx];
         if (pd.children.empty()) return false;
         // Accept both `Args... args` (bare NameRef param type) and

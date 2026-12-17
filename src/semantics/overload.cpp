@@ -8355,8 +8355,21 @@ int rank_template_candidate(const Declaration& cand,
                                || pack_pattern->kind == NodeKind::QualifiedType)
                && !pack_pattern->children.empty())
             pack_pattern = pack_pattern->children[0].get();
-        const bool pointer_pack = pack_pattern && pack_pattern->kind == NodeKind::PointerType;
-        if (has_braced_pack_arg || pointer_pack) {
+        // #2813 — a COMPOUND pattern (`const S<T>&...`, `P<T, U>&...`),
+        // whose core below the wrappers is not the pack's bare name, is
+        // ranked per element too: its elements were deduced through the
+        // whole pattern, derived-to-base included, which no exact rank
+        // stands for.
+        const Node* pack_core = pack_pattern;
+        while (pack_core && (pack_core->kind == NodeKind::ReferenceType
+                             || pack_core->kind == NodeKind::QualifiedType
+                             || pack_core->kind == NodeKind::PointerType)
+               && !pack_core->children.empty())
+            pack_core = pack_core->children[0].get();
+        const bool per_element_pack = pack_pattern
+            && (pack_pattern->kind == NodeKind::PointerType
+                || (pack_core && pack_core->kind != NodeKind::NameRef));
+        if (has_braced_pack_arg || per_element_pack) {
             // The shared FunctionType substitution arm expands each
             // ParamDecl pack into concrete parameter slots. A bare
             // ParamList substitution does not perform that expansion.
@@ -8393,7 +8406,7 @@ int rank_template_candidate(const Declaration& cand,
                         return kRankIncompat;
                     r = list_argument_rank(seq.rank,
                         initializer_list_element(pt, st, param_scope, registry));
-                } else if (pointer_pack) {
+                } else if (per_element_pack) {
                     if (params[i]->children.empty() || !params[i]->children[0])
                         return kRankIncompat;
                     auto inferred = infer_operand_type(*args[i], st, scope);
