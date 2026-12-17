@@ -1,0 +1,58 @@
+// #2840: for a CLASS operand `c = x`, `c += x` and `++c` call an operator
+// function ([over.match.oper]/2-3); a const-qualified one binds a const
+// object ([over.match.funcs]/4), so each line below is valid (g++ and
+// clang run it to 42). Only the built-in operators need a modifiable
+// lvalue ([expr.assign]/1).
+struct C {
+    mutable int v = 0;
+    const C& operator=(int x) const { v = x; return *this; }
+    const C& operator+=(int x) const { v += x; return *this; }
+    const C& operator++() const { ++v; return *this; }
+};
+struct L { long operator=(int) const { return 5; } };
+struct T {
+    mutable int v = 0;
+    template <class U> long operator=(const U& u) const { v = u.v + 1; return 6; }
+};
+struct K {
+    mutable int v = 0;
+    const K& operator=(const K& o) const { v = o.v + 10; return *this; }
+};
+struct F { mutable int v = 0; };
+const F& operator+=(const F& f, int x) { f.v += x; return f; }
+struct H {
+    C c;
+    int set() const { c = 7; c += 1; return c.v; }   // `c` is const here
+};
+template <class X> struct is_long { static constexpr bool value = false; };
+template <> struct is_long<long> { static constexpr bool value = true; };
+int main() {
+    const C c{};
+    c = 40;
+    c += 1;
+    ++c;
+    if (c.v != 42) return 50;
+    C c0;
+    const C& r = c0;
+    r = 3;
+    r += 2;
+    if (c0.v != 5) return 51;
+    const L l{};
+    if ((l = 1) != 5) return 52;
+    const T t{};
+    T t2;
+    t2.v = 8;
+    if ((t = t2) != 6 || t.v != 9) return 53;
+    if (!is_long<decltype(t = t2)>::value) return 54;
+    const K k{};
+    K k2;
+    k2.v = 1;
+    k = k2;
+    if (k.v != 11) return 55;
+    const F f{};
+    f += 4;
+    if (f.v != 4) return 56;
+    H h;
+    if (h.set() != 8) return 58;
+    return 42;
+}

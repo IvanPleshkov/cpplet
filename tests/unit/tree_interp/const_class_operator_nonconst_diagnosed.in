@@ -1,0 +1,28 @@
+// #2840 negative twins: a const class object whose operators are all
+// NON-const — the implicit copy / move assignment, a declared
+// `operator=` / `operator+=` / `operator++`, a converting constructor
+// reaching the implicit assignment — has no viable operator, so each
+// line is ill-formed (g++ and clang reject all six). The const-qualified
+// forms are const_class_operator_const_qualified.
+struct A { int v = 0; };
+struct B { int v = 0; B& operator=(int x) { v = x; return *this; } };
+struct P { int v = 0; P& operator+=(int x) { v += x; return *this; } };
+struct Q { int v = 0; Q& operator++() { ++v; return *this; } };
+struct K { int v; K(int x) : v(x) {} };
+struct H { A a; int f() const { A e; a = e; return 0; } };
+int main() {
+    const A a{};
+    A d;
+    a = d;
+    B b0;
+    const B& b = b0;
+    b = 42;
+    const P p{};
+    p += 1;
+    const Q q{};
+    ++q;
+    const K k{1};
+    k = 2;
+    H h;
+    return h.f();
+}

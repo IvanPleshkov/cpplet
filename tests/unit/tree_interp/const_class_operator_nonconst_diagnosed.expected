@@ -1,0 +1,6 @@
+<unknown>:12:38: error: cannot assign to member 'a' from a const member function
+<unknown>:16:5: error: cannot assign to const variable 'a'
+<unknown>:19:5: error: cannot assign to const variable 'b'
+<unknown>:21:5: error: cannot assign to const variable 'p'
+<unknown>:23:7: error: cannot modify const variable 'q'
+<unknown>:25:5: error: cannot assign to const variable 'k'

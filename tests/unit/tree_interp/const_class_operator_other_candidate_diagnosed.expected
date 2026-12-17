@@ -1,0 +1,1 @@
+<unknown>:7:32: error: no viable 'operator=' for assignment to an object of type 'const C' from argument type (C); candidates: operator=(int) [argument 1: no implicit conversion from 'C' to 'int'], operator=(const C&) (implicit) [its implicit object parameter cannot bind a const object], operator=(C&&) (implicit) [its implicit object parameter cannot bind a const object]

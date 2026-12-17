@@ -1,0 +1,7 @@
+// #2840: a const-qualified `operator=(int) const` does not make every
+// assignment to a const object valid — `c = d` from a `C` needs the
+// implicit copy assignment, a non-const member, and `C` does not convert
+// to `int` (g++ and clang reject it). The const validator leaves such a
+// class to overload resolution, whose verdict names the candidates.
+struct C { mutable int v = 0; const C& operator=(int) const { return *this; } };
+int main() { const C c{}; C d; c = d; return 42; }

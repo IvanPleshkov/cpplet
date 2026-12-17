@@ -240,6 +240,65 @@ struct Checker {
         return false;
     }
 
+    // #2840 — may a function the operator expression `op` calls on a
+    // const object of class `cls` bind it? For a class operand `c = x`,
+    // `c += x`, `++c` call an operator function ([over.match.oper]/2-3),
+    // and a const-qualified member — or a non-member taking `const C&` —
+    // binds a const object ([over.match.funcs]/4); only the BUILT-IN
+    // operators need a modifiable lvalue ([expr.assign]/1). False only
+    // when every candidate provably cannot: the class's own `operator@`
+    // members (for `=`; the implicit copy / move assignment is a
+    // non-const member, [class.copy.assign]/2-4, and hides a base's), its
+    // own or inherited ones otherwise, are all plain non-const,
+    // non-template functions without an explicit object parameter, and —
+    // for an operator other than `=`, which only a member may declare
+    // ([over.ass]/1) — no non-member of that name is visible from the use
+    // or declared in the class's own scope (a friend) or its enclosing
+    // scope (ADL). Anything undecided answers true.
+    bool class_operator_may_bind_const(const Declaration& cls, const Node& op,
+                                       Scope* s) const {
+        const std::string_view name = op_name_for_punct(op.punct_id);
+        const Scope* body = class_scope_of(cls);
+        if (name.empty() || !body) return true;
+        const bool assign = op.punct_id == PunctuatorId::Assign;
+        std::vector<Declaration*> members;
+        class_own_member_set(body, name, members);
+        bool ambiguous = false;
+        bool undecided = false;
+        if (members.empty() && !assign) {
+            collect_class_base_members(&cls, name, members, ambiguous, &undecided);
+        }
+        if (ambiguous || undecided) return true;
+        for (const Declaration* m : members) {
+            if (!m || m->kind != DeclKind::Function || m->is_template
+                || m->is_const_method || m->is_static_member
+                || (assign && m->owning_scope != body)
+                || (m->ast_node && ast_helpers::has_explicit_object_parameter(*m->ast_node))) {
+                return true;
+            }
+        }
+        if (assign) return false;
+        if (const auto* own = body->find_direct(name); own && own->size() != members.size())
+            return true;   // a friend declared in the class
+        if (const Scope* home = cls.owning_scope) {
+            while (home && home->kind == ScopeKind::TemplateParams) home = home->parent;
+            if (home) {
+                if (const auto* found = home->find_direct(name); found && !found->empty())
+                    return true;
+            }
+        }
+        LookupRequest req;
+        req.path.push_back(name);
+        req.from_scope = s;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        for (const Declaration* c : res.candidates) {
+            if (!c || !c->owning_scope || c->owning_scope->kind != ScopeKind::Class)
+                return true;
+        }
+        return res.is_ambiguous;
+    }
+
     // The mutated entity of an assignment / `++` / `--`, when it is a
     // bare identifier or `this->m`. Every other target shape (member of
     // another object, subscript, dereference, call result, cast) is
@@ -292,6 +351,14 @@ struct Checker {
         if (!d || d->kind != DeclKind::Variable) return;
 
         const Node* type = declared_type_of(*d);
+        // #2840 — a CLASS object whose written type names a class with
+        // an operator that may bind a const object is overload
+        // resolution's to judge (its no-viable verdicts), not this pass's.
+        if (const Declaration* cls = type
+                ? class_decl_for_type(*type, st, s, st.instance_registry()) : nullptr;
+            cls && class_operator_may_bind_const(*cls, op, s)) {
+            return;
+        }
         bool is_const = declared_const(type);
         if (is_const) {
             diag.error(loc_of(*name),
