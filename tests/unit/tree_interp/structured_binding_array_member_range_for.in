@@ -1,0 +1,55 @@
+// #1294 — a range-for over an ARRAY member reached through a structured
+// binding whose source is a call uses the array protocol ([stmt.ranged]/1:
+// `__begin = __range`, `__end = __range + N`), never `.begin()` of the
+// array. 42 = all checks passed.
+struct Item { int v; };
+struct P { int a; Item items[2]; };
+struct C { int a; const Item items[2]; };
+struct G { int a; int grid[2][3]; };
+P g{1, {{20}, {21}}};
+C cg{2, {{10}, {11}}};
+G gg{3, {{1, 2, 3}, {4, 5, 6}}};
+P& get() { return g; }
+const C& cget() { return cg; }
+G& gget() { return gg; }
+
+int main() {
+    {
+        auto& [a, items] = get();
+        int s = a;
+        for (auto& e : items) s += e.v;
+        if (s != 42) return 50;
+        for (auto& e : items) e.v += 1;
+        if (g.items[0].v != 21 || g.items[1].v != 22) return 51;
+    }
+    {
+        auto&& [a, items] = get();
+        int s = a;
+        for (const auto& e : items) s += e.v;
+        if (s != 44) return 52;
+    }
+    {
+        auto& [a, items] = cget();                // a const array
+        int s = a;
+        for (auto& e : items) s += e.v;
+        if (s != 23) return 53;
+    }
+    {
+        auto& [a, grid] = gget();                 // a 2-D array
+        int s = a;
+        for (auto& row : grid)
+            for (int x : row) s += x;
+        if (s != 24) return 54;
+    }
+    {
+        P local{1, {{2}, {3}}};
+        auto& [a, items] = local;                 // control: a named aggregate
+        int s = a;
+        for (auto& e : items) s += e.v;
+        if (s != 6) return 55;
+        int t = 0;
+        for (auto& e : local.items) t += e.v;     // control: a member access
+        if (t != 5) return 56;
+    }
+    return 42;
+}
