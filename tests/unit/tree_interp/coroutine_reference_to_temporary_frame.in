@@ -1,0 +1,182 @@
+// #2490 — a reference local of a coroutine bound to a temporary extends
+// the temporary's lifetime to its own ([class.temporary]/6), across every
+// suspend point in its scope: the temporary lives in the coroutine frame,
+// is built once and destroyed once, where the reference's scope ends (or
+// by `destroy()` at a suspend point). `const B& b = D(5)` keeps the whole
+// `D`. The temporary of an arithmetic conversion (`const long& r = k;`),
+// of a built-in operator (`k + 1`) and of a conditional between two
+// prvalues lives in the frame too. Also the issue's eager shapes (a call,
+// a converted value, `this`, a local) and an xvalue binding and a same-
+// type lvalue binding, which create no temporary, nor does a call whose
+// return type is a reference through an alias.
+#include <coroutine>
+#include <utility>
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+    ~Gen() { if (h) h.destroy(); }
+};
+struct Task {
+    struct promise_type {
+        Task get_return_object() { return {}; }
+        std::suspend_never initial_suspend() { return {}; }
+        std::suspend_never final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+int ctors = 0, dtors = 0, ddtors = 0;
+struct C { int v; };
+C mk(int x) { return C{x}; }
+int forty() { return 40; }
+struct S {
+    S* self; int v;
+    S(int x) : self(this), v(x) { ++ctors; }
+    S(const S& o) : self(this), v(o.v) { ++ctors; }
+    ~S() { ++dtors; }
+};
+struct B { virtual int f() const { return 1; } virtual ~B() {} };
+struct D : B { int k; D(int k) : k(k) {} int f() const override { return k; } ~D() { ++ddtors; } };
+int result = 0;
+Task eager(int k) { const int& r = forty(); const long& r2 = k; result = r + (int)r2; co_return; }
+struct M { int v; Task run() { M* const& r = this; result = r->v; co_return; } };
+Task local() { int x = 42; const int& b = x; result = b; co_return; }
+Gen across(int k) {
+    auto&& c = mk(3);
+    const int& r = forty();
+    const int& lit = 5;
+    co_yield 1;
+    co_yield c.v;
+    co_yield r + k;
+    co_yield lit;
+}
+Gen klass() {
+    {
+        const S& r = S(6);
+        co_yield 0;
+        co_yield r.self == &r ? r.v : -1;
+    }
+    co_yield dtors;
+}
+Gen base_ref() {
+    {
+        const B& b = D(5);
+        co_yield 0;
+        co_yield b.f();
+    }
+    co_yield ddtors;
+}
+Gen per_iteration() {
+    for (int i = 0; i < 2; ++i) {
+        const S& r = S(10 + i);
+        co_yield 0;
+        co_yield r.v + dtors * 100;
+    }
+}
+S mkS(int x) { return S(x); }
+Gen converted(int k) {
+    const long& r2 = k;
+    const double& d = k;
+    const int& sum = k + 1;
+    const int& same = k;
+    const S& s = mkS(4).v == 4 ? mkS(5) : mkS(6);
+    co_yield 0;
+    k = 9;
+    co_yield (int)r2 + (int)(d * 10) + sum * 100 + s.v * 1000;
+    co_yield same;
+}
+Gen xvalue() {
+    S s0(7);
+    S&& m = std::move(s0);
+    co_yield 0;
+    m.v = 8;
+    co_yield s0.v;
+}
+// A call returning a reference through an ALIAS (`reference back()`, as
+// `std::vector<T>::back()`) is an lvalue: the reference binds the element.
+template <class T> struct Vec {
+    using value_type = T;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+    T a[3] = {1, 2, 3};
+    constexpr reference back() { return a[2]; }
+    constexpr const_reference back() const { return a[2]; }
+    constexpr reference at(int i) { return a[i]; }
+    constexpr const_reference at(int i) const { return a[i]; }
+};
+Gen alias_ref() {
+    Vec<int> v;
+    auto& b = v.back();
+    int& e = v.at(1);
+    co_yield 0;
+    b = 30; e = 20;
+    co_yield v.a[2] * 100 + v.a[1];
+}
+int main() {
+    eager(2); if (result != 42) return 50;
+    M m{42}; m.run(); if (result != 42) return 51;
+    result = 0; local(); if (result != 42) return 52;
+    {
+        Gen x = across(2);
+        if (x.next() != 1) return 53;
+        if (x.next() != 3) return 54;
+        if (x.next() != 42) return 55;
+        if (x.next() != 5) return 56;
+    }
+    {
+        ctors = dtors = 0;
+        Gen x = klass();
+        x.next();
+        if (x.next() != 6) return 57;
+        if (x.next() != 1 || ctors != 1) return 58;
+    }
+    {
+        ddtors = 0;
+        Gen x = base_ref();
+        x.next();
+        if (x.next() != 5) return 59;
+        if (x.next() != 1) return 60;
+    }
+    {
+        ctors = dtors = 0;
+        Gen x = per_iteration();
+        x.next(); if (x.next() != 10) return 61;
+        x.next(); if (x.next() != 111) return 62;
+    }
+    {
+        ctors = dtors = 0;
+        {
+            Gen x = klass();
+            x.next();
+            if (ctors != 1 || dtors != 0) return 63;
+        }                                   // destroy() at the suspend point
+        if (dtors != 1) return 64;
+    }
+    {
+        ctors = 0;
+        Gen x = xvalue();
+        x.next();
+        if (x.next() != 8 || ctors != 1) return 65;
+    }
+    {
+        Gen x = converted(2);
+        x.next();
+        if (x.next() != 5322) return 66;
+        if (x.next() != 9) return 67;
+    }
+    {
+        Gen x = alias_ref();
+        x.next();
+        if (x.next() != 3020) return 68;
+    }
+    return 42;
+}

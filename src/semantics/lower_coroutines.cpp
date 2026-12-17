@@ -2329,6 +2329,134 @@ NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
     return vd;
 }
 
+// #2490 — is `e` provably a PRVALUE (so a reference bound to it binds a
+// materialised temporary, [dcl.init.ref]/5.3)? A non-string literal, a
+// call of a function whose declared return type is PROVABLY no reference
+// (`value_category::return_type_category`; an unfollowed alias is not), an
+// explicit type conversion in functional notation (`S(6)`, `A{1, 2}`: the
+// call pinned at the class), a built-in arithmetic / comparison / logical
+// operator ([expr.arith.conv] et seq. yield prvalues), a conditional whose
+// arms both are. Anything else answers false.
+bool is_prvalue_init(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::IntegerLit: case NodeKind::FloatLit: case NodeKind::CharLit:
+        case NodeKind::BoolLit: case NodeKind::NullPtrLit:
+            return e.ud_suffix.empty();
+        case NodeKind::ParenExpr:
+            return e.children.size() == 1 && e.children[0] && is_prvalue_init(*e.children[0]);
+        case NodeKind::TernaryExpr:
+            return e.children.size() == 3 && e.children[1] && e.children[2]
+                   && is_prvalue_init(*e.children[1]) && is_prvalue_init(*e.children[2]);
+        case NodeKind::BinaryOp:
+            if (e.resolved_decl) break;   // a user operator: its return type says
+            switch (e.punct_id) {
+                case PunctuatorId::Plus: case PunctuatorId::Minus: case PunctuatorId::Star:
+                case PunctuatorId::Slash: case PunctuatorId::Percent: case PunctuatorId::Amp:
+                case PunctuatorId::Pipe: case PunctuatorId::Caret:
+                case PunctuatorId::LeftShift: case PunctuatorId::RightShift:
+                case PunctuatorId::Equal: case PunctuatorId::NotEqual: case PunctuatorId::Less:
+                case PunctuatorId::Greater: case PunctuatorId::LessEqual:
+                case PunctuatorId::GreaterEqual: case PunctuatorId::LogicalAnd:
+                case PunctuatorId::LogicalOr:
+                    return true;
+                default:
+                    return false;
+            }
+        case NodeKind::UnaryOp:
+            if (e.resolved_decl) break;
+            return e.punct_id == PunctuatorId::Minus || e.punct_id == PunctuatorId::Plus
+                   || e.punct_id == PunctuatorId::Tilde || e.punct_id == PunctuatorId::LogicalNot;
+        case NodeKind::CallExpr:
+            break;
+        default:
+            return false;
+    }
+    const Declaration* d = e.resolved_decl;
+    if (!d) return false;
+    if (d->kind == DeclKind::Type) return true;
+    if (d->kind != DeclKind::Function) return false;
+    // The one reader of a return type's category (#1052): a spelling that
+    // may still be an alias FOR a reference (`std::vector<T>::reference`
+    // of `v.back()`) is unknown there, never a prvalue.
+    return value_category::return_type_category(value_category::decl_return_slot(*d))
+           == value_category::OpCallCategory::PRValue;
+}
+
+// #2490 — a reference local bound to a temporary (`const int& r = f();`,
+// `auto&& c = mk(3);`) extends the temporary's lifetime to its own
+// ([class.temporary]/6), across every suspend point in its scope. The
+// IR materialises that temporary in the resume function, where it dies at
+// the next suspend, so before flattening the declaration becomes
+//   `T __tmp_K = init;  R x = __tmp_K;`   (`static_cast<T&&>(__tmp_K)` for
+// an rvalue reference) — the temporary is then an ordinary local, spilled
+// into the frame and destroyed where `x`'s scope ends. `T` is the
+// prvalue's own type (`const B& b = D(1)` keeps the whole `D`).
+NodePtr split_reference_temporary(SymbolTable& st, Node& vd, Scope* func_scope,
+                                  int& counter) {
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3 || !vd.children[0]
+        || !vd.children[1] || !vd.children[2]
+        || vd.children[0]->kind != NodeKind::ReferenceType
+        || vd.children[0]->children.empty() || !vd.children[0]->children[0]
+        || vd.children[1]->kind != NodeKind::NameRef)
+        return nullptr;
+    auto strip = [](NodePtr t) {
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) {
+            NodePtr inner = std::move(t->children[0]);
+            t = std::move(inner);
+        }
+        return t;
+    };
+    NodePtr t;
+    if (is_prvalue_init(*vd.children[2])) {
+        t = strip(operand_or_declared_type(*vd.children[2], st));
+    } else if (vd.children[2]->kind == NodeKind::NameRef) {
+        // [dcl.init.ref]/5.4.2 — an lvalue of ANOTHER arithmetic type
+        // (`const long& r = k;` with `int k`): the reference binds a
+        // temporary of the referenced type, copy-initialised from it.
+        NodePtr from = strip(operand_or_declared_type(*vd.children[2], st));
+        NodePtr to = strip(deep_copy(*vd.children[0]->children[0]));
+        auto arith = [](const Node* b) {
+            return b && b->kind == NodeKind::BuiltinType && b->keyword_id != KeywordId::Auto
+                   && b->keyword_id != KeywordId::Void;
+        };
+        if (arith(from.get()) && arith(to.get())
+            && (from->keyword_id != to->keyword_id
+                || builtin_identity_modifiers(from->keyword_id, from->type_modifiers)
+                       != builtin_identity_modifiers(to->keyword_id, to->type_modifiers)))
+            t = std::move(to);
+    }
+    if (!t) return nullptr;
+    Declaration* x = find_decl_for_vardecl(func_scope, &vd);
+    if (!x || x->is_static_local || !x->owning_scope) return nullptr;
+    if (!t || t->kind == NodeKind::ArrayType || t->kind == NodeKind::ReferenceType
+        || (t->kind == NodeKind::BuiltinType
+            && (t->keyword_id == KeywordId::Auto || t->keyword_id == KeywordId::Void)))
+        return nullptr;
+    std::string_view name = st.intern("__tmp_" + std::to_string(counter++));
+    const bool rvalue_ref = vd.children[0]->punct_id == PunctuatorId::LogicalAnd;
+    NodePtr cast_type = rvalue_ref ? deep_copy(*t) : nullptr;
+    NodePtr tmp = make_var_decl(std::move(t), name, std::move(vd.children[2]), vd);
+    Declaration* td = st.make_declaration(name, DeclKind::Variable, x->owning_scope, tmp.get());
+    td->location = vd.start_loc;
+    auto use = make_name_ref(name, vd);
+    use->resolved_decl = td;
+    if (rvalue_ref) {
+        auto rr = make_node(NodeKind::ReferenceType, vd);
+        rr->punct_id = PunctuatorId::LogicalAnd;
+        rr->children.push_back(std::move(cast_type));
+        auto cast = make_node(NodeKind::NamedCast, vd);
+        cast->text = st.intern("static_cast");
+        cast->keyword_id = KeywordId::StaticCast;
+        cast->children.push_back(std::move(rr));
+        cast->children.push_back(std::move(use));
+        vd.children[2] = std::move(cast);
+    } else {
+        vd.children[2] = std::move(use);
+    }
+    return tmp;
+}
+
 // Split every structured binding of a statement list that can hold a
 // suspend point (a block with a co_* in it — the only blocks flattening
 // splices into the frame-spilled top level) and of the init-statement of
@@ -2347,8 +2475,11 @@ void split_structured_bindings(SymbolTable& st, Node& n, Scope* func_scope,
     auto split_list = [&](Node& list) {
         for (std::size_t i = 0; i < list.children.size(); ++i) {
             if (!list.children[i]) continue;
-            if (NodePtr vd = split_structured_binding(st, *list.children[i], func_scope,
-                                                      counter)) {
+            NodePtr vd = split_structured_binding(st, *list.children[i], func_scope,
+                                                  counter);
+            if (!vd)
+                vd = split_reference_temporary(st, *list.children[i], func_scope, counter);
+            if (vd) {
                 list.children.insert(list.children.begin() + static_cast<std::ptrdiff_t>(i),
                                      std::move(vd));
                 ++i;
