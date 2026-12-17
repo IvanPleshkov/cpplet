@@ -1,0 +1,113 @@
+// #2096 — a lambda in a coroutine body that captures a local living in
+// the coroutine frame, or a parameter (whose copy lives there too),
+// captures THAT object: `[&]` sees later writes across suspend points, a
+// by-copy capture copies the frame object's value, an init-capture's
+// initializer reads the frame object, and a lambda declared before a
+// suspend point still works after it. A lambda in an inner block that
+// captures an inner, shadowing local captures that one. Also: a lambda
+// nested in a capturing lambda, a generic lambda, a move-only init-capture
+// (the frame object is moved from), and an array captured by reference
+// and by copy.
+#include <coroutine>
+#include <utility>
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+    ~Gen() { if (h) h.destroy(); }
+};
+struct S {
+    S* self; int v;
+    S(int x) : self(this), v(x) {}
+    S(const S& o) : self(this), v(o.v) {}
+    bool ok() const { return self == this; }
+};
+Gen by_ref() { int i = 7; auto f = [&] { return i; }; co_yield f(); i = 8; co_yield f(); }
+Gen param_ref(int p) { auto l = [&] { return p + 1; }; co_yield l(); p = 10; co_yield l(); }
+Gen param_copy(int p) { auto l = [=] { return p + 1; }; co_yield l(); p = 10; co_yield l(); }
+Gen explicit_caps(int p) {
+    int i = 3;
+    auto byval = [i] { return i; };
+    auto byref = [&i, p] { return i * 100 + p; };
+    co_yield byval();
+    i = 4;
+    co_yield byref();
+    co_yield byval();
+}
+Gen init_caps(int p) {
+    int i = 5;
+    auto f = [x = i + p, &r = i] { return x * 10 + r; };
+    co_yield f();
+    i = 6;
+    co_yield f();
+}
+Gen class_copy() {
+    S s(9);
+    auto f = [s] { return s.ok() ? s.v : -100; };
+    co_yield f();
+    s.v = 1;
+    co_yield f();
+    auto g = [&s] { return &s == s.self ? s.v : -200; };
+    co_yield g();
+}
+Gen nested_block() {
+    int i = 1;
+    co_yield 0;
+    {
+        int j = 20;
+        auto f = [&] { return i + j; };
+        i = 2;
+        co_yield f();
+    }
+    {
+        int i = 50;
+        auto h = [&] { return i; };
+        co_yield h();
+    }
+    co_yield i;
+}
+Gen nested_lambda() { int i = 3; auto f = [&] { auto h = [&] { return i; }; return h(); }; co_yield f(); i = 4; co_yield f(); }
+Gen generic(int p) { int i = 3; auto f = [&](auto x) { return x + i + p; }; co_yield f(1); i = 4; co_yield f(2); }
+struct M { int v; M(int x) : v(x) {} M(M&& o) : v(o.v) { o.v = -1; } M(const M&) = delete; };
+Gen move_init() { M m(5); auto f = [mm = std::move(m)] { return mm.v; }; co_yield f(); co_yield m.v; }
+Gen array_ref() { int a[2] = {1, 2}; auto f = [&a] { return a[0] + a[1]; }; co_yield f(); a[1] = 10; co_yield f(); }
+Gen array_copy() { int a[2] = {1, 2}; auto f = [a] { return a[0] + a[1]; }; a[1] = 10; co_yield f(); co_yield f(); }
+int main() {
+    { Gen x = by_ref(); if (x.next() != 7) return 50; if (x.next() != 8) return 51; }
+    { Gen x = param_ref(41); if (x.next() != 42) return 52; if (x.next() != 11) return 53; }
+    { Gen x = param_copy(41); if (x.next() != 42) return 54; if (x.next() != 42) return 55; }
+    {
+        Gen x = explicit_caps(2);
+        if (x.next() != 3) return 56;
+        if (x.next() != 402) return 57;
+        if (x.next() != 3) return 58;
+    }
+    { Gen x = init_caps(1); if (x.next() != 65) return 59; if (x.next() != 66) return 60; }
+    {
+        Gen x = class_copy();
+        if (x.next() != 9) return 61;
+        if (x.next() != 9) return 62;
+        if (x.next() != 1) return 63;
+    }
+    {
+        Gen x = nested_block();
+        if (x.next() != 0) return 64;
+        if (x.next() != 22) return 65;
+        if (x.next() != 50) return 66;
+        if (x.next() != 2) return 67;
+    }
+    { Gen x = nested_lambda(); if (x.next() != 3) return 68; if (x.next() != 4) return 69; }
+    { Gen x = generic(10); if (x.next() != 14) return 70; if (x.next() != 16) return 71; }
+    { Gen x = move_init(); if (x.next() != 5) return 72; if (x.next() != -1) return 73; }
+    { Gen x = array_ref(); if (x.next() != 3) return 74; if (x.next() != 11) return 75; }
+    { Gen x = array_copy(); if (x.next() != 3) return 76; if (x.next() != 3) return 77; }
+    return 42;
+}

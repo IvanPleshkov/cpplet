@@ -2506,6 +2506,109 @@ void rewrite_param_refs(SymbolTable& st, Node& node,
     }
 }
 
+// #2096 — the frame member a variable of the coroutine lives in once the
+// body is rewritten: a spilled local's `__frame->__local_x_N`, a
+// parameter's `__frame->arg_x`; null for any other declaration.
+NodePtr frame_member_of(SymbolTable& st, const Declaration* d,
+                        const std::vector<SpilledLocal>& spilled,
+                        const std::vector<Declaration*>& ramp_params,
+                        Declaration* frame_param, const Node& src) {
+    if (!d) return nullptr;
+    for (const SpilledLocal& s : spilled)
+        if (s.decl == d)
+            return make_arrow_access(frame_ref(frame_param, src), s.field_name, src);
+    for (const Declaration* p : ramp_params)
+        if (p == d)
+            return make_arrow_access(frame_ref(frame_param, src),
+                                     st.intern("arg_" + std::string(p->name)), src);
+    return nullptr;
+}
+
+// The variable a simple capture `x` / `&x` names: ordinary unqualified
+// lookup from the scope the lambda is written in
+// ([expr.prim.lambda.capture]/2 — the entity the identifier finds), up to
+// the coroutine's own function scope, which holds its parameters. A name
+// declared after the lambda is not in scope there ([basic.scope.pdecl]/1).
+const Declaration* captured_variable(SymbolTable& st, const Node& lambda,
+                                     const Node& name) {
+    Scope* inner = st.scope_for(&lambda);
+    for (Scope* s = inner ? inner->parent : nullptr; s; s = s->parent) {
+        if (const auto* ds = s->find_direct(name.text)) {
+            for (const Declaration* d : *ds) {
+                if (d->kind != DeclKind::Variable) return nullptr;
+                if (name.tu_order && d->ast_node
+                    && d->ast_node->tu_order > name.tu_order)
+                    continue;
+                return d;
+            }
+        }
+        if (s->kind == ScopeKind::Function) break;
+    }
+    return nullptr;
+}
+
+// #2096 — a lambda in the body captures by name, and the IR builds its
+// closure from the capture list by looking the name up where the lambda
+// is (lower_expr.cpp, the LambdaExpr `Construct`): for a spilled local
+// that finds the resume function's stand-in of the declaration (a copy
+// that dies at the next suspend), for a parameter nothing at all. But the
+// variable the capture names IS its frame member, so each simple capture
+// of one gets the member as its initializer — `[&i]` becomes
+// `[&i = __frame->__local_i_0]`, `[p]` becomes `[p = __frame->arg_p]` —
+// which binds the reference field to the member / copies the member into
+// the field exactly as the capture of the variable would. An
+// init-capture's initializer is evaluated where the lambda is
+// ([expr.prim.lambda.capture]/6), so its uses are routed through the
+// frame like any other. The lambda's body is its closure's `operator()`,
+// lowered elsewhere: left alone. Runs after the local and parameter
+// rewrites, which stop at a LambdaExpr.
+void route_lambda_captures(SymbolTable& st, Node& node,
+                           const std::vector<SpilledLocal>& spilled,
+                           const std::vector<Declaration*>& ramp_params,
+                           Declaration* frame_param) {
+    switch (node.kind) {
+        case NodeKind::FuncDef: case NodeKind::CtorDef: case NodeKind::DtorDef:
+        case NodeKind::ClassDecl:
+            return;
+        default:
+            break;
+    }
+    if (node.kind != NodeKind::LambdaExpr) {
+        for (NodePtr& c : node.children)
+            if (c) route_lambda_captures(st, *c, spilled, ramp_params, frame_param);
+        return;
+    }
+    if (node.children.empty() || !node.children[0]
+        || node.children[0]->kind != NodeKind::CaptureList)
+        return;
+    for (NodePtr& cp : node.children[0]->children) {
+        if (!cp || cp->kind != NodeKind::Capture || cp->children.empty()) continue;
+        Node& cap = *cp;
+        if (cap.keyword_id == KeywordId::This || cap.punct_id == PunctuatorId::Ellipsis)
+            continue;
+        if (cap.children.size() >= 2) {
+            for (std::size_t i = 1; i < cap.children.size(); ++i) {
+                NodePtr& init = cap.children[i];
+                if (!init) continue;
+                if (init->kind == NodeKind::NameRef) {
+                    if (NodePtr m = frame_member_of(st, init->resolved_decl, spilled,
+                                                    ramp_params, frame_param, *init))
+                        init = std::move(m);
+                    continue;
+                }
+                rewrite_local_refs(*init, spilled, frame_param);
+                rewrite_param_refs(st, *init, ramp_params, frame_param);
+            }
+            continue;
+        }
+        const Node& nm = *cap.children[0];
+        if (nm.kind != NodeKind::NameRef || !cap.text.empty()) continue;
+        if (NodePtr m = frame_member_of(st, captured_variable(st, node, nm), spilled,
+                                        ramp_params, frame_param, nm))
+            cap.children.push_back(std::move(m));
+    }
+}
+
 // #738 — a call through a class object the coroutine owns: `f(i)` with
 // `F f` a parameter, or `t(4)` with `t` a local, is pinned by the
 // resolver ON ITS NAME to the class's `operator()` ([over.call.object]),
@@ -3572,6 +3675,7 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag,
         }
     }
     rewrite_param_refs(st, *user_body, ramp_params, frame_param);
+    route_lambda_captures(st, *user_body, spilled, ramp_params, frame_param);
     // Their frame copies, which `destroy()` ends (#2688). A reference
     // parameter's copy is a reference ([dcl.fct.def.coroutine]/13): it
     // ends nothing.
