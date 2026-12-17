@@ -2316,7 +2316,7 @@ void rewrite_local_refs(Node& node,
 // (`build_resume_body`, state `coroutine_frame::kStateUnwind`) destroys
 // the flagged ones in reverse declaration order — the construction order
 // of locals alive together, since each one's scope encloses the next one's
-// declaration. A reference, scalar, pointer or array local has no flag:
+// declaration. A reference, scalar, pointer or scalar-array local has no flag:
 // its lifetime end destroys nothing (lower_stmt.cpp). Returns the
 // flagged members in declaration order.
 std::vector<std::string_view> add_liveness_flags(
@@ -2334,7 +2334,13 @@ std::vector<std::string_view> add_liveness_flags(
                 break;
             }
         if (!member || !member->children[0]) continue;
-        const Node& t = *member->children[0];
+        // #2614 — an array is judged by its element type: one of class
+        // type has elements to destroy.
+        const Node* tp = member->children[0].get();
+        while (tp && tp->kind == NodeKind::ArrayType && !tp->children.empty())
+            tp = tp->children[0].get();
+        if (!tp) continue;
+        const Node& t = *tp;
         if (t.kind == NodeKind::ReferenceType || t.kind == NodeKind::PointerType
             || t.kind == NodeKind::MemberPointerType || t.kind == NodeKind::ArrayType
             || (t.kind == NodeKind::BuiltinType && t.keyword_id != KeywordId::Auto))

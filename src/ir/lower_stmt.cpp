@@ -4478,6 +4478,15 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
             return make_node(IrKind::Block, n);
         const Node& place_n = *n.children[0];
         IrNodePtr place = lower_expr(place_n);
+        // #2614 — an array member: its elements, last first ([stmt.dcl]/3,
+        // as `emit_local_dtor_call` destroys an array local).
+        if (place && place->type && place->type->kind == TypeKind::Array) {
+            if (!array_element_needs_dtor_call(place->type))
+                return make_node(IrKind::Block, n);
+            auto seq = make_node(IrKind::Block, n);
+            emit_array_dtor_calls(*seq, *place, place->type, n, nullptr, 0);
+            return seq;
+        }
         if (!place || !place->type || place->type->kind != TypeKind::Struct
             || !place->type->class_def)
             return make_node(IrKind::Block, n);

@@ -1456,8 +1456,15 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
     // A bare `T x;` of a non-class type: default-initialisation constructs
     // nothing ([dcl.init]/7), and reading its indeterminate value back
     // for the store would trap — the member is left as the frame made it.
+    // An array of a class type is not that: its elements are default-
+    // constructed by the declaration, in the member (#2614 — the frame no
+    // longer builds them, `Field::constructed_by_owner`).
+    TypePtr innermost = dt;
+    while (innermost && innermost->kind == TypeKind::Array) innermost = innermost->array.elem;
+    const bool class_elements = dt->kind == TypeKind::Array && innermost
+        && innermost->kind == TypeKind::Struct;
     if (spilled_decl && (init_n.children.size() < 3 || !init_n.children[2])
-        && !class_member) {
+        && !class_member && !class_elements) {
         auto noop = make_node(IrKind::IntConst, n);
         noop->int_value = 0;
         noop->type = module_->types.void_t();

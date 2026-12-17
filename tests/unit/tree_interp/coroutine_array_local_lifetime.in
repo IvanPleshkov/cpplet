@@ -1,0 +1,96 @@
+// #2614 — an array local of a coroutine lives in the frame like a class
+// local: each element is constructed exactly once, by the declaration (the
+// frame does not default-construct it first), with `this` naming the
+// frame's element, and the elements are destroyed last first where the
+// array's scope ends ([stmt.dcl]/3) — at a block end, per loop iteration,
+// at a `co_return`, at `destroy()` from a suspend point and on an escaping
+// exception. Arrays of aggregates (the issue's d16 comment), a 2-D array,
+// a class without destructor and scalar arrays are covered too.
+#include <coroutine>
+int ctors = 0, dtors = 0, bad_self = 0;
+int lg[32]; int n = 0;
+struct C {
+    C* self; int v;
+    C() : self(this), v(0) { ++ctors; }
+    C(int x) : self(this), v(x) { ++ctors; }
+    C(const C& o) : self(this), v(o.v) { ++ctors; }
+    ~C() { if (self != this) ++bad_self; ++dtors; lg[n++] = -v; }
+};
+struct T { int v; T(int x) : v(x) { lg[n++] = x; } ~T() { lg[n++] = -v; } };
+struct P { T a; T b; };
+struct K { int v; K() : v(1) { ++ctors; } };
+struct G {
+    struct promise_type {
+        G get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+int out = 0;
+void reset() { ctors = dtors = bad_self = n = out = 0; }
+G bare() { { C a[2]; co_await std::suspend_always(); out = a[0].v + a[1].v + (a[1].self == &a[1]); } co_return; }
+G init() { { C a[2] = {C(3), C(4)}; co_await std::suspend_always(); out = a[0].v + a[1].v; } co_return; }
+G aggr() { P arr[1] = {{T(5), T(6)}}; co_await std::suspend_always(); out = arr[0].a.v + arr[0].b.v; co_return; }
+G loop() {
+    for (int i = 0; i < 2; ++i) {
+        C a[2] = {C(10 + i), C(20 + i)};
+        co_await std::suspend_always();
+        out += a[0].v + a[1].v;
+    }
+}
+G at_return() { C a[2] = {C(7), C(8)}; co_await std::suspend_always(); out = a[1].v; co_return; }
+G two_d() { C m[2][2] = {{C(1), C(2)}, {C(3), C(4)}}; co_await std::suspend_always(); out = m[1][0].v; }
+G no_dtor() { K k[3]; co_await std::suspend_always(); out = k[0].v + k[1].v + k[2].v; }
+G scalars() { int a[3]; a[0] = 4; int b[2] = {5, 6}; co_await std::suspend_always(); out = a[0] + b[0] + b[1]; }
+G throws() { C a[2] = {C(1), C(2)}; co_await std::suspend_always(); throw 9; }
+int main() {
+    reset();
+    G g = bare(); g.h.resume(); g.h.resume();
+    if (ctors != 2 || dtors != 2 || out != 1 || bad_self) return 50;
+    g.h.destroy();
+    reset();
+    G k = init(); k.h.resume(); k.h.resume();
+    if (out != 7) return 51;
+    if (ctors != 2) return 52;
+    if (dtors != 2 || lg[0] != -4 || lg[1] != -3 || bad_self) return 53;
+    k.h.destroy();
+    reset();
+    G a = aggr(); a.h.resume(); a.h.resume();
+    if (out != 11 || n != 4 || lg[0] != 5 || lg[1] != 6 || lg[2] != -6 || lg[3] != -5) return 54;
+    a.h.destroy();
+    reset();
+    G l = loop(); l.h.resume(); l.h.resume(); l.h.resume();
+    if (out != 62 || ctors != 4 || dtors != 4 || lg[0] != -20 || lg[1] != -10 || lg[2] != -21) return 55;
+    l.h.destroy();
+    reset();
+    G r = at_return(); r.h.resume(); r.h.resume();
+    if (out != 8 || ctors != 2 || dtors != 2) return 56;
+    r.h.destroy();
+    reset();
+    G d = at_return(); d.h.resume();
+    if (ctors != 2 || dtors != 0) return 57;
+    d.h.destroy();                       // at the suspend point: both elements die
+    if (dtors != 2 || lg[0] != -8 || lg[1] != -7 || bad_self) return 58;
+    reset();
+    G t = two_d(); t.h.resume(); t.h.resume();
+    if (out != 3 || ctors != 4 || dtors != 4 || lg[0] != -4 || lg[3] != -1) return 59;
+    t.h.destroy();
+    reset();
+    G z = no_dtor(); z.h.resume(); z.h.resume();
+    if (out != 3 || ctors != 3) return 60;
+    z.h.destroy();
+    reset();
+    G s = scalars(); s.h.resume(); s.h.resume();
+    if (out != 15) return 61;
+    s.h.destroy();
+    reset();
+    G e = throws(); e.h.resume();
+    int caught = 0;
+    try { e.h.resume(); } catch (int v) { caught = v; }
+    if (caught != 9 || ctors != 2 || dtors != 2) return 62;
+    e.h.destroy();
+    return 42;
+}
