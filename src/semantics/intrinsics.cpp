@@ -809,6 +809,16 @@ bool is_dtor_node(const Node& n) {
     return n.kind == NodeKind::DtorDef || n.kind == NodeKind::DtorDecl;
 }
 
+// #3006 — a class-body member written with the `virtual` specifier (the
+// `DeclModifierList` wrapper `has_virtual_destructor` reads).
+bool member_declared_virtual(const Node& member) {
+    if (member.kind != NodeKind::DeclModifierList) return false;
+    for (const auto& m : member.children)
+        if (m && m->kind == NodeKind::TokenKw && m->keyword_id == KeywordId::Virtual)
+            return true;
+    return false;
+}
+
 // #2910 — does the class body declare a destructor with a trailing
 // requires-clause, i.e. possibly several prospective destructors?
 bool declares_constrained_destructor(const Node& class_body) {
@@ -1282,6 +1292,13 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         state.viable = !constraint_false;
         state.eligible = !fn->is_deleted && state.viable;
         state.trivial = state.defaulted = fn->is_defaulted;
+        // #3006 — a virtual destructor is never trivial ([class.dtor]/8.1),
+        // defaulted or not; an implicit one is virtual exactly when a base's
+        // is, which the base's own non-trivial state carries in below.
+        if (op == static_cast<int>(CopyOperation::Dtor)
+            && member_declared_virtual(*child)) {
+            state.trivial = false;
+        }
         state.access = access;
         state.parameter_cv = parameter_cv;
         state.object_cv = (fn->keyword_id == KeywordId::Const ? 1u : 0u)
@@ -1535,9 +1552,14 @@ CopyabilityState copyability_state(const Declaration* cls, SymbolTable& st, int 
         }
     }
     for (const auto& sub : subobjects) incorporate(sub.state, sub.base, sub.cv);
+    // #3006 — not the destructor: [class.dtor]/8 asks only whether it is
+    // virtual itself (stamped where it is declared, and carried in from a
+    // base's), never about other virtual functions or virtual bases.
     if (has_virtual_member(*body) || declares_virtual_base(cls)) {
-        for (auto& overloads : result.operations)
-            for (auto& op : overloads) op.trivial = false;
+        for (std::size_t i = 0; i < result.operations.size(); ++i) {
+            if (i == index(CopyOperation::Dtor)) continue;
+            for (auto& op : result.operations[i]) op.trivial = false;
+        }
     }
     return result;
 }
@@ -4948,24 +4970,44 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // reads every user-provided destructor as non-trivial, the
         // unselected `~X() { … }` beside `~X() requires C<T> = default;`
         // included. The special-member model makes the selection.
-        if (name == "__is_trivially_destructible"
-            && declares_constrained_destructor(*cf.class_body)) {
+        // #3006 — and for EVERY class: /8 also asks every direct base's and
+        // class-type member's selected destructor, which the scan never
+        // did (it reads base BODIES only: a member's `~U() {}` read
+        // trivial, a base's selected `~P() requires … = default` not), and
+        // a virtual member function other than the destructor does not
+        // make it non-trivial. `copyability_state` selects each
+        // subobject's destructor and folds its triviality in (a virtual
+        // destructor is not trivial, /8.1); a deleted one is not
+        // eligible. A class it cannot see keeps the scan's answer.
+        if (name == "__is_trivially_destructible") {
             // The INSTANCE the argument names, as `type_trivially_copyable`
             // reads it: the primary's clause is still dependent.
             const Node* t = strip_cv(args.children[0].get());
             const Declaration* cls = t ? class_decl_for_type(*t, st, scope,
                                                              st.instance_registry())
                                        : nullptr;
-            if (!cls || cls->is_dependent || cls->is_template) return nullptr;
-            const auto state = copyability_state(cls, st, 0);
-            if (!state.known || (state.pending && !t_final_fold)) return nullptr;
-            const auto& dtor =
-                state.operations[static_cast<std::size_t>(CopyOperation::Dtor)].front();
-            const Node* own = class_body_of(cls);
-            return make_bool_lit(dtor.eligible && dtor.trivial
-                                     && !(own && has_virtual_destructor(*own))
-                                     && !any_in_hierarchy(cls, has_virtual_destructor),
-                                 call);
+            const bool constrained = declares_constrained_destructor(*cf.class_body);
+            // A specialisation not instantiated yet answers through its
+            // primary: wait, so the request is still in the tree to make
+            // the instance (`Box<P<char>>` named only here).
+            if ((!cls || cls->is_dependent || cls->is_template) && !t_final_fold
+                && t && names_template_specialization(*t)) {
+                return nullptr;
+            }
+            if (cls && !cls->is_dependent && !cls->is_template) {
+                const auto state = copyability_state(cls, st, 0);
+                // A subobject not instantiated yet leaves the state
+                // pending or unknown: wait for a later fold, as
+                // `type_trivially_copyable` does; the pipeline's last one
+                // answers a pending state, and an unknown one by the scan.
+                if ((!state.known || state.pending) && !t_final_fold) return nullptr;
+                if (state.known) {
+                    const auto& dtor =
+                        state.operations[static_cast<std::size_t>(CopyOperation::Dtor)].front();
+                    return make_bool_lit(dtor.eligible && dtor.trivial, call);
+                }
+            }
+            if (constrained) return nullptr;
         }
         // Trivially-X is broken by a user ctor/dtor OR a virtual member
         // (vptr) anywhere in the class or its bases. A union is scanned

@@ -1,0 +1,56 @@
+// #3006 — __is_trivially_destructible reads every subobject's SELECTED
+// destructor ([class.dtor]/8): a base's or member's conditionally trivial
+// destructor, a member's user-provided one, and a virtual destructor.
+template <class T> struct P {
+    ~P() requires (sizeof(T) == 4) = default;
+    ~P() requires (sizeof(T) != 4) {}
+};
+struct U { ~U() {} };
+struct H { P<int> p; };                 // trivial: the selected ~P is defaulted
+struct D : P<int> {};
+struct DD : D {};
+struct H2 { H h; };
+struct N { P<char> p; };                // not: the selected ~P is user-provided
+struct ND : P<char> {};
+struct HU { U u; };
+struct HA { U a[2]; };
+struct TA { P<int> a[3]; };
+struct VF { virtual void f() {} };      // a virtual function is not a virtual dtor
+struct VB : virtual H {};
+struct VD { virtual ~VD() = default; };
+struct DVD : VD {};
+struct MVD { VD v; };
+struct DEL { ~DEL() = delete; };
+struct HDEL { DEL d; };
+union UT { int i; P<int> p; };
+union UN { int i; HU h; UN() {} ~UN() {} };
+struct R { int& r; };
+struct DC { DC() = delete; };            // #913 row 5: a deleted default ctor is irrelevant
+template <class T> struct Box { T t; };
+int main() {
+    if (!__is_trivially_destructible(H)) return 50;
+    if (!__is_trivially_destructible(D)) return 51;
+    if (!__is_trivially_destructible(DD)) return 52;
+    if (!__is_trivially_destructible(H2)) return 53;
+    if (__is_trivially_destructible(N)) return 54;
+    if (__is_trivially_destructible(ND)) return 55;
+    if (__is_trivially_destructible(HU)) return 56;
+    if (__is_trivially_destructible(HA)) return 57;
+    if (!__is_trivially_destructible(TA)) return 58;
+    if (!__is_trivially_destructible(VF)) return 59;
+    if (!__is_trivially_destructible(VB)) return 60;
+    if (__is_trivially_destructible(VD)) return 61;
+    if (__is_trivially_destructible(DVD)) return 62;
+    if (__is_trivially_destructible(MVD)) return 63;
+    if (__is_trivially_destructible(DEL)) return 64;
+    if (__is_trivially_destructible(HDEL)) return 65;
+    if (!__is_trivially_destructible(UT)) return 66;
+    if (__is_trivially_destructible(UN)) return 67;
+    if (!__is_trivially_destructible(R)) return 68;
+    if (!__is_trivially_destructible(Box<P<int>>)) return 69;
+    if (__is_trivially_destructible(Box<P<char>>)) return 70;
+    if (__is_trivially_destructible(Box<U>)) return 71;
+    if (!__is_trivially_destructible(const H)) return 72;
+    if (!__is_trivially_destructible(DC)) return 73;
+    return 42;
+}
