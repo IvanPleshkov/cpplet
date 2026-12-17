@@ -1,0 +1,27 @@
+// #2813: a compound pack pattern in a member of a class template —
+// the class's own pack (`const S<Ts>&... s` in a constructor and a
+// member function of `X<int, long>`) and a member template mixing the
+// class parameter with its own pack (`const P<U, Ts>&...`) — expands
+// per element in the instance ([temp.variadic]/5).
+template <class T> struct S { T v; };
+template <class A, class B> struct P { A a; B b; };
+template <class... Ts> struct X {
+    long f(const S<Ts>&... s) { return (0L + ... + s.v); }
+    X(const S<Ts>&... s) : n(sizeof...(s)) {}
+    int n;
+};
+template <class U> struct Y {
+    template <class... Ts> long g(const P<U, Ts>&... p) { return (0L + ... + p.a); }
+};
+int main() {
+    S<int> a{40};
+    S<long> b{2};
+    X<int, long> x(a, b);
+    if (x.n != 2) return 50;
+    if (x.f(a, b) != 42) return 51;
+    Y<int> y;
+    P<int, char> p1{20, 'a'};
+    P<int, long> p2{22, 1};
+    if (y.g(p1, p2) != 42) return 52;
+    return 42;
+}
