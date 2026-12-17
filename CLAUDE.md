@@ -281,9 +281,10 @@ now a parser fatal instead of a silent partially-reduced AST — #316) ·
 the same triple — no last-one-wins, #2559. Every mode runs for every known
 target, `--execute` / `--program` / `cpplet build` included, since T7e
 stage 4 (docs/design/target-abi.md §7-§8; the T0-T7d driver gate
-`compilation_supports` is gone). Still open for i386: #2548 (an
-enumeration and its underlying type share one IR type), #2539 (its one
-per-target skip). Since T6 S6 the unit and std corpora pass for
+`compilation_supports` is gone). Still open for i386: #2539 (its one
+per-target skip); #2548 (an enumeration and its underlying type shared
+one IR type) closed in wave d17 — an enumeration is a tagged IR type
+(`Type::enum_of`), except one over `bool`. Since T6 S6 the unit and std corpora pass for
 aarch64 too (S6 added three per-target overrides and no skip; every expectation
 measured with aarch64 g++ under qemu, docs/design/target-abi.md §8.1),
 and CI runs them for aarch64 as it does for i386 (S7). `__float128` / `_Float128`
