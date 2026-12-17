@@ -1,0 +1,40 @@
+// #2783 — [tuple.helper]/4 and [utility.syn]: the cv forwarders of
+// `tuple_size` / `tuple_element` are available through <utility> alone.
+// A structured binding asks `tuple_size<E>` with E's cv, so a const E —
+// a const `std::pair`, or a user class that specialises `tuple_size<M>`
+// only — is tuple-like through them. 42 = all passed.
+#include <utility>
+#include <type_traits>
+
+struct M {
+    int x, y;
+    template <std::size_t I> int get() const { return 20 + (int)I; }
+};
+namespace std {
+template <> struct tuple_size<M> : integral_constant<size_t, 2> {};
+template <size_t I> struct tuple_element<I, M> { using type = int; };
+}
+
+int main() {
+    static_assert(std::tuple_size<const std::pair<int, long>>::value == 2);
+    static_assert(std::tuple_size<volatile std::pair<int, long>>::value == 2);
+    static_assert(std::is_same_v<std::tuple_element_t<0, const std::pair<int, long>>, const int>);
+    static_assert(std::is_same_v<std::tuple_element_t<1, const volatile std::pair<int, long>>,
+                                 const volatile long>);
+    static_assert(std::tuple_size<const M>::value == 2);
+    const std::pair<int, long> cp{1, 2};
+    auto& [x, y] = cp;
+    std::pair<int, long> p{3, 4};
+    const auto& [u, v] = p;
+    if (!std::is_same_v<decltype(x), const int>) return 50;
+    if (!std::is_same_v<decltype(v), const long>) return 51;
+    if (&x != &cp.first || &v != &p.second) return 52;
+    if (x + y + u + v != 10) return 53;
+    const M cm{1, 2};
+    auto& [a, b] = cm;                  // E = const M: tuple-like, get
+    if (a != 20 || b != 21) return 54;
+    M m{3, 4};
+    const auto& [c, d] = m;
+    if (c != 20 || d != 21) return 55;
+    return 42;
+}

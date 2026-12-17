@@ -253,9 +253,18 @@ constexpr void swap(pair<T1, T2>& x, pair<T1, T2>& y) noexcept { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/utility/tuple_size
 template<class T> struct tuple_size;
+// [tuple.helper]/4 — the cv forwarders are available through <utility>
+// (and so <array>, <span>, <ranges>) as well as <tuple> ([utility.syn]):
+// a structured binding asks `tuple_size<E>` with E's cv (#2783).
+template<class T> struct tuple_size<const T> : tuple_size<T> {};
+template<class T> struct tuple_size<volatile T> : tuple_size<T> {};
+template<class T> struct tuple_size<const volatile T> : tuple_size<T> {};
 template<class T1, class T2> struct tuple_size<pair<T1, T2>> : integral_constant<size_t, 2> {};
 // https://en.cppreference.com/w/cpp/utility/tuple_element
 template<size_t I, class T> struct tuple_element;
+template<size_t I, class T> struct tuple_element<I, const T> { using type = const typename tuple_element<I, T>::type; };
+template<size_t I, class T> struct tuple_element<I, volatile T> { using type = volatile typename tuple_element<I, T>::type; };
+template<size_t I, class T> struct tuple_element<I, const volatile T> { using type = const volatile typename tuple_element<I, T>::type; };
 template<class T1, class T2> struct tuple_element<0, pair<T1, T2>> { using type = T1; };
 template<class T1, class T2> struct tuple_element<1, pair<T1, T2>> { using type = T2; };
 template<size_t I, class T> using tuple_element_t = typename tuple_element<I, T>::type;

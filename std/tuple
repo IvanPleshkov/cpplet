@@ -280,16 +280,10 @@ inline constexpr ignore_t ignore{};
 // https://en.cppreference.com/w/cpp/utility/tuple_size
 template<class T> struct tuple_size;
 template<class... Types> struct tuple_size<tuple<Types...>> : integral_constant<size_t, sizeof...(Types)> {};
-template<class T> struct tuple_size<const T> : tuple_size<T> {};
-template<class T> struct tuple_size<volatile T> : tuple_size<T> {};
-template<class T> struct tuple_size<const volatile T> : tuple_size<T> {};
 template<class T> inline constexpr size_t tuple_size_v = tuple_size<T>::value;
 
 // https://en.cppreference.com/w/cpp/utility/tuple_element
 template<size_t I, class T> struct tuple_element;
-template<size_t I, class T> struct tuple_element<I, const T> { using type = const typename tuple_element<I, T>::type; };
-template<size_t I, class T> struct tuple_element<I, volatile T> { using type = volatile typename tuple_element<I, T>::type; };
-template<size_t I, class T> struct tuple_element<I, const volatile T> { using type = const volatile typename tuple_element<I, T>::type; };
 // Primary specialization for tuple<Types...>: uses the I-th type from the pack.
 template<size_t I, class Head, class... Tail>
 struct tuple_element<I, tuple<Head, Tail...>> : tuple_element<I - 1, tuple<Tail...>> {};

@@ -15531,6 +15531,55 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef tuple_size)
+            (TemplateArgList
+              (QualifiedType const
+                (NameRef T))))
+          (BaseSpec
+            (TemplateId
+              (NameRef tuple_size)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef tuple_size)
+            (TemplateArgList
+              (QualifiedType volatile
+                (NameRef T))))
+          (BaseSpec
+            (TemplateId
+              (NameRef tuple_size)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef tuple_size)
+            (TemplateArgList
+              (QualifiedType const
+                (QualifiedType volatile
+                  (NameRef T)))))
+          (BaseSpec
+            (TemplateId
+              (NameRef tuple_size)
+              (TemplateArgList
+                (NameRef T))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
             (NameRef T1))
           (TemplateTypeParam class
             (NameRef T2)))
@@ -15559,6 +15608,83 @@
             (NameRef T)))
         (ClassDecl struct
           (NameRef tuple_element)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef I))
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef tuple_element)
+            (TemplateArgList
+              (NameRef I)
+              (QualifiedType const
+                (NameRef T))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType const
+                (QualifiedName
+                  (TemplateId
+                    (NameRef tuple_element)
+                    (TemplateArgList
+                      (NameRef I)
+                      (NameRef T)))
+                  (NameRef type)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef I))
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef tuple_element)
+            (TemplateArgList
+              (NameRef I)
+              (QualifiedType volatile
+                (NameRef T))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType volatile
+                (QualifiedName
+                  (TemplateId
+                    (NameRef tuple_element)
+                    (TemplateArgList
+                      (NameRef I)
+                      (NameRef T)))
+                  (NameRef type)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateNonTypeParam
+            (NameRef size_t)
+            (NameRef I))
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef tuple_element)
+            (TemplateArgList
+              (NameRef I)
+              (QualifiedType const
+                (QualifiedType volatile
+                  (NameRef T)))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (QualifiedType const
+                (QualifiedType volatile
+                  (QualifiedName
+                    (TemplateId
+                      (NameRef tuple_element)
+                      (TemplateArgList
+                        (NameRef I)
+                        (NameRef T)))
+                    (NameRef type))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
