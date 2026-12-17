@@ -413,6 +413,40 @@ IrNodePtr Lowerer::discard_void_cast_operand(IrNodePtr& inner,
     return nullptr;
 }
 
+// #2005 — how many member functions / member function templates the
+// class's own body declares under `name` (an out-of-line definition is
+// not counted twice: only the class body is read). Wrappers peeled:
+// `DeclModifierList` (`static`, `constexpr`, …) and `TemplateDecl`.
+static std::size_t member_function_declarations(const Class& cls,
+                                                std::string_view name) {
+    if (!cls.ast_back) return 0;
+    const Node* body = nullptr;
+    for (const auto& c : cls.ast_back->children) {
+        if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
+    }
+    if (!body) return 0;
+    std::size_t count = 0;
+    for (const auto& member : body->children) {
+        const Node* m = member.get();
+        for (int depth = 0; m && depth < 8; ++depth) {
+            if ((m->kind == NodeKind::DeclModifierList
+                 || m->kind == NodeKind::TemplateDecl)
+                && !m->children.empty()) {
+                m = m->children.back().get();
+                continue;
+            }
+            break;
+        }
+        if (m && (m->kind == NodeKind::FuncDef || m->kind == NodeKind::FuncDecl)
+            && m->children.size() >= 2 && m->children[1]
+            && m->children[1]->kind == NodeKind::NameRef
+            && m->children[1]->text == name) {
+            ++count;
+        }
+    }
+    return count;
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
     // #2194 — stop before the legacy arrow loops, and use the normal
     // reachability-aware diagnostic funnel for eagerly created bodies.
@@ -3318,6 +3352,35 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 && n.children[1]
                 && n.children[1]->kind == NodeKind::TemplateArgList) {
                 std::string_view head_text = n.children[0]->text;
+                // #2005 — `&C::tg<int>` / `&Tm<int>::tg<int>`: a member
+                // template specialisation named through its CLASS. The
+                // head is a QualifiedName (no text of its own), so the
+                // spelling below was `<int>` and matched nothing. Spell
+                // the member's name and accept only a method of the
+                // qualifier's class, where the instance lives under
+                // its mangled name; the FuncAddr then carries the
+                // pointer-to-member type `&C::f` has. A namespace
+                // qualifier keeps the old (resolved_decl-only) answer.
+                const Class* owner = nullptr;
+                {
+                    const Node& head = *n.children[0];
+                    if (head.kind == NodeKind::QualifiedName
+                        && head.children.size() >= 2 && head.children.back()
+                        && head.children[head.children.size() - 2]) {
+                        owner = class_for_qualifier(
+                            *head.children[head.children.size() - 2]);
+                        // Only a name the class declares ONCE: an
+                        // overload set needs the [over.over] target to
+                        // choose, and the instance found by name could
+                        // be the other overload's (`tg(U)` beside
+                        // `tg(U, U)`) — keep the Placeholder then.
+                        if (owner && member_function_declarations(
+                                         *owner, head.children.back()->text) != 1) {
+                            owner = nullptr;
+                        }
+                        if (owner) head_text = head.children.back()->text;
+                    }
+                }
                 std::string mangled;
                 mangled.append(head_text.data(), head_text.size());
                 mangled.push_back('<');
@@ -3339,6 +3402,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         if (!f) continue;
                         if (f->is_constructor
                             || f->is_destructor) continue;
+                        if (owner && f->owning_class != owner) continue;
                         std::string_view fname = f->name;
                         // Trailing-suffix match — Function names are
                         // bare-mangled or `Outer<…>::inner<…>`.

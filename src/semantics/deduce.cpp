@@ -2706,12 +2706,44 @@ void stamp_member_fn_quals_from_decl(Node& fnt, const Declaration& d) {
 // operand must be a qualified-id); a bare `&m` inside the class is
 // not one.
 const Declaration* addressed_member_decl(const Node& operand) {
-    if (operand.kind != NodeKind::QualifiedName) return nullptr;
-    // The pin lands on the QualifiedName itself or on its trailing
-    // segment, depending on which resolve pass got there first.
-    const Declaration* d = operand.resolved_decl;
-    if (!d && !operand.children.empty() && operand.children.back()) {
-        d = operand.children.back()->resolved_decl;
+    const Declaration* d = nullptr;
+    if (operand.kind == NodeKind::TemplateId) {
+        // #2005 — `&C::tg<int>` / `&Tm<int>::tg<int>`: a QUALIFIED
+        // template-id naming a member function template specialisation.
+        // `pin_single_specialization` pins the TemplateId to the
+        // specialisation; the primary (still a template) has no type.
+        if (operand.children.empty() || !operand.children[0]
+            || operand.children[0]->kind != NodeKind::QualifiedName) {
+            return nullptr;
+        }
+        d = operand.resolved_decl;
+        if (!d || d->template_decl_node) return nullptr;
+        // `static` is recorded on the PRIMARY template's Declaration
+        // only (scope_builder); the instance's never carries it. Read
+        // it there — the instance's back-pointer, else the head's pin
+        // to the member template — and answer the ordinary pointer
+        // when the primary is unknown: `&S::stg<int>` of a STATIC
+        // member template is `int (*)(int)` ([expr.unary.op]/3), and a
+        // member pointer for it made `f(14)` a "pointer to member
+        // called as a function".
+        const Declaration* primary = d->specialization_of;
+        if (!primary) {
+            const Node& head = *operand.children[0];
+            primary = head.resolved_decl;
+            if (!primary && !head.children.empty() && head.children.back())
+                primary = head.children.back()->resolved_decl;
+            if (primary && !primary->template_decl_node) primary = nullptr;
+        }
+        if (!primary || primary->is_static_member) return nullptr;
+    } else if (operand.kind == NodeKind::QualifiedName) {
+        // The pin lands on the QualifiedName itself or on its trailing
+        // segment, depending on which resolve pass got there first.
+        d = operand.resolved_decl;
+        if (!d && !operand.children.empty() && operand.children.back()) {
+            d = operand.children.back()->resolved_decl;
+        }
+    } else {
+        return nullptr;
     }
     if (!d || d->is_static_member) return nullptr;
     if (d->kind != DeclKind::Function && d->kind != DeclKind::Variable) {

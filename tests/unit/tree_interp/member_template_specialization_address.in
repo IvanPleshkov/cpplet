@@ -1,0 +1,47 @@
+// #2005: the address of a member TEMPLATE specialisation named through
+// its class — `&M::tg<int>`, `&Tm<int>::tg<int>` — is a pointer to
+// member of the instance's type ([expr.unary.op]/4, [temp.arg.explicit]),
+// typed and callable like `&M::f` — also as an argument from which a
+// deduced `R (C::*)(A...)` or `F` is deduced. A STATIC member template
+// specialisation is an ordinary function pointer there too
+// ([expr.unary.op]/3), also through `std::invoke`.
+#include <functional>
+struct M {
+    int base = 1;
+    template <class U> int tg(U u) { return static_cast<int>(u) + base; }
+    template <class U> int tc(U u) const { return static_cast<int>(u) * 2; }
+    template <class U> static int ts(U u) { return static_cast<int>(u) - 1; }
+};
+template <class T> struct Tm {
+    T k;
+    template <class U> T tg(U u) { return k + static_cast<T>(u); }
+};
+namespace other { template <class U> int tg(U u) { return 0; } }
+int c50() { M m; int (M::*q)(int) = &M::tg<int>; return (m.*q)(41); }
+int c51() { M m; int (M::*qc)(int) const = &M::tc<int>; return (m.*qc)(21); }
+int c52() { int (*s)(long) = &M::ts<long>; return s(43); }
+long c53() { Tm<long> t{40}; long (Tm<long>::*r)(int) = &Tm<long>::tg<int>; return (t.*r)(2); }
+int c54() { int (*o)(int) = &other::tg<int>; return o(5); }
+template <class R, class C, class... A>
+R call(R (C::*p)(A...), C& c, A... a) { return (c.*p)(a...); }
+template <class F> int app(F f) { M m; return (m.*f)(41); }
+template <class F> int app_s(F f) { return f(43); }
+template <class R, class... A> R callf(R (*f)(A...), A... a) { return f(a...); }
+int c55() { M m; return call(&M::tg<int>, m, 41); }
+int c56() { return app(&M::tg<long>); }
+int c57() { return app_s(&M::ts<long>); }
+int c58() { return callf(&M::ts<long>, 43L); }
+int c59() { return std::invoke(&M::ts<long>, 43L); }
+int main() {
+    if (c50() != 42) return 50;
+    if (c51() != 42) return 51;
+    if (c52() != 42) return 52;
+    if (c53() != 42) return 53;
+    if (c54() != 0) return 54;
+    if (c55() != 42) return 55;
+    if (c56() != 42) return 56;
+    if (c57() != 42) return 57;
+    if (c58() != 42) return 58;
+    if (c59() != 42) return 59;
+    return 42;
+}
