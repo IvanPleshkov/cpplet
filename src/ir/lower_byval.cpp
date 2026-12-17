@@ -1143,7 +1143,9 @@ struct OwnTraits {
     // #2800 took that step for the RETURN object: `return p;` of a
     // `const` local whose copy constructor is deleted is ill-formed
     // whether or not the copy is elided, and answered a run-time
-    // Placeholder (or, under NRVO, nothing at all).
+    // Placeholder (or, under NRVO, nothing at all). #2972 / #3172 took
+    // it for a by-value PARAMETER and an aggregate / array ELEMENT,
+    // behind the gates `own_into` states.
     bool        report_deleted_pick = false;
 };
 
@@ -1179,15 +1181,22 @@ bool consumer_copy_initialises(ConsumerKind kind, const Variable* into) {
 
 OwnTraits traits_for(ConsumerKind kind) {
     switch (kind) {
+        // #2972 / #3172 — both copy-initialise their object from the
+        // source ([dcl.init.aggr]/4.2, [expr.call]/7), so a DELETED
+        // copy / move constructor the source selects is ill-formed
+        // there exactly as at a declaration: the deleted-pick report
+        // is on (gated in `own_into` like the return object's).
         case ConsumerKind::AggregateElement:
             return OwnTraits{TypePos::AggregateElement,
-                             "aggregate element of ", true, true};
+                             "aggregate element of ", true, true, true,
+                             false, false, true};
         case ConsumerKind::CondArm:
             return OwnTraits{TypePos::ConditionalArm,
                              "conditional operand of ", false, false};
         case ConsumerKind::ByValueParam:
             return OwnTraits{TypePos::ByValueParam,
-                             "by-value parameter of ", true, true};
+                             "by-value parameter of ", true, true, true,
+                             false, false, true};
         // #1050 B6 — the two VALUE slots this step routes through the
         // funnel. Both narrow a derived source to the slot's base
         // subobject (an `Assign` to a base-typed slot slices,
@@ -1390,7 +1399,44 @@ static bool ctor_template_may_outrank(const Class* c, bool const_source) {
     return false;
 }
 
-static bool copy_move_pick_trusted(const Class* c, bool const_source) {
+// #2972 / #3172 — is the source expression `e`, as WRITTEN, provably an
+// LVALUE of the built-in shapes? A name, `*p`, `p->m`, `o.m` of a proven
+// lvalue `o`, and `a[i]` of a proven lvalue `a` (an array lvalue's
+// element is an lvalue, a pointer is always one, [expr.sub]/2). Anything
+// else — a call, a cast, `std::move(arr)[1]`, which the shared
+// classifier still reads as the historical lvalue — is "not proven". A
+// user-defined operator in one of these shapes lowers to a call whose IR
+// reference type the copy/move pick reads first, so it selects the move
+// constructor for an `&&` result whatever this answers.
+static bool source_provably_lvalue(const Node* e, int depth = 0) {
+    while (e && depth < 16
+           && (e->kind == NodeKind::ParenExpr || e->kind == NodeKind::InitList)
+           && e->children.size() == 1) {
+        e = e->children[0].get();
+        ++depth;
+    }
+    if (!e || depth >= 16) return false;
+    switch (e->kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+            return true;
+        case NodeKind::UnaryOp:
+            return e->punct_id == PunctuatorId::Star;
+        case NodeKind::MemberAccess:
+            if (e->is_destructor_name) return false;
+            if (e->punct_id == PunctuatorId::Arrow) return true;
+            return e->punct_id == PunctuatorId::Dot && !e->children.empty()
+                   && source_provably_lvalue(e->children[0].get(), depth + 1);
+        case NodeKind::SubscriptExpr:
+            return !e->children.empty()
+                   && source_provably_lvalue(e->children[0].get(), depth + 1);
+        default:
+            return false;
+    }
+}
+
+static bool copy_move_pick_trusted(const Class* c, bool const_source,
+                                   bool trust_implicit_move) {
     if (!c || ctor_template_may_outrank(c, const_source)) return false;
     for (const Function* m : c->methods) {
         if (!m || m->owning_class != c || !m->is_constructor) continue;
@@ -1400,6 +1446,16 @@ static bool copy_move_pick_trusted(const Class* c, bool const_source) {
         if (!callable_select::param_is_rvalue_ref(p)) continue;
         const Type* pt = p.type ? p.type->pointee : nullptr;
         if (pt && (pt->kind != TypeKind::Struct || pt->class_def != c)) continue;
+        // #2972 — an IMPLICITLY-declared move constructor is `X(X&&)`
+        // ([class.copy.ctor]/8): never cv-qualified, though it has no
+        // spelling to read. Unless it is deleted: a defaulted move
+        // defined as deleted is ignored by overload resolution
+        // ([class.copy.ctor]/10), which the pick may not model.
+        // Only where the caller asks: the return object keeps #2800's
+        // reading inside a templated entity (see `own_into`).
+        if (trust_implicit_move && m->implicitly_declared
+            && !callable_select::is_deleted_function(m))
+            continue;
         const Node* tn = p.ast_back && !p.ast_back->children.empty()
                              ? p.ast_back->children[0].get()
                              : nullptr;
@@ -1663,10 +1719,51 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     Class* cls = target->class_def;
     // #2800 — the RETURN object reports a deleted pick only where the
     // pick is trustworthy (see `copy_move_pick_trusted`).
+    // #2972 / #3172 — so do a by-value parameter and an aggregate
+    // element, and only in code proven instantiated as far as `if
+    // constexpr` goes (`cx_arm_proven_live`): an arm whose condition
+    // does not fold may be the discarded one (#1478), and a deleted
+    // pick there is no error ([stmt.if]/2). Silence leaves the loud
+    // Placeholder below, the run-time answer these rows always gave.
+    const bool widened_row = kind == ConsumerKind::ByValueParam
+                             || kind == ConsumerKind::AggregateElement;
+    // #2838 — and only OUTSIDE a templated entity (instance code, which
+    // is what `lowering_error_defers` names: a function template's
+    // instance, a member of a class template's instance, a lambda inside
+    // one). Selecting a deleted function is not yet a substitution
+    // failure in cpplet, so `requires { T(t); }` / `requires { take(t);
+    // }` / `decltype(take(t))` hold for a move-only `T` and a guarded
+    // branch that is instantiated but never runs reaches this report.
+    // There these rows keep the run-time Placeholder they always gave;
+    // so does the return object's widening below (the implicit move
+    // constructor read as trusted). Outside a template the gate is
+    // sound: a discarded statement there is still fully checked.
+    const bool templated_unit = lowering_error_defers();
+    // The pick reads an unproven source as the historical lvalue, so
+    // these rows also want the source PROVEN one: by the consumer
+    // (`Lvalue`) or by its written shape (`source_provably_lvalue`).
+    // #1988 — a closure field copied from an entity a `[=]`
+    // capture-default captured is never judged (cpplet over-captures;
+    // an explicit `[m]` is).
+    // The return object, too, reports only in code proven instantiated
+    // as far as `if constexpr` goes.
     const bool report_deleted =
         tr.report_deleted_pick
-        && (kind != ConsumerKind::ReturnValue
-            || copy_move_pick_trusted(cls, const_source));
+        && ((kind != ConsumerKind::ReturnValue && !widened_row)
+            || copy_move_pick_trusted(cls, const_source,
+                                      /*trust_implicit_move=*/!templated_unit))
+        && (!widened_row
+            || (!templated_unit && cx_arm_proven_live()
+                && implicit_copy_capture_depth_ == 0
+                && (cat == InitCategory::Lvalue
+                    || source_provably_lvalue(&src))))
+        && (kind != ConsumerKind::ReturnValue || cx_arm_proven_live());
+    // …and never for a value IMAGE (`ArgShape::AliasImage`: a mixed
+    // conditional, an `LValueToRValue`), which `copy_or_move_into_slot`
+    // always COPIES whatever the source's category was — `take(c ?
+    // static_cast<M&&>(a) : M(4))` moves from the xvalue arm
+    // ([expr.cond]/7), so a deleted copy constructor is no error there.
+    const bool report_deleted_image = report_deleted && !widened_row;
     // #1050 B3 r2 — the peel is the ONE rewrite in this funnel that
     // destroys a signal the copy/move stage reads: it replaces
     // `AddrOf(VarRef a)` typed `T&&` with `VarRef a`, whose `T&` is
@@ -2086,7 +2183,8 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                                                     copy_init,
                                                     const_xvalue_cat);
             if (callable_select::is_deleted_function(pick)) {
-                if (report_deleted) {
+                if (shape == ArgShape::AliasImage ? report_deleted_image
+                                                  : report_deleted) {
                     report_deleted_ctor_pick(
                         into && into->ast_back ? *into->ast_back : src, *pick);
                 }
@@ -2182,7 +2280,7 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
                 raw, target, src,
                 static_cast<int>(ArgShape::AliasImage),
                 /*reg=*/policy == SlotPolicy::FullExpr, tr.what, nullptr, cat,
-                into, report_deleted, copy_init);
+                into, report_deleted_image, copy_init);
             if (!built || built->kind == IrKind::Placeholder) {
                 return OwnedValue(std::move(built), target, nullptr,
                                   OwnDecision::Refused, policy, kind);
@@ -2240,7 +2338,9 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     IrNodePtr built = copy_or_move_into_slot(
         raw, target, src, static_cast<int>(shape),
         /*reg=*/policy == SlotPolicy::FullExpr, tr.what, peeled_ref_t, cat,
-        into, report_deleted, copy_init, const_xvalue_cat);
+        into,
+        shape == ArgShape::AliasImage ? report_deleted_image : report_deleted,
+        copy_init, const_xvalue_cat);
     if (!built || built->kind == IrKind::Placeholder) {
         return OwnedValue(std::move(built), target, nullptr,
                           OwnDecision::Refused, policy, kind);

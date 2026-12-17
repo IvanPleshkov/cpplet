@@ -3,10 +3,11 @@
 // class as trivially copyable before asking whether the copy
 // constructor it would run is deleted. clang rejects the call.
 //
-// The parameter row does not carry the C8 report (`report_deleted_pick`
-// is the declared object's, see `OwnTraits` in lower_byval.cpp), so the
-// answer is the same loud Placeholder a class WITH a destructor already
-// got here — never a silent bitwise duplicate.
+// Since #2972 the parameter row carries the C8 report too, and D's
+// implicit move constructor (`D(D&&)`, never cv-qualified) no longer
+// keeps the pick untrusted: a compile-time "call to deleted constructor"
+// where it used to be a loud run-time Placeholder — never a silent
+// bitwise duplicate.
 
 struct B {
     B() {}

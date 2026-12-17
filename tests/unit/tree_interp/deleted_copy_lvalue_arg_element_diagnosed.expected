@@ -1,0 +1,13 @@
+<unknown>:26:22: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:29:16: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:30:7: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:31:16: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:32:14: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:32:21: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:32:31: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:35:13: error: call to deleted constructor 'U'
+<unknown>:35:21: error: call to deleted constructor 'U'
+<unknown>:36:7: error: call to deleted constructor 'U'
+<unknown>:38:7: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)
+<unknown>:39:17: error: call to deleted constructor 'U'
+<unknown>:40:14: error: call to deleted constructor 'M' (implicitly deleted: a user-declared move constructor deletes the implicit copy constructor)

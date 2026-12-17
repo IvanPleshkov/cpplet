@@ -1,0 +1,130 @@
+// #2972 / #3172 valid twins: the deleted-copy report at a by-value argument
+// and at an aggregate / array element fires only where overload resolution
+// provably selects the deleted copy constructor. A prvalue source (guaranteed
+// elision), an xvalue with a usable move constructor, the implicit move of
+// `return local;` / `return param;`, a constructor template that beats the
+// deleted copy, a discarded `if constexpr` arm whose condition is
+// `sizeof(<class>)` (#1478: still lowered, so it must stay silent), a
+// template never instantiated with such a type, and a structured binding of
+// an array xvalue all run; so do an xvalue of a class whose move constructor
+// is the IMPLICIT one, and an lvalue of a class whose implicit move is
+// deleted (ignored by overload resolution, [class.copy.ctor]/10) but whose
+// copy is usable. The review shapes too: a `return r;` in a discarded
+// `sizeof(<class>)` arm of a class with a user or an implicit move (#1478),
+// a by-value argument / aggregate element in a branch guarded by `requires
+// { T(t); }` / `requires { take(t); }` or picked by `decltype(take(t))`
+// SFINAE that is instantiated but never runs (#2838: cpplet still holds
+// those guards true), and `[=]` lambdas that name a move-only local only in
+// an unevaluated operand — beside a nested `[=]` lambda, a lambda parameter
+// of the same name, a member access `s.m`, in a generic lambda, under
+// `decltype` / `noexcept` (#1988: not odr-used, so not captured). g++ /
+// clang: 42.
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; };
+struct U { int v; U(int x) : v(x) {} U(const U&) = delete; };
+struct P { M m; };
+struct PU { U u; };
+struct C { int v; C(int x) : v(x) {} C(const C&) = delete; template <class T> C(T& t) : v(t.v + 10) {} };
+struct PC { C c; };
+struct B2 { B2() {} B2(const B2&) = delete; B2(B2&&) = default; int v = 1; };
+struct D2 { B2 b; int w; };
+struct PD2 { D2 d; };
+struct NM { int v = 2; NM() {} NM(const NM&) {} NM(NM&&) = delete; };
+struct W2 { NM n; };
+int taked(D2 x) { return x.w; }
+int takew(W2 w) { return w.n.v; }
+D2 mkd() { D2 d; d.w = 3; return d; }
+D2 pard(D2 p) { return p; }
+W2 parw(W2& r) { return r; }
+int take(M m) { return m.v; }
+int takeu(U u) { return u.v; }
+int takec(C c) { return c.v; }
+M mk(int x) { return M(x); }
+M local() { M m(3); return m; }
+M param(M m) { return m; }
+template <class X> int f(X& m) {
+  if constexpr (sizeof(X) == 1) { return take(m); }
+  return 7;
+}
+template <class X> int g(X (&m)[2]) {
+  if constexpr (sizeof(X) == 1) { X b[2] = {m[0], m[1]}; P p{m[0]}; return b[0].v + p.m.v; }
+  else return 8;
+}
+template <class X> int never(X& m) { X b[1] = {m}; return take(m) + b[0].v; }
+template <class X> struct W { X x; int g() { return take(x); } P h() { return P{x}; } int k() { return 3; } };
+struct R0 { int v; explicit R0(int x) : v(x) {} R0(const R0&) = delete; R0(R0&& o) : v(o.v) { o.v = -1; } };
+struct RD { R0 b; int w; };
+template <class T> T rs(T& r) { if constexpr (sizeof(T) > 1000) return r; else return static_cast<T&&>(r); }
+template <class T> int put2(T& t) { if constexpr (requires { T(t); }) return take(t); else return take(static_cast<T&&>(t)); }
+template <class T> int put6(T& t) { if constexpr (requires { take(t); }) return take(t); else return take(static_cast<T&&>(t)); }
+template <class T> auto put7(T& t, int) -> decltype(take(t)) { return take(t); }
+template <class T> int put7(T& t, long) { return take(static_cast<T&&>(t)); }
+struct AW { M m; };
+struct SM { int q = 5; };
+template <class T> int wrap(T& t) {
+  if constexpr (requires { T(t); }) { AW w{t}; return w.m.v; }
+  else { AW w{static_cast<T&&>(t)}; return w.m.v; }
+}
+int main(int argc, char**) {
+  if (take(M(1)) != 1) return 50;
+  if (takeu(U(2)) != 2) return 51;
+  if (take(mk(3)) != 3) return 52;
+  U ua[2] = {U(4), U(5)};
+  if (ua[1].v != 5) return 53;
+  PU pu{U(6)};
+  if (pu.u.v != 6) return 54;
+  M a(7);
+  if (take(static_cast<M&&>(a)) != 7) return 55;
+  M b(8);
+  M arr[1] = {static_cast<M&&>(b)};
+  if (arr[0].v != 8) return 56;
+  M c(9);
+  P p{static_cast<M&&>(c)};
+  if (p.m.v != 9) return 57;
+  if (local().v != 3) return 58;
+  if (param(M(4)).v != 4) return 59;
+  C cc(1);
+  if (takec(cc) != 11) return 60;
+  C ca[1] = {cc};
+  if (ca[0].v != 11) return 61;
+  PC pc{cc};
+  if (pc.c.v != 11) return 62;
+  M d(2);
+  if (f(d) != 7) return 63;
+  M m2[2] = {M(1), M(2)};
+  if (g(m2) != 8) return 64;
+  W<M> w{M(1)};
+  if (w.k() != 3) return 65;
+  auto [x, y] = static_cast<M(&&)[2]>(m2);
+  if (x.v + y.v != 3) return 66;
+  D2 d2; d2.w = 4;
+  if (taked(static_cast<D2&&>(d2)) != 4) return 67;
+  if (pard(mkd()).w != 3) return 68;
+  D2 e2; e2.w = 6;
+  PD2 pd{static_cast<D2&&>(e2)};
+  if (pd.d.w != 6) return 69;
+  D2 da[1] = {mkd()};
+  if (da[0].w != 3) return 70;
+  W2 w2;
+  if (takew(w2) != 2) return 71;
+  if (parw(w2).n.v != 2) return 72;
+  W2 wa[1] = {w2};
+  if (wa[0].n.v != 2) return 73;
+  R0 r0(1);
+  if (rs(r0).v != 1) return 74;
+  RD rd{R0(2), 0};
+  if (rs(rd).b.v != 2) return 75;
+  M q(3);
+  if (argc > 100) return put2(q) + put6(q) + put7(q, 0) + wrap(q);
+  if (argc > 100) {
+    auto l = [=] { return (int)sizeof(q); };
+    auto o3 = [=] { return (int)sizeof(q) + [](int q) { return q; }(3); };
+    auto o4 = [=] { return [=] { return (int)sizeof(q); }(); };
+    auto o4g = [=](auto a) { return (int)sizeof(q) + a; };
+    auto o4t = [=] { decltype(q)* p = nullptr; return noexcept(q.v) && p == nullptr; };
+    SM sq;
+    auto o5 = [=] { return (int)sizeof(q) + sq.q; };
+    return l() + o3() + o4() + o4g(1) + o4t() + o5();
+  }
+  if (q.v != 3) return 76;
+  return 42;
+}

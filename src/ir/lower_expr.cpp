@@ -1730,6 +1730,13 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 ? nullptr : n.children[0].get();
             if (cap_list
                 && cap_list->kind == NodeKind::CaptureList) {
+                // #1988 — a `[=]` capture-default: its by-copy simple
+                // captures are the IMPLICIT ones, and cpplet may capture
+                // an entity that is not odr-used (named only in an
+                // unevaluated operand), so the deleted-copy report stays
+                // off for every one of them (`own_into`).
+                const bool default_copy_captures =
+                    cap_list->punct_id == PunctuatorId::Assign;
                 const std::size_t own_field_count = [&]{
                     std::size_t k = 0;
                     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
@@ -1982,8 +1989,14 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                     out->children.push_back(
                                         refuse_unlowered_capture(nm));
                                 } else {
-                                    out->children.push_back(
-                                        own_capture_value(std::move(vr), nm));
+                                    // #1988 — as the named arm below.
+                                    if (default_copy_captures)
+                                        ++implicit_copy_capture_depth_;
+                                    IrNodePtr capv = own_capture_value(
+                                        std::move(vr), nm);
+                                    if (default_copy_captures)
+                                        --implicit_copy_capture_depth_;
+                                    out->children.push_back(std::move(capv));
                                 }
                             } else {
                                 // #1976 — loud, never a silent
@@ -2342,9 +2355,19 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                             // #1045 — `[x]` of an owning class:
                             // `cap_name` is a NameRef, so the funnel
                             // reads an lvalue and copy-constructs.
-                            out->children.push_back(
-                                own_capture_value(std::move(vr),
-                                                  cap_name));
+                            // #1988 — under a `[=]` capture-default a
+                            // by-copy simple capture is an IMPLICIT one
+                            // ([expr.prim.lambda.capture]/2 forbids
+                            // `[=, x]`), and cpplet may have captured it
+                            // although it is not odr-used: no deleted-
+                            // copy report for any of them.
+                            if (default_copy_captures)
+                                ++implicit_copy_capture_depth_;
+                            IrNodePtr capv = own_capture_value(
+                                std::move(vr), cap_name);
+                            if (default_copy_captures)
+                                --implicit_copy_capture_depth_;
+                            out->children.push_back(std::move(capv));
                             ++filled;
                             continue;
                         }

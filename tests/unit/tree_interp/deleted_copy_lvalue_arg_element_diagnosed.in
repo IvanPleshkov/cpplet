@@ -1,0 +1,43 @@
+// #2972 / #3172: a by-value argument, an array element and an aggregate member
+// are COPY-initialised from their source ([expr.call]/7, [dcl.init.aggr]/4.2),
+// and so is each element of a by-value structured binding of an array
+// ([dcl.struct.bind]/1). From an lvalue (or a const lvalue) that selects the
+// copy constructor; when it is deleted — user `= delete`, or implicitly
+// deleted by a user-declared move constructor — the program is ill-formed
+// ([dcl.fct.def.delete]/2), not a run-time trap. Free function, constructor
+// argument, new-expression argument, member function, call operator,
+// overloaded operator, array element, aggregate member, a const reference
+// source, structured binding, an explicit `[a]` capture, and `return r;` of a
+// reference parameter. g++ / clang: an error at each of the thirteen sites.
+// (Not judged yet, kept on the run-time Placeholder: a used template
+// instance, #2838, and a `[=]` capture-default's copy, #1988.)
+struct M { int v; M(int x) : v(x) {} M(M&&) = default; };
+struct U { int v; U(int x) : v(x) {} U(const U&) = delete; };
+struct P { U u; };
+struct H { M m; int k; };
+struct Q {
+  int v;
+  Q(M m) : v(m.v) {}
+  int mem(M m) { return m.v; }
+  int operator()(M m) { return m.v; }
+  int operator+(M m) { return m.v; }
+};
+int take(M m) { return m.v; }
+M ret(M& r) { return r; }
+int main() {
+  M a(1);
+  int r = take(a);
+  Q q(a);
+  Q* n = new Q(a);
+  r += q.mem(a) + q(a) + (q + a);
+  delete n;
+  U arr[2] = {U(1), U(2)};
+  U b[2] = {arr[0], arr[1]};
+  P p{arr[0]};
+  const M& cr = a;
+  H h{cr, 1};
+  auto [x, y] = arr;
+  auto l1 = [a] { return a.v; };
+  r += l1();
+  return r + b[0].v + p.u.v + h.k + x.v + ret(a).v;
+}

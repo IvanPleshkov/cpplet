@@ -7236,6 +7236,12 @@ private:
     bool cmp_candidates_built_ = false;
     bool cmp_candidates_unknown_ = false;
     int constexpr_if_depth_ = 0;   // > 0 while lowering an `if constexpr`
+    // #1988 — > 0 while a closure's field is copied from an entity its
+    // `[=]` capture-default captured implicitly: cpplet over-captures
+    // (a name used only in an unevaluated operand is captured too), so
+    // the funnel's deleted-copy report stays off for every such field
+    // (`own_into`).
+    int implicit_copy_capture_depth_ = 0;
     // #2906 — > 0 while lowering an `if constexpr` arm of instance code
     // that is PROVEN discarded: the lowered condition folds, with the
     // usual arithmetic conversions, to a constant (`CxIfFolder`,

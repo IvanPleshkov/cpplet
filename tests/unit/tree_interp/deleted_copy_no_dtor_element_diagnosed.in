@@ -1,6 +1,8 @@
 // #1370 — the aggregate ELEMENT slot: `E e{d, 1}` copy-initialises the
 // `D` field from an lvalue whose copy constructor is deleted. Same
 // shortcut, same silent bitwise store before the fix; clang rejects.
+// Since #3172 the element row reports it at compile time ("call to
+// deleted constructor") instead of a run-time Placeholder.
 
 struct B {
     B() {}
