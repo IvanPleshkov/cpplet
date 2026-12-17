@@ -659,6 +659,14 @@ bool class_has_member_get(SymbolTable& st, const Scope* scope,
 // same thing wherever it is copied. Anything else (a partial
 // specialisation, a class / enum / alias `T`, no specialisation) keeps
 // `auto&`.
+//
+// #2679 — a REFERENCE to such a type (`using type = int&;`) is Ti too,
+// and then also from a partial specialisation (`template <size_t I>
+// struct tuple_element<I, R>`) whose `type` names none of its
+// parameters: "reference to Ti" collapses to Ti's own reference kind
+// whichever category `get<i>` has, so the binding is that reference
+// and `decltype(rr)` is `int&`, where `auto&` deduced from `get`'s
+// `int&` made it `int`.
 const Node* tuple_element_builtin_type(SymbolTable& st, const Scope* scope,
                                         std::int64_t index,
                                         const Node& src_type,
@@ -680,8 +688,9 @@ const Node* tuple_element_builtin_type(SymbolTable& st, const Scope* scope,
     NodePtr idx = make_int_lit(index, src);
     std::vector<const Node*> args = {idx.get(), &src_type};
     SpecMatch match = select_specialization(st, *primary, args);
-    if (!match.spec || !match.spec_mapping.empty() || match.ambiguous
-        || !match.spec->ast_node) return nullptr;
+    if (!match.spec || match.ambiguous || !match.spec->ast_node
+        || !match.spec_pack_mapping.empty())
+        return nullptr;
     const Node* body = nullptr;
     for (const auto& c : match.spec->ast_node->children) {
         if (c && c->kind == NodeKind::ClassBody) { body = c.get(); break; }
@@ -693,7 +702,15 @@ const Node* tuple_element_builtin_type(SymbolTable& st, const Scope* scope,
             continue;
         const Node* t = m->children[1].get();
         const Node* core = t;
-        if (core->kind == NodeKind::QualifiedType && !core->children.empty())
+        const bool is_reference = core->kind == NodeKind::ReferenceType
+            && core->children.size() == 1
+            && (core->punct_id == PunctuatorId::Amp
+                || core->punct_id == PunctuatorId::LogicalAnd);
+        if (is_reference) core = core->children[0].get();
+        if (!match.spec_mapping.empty()
+            && (!is_reference || mentions_mapped_name(*t, match.spec_mapping)))
+            return nullptr;
+        if (core && core->kind == NodeKind::QualifiedType && !core->children.empty())
             core = core->children[0].get();
         if (!core || core->kind != NodeKind::BuiltinType
             || core->keyword_id == KeywordId::Auto || core->keyword_id == KeywordId::Void)
@@ -799,6 +816,9 @@ std::vector<NodePtr> build_rewrite(SymbolTable& st,
             // reference binding, the source's own (#2588):
             // [tuple.helper] adds the cv.
             const auto add_cv = [&](KeywordId q_kw) {
+                // A reference Ti takes no cv ([tuple.helper]/6:
+                // `add_const_t` of a reference is the reference).
+                if (elem->kind == NodeKind::ReferenceType) return;
                 for (const Node* w = elem.get();
                      w && w->kind == NodeKind::QualifiedType;
                      w = w->children.empty() ? nullptr

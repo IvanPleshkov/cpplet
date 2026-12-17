@@ -764,12 +764,17 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
     // `decltype((c))` that type's lvalue reference — never the `&&` of
     // `auto&& [c]`, the name being an lvalue. So the category rule below
     // starts from the referenced type for both forms.
+    bool names_binding = false;
     {
         const Node* inner = &e;
         while (inner->kind == NodeKind::ParenExpr && !inner->children.empty()
                && inner->children[0]) inner = inner->children[0].get();
         const Declaration* d =
             inner->kind == NodeKind::NameRef ? inner->resolved_decl : nullptr;
+        names_binding = d && d->ast_node
+            && (d->ast_node->kind == NodeKind::StructuredBindingDecl
+                || (d->ast_node->kind == NodeKind::VarDecl
+                    && d->ast_node->is_tuple_like_binding));
         // The per-binding type of a binding declared `auto&` / `auto&&`
         // is the referenced type wrapped in exactly one reference
         // (scope_builder.h `structured_binding_declares_reference`):
@@ -784,6 +789,16 @@ NodePtr apply_decltype_category(NodePtr inferred, const Node& e,
         }
     }
     if (decltype_names_an_entity(e)) return inferred;
+    // #2679 — `decltype((b))` of a binding whose referenced type is
+    // itself a reference (`Ti` = `int&&` from `std::tuple<int&&, int>`,
+    // a member `int&& r`): the name is an lvalue of the REFERRED type
+    // ([dcl.struct.bind]/4-5, [expr.type]/1 drops the reference), so
+    // the answer is `int&`, never the `int&&` the referenced type spells.
+    if (names_binding) {
+        while (inferred->kind == NodeKind::ReferenceType
+               && inferred->children.size() == 1 && inferred->children[0])
+            hoist_child(inferred, 0);
+    }
     inferred = qualify_member_expression_type(std::move(inferred), e, ctx);
     if (inferred->kind == NodeKind::ReferenceType) return inferred;
     PunctuatorId spelling;

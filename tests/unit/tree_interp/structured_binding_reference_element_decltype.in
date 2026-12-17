@@ -1,0 +1,70 @@
+// #2679 — two element types a structured binding must keep:
+// (1) a binding whose referenced type is itself a reference
+//     (`std::tuple<int&&, int>`'s Ti, a member `int&& m`) names an
+//     lvalue of the referred type, so `decltype((b))` is `int&`
+//     ([dcl.struct.bind]/4-5, [expr.type]/1) while `decltype(b)` stays
+//     the referenced type;
+// (2) a user `std::tuple_element<I, R>::type` that is a REFERENCE, also
+//     from a partial specialisation, is Ti: `decltype(rr)` is `int&`.
+// 42 = all checks passed.
+#include <tuple>
+#include <type_traits>
+
+struct R {
+    int v = 1, w = 2;
+    template <std::size_t I> int& get() { if constexpr (I == 0) return v; else return w; }
+};
+struct Q {
+    long v = 3;
+    template <std::size_t I> long&& get() { return static_cast<long&&>(v); }
+};
+namespace std {
+template <> struct tuple_size<R> : integral_constant<size_t, 2> {};
+template <size_t I> struct tuple_element<I, R> { using type = int&; };
+template <> struct tuple_size<Q> : integral_constant<size_t, 1> {};
+template <> struct tuple_element<0, Q> { using type = long&&; };
+}
+struct M { int& r; int&& rr; const int& cr; };
+
+int main() {
+    int x = 5;
+    std::tuple<int&&, int> tz{std::move(x), 1};
+    auto& [z, w] = tz;
+    if (!std::is_same_v<decltype(z), int&&>) return 50;
+    if (!std::is_same_v<decltype((z)), int&>) return 51;
+    if (!std::is_same_v<decltype((w)), int&>) return 52;
+    const auto& [cz, cw] = tz;
+    if (!std::is_same_v<decltype((cz)), int&>) return 53;   // a reference Ti takes no const
+    if (!std::is_same_v<decltype((cw)), const int&>) return 54;
+
+    R r;
+    auto [rr, ss] = r;
+    if (!std::is_same_v<decltype(rr), int&>) return 55;
+    if (!std::is_same_v<decltype((rr)), int&>) return 56;
+    auto& [a, b] = r;
+    a = 40;
+    if (r.v + b != 42) return 57;
+    if (!std::is_same_v<decltype(ss), int&>) return 58;
+
+    Q q;
+    auto&& [qv] = q;
+    if (!std::is_same_v<decltype(qv), long&&>) return 59;
+    if (!std::is_same_v<decltype((qv)), long&>) return 60;
+    if (qv != 3) return 61;
+
+    int i = 7, j = 8, k = 9;
+    M m{i, std::move(j), k};
+    auto& [mr, mrr, mcr] = m;
+    if (!std::is_same_v<decltype(mrr), int&&>) return 62;
+    if (!std::is_same_v<decltype((mrr)), int&>) return 63;
+    if (!std::is_same_v<decltype((mr)), int&>) return 64;
+    if (!std::is_same_v<decltype((mcr)), const int&>) return 65;
+    if (mr + mrr + mcr != 24) return 66;
+
+    std::pair<int, long> p{1, 2};
+    auto& [p1, p2] = p;                                      // controls
+    const auto [c1, c2] = p;
+    if (!std::is_same_v<decltype((p1)), int&>) return 67;
+    if (!std::is_same_v<decltype((c2)), const long&>) return 68;
+    return 42;
+}
