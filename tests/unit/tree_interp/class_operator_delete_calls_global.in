@@ -1,0 +1,34 @@
+// #2469 — inside a member of a class that declares its own usual
+// `operator delete(void*, size_t)`, `::operator delete(p)` names the
+// GLOBAL deallocation function (implicitly declared here: no <new>), and
+// `::g(v)` the global `g` — not the same-named member. The call's argument
+// count is checked against the global function, so neither call is
+// rejected as "too few arguments … expected 2".
+// [expr.prim.id.qual]/2, [basic.lookup.qual]/1, [basic.stc.dynamic.general]/2.
+typedef decltype(sizeof 0) size_t;
+int class_deletes = 0;
+int g(int x) { return x + 1; }
+struct S {
+    int v = 3;
+    static int g(int a, int b) { return a + b + 100; }
+    int bump() const { return ::g(v); }
+    static void operator delete(void* p, size_t n) {
+        ++class_deletes;
+        if (n != sizeof(S)) class_deletes += 100;
+        ::operator delete(p);
+    }
+};
+struct T {
+    int w = 5;
+    static void operator delete(void* p, size_t) { ::operator delete(p); }
+};
+int main() {
+    S* s = new S;
+    if (s->bump() != 4) return 50;
+    delete s;
+    if (class_deletes != 1) return 51;
+    T* t = new T;
+    if (t->w != 5) return 52;
+    delete t;
+    return 42;
+}

@@ -678,6 +678,12 @@ struct Checker {
         req.path.push_back(callee->text);
         req.from_scope = scope_in(n, outer);
         req.kind = LookupKind::Ordinary;
+        // #2469 — `::operator delete(p)` (or any `::f(…)`) inside a member
+        // of a class that declares its own `operator delete(void*, size_t)`
+        // names the GLOBAL function: without the qualifier the lookup
+        // started in the class scope and counted the call's arguments
+        // against the member ("too few arguments … expected 2").
+        apply_global_qualifier(st, *callee, req);
         LookupResult res = lookup_declared_before(st, req, callee->tu_order);   // #2612
         if (!res.found_any() || res.is_ambiguous) return;
         // Exactly one ordinary function: an overload set, a mixed result
