@@ -2247,6 +2247,59 @@ NodePtr operand_or_declared_type(const Node& e, SymbolTable& st) {
     return nullptr;
 }
 
+// #2624 — the number of scalar copies spelling an array type `t`
+// element-wise takes (`int[2][3]` → 6), or 0 when it cannot be spelled:
+// a bound that is no literal, or an innermost element that is not
+// provably a non-array — a scalar, a pointer, or a name pinned to a class
+// or an enumeration (an alias might name an array, which an initializer
+// list cannot copy).
+std::int64_t array_copy_leaves(const Node* t) {
+    if (!t || t->kind != NodeKind::ArrayType || t->children.size() != 2 || !t->children[0]
+        || !t->children[1] || t->children[1]->kind != NodeKind::IntegerLit
+        || t->children[1]->int_value <= 0 || t->children[1]->int_value > 64)
+        return 0;
+    const std::int64_t n = t->children[1]->int_value;
+    const Node* el = t->children[0].get();
+    while (el && el->kind == NodeKind::QualifiedType && !el->children.empty())
+        el = el->children[0].get();
+    if (!el) return 0;
+    if (el->kind == NodeKind::ArrayType) {
+        const std::int64_t inner = array_copy_leaves(el);
+        return inner > 0 && inner <= 64 ? n * inner : 0;
+    }
+    const Declaration* ed = el->resolved_decl;
+    if (!ed && el->kind == NodeKind::QualifiedName && !el->children.empty()
+        && el->children.back())
+        ed = el->children.back()->resolved_decl;
+    const bool plain =
+        (el->kind == NodeKind::BuiltinType && el->keyword_id != KeywordId::Auto)
+        || el->kind == NodeKind::PointerType
+        || ((el->kind == NodeKind::NameRef || el->kind == NodeKind::QualifiedName)
+            && ed && ed->kind == DeclKind::Type && ed->ast_node
+            && (ed->ast_node->kind == NodeKind::ClassDecl
+                || ed->ast_node->kind == NodeKind::EnumDecl));
+    return plain ? n : 0;
+}
+
+// `{src[0], …, src[N-1]}` for an array type `t` that `array_copy_leaves`
+// accepts — nested for an array element (`{{m[0][0], m[0][1]}, …}`).
+NodePtr array_copy_list(const Node& t, const Node& src, const Node& loc) {
+    auto list = make_node(NodeKind::InitList, loc);
+    const Node* el = t.children[0].get();
+    while (el->kind == NodeKind::QualifiedType && !el->children.empty())
+        el = el->children[0].get();
+    for (std::int64_t i = 0; i < t.children[1]->int_value; ++i) {
+        auto sub = make_node(NodeKind::SubscriptExpr, loc);
+        sub->children.push_back(deep_copy(src));
+        sub->children.push_back(make_state_value(static_cast<int>(i), loc));
+        if (el->kind == NodeKind::ArrayType)
+            list->children.push_back(array_copy_list(*el, *sub, loc));
+        else
+            list->children.push_back(std::move(sub));
+    }
+    return list;
+}
+
 // #2624 — a structured binding whose hidden variable `e` is an OBJECT
 // (`auto [a, b] = init;`, [dcl.struct.bind]/1: `e` is declared as if by
 // `auto e = init;`) becomes, before flattening,
@@ -2255,9 +2308,9 @@ NodePtr operand_or_declared_type(const Node& e, SymbolTable& st) {
 // ordinary local — spilled into the frame, its lifetime ended where the
 // declaration's scope ends, destroyed by `destroy()` / an exception — and
 // the declaration left behind is the reference form, whose names
-// `spill_locals` gives frame members. Only a CLASS `e` declared with
-// `=` is split (an array's copy is element-wise, not a declaration the
-// source can spell); anything else is left as it was.
+// `spill_locals` gives frame members. A CLASS `e` is split, and an
+// ARRAY `e` initialised from a name (its copy spelled element-wise,
+// below); anything else is left as it was.
 NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
                                  int& counter) {
     if (sbd.kind != NodeKind::StructuredBindingDecl || sbd.children.size() < 3
@@ -2294,13 +2347,32 @@ NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
         NodePtr inner = std::move(t->children[0]);
         t = std::move(inner);
     }
-    if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
-               && t->kind != NodeKind::QualifiedName))
+    // An ARRAY `e` ([dcl.struct.bind]/1: "each element is copy-initialized
+    // ... from the corresponding element of the assignment-expression")
+    // is split only when the initializer is a NAME, so that spelling the
+    // copy element-wise — `T __sb_K[N] = {init[0], …, init[N-1]};`, nested
+    // for an array of arrays — evaluates nothing twice, and only when
+    // `array_copy_leaves` can spell it.
+    bool array_e = false;
+    if (t && t->kind == NodeKind::ArrayType) {
+        const std::int64_t leaves = array_copy_leaves(t.get());
+        if (init.kind != NodeKind::NameRef || !init.resolved_decl || leaves <= 0
+            || leaves > 64)
+            return nullptr;
+        array_e = true;
+    }
+    else if (!t || (t->kind != NodeKind::NameRef && t->kind != NodeKind::TemplateId
+                    && t->kind != NodeKind::QualifiedName))
         return nullptr;
     const std::vector<Declaration*> names = binding_decls(func_scope, sbd);
     if (names.empty() || !names[0]->owning_scope) return nullptr;
-    // E: `t` under the declaration's own cv.
+    // E: `t` under the declaration's own cv (an array's on its element).
     NodePtr e_type = std::move(t);
+    NodePtr array_init = array_e ? array_copy_list(*e_type, init, init) : nullptr;
+    // (an array's on its innermost element)
+    NodePtr* cv_slot = &e_type;
+    while (array_e && (*cv_slot)->kind == NodeKind::ArrayType)
+        cv_slot = &(*cv_slot)->children[0];
     std::vector<KeywordId> cv;
     for (const Node* q = sbd.children[0].get();
          q && q->kind == NodeKind::QualifiedType && !q->children.empty();
@@ -2309,9 +2381,10 @@ NodePtr split_structured_binding(SymbolTable& st, Node& sbd, Scope* func_scope,
     for (auto it = cv.rbegin(); it != cv.rend(); ++it) {
         auto q = make_node(NodeKind::QualifiedType, sbd);
         q->keyword_id = *it;
-        q->children.push_back(std::move(e_type));
-        e_type = std::move(q);
+        q->children.push_back(std::move(*cv_slot));
+        *cv_slot = std::move(q);
     }
+    if (array_e) sbd.children[2] = std::move(array_init);
     std::string_view name = st.intern("__sb_" + std::to_string(counter++));
     NodePtr vd = make_var_decl(std::move(e_type), name, std::move(sbd.children[2]), sbd);
     Declaration* e_decl = st.make_declaration(name, DeclKind::Variable,

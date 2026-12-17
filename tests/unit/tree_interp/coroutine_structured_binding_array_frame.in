@@ -1,0 +1,98 @@
+// #2624 — a structured binding over an ARRAY in a coroutine body copies
+// the array into the frame ([dcl.struct.bind]/1: `e` is a copy whose
+// elements are copy-initialised from the source's), so the bindings name
+// the copy across suspend points: a later write to the source does not
+// show, a `const auto` copy reads the source as it is now, an array of a
+// class runs one copy constructor per element and its destructors where
+// the scope ends — also from `destroy()` at a suspend point — and the
+// reference form over a reference parameter sees the caller's writes. An
+// array of arrays is copied element by element of its elements.
+#include <coroutine>
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+    ~Gen() { if (h) h.destroy(); }
+};
+int ctors = 0, dtors = 0;
+struct C {
+    int v;
+    C(int x) : v(x) { ++ctors; }
+    C(const C& o) : v(o.v) { ++ctors; }
+    ~C() { ++dtors; }
+};
+Gen g(int x) {
+    int arr[2] = {x, x + 1};
+    auto [a, b] = arr;
+    arr[0] = 100;
+    co_yield a;
+    const auto [c, d] = arr;
+    co_yield c + d;
+    {
+        C cs[2] = {C(3), C(4)};
+        auto [p, q] = cs;
+        co_yield ctors;
+        co_yield p.v * 10 + q.v;
+    }
+    co_yield dtors;
+}
+Gen h(int (&r)[3]) {
+    auto& [x, y, z] = r;
+    co_yield x;
+    r[1] = 9;
+    co_yield y;
+    auto [u, v, w] = r;
+    r[2] = 0;
+    co_yield w;
+}
+Gen two_d() {
+    int m[2][2] = {{1, 2}, {3, 4}};
+    auto [r0, r1] = m;
+    m[1][0] = 0;
+    co_yield 0;
+    co_yield r1[0] * 10 + r0[1];
+    const auto [c0, c1] = m;
+    co_yield 1;
+    co_yield c1[0] * 10 + c0[0];
+}
+Gen k() {
+    C cs[2] = {C(7), C(8)};
+    auto [p, q] = cs;
+    co_yield p.v;
+    co_yield q.v;
+}
+int main() {
+    Gen q = g(5);
+    if (q.next() != 5) return 50;
+    if (q.next() != 106) return 51;
+    if (q.next() != 4) return 52;
+    if (q.next() != 34) return 53;
+    if (q.next() != 4) return 54;
+    if (q.next() != -1) return 55;
+    int arr[3] = {1, 2, 3};
+    Gen m = h(arr);
+    if (m.next() != 1) return 56;
+    if (m.next() != 9) return 57;
+    if (m.next() != 3) return 58;
+    ctors = dtors = 0;
+    {
+        Gen n = k();
+        if (n.next() != 7) return 59;
+        if (ctors != 4 || dtors != 0) return 60;
+    }
+    if (dtors != 4) return 61;
+    Gen t = two_d();
+    if (t.next() != 0) return 62;
+    if (t.next() != 32) return 63;
+    if (t.next() != 1) return 64;
+    if (t.next() != 1) return 65;
+    return 42;
+}
