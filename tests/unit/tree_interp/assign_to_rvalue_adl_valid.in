@@ -1,0 +1,51 @@
+// #1896 review: a call whose ordinary lookup finds only a prvalue-returning
+// function is NOT an rvalue when argument-dependent lookup adds an overload
+// returning `T&` ([basic.lookup.argdep]/3, [over.match.best]). Each write
+// below is valid; g++ and clang run it to 42.
+
+// A class argument: ADL finds ns1::f(S) in the class's namespace.
+namespace ns1 { struct S {}; int g = 0; int& f(S) { return g; } }
+int f(int) { return 0; }
+
+// A hidden friend, found only by ADL, beside a global prvalue overload.
+int at(int, int) { return 0; }
+struct V { int v[2] = {0, 0}; friend int& at(V& s, int i) { return s.v[i]; } };
+
+// An enum argument: ADL looks in the enum's namespace.
+namespace ns2 { enum E { A }; int g = 0; int& slot(E) { return g; } }
+int slot(long) { return 0; }
+
+// The member form `g(s).m`: ADL picks the overload returning `P&`.
+namespace ns3 { struct P { int m = 0; }; struct S {}; P gp; P& h(S) { return gp; } }
+ns3::P h(int) { return {}; }
+
+// A dependent call in a function template: ADL runs at instantiation.
+int k(int) { return 0; }
+template <class T> int set(T& t) { k(t) = 42; return 0; }
+namespace ns4 { struct S { int v = 0; }; int& k(S& s) { return s.v; } }
+
+int main() {
+    ns1::S s1;
+    f(s1) = 40;
+    ++f(s1);
+    f(s1) += 1;
+    if (ns1::g != 42) return 50;
+
+    V v;
+    at(v, 1) = 40;
+    at(v, 1) += 2;
+    if (v.v[1] != 42) return 51;
+
+    slot(ns2::A) = 42;
+    if (ns2::g != 42) return 52;
+
+    ns3::S s3;
+    h(s3).m = 40;
+    h(s3).m += 2;
+    if (ns3::gp.m != 42) return 53;
+
+    ns4::S s4;
+    set(s4);
+    if (s4.v != 42) return 54;
+    return 42;
+}

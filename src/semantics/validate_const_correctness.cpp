@@ -11,6 +11,7 @@
 #include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+#include "semantics/validate_pointer_init.h"
 #include "semantics/value_category.h"
 
 #include <cstddef>
@@ -628,12 +629,20 @@ struct Checker {
     // name that ordinary lookup pins to ONE non-template function (no
     // overload set whose pick could return a reference); a class
     // operand, a member call, a functional cast and an unknown type are
-    // not judged. Null otherwise.
+    // not judged. Ordinary lookup is the whole candidate set only when
+    // argument-dependent lookup adds nothing ([basic.lookup.argdep]/3):
+    // every argument must be provably free of associated namespaces and
+    // classes (a class or enum argument, or a pointer or reference to
+    // one, may bring in an overload returning `T&` — a hidden friend, a
+    // function of the enum's namespace), and the call must not sit in a
+    // template, where a dependent call's ADL runs at instantiation.
+    // Null otherwise.
     const Node* rvalue_builtin_mutation_target(const Node& op, Scope* s) const {
         if (op.is_init_assign
             || (op.resolved_decl && op.resolved_decl->kind == DeclKind::Function)) {
             return nullptr;
         }
+        if (scope_inside_template(s)) return nullptr;
         const Node* target = ast_helpers::peel_parens(child_at(op, 0));
         if (!target) return nullptr;
         const InstanceRegistry* registry = st.instance_registry();
@@ -651,6 +660,13 @@ struct Checker {
         if (!call || call->kind != NodeKind::CallExpr) return nullptr;
         const Node* callee = child_at(*call, 0);
         if (!callee || callee->kind != NodeKind::NameRef || callee->text.empty()) return nullptr;
+        const Node* args = child_at(*call, 1);
+        if (args) {
+            if (args->kind != NodeKind::ArgList) return nullptr;
+            for (const auto& a : args->children) {
+                if (!a || !argument_cannot_add_adl(st, *a, s)) return nullptr;
+            }
+        }
         const Declaration* fn = sole(callee->text, s, callee->tu_order);
         if (!fn || fn->kind != DeclKind::Function || fn->is_template || !fn->ast_node
             || (fn->ast_node->kind != NodeKind::FuncDef

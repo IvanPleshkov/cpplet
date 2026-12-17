@@ -1,6 +1,7 @@
 #pragma once
 
 struct Node;
+struct Scope;
 class SymbolTable;
 class Diagnostics;
 
@@ -45,3 +46,12 @@ class Diagnostics;
 // is judged. Coverage is partial, but a diagnostic implies a genuinely
 // ill-formed program.
 void validate_pointer_init(SymbolTable& st, Diagnostics& diag, Node& root);
+
+// The argument `n` of a call written at `s` provably adds no associated
+// namespace or class to argument-dependent lookup ([basic.lookup.argdep]/3):
+// a literal without a ud-suffix, or a pinned operand (an identifier, its
+// address, a string literal) whose spelled type is a builtin or a pointer
+// to one. A class, an enum, an alias, a template-id or anything unknown
+// is false — so a caller that judges a call from ordinary lookup alone
+// must defer unless every argument passes. Shared by #2327 and #1896.
+bool argument_cannot_add_adl(SymbolTable& st, const Node& n, Scope* s);

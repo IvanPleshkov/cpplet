@@ -260,6 +260,71 @@ std::string spell_cv_text(const PtrSpell& s) {
     return cv + spell_text(s);
 }
 
+// The declared type of a bare identifier, spelled from the scope the
+// identifier was DECLARED in (a different `C` may be visible at the
+// use site).
+bool spell_var(SymbolTable& st, const Node& name, Scope* s, PtrSpell& out) {
+    if (name.kind != NodeKind::NameRef || name.text.empty()) return false;
+    const Declaration* var =
+        sole(st, std::vector<std::string>{std::string(name.text)}, s,
+             name.tu_order);
+    if (!var || var->kind != DeclKind::Variable) return false;
+    if (var->is_dependent) return false;
+    const Node* decl = var->ast_node;
+    if (!decl) return false;
+    if (decl->kind != NodeKind::VarDecl
+        && decl->kind != NodeKind::ParamDecl) {
+        return false;
+    }
+    Scope* type_scope = var->owning_scope ? var->owning_scope : s;
+    return spell_type(st, child_at(*decl, 0), type_scope, out);
+}
+
+// A pinned-down operand: an identifier, its address, or an ordinary
+// string literal after array-to-pointer conversion (#2327).
+// `this_cls` — the class `this` points to where `this` may be read
+// (#2498), with `this_cv` its cv; null where it may not.
+bool spell_pinned_operand(SymbolTable& st, const Node& e, Scope* s,
+                          PtrSpell& out, const Declaration* this_cls = nullptr,
+                          unsigned this_cv = 0) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
+        && e.children[0]) {
+        return spell_pinned_operand(st, *e.children[0], s, out, this_cls,
+                                    this_cv);
+    }
+    if (e.kind == NodeKind::StringLit && e.ud_suffix.empty()) {
+        NodePtr element = semantics::int_kind_type_node(
+            semantics::character_literal_kind_of(e), e);
+        out.depth = 1;
+        out.kw = element->keyword_id;
+        out.mods = element->type_modifiers;
+        return true;
+    }
+    if (e.kind == NodeKind::NameRef) return spell_var(st, e, s, out);
+    if (this_cls && e.kind == NodeKind::ThisExpr && e.children.empty()) {
+        out.depth = 1;
+        out.cls = this_cls;
+        out.base_cv = this_cv;
+        return true;
+    }
+    if (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp
+        && e.children.size() == 1 && e.children[0]) {
+        if (!spell_var(st, *e.children[0], s, out)) return false;
+        // `&obj` on a class that overloads `operator&` is a user
+        // call, not an address-of — its result type is unknown here.
+        // `__builtin_addressof`'s fold (#2714) never is.
+        if (out.depth == 0 && out.cls && out.cls->introduced_scope
+            && !e.is_builtin_addressof) {
+            const auto* ovl =
+                out.cls->introduced_scope->find_direct("operator&");
+            if (ovl && !ovl->empty()) return false;
+        }
+        ++out.depth;
+        return true;
+    }
+    return false;
+}
+
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
@@ -269,67 +334,13 @@ struct Checker {
     mutable const Declaration* this_cls_ = nullptr;
     mutable unsigned this_cv_ = 0;
 
-    // The declared type of a bare identifier, spelled from the scope the
-    // identifier was DECLARED in (a different `C` may be visible at the
-    // use site).
-    bool spell_var(const Node& name, Scope* s, PtrSpell& out) const {
-        if (name.kind != NodeKind::NameRef || name.text.empty()) return false;
-        const Declaration* var =
-            sole(st, std::vector<std::string>{std::string(name.text)}, s,
-                 name.tu_order);
-        if (!var || var->kind != DeclKind::Variable) return false;
-        if (var->is_dependent) return false;
-        const Node* decl = var->ast_node;
-        if (!decl) return false;
-        if (decl->kind != NodeKind::VarDecl
-            && decl->kind != NodeKind::ParamDecl) {
-            return false;
-        }
-        Scope* type_scope = var->owning_scope ? var->owning_scope : s;
-        return spell_type(st, child_at(*decl, 0), type_scope, out);
-    }
-
-    // A pinned-down operand: an identifier, its address, or an ordinary
-    // string literal after array-to-pointer conversion (#2327).
     // `allow_this` — `this` (#2498) is read for an initialization and an
     // assignment only: a call's candidate set may grow by ADL through the
     // class `this` points to.
     bool spell_operand(const Node& e, Scope* s, PtrSpell& out,
                        bool allow_this = false) const {
-        if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
-            && e.children[0]) return spell_operand(*e.children[0], s, out, allow_this);
-        if (e.kind == NodeKind::StringLit && e.ud_suffix.empty()) {
-            NodePtr element = semantics::int_kind_type_node(
-                semantics::character_literal_kind_of(e), e);
-            out.depth = 1;
-            out.kw = element->keyword_id;
-            out.mods = element->type_modifiers;
-            return true;
-        }
-        if (e.kind == NodeKind::NameRef) return spell_var(e, s, out);
-        if (allow_this && e.kind == NodeKind::ThisExpr && e.children.empty()
-            && this_cls_) {
-            out.depth = 1;
-            out.cls = this_cls_;
-            out.base_cv = this_cv_;
-            return true;
-        }
-        if (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp
-            && e.children.size() == 1 && e.children[0]) {
-            if (!spell_var(*e.children[0], s, out)) return false;
-            // `&obj` on a class that overloads `operator&` is a user
-            // call, not an address-of — its result type is unknown here.
-            // `__builtin_addressof`'s fold (#2714) never is.
-            if (out.depth == 0 && out.cls && out.cls->introduced_scope
-                && !e.is_builtin_addressof) {
-                const auto* ovl =
-                    out.cls->introduced_scope->find_direct("operator&");
-                if (ovl && !ovl->empty()) return false;
-            }
-            ++out.depth;
-            return true;
-        }
-        return false;
+        return spell_pinned_operand(st, e, s, out,
+                                    allow_this ? this_cls_ : nullptr, this_cv_);
     }
 
     // `target_type` is written in `type_scope` (the same scope as the
@@ -409,19 +420,6 @@ struct Checker {
         report(want, got, *rhs, /*qualification=*/true);
     }
 
-    bool argument_cannot_add_adl(const Node& n, Scope* s) const {
-        const Node* e = &n;
-        while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
-               && e->children[0]) e = e->children[0].get();
-        if (!e->ud_suffix.empty()) return false;
-        if (e->kind == NodeKind::IntegerLit || e->kind == NodeKind::FloatLit
-            || e->kind == NodeKind::CharLit || e->kind == NodeKind::BoolLit
-            || e->kind == NodeKind::NullPtrLit) return true;
-        PtrSpell type;
-        return spell_operand(*e, s, type) && !type.cls
-            && type.kw != KeywordId::Invalid;
-    }
-
     // `f(a, b)` where `f` is a bare identifier that ordinary lookup pins
     // to exactly one non-template free/member function whose parameter
     // list is a plain, defaulted-argument-free, non-variadic match for
@@ -444,7 +442,7 @@ struct Checker {
         }
         if (extended_operand) {
             for (const auto& a : args->children) {
-                if (!a || !argument_cannot_add_adl(*a, s)) return;
+                if (!a || !argument_cannot_add_adl(st, *a, s)) return;
             }
         }
         const Declaration* fn =
@@ -530,6 +528,19 @@ struct Checker {
 };
 
 }  // namespace
+
+bool argument_cannot_add_adl(SymbolTable& st, const Node& n, Scope* s) {
+    const Node* e = &n;
+    while (e->kind == NodeKind::ParenExpr && e->children.size() == 1
+           && e->children[0]) e = e->children[0].get();
+    if (!e->ud_suffix.empty()) return false;
+    if (e->kind == NodeKind::IntegerLit || e->kind == NodeKind::FloatLit
+        || e->kind == NodeKind::CharLit || e->kind == NodeKind::BoolLit
+        || e->kind == NodeKind::NullPtrLit) return true;
+    PtrSpell type;
+    return spell_pinned_operand(st, *e, s, type) && !type.cls
+        && type.kw != KeywordId::Invalid;
+}
 
 void validate_pointer_init(SymbolTable& st, Diagnostics& diag, Node& root) {
     Checker ck{st, diag};
