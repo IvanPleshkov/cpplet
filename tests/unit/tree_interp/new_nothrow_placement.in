@@ -1,0 +1,73 @@
+// #2471 — `new (std::nothrow) T(args)`: the new-placement is the extra
+// argument of the allocation function call ([expr.new]/16-19), so it
+// selects `operator new(std::size_t, const std::nothrow_t&)` — the
+// implicit one (which allocates as the usual one does; it returns null only
+// on failure), a class's own (looked up in the class scope first,
+// [expr.new]/12) or the program's replacement — and is never read as the
+// address of a placement new. A non-throwing allocation function that
+// returns null makes the new-expression null with nothing initialised
+// ([expr.new]/20).
+#include <cstddef>
+#include <new>
+
+struct alignas(16) Arena { unsigned char b[1024]; };   // (#2386: not `alignas`
+Arena arena;                                            // on the variable)
+std::size_t used = 0;
+int class_calls = 0, global_calls = 0, ctor_calls = 0;
+
+struct Y { int v = 7; };
+struct S { int a, b; S(int x, int y) : a(x), b(y) { ++ctor_calls; } };
+struct D { int x = 3; ~D() { x = 0; } };
+struct Own {   // its own nothrow form
+    int v = 5;
+    static void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
+        ++class_calls;
+        if (class_calls > 1) return nullptr;   // the second one "fails"
+        void* p = arena.b + used;
+        used += (n + 15) & ~std::size_t(15);
+        return p;
+    }
+    static void operator delete(void*) {}
+};
+struct Rep { int r = 11; };
+
+int main() {
+    Y* y = new (std::nothrow) Y;
+    if (!y || y->v != 7 || global_calls != 1) return 50;
+    delete y;
+    int* i = new (std::nothrow) int(7);
+    if (!i || *i != 7 || global_calls != 2) return 51;
+    delete i;
+    int* a = new (std::nothrow) int[3]{1, 2, 3};
+    if (!a || a[2] != 3 || global_calls != 2) return 52;   // the array form: not replaced
+    delete[] a;
+    S* s = new (std::nothrow) S(1, 2);
+    if (!s || s->a != 1 || s->b != 2 || ctor_calls != 1 || global_calls != 3) return 53;
+    delete s;
+    D* d = new (std::nothrow) D[2];
+    if (!d || d[1].x != 3) return 54;
+    delete[] d;
+    const std::nothrow_t& nt = std::nothrow;
+    double* q = new (nt) double(2.5);
+    if (!q || *q != 2.5 || global_calls != 4) return 55;
+    delete q;
+    Own* o = new (std::nothrow) Own;
+    if (!o || class_calls != 1 || o->v != 5 || global_calls != 4) return 56;
+    delete o;
+    Own* o2 = new (std::nothrow) Own;   // null: no initialization
+    if (o2 || class_calls != 2) return 57;
+    Rep* r = new (std::nothrow) Rep;
+    if (!r || global_calls != 5 || r->r != 11) return 58;
+    int* z = new (std::nothrow) int();
+    if (!z || *z != 0 || global_calls != 6) return 59;
+    delete r;
+    delete z;
+    return 42;
+}
+
+// The program's replacement of the global nothrow form (defined below its
+// uses), forwarding to the usual one.
+void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
+    ++global_calls;
+    return ::operator new(n);
+}

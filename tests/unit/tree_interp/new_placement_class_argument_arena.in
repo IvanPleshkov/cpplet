@@ -1,0 +1,26 @@
+// #2471 — the arena idiom: a new-placement whose argument is a class object
+// selects the program's `operator new(std::size_t, Arena&)` ([expr.new]/19),
+// which hands out the arena's storage — for a class and for a scalar —
+// instead of the argument being read as a placement address.
+#include <cstddef>
+#include <new>
+struct Arena {
+    alignas(16) unsigned char buf[256];
+    std::size_t used = 0;
+    int allocs = 0;
+    void* get(std::size_t n) { ++allocs; void* p = buf + used; used += (n + 15) & ~std::size_t(15); return p; }
+};
+void* operator new(std::size_t n, Arena& a) { return a.get(n); }
+void operator delete(void*, Arena&) noexcept {}
+struct S { int a, b; S(int x, int y) : a(x), b(y) {} };
+int main() {
+    Arena ar;
+    S* s = new (ar) S(1, 2);
+    if (ar.allocs != 1 || s->a + s->b != 3) return 50;
+    int* i = new (ar) int(9);
+    if (ar.allocs != 2 || *i != 9) return 51;
+    s->~S();
+    void* raw = ar.buf;
+    if (static_cast<void*>(s) != raw) return 52;
+    return 42;
+}

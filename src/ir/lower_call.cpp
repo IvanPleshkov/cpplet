@@ -250,7 +250,8 @@ const Function* Lowerer::new_init_dealloc_fn(const Class* cls, bool* sized,
 // The array form (`new T[n]`, which needs `operator new[]`) and the
 // placement form itself (`::new (p) T`, which allocates nothing) never
 // reach here. #689.
-IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
+IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n,
+                                            const Function* forced, IrNodePtr extra_arg) {
     if (!out || out->kind != IrKind::New) return out;
     const std::int64_t mode = out->int_value;
     TypePtr ptr_t = out->type;
@@ -272,9 +273,12 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     const bool extended_align =
         static_cast<std::uint64_t>(type_align) > module_->target.info.default_new_align;
     bool opnew_aligned = false;
-    Function* opnew = nullptr;
+    Function* opnew = const_cast<Function*>(forced);
     std::vector<const Function*> class_decls;
-    if (is_class) {
+    if (forced) {
+        // #2471 — selected by the new-placement's argument (no alignment
+        // argument: the forms with one are not considered here).
+    } else if (is_class) {
         opnew = const_cast<Function*>(ir::find_usual_class_alloc_fn(
             pointee->class_def, "operator new", extended_align, &opnew_aligned));
         if (!opnew) opnew = find_class_alloc_fn(pointee->class_def, "operator new");
@@ -285,7 +289,7 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     // program's REPLACEMENT is the allocation function ([replacement.
     // functions]); one the program does not replace is the executor's own
     // allocation, which the unrewritten New performs.
-    if (!opnew && class_decls.empty()) {
+    if (!opnew && !forced && class_decls.empty()) {
         opnew = const_cast<Function*>(
             ir::find_replaced_global_alloc_fns(*module_).select_alloc(false, extended_align));
         opnew_aligned = opnew && extended_align;
@@ -312,6 +316,10 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
         return al;
     };
     if (opnew_aligned) call->children.push_back(align_arg(*opnew, 1));
+    if (forced && extra_arg)
+        call->children.push_back(pass_arg(std::move(extra_arg), opnew->params[1]->type,
+                                          *n.children[0], InitCategory::AsWritten,
+                                          opnew, 1));
     auto place = make_node(IrKind::Convert, n);
     place->type = ptr_t;
     place->children.push_back(std::move(call));
@@ -348,9 +356,12 @@ IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
     //
     // (also below the null check of a `noexcept` allocation function).
     bool dealloc_sized = false, dealloc_aligned = false;
-    const Function* dealloc = new_init_dealloc_fn(is_class ? pointee->class_def : nullptr,
-                                                  &dealloc_sized,
-                                                  extended_align, &dealloc_aligned);
+    // #2471 — the matching deallocation function of a placement allocation
+    // function is the placement one with the same extra parameters
+    // ([expr.new]/28); it is not looked for here, so none is called.
+    const Function* dealloc = forced ? nullptr
+        : new_init_dealloc_fn(is_class ? pointee->class_def : nullptr, &dealloc_sized,
+                              extended_align, &dealloc_aligned);
     // #2419 — a scalar's initializer is a store through the pointer, which
     // needs it twice.
     const bool scalar_init = is_scalar && (mode == 2 || out->bool_value);
@@ -574,8 +585,105 @@ bool ctor_miss_is_certain(const Class* cls, std::size_t n_args) {
 }
 }  // namespace
 
+IrNodePtr Lowerer::lower_new_with_class_placement_arg(const Node& n) {
+    const Node& arg_n = *n.children[0];
+    TypePtr at = ast_named_expr_type(arg_n);
+    // `std::nothrow`: a qualified name carries its declaration itself.
+    if (!at && arg_n.kind == NodeKind::QualifiedName && arg_n.resolved_decl
+        && arg_n.resolved_decl->kind == DeclKind::Variable && arg_n.resolved_decl->ast_node
+        && !arg_n.resolved_decl->ast_node->children.empty()
+        && arg_n.resolved_decl->ast_node->children[0])
+        at = lower_type(*arg_n.resolved_decl->ast_node->children[0]);
+    while (at && at->kind == TypeKind::Reference) at = at->pointee;
+    if (!at || at->kind != TypeKind::Struct || !at->class_def) return nullptr;
+    const Class* arg_cls = at->class_def;
+    const Node& type_n = *n.children[1];
+    const bool array = type_n.kind == NodeKind::ArrayType;
+    TypePtr elem = nullptr;
+    if (array) {
+        if (type_n.children.empty() || !type_n.children[0]) return nullptr;
+        elem = lower_type(*type_n.children[0]);
+    } else {
+        elem = lower_type(type_n);
+    }
+    while (elem && elem->kind == TypeKind::Array) elem = elem->array.elem;
+    if (!elem) return nullptr;
+    const std::string_view want = array ? "operator new[]" : "operator new";
+    // `operator new(std::size_t, P)` whose `P` takes the argument's class:
+    // the class itself (by value or by reference) or a base of it.
+    const auto accepts = [&](const Function* f) {
+        if (!f || f->params.size() != 2 || !f->params[1] || !f->params[1]->type) return false;
+        TypePtr p = f->params[1]->type;
+        while (p && p->kind == TypeKind::Reference) p = p->pointee;
+        return p && p->kind == TypeKind::Struct && p->class_def
+            && (p->class_def == arg_cls
+                || callable_select::class_is_base_of(p->class_def, arg_cls));
+    };
+    const auto defined = [](const Function* f) {
+        return f->body || f->has_pending_definition
+            || (f->ast_back && f->ast_back->kind == NodeKind::FuncDef);
+    };
+    // [expr.new]/12: the class scope of T first; a class declaring the
+    // name hides the global ones.
+    std::vector<const Function*> class_decls;
+    if (elem->kind == TypeKind::Struct && elem->class_def)
+        ir::class_alloc_overloads(elem->class_def, want, class_decls);
+    const Function* af = nullptr;
+    for (const Function* f : class_decls)
+        if (defined(f) && accepts(f)) { af = f; break; }
+    if (class_decls.empty()) {
+        for (const auto& up : module_->functions) {
+            const Function* f = up.get();
+            if (!f || f->owning_class || f->name != want || !accepts(f)) continue;
+            if (defined(f)) { af = f; break; }   // the program's replacement
+            if (!af) af = f;
+        }
+    }
+    if (!af) return nullptr;
+    // The new-expression without its new-placement: the same allocated
+    // type and initializer. The AST is restored before anything else runs.
+    Node& mn = const_cast<Node&>(n);
+    NodePtr held = std::move(mn.children[0]);
+    mn.children.erase(mn.children.begin());
+    const bool held_pack = mn.is_pack;
+    const auto held_iv = mn.int_value;
+    mn.is_pack = false;
+    mn.int_value = 0;
+    IrNodePtr out = lower_new_expr(mn);
+    mn.is_pack = held_pack;
+    mn.int_value = held_iv;
+    mn.children.insert(mn.children.begin(), std::move(held));
+    if (!out) return out;
+    IrNodePtr arg_ir = lower_expr(arg_n);
+    if (!arg_ir) return placeholder(n, "new-placement argument didn't lower");
+    if (!defined(af)) {
+        // The implicit / <new>-declared allocation function the executor
+        // serves: its allocation never fails, so `operator new(std::size_t,
+        // const std::nothrow_t&)` allocates as `operator new(std::size_t)`
+        // does — the new-expression without the placement, after the
+        // argument's evaluation ([expr.new]/19: before the allocation).
+        return sequence_discarded(std::move(arg_ir), std::move(out), n);
+    }
+    if (array) {
+        // The array form through a program's / class's function: not
+        // implemented (the executor would allocate elsewhere). An ordinary
+        // Placeholder: it traps where it runs, as the address reading did.
+        return placeholder(n, "unsupported: an array new-expression whose new-placement "
+                              "selects a user-defined `operator new[]` (#2471)");
+    }
+    return apply_class_operator_new(std::move(out), n, af, std::move(arg_ir));
+}
+
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "new missing type");
+    // #2471 — [expr.new]/16-19: a new-placement is the extra arguments of
+    // the allocation function call; one whose argument is a class object
+    // (`std::nothrow`) selects `operator new(std::size_t, const
+    // std::nothrow_t&)`, not the placement form's address.
+    if (n.is_pack && n.int_value == 4 && n.children.size() >= 2 && n.children[0]
+        && n.children[1]) {
+        if (IrNodePtr r = lower_new_with_class_placement_arg(n)) return r;
+    }
     // Placement-new: `::new ((void*)p) T(args)` — parser flagged
     // the NewExpr with `is_pack` + `int_value == 4` and prepended
     // the placement-pointer expression as the first child. The
