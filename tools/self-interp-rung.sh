@@ -146,6 +146,7 @@ scopes) probe=$probes/scopes_build.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp
              src/semantics/validate_const_correctness.cpp
+             src/semantics/validate_pointer_init.cpp
              src/semantics/validate_narrowing.cpp
              src/semantics/validate_member_access.cpp
              src/diagnostics/diagnostics.cpp
@@ -199,6 +200,7 @@ resolve) probe=$probes/resolve_overloads.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp
              src/semantics/validate_const_correctness.cpp
+             src/semantics/validate_pointer_init.cpp
              src/semantics/validate_narrowing.cpp
              src/semantics/validate_member_access.cpp
              src/semantics/builtin_kinds.cpp
@@ -247,6 +249,7 @@ instantiate) probe=$probes/instantiate_templates.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp
              src/semantics/validate_const_correctness.cpp
+             src/semantics/validate_pointer_init.cpp
              src/semantics/validate_narrowing.cpp
              src/semantics/validate_member_access.cpp
              src/semantics/builtin_kinds.cpp
@@ -296,6 +299,7 @@ lower)  probe=$probes/lower_tree_ir.cpp
              src/semantics/bind_capture_types.cpp
              src/semantics/lower_lambdas.cpp
              src/semantics/validate_const_correctness.cpp
+             src/semantics/validate_pointer_init.cpp
              src/semantics/validate_narrowing.cpp
              src/semantics/validate_member_access.cpp
              src/target/target.cpp
@@ -351,6 +355,7 @@ execute) probe=$probes/execute_program.cpp
              src/backends/interp_ops.cpp
              src/runtime/default_runtime_host.cpp
              src/semantics/validate_const_correctness.cpp
+             src/semantics/validate_pointer_init.cpp
              src/semantics/validate_narrowing.cpp
              src/semantics/validate_member_access.cpp
              src/target/target.cpp
