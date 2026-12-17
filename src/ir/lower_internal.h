@@ -5485,6 +5485,8 @@ private:
             return lv->int_.kind != to->int_.kind
                 || int_value_bits(ti, lv) != int_value_bits(ti, to)
                 || (lv->enum_of && !to->enum_of);
+        if (lv->kind == TypeKind::Bool)   // `enum Bo : bool` -> `const bool&`
+            return lv->enum_of && !to->enum_of;
         if (lv->kind == TypeKind::Float)
             return lv->float_.kind != to->float_.kind
                 || ti.float_format(lv->float_.kind)

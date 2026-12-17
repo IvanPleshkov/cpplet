@@ -113,7 +113,8 @@ TypePtr Lowerer::enumerator_type(const Declaration& d, std::int64_t value) {
     if (!d.enum_decl_node || d.enum_decl_node->kind != NodeKind::EnumDecl)
         return fit;
     TypePtr ut = enum_ir_type(*d.enum_decl_node);
-    if (!ut || ut->kind != TypeKind::Int) return fit;
+    if (!ut || (ut->kind != TypeKind::Int && ut->kind != TypeKind::Bool))
+        return fit;
     return ut;
 }
 

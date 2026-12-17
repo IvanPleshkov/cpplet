@@ -535,6 +535,11 @@ TypePtr Lowerer::enum_ir_type(const Node& ed) {
         semantics::enum_underlying_type(ed, storage, module_->target.info);
     if (!under) return nullptr;
     TypePtr ut = lower_type(*under);
+    // An enumeration over `bool` (`enum Bo : bool`) is a tagged `Bool`
+    // record: fixed, so no promotion decoration.
+    if (ut && ut->kind == TypeKind::Bool)
+        return module_->types.enum_t(target::IntKind::Bool, false,
+                                     target::IntKind::Bool, &ed);
     if (!ut || ut->kind != TypeKind::Int) return ut;
     // #2548 — the enumeration's own type: its storage kind (and below its
     // [conv.prom]/3 decoration) tagged with the enumeration, so it is not
@@ -2293,11 +2298,12 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // via `resolved_decl` at phase-1 lookup; an unqualified
             // NameRef sometimes carries the pin directly, a
             // QualifiedName carries it on the leaf NameRef child.
-            // Return the enum's underlying type — the IR has no
-            // dedicated enum kind, so callers that want the storage
-            // type (functional-cast `byte{0x33}`, value coercion,
-            // sizeof) get the right answer. Defaults to `int` when
-            // the enum has no explicit underlying type. CB-132.
+            // Return the enumeration's own IR type (`enum_ir_type`):
+            // its underlying type's representation, tagged with the
+            // enumeration (`Type::enum_of`, #2548), so callers that
+            // want the storage (functional-cast `byte{0x33}`, value
+            // coercion, sizeof) read the right width. Defaults to
+            // `int` when the values do not fold. CB-132.
             {
                 const Declaration* edecl = nullptr;
                 if (t.resolved_decl

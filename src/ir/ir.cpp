@@ -36,7 +36,7 @@ TypePtr TypeArena::void_t() {
 
 TypePtr TypeArena::bool_t() {
     for (const auto& t : owned_) {
-        if (t->kind == TypeKind::Bool) return t.get();
+        if (t->kind == TypeKind::Bool && !t->enum_of) return t.get();
     }
     return fresh_type(owned_, TypeKind::Bool);
 }
@@ -95,8 +95,18 @@ TypePtr TypeArena::unfixed_enum_t(::target::IntKind storage,
 TypePtr TypeArena::enum_t(::target::IntKind storage, bool has_promo,
                           ::target::IntKind promoted, const void* tag,
                           bool std_byte) {
-    if (storage == ::target::IntKind::Bool || !tag) {
+    if (!tag) {
         return has_promo ? unfixed_enum_t(storage, promoted) : int_t(storage);
+    }
+    // An enumeration over `bool`: a `Bool` record of its own per tag
+    // (the `Bool` kind has no payload, so the tag is its only datum).
+    if (storage == ::target::IntKind::Bool) {
+        for (const auto& t : owned_) {
+            if (t->kind == TypeKind::Bool && t->enum_of == tag) return t.get();
+        }
+        Type* t = fresh_type(owned_, TypeKind::Bool);
+        t->enum_of = tag;
+        return t;
     }
     if (has_promo && promoted == storage) has_promo = false;
     // Whether it is std::byte is a fact of the tag (every request asks

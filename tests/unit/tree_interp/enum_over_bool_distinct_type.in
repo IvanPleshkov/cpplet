@@ -1,0 +1,30 @@
+// #2548 (review residue) — an enumeration whose underlying type is
+// `bool` is a type of its own too: its IR type is a tagged `Bool` record
+// (`Type::enum_of`). So `const bool& r = b;` binds a converted temporary
+// ([dcl.init.ref]/5.4.2; a later `b = bf` is not seen through `r`), a
+// thrown enumerator of it is caught by `catch (Bo)` and not by `catch
+// (bool)` ([except.handle]/3), a thrown `true` is not caught by `catch
+// (Bo)`, while a reference to the enumeration itself binds the object,
+// and conversions, promotion and `sizeof` are `bool`'s. Before, the
+// enumeration was the IR's `bool` and its enumerators plain `int`
+// constants: `r` read false and `throw bt;` terminated with an `int`.
+// Checked against g++ / clang++ (-m32, -m64): returns 42.
+enum Bo : bool { bf, bt };
+enum class Bc : bool { n, y };
+int main() {
+    Bo b = bt;
+    const bool& r = b; b = bf;
+    if (!r) return 50;
+    try { throw bt; } catch (bool) { return 51; } catch (Bo x) { if (x != bt) return 52; } catch (...) { return 53; }
+    try { throw true; } catch (Bo) { return 54; } catch (bool) { } catch (...) { return 55; }
+    Bo& rb = b; rb = bt; if (b != bt) return 56;
+    const Bo& cb = b; b = bf; if (cb != bf || &cb != &b) return 57;
+    Bc c = Bc::y; Bc& rc = c; if (&rc != &c) return 58;
+    try { throw Bc::y; } catch (Bc v) { if (v != Bc::y) return 59; } catch (...) { return 60; }
+    bool x = b; if (x) return 61;
+    int i = bt + 1; if (i != 2) return 62;
+    if (sizeof(Bo) != sizeof(bool)) return 63;
+    b = static_cast<Bo>(true); if (!b) return 64;
+    if (b) { } else return 65;
+    return 42;
+}

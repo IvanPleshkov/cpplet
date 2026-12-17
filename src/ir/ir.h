@@ -227,13 +227,13 @@ struct alignas(32) Type {
     // answers as for the underlying type; `enum_of` — the enumeration's
     // EnumDecl node, the one `Lowerer::enum_ir_type` reads, as an opaque
     // tag (a header's enumeration shared by several TUs is one node after
-    // the program merge) — makes it a distinct interned record, so `E` and `unsigned` are two
-    // `TypePtr`s. Read by [dcl.init.ref]'s reference-relatedness
-    // (`Lowerer::arithmetic_lvalue_needs_temporary`): `const unsigned& r =
-    // e;` binds a converted temporary. Built only by `TypeArena::enum_t`
-    // (`Lowerer::enum_ir_type`); null on every other type, and on an
-    // enumeration whose underlying type is `bool` (the IR's `Bool` has no
-    // payload to decorate).
+    // the program merge) — makes it a distinct interned record (for an
+    // enumeration over `bool`, a tagged `Bool` record), so `E` and
+    // `unsigned` are two `TypePtr`s. Read by [dcl.init.ref]'s
+    // reference-relatedness (`Lowerer::arithmetic_lvalue_needs_temporary`):
+    // `const unsigned& r = e;` binds a converted temporary. Built only by
+    // `TypeArena::enum_t` (`Lowerer::enum_ir_type`); null on every other
+    // type.
     const void* enum_of = nullptr;
     // #2430 — true on the record of `std::byte` ([cstddef.syn]) alone:
     // the one enumeration [basic.indet]/2 lets copy an indeterminate value
