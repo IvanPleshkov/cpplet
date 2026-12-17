@@ -1,0 +1,77 @@
+// #2268 — a delegating constructor runs its target ([class.base.init]/6):
+// an explicitly DEFAULTED copy or move constructor (trivial, so it has no
+// written body) is a real target, and an unqualified mem-initializer-id
+// naming the class's own injected-class-name delegates even when a base
+// has the same leaf name ([class.base.init]/2: the class scope is searched
+// first).
+struct D {
+    int k = 0;
+    D() = default;
+    D(const D&) = default;
+    D(int, const D& o) : D(o) { k += 100; }
+};
+struct DM {
+    int k = 0, j = 1;
+    DM() = default;
+    DM(DM&&) = default;
+    DM(int, DM&& o) : DM(static_cast<DM&&>(o)) { k += 100; }
+};
+struct SD;
+struct S {
+    int k = 0;
+    S() = default;
+    S(const S&) = default;
+    S(int, const SD& o);
+};
+struct SD : S { int e = 9; SD() = default; };
+S::S(int, const SD& o) : S(o) { k += 1; }       // the copy binds the base
+
+template <class T> struct TD {
+    T v{};
+    TD() = default;
+    TD(const TD&) = default;
+    TD(int, const TD& o) : TD(o) { v += 3; }
+};
+struct C { int n = 7; C() = default; C(const C& o) : n(o.n + 1) {} };
+struct NT {                                      // non-trivial: a body is synthesized
+    C c; int k = 0;
+    NT() = default;
+    NT(const NT&) = default;
+    NT(int, const NT& o) : NT(o) { k += 5; }
+};
+namespace a { struct G { int g; G(int x) : g(x) {} }; }
+struct G : a::G {
+    int tag;
+    G() : a::G(3), tag(4) {}
+    G(int t) : G() { tag += t; }
+    G(int t, int) : a::G(t), tag(0) {}
+};
+template <class T> struct TG : a::G {
+    T tag;
+    TG() : a::G(3), tag(4) {}
+    TG(int t) : TG() { tag += t; }
+};
+int main() {
+    D d; d.k = 5;
+    D x(1, d);
+    if (x.k != 105) return 50;
+    DM m; m.k = 6; m.j = 2;
+    DM y(1, static_cast<DM&&>(m));
+    if (y.k != 106 || y.j != 2) return 51;
+    SD dd; dd.k = 8;
+    S s(1, dd);
+    if (s.k != 9) return 52;
+    TD<int> td; td.v = 4;
+    TD<int> tx(1, td);
+    if (tx.v != 7) return 53;
+    NT nt; nt.c.n = 10; nt.k = 1;
+    NT nx(1, nt);
+    if (nx.c.n != 11 || nx.k != 6) return 54;
+    G g(38);
+    if (g.g != 3 || g.tag != 42) return 55;
+    G h(9, 0);
+    if (h.g != 9 || h.tag != 0) return 56;
+    TG<int> tg(38);
+    if (tg.g != 3 || tg.tag != 42) return 57;
+    return 42;
+}

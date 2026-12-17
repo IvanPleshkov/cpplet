@@ -1018,6 +1018,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         TypePtr t = lower_type(name_n);
         return t && t->kind == TypeKind::Struct && t->class_def == cls;
     };
+    auto pinned_to_own_class = [&](const Node& name_n) {
+        const Declaration* d = resolve_class_decl(name_n);
+        if (!d || !d->ast_node) return false;
+        auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
+        return it != class_ast_to_ir_.end() && it->second == cls;
+    };
     const Node* delegating_mi = nullptr;
     for (const auto& c : mem_init_list.children) {
         if (!c || c->kind != NodeKind::MemInit) continue;
@@ -1051,9 +1057,15 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // ([class.base.init]/2). Same rule as the matcher above:
         // identity when the AST pinned it, leaf-unique name otherwise;
         // NEVER the qualified `Class::name` against the source text.
+        // #2268 item 2 — but a NameRef the AST pinned to `cls` ITSELF is
+        // the injected-class-name, which the class scope finds before any
+        // base's ([class.base.init]/2): `struct G : a::G { G(int t) : G()
+        // … }` delegates, though the base's leaf is `G` too.
         const bool shadowed_by_base =
             direct_base_by_decl(name_n) != nullptr
-            || direct_base_by_name(spelled) != nullptr;
+            || (!(name_n.kind == NodeKind::NameRef
+                  && pinned_to_own_class(name_n))
+                && direct_base_by_name(spelled) != nullptr);
         if (shadowed_by_base) continue;
         delegating_mi = c.get();
         break;
@@ -1099,7 +1111,24 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 && (deleg_at->class_def == cls
                     || callable_select::class_is_base_of(
                            cls, deleg_at->class_def));
-            if (!target && arg_irs.size() == 1 && arg_irs[0]
+            // #2268 — and when the pick IS that copy / move constructor,
+            // explicitly defaulted and left without a body because it is
+            // trivial (`D(const D&) = default;`, `D(D&&) = default;`): the
+            // body-less target was nulled below and the delegation DROPPED,
+            // the object ran unwritten. A trivial copy is the same store.
+            const bool trivial_defaulted_self = target
+                && target->is_constructor && target->owning_class == cls
+                && callable_select::is_explicitly_defaulted(target)
+                && !target->body && !target->has_pending_definition
+                && !callable_select::ctor_is_deleted(target)
+                && target->params.size() == 2 && target->params[1]
+                && target->params[1]->type
+                && target->params[1]->type->kind == TypeKind::Reference
+                && target->params[1]->type->pointee
+                && target->params[1]->type->pointee->kind == TypeKind::Struct
+                && target->params[1]->type->pointee->class_def == cls;
+            if ((!target || (trivial_defaulted_self && deleg_copy))
+                && arg_irs.size() == 1 && arg_irs[0]
                 && arg_asts.size() == 1 && arg_asts[0]
                 && (deleg_copy
                     || (direct_init_reaches_conversion_fn(cls, *delegating_mi)
