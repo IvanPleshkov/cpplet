@@ -1182,16 +1182,15 @@
             (Block
               (ExprStmt
                 (Materialize
-                  (UnaryOp LogicalNot
-                    (Call await_ready
-                      (UnaryOp AddrOf
-                        (Materialize
-                          (Call initial_suspend
-                            (UnaryOp AddrOf
-                              (FieldAccess __CoroFrame_foo.promise
-                                (UnaryOp Deref
-                                  (LValueToRValue
-                                    (VarRef __frame))))))))))))
+                  (Call await_ready
+                    (UnaryOp AddrOf
+                      (Materialize
+                        (Call initial_suspend
+                          (UnaryOp AddrOf
+                            (FieldAccess __CoroFrame_foo.promise
+                              (UnaryOp Deref
+                                (LValueToRValue
+                                  (VarRef __frame)))))))))))
               (Cleanup
                 (ExprStmt
                   (Call ~suspend_never
@@ -1199,6 +1198,7 @@
                       (VarRef __tmp_0))))))
             (LValueToRValue
               (VarRef __tmp_1)))
+          (Block)
           (Block
             (ExprStmt
               (Assign
@@ -1279,16 +1279,15 @@
             (Block
               (ExprStmt
                 (Materialize
-                  (UnaryOp LogicalNot
-                    (Call await_ready
-                      (UnaryOp AddrOf
-                        (Materialize
-                          (Call final_suspend
-                            (UnaryOp AddrOf
-                              (FieldAccess __CoroFrame_foo.promise
-                                (UnaryOp Deref
-                                  (LValueToRValue
-                                    (VarRef __frame))))))))))))
+                  (Call await_ready
+                    (UnaryOp AddrOf
+                      (Materialize
+                        (Call final_suspend
+                          (UnaryOp AddrOf
+                            (FieldAccess __CoroFrame_foo.promise
+                              (UnaryOp Deref
+                                (LValueToRValue
+                                  (VarRef __frame)))))))))))
               (Cleanup
                 (ExprStmt
                   (Call ~suspend_never
@@ -1296,6 +1295,7 @@
                       (VarRef __tmp_5))))))
             (LValueToRValue
               (VarRef __tmp_6)))
+          (Block)
           (Block
             (ExprStmt
               (Assign

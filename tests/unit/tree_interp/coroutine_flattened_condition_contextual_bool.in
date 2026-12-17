@@ -1,0 +1,75 @@
+// #2832 — the condition of an `if` / `while` / `for` whose body suspends
+// is contextually converted to `bool` ([stmt.pre]/4): the coroutine
+// flattening tests it through the class's `explicit operator bool`, never
+// through a user `operator!` (which here disagrees on purpose). The same
+// for a condition declaration and for `await_ready()` returning a class
+// ([expr.await]/5.1).
+#include <coroutine>
+int bools = 0, nots = 0;
+struct B {
+    int v;
+    explicit operator bool() const { ++bools; return v != 0; }
+    bool operator!() const { ++nots; return false; }
+};
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.done() ? -1 : h.promise().cur; }
+    ~Gen() { if (h) h.destroy(); }
+};
+Gen g_if(int a) {
+    B k{a};
+    if (k) { co_yield 1; } else { co_yield 2; }
+}
+Gen g_if_then(int a) {
+    B k{a};
+    if (k) { co_yield 1; }
+    co_yield 3;
+}
+Gen g_decl(int a) {
+    if (B k = B{a}) { co_yield 1; } else { co_yield 2; }
+}
+Gen g_while(int a) {
+    B k{a};
+    while (k) { co_yield 1; k.v = 0; }
+    co_yield 2;
+}
+Gen g_for(int a) {
+    B k{a};
+    for (; k;) { co_yield 1; k.v = 0; }
+    co_yield 2;
+}
+struct Aw {
+    B ready;
+    B await_ready() { return ready; }
+    void await_suspend(std::coroutine_handle<>) {}
+    int await_resume() { return 7; }
+};
+Gen g_await(int a) {
+    int r = co_await Aw{B{a}};
+    co_yield r;
+}
+int main() {
+    { Gen x = g_if(0); if (x.next() != 2) return 50; }
+    { Gen x = g_if(1); if (x.next() != 1) return 51; }
+    { Gen x = g_if_then(0); if (x.next() != 3) return 52; }
+    { Gen x = g_decl(0); if (x.next() != 2) return 53; }
+    { Gen x = g_decl(5); if (x.next() != 1) return 54; }
+    { Gen x = g_while(0); if (x.next() != 2) return 55; }
+    { Gen x = g_while(1); if (x.next() != 1) return 56; if (x.next() != 2) return 57; }
+    { Gen x = g_for(0); if (x.next() != 2) return 58; }
+    { Gen x = g_for(1); if (x.next() != 1) return 59; if (x.next() != 2) return 60; }
+    { Gen x = g_await(1); if (x.next() != 7) return 61; }
+    { Gen x = g_await(0); x.next(); if (x.next() != 7) return 62; }
+    if (nots != 0) return 63;
+    if (bools != 13) return 64 + (bools > 60 ? 0 : bools);
+    return 42;
+}

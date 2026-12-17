@@ -126,6 +126,21 @@ NodePtr make_return_stmt(NodePtr expr, const Node& src) {
     return n;
 }
 
+// #2832 — `if (cond) {} else <jump>`: the exit test of a flattened
+// `if` / `while` / `for`, and the `await_ready()` test of a suspend
+// protocol. Each condition is contextually converted to `bool`
+// ([stmt.pre]/4, [conv.general]/4; [expr.await]/5.1) — a class's
+// `explicit operator bool`, never its `operator!` — so the jump hangs
+// off the `else` of an `if` on the condition itself; `if (!cond)` handed
+// a class operand to overload resolution for `!`.
+NodePtr unless_cond(NodePtr cond, NodePtr jump, const Node& src) {
+    auto if_goto = make_node(NodeKind::IfStmt, src);
+    if_goto->children.push_back(std::move(cond));
+    if_goto->children.push_back(make_block(src));
+    if_goto->children.push_back(std::move(jump));
+    return if_goto;
+}
+
 // Synthesise `obj.method(args…)` then wrap in ExprStmt — the
 // canonical "call a method for its side effects" pattern used
 // throughout the prologue / epilogue.
@@ -339,13 +354,10 @@ std::vector<NodePtr> build_spilled_protocol(
         return make_arrow_access(frame_ref(frame_decl, src), field_name, src);
     };
 
-    // !__frame->field.await_ready()
+    // __frame->field.await_ready(), the `else` suspends
     auto ready_call = make_call(
         make_member_access(access(), "await_ready", src),
         {}, src);
-    auto not_ready = make_node(NodeKind::UnaryOp, src);
-    not_ready->punct_id = PunctuatorId::LogicalNot;
-    not_ready->children.push_back(std::move(ready_call));
 
     // { __frame->state = K; __frame->field.await_suspend(__frame); return; }
     auto if_body = make_block(src);
@@ -366,10 +378,7 @@ std::vector<NodePtr> build_spilled_protocol(
         append_await_suspend(std::move(call), suspend.result, *if_body, src);
     }
 
-    auto if_stmt = make_node(NodeKind::IfStmt, src);
-    if_stmt->children.push_back(std::move(not_ready));
-    if_stmt->children.push_back(std::move(if_body));
-    out.push_back(std::move(if_stmt));
+    out.push_back(unless_cond(std::move(ready_call), std::move(if_body), src));
 
     // __coro_resume_K: {}
     std::string lbl_raw = "__coro_resume_" + std::to_string(state_K);
@@ -395,13 +404,10 @@ std::vector<NodePtr> build_suspend_protocol(
     std::vector<NodePtr> out;
     if (!e) return out;
 
-    // !E.await_ready()
+    // E.await_ready(), the `else` suspends
     auto ready_call = make_call(
         make_member_access(deep_copy(*e), "await_ready", src),
         {}, src);
-    auto not_ready = make_node(NodeKind::UnaryOp, src);
-    not_ready->punct_id = PunctuatorId::LogicalNot;
-    not_ready->children.push_back(std::move(ready_call));
 
     // { __frame->state = K; E.await_suspend(); return; }
     auto if_body = make_block(src);
@@ -429,10 +435,7 @@ std::vector<NodePtr> build_suspend_protocol(
         append_await_suspend(std::move(call), suspend.result, *if_body, src);
     }
 
-    auto if_stmt = make_node(NodeKind::IfStmt, src);
-    if_stmt->children.push_back(std::move(not_ready));
-    if_stmt->children.push_back(std::move(if_body));
-    out.push_back(std::move(if_stmt));
+    out.push_back(unless_cond(std::move(ready_call), std::move(if_body), src));
 
     // __coro_resume_K: {}
     std::string lbl_raw = "__coro_resume_" + std::to_string(state_K);
@@ -1817,15 +1820,10 @@ std::vector<NodePtr> flatten_while_with_co(SymbolTable& st, Node& ws) {
     if (decl_cond) hoist_header_decl(st, ws, std::move(ws.children[0]), out);
     else cond = std::move(ws.children[0]);
 
-    // if (!cond) goto __while_end_K;  — a condition declaration's
+    // if (cond) {} else goto __while_end_K;  — a condition declaration's
     // variable dies on that exit too (`mark_local_lifetime_ends`).
-    auto not_cond = make_node(NodeKind::UnaryOp, ws);
-    not_cond->punct_id = PunctuatorId::LogicalNot;
-    not_cond->children.push_back(std::move(cond));
-    auto if_goto = make_node(NodeKind::IfStmt, ws);
-    if_goto->children.push_back(std::move(not_cond));
-    if_goto->children.push_back(goto_ending_lifetimes(ws, end_lbl));
-    out.push_back(std::move(if_goto));
+    out.push_back(unless_cond(std::move(cond),
+                              goto_ending_lifetimes(ws, end_lbl), ws));
 
     // Splice body children, rewriting break/continue to gotos.
     NodePtr body = std::move(ws.children[1]);
@@ -2049,15 +2047,8 @@ std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs) {
         && !cond->children.empty()) {
         hoist_child(cond, 0);
     }
-    if (cond && cond->kind != NodeKind::EmptyStmt) {
-        auto not_cond = make_node(NodeKind::UnaryOp, fs);
-        not_cond->punct_id = PunctuatorId::LogicalNot;
-        not_cond->children.push_back(std::move(cond));
-        auto if_goto = make_node(NodeKind::IfStmt, fs);
-        if_goto->children.push_back(std::move(not_cond));
-        if_goto->children.push_back(make_goto_stmt(end_lbl, fs));
-        out.push_back(std::move(if_goto));
-    }
+    if (cond && cond->kind != NodeKind::EmptyStmt)
+        out.push_back(unless_cond(std::move(cond), make_goto_stmt(end_lbl, fs), fs));
 
     // Body — splice children, rewriting break/continue to gotos.
     NodePtr body = std::move(fs.children[3]);
@@ -2121,15 +2112,10 @@ std::vector<NodePtr> flatten_if_with_co(SymbolTable& st, Node& ifs) {
     std::string_view else_lbl  = st.intern("__else_"  + std::to_string(k));
     bool has_else = ifs.children.size() > then_i + 1 && ifs.children[then_i + 1];
 
-    // Synthesise `if (!cond) goto __endif_K;` (or else `__else_K`).
-    auto not_cond = make_node(NodeKind::UnaryOp, ifs);
-    not_cond->punct_id = PunctuatorId::LogicalNot;
-    not_cond->children.push_back(std::move(cond));
-    auto gt = make_goto_stmt(has_else ? else_lbl : endif_lbl, ifs);
-    auto if_goto = make_node(NodeKind::IfStmt, ifs);
-    if_goto->children.push_back(std::move(not_cond));
-    if_goto->children.push_back(std::move(gt));
-    out.push_back(std::move(if_goto));
+    // Synthesise `if (cond) {} else goto __endif_K;` (or `__else_K`).
+    out.push_back(unless_cond(std::move(cond),
+                              make_goto_stmt(has_else ? else_lbl : endif_lbl, ifs),
+                              ifs));
 
     // Splice the then-branch's children at this level. If the branch
     // is a Block, unwrap; if it's a single stmt, append.
