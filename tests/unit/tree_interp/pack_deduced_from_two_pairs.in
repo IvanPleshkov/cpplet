@@ -1,0 +1,51 @@
+// #2005, #1349: a template parameter pack named by a function-type
+// pattern AND by a function parameter pack (or by two function types)
+// is deduced from each P/A pair and the sequences must agree
+// ([temp.deduct.type]/2, [temp.deduct.call]/1) — never appended twice.
+struct M {
+    int f(int a, int b) { return a + b; }
+    int g(int a) const { return a * 2; }
+};
+int add(int a, int b) { return a + b; }
+long addl(long a, int b) { return a + b; }
+void two(int, char) {}
+void bump(int& r, double d) { r += static_cast<int>(d); }
+template <class... A> struct V {};
+
+template <class R, class C, class... A>
+R call(R (C::*p)(A...), C& c, A... a) { return (c.*p)(a...); }
+template <class R, class C, class... A>
+R ccall(R (C::*p)(A...) const, const C& c, A... a) { return (c.*p)(a...); }
+template <class R, class... A>
+R callf(R (*p)(A...), A... a) { return p(a...); }
+template <class... A>
+void fwd(void (*p)(A...), A&&... a) { p(static_cast<A&&>(a)...); }
+template <class R, class... A>
+int both(R (*)(A...), R (*)(A...)) { return sizeof...(A); }
+template <class R, class... A>
+int with_v(R (*)(A...), V<A...>) { return sizeof...(A); }
+template <class T, class... Ts>
+int f3(void (*)(Ts...)) { return sizeof...(Ts); }
+template <class R, class... A>
+int cnt(R (*)(A...)) { return sizeof...(A); }
+
+int main() {
+    M m;
+    if (call(&M::f, m, 40, 2) != 42) return 50;
+    if (ccall(&M::g, m, 21) != 42) return 51;
+    if (callf(&add, 40, 2) != 42) return 52;
+    if (callf(add, 40, 2) != 42) return 53;
+    if (callf(&addl, 40L, 2) != 42) return 54;
+    int x = 40;
+    if (x == 40) fwd(&bump, x, 2.0);
+    if (x != 42) return 55;
+    if (both(&add, &add) != 2) return 56;
+    if (with_v(&add, V<int, int>{}) != 2) return 57;
+    if (f3<int>(&two) != 2) return 58;
+    if (f3<int>(two) != 2) return 59;
+    if (cnt<int, int>(&add) != 2) return 60;
+    if (cnt<int, int, int>(&add) != 2) return 61;
+    if (callf<int, int>(&add, 40, 2) != 42) return 62;
+    if (callf<long, long>(&addl, 40, 2) != 42) return 63;
+    return 42;
+}

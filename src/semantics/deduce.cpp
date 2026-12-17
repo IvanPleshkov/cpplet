@@ -13163,6 +13163,46 @@ bool deduce_template_args(const Node& template_decl,
         }
         return true;
     };
+    // The same model for a template parameter PACK ([temp.deduct.type]/2,
+    // [temp.deduct.call]/1): every P/A pair that names the pack deduces
+    // it from the explicit prefix alone, and two pairs must deduce the
+    // SAME sequence. The pack used to live in ONE map that every pair
+    // appended to, so `call(R (C::*)(A...), C&, A... a)` deduced `A`
+    // from the member pointer, then the function parameter pack took
+    // those two entries for an explicit prefix and appended two more:
+    // `A = {int, int, int, int}`, and `call(&M::f, m, 40, 2)` had no
+    // candidate (#2005, #1349).
+    //
+    // A deduced sequence is FULL — it starts at the pack's first
+    // position and follows the explicit prefix — and the caller trims
+    // the entries that stand for the K explicit positions
+    // (overload.cpp, [temp.arg.explicit]/9), so two sequences are
+    // compared from position K of the deduced part on.
+    const SubstitutionPackMap explicit_packs = out_pack_mapping;
+    std::unordered_set<std::string_view> deduced_pack_names;
+    auto merge_pack_deductions = [&](const SubstitutionPackMap& position) {
+        for (const auto& [name, seq] : position) {
+            auto eit = explicit_packs.find(name);
+            const std::size_t k =
+                eit == explicit_packs.end() ? 0 : eit->second.size();
+            const bool deduced_here = seq.size() > k
+                || (k == 0 && eit == explicit_packs.end());
+            if (!deduced_here) continue;
+            auto& out = out_pack_mapping[name];
+            if (deduced_pack_names.insert(name).second) {
+                out = seq;
+                continue;
+            }
+            if (out.size() != seq.size()) return false;
+            for (std::size_t j = std::min(2 * k, seq.size()); j < seq.size(); ++j) {
+                if (!out[j] || !seq[j]) return false;
+                if (!types_equal_with_identity(*out[j], *seq[j], st.target_info())
+                    && !same_canonical_type(*out[j], *seq[j], st.target_info()))
+                    return false;
+            }
+        }
+        return true;
+    };
     std::unordered_set<std::string_view> non_deduced_list_names;
     std::unordered_set<std::string_view> other_deduction_names;
     auto remember_names = [&](auto&& self, const Node& n,
@@ -13294,12 +13334,14 @@ bool deduce_template_args(const Node& template_decl,
                                             st, scope);
             remember_names(remember_names, *element, other_deduction_names);
             SubstitutionMap element_mapping = explicit_mapping;
+            SubstitutionPackMap element_packs = explicit_packs;
             const DerivedBaseCtx ctx{derived_base_top_pattern(element), &st, scope};
             DerivedBaseCtxScope derived_scope(&ctx);
             if (!deduce_pattern(*element, *inferred, type_param_names,
                     element_mapping, owned_storage, st.target_info(), lvalue, false, false,
-                    &out_pack_mapping)) return false;
+                    &element_packs)) return false;
             if (!merge_deductions(element_mapping)) return false;
+            if (!merge_pack_deductions(element_packs)) return false;
         }
         return true;
     };
@@ -13369,12 +13411,14 @@ bool deduce_template_args(const Node& template_decl,
             derived_base_top_pattern(&param_type), &st, scope};
         DerivedBaseCtxScope derived_scope(&derived_ctx);
         SubstitutionMap position_mapping = explicit_mapping;
+        SubstitutionPackMap position_packs = explicit_packs;
         if (!deduce_pattern(param_type, *inferred, type_param_names,
                              position_mapping, owned_storage, st.target_info(), arg_is_lvalue,
                              /*strict_partial_spec=*/false,
                              /*under_reference=*/false,
-                             &out_pack_mapping)
-            || !merge_deductions(position_mapping)) {
+                             &position_packs)
+            || !merge_deductions(position_mapping)
+            || !merge_pack_deductions(position_packs)) {
             if (non_deduced_user_conversion(param_type, *inferred,
                                             arg_is_lvalue)) {
                 continue;
@@ -13415,13 +13459,15 @@ bool deduce_template_args(const Node& template_decl,
                 derived_base_top_pattern(&param_type), &st, scope};
             DerivedBaseCtxScope derived_scope(&derived_ctx);
             SubstitutionMap position_mapping = explicit_mapping;
+            SubstitutionPackMap position_packs = explicit_packs;
             if (!deduce_pattern(param_type, *inferred, type_param_names,
                                  position_mapping, owned_storage, st.target_info(),
                                  /*arg_is_lvalue=*/false,
                                  /*strict_partial_spec=*/false,
                                  /*under_reference=*/false,
-                                 &out_pack_mapping)
-                || !merge_deductions(position_mapping)) {
+                                 &position_packs)
+                || !merge_deductions(position_mapping)
+                || !merge_pack_deductions(position_packs)) {
                 const Node& targ = *call_args.children[tail_arg_base + k];
                 if (non_deduced_user_conversion(
                         param_type, *inferred,
@@ -13485,7 +13531,14 @@ bool deduce_template_args(const Node& template_decl,
             && !written_pack_type.children.empty()
             && written_pack_type.children[0].get() == pack_param_type;
 
-        std::vector<const Node*>& pack_list = out_pack_mapping[pack_name];
+        // The pack deduces into its own sequence, seeded with the
+        // explicit prefix only, and is merged like every other P/A pair:
+        // a pack an earlier parameter already deduced (`R (*)(A...)`
+        // before `A... a`) is CHECKED against it, never appended to.
+        auto explicit_it = explicit_packs.find(pack_name);
+        std::vector<const Node*> pack_list =
+            explicit_it == explicit_packs.end()
+                ? std::vector<const Node*>{} : explicit_it->second;
         const std::size_t explicit_pack_size = pack_list.size();
         const std::size_t pack_end =
             call_args.children.size() - tail_count;
@@ -13569,6 +13622,16 @@ bool deduce_template_args(const Node& template_decl,
             }
             owned_storage.push_back(std::move(inferred));
             pack_list.push_back(owned_storage.back().get());
+        }
+        // [temp.deduct.call]/1: deduction is performed for each
+        // remaining argument; with none, this parameter deduces nothing
+        // and the pack keeps what another pair (or #2631 below) binds.
+        if (head_count < pack_end) {
+            SubstitutionPackMap position_packs;
+            position_packs[pack_name] = std::move(pack_list);
+            if (!merge_pack_deductions(position_packs)) return false;
+        } else {
+            out_pack_mapping[pack_name];
         }
     }
 
