@@ -1,0 +1,44 @@
+// #3195 — a parameter declared with a `decltype` type, read through a
+// member access in a DEDUCED return: the receiver's `decltype` names its
+// class ([dcl.type.decltype]/1), so the return type is deduced and every
+// call is typed (CPPLET_UNTYPED_STRICT used to refuse each call:
+// "`operator()` has no type"). g++ / clang++ -std=c++23: 42.
+struct G {
+    int k = 42;
+    int get() const { return k + 1; }
+};
+G g;
+G& gr = g;
+G* gp = &g;
+auto f(decltype(gr) r) { return r.k; }
+auto fp(decltype(gp) p) { return p->k; }
+auto fc(const decltype(g)& r) { return r.get(); }
+struct H { G m; G* pm; };
+auto fa(G& a, decltype(a) b) { return b.k; }          // a parameter's decltype
+auto fm(decltype(H::m)& x) { return x.k; }            // a member's declared type
+auto fpm(decltype(H::pm) x) { return x->k; }
+int main() {
+    auto l = [](decltype(gr) r) { return r.k; };    // G&
+    auto m = [](decltype(gr)&& r) { return r.k; };  // G& && collapses to G&
+    auto v = [](decltype(g) r) { return r.k; };     // G, by value
+    auto p = [](decltype(gp) q) { return q->k; };   // G*
+    auto pr = [](decltype((g)) r) { return r.k; };  // G&
+    auto w = [](decltype(gr) r) { r.k = 7; return r.k; };
+    if (l(g) != 42) return 50;
+    if (m(g) != 42) return 51;
+    if (v(g) != 42) return 52;
+    if (p(&g) != 42) return 53;
+    if (pr(g) != 42) return 54;
+    if (f(g) != 42) return 55;
+    if (fp(&g) != 42) return 56;
+    if (fc(g) != 43) return 57;
+    if (w(g) != 7 || g.k != 7) return 58;
+    G g2;
+    g2.k = 9;
+    if (fa(g, g2) != 9) return 59;
+    if (fm(g2) != 9) return 60;
+    if (fpm(&g2) != 9) return 61;
+    auto c = [&](decltype(g2)& r) { return r.k + g2.k; };
+    if (c(g) != 16) return 62;
+    return 42;
+}

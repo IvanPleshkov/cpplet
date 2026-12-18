@@ -8716,6 +8716,33 @@ NodePtr infer_type(const Node& expr,
             }
             NodePtr recv = infer_type(*expr.children[0], st, scope, registry);
             if (!recv) return nullptr;
+            // #3195 — a receiver DECLARED with a `decltype` type
+            // (`[](decltype(gr) r) { return r.k; }`, `decltype(g)& r`)
+            // answers that specifier as written, and a `decltype` is no
+            // class name the lookup below can enter: the member was
+            // never found, a deduced return stayed `auto` and every call
+            // of the function was untyped. Put the specifier — at the
+            // top or under the reference / cv / pointer wrappers the
+            // peels below strip — through `infer_decltype_type`, the one
+            // authority for what a `decltype` denotes ([dcl.type.decltype]
+            // /1); kept as written when it has no answer.
+            for (NodePtr* slot = &recv; slot && *slot;) {
+                Node& n = **slot;
+                if (n.kind == NodeKind::DecltypeExpr) {
+                    if (NodePtr denoted =
+                            infer_decltype_type(n, st, scope, registry)) {
+                        *slot = std::move(denoted);
+                    }
+                    break;
+                }
+                if ((n.kind != NodeKind::ReferenceType
+                     && n.kind != NodeKind::QualifiedType
+                     && n.kind != NodeKind::PointerType)
+                    || n.children.empty()) {
+                    break;
+                }
+                slot = &n.children[0];
+            }
             // w118 (#2136) — inside a `decltype` operand the receiver
             // is typed before anything is instantiated: a call PINNED
             // to a function template answers its substituted return
