@@ -1,0 +1,50 @@
+// #2498 — the valid neighbours of pointer_arg_drops_pointee_cv_diagnosed:
+// adding cv to a pointee, a `const` pointer parameter, `void*` / `const
+// void*`, derived-to-base, a null pointer constant, `const_cast`, an
+// overload set with a `const T*` candidate and a mutable member's
+// address in a const member function all convert (g++ and clang exit 42).
+#include <cstring>
+#include <string>
+struct B { int v = 7; };
+struct D : B {};
+int get(int* p) { return *p; }
+int getc(const int* p) { return *p + 1; }
+int getcv(const volatile int* p) { return *p + 2; }
+int getpc(int* const p) { return *p + 3; }
+int getv(void* p) { return p ? 4 : 5; }
+int getcvoid(const void* p) { return p ? 6 : 7; }
+int getb(B* p) { return p->v; }
+int getcb(const B* p) { return p->v + 1; }
+int pick(int*) { return 1; }
+int pick(const int*) { return 2; }
+int pp(int** p) { return **p; }
+struct S {
+    int n = 3;
+    mutable int m = 4;
+    int peek(int* p) const { return *p; }
+    int run() const { return peek(&m); }
+    int self(const S* p) const { return p->n; }
+    int me() const { return self(this); }
+};
+int main() {
+    int i = 10;
+    const int ci = 20;
+    int* ip = &i;
+    D d;
+    const D cd;
+    std::string str = "abc";
+    if (get(&i) != 10 || getc(&i) != 11 || getc(&ci) != 21 || getcv(&i) != 12) return 50;
+    if (getpc(ip) != 13 || getv(ip) != 4 || getv(nullptr) != 5 || getv(0) != 5) return 51;
+    if (getcvoid(&ci) != 6 || getcvoid(ip) != 6) return 52;
+    if (getb(&d) != 7 || getcb(&cd) != 8 || getcb(&d) != 8) return 53;
+    if (pick(&i) != 1 || pick(&ci) != 2) return 54;
+    if (get(const_cast<int*>(&ci)) != 20) return 55;
+    if (pp(&ip) != 10) return 56;
+    S s;
+    if (s.run() != 4 || s.me() != 3) return 57;
+    if (std::strlen(str.c_str()) != 3) return 58;
+    char buf[4] = {};
+    std::memcpy(buf, str.c_str(), 3);
+    if (buf[2] != 'c') return 59;
+    return 42;
+}

@@ -11864,6 +11864,35 @@ bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
             || !verdict_type_is_written(&at, true)) {
             return false;
         }
+        // #2498 — [conv.qual], [conv.ptr]/2-3: no standard conversion
+        // DROPS a pointee's cv, and a pointer has no conversion function:
+        // `get(&x)` with `int get(int*)` and a `const int x`, `get(&d)`
+        // with `get(B*)` and a `const D d`. A POINTER-typed argument is
+        // never a null pointer constant (an integer literal or a
+        // `nullptr_t` prvalue, [conv.ptr]/1), and a string literal never
+        // reaches here (refused above). One level only: deeper levels
+        // are [conv.qual]/3's similar-type rules.
+        {
+            auto pointer_of = [](const Node* t) -> const Node* {
+                if (t && t->kind == NodeKind::ReferenceType && !t->children.empty())
+                    t = t->children[0].get();
+                while (t && t->kind == NodeKind::QualifiedType && !t->children.empty())
+                    t = t->children[0].get();
+                return t && t->kind == NodeKind::PointerType && !t->children.empty()
+                        && t->children[0] ? t : nullptr;
+            };
+            const Node* pp = pointer_of(&pt);
+            const Node* ap = pointer_of(&at);
+            if (pp && ap) {
+                const unsigned dropped = top_cv_quals(*ap->children[0])
+                                         & ~top_cv_quals(*pp->children[0]);
+                if (dropped != 0) {
+                    why = "cannot convert '" + as + "' to '" + ps
+                          + "': it drops the pointee's qualifiers";
+                    return true;
+                }
+            }
+        }
         const Declaration* pc = verdict_class_of(&pt);
         const Declaration* ac = verdict_class_of(&at);
         if (!pc && !ac) return false;

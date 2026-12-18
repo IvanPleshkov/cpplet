@@ -1,0 +1,4 @@
+<unknown>:15:13: error: no matching function for call to 'get' with argument types (const int*); candidates: get(int*) [argument 1: cannot convert 'const int*' to 'int*': it drops the pointee's qualifiers]
+<unknown>:16:13: error: no matching function for call to 'getb' with argument types (const D*); candidates: getb(B*) [argument 1: cannot convert 'const D*' to 'B*': it drops the pointee's qualifiers]
+<unknown>:17:13: error: no matching function for call to 'getv' with argument types (const int*); candidates: getv(void*) [argument 1: cannot convert 'const int*' to 'void*': it drops the pointee's qualifiers]
+<unknown>:18:13: error: no matching function for call to 'get' with argument types (volatile int*); candidates: get(int*) [argument 1: cannot convert 'volatile int*' to 'int*': it drops the pointee's qualifiers]
