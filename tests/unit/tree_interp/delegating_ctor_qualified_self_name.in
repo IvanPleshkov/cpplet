@@ -1,0 +1,59 @@
+// #3203 — a QUALIFIED mem-initializer-id that denotes the constructor's
+// own class delegates ([class.base.init]/6), however it is spelled and
+// even beside a base sharing its leaf name or through a member alias of
+// the class; a qualified name of a BASE stays a base initializer.
+// g++ / clang++ -std=c++23: 42.
+struct Base0 { int b = 0; Base0(int x) : b(x) {} };
+namespace a { struct G { int b = 7; G() = default; G(int q) : b(q) {} }; }
+namespace c {
+struct Outer {
+    struct G : a::G {
+        int own;
+        G() : a::G(2), own(0) {}
+        G(int t) : c::Outer::G() { own = t; }
+        G(int t, int u) : Outer::G(t) { own += u; }
+    };
+};
+}
+struct P { int b = 1, own = 0; P() : b(2) {} P(int t) : ::P() { own = t; } };
+namespace n {
+struct Q { int b = 1, own = 0; Q() : b(3) {} Q(int t) : n::Q() { own = t; } };
+template <class T> struct Box {
+    T b = 1; int own = 0;
+    Box() : b(4) {}
+    Box(int t) : n::Box<T>() { own = t; }
+};
+struct H : a::G { int own = 0; H(int t) : ::a::G(t + 1) { own = t; } };
+}
+struct E { using Self = E; int v = 1, own = 0; E() : v(5) {} E(int t) : E::Self() { own = t; } };
+template <class T> struct TB {
+    T v = 1; int own = 0;
+    TB() : v(6) {}
+    TB(int t) : ::TB<T>() { own = t; }
+};
+struct DB : Base0 { int own = 0; DB() : DB::Base0(3) {} DB(int t) : DB() { own = t; } };
+struct Base { int v = 0; Base(int x) : v(x) {} };
+struct DQ : Base { int own; DQ(int t) : ::Base(t * 2), own(t) {} DQ() : ::DQ(6) {} };
+int main() {
+    P p(5);
+    if (p.b != 2 || p.own != 5) return 50;
+    c::Outer::G og(5);
+    if (og.b != 2 || og.own != 5) return 51;
+    c::Outer::G og2(5, 3);
+    if (og2.b != 2 || og2.own != 8) return 52;
+    n::Q q(6);
+    if (q.b != 3 || q.own != 6) return 53;
+    n::Box<int> bx(7);
+    if (bx.b != 4 || bx.own != 7) return 54;
+    n::H h(8);
+    if (h.b != 9 || h.own != 8) return 55;
+    DQ dq;
+    if (dq.v != 12 || dq.own != 6) return 56;
+    E e(2);
+    if (e.v != 5 || e.own != 2) return 57;
+    TB<int> tb(3);
+    if (tb.v != 6 || tb.own != 3) return 58;
+    DB db(4);
+    if (db.b != 3 || db.own != 4) return 59;
+    return 42;
+}

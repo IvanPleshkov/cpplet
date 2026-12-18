@@ -1033,6 +1033,27 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             delegating_mi = c.get();
             break;
         }
+        // #3203 — a QUALIFIED mem-initializer-id (`c::Outer::G()`,
+        // `n::Box<T>()`) is a class-or-decltype found by qualified
+        // lookup ([class.base.init]/2, [basic.lookup.qual]): no
+        // injected-class-name of a base can hide it, so it delegates
+        // exactly when it denotes `cls` itself ([class.base.init]/6),
+        // even beside a base of the same leaf (`struct G : a::G`). The
+        // leaf-text match below never saw this kind, and the
+        // initializer fell to the base phase, matched no base and was
+        // DROPPED. A qualified name of a base lands on that base and
+        // is left to the base phase.
+        if (name_n.kind == NodeKind::QualifiedName) {
+            bool own = pinned_to_own_class(name_n);
+            if (!own) {
+                TypePtr t = lower_type(name_n);
+                own = t && t->kind == TypeKind::Struct
+                    && t->class_def == cls;
+            }
+            if (!own) continue;
+            delegating_mi = c.get();
+            break;
+        }
         // #1727 — in a class-template instance the injected-class-name
         // arrives as the instance's TemplateId (`Box<int>`): the
         // primary's `Box` is pinned to the class since a constructor
