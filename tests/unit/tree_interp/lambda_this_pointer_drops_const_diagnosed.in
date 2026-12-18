@@ -1,0 +1,11 @@
+// #2498 — `this` in a lambda denotes the enclosing object's pointer: a
+// `const S*` in a non-mutable `[*this]` closure (its copy is const) and
+// in a `[this]` / `[&]` closure of a const member function. Converting it
+// to `S*` drops the const ([conv.qual]); g++ and clang reject each one.
+struct S {
+    int v = 0;
+    int a() { auto l = [*this] { S* p = this; return p->v; }; return l(); }
+    int b() const { auto l = [this] { S* p = this; return p->v; }; return l(); }
+    int c() const { auto l = [&] { S* p = nullptr; p = this; return p->v; }; return l(); }
+};
+int main() { S s; return s.a() + s.b() + s.c(); }

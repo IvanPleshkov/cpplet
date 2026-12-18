@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
+#include "semantics/deduce.h"
 #include "semantics/builtin_kinds.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -306,6 +307,15 @@ bool spell_pinned_operand(SymbolTable& st, const Node& e, Scope* s,
         out.cls = this_cls;
         out.base_cv = this_cv;
         return true;
+    }
+    // #2498 — a lambda's `this` in its closure's call operator
+    // (bind_capture_types gives it the captured object as a child)
+    // denotes the ENCLOSING object's pointer, typed by `infer_type`:
+    // `const S*` in a non-mutable `[*this]` closure (#2300 T7d-4), `S*` for
+    // `[this]` in a non-const member function. Read where `this` may be.
+    if (this_cls && e.kind == NodeKind::ThisExpr && !e.children.empty()) {
+        NodePtr t = infer_type(e, st, s, st.instance_registry());
+        return t && spell_type(st, t.get(), s, out) && out.depth == 1;
     }
     if (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp
         && e.children.size() == 1 && e.children[0]) {

@@ -1,0 +1,20 @@
+// #2498 — the valid neighbours of lambda_this_pointer_drops_const_diagnosed:
+// `this` as `const S*` in a `[*this]` closure, as `S*` in a mutable
+// `[*this]` closure (its own copy) and in a `[this]` / `[&]` closure of a
+// non-const member function, and as `const S*` in a const one; a nested
+// lambda (g++ and clang exit 42).
+struct S {
+    int v = 1;
+    int a() { auto l = [*this] { const S* p = this; return p->v; }; return l(); }
+    int b() { auto l = [*this]() mutable { S* p = this; p->v = 5; return p->v; }; return l(); }
+    int c() { auto l = [this] { S* p = this; p->v = 2; return p->v; }; return l(); }
+    int d() const { auto l = [this] { const S* p = this; return p->v; }; return l(); }
+    int e() { auto l = [&] { S* p = nullptr; p = this; return p->v; }; return l(); }
+    int f() { auto l = [this] { return [this] { S* p = this; return p->v + 1; }(); }; return l(); }
+};
+int main() {
+    S s;
+    if (s.a() != 1 || s.b() != 5 || s.v != 1 || s.c() != 2 || s.v != 2) return 50;
+    if (s.d() != 2 || s.e() != 2 || s.f() != 3) return 51;
+    return 42;
+}

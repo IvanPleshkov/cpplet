@@ -1,0 +1,3 @@
+<unknown>:7:41: error: cannot convert 'const S*' to 'S*': it drops the pointee's qualifiers
+<unknown>:8:46: error: cannot convert 'const S*' to 'S*': it drops the pointee's qualifiers
+<unknown>:9:56: error: cannot convert 'const S*' to 'S*': it drops the pointee's qualifiers
