@@ -6708,7 +6708,26 @@ private:
         }
         return false;
     }
-    void destroy_bytes(GuestAddr g, TypePtr t) {
+    // #2810 — `escaped` non-null (a delete-expression's destruction): a
+    // destructor that exits by an exception does not terminate; its
+    // exception is kept there for the delete-expression to raise once the
+    // storage is deallocated ([expr.delete]/7), and the elements of an
+    // array not destroyed yet still are. One more destructor exiting by
+    // an exception while that one is pending exits the destruction of an
+    // object during stack unwinding: std::terminate
+    // ([except.terminate]/(1.4)).
+    struct DtorThrow {
+        bool threw = false;
+        Unwind uw;
+    };
+    // The exception a delete-expression's destructor exited by, raised
+    // as this Machine's own at the delete-expression (#2508's route).
+    static void raise_dtor_throw(DtorThrow& d) {
+        if (!d.threw) return;
+        d.threw = false;
+        throw NestedThrow{std::move(d.uw)};
+    }
+    void destroy_bytes(GuestAddr g, TypePtr t, DtorThrow* escaped = nullptr) {
         if (!t) return;
         if (t->kind == TypeKind::Array) {
             const std::uint64_t es = static_cast<std::uint64_t>(
@@ -6716,7 +6735,7 @@ private:
             for (std::uint64_t i = t->array.size; i > 0; --i) {
                 GuestAddr e = g;
                 e.addr += (i - 1) * es;
-                destroy_bytes(e, t->array.elem);
+                destroy_bytes(e, t->array.elem, escaped);
             }
             return;
         }
@@ -6733,9 +6752,20 @@ private:
                     sub.pending_cctx_class_ = cls;
                     sub.pending_cctx_addr_ = g;
                 }
-                sub.run_entry(*m, {gptr_val(m->params.empty() ? nullptr
-                                                                : m->params.front()->type,
-                                            at)});
+                std::vector<Value> args{gptr_val(m->params.empty() ? nullptr
+                                                                   : m->params.front()->type,
+                                                 at)};
+                if (!escaped) {
+                    sub.run_entry(*m, std::move(args));
+                    return;
+                }
+                Value ignored;
+                if (!sub.run_entry_uncaught(*m, std::move(args), ignored)) return;
+                if (escaped->threw) terminate_after_throw(sub.uncaught_throw_type());
+                escaped->threw = true;
+                escaped->uw = std::move(sub.uw_);
+                sub.uw_ = Unwind{};
+                sub.unwinding_ = false;
                 return;
             }
         };
@@ -8018,6 +8048,12 @@ private:
                 }
                 case Ctrl::KDelete: {
                     Value voidv; voidv.type = c.type;
+                    // #2810 — [expr.delete]/7, [except.spec]/8: a
+                    // destructor that exits by an exception does not end
+                    // the delete-expression early: the storage is still
+                    // deallocated, then the exception leaves the
+                    // delete-expression (`raise_dtor_throw`).
+                    DtorThrow dtor_threw;
                     if (is_gptr(reg_)) {
                         // #2300 T7a — deleting a block of bytes: the
                         // pointer must be the block's base and the form
@@ -8088,11 +8124,12 @@ private:
                                 for (std::uint64_t i = n; i > 0; --i) {
                                     GuestAddr e = g;
                                     e.addr += (i - 1) * es;
-                                    destroy_bytes(e, pe);
+                                    destroy_bytes(e, pe, &dtor_threw);
                                 }
                             }
                             deallocate_class_array(base, pe, n);
                             reg_ = voidv;
+                            raise_dtor_throw(dtor_threw);
                             break;
                         }
                         if (pe && pe->kind == TypeKind::Struct && byte_repr(pe)) {
@@ -8142,7 +8179,7 @@ private:
                                     boom("delete[] through a class-scope operator delete[] "
                                          "that is no usual deallocation function "
                                          "([basic.stc.dynamic.deallocation]/3)");
-                                destroy_bytes(g, pe);
+                                destroy_bytes(g, pe, &dtor_threw);
                                 std::vector<Value> args;
                                 args.push_back(gptr_val(pt, g));
                                 if (sized) {
@@ -8159,6 +8196,7 @@ private:
                                 Machine sub(*this, Nested{});
                                 sub.run_entry(*dealloc, std::move(args));
                                 reg_ = voidv;
+                                raise_dtor_throw(dtor_threw);
                                 break;
                             }
                         } else if (pe && pe->kind == TypeKind::Struct) {
@@ -8300,7 +8338,7 @@ private:
                             for (std::uint64_t i = cnt; i > 0; --i) {
                                 GuestAddr e = g;
                                 e.addr += (i - 1) * es;
-                                destroy_bytes(e, pe);
+                                destroy_bytes(e, pe, &dtor_threw);
                             }
                         }
                         Function* dealloc = c.node ? c.node->callee : nullptr;
@@ -8314,6 +8352,7 @@ private:
                         base.addr = b->base;
                         gmem().release(base);
                         reg_ = voidv;
+                        raise_dtor_throw(dtor_threw);
                         break;
                     }
                     // [expr.delete]/2 — deleting the null pointer has no

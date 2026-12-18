@@ -1,0 +1,39 @@
+// #2810 — [expr.delete]/7, [except.spec]/8: a `noexcept(false)` destructor
+// called by a delete-expression may exit by an exception; the exception
+// leaves the delete-expression for the enclosing handler, and the
+// deallocation function is called all the same (a class `operator delete`
+// has run when the handler is entered). The single-object and the array
+// form, a virtual destructor reached through a base pointer, a class
+// `operator delete` / `operator delete[]`, and an array whose middle
+// element throws (the others are still destroyed). g++/clang: 42.
+int freed = 0, dt = 0;
+struct T { ~T() noexcept(false) { throw 7; } };
+struct B { virtual ~B() noexcept(false) {} };
+struct DV : B { ~DV() noexcept(false) { throw 8; } };
+struct C { static void operator delete(void* p) { ++freed; ::operator delete(p); } ~C() noexcept(false) { throw 9; } };
+struct E { int id; ~E() noexcept(false) { ++dt; if (id == 1) throw 10; } };
+struct CA { int id; ~CA() noexcept(false) { ++dt; if (id == 1) throw 11; }
+            static void operator delete[](void* p) { ++freed; ::operator delete[](p); } };
+int main() {
+  int e = 0;
+  T* p = new T;
+  try { delete p; } catch (int x) { e = x; }
+  if (e != 7) return 50;
+  T* q = new T[1];
+  try { delete[] q; } catch (int x) { e = x; }
+  if (e != 7) return 51;
+  B* b = new DV;
+  try { delete b; } catch (int x) { e = x; }
+  if (e != 8) return 52;
+  C* c = new C;
+  try { delete c; } catch (int x) { e = x; if (freed != 1) return 53; }
+  if (e != 9) return 54;
+  E* es = new E[3]{{0}, {1}, {2}};
+  try { delete[] es; } catch (int x) { e = x; }
+  if (e != 10 || dt != 3) return 55;
+  dt = 0;
+  CA* ca = new CA[3]{{0}, {1}, {2}};
+  try { delete[] ca; } catch (int x) { e = x; }
+  if (e != 11 || dt != 3 || freed != 2) return 56;
+  return 42;
+}

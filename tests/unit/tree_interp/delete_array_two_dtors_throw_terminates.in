@@ -1,0 +1,11 @@
+// #2810 — a `delete[]` whose element destructors exit by an exception:
+// the first exception is pending while the remaining elements are
+// destroyed, so the second one exits the destruction of an object during
+// stack unwinding — std::terminate ([except.terminate]/(1.4)). g++/clang:
+// SIGABRT 134; cpplet: its terminate message, exit 1.
+struct E { int id; ~E() noexcept(false) { if (id != 0) throw id; } };
+int main() {
+  E* es = new E[3]{{0}, {1}, {2}};
+  try { delete[] es; } catch (int) { return 50; }
+  return 51;
+}
