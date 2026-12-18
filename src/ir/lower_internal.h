@@ -1475,6 +1475,7 @@ private:
         ConvInit init_ctx = ConvInit::Direct);
 
     void synthesize_implicit_destructors();
+    void decide_implicit_destructor_exception_specs();   // #2633
 
     // #466 — memberwise ctor synthesis. Implicit and `= default`
     // default/copy/move ctors used to be pure bitwise Value copies:

@@ -2306,6 +2306,12 @@ struct Function {
     // `run_function` checks this on a `PendingException` escape and
     // converts it to terminate per [except.spec]/9.
     bool is_noexcept = false;
+    // #2633 — a destructor with no noexcept-specifier (implicitly
+    // declared, or declared / defaulted without one): its exception
+    // specification is not written but decided by its subobjects'
+    // destructors ([except.spec]/8), once every class has its
+    // destructor (`decide_implicit_destructor_exception_specs`).
+    bool noexcept_unwritten = false;
     // Trailing `const` qualifier on a non-static member function — the
     // FuncDef's `keyword_id == Const` after the parameter list.
     // Distinguishes the `T begin()` / `T begin() const` overload pair

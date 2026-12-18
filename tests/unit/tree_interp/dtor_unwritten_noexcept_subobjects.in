@@ -1,0 +1,36 @@
+// #2633 — [except.spec]/8: the exception specification of a destructor
+// with no noexcept-specifier (implicit, defaulted or user-provided) is
+// potentially-throwing exactly when a potentially constructed subobject's
+// destructor is — a member, an array member's element, a base, a virtual
+// base. Those destructors let the exception through to the handler; the
+// non-throwing ones are checked by the terminate tests. g++: 42.
+int seen = 0;
+struct T { ~T() noexcept(false) { if (seen >= 0) throw 2; } };
+struct HasT { T t; ~HasT() { ++seen; } };         // user-provided, via a member
+struct ImplT { T t; };                            // implicit
+struct Def { T t; ~Def() = default; };            // defaulted
+struct Arr { T t[1]; ~Arr() {} };                 // an array member
+struct Base : T { ~Base() {} };                   // a base
+struct VBase : virtual T { ~VBase() {} };         // a virtual base
+struct Deep { ImplT i; ~Deep() {} };              // two levels down
+template <class U> struct Tm { U u; ~Tm() {} };   // a class template instance
+int main() {
+    int r = 0;
+    try { HasT h; } catch (int e) { r += e; }
+    if (r != 2 || seen != 1) return 50;
+    try { ImplT h; } catch (int e) { r += e; }
+    if (r != 4) return 51;
+    try { Def h; } catch (int e) { r += e; }
+    if (r != 6) return 52;
+    try { Arr h; } catch (int e) { r += e; }
+    if (r != 8) return 53;
+    try { Base h; } catch (int e) { r += e; }
+    if (r != 10) return 54;
+    try { VBase h; } catch (int e) { r += e; }
+    if (r != 12) return 55;
+    try { Deep h; } catch (int e) { r += e; }
+    if (r != 14) return 56;
+    try { Tm<T> h; } catch (int e) { r += e; }
+    if (r != 16) return 57;
+    return 42;
+}

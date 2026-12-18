@@ -1,0 +1,10 @@
+// #2633 — [except.spec]/8: a destructor declared without a
+// noexcept-specifier is non-throwing unless the destructor of one of its
+// subobjects is potentially-throwing, so a throw escaping `~G` calls
+// std::terminate ([except.terminate]/(1.5)) instead of reaching the
+// `catch (...)` (g++: SIGABRT 134; cpplet: its terminate message, exit 1).
+struct G { ~G() { throw 1; } };
+int main() {
+    try { G g; } catch (...) { return 50; }
+    return 51;
+}

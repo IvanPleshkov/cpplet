@@ -2880,6 +2880,8 @@ void Lowerer::collect_one_destructor(const Node& dtor_ast, Class* owning,
     fn->is_inline    = mods.is_inline;
     fn->is_virtual   = mods.is_virtual;
     fn->is_noexcept  = function_is_nothrow(dtor_ast, st_, current_scope_);
+    fn->noexcept_unwritten = !semantics::exception_spec_of(dtor_ast)
+                             && !dtor_ast.is_noexcept;   // #2633
     fn->is_destructor = true;
     fn->start_loc = dtor_ast.start_loc;
     fn->ast_back = &dtor_ast;
@@ -4864,6 +4866,7 @@ void Lowerer::synthesize_implicit_destructors() {
         fn->name = st_.intern(buf);             // user-written dtor above.
         fn->return_type = module_->types.void_t();
         fn->is_destructor = true;
+        fn->noexcept_unwritten = true;   // #2633: implicitly declared
         fn->owning_class = cls.get();
         fn->start_loc = cls->start_loc;
         fn->ast_back = cls->ast_back;
@@ -4886,6 +4889,59 @@ void Lowerer::synthesize_implicit_destructors() {
         cls->methods.push_back(fn.get());
         module_->functions.push_back(std::move(fn));
     }
+    decide_implicit_destructor_exception_specs();
+}
+
+namespace {
+
+// #2633 — [except.spec]/8: the exception specification of a destructor
+// with no noexcept-specifier is potentially-throwing if and only if
+// the destructor of one of its potentially constructed subobjects is
+// ([special]/7: the non-static data members, an array member's
+// elements, the direct non-virtual bases and the virtual bases). A
+// subobject class without a destructor in hand reads non-throwing.
+bool destructor_nothrow(Class* cls, std::unordered_map<const Class*, bool>& memo,
+                        int depth) {
+    if (!cls || depth > 64) return true;
+    if (auto it = memo.find(cls); it != memo.end()) return it->second;
+    Function* d = nullptr;
+    for (Function* m : cls->methods)
+        if (m && m->is_destructor && m->owning_class == cls) { d = m; break; }
+    if (!d || !d->noexcept_unwritten) {
+        const bool v = !d || d->is_noexcept;
+        memo[cls] = v;
+        return v;
+    }
+    memo[cls] = true;   // a cycle (none in a valid program) reads non-throwing
+    bool nothrow = true;
+    for (std::size_t i = 0; nothrow && i < cls->fields.size(); ++i) {
+        if (i < cls->field_origin.size() && cls->field_origin[i] != cls) continue;
+        TypePtr ft = cls->fields[i].type;
+        while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+        if (ft && ft->kind == TypeKind::Struct && ft->class_def)
+            nothrow = destructor_nothrow(ft->class_def, memo, depth + 1);
+    }
+    for (std::size_t i = 0; nothrow && i < cls->bases.size(); ++i)
+        if (!(i < cls->base_is_virtual.size() && cls->base_is_virtual[i]))
+            nothrow = destructor_nothrow(cls->bases[i], memo, depth + 1);
+    for (std::size_t i = 0; nothrow && i < cls->virtual_subobjects.size(); ++i)
+        nothrow = destructor_nothrow(cls->virtual_subobjects[i], memo, depth + 1);
+    memo[cls] = nothrow;
+    d->is_noexcept = nothrow;
+    return nothrow;
+}
+
+}  // namespace
+
+// #2633 — every class has its destructor now (user-declared or
+// synthesized): decide the exception specification of each one that
+// has no noexcept-specifier. A throw escaping a non-throwing one calls
+// std::terminate ([except.terminate]/(1.5) — the interpreter's
+// `FActivation` check on `Function::is_noexcept`).
+void Lowerer::decide_implicit_destructor_exception_specs() {
+    std::unordered_map<const Class*, bool> memo;
+    for (const auto& cls : module_->classes)
+        if (cls) (void)destructor_nothrow(cls.get(), memo, 0);
 }
 
 namespace {
