@@ -1,0 +1,12 @@
+// #2687 / #2433 — the destructor of `t2` exits by an exception at the end
+// of the block; `t1` is then destroyed while that exception unwinds, and
+// its destructor throws too: std::terminate ([except.terminate]/(1.4)),
+// before `d` is destroyed. g++/clang: "t2", "t1", SIGABRT 134; cpplet:
+// "t2", "t1", its terminate message, exit 1 — and no "d" or "caught" line.
+#include <iostream>
+struct D { ~D() { std::cout << "d" << std::endl; } };
+struct T { int id; ~T() noexcept(false) { std::cout << "t" << id << std::endl; throw id; } };
+int main() {
+    try { D d; T t1{1}; T t2{2}; } catch (int) { std::cout << "caught" << std::endl; }
+    return 50;
+}

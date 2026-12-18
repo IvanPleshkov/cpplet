@@ -1,0 +1,47 @@
+// #2687 — [except.ctor]/2: when the destructor of a block-scope object
+// exits by an exception at the end of its scope, every automatic object
+// whose destruction has not started is still destroyed, in reverse order,
+// before the exception reaches its handler. g++/clang: 42.
+int dtors = 0;
+int order[8]; int n = 0;
+struct D { int id; D(int i = 0) : id(i) {} ~D() { ++dtors; if (n < 8) order[n++] = id; } };
+struct T { ~T() noexcept(false) { throw 1; } };
+int udt = 0;
+struct U { ~U() noexcept(false) { ++dtors; if (++udt == 2) throw 3; } };
+struct E { int id; ~E() noexcept(false) { if (n < 8) order[n++] = id; if (id == 2) throw 7; } };
+void f() { D a; T t; }
+int g() { D a; T t; return 5; }   // the `return` is abandoned, `a` still dies
+int main() {
+    try { D a; T t; } catch (int) {}
+    if (dtors != 1) return 50;
+    try { D a; T t; D b; } catch (int) {}
+    if (dtors != 3) return 51;
+    try { f(); } catch (int) {}
+    if (dtors != 4) return 52;
+    for (int i = 0; i < 2; ++i) { try { D a; T t; } catch (int) {} }
+    if (dtors != 6) return 53;
+    try { D a; { D b; T t; } } catch (int) {}
+    if (dtors != 8) return 54;
+    int r = 0;
+    try { r = g(); } catch (int) { r = -1; }
+    if (r != -1 || dtors != 9) return 55;
+    // An array: the element whose destructor throws is followed by the
+    // elements before it (reverse order), then the objects declared earlier.
+    n = 0;
+    try { D a(9); E es[3] = {{1}, {2}, {3}}; } catch (int e) { r = e; }
+    if (r != 7 || n != 4) return 56;
+    if (order[0] != 3 || order[1] != 2 || order[2] != 1 || order[3] != 9) return 57;
+    // A backward goto destroys `u` (whose destructor throws the second
+    // time round) and then still `a`; leaving the block destroys nothing
+    // more: u, a, then u (throws), a.
+    dtors = 10;
+    int k = 0;
+    try {
+    again:
+        D a;
+        U u;
+        if (++k < 3) goto again;
+    } catch (int e) { r = e; }
+    if (r != 3 || k != 2 || udt != 2 || dtors != 14) return 58;
+    return 42;
+}

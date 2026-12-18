@@ -1,0 +1,27 @@
+// #1159 — a predicate that exits by an exception is caught by the
+// contract guard ([basic.contract.eval]: evaluation_exception), which is
+// that exception's handler: the exception object — a fresh `throw S(1)`
+// or one a predicate re-raised with `throw;` — is destroyed once the
+// violation handling completes ([except.throw]/4). The guard used to drop
+// the unwind's reference, so `~S` never ran. Expected 42.
+int dt = 0, seen = 0;
+namespace std { namespace contracts {
+inline void __cpp_contracts_invoke(int, int, int det, const char*, const char*, int) {
+    if (det == 2) ++seen;
+}
+} }
+#include <contracts>
+struct S { int v; S(int x) : v(x) {} S(const S& o) : v(o.v) {} ~S() { ++dt; } };
+bool bomb() { throw S(1); return true; }
+bool rebomb() { try { throw S(2); } catch (...) { throw; } return true; }
+int f() pre(bomb()) { return 1; }
+int g() pre(rebomb()) { return 2; }
+int main() {
+    if (f() != 1) return 50;
+    if (seen != 1) return 51;
+    if (dt != 1) return 52;
+    if (g() != 2) return 53;
+    if (seen != 2) return 54;
+    if (dt != 2) return 55;
+    return 42;
+}

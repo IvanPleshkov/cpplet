@@ -1,0 +1,11 @@
+// #2433 — [except.terminate]/(1.4): a destructor that exits by an
+// exception while the stack is unwinding for another one calls
+// std::terminate; the second exception is never caught. g++/clang:
+// SIGABRT 134 ("terminate called after throwing an instance of 'int'");
+// cpplet: its terminate message, exit 1.
+struct Bomb { ~Bomb() noexcept(false) { throw 2; } };
+struct E { int v; E(int x) : v(x) {} E(const E& o) : v(o.v) {} ~E() {} };
+int main() {
+    try { Bomb b; throw E(1); } catch (...) { return 50; }
+    return 51;
+}

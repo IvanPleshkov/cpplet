@@ -4715,10 +4715,16 @@ private:
     // order (the list is already in order; reverse-push for LIFO).
     // `range` non-null: only the objects a backward goto destroys
     // (#2048); `label` is that goto's, for `KScopeExit`.
+    // #2687 / #2433 — each is pushed as a CLEANUP statement (`ExecStmt`
+    // with `idx` = `kStmtCleanup`, or `kStmtUnwindCleanup` when the
+    // scope is left by an exception, `under_throw`): one whose
+    // destructor exits by an exception does not discard the rest
+    // (`unwind_one`).
     void push_scope_cleanup(const IrNode* block,
                             const Variable* skip = nullptr,
                             const GotoRange* range = nullptr,
-                            std::string_view label = {}) {
+                            std::string_view label = {},
+                            bool under_throw = false) {
         if (block->cleanup.empty()) return;
         // A whole exit leaves its bindings behind: the next entry of the
         // scope drops them (`enter_scope`), and nothing reads them in
@@ -4735,7 +4741,21 @@ private:
             if (*it && cleanup_live(it->get())
                 && (!skip || cleanup_target(it->get()) != skip)
                 && cleanup_in_range(range, it->get()))
-                push_node(Ctrl::ExecStmt, it->get());
+                push_stmt(it->get(), under_throw ? kStmtUnwindCleanup : kStmtCleanup);
+    }
+    // #2687 / #2433 — the `idx` of an `ExecStmt`: a plain statement, or
+    // a scope's cleanup (a destructor call, or a statement sequencing
+    // them) run on a normal exit, or run while an exception unwinds
+    // ([except.ctor]/2). The statements a cleanup Block / If runs are
+    // cleanups of the same kind (`exec_stmt`).
+    static constexpr std::size_t kStmtPlain = 0;
+    static constexpr std::size_t kStmtCleanup = 1;
+    static constexpr std::size_t kStmtUnwindCleanup = 2;
+    void push_stmt(const IrNode* n, std::size_t kind) {
+        Ctrl& b = ctrl_.emplace_back();
+        b.tag = Ctrl::ExecStmt;
+        b.node = n;
+        b.idx = kind;
     }
 
     // --- Construct (class/array prvalue) ---
@@ -7144,7 +7164,8 @@ private:
             {
                 const Ctrl& top = ctrl_.back();
                 const Ctrl::Tag t = top.tag;
-                if (t == Ctrl::EvalRV || t == Ctrl::EvalPlace || t == Ctrl::ExecStmt) {
+                if (t == Ctrl::EvalRV || t == Ctrl::EvalPlace
+                    || (t == Ctrl::ExecStmt && top.idx == kStmtPlain)) {
                     const IrNode* const n = top.node;
                     ctrl_.pop_back();
                     if (n) g_step_node = n;
@@ -7164,7 +7185,7 @@ private:
             switch (c.tag) {
                 case Ctrl::EvalRV:   eval_rv(*c.node); break;
                 case Ctrl::EvalPlace: eval_place(*c.node); break;
-                case Ctrl::ExecStmt: exec_stmt(*c.node); break;
+                case Ctrl::ExecStmt: exec_stmt(*c.node, c.idx); break;
 
                 case Ctrl::KConvert:
                     if (c.idx == 6) {
@@ -8727,8 +8748,8 @@ private:
                     unwinding_ = true;
                     break;
                 case Ctrl::KIfBranch:
-                    if (to_bool(reg_)) push_node(Ctrl::ExecStmt, c.node);
-                    else if (c.aux) push_node(Ctrl::ExecStmt, c.aux);
+                    if (to_bool(reg_)) push_stmt(c.node, c.idx);
+                    else if (c.aux) push_stmt(c.aux, c.idx);
                     break;
                 case Ctrl::KLoopHead: {
                     Ctrl chk = mk_node(Ctrl::KLoopCheck, c.node);
@@ -8892,20 +8913,8 @@ private:
                     break;
                 case Ctrl::KScopeExit:
                     // See push_scope_cleanup — a backward goto's dtors
-                    // have just run (#2048): drop the bindings and the
-                    // [except.ctor] progress (#696) of the objects they
-                    // destroyed, so the jump finds them unbound and their
-                    // next construction starts from "nothing built".
-                    {
-                    GotoRange range;
-                    if (!goto_range(c.node, c.label, range)) break;
-                    for (const auto& cl : c.node->cleanup) {
-                        if (!cl || !cleanup_in_range(&range, cl.get())) continue;
-                        Variable* v = cleanup_target(cl.get());
-                        if (v && !v->frame_param) envs_.back().live.erase(v);
-                        clear_ctor_progress(*cl);
-                    }
-                    }
+                    // have just run (#2048).
+                    unbind_goto_range(c.node, c.label);
                     break;
                 case Ctrl::FLoop:
                     // Loop completed normally.
@@ -8933,6 +8942,31 @@ private:
     void unwind_one() {
         Ctrl c = std::move(ctrl_.back());
         ctrl_.pop_back();
+        // #2687 / #2484 — [except.ctor]/2: when a destructor a scope's
+        // cleanup ran exits by an exception, the objects of that scope
+        // whose destruction has not started are still destroyed, in
+        // order, before the exception reaches its handler. Their
+        // cleanup statements are still pending here: each runs now,
+        // with the exception suspended under it (`KResumeUnwind`), as
+        // a scope left by that exception runs its cleanup (`FScope`).
+        // #2433 — [except.terminate]/(1.4): one that was already
+        // running for an exception (its scope was left by one) ends
+        // the program instead — this exception left the destruction
+        // of an object during stack unwinding.
+        if (c.tag == Ctrl::ExecStmt && c.idx != kStmtPlain
+            && uw_.kind == Unwind::Throw) {
+            if (c.idx == kStmtUnwindCleanup) terminate_after_throw(uw_.thrown_type);
+            Ctrl resume = mk(Ctrl::KResumeUnwind);
+            resume.idx = static_cast<std::size_t>(Unwind::Throw);
+            resume.held = std::move(uw_.value);
+            resume.type = uw_.thrown_type;
+            resume.exc = uw_.exc;            // the re-raised object (#1155)
+            uw_.exc = nullptr;
+            unwinding_ = false;
+            push(std::move(resume));
+            push_stmt(c.node, kStmtUnwindCleanup);
+            return;
+        }
         // #2300 T7c-2c review r1 F3 — a constructing store that lent its
         // destination (`collect_lends`) and is unwound past — a throw out
         // of its initializer, a `return` / `break` / `goto` out of a
@@ -8999,6 +9033,23 @@ private:
             && uw_.kind == Unwind::Throw && !c.args.empty())
             unwind_aggregate_elements(*c.node, c.args);
         switch (c.tag) {
+            case Ctrl::KResumeUnwind:
+                // #2433 — the cleanup a scope runs while an exception
+                // unwinds it exited by another exception: std::terminate
+                // ([except.terminate]/(1.4)). A `return` / `break` /
+                // `goto` a cleanup's exception overtakes is abandoned
+                // ([except.ctor]/2: the exception continues).
+                if (uw_.kind == Unwind::Throw && c.idx == static_cast<std::size_t>(Unwind::Throw))
+                    terminate_after_throw(uw_.thrown_type);
+                break;
+            case Ctrl::KScopeExit:
+                // #2687 — a backward goto's destructor exited by an
+                // exception: the objects it was destroying are destroyed
+                // (the pending ones ran above), so they are unbound as
+                // the jump would have left them, or the scope's exit
+                // below destroys them a second time.
+                unbind_goto_range(c.node, c.label);
+                break;
             case Ctrl::KVarBind: {
                 // [stmt.dcl]/4 (#651) — the initializer of a
                 // block-scope static exited by throwing, so the object
@@ -9079,7 +9130,8 @@ private:
                         uw_.exc = nullptr;
                         unwinding_ = false;
                         push(std::move(resume));
-                        push_scope_cleanup(c.node, skip);
+                        push_scope_cleanup(c.node, skip, nullptr, {},
+                                           uw_.kind == Unwind::Throw);
                     }
                 }
                 break;
@@ -9253,6 +9305,18 @@ private:
                     // way a handler does — keep the uncaught count
                     // balanced.
                     if (exc().uncaught > 0) --exc().uncaught;
+                    // #1159 — and it is the exception's handler: the
+                    // object is the currently handled exception while
+                    // the violation handling runs and dies when that
+                    // completes (`KPopException`, [except.throw]/4) —
+                    // the reference the unwind held is adopted, never
+                    // dropped with the unwind.
+                    ExcObject* o = uw_.exc ? uw_.exc
+                                           : new_exception_object(uw_.value,
+                                                                  uw_.thrown_type);
+                    uw_.exc = nullptr;
+                    exc().active.push_back(o);
+                    push(mk(Ctrl::KPopException));
                     finish_contract(*c.node, false, true);
                 }
                 break;
@@ -9803,6 +9867,19 @@ private:
             if (v && !v->frame_param) envs_.back().live.erase(v);
         }
     }
+    // #2048 — the objects a backward goto destroyed: drop their bindings
+    // and their [except.ctor] progress (#696), so the jump finds them
+    // unbound and their next construction starts from "nothing built".
+    void unbind_goto_range(const IrNode* block, std::string_view label) {
+        GotoRange range;
+        if (!goto_range(block, label, range)) return;
+        for (const auto& cl : block->cleanup) {
+            if (!cl || !cleanup_in_range(&range, cl.get())) continue;
+            Variable* v = cleanup_target(cl.get());
+            if (v && !v->frame_param) envs_.back().live.erase(v);
+            clear_ctor_progress(*cl);
+        }
+    }
     void clear_ctor_progress(const IrNode& n) {
         if (n.ctor_progress_guard && n.ctor_progress_var) {
             envs_.back().constructed.erase(
@@ -9876,7 +9953,7 @@ private:
                      || t->kind == TypeKind::Float);
     }
 
-    void exec_stmt(const IrNode& n) {
+    void exec_stmt(const IrNode& n, std::size_t kind = kStmtPlain) {
         if (ctor_progress_blocks(n)) return;
         if (n.requires_constant_init) {
             Ctrl restore = mk(Ctrl::KRestoreConstantEvaluation);
@@ -9889,7 +9966,7 @@ private:
                 enter_scope(n);
                 push_node(Ctrl::FScope, &n);
                 for (auto it = n.children.rbegin(); it != n.children.rend(); ++it)
-                    if (*it) push_node(Ctrl::ExecStmt, it->get());
+                    if (*it) push_stmt(it->get(), kind);
                 break;
             }
             case IrKind::ExprStmt:
@@ -10103,6 +10180,7 @@ private:
                 Ctrl br = mk(Ctrl::KIfBranch);
                 br.node = n.children[1].get();
                 br.aux = (n.children.size() >= 3) ? n.children[2].get() : nullptr;
+                br.idx = kind;   // a cleanup's branch is a cleanup (#2687)
                 push(std::move(br));
                 push_node(Ctrl::EvalRV, n.children[0].get());
                 break;
