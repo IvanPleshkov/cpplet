@@ -1,0 +1,76 @@
+// [except.ctor]/3 in a coroutine: an array local lives in the coroutine
+// frame (#2614); when one element's constructor exits by an exception,
+// the elements already constructed in the frame member are destroyed, in
+// reverse order, before the exception leaves the declaration — whether
+// it then leaves the coroutine (`unhandled_exception` rethrows) or is
+// caught in its body. A plain function did this already; the frame
+// member's build did not (wave d17 draft "coro-array-throw": 2
+// constructors, 0 destructors). g++/clang: 42.
+#include <coroutine>
+struct Gen {
+    struct promise_type {
+        int cur = -1;
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int v) { cur = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+    int next() { h.resume(); return h.promise().cur; }
+    ~Gen() { if (h) h.destroy(); }
+};
+int ctors = 0, dtors = 0, order[8], n = 0;
+struct C {
+    int v;
+    C(int x) : v(x) { if (x == 99) throw 5; ++ctors; }
+    ~C() { ++dtors; if (n < 8) order[n++] = v; }
+};
+int budget = 0;
+struct K { K() { if (budget-- == 0) throw 6; ++ctors; } ~K() { ++dtors; } };
+Gen escapes() { co_yield 1; C a[3] = {C(1), C(2), C(99)}; co_yield 2; }
+Gen caught() {
+    co_yield 1;
+    int got = 0;
+    try { C a[3] = {C(3), C(4), C(99)}; co_yield 2; } catch (int e) { got = e; }
+    co_yield got;
+    co_yield 3;
+}
+Gen whole() { co_yield 1; C a[3] = {C(7), C(8), C(9)}; co_yield 2; co_yield a[1].v; }
+Gen dflt() { co_yield 1; K k[4]; co_yield 2; }
+int main() {
+    {
+        Gen x = escapes();
+        int got = 0;
+        try { x.next(); x.next(); } catch (int e) { got = e; }
+        if (got != 5 || ctors != 2 || dtors != 2) return 50;
+        if (order[0] != 2 || order[1] != 1) return 51;
+    }
+    if (dtors != 2) return 52;
+    ctors = dtors = n = 0;
+    {
+        Gen x = caught();
+        if (x.next() != 1 || x.next() != 5) return 53;
+        if (ctors != 2 || dtors != 2 || order[0] != 4 || order[1] != 3) return 54;
+        if (x.next() != 3) return 55;
+    }
+    if (dtors != 2) return 56;
+    ctors = dtors = n = 0;
+    {
+        Gen x = whole();
+        if (x.next() != 1 || x.next() != 2 || x.next() != 8) return 57;
+        if (ctors != 3 || dtors != 0) return 58;
+    }
+    if (dtors != 3) return 59;   // destroyed with the frame
+    ctors = dtors = 0;
+    budget = 2;
+    {
+        Gen x = dflt();
+        int got = 0;
+        try { x.next(); x.next(); } catch (int e) { got = e; }
+        if (got != 6 || ctors != 2 || dtors != 2) return 60;
+    }
+    if (dtors != 2) return 61;
+    return 42;
+}
