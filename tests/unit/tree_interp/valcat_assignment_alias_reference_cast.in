@@ -1,0 +1,74 @@
+// #1688 — a built-in assignment (simple or compound) is an lvalue
+// ([expr.ass]/1) for decltype, `decltype(auto)` and `auto&&` too, not
+// only for overload ranking. #2627 — `LR&&` with `using LR = C&;` is
+// `C&` ([dcl.ref]/6), so a cast to it is an lvalue.
+#include <utility>
+struct C { int v; };
+using LR = C&;
+using RR = C&&;
+using CLR = const C&;
+typedef C& TLR;
+int take(const C&) { return 1; }
+int take(C&&) { return 2; }
+int tk(C&) { return 1; }
+int tk(C&&) { return 2; }
+int tk(const C&) { return 3; }
+LR&& getl(C& c) { return c; }
+RR&& getr(C& c) { return static_cast<C&&>(c); }
+template <class T> int fwd(T&& t) { return take(static_cast<T&&>(t)); }
+struct S { int v = 0; };
+struct U { int v = 0; U& operator+=(int x) { v += x; return *this; } U operator-=(int x) { v -= x; return *this; } };
+template <class T, class V> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+int k(int&) { return 1; }
+int k(int&&) { return 2; }
+int g = 1, h = 2;
+auto f() -> decltype((g = h)) { return g; }
+decltype(auto) add(int& t, int v) { return t += v; }
+template <class T> auto&& asg(T& t, T v) { return t = v; }
+int main() {
+  C c{1}; LR x = c;
+  if (take(static_cast<LR&&>(x)) != 1) return 50;
+  if (fwd(c) != 1) return 51;
+  if (take(static_cast<RR&&>(x)) != 2) return 52;
+  if (tk(static_cast<LR&>(x)) != 1) return 53;
+  if (tk(static_cast<CLR&&>(x)) != 3) return 54;
+  if (tk((TLR&&)x) != 1) return 55;
+  if (!same<decltype(static_cast<LR&&>(x)), C&>::v) return 56;
+  if (!same<decltype(static_cast<RR&&>(x)), C&&>::v) return 57;
+  if (tk(getl(c)) != 1) return 58;
+  if (tk(getr(c)) != 2) return 59;
+  if (tk(std::forward<LR>(x)) != 1) return 60;
+  if (tk(std::forward<C>(x)) != 2) return 61;
+  if (k(f()) != 1) return 62;
+  int i = 0;
+  if (!same<decltype(++i), int&>::v) return 63;
+  if (!same<decltype(i = 1), int&>::v) return 64;
+  if (!same<decltype(i *= 2), int&>::v) return 65;
+  if (!same<decltype(i <<= 1), int&>::v) return 66;
+  if (!same<decltype(i + 1), int>::v) return 67;
+  if (!same<decltype(i == 1), bool>::v) return 68;
+  add(i, 2) = 3;
+  if (i != 3) return 69;
+  asg(i, 7) = 8;
+  if (i != 8) return 70;
+  auto&& a = (i += 1);
+  if (k(std::forward<decltype(a)>(a)) != 1) return 71;
+  auto&& b = i = 3;
+  if (!same<decltype(b), int&>::v) return 72;
+  a = 40;
+  if (i != 40) return 73;
+  if (k(i |= 4) != 1) return 74;
+  decltype(auto) q = (i ^= 1);
+  q = 30;
+  if (i != 30) return 75;
+  S s1, s2;
+  if (!same<decltype(s1 = s2), S&>::v) return 76;
+  auto&& r = (s1 = s2);
+  r.v = 5;
+  if (s1.v != 5) return 77;
+  U u;
+  if (!same<decltype(u += 1), U&>::v) return 78;
+  if (!same<decltype(u -= 1), U>::v) return 79;
+  return 42;
+}

@@ -704,6 +704,26 @@ inline OpCallCategory return_type_category(const Node* rt) {
                           || c->kind == NodeKind::ConstrainedAutoType)) {
                     return OpCallCategory::Builtin;
                 }
+                // #2627 — [dcl.ref]/6: `R&&` where `R` names an LVALUE
+                // reference type (`using LR = C&;`, `typedef C& LR;`, cv
+                // on the alias's target ignored, [dcl.ref]/1) IS `C&`,
+                // so `static_cast<LR&&>(x)` is an lvalue and `take(C&&)`
+                // is not viable for it. Read the referent through the
+                // same pinned alias hops and cv wrappers as the outer
+                // walk; a written `&&` over anything else stays `&&`.
+                for (int inner = 0; c && inner < 8; ++inner) {
+                    if (c->kind == NodeKind::ReferenceType) {
+                        if (c->punct_id == PunctuatorId::Amp)
+                            return OpCallCategory::LValue;
+                        break;
+                    }
+                    if (c->kind == NodeKind::QualifiedType
+                        && !c->children.empty()) {
+                        c = c->children[0].get();
+                        continue;
+                    }
+                    c = alias_hop_through_pin(c);
+                }
                 return OpCallCategory::XValue;
             }
             return OpCallCategory::Builtin;  // unstamped: undefined

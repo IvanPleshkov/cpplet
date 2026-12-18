@@ -328,8 +328,11 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
         // [expr.static.cast]/1: a cast to `T&` is an lvalue, a cast to
         // `T&&` is an xvalue (see `is_xvalue_expr`). A synthesised
         // ReferenceType carrying no `punct_id` is not pinned either
-        // way, so it stays a prvalue rather than guessing.
-        return r->punct_id == PunctuatorId::Amp;
+        // way, so it stays a prvalue rather than guessing. #2627 — the
+        // target is read by the one reference-type reader, which
+        // collapses `LR&&` over `using LR = C&;` to `C&` ([dcl.ref]/6).
+        return value_category::return_type_category(r)
+            == value_category::OpCallCategory::LValue;
     }
     switch (e.kind) {
         case NodeKind::NameRef:
@@ -371,6 +374,17 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             }
             return !d || d->kind != DeclKind::Enumerator;
         }
+        case NodeKind::BinaryOp:
+            // #1688 — [expr.ass]/1: a built-in assignment, simple or
+            // compound, is an lvalue referring to its left operand, so
+            // `decltype((g = h))` and `decltype(x *= 2)` are `int&` and
+            // `auto&& a = (i += 1);` declares an `int&`. Asked of the
+            // shape classifier overload ranking already reads (#2500's
+            // arm), after the operator-call rule every other operator
+            // arm here asks first: a user `operator=` is a call, whose
+            // reference return `infer_type` surfaces itself.
+            return operator_expr_is_builtin_or_lvalue(e, ctx)
+                && value_category::is_lvalue_expr_shape(e);
         case NodeKind::CommaExpr:
             // w118 (#2136) — [expr.comma]/1: the built-in comma has the
             // category of its RIGHT operand (`(arr, arr[1])` is `int&`).
@@ -433,8 +447,10 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
 // double-wrap it into `T&& &&`.
 bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
     if (const Node* r = cast_target_reference(e)) {
-        // The parser folds a written `&&` into `LogicalAnd`.
-        return r->punct_id == PunctuatorId::LogicalAnd;
+        // The parser folds a written `&&` into `LogicalAnd`; #2627 — one
+        // over an alias of an lvalue reference collapses to `&`.
+        return value_category::return_type_category(r)
+            == value_category::OpCallCategory::XValue;
     }
     // Parentheses do not change the value category. (They do change
     // whether the operand NAMES an entity, but that test is separate —
