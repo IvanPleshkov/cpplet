@@ -9018,6 +9018,21 @@ private:
         }
     }
 
+    // #2687 — run the cleanup statement `stmt` now, with the exception in
+    // flight suspended under it (`KResumeUnwind`), as `FScope` runs a
+    // scope's cleanup for an exception.
+    void run_cleanup_under_throw(const IrNode* stmt) {
+        Ctrl resume = mk(Ctrl::KResumeUnwind);
+        resume.idx = static_cast<std::size_t>(Unwind::Throw);
+        resume.held = std::move(uw_.value);
+        resume.type = uw_.thrown_type;
+        resume.exc = uw_.exc;            // the re-raised object (#1155)
+        uw_.exc = nullptr;
+        unwinding_ = false;
+        push(std::move(resume));
+        push_stmt(stmt, kStmtUnwindCleanup);
+    }
+
     void unwind_one() {
         Ctrl c = std::move(ctrl_.back());
         ctrl_.pop_back();
@@ -9035,15 +9050,7 @@ private:
         if (c.tag == Ctrl::ExecStmt && c.idx != kStmtPlain
             && uw_.kind == Unwind::Throw) {
             if (c.idx == kStmtUnwindCleanup) terminate_after_throw(uw_.thrown_type);
-            Ctrl resume = mk(Ctrl::KResumeUnwind);
-            resume.idx = static_cast<std::size_t>(Unwind::Throw);
-            resume.held = std::move(uw_.value);
-            resume.type = uw_.thrown_type;
-            resume.exc = uw_.exc;            // the re-raised object (#1155)
-            uw_.exc = nullptr;
-            unwinding_ = false;
-            push(std::move(resume));
-            push_stmt(c.node, kStmtUnwindCleanup);
+            run_cleanup_under_throw(c.node);
             return;
         }
         // #2300 T7c-2c review r1 F3 — a constructing store that lent its
@@ -9120,6 +9127,19 @@ private:
                 // ([except.ctor]/2: the exception continues).
                 if (uw_.kind == Unwind::Throw && c.idx == static_cast<std::size_t>(Unwind::Throw))
                     terminate_after_throw(uw_.thrown_type);
+                // [except.ctor]/2 — an exception out of the destruction of
+                // the local variables for a `return` destroys the returned
+                // object too: the NRVO local of this scope whose
+                // destruction the return skipped (#460).
+                if (uw_.kind == Unwind::Throw && c.idx == static_cast<std::size_t>(Unwind::Return)
+                    && c.nrvo && c.node) {
+                    for (const auto& cl : c.node->cleanup) {
+                        if (cl && cleanup_target(cl.get()) == c.nrvo && cleanup_live(cl.get())) {
+                            run_cleanup_under_throw(cl.get());
+                            break;
+                        }
+                    }
+                }
                 break;
             case Ctrl::KScopeExit:
                 // #2687 — a backward goto's destructor exited by an
@@ -9205,6 +9225,7 @@ private:
                         resume.label = uw_.label;
                         resume.type = uw_.thrown_type;   // preserve a Throw's type
                         resume.nrvo = uw_.nrvo;          // preserve NRVO skip (#460)
+                        resume.node = c.node;            // whose cleanup skipped it (#2687)
                         resume.exc = uw_.exc;            // preserve the re-raised object (#1155)
                         uw_.exc = nullptr;
                         unwinding_ = false;

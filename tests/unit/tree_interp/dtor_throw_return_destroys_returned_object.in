@@ -1,0 +1,29 @@
+// #2687 — [except.ctor]/2: an exception thrown by the destruction of the
+// local variables for a `return` statement also destroys the returned
+// object — here the named (NRVO) local the return was handing back, after
+// the locals declared after it. Also: a complete object's virtual bases,
+// the second destroyed after the first's destructor throws. g++/clang: 42.
+int dt = 0, sd = 0, vd = 0;
+int order[8]; int n = 0;
+struct D { ~D() { ++dt; if (n < 8) order[n++] = 2; } };
+struct T { ~T() noexcept(false) { if (n < 8) order[n++] = 3; throw 1; } };
+struct S { int v = 5; ~S() { ++sd; if (n < 8) order[n++] = 1; } };
+S two() { S s; D d; T t; return s; }
+S inner() { S s; { T t; return s; } }
+S plain() { S s; T t; return s; }
+struct V1 { ~V1() noexcept(false) { ++vd; throw 3; } };
+struct V2 { ~V2() { vd += 10; } };
+struct X : virtual V2, virtual V1 { ~X() {} };
+int main() {
+    try { S r = two(); (void)r; } catch (int) {}
+    if (sd != 1 || dt != 1) return 50;
+    if (n != 3 || order[0] != 3 || order[1] != 2 || order[2] != 1) return 51;
+    try { S r = inner(); (void)r; } catch (int) {}
+    if (sd != 2) return 52;
+    try { S r = plain(); (void)r; } catch (int) {}
+    if (sd != 3) return 53;
+    int e = 0;
+    try { X x; } catch (int x) { e = x; }
+    if (e != 3 || vd != 11) return 54;
+    return 42;
+}
