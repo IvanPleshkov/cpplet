@@ -1,0 +1,30 @@
+// #1199 — [except.ctor]/3: a constructor that exits by an exception
+// destroys the subobjects already built and nothing else. A LOCAL class
+// (declared inside the function) used to destroy the never-built object
+// itself as well (clang 50 against cpplet 51 in the report); its
+// file-scope twin `G` was right. Named, temporary, by-value-argument,
+// two-member and new-expression forms. g++/clang: 42.
+int c = 0, d = 0;
+struct T { int v; T(int x) : v(x) { ++c; } T(const T& o) : v(o.v) { ++c; } ~T() { ++d; } };
+struct G { T a; G() : a(9) { throw 1; } };
+void take(G) {}
+int main() {
+  struct S { T a; S() : a(9) { throw 1; } };
+  struct S2 { T a; T b; S2() : a(1), b(2) { throw 1; } ~S2() { d += 100; } };
+  try { S s; } catch (int) {}
+  if (c != 1 || d != 1) return 50;
+  try { S(); } catch (int) {}
+  if (c != 2 || d != 2) return 51;
+  try { S2 s2; } catch (int) {}
+  if (c != 4 || d != 4) return 52;
+  try { S2{}; } catch (int) {}
+  if (c != 6 || d != 6) return 53;
+  try { G g; } catch (int) {}
+  if (c != 7 || d != 7) return 54;
+  try { take(G()); } catch (int) {}
+  if (c != 8 || d != 8) return 55;
+  struct S3 { T a; S3() : a(9) { throw 1; } };
+  try { S3* p = new S3; (void)p; } catch (int) {}
+  if (c != 9 || d != 9) return 56;
+  return 42;
+}
