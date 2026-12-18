@@ -1018,6 +1018,15 @@ ArgShape classify_arg(const IrNode& n) {
             // parameter; an lvalue arm was read to a value image.
             return value_aliases_glvalue(n) ? ArgShape::AliasImage
                                                      : ArgShape::Prvalue;
+        case IrKind::Assign:
+            // #1183 — [expr.ass]/1: an assignment is an LVALUE designating
+            // its left operand (a placement store is a construction, not
+            // an assignment expression). As a by-value argument or an
+            // initializer it is COPIED from that object; called a prvalue,
+            // the parameter object WAS the left operand (`byval(a = b)`
+            // with the implicit `operator=` let the callee write `a`).
+            return yields_operand_lvalue(n) ? ArgShape::Glvalue
+                                            : ArgShape::Prvalue;
         case IrKind::ExprBlock:
         case IrKind::Block:
             if (expr_block_owns_tail(n)) return ArgShape::Prvalue;
@@ -3000,16 +3009,10 @@ IrNodePtr Lowerer::own_discarded_value(IrNodePtr val, const Node& src) {
     if (!class_passed_by_address(val->type->class_def)) return val;
     // [expr.ass]/3 — an assignment expression is an LVALUE designating
     // the left operand, so `*pq = Q(11);` discards a glvalue and
-    // materialises nothing. `classify_arg`'s `default:` arm calls an
-    // `Assign` a prvalue (it never had to answer for one: an
-    // assignment reaches the other consumers already read to a value),
-    // and materialising here gave the assigned-to object a SECOND
-    // destructor run (`deref_assign_from_class_temp`, check 9). Asked
-    // separately rather than by widening `classify_arg`, whose answer
-    // every consumer of the funnel reads — the review measured both
-    // root-level alternatives worse; the D8 table's `Assign` entry is
-    // #1183, and this line goes when it lands.
-    if (val->kind == IrKind::Assign) return val;
+    // materialises nothing (materialising gave the assigned-to object a
+    // SECOND destructor run, `deref_assign_from_class_temp`, check 9).
+    // #1183 — `classify_arg` answers that for every consumer now (its
+    // `Assign` arm); the by-name exclusion this line used to carry is gone.
     if (classify_arg(*val) != ArgShape::Prvalue) return val;
     TypePtr target = val->type;
     OwnedValue owned = own_into(std::move(val), target, src,

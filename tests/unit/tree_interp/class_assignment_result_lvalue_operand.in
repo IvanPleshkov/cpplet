@@ -1,0 +1,37 @@
+// #1183 — [expr.ass]/1: a class assignment (here the IMPLICIT copy
+// assignment, trivial and lowered as a store) is an LVALUE designating
+// its left operand. As a by-value argument, an initializer, a returned
+// value or an aggregate element it is COPIED from that object, once;
+// a reference binds the object itself, and a discarded one is not
+// materialised. The parameter object is never the left operand itself.
+#include <string>
+int gone = 0, copies = 0, moves = 0;
+struct Q { int v; Q() : v(0) {} Q(int a) : v(a) {} Q(const Q& o) : v(o.v) { ++copies; } ~Q() { ++gone; } };
+struct T { int v; };
+struct S { std::string s; };
+struct A { Q q; int z; };
+int byval(Q q) { q.v = 99; return q.v; }
+int byt(T t) { t.v = 99; return t.v; }
+int bys(S s) { s.s += "!"; return (int)s.s.size(); }
+Q retq(Q& a, Q& b) { return (a = b); }
+Q retm(Q& a, Q&& b) { return (a = static_cast<Q&&>(b)); }
+const Q& bind(const Q& r) { return r; }
+int main() {
+  Q a(4), b(7);
+  { Q z = (a = b); if (z.v != 7 || copies != 1 || moves != 0) return 50; }
+  if (gone != 1) return 51;
+  b.v = 8; byval(a = b); if (a.v != 8 || copies != 2 || gone != 2) return 52;
+  b.v = 9; byval(a = static_cast<Q&&>(b)); if (a.v != 9 || copies != 3 || moves != 0) return 53;
+  { Q r = retq(a, b); if (r.v != 9 || copies != 4) return 54; }
+  { Q r = retm(a, Q(3)); if (r.v != 3 || a.v != 3 || copies != 5 || moves != 0) return 55; }
+  { const Q& r = (a = b); if (&r != &a) return 56; }
+  { if (&bind(a = b) != &a) return 57; }
+  { A ag{(a = b), 1}; if (ag.q.v != 9 || copies != 6) return 58; }
+  { int g0 = gone; (a = b); if (gone != g0) return 59; }
+  T t1{1}, t2{2}; byt(t1 = t2); if (t1.v != 2) return 60;
+  { T t3 = (t1 = T{5}); t3.v = 6; if (t1.v != 5) return 61; }
+  S s1{"aa"}, s2{"bbb"}; if (bys(s1 = s2) != 4 || s1.s != "bbb") return 62;
+  bool c = true;
+  { int cp0 = copies; byval(c ? (a = b) : b); if (copies != cp0 + 1 || a.v != 9) return 63; }
+  return 42;
+}
