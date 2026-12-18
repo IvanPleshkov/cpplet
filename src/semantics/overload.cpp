@@ -11846,6 +11846,27 @@ bool arg_provably_cannot_bind(const Node& pt, const Node& at, const Node& arg,
            && e->children[0]) {
         e = e->children[0].get();
     }
+    // #3021 — a string literal is an lvalue of ARRAY type ([lex.string]/10)
+    // with no conversion function: it reaches a written CLASS referent
+    // only through a converting constructor's temporary, which an lvalue
+    // reference to a non-const or volatile type cannot bind
+    // ([dcl.init.ref]/5.2) — `f("x")` for `f(S&)` with `S(const char*)`.
+    // Any other parameter is left to the ranker, as before.
+    if (e->kind == NodeKind::StringLit && e->ud_suffix.empty()
+        && pt.kind == NodeKind::ReferenceType && pt.punct_id == PunctuatorId::Amp
+        && !pt.children.empty() && pt.children[0]) {
+        const Node& referent = *pt.children[0];
+        const unsigned rq = top_cv_quals(referent);
+        if (((rq & kCvConst) == 0 || (rq & kCvVolatile) != 0)
+            && verdict_type_is_written(&referent, false)
+            && verdict_class_of(&referent)) {
+            why = std::string("cannot bind ")
+                  + ((rq & kCvConst) != 0 ? "volatile" : "non-const")
+                  + " lvalue reference '" + ps + "' to a string literal";
+            return true;
+        }
+        return false;
+    }
     if (e->kind == NodeKind::InitList || e->kind == NodeKind::StringLit) {
         return false;
     }

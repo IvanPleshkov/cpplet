@@ -1,0 +1,2 @@
+<unknown>:9:13: error: no matching function for call to 'f' with argument types (const char*); candidates: f(S&) [argument 1: cannot bind non-const lvalue reference 'S&' to a string literal]
+<unknown>:10:13: error: no matching function for call to 'fv' with argument types (const char*); candidates: fv(const volatile S&) [argument 1: cannot bind volatile lvalue reference 'const volatile S&' to a string literal]

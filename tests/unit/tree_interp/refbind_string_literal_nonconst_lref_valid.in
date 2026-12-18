@@ -1,0 +1,15 @@
+// #3021 — the valid neighbours of
+// refbind_string_literal_nonconst_lref_diagnosed: a `const S&` and an
+// `S&&` bind the converted temporary, `S&` beside `const S&` picks the
+// const one, and a reference to the literal's own array type binds the
+// literal (g++ and clang exit 42).
+struct S { int n; S(const char*) : n(3) {} };
+int fc(const S& s) { return s.n; }
+int fr(S&& s) { return s.n + 1; }
+int fo(S&) { return 10; }
+int fo(const S&) { return 20; }
+int fa(const char (&a)[3]) { return a[1] == 'b' ? 5 : 6; }
+int main() {
+    if (fc("x") != 3 || fr("y") != 4 || fo("z") != 20 || fa("ab") != 5) return 50;
+    return 42;
+}

@@ -1,0 +1,12 @@
+// #3021 — a string literal is an lvalue of array type with no conversion
+// function: it reaches `S` only through `S(const char*)`'s temporary,
+// which neither `S&` nor `const volatile S&` can bind
+// ([dcl.init.ref]/5.2). g++ and clang reject both calls.
+struct S { int n; S(const char*) : n(3) {} };
+int f(S& s) { return s.n; }
+int fv(const volatile S& s) { return s.n; }
+int main() {
+    int a = f("x");
+    int b = fv("y");
+    return a + b;
+}
