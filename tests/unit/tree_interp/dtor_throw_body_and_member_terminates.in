@@ -1,0 +1,11 @@
+// #2484 / #2433 — the destructor's body exits by an exception, so its
+// member is destroyed while that exception unwinds ([except.ctor]/3); the
+// member's destructor throws as well: std::terminate
+// ([except.terminate]/(1.4)). g++/clang: SIGABRT 134; cpplet: its
+// terminate message, exit 1 — the handler never runs.
+struct M { ~M() noexcept(false) { throw 7; } };
+struct T { M m; ~T() noexcept(false) { throw 8; } };
+int main() {
+    try { T t; } catch (...) { return 50; }
+    return 51;
+}

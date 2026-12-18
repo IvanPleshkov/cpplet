@@ -8530,8 +8530,18 @@ void Lowerer::append_member_destruction_to_dtors() {
         // statements, so a trailing tail destroyed the members FIRST
         // (`~C() { std::lock_guard g(mu_); }` would unlock a destroyed
         // `mu_`). Such a body is wrapped too.
+        // #2484 — so is the body of a POTENTIALLY-THROWING destructor
+        // ([except.spec]/8, decided by
+        // `decide_implicit_destructor_exception_specs`): the members and
+        // bases are destroyed however the body ends — an exception
+        // included ([except.ctor]/3) — and a member's destructor that
+        // exits by one leaves the rest of the tail to run under it (the
+        // interpreter runs a Block's pending cleanup on that exception,
+        // [except.ctor]/2). A non-throwing destructor's exception ends
+        // in std::terminate whatever its tail.
         const bool early_exit = ir_subtree_has_return(fn->body.get())
-                                || !fn->body->cleanup.empty();
+                                || !fn->body->cleanup.empty()
+                                || !fn->is_noexcept;
         const std::size_t tail_begin = fn->body->children.size();
         // Walk the class's OWN fields (not inherited ones — those
         // get destroyed transitively by the base dtor calls
