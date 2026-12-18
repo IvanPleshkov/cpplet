@@ -1,0 +1,39 @@
+// #2234 — builtin unary `+`, `-` and `~` read a reference operand down to
+// its scalar referent and PROMOTE it ([expr.unary.op]/7, /8, /10): the
+// result is a prvalue of the promoted type, never the reference.
+int f(int) { return 1; }
+int f(unsigned char) { return 2; }
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+unsigned char& ref(unsigned char& c) { return c; }
+struct S { unsigned char m; unsigned char& r; };
+int main() {
+  unsigned char c = 255; unsigned char& r = c; bool b = true; bool& rb = b;
+  if (sizeof(+r) != sizeof(int)) return 50;
+  if (+r != 255) return 51;
+  if (-r != -255) return 52;
+  if (~r != -256) return 53;
+  if (f(+r) != 1) return 54;
+  if (-rb != -1 || +rb != 1) return 55;
+  if (sizeof(-ref(c)) != sizeof(int) || sizeof(+ref(c)) != sizeof(int)) return 56;
+  if (~ref(c) != -256) return 57;
+  unsigned u = 5; unsigned& ru = u;
+  if (-ru != 4294967291u) return 58;
+  short s = -3; const short& rs = s;
+  if (sizeof(-rs) != sizeof(int) || -rs != 3 || +rs != -3) return 59;
+  const unsigned& cr = u;
+  if (1ULL + ~cr != 4294967291ULL) return 60;
+  if (+static_cast<unsigned char&&>(c) != 255) return 61;
+  if (~static_cast<unsigned&&>(u) != 4294967290u) return 62;
+  S st{7, c};
+  if (sizeof(+st.r) != sizeof(int) || +st.r != 255 || -st.m != -7) return 63;
+  auto lam = [&]() { return +r + -r; };
+  if (lam() != 0) return 64;
+  int i = 4; int& ri = i;
+  if (g(+ri) != 2 || g(-ri) != 2) return 65;
+  double d = 1.5; double& rd = d;
+  if (+rd != 1.5 || -rd != -1.5) return 66;
+  int* p = &i; int*& rp = p;
+  if (+rp != &i) return 67;
+  return 42;
+}

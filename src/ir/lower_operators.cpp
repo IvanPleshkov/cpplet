@@ -3377,6 +3377,13 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Plus) {
         IrNodePtr operand = arithmetic_operand(to_rvalue(get_operand()));
         if (operand && operand->kind == IrKind::Placeholder) return operand;
+        // #2234 — the operand's VALUE ([expr.type]/1, [conv.lval]): a
+        // reference-typed operand (`+r` over `unsigned char& r`, a call
+        // returning `T&`, `static_cast<T&&>(x)`) is read down to its
+        // scalar referent by the one reader the scalar casts use, so
+        // the promotion below sees `unsigned char`, not a Reference,
+        // and `sizeof(+r)` is `sizeof(int)`.
+        operand = read_scalar_referent(std::move(operand), n);
         if (operand && operand->type
             && operand->type->kind != TypeKind::Struct) {
             // [conv.prom]: `+e` is the PROMOTED operand — `+c` on a
@@ -3506,6 +3513,11 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (op == UnOp::Neg || op == UnOp::BitNot) {
         operand = arithmetic_operand(std::move(operand));
         if (operand && operand->kind == IrKind::Placeholder) return operand;
+        // #2234 — as for unary `+` above: the result is a PRVALUE of the
+        // promoted referent type, read through a bound address (an
+        // xvalue `static_cast<unsigned&&>(u)`) where the operand
+        // carries one.
+        operand = read_scalar_referent(std::move(operand), n);
     }
     // [expr.unary.op]/8, /10: the operand of unary `-` / `~` undergoes
     // integral promotion and the result has the PROMOTED type — `-c`
