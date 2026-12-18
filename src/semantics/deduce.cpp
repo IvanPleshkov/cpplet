@@ -7356,6 +7356,31 @@ NodePtr infer_type(const Node& expr,
                 && expr.children.size() == 1) {
                 NodePtr o = infer_type(*expr.children[0], st, scope, registry);
                 if (!o) return nullptr;
+                // [expr.pre.incr]/1-2: a built-in prefix `++` / `--`
+                // yields its UPDATED OPERAND, an lvalue of the operand's
+                // own type — not promoted like unary `+` / `-` / `~`
+                // below: `++uc` is an `unsigned char`, so `g(++uc)` binds
+                // `g(unsigned char&)` and `unsigned char& r = ++uc;`
+                // binds `uc` (both were refused as an `int`). An
+                // arithmetic or pointer operand only (`++p` had no type
+                // at all); a class or enum operand's user `operator++`
+                // is answered by its pin above.
+                if (expr.punct_id == PunctuatorId::PlusPlus
+                    || expr.punct_id == PunctuatorId::MinusMinus) {
+                    if (o->kind == NodeKind::ReferenceType) {
+                        if (o->children.empty() || !o->children[0]) return nullptr;
+                        o = deep_copy(*o->children[0]);
+                    }
+                    const Node* v = peel_type_alias_chain(o.get(), st, scope, registry);
+                    while (v && v->kind == NodeKind::QualifiedType && !v->children.empty())
+                        v = v->children[0].get();
+                    if (v && (v->kind == NodeKind::PointerType
+                              || (v->kind == NodeKind::BuiltinType
+                                  && v->keyword_id != KeywordId::Auto
+                                  && v->keyword_id != KeywordId::Decltype))) {
+                        return o;
+                    }
+                }
                 if (expr.punct_id == PunctuatorId::Plus
                     || expr.punct_id == PunctuatorId::Star) {
                     if (NodePtr fp = closure_pointer_type(*o, expr, st, scope, registry)) {
@@ -7668,6 +7693,48 @@ NodePtr infer_type(const Node& expr,
                         && (left->kind == NodeKind::BuiltinType
                             || left->kind == NodeKind::PointerType
                             || enum_decl_named_by_type(left))) return l;
+                    // [expr.assign]/1, /6: a built-in COMPOUND assignment
+                    // yields its left operand too, an lvalue of that
+                    // operand's own type — `s += 1` is a `short`, not the
+                    // promoted `int` the ladder below answers, so `short&
+                    // r = (s += 1);` / `g(s += 1)` for `g(short&)` bind
+                    // `s`. A scalar right operand only: a class or enum
+                    // one may select a free `operator@=` (pinned above
+                    // when it is selected).
+                    bool compound = false;
+                    switch (expr.punct_id) {
+                    case PunctuatorId::PlusAssign: case PunctuatorId::MinusAssign:
+                    case PunctuatorId::StarAssign: case PunctuatorId::SlashAssign:
+                    case PunctuatorId::PercentAssign: case PunctuatorId::AmpAssign:
+                    case PunctuatorId::PipeAssign: case PunctuatorId::CaretAssign:
+                    case PunctuatorId::LeftShiftAssign:
+                    case PunctuatorId::RightShiftAssign:
+                        compound = true;
+                        break;
+                    default:
+                        break;
+                    }
+                    if (compound && left
+                        && ((left->kind == NodeKind::BuiltinType
+                             && left->keyword_id != KeywordId::Auto
+                             && left->keyword_id != KeywordId::Decltype)
+                            || left->kind == NodeKind::PointerType)) {
+                        const Node* right = peel_type_alias_chain(r.get(), st, scope, registry);
+                        while (right && (right->kind == NodeKind::ReferenceType
+                                         || right->kind == NodeKind::QualifiedType)
+                               && !right->children.empty())
+                            right = peel_type_alias_chain(right->children[0].get(),
+                                                          st, scope, registry);
+                        if (right && right->kind == NodeKind::BuiltinType
+                            && right->keyword_id != KeywordId::Auto
+                            && right->keyword_id != KeywordId::Decltype) {
+                            if (l->kind == NodeKind::ReferenceType && !l->children.empty()
+                                && l->children[0]) {
+                                return deep_copy(*l->children[0]);
+                            }
+                            return l;
+                        }
+                    }
                     // #2741 — an UNPINNED class assignment whose only
                     // candidates are the implicitly-declared copy / move
                     // `operator=` ([class.copy.assign]/2-4): the operator

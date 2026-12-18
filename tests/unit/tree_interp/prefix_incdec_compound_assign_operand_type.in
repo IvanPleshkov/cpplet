@@ -1,0 +1,39 @@
+// A built-in prefix `++` / `--` and a built-in compound assignment yield
+// their (updated) LEFT operand, an lvalue of that operand's own type
+// ([expr.pre.incr]/1, [expr.assign]/1): `++uc` is an `unsigned char`,
+// `s += 1` a `short` — never the promoted `int` unary `-` or binary `+`
+// would give. g++ and clang exit 42.
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+int g(unsigned char& r) { return r; }
+int gs(short& r) { return r; }
+int h(int) { return 1; }
+int h(unsigned char&) { return 2; }
+int main() {
+    unsigned char uc = 1;
+    short s = 1;
+    int arr[3] = {1, 2, 3};
+    int* p = arr;
+    if (g(++uc) != 2) return 50;
+    if (g(--uc) != 1 || uc != 1) return 51;
+    if (gs(s += 4) != 5 || s != 5) return 52;
+    if (gs(s <<= 1) != 10) return 53;
+    if (g(uc |= 6) != 7) return 54;
+    if (h(++uc) != 2 || h(uc += 1) != 2) return 55;
+    auto x = (s += 1);
+    if (!same<decltype(x), short>::value || x != 11) return 56;
+    auto y = ++uc;
+    if (!same<decltype(y), unsigned char>::value || y != 10) return 57;
+    auto q = ++p;
+    if (!same<decltype(q), int*>::value || *q != 2) return 58;
+    auto w = (p += 1);
+    if (!same<decltype(w), int*>::value || *w != 3) return 59;
+    unsigned char& r1 = ++uc;
+    short& r2 = (s -= 1);
+    r1 = 40;
+    r2 = 2;
+    if (uc != 40 || s != 2) return 60;
+    auto z = -uc;
+    if (!same<decltype(z), int>::value) return 61;
+    return 42;
+}
