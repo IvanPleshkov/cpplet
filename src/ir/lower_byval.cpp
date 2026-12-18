@@ -2003,6 +2003,24 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
             return OwnedValue(std::move(raw), target, slot,
                               OwnDecision::Elided, policy, kind);
         }
+        // #1893 — a GLVALUE conditional of the class ([expr.cond]/4:
+        // `c ? bx.get() : b`, a `N&`-returning call against an `N`
+        // lvalue) names one of its operands, and the trivial copy reads
+        // that operand's object ([conv.lval]) through the conditional's
+        // PLACE. Evaluated as a bare value it yielded each arm's own
+        // VALUE form — the bound address for the reference-returning arm
+        // — and the slot stored an address as the object ("a N value
+        // (not an object) stored into an object of type N").
+        if (raw->kind == IrKind::Ternary && is_glvalue_ternary(*raw)) {
+            TypePtr vt = raw->type;
+            if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
+            if (vt && vt->kind == TypeKind::Struct) {
+                auto load = make_node(IrKind::LValueToRValue, src);
+                load->type = vt;
+                load->children.push_back(std::move(raw));
+                raw = std::move(load);
+            }
+        }
         return OwnedValue(std::move(raw), target, nullptr,
                           OwnDecision::Declined, policy, kind);
     }

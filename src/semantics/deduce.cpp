@@ -14121,10 +14121,17 @@ bool ternary_arms_cv_free_base_derived_pair(const Node& ternary, SymbolTable& st
     // const). So each arm is a name of a variable that is not a class
     // member (a data member named in a const member function is const
     // without its type saying so), whose declared type is read below.
+    //
+    // #1033 — or a call returning an lvalue reference ([expr.call]/14:
+    // an lvalue), `c ? d : bx.get()` with `N& get()`: its constness is
+    // the written return type's, which the cv test on the inferred type
+    // below reads (`const N& cget()` is refused there).
     const auto named_variable = [](const Node* e) {
         while (e && e->kind == NodeKind::ParenExpr && e->children.size() == 1) {
             e = e->children[0].get();
         }
+        if (e && e->kind == NodeKind::CallExpr)
+            return value_category::is_lvalue_expr_shape(*e);
         if (!e || e->kind != NodeKind::NameRef) return false;
         const Declaration* d = e->resolved_decl;
         return d && d->kind == DeclKind::Variable && d->owning_scope

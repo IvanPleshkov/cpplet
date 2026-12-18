@@ -1,0 +1,56 @@
+// #1893 (e03) — a glvalue conditional of a trivially copyable class whose
+// arm is a call returning `N&` (`take(c ? bx.get() : b)`) is copied from
+// the SELECTED object at a by-value parameter, a variable, a return, an
+// aggregate element and an assignment. #1033 (e01) — [expr.cond]/4.1: a
+// `D` lvalue against an `N&`-returning call (`N` a base of `D`) is an
+// lvalue of `N` that refers to the selected object, never a copy.
+struct N { int k; int j; };
+struct Box {
+  N b;
+  N& get() { return b; }
+  const N& cget() const { return b; }
+  N&& mv() { return static_cast<N&&>(b); }
+};
+int take(N n) { n.k += 100; return n.k + n.j; }
+N ret(bool c, Box& bx, N& b) { return c ? bx.get() : b; }
+struct A { N n; int z; };
+static int by_value(bool c) {
+  Box bx{{40, 2}}; N b{1, 1}; bool d = !c; N& rb = b;
+  if (take(c ? bx.get() : b) != 142) return 50;
+  if (take(d ? bx.get() : b) != 102) return 51;
+  if (take(c ? bx.get() : rb) != 142) return 52;
+  if (take(d ? bx.get() : rb) != 102) return 53;
+  if (take(c ? bx.cget() : bx.cget()) != 142) return 54;
+  if (bx.b.k != 40) return 55;
+  N x = c ? bx.get() : b;                   if (x.k != 40) return 56;
+  N y = d ? bx.get() : b;                   if (y.k != 1) return 57;
+  if (ret(true, bx, b).k != 40 || ret(false, bx, b).k != 1) return 58;
+  A a{c ? bx.get() : b, 3};                 if (a.n.k != 40) return 59;
+  N z{0, 0}; z = c ? bx.get() : b;          if (z.k != 40) return 60;
+  if (take(c ? bx.mv() : static_cast<N&&>(b)) != 142) return 61;
+  if (take(c ? bx.get() : throw 1) != 142) return 62;
+  return 0;
+}
+int cb = 0;
+struct M { int k = 0; };
+struct D : M { int j = 0; D() = default; D(const M& n) : M(n) { ++cb; } };
+struct DBox { M b; D dd; M& get() { return b; } D& getd() { return dd; } };
+int pick(M&) { return 1; }
+int pick(const M&) { return 2; }
+int pick(M&&) { return 3; }
+static int base_derived(bool c) {
+  D d; d.k = 7; DBox bx; bx.b.k = 1;
+  const M& r = c ? d : bx.get();            if (&r != &d) return 70;
+  M& r2 = !c ? d : bx.get();                if (&r2 != &bx.b) return 71;
+  (c ? bx.getd() : bx.get()).k = 9;         if (bx.dd.k != 9) return 72;
+  (!c ? bx.getd() : bx.get()).k = 8;        if (bx.b.k != 8) return 73;
+  if (pick(c ? d : bx.get()) != 1) return 74;
+  if (cb != 0) return 75;
+  M v = c ? bx.getd() : bx.get();           if (v.k != 9) return 76;
+  return 0;
+}
+int main(int argc, char**) {
+  if (int r = by_value(argc > 0)) return r;
+  if (int r = base_derived(argc > 0)) return r;
+  return 42;
+}

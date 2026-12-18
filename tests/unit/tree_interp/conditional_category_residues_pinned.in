@@ -1,0 +1,49 @@
+// Pins shapes of #1033, #1477 and #2236 that pass on main (checked
+// against g++ / clang++ -std=c++23 in wave d18).
+// #1033.1 — `x = c ? ca : S(6)` with `const S& ca` is a `const S`
+//   prvalue: the COPY assignment runs ([expr.cond]/7 keeps the cv).
+// #1033.2 — `(void)T(1);` builds and destroys one temporary.
+// #1033.3 — `B z = c ? mkd() : bb;` with `D mkd()` slices the derived arm.
+// #1033.4 — `c ? cv : cv` converted to a class through `operator T()`.
+// #1477.2 — `who(c ? mv(d) : b)` over a Derived xvalue and a Base lvalue
+//   is a `Base` prvalue and picks `who(Base)`.
+// #1477.3 — two returns of ONE type, one spelled through an alias.
+// #2236 — `static_cast<int>(c ? x : y)` over two `int&` arms reads the
+//   selected referent.
+int cp = 0, mvs = 0;
+struct S {
+  int v;
+  S(int x) : v(x) {}
+  S(const S& o) : v(o.v) {}
+  S& operator=(const S& o) { v = o.v; ++cp; return *this; }
+  S& operator=(S&& o) { v = o.v; ++mvs; return *this; }
+};
+int n = 0;
+struct T { int v; T(int x) : v(x) { ++n; } ~T() { ++n; } };
+struct B { int v; B(int x) : v(x) {} B(const B& o) : v(o.v) {} };
+struct D : B { int w; D(int x) : B(x), w(x + 1) {} };
+D mkd() { return D(7); }
+struct U { int v; U(int x) : v(x) {} };
+struct CV { int k; operator U() const { return U(k); } };
+struct Base { int v; };
+struct Derived : Base { int w; };
+int who(Base) { return 1; }
+int who(Derived) { return 2; }
+template <class X> X&& mv(X& t) { return static_cast<X&&>(t); }
+using MyInt = int;
+auto t1(int k) { MyInt m = k; if (k) return m; return k; }
+int main(int argc, char**) {
+  bool c = argc > 0;
+  { S s(1); const S& ca = s; S x(0); x = c ? ca : S(6);
+    if (cp != 1 || mvs != 0 || x.v != 1) return 50; }
+  { (void)T(1); if (n != 2) return 51; }
+  { B bb(3); B z = c ? mkd() : bb; if (z.v != 7) return 52; }
+  { CV cv{42}; U t = c ? cv : cv; if (t.v != 42) return 53; }
+  { Derived d{}; Base b{}; if (who(c ? mv(d) : b) != 1) return 54; }
+  { if (t1(42) != 42) return 55; }
+  { int a = 7, b = 9; int& x = a; int& y = b;
+    if (static_cast<int>(c ? x : y) != 7) return 56;
+    if (static_cast<long>(!c ? x : y) != 9) return 57;
+    if ((double)(c ? x : y) != 7.0) return 58; }
+  return 42;
+}
