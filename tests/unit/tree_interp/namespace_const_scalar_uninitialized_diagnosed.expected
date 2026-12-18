@@ -1,0 +1,5 @@
+<unknown>:6:11: error: const variable 'z' requires an initializer
+<unknown>:7:19: error: const variable 'sz' requires an initializer
+<unknown>:8:15: error: constexpr variable 'k' requires an initializer
+<unknown>:9:28: error: const variable 'd' requires an initializer
+<unknown>:9:48: error: const variable 'p' requires an initializer

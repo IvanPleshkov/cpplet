@@ -518,13 +518,15 @@ struct Checker {
     // class type"), and a constexpr object shall be initialized
     // ([dcl.constexpr]/10). A class `T` (`const S s;` is valid with a
     // user-provided default constructor), an array, a reference, `auto`,
-    // a dependent type, an `extern` declaration, a qualified name and
-    // anything outside a block scope (a static member declaration) are
-    // not judged.
+    // a dependent type, an `extern` declaration (`extern "C" const int
+    // z;` too), a qualified name and a class scope (a static member
+    // declaration) are not judged. A NAMESPACE-scope `const int z;` is a
+    // definition too ([basic.def]/2), as ill-formed as the block-scope one.
     void check_uninitialized_const(const Node& var, Scope* s,
                                    const Node* mods) const {
         if (var.children.size() != 2 || !s
-            || (s->kind != ScopeKind::Block && s->kind != ScopeKind::Function)) {
+            || (s->kind != ScopeKind::Block && s->kind != ScopeKind::Function
+                && s->kind != ScopeKind::Namespace && s->kind != ScopeKind::Global)) {
             return;
         }
         bool is_constexpr = false;

@@ -1,0 +1,10 @@
+// A namespace-scope `const T x;` / `constexpr T x;` with no initializer
+// and no `extern` is a DEFINITION of a const object of scalar type, which
+// default-initialisation cannot give a value ([dcl.init.general]/7,
+// [dcl.constexpr]/10): ill-formed at namespace scope as in a block
+// (g++ and clang reject each one). Found by the wave-d17 review of #3190.
+const int z;
+static const long sz;
+constexpr int k;
+namespace m { const double d; const int* const p; }
+int main() { return z + sz + k; }

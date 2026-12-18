@@ -1,0 +1,15 @@
+// The valid neighbours of namespace_const_scalar_uninitialized_diagnosed:
+// an `extern` declaration (also `extern "C"`), a static data member's
+// in-class declaration with its out-of-line definition, a variable
+// template and initialised namespace-scope constants (g++ and clang exit
+// 42).
+extern "C" const int z1;
+extern "C" { extern const int z2; }
+extern const int z3;
+struct S { static const int sz; static constexpr int k = 2; static const int sz2 = 3; };
+const int S::sz = 4;
+template <class T> const T tz = T(5);
+namespace n { const int nz = 6; extern const int nz2; }
+const int z3 = 7;
+const int* const cpz = nullptr;
+int main() { return S::sz + S::k + S::sz2 + tz<int> + n::nz + z3 == 27 && !cpz ? 42 : 50; }
