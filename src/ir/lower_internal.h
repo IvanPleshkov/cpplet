@@ -5275,6 +5275,29 @@ private:
                     return decay_array_to_pointer(std::move(expr->children[0]));
                 }
             }
+            // #1477 — a built-in comma whose right operand is an ARRAY
+            // lvalue (`(x, a)`) is that lvalue ([expr.comma]/1), so a
+            // value position takes its [conv.array] decay exactly like
+            // the bare `a`: the block's tail is converted, and the block
+            // yields the pointer. Returned as is, the block's value was
+            // the array image, read as a null pointer. A nested comma
+            // (`(x, (y, a))`) is converted the same way, through its own
+            // tail, and so is a tail naming a reference to an array
+            // (`(x, ra)` with `int (&ra)[3]`, #1612's decay).
+            const auto array_or_ref_to_array = [](TypePtr t) {
+                if (t && t->kind == TypeKind::Reference) t = t->pointee;
+                return t && t->kind == TypeKind::Array;
+            };
+            if (expr->kind == IrKind::ExprBlock
+                && array_or_ref_to_array(expr->type)
+                && !expr->children.empty() && expr->children.back()
+                && array_or_ref_to_array(expr->children.back()->type)
+                && (to_rvalue_wraps(*expr->children.back())
+                    || expr->children.back()->kind == IrKind::ExprBlock)) {
+                expr->children.back() = to_rvalue(std::move(expr->children.back()));
+                expr->type = expr->children.back()->type;
+                return expr;
+            }
             return expr;
         }
         // Array-to-pointer decay: an array lvalue used in an

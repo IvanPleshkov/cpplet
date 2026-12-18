@@ -1,0 +1,24 @@
+// #1477 — [expr.comma]/1: a built-in comma IS its right operand, so an
+// array right operand is an array lvalue and decays in a value position
+// ([conv.array]) — through a nested comma and a reference to an array
+// too — while `sizeof`, `decltype` and a reference binding see the array.
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+int f(int* p) { return p[2]; }
+int g(const char* s) { return s[1]; }
+int main() {
+  int a[3] = {1, 2, 3}; int x = 0, y = 0; int (&ra)[3] = a;
+  int* q = (x, a);                 if (q[1] != 2) return 50;
+  if (f((x, a)) != 3) return 51;
+  if (sizeof((x, a)) != sizeof(a)) return 52;
+  int (&r)[3] = (x, a);            if (&r[0] != &a[0]) return 53;
+  if (!same<decltype((x, a)), int(&)[3]>::v) return 54;
+  if (g((x, "abc")) != 'b') return 55;
+  auto p = (x, a);                 if (!same<decltype(p), int*>::v || p[0] != 1) return 56;
+  if ((x, a)[1] != 2) return 57;
+  int* q2 = (x, (y, a));           if (q2[2] != 3) return 58;
+  int* q3 = (x, ra);               if (q3[0] != 1) return 59;
+  int* q4 = (++x, a) + 1;          if (*q4 != 2 || x != 1) return 60;
+  const int* q5 = true ? (x, a) : nullptr; if (q5[2] != 3) return 61;
+  return 42;
+}
