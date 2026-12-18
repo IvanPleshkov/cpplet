@@ -1,0 +1,14 @@
+// #1477 item 4 — `auto&` deduces `int&` / `S&` from the initializer's
+// type, and an lvalue reference to non-const cannot bind a prvalue
+// ([dcl.init.ref]/5.2: neither 5.1 nor 5.2's const/rvalue arm applies):
+// a literal, a by-value `int` call and a by-value class call are all
+// refused. g++ and clang++ -std=c++23 reject all three lines.
+struct S { int v = 42; };
+int f() { return 42; }
+S g() { return S{}; }
+int main() {
+    auto& a = 5;
+    auto& b = f();
+    auto& s = g();
+    return a + b + s.v;
+}
