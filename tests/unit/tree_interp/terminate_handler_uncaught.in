@@ -1,0 +1,11 @@
+// #2582 — [except.terminate]/2, [terminate]/1: an exception nothing
+// catches calls std::terminate, which calls the handler `set_terminate`
+// installed. clang/g++: "handler ran", then abort (134); cpplet: "handler
+// ran", then its terminate message, exit 1.
+#include <exception>
+#include <iostream>
+void h() { std::cout << "handler ran" << std::endl; }
+int main() {
+    std::set_terminate(h);
+    throw 5;
+}

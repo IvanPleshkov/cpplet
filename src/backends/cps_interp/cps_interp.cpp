@@ -610,6 +610,9 @@ struct UpPathRec {
 };
 
 struct Shared {
+    // #2582 — std::terminate has been entered (`Machine::terminate_now`):
+    // a terminate inside the terminate handler does not call it again.
+    bool terminating = false;
     // #2300 T7a — guest memory: the virtual address space and the byte
     // codec (guest_memory.h). Created on first use from the module's
     // target (`Machine::mem`).
@@ -909,12 +912,12 @@ public:
 
     Value run_entry(const Function& fn, const std::vector<Value>& args) {
         Value out;
-        if (run_entry_uncaught(fn, args, out))
-            throw std::runtime_error(
-                "terminate called after throwing an instance of '"
-                + render_type_or_unknown(uw_.thrown_type) + "'");
+        if (run_entry_uncaught(fn, args, out)) terminate_uncaught();
         return out;
     }
+    // An exception escaped this Machine's entry function uncaught
+    // ([except.terminate]/(1.1), `terminated_by_throw`): std::terminate.
+    [[noreturn]] void terminate_uncaught() { terminate_after_throw(uw_.thrown_type); }
 
     // Run to completion; returns true (and leaves the machine in Unwinding/
     // Throw) if an exception escaped the entry function uncaught. Lets the
@@ -1847,12 +1850,49 @@ private:
         return c && i < c->field_init_cleanup.size()
                    ? c->field_init_cleanup[i].get() : nullptr;
     }
-    static void terminate_if_init_threw(const Machine& sub) {
+    void terminate_if_init_threw(const Machine& sub) {
         if (sub.terminated_by_throw()) terminate_after_throw(sub.uncaught_throw_type());
     }
-    [[noreturn]] static void terminate_after_throw(TypePtr thrown) {
-        throw std::runtime_error("terminate called after throwing an instance of '"
-                                 + render_type_or_unknown(thrown) + "'");
+    [[noreturn]] void terminate_after_throw(TypePtr thrown) {
+        terminate_now("terminate called after throwing an instance of '"
+                      + render_type_or_unknown(thrown) + "'");
+    }
+    // #2582 — THE implicit std::terminate ([except.terminate]/1): it
+    // calls the current terminate handler ([except.terminate]/2,
+    // [terminate]/1) — the one `std::set_terminate` stored in
+    // std/exception's `__terminate_handler` — and the program ends when
+    // the handler returns (or exits by an exception) with cpplet's
+    // terminate message and exit status (a handler cannot end it
+    // otherwise: `std::abort` / `std::_Exit` are still stubs). A terminate
+    // inside the handler ends the program at once.
+    [[noreturn]] void terminate_now(const std::string& msg) {
+        if (!shared_->terminating && !const_eval_) {
+            shared_->terminating = true;
+            run_terminate_handler();
+        }
+        throw std::runtime_error(msg);
+    }
+    void run_terminate_handler() {
+        const GlobalVar* hv = nullptr;
+        for (const auto& g : module_->globals) {
+            if (g && g->name == "__terminate_handler" && !g->is_thread_local && g->type
+                && g->type->kind == TypeKind::Pointer && g->type->pointee
+                && g->type->pointee->kind == TypeKind::Function) {
+                hv = g.get();
+                break;
+            }
+        }
+        Place pl;
+        if (!hv || !global_bytes(hv, pl) || pl.bit_width) return;
+        const std::uint64_t n = static_cast<std::uint64_t>(
+            type_byte_size(module_->target, hv->type));
+        if (!gmem().initialised(pl.gaddr(), n, boom_fail())) return;
+        const Value v = gmem().load(hv->type, pl.gaddr(), boom_fail());
+        Function* const* f = ir::get_if<Function*>(&v.payload);
+        if (!f || !*f || !(*f)->body) return;
+        Machine sub(*this, Nested{});
+        Value ignored;
+        (void)sub.run_entry_uncaught(**f, {}, ignored);
     }
 
     // #2508 — THE funnel for a sub-evaluation that a nested Machine ran
@@ -9383,7 +9423,7 @@ private:
                         if (!fn.empty()) msg += " '" + fn + "'";
                         msg += " threw an instance of '"
                             + render_type_or_unknown(uw_.thrown_type) + "'";
-                        throw std::runtime_error(msg);
+                        terminate_now(msg);   // #2582
                     }
                     // else propagate to the caller's handler.
                 } else {
@@ -11011,10 +11051,7 @@ public:
                 if (m->terminated_by_throw()) {
                     // Uncaught throw in this thread → terminate program
                     // (std::terminate semantics).
-                    throw std::runtime_error(
-                        "terminate called after throwing an instance of '"
-                        + render_type_or_unknown(m->uncaught_throw_type())
-                        + "'");
+                    m->terminate_uncaught();
                 }
                 if (m->finished_ok()) {
                     t_after->done = true;

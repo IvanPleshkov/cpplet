@@ -1,0 +1,13 @@
+// #2582 / #2433 — a destructor that exits by an exception during stack
+// unwinding calls std::terminate ([except.terminate]/(1.4)), which calls
+// the `set_terminate` handler. clang/g++: "handler ran", then abort
+// (134); cpplet: "handler ran", then its terminate message, exit 1.
+#include <exception>
+#include <iostream>
+void h() { std::cout << "handler ran" << std::endl; }
+struct Bomb { ~Bomb() noexcept(false) { throw 2; } };
+int main() {
+    std::set_terminate(h);
+    try { Bomb b; throw 3; } catch (...) { return 50; }
+    return 51;
+}

@@ -1,0 +1,14 @@
+// #2582 — an exception leaving a `noexcept` function calls std::terminate
+// ([except.spec]/9) and so the `set_terminate` handler, once.
+// clang/g++: "handler 1", then abort (134); cpplet: "handler 1", then
+// its terminate message, exit 1.
+#include <exception>
+#include <iostream>
+int calls = 0;
+void h() { std::cout << "handler " << ++calls << std::endl; }
+void f() noexcept { throw 1; }
+int main() {
+    std::set_terminate(h);
+    f();
+    return 50;
+}
