@@ -1,0 +1,16 @@
+// #2507 — the thread_local group is initialised once PER THREAD: the
+// worker's first use of `tb` initialises its own `ta` and `tb`, in
+// definition order, and main's copies are untouched.
+#include <thread>
+int side = 0;
+thread_local int ta = ++side;
+thread_local int tb = ++side * 10;
+int main() {
+  int a0 = ta;
+  int r = 0, s = 0;
+  std::thread t([&] { r = tb; s = ta; });
+  t.join();
+  if (a0 != 1 || tb != 20) return 50;
+  if (r != 40 || s != 3 || side != 4) return 51;
+  return 42;
+}

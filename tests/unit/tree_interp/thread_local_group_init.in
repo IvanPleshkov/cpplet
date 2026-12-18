@@ -1,0 +1,26 @@
+// #2507 — [basic.start.dynamic]/7: a deferred initialisation of a
+// namespace-scope thread_local is sequenced before the thread's first
+// odr-use of ANY thread_local of the same translation unit, so the
+// thread_locals are initialised as one group, in definition order. cpplet
+// initialised each one on its own first use: reading `tr` left `tb`
+// uninitialised (side == 1), and reading `tc` ran `tc` before `ta`.
+int side = 0;
+int bump() { return ++side; }
+struct C { int v; C() : v(bump() * 100) {} };
+thread_local const int& tr = bump();   // a temporary bound to a reference
+thread_local int tb = bump() * 10;
+thread_local int ta = bump();
+thread_local C tc;
+thread_local int tz;
+thread_local int tk = 5;
+int main() {
+  int a = tr;                          // initialises every one of them
+  int s = side;
+  if (a != 1) return 50;
+  if (s != 4) return 51;
+  if (tb != 20 || ta != 3) return 52;
+  if (tc.v != 400) return 53;          // after ta, in definition order
+  if (tz != 0 || tk != 5) return 54;
+  if (side != 4) return 55;            // and only once
+  return 42;
+}

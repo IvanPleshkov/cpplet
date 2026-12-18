@@ -1193,6 +1193,9 @@ private:
     Machine* tls_host_ = nullptr;            // owning thread's Machine (or self)
     std::unordered_set<const Variable*> thread_local_inited_;
     std::unordered_set<const GlobalVar*> thread_local_global_inited_;
+    // #2507 — this thread's namespace-scope thread_locals were initialised
+    // as a group (`thread_local_global_place`).
+    bool thread_local_group_started_ = false;
     // #2300 T7b — the byte-representable `thread_local`s of this thread:
     // one block each, zero-initialised on the thread's first access.
     std::unordered_map<const Variable*, GuestAddr> thread_local_bytes_;
@@ -1721,6 +1724,23 @@ private:
     bool thread_local_global_place(const GlobalVar* g, Place& out) {
         if (!global_has_storage(g)) return false;
         Machine& h = tls_host();
+        // #2507 — [basic.start.dynamic]/7: a deferred initialisation of a
+        // namespace-scope thread_local is sequenced before the thread's
+        // first odr-use of ANY thread_local of its translation unit, so
+        // they are initialised as ONE group, in definition order (one TLS
+        // init function per TU, as g++ and clang emit): reading `tr` also
+        // initialises `tb`. A templated one is unordered and stays on its
+        // own first use. Raised before the walk, so the walk's own
+        // accesses initialise one variable each.
+        if (!h.thread_local_group_started_ && module_) {
+            h.thread_local_group_started_ = true;
+            for (const auto& tg : module_->globals) {
+                if (!tg || !tg->is_thread_local || tg->definition_on_use)
+                    continue;
+                Place ignored;
+                thread_local_global_place(tg.get(), ignored);
+            }
+        }
         auto it = h.thread_local_global_bytes_.find(g);
         bool fresh = false;
         if (it == h.thread_local_global_bytes_.end()) {
