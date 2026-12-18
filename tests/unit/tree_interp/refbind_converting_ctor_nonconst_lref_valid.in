@@ -1,0 +1,28 @@
+// #3021 — the valid neighbours of
+// refbind_converting_ctor_nonconst_lref_diagnosed: a `const P&` or a
+// `P&&` binds the converted temporary, a class whose conversion function
+// returns `P&` binds that lvalue ([dcl.init.ref]/5.1.2), and with
+// `k(P&)` beside `k(const P&)` a `Q` picks the const one.
+struct Q {};
+struct P { int v = 1; P() {} P(Q) : v(2) {} };
+struct R { operator P&() { static P p; p.v = 3; return p; } };
+int kc(const P& p) { return p.v; }
+int kr(P&& p) { return p.v; }
+int kl(P& p) { return p.v; }
+int ko(P&) { return 10; }
+int ko(const P&) { return 20; }
+int main() {
+    Q q;
+    if (kc(Q{}) != 2 || kc(q) != 2) return 50;
+    if (kr(Q{}) != 2 || kr(q) != 2) return 51;
+    R rr;
+    if (kl(R{}) != 3 || kl(rr) != 3) return 52;
+    if (ko(Q{}) != 20 || ko(q) != 20) return 53;
+    P p;
+    if (kl(p) != 1 || ko(p) != 10) return 54;
+    const P& cr = Q{};
+    P&& rv = Q{};
+    P& lr = rr;
+    if (cr.v != 2 || rv.v != 2 || lr.v != 3) return 55;
+    return 42;
+}

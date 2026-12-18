@@ -1,0 +1,2 @@
+<unknown>:9:13: error: cannot bind non-const lvalue reference 'P&' to a value of type 'Q'
+<unknown>:10:13: error: cannot bind non-const lvalue reference 'P&' to a value of type 'Q'

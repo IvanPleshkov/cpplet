@@ -1,0 +1,2 @@
+<unknown>:11:13: error: no matching function for call to 'k' with argument types (Q); candidates: k(P&) [argument 1: cannot bind non-const lvalue reference 'P&' to a value of type 'Q']
+<unknown>:12:13: error: no matching function for call to 'k' with argument types (Q); candidates: k(P&) [argument 1: cannot bind non-const lvalue reference 'P&' to a value of type 'Q']

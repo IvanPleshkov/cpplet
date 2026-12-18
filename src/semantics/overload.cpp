@@ -3236,6 +3236,15 @@ bool qualified_name_head_unmaterialized(const Node& name, SymbolTable& st,
                                 st.instance_registry());
 }
 
+namespace {
+// #3021 — the class has no base and, provably, no conversion function
+// (`class_has_no_conversion_function`): an expression of it is
+// reference-related to its own class only and converts to nothing by
+// itself. For the reference-binding verdict below (defined after the
+// conversion-function reader).
+bool class_reaches_no_other_type(const Declaration& cls, SymbolTable& st);
+}  // namespace
+
 namespace refbind {
 
 namespace {
@@ -3602,6 +3611,33 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
     const bool can_temp =
         rref || ((rq & kCvConst) != 0 && (rq & kCvVolatile) == 0);
 
+    // #3021 — an argument that provably reaches the referent only
+    // through a converting constructor's temporary (/5.4.1), never as
+    // the lvalue a conversion function returns (/5.1.2): a fundamental
+    // type, an array or a pointer (no conversion function, no base), or
+    // a class with no base and no conversion function bound to ANOTHER
+    // class. A reference that cannot bind a temporary (an lvalue
+    // reference to a non-const or volatile type, /5.2) is then not
+    // initialised at all, whatever the argument's category. The
+    // relation reader's `Unrelated` alone is not trusted for a class
+    // argument: a base spelled through a typedef of a specialisation
+    // (`struct Ds : os_t {}`) reads as unrelated there.
+    auto source_has_no_conversion_function = [&]() {
+        const Node* x = peel_ref_and_cv(&arg_type);
+        if (!x || !is_concrete_referent(pointee)) return false;
+        if (x->kind == NodeKind::BuiltinType) {
+            return x->keyword_id != KeywordId::Auto
+                && x->keyword_id != KeywordId::Decltype;
+        }
+        if (x->kind == NodeKind::ArrayType || x->kind == NodeKind::PointerType) {
+            return true;
+        }
+        if (!is_concrete_referent(*x)) return false;
+        const Declaration* xc = class_of(*x, st, scope);
+        const Declaration* yc = class_of(*peel_ref_and_cv(&pointee), st,
+                                         param_scope ? param_scope : scope);
+        return xc && (!yc || yc != xc) && class_reaches_no_other_type(*xc, st);
+    };
     // `classify_reference_binding(arg_type, pointee)`, asked once.
     bool rb_done = false;
     RefBinding rb_cached = RefBinding::Unknown;
@@ -3880,6 +3916,11 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
     }
     if (penalty) {
         // A non-const `T&` from an argument not known to be an lvalue.
+        // #3021 — an unrelated one with no conversion function needs a
+        // temporary: `k(Q{})` for `k(P&)` with `P(Q)`.
+        if (rel == Rel::Unrelated && source_has_no_conversion_function()) {
+            return refused(Reason::NonConstLrefNeedsTemp);
+        }
         if (rel != Rel::Compatible) {
             return unknown(rel == Rel::Unknown
                                ? unknown_reason(arg_type, pointee)
@@ -3916,13 +3957,18 @@ static Result ref_binding_unguarded(const Node& arg_type, unsigned arg_cv,
         // so an unrelated class referent is reachable only through a
         // converting constructor's temporary, which this reference
         // cannot bind (/5.2): `P&` from an `int` with `P(int)`.
+        // #3021 — and so does an array (a string literal through
+        // `S(const char*)`) or a class without a conversion function.
         if (rel == Rel::Unrelated) {
             const Node* x = peel_ref_and_cv(&arg_type);
-            if (x && x->kind == NodeKind::BuiltinType
+            const bool fundamental = x && x->kind == NodeKind::BuiltinType
                 && x->keyword_id != KeywordId::Auto
-                && x->keyword_id != KeywordId::Decltype
-                && is_concrete_referent(pointee)
+                && x->keyword_id != KeywordId::Decltype;
+            if (fundamental && is_concrete_referent(pointee)
                 && class_of(pointee, st, param_scope ? param_scope : scope)) {
+                return refused(Reason::NonConstLrefNeedsTemp);
+            }
+            if (!fundamental && source_has_no_conversion_function()) {
                 return refused(Reason::NonConstLrefNeedsTemp);
             }
         }
@@ -11651,6 +11697,18 @@ bool class_has_no_conversion_function(const Declaration& cls, int depth,
         if (!class_has_no_conversion_function(*b, depth + 1, st, registry)) return false;
     }
     return true;
+}
+
+bool class_reaches_no_other_type(const Declaration& cls, SymbolTable& st) {
+    if (!cls.ast_node || cls.ast_node->kind != NodeKind::ClassDecl
+        || !cls.bases.empty()) {
+        return false;
+    }
+    for (const auto& c : cls.ast_node->children) {
+        if (c && (c->kind == NodeKind::BaseSpec || c->kind == NodeKind::BaseSpecList))
+            return false;
+    }
+    return class_has_no_conversion_function(cls, 0, &st, st.instance_registry());
 }
 
 // No converting constructor ([class.conv.ctor]) in `cls`: every

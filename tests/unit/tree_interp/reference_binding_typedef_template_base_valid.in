@@ -1,0 +1,32 @@
+// #3021 — a class derived from a base spelled through a typedef or an
+// alias of a class-template specialisation (`std::ostream`'s shape) is
+// reference-compatible with that base: every binding below is direct
+// (g++ and clang exit 42). The refusal of an unrelated class argument
+// must not read these as unrelated.
+template <class C> struct Bs { int last = 0; };
+typedef Bs<char> os_t;
+using os2 = Bs<char>;
+struct Ds : os_t {};
+struct D2 : os2 {};
+struct D3 : Bs<char> {};
+int f(os_t& o) { return o.last + 1; }
+int g(os2& o) { return o.last + 2; }
+int main() {
+    Ds ds;
+    D2 d2;
+    D3 d3;
+    os_t& r1 = ds;
+    Bs<char>& r2 = ds;
+    os_t&& r3 = Ds{};
+    const os_t& r4 = Ds{};
+    os2& r5 = d2;
+    os_t& r6 = d3;
+    Bs<char>& r7 = d3;
+    if (f(ds) != 1 || g(d2) != 2 || f(d3) != 1 || g(ds) != 2) return 50;
+    r1.last = 5;
+    if (ds.last != 5 || r2.last != 5 || r3.last != 0 || r4.last != 0) return 51;
+    r5.last = 6;
+    r7.last = 7;
+    if (d2.last != 6 || d3.last != 7 || r6.last != 7) return 52;
+    return 42;
+}

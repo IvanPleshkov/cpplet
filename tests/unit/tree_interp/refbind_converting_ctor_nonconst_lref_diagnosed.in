@@ -1,0 +1,15 @@
+// #3021 — a class argument with no conversion function reaches an
+// unrelated `P&` only through `P(Q)`'s temporary, which a non-const
+// lvalue reference cannot bind ([dcl.init.ref]/5.2), whatever the
+// argument's value category. g++ and clang reject each call and the
+// declaration.
+struct Q {};
+struct P { P(Q) {} };
+int k(P&) { return 42; }
+int main() {
+    Q q;
+    int a = k(Q{});
+    int b = k(q);
+    P& r = Q{};
+    return a + b;
+}

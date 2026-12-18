@@ -1,0 +1,12 @@
+// #3021 — the declaration form of
+// refbind_converting_ctor_nonconst_lref_diagnosed: `P(Q)` makes a
+// temporary, which `P&` cannot bind ([dcl.init.ref]/5.2), from a `Q`
+// prvalue or lvalue alike (g++ and clang reject both).
+struct Q {};
+struct P { P(Q) {} };
+int main() {
+    Q q;
+    P& r1 = Q{};
+    P& r2 = q;
+    return 42;
+}
