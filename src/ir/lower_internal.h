@@ -264,6 +264,21 @@ bool is_glvalue_ternary_arm_leaf(const IrNode& arm);
 enum class TernaryArmCategory { PRValue, LValue, XValue };
 TernaryArmCategory ternary_arm_category(const IrNode& arm);
 
+// #1853 — [expr.cond]/2.1: the arm of the conditional `n` that is NOT a
+// throw-expression when exactly one of its two arms is one (an
+// `IrKind::Throw`), else null. Such a conditional has the type and value
+// category of that other arm, so `(c ? k : throw 1) = 16` assigns `k`.
+const IrNode* ternary_other_than_throw_arm(const IrNode& n);
+
+// The ONE "same type" test of two glvalue conditional arms
+// ([expr.cond]/4): their object types with a reference wrapper peeled
+// (#1337/#1890: `(Reference (Struct N))` against `(Struct N)` is one
+// type), equal — or, #2391, two bit-fields (or a bit-field and an
+// object) of one declared integer type, whose IR types differ only in
+// `field_bits`. Returns the type the glvalue conditional takes (the
+// wider bit-field), or null when the arms do not share one type.
+TypePtr glvalue_arms_object_type(TypePtr a, TypePtr b);
+
 // True iff both arms are glvalues and their categories DIFFER (lvalue
 // against xvalue) — the one test every "is this conditional a glvalue"
 // site (`lower_expr`'s builder, `bind_ref`'s distribution,
@@ -5991,6 +6006,9 @@ private:
         // Ternary needs.
         auto arm_binds_directly = [&](const IrNode* arm) {
             if (arm_is_glvalue(arm)) return true;
+            // #1853 — a throw arm binds nothing and never completes
+            // ([expr.cond]/2.1); it is kept as it is below.
+            if (arm && arm->kind == IrKind::Throw) return true;
             // #1696 — `c ? "ab" : "cd"`: two literals of ONE array
             // type make an lvalue ternary ([expr.cond]/4); each arm
             // binds its own array object.
@@ -6013,10 +6031,13 @@ private:
             && arm_binds_directly(expr->children[2].get())
             && !ternary_arms_differ_in_glvalue_category(
                    expr->children[1].get(), expr->children[2].get())) {
-            auto then_addr = bind_ref(std::move(expr->children[1]),
-                                       ref_type, src, how, dest_type_ast);
-            auto else_addr = bind_ref(std::move(expr->children[2]),
-                                       ref_type, src, how, dest_type_ast);
+            const auto bind_arm = [&](IrNodePtr arm) {
+                if (arm && arm->kind == IrKind::Throw) return arm;
+                return bind_ref(std::move(arm), ref_type, src, how,
+                                dest_type_ast);
+            };
+            auto then_addr = bind_arm(std::move(expr->children[1]));
+            auto else_addr = bind_arm(std::move(expr->children[2]));
             auto wrapped = make_node(IrKind::Ternary, src);
             wrapped->type = ref_type;
             wrapped->children.push_back(std::move(expr->children[0]));

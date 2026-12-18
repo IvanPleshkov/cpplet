@@ -1,0 +1,89 @@
+// #1853 — [expr.cond]/2.1: a conditional with ONE throw arm has the type
+// and value category of the OTHER operand. An lvalue arm makes it an
+// lvalue (assignable, bound directly, ranked as `T&`, `decltype` `T&`),
+// an xvalue arm an xvalue and a prvalue arm a prvalue — for scalars,
+// arrays, functions and classes. The selected throw arm still throws.
+#include <algorithm>
+#include <memory>
+template <class T, class U> struct same { static constexpr bool v = false; };
+template <class T> struct same<T, T> { static constexpr bool v = true; };
+int k(int&) { return 1; }
+int k(int&&) { return 2; }
+int k(const int&) { return 3; }
+int fn(int x) { return x + 1; }
+int& at(int* p, int i) { return p[i]; }
+struct N { int k; };
+struct Box { N b; N& get() { return b; } };
+static N& thr(bool c, Box& bx) { return c ? bx.get() : throw 1; }
+static N& thr2(bool c, N& a) { return c ? a : throw 1; }
+int log_[64];
+int nl = 0;
+struct L {
+  int v; L* self;
+  L(int x) : v(x), self(this) { log_[nl++] = x; }
+  L(const L& o) : v(o.v), self(this) { log_[nl++] = 100 + o.v; }
+  L(L&& o) : v(o.v), self(this) { log_[nl++] = 200 + o.v; }
+  ~L() { log_[nl++] = -v; }
+};
+L&& xv(L& r) { return static_cast<L&&>(r); }
+struct Q { L l; int y; };
+struct H { L m; H(bool c, L& s) : m(c ? throw 5 : s) {} };
+static int scalars(bool c) {
+  bool nc = !c;
+  int x = 0; const int cx = 5; volatile int vx = 6; int arr[3] = {1, 2, 3}; int* p = &x;
+  (c ? x : throw 1) = 16;                       if (x != 16) return 50;
+  (nc ? throw 1 : x) += 1;                      if (x != 17) return 51;
+  if (k(c ? x : throw 1) != 1) return 52;
+  if (k(c ? cx : throw 1) != 3) return 53;
+  if (k(c ? 3 : throw 1) != 2) return 54;
+  if (k(c ? static_cast<int&&>(x) : throw 1) != 2) return 55;
+  if (!same<decltype(c ? x : throw 1), int&>::v) return 56;
+  if (!same<decltype(c ? cx : throw 1), const int&>::v) return 57;
+  if (!same<decltype(c ? 3 : throw 1), int>::v) return 58;
+  if (!same<decltype(c ? static_cast<int&&>(x) : throw 1), int&&>::v) return 59;
+  int* q = c ? arr : throw 1;                   if (q[1] != 2) return 60;
+  int (&ra)[3] = c ? arr : throw 1;             if (&ra[0] != &arr[0]) return 61;
+  int (*pf)(int) = c ? fn : throw 1;            if (pf(1) != 2) return 62;
+  int& r = c ? at(arr, 2) : throw 1; r = 30;    if (arr[2] != 30) return 63;
+  auto&& ar = nc ? throw 1 : *p; ar = 40;       if (x != 40) return 64;
+  if (!same<decltype(ar), int&>::v) return 65;
+  int y = (c ? x : throw 1) + 2;                if (y != 42) return 66;
+  int z = c ? vx : throw 1;                     if (z != 6) return 67;
+  const int& m = std::max(x, c ? arr[0] : throw 1);  if (&m != &x) return 68;
+  const int& mn = std::min(c ? x : throw 1, arr[0]); if (&mn != &arr[0]) return 69;
+  int t = 0;
+  try { (nc ? x : throw 7) = 3; } catch (int e) { t = e; }
+  if (t != 7 || x != 40) return 70;
+  try { int& rr = c ? throw 8 : x; (void)rr; } catch (int e) { t = e; }
+  if (t != 8) return 71;
+  long l = c ? x : throw 1;                     if (l != 40) return 72;
+  int w = c ? (nc ? x : arr[1]) : throw 1;      if (w != 2) return 73;
+  (c ? (nc ? x : arr[1]) : throw 1) = 9;        if (arr[1] != 9) return 74;
+  Box bx{{1}}; N a{2};
+  if (&thr(true, bx) != &bx.b) return 75;
+  if (&thr2(true, a) != &a) return 76;
+  return 0;
+}
+static int classes(bool c) {
+  bool nc = !c, d = !c;
+  L a(1), b(2);
+  { L t1(c ? xv(a) : throw 5); if (t1.v != 1 || log_[nl - 1] != 201) return 80; }
+  { L t2(c ? static_cast<L&&>(a) : throw 5); if (t2.v != 1 || log_[nl - 1] != 201) return 81; }
+  { L t3(c ? (d ? a : b) : throw 5); if (t3.v != 2 || log_[nl - 1] != 102) return 82; }
+  { std::unique_ptr<int> q(new int(7)); std::unique_ptr<int> p(c ? std::move(q) : throw 5);
+    if (!p || q || *p != 7) return 83; }
+  { L& r = nc ? throw 5 : a; if (&r != &a) return 84; }
+  { const L& cr = c ? a : throw 5; if (&cr != &a) return 85; }
+  { int before = nl; L t4 = c ? std::move(a) : throw 5; if (log_[before] != 201) return 86; }
+  { int before = nl; Q e{c ? std::move(b) : throw 5, 1}; if (log_[before] != 202) return 87; }
+  { int before = nl; L* p = new L(nc ? throw 5 : b); if (log_[before] != 102) return 88; delete p; }
+  { int before = nl; H h(false, b); if (log_[before] != 102 || h.m.v != 2) return 89; }
+  { auto&& rr = c ? a : throw 5; if (&rr != &a) return 90; }
+  { (c ? a : throw 5).v = 9; if (a.v != 9) return 91; }
+  return 0;
+}
+int main(int argc, char**) {
+  if (int r = scalars(argc > 0)) return r;
+  if (int r = classes(argc > 0)) return r;
+  return 42;
+}

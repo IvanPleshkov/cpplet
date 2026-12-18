@@ -1034,6 +1034,21 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // against an `int` lvalue arm is a prvalue `int`
             // ([expr.cond]/4 → /7.2), so `take(c ? e : i)` binds
             // `int&&` (`ternary_arms_provably_differ_in_type`, above).
+            //
+            // #1853 — [expr.cond]/2.1: when exactly ONE arm is a
+            // throw-expression the result has the type and value
+            // category of the OTHER operand, so `c ? k : throw 1` is the
+            // lvalue `k` (`(c ? k : throw 1) = 16`, `k(c ? x : throw 1)`
+            // against `k(int&)` / `k(int&&)`). Two throw arms are a void
+            // prvalue.
+            if (e.children.size() >= 3 && e.children[1] && e.children[2]
+                && (e.children[1]->kind == NodeKind::ThrowExpr)
+                       != (e.children[2]->kind == NodeKind::ThrowExpr)) {
+                const Node& other =
+                    e.children[1]->kind == NodeKind::ThrowExpr
+                        ? *e.children[2] : *e.children[1];
+                return is_lvalue_expr_shape(other, proof.sibling());
+            }
             return e.children.size() >= 3 && e.children[1] && e.children[2]
                 && is_lvalue_expr_shape(*e.children[1], proof.sibling())
                 && is_lvalue_expr_shape(*e.children[2], proof.sibling())

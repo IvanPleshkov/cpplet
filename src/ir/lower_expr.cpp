@@ -2843,9 +2843,12 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     }
                 }
             }
-            const bool same_type = then_lv && else_lv
-                && then_lv->type && else_lv->type
-                && peel_ref(then_lv->type) == peel_ref(else_lv->type)
+            const TypePtr common_glvalue_t = then_lv && else_lv
+                ? glvalue_arms_object_type(then_lv->type, else_lv->type)
+                : nullptr;
+            const bool same_type = common_glvalue_t
+                // #2391 — `glvalue_arms_object_type` is #1337's peeled
+                // identity, plus two bit-fields of one declared type.
                 // w12-r2 — the LOWERED types agreeing is not [expr.cond]/4's
                 // "same type": an unscoped enum lowers to its underlying
                 // integer, so `c ? e : i` (`E e; int i;`) compared equal
@@ -2860,11 +2863,46 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // `ternary_arm_category`).
             const bool same_category = !ternary_arms_differ_in_glvalue_category(
                 then_lv.get(), else_lv.get());
+            // #1853 — [expr.cond]/2.1: with exactly one throw arm the
+            // result has the type and value category of the OTHER
+            // operand. A glvalue other arm makes the conditional that
+            // glvalue — the node every glvalue-conditional reader knows
+            // (`is_glvalue_ternary`, `ternary_arm_category` and
+            // `bind_ref`'s distribution skip the throw arm; the
+            // interpreter's place walk starts the throw when it is the
+            // selected arm). Read as a prvalue, `(c ? k : throw 1) = 16`
+            // had no place and `N& f() { return c ? a : throw 1; }`
+            // returned a temporary's address.
+            if (then_throws != else_throws) {
+                IrNodePtr& other = then_throws ? else_lv : then_lv;
+                if (other && other->type
+                    && (is_glvalue_ternary_arm_leaf(*other)
+                        || is_glvalue_ternary(*other))) {
+                    auto out = make_node(IrKind::Ternary, n);
+                    out->type = other->type;
+                    out->children.push_back(std::move(cond));
+                    out->children.push_back(std::move(then_lv));
+                    out->children.push_back(std::move(else_lv));
+                    return out;
+                }
+            }
             if (then_is_lv && else_is_lv && same_type && same_category) {
                 auto out = make_node(IrKind::Ternary, n);
                 out->type = then_lv->type == else_lv->type
                                 ? then_lv->type
-                                : peel_ref(then_lv->type);
+                                : common_glvalue_t;
+                // #2391 — a conditional of integer bit-fields has their
+                // DECLARED type ([expr.cond]/5), which is what its value
+                // promotes by (g++ and clang: `(c ? s.a : s.b) - 5` over
+                // `unsigned a : 3, b : 4` is unsigned arithmetic). The
+                // store and the read go through the selected arm's place,
+                // which keeps that arm's own width. An enumeration
+                // bit-field keeps its decorated type.
+                if (out->type && out->type->kind == TypeKind::Int
+                    && out->type->int_.field_bits && !out->type->enum_of
+                    && !out->type->int_.has_enum_promotion) {
+                    out->type = module_->types.int_t(out->type->int_.kind);
+                }
                 out->children.push_back(std::move(cond));
                 out->children.push_back(std::move(then_lv));
                 out->children.push_back(std::move(else_lv));

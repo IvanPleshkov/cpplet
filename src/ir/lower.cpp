@@ -119,11 +119,26 @@ TernaryArmCategory ternary_arm_category(const IrNode& arm) {
                                        : TernaryArmCategory::LValue;
     if (arm.kind == IrKind::Ternary && arm.children.size() == 3
         && arm.children[1] && arm.children[2]) {
+        // #1853 — [expr.cond]/2.1: a throw arm yields nothing; the
+        // conditional has the OTHER arm's category.
+        if (const IrNode* other = ternary_other_than_throw_arm(arm))
+            return ternary_arm_category(*other);
         const TernaryArmCategory a = ternary_arm_category(*arm.children[1]);
         const TernaryArmCategory b = ternary_arm_category(*arm.children[2]);
         return a == b ? a : TernaryArmCategory::PRValue;
     }
     return TernaryArmCategory::PRValue;
+}
+
+const IrNode* ternary_other_than_throw_arm(const IrNode& n) {
+    if (n.kind != IrKind::Ternary || n.children.size() != 3
+        || !n.children[1] || !n.children[2]) {
+        return nullptr;
+    }
+    const bool then_throws = n.children[1]->kind == IrKind::Throw;
+    const bool else_throws = n.children[2]->kind == IrKind::Throw;
+    if (then_throws == else_throws) return nullptr;
+    return then_throws ? n.children[2].get() : n.children[1].get();
 }
 
 bool is_glvalue_ternary_arm_leaf(const IrNode& arm) {
@@ -157,16 +172,46 @@ bool is_glvalue_ternary(const IrNode& n) {
     // object type whether an arm is spelled through a reference or not
     // (#1337's `peel_ref`), so `c ? bx.get() : *p` — `(Reference
     // (Struct N))` against `(Struct N)` — is the glvalue it was built as.
-    auto peel_ref = [](TypePtr t) -> TypePtr {
-        return t && t->kind == TypeKind::Reference && t->pointee ? t->pointee
-                                                                 : t;
-    };
+    // #1853 — [expr.cond]/2.1: with ONE throw arm the conditional is a
+    // glvalue iff the other arm is (`lower_expr` builds it so).
+    if (const IrNode* other = ternary_other_than_throw_arm(n))
+        return arm_is_glvalue(other);
     return arm_is_glvalue(n.children[1].get())
         && arm_is_glvalue(n.children[2].get())
         && !ternary_arms_differ_in_glvalue_category(n.children[1].get(),
                                                     n.children[2].get())
-        && n.children[1]->type && n.children[2]->type
-        && peel_ref(n.children[1]->type) == peel_ref(n.children[2]->type);
+        && glvalue_arms_object_type(n.children[1]->type,
+                                    n.children[2]->type) != nullptr;
+}
+
+TypePtr glvalue_arms_object_type(TypePtr a, TypePtr b) {
+    const auto peel_ref = [](TypePtr t) -> TypePtr {
+        return t && t->kind == TypeKind::Reference && t->pointee ? t->pointee
+                                                                 : t;
+    };
+    a = peel_ref(a);
+    b = peel_ref(b);
+    if (!a || !b) return nullptr;
+    if (a == b) return a;
+    // #2391 — [expr.cond]/5: two lvalue bit-fields (or a bit-field and an
+    // object) of ONE declared type are lvalues of that type; the
+    // result is a bit-field, and storing through it stores into the
+    // selected one. The IR types a bit-field by its width too
+    // (`IntPayload::field_bits`), so `unsigned a : 3` and `unsigned c : 4`
+    // are two types here and only that decoration may differ. The
+    // conditional takes the wider (a plain object's type is the widest):
+    // the place of the selected arm carries its own width.
+    if (a->kind == TypeKind::Int && b->kind == TypeKind::Int
+        && (a->int_.field_bits || b->int_.field_bits)
+        && a->int_.kind == b->int_.kind && a->enum_of == b->enum_of
+        && a->int_.has_enum_promotion == b->int_.has_enum_promotion
+        && (!a->int_.has_enum_promotion
+            || a->int_.enum_promotion == b->int_.enum_promotion)) {
+        if (!a->int_.field_bits) return a;
+        if (!b->int_.field_bits) return b;
+        return a->int_.field_bits >= b->int_.field_bits ? a : b;
+    }
+    return nullptr;
 }
 
 bool value_aliases_glvalue(const IrNode& n) {

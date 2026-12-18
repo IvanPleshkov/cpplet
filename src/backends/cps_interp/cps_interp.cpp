@@ -10977,6 +10977,9 @@ private:
                     boom("assignment lvalue: missing operand");
                 push_node(Ctrl::EvalRV, &n);
                 return;
+            // #1853 — the selected throw arm of a glvalue conditional
+            // ([expr.cond]/2.1): it is evaluated, and never yields a place.
+            case IrKind::Throw: begin_throw(n); return;
             case IrKind::ExprBlock: {
                 if (n.children.empty()) boom("ExprBlock empty (lvalue)");
                 push_node(Ctrl::EvalPlace, n.children.back().get());

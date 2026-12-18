@@ -559,7 +559,13 @@ bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ct
     }
     const Node& x = *e.children[1];
     const Node& y = *e.children[2];
-    if (x.kind == NodeKind::ThrowExpr || y.kind == NodeKind::ThrowExpr) return false;
+    // #1853 — [expr.cond]/2.1: with exactly one throw arm the result has
+    // the OTHER operand's type and value category.
+    if ((x.kind == NodeKind::ThrowExpr) != (y.kind == NodeKind::ThrowExpr)) {
+        return conditional_arm_category(
+                   x.kind == NodeKind::ThrowExpr ? y : x, ctx) == category;
+    }
+    if (x.kind == NodeKind::ThrowExpr) return false;
     if (conditional_arm_category(x, ctx) != category
         || conditional_arm_category(y, ctx) != category) {
         return false;

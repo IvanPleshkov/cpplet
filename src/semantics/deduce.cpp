@@ -14015,6 +14015,11 @@ bool ternary_arm_types_provably_differ(const Node& ternary, SymbolTable& st) {
     }
     const Node& a = *ternary.children[1];
     const Node& b = *ternary.children[2];
+    // #1853 — a throw arm is not a result arm ([expr.cond]/2.1) and never
+    // differs, as `value_category::ternary_arms_provably_differ_in_type`
+    // already reads it; asked directly (resolve_auto.cpp), it compared
+    // the other arm's type against `void`.
+    if (a.kind == NodeKind::ThrowExpr || b.kind == NodeKind::ThrowExpr) return false;
     auto scope_of = [&](const Node& n) -> const Scope* {
         if (const Scope* sc = st.scope_for(&n)) return sc;
         return st.scope_for(&ternary);
