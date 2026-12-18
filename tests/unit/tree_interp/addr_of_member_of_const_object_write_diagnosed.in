@@ -1,0 +1,9 @@
+// #2675 — `auto q = &t.x;` over a const `t` deduces `const int*`, so a
+// write through it is a write to a const lvalue (g++/clang reject it).
+struct T { int x; };
+int main() {
+    const T t{3};
+    auto q = &t.x;
+    *q = 5;
+    return t.x;
+}

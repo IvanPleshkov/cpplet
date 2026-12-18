@@ -6010,6 +6010,20 @@ NodePtr infer_type(const Node& expr,
                     // shifts underneath it.
                     inner_ty = synth_function_type(*member, expr);
                 }
+                if (inner_ty && !member) {
+                    // #2675 — `&e` points to the object `e` DESIGNATES,
+                    // whose type is the expression's, not the member's
+                    // declared one: a member of a const object (`&cs.n`,
+                    // `&pc->x`, a bare `&n` in a const member function)
+                    // is `const int*` ([expr.ref]/6.2, [expr.unary.op]/3).
+                    // `infer_type(cs.n)` answers the declared `int`
+                    // (what an unparenthesised `decltype` needs), so the
+                    // object's cv is added by the one rule the operand
+                    // funnel applies (`qualify_member_expression_type`).
+                    inner_ty = qualify_member_expression_type(
+                        std::move(inner_ty), *expr.children[0],
+                        DecltypeCategoryContext{&st, scope, registry});
+                }
                 if (inner_ty) {
                     if (member) {
                         // #1983 r2 — `&C::f` names a member function

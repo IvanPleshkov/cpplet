@@ -1,0 +1,60 @@
+// #2675 — `&e` points to the object `e` designates, whose type is the
+// EXPRESSION's: a member of a const object (`&cs.n`, `&pc->x`, a bare
+// member in a const member function, `&t.x` through a `const T&`) is
+// `const int*` ([expr.ref]/6.2, [expr.unary.op]/3). A mutable member and
+// a reference member keep their own type; a non-const object stays
+// non-const.
+#include <utility>
+int h(int&) { return 1; }
+int h(const int&) { return 2; }
+int hp(int*) { return 1; }
+int hp(const int*) { return 2; }
+int hr(int&&) { return 3; }
+int hr(const int&&) { return 4; }
+struct T { int x; int arr[2]; mutable int m; int& r; };
+struct S {
+    int n = 0;
+    int arr[2] = {1, 2};
+    int get() const { return h(arr[0]); }
+    int getp() const { return hp(&n); }
+    int getp2() const { return hp(&arr[1]); }
+    int getp3() { return hp(&n); }
+};
+template <class A, class B> struct same { static constexpr bool value = false; };
+template <class A> struct same<A, A> { static constexpr bool value = true; };
+template <class P> int deduced(P p) { return hp(p); }
+int k(const T& t) { return hp(&t.x); }
+int main() {
+    const S cs{};
+    S s{};
+    int j = 0;
+    const T ct{1, {2, 3}, 4, j};
+    if (hp(&cs.n) != 2) return 50;
+    auto* p = &cs.n;
+    if (hp(p) != 2) return 51;
+    if (cs.get() != 2) return 52;
+    if (cs.getp() != 2) return 53;
+    if (cs.getp2() != 2) return 54;
+    if (s.getp3() != 1) return 55;
+    if (hp(&cs.arr[0]) != 2) return 56;
+    if (hp(&ct.m) != 1) return 57;
+    if (hp(&ct.r) != 1) return 58;
+    if (hp(&s.n) != 1) return 59;
+    if (!same<decltype(&ct.x), const int*>::value) return 60;
+    if (!same<decltype(&ct.m), int*>::value) return 61;
+    auto q = &ct.m;
+    *q = 7;
+    if (ct.m != 7) return 62;
+    const S* ps = &s;
+    if (hp(&ps->n) != 2) return 63;
+    if (hp(&(*ps).n) != 2) return 64;
+    if (k(ct) != 2) return 65;
+    if (deduced(&cs.n) != 2) return 66;
+    if (hr(std::move(cs).n) != 4) return 67;
+    if (hr(static_cast<const S&&>(cs).n) != 4) return 68;
+    if (hp(&std::as_const(s).n) != 2) return 69;
+    int* w = &s.n;
+    *w = 5;
+    if (s.n != 5) return 70;
+    return 42;
+}
