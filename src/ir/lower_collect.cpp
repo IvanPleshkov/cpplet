@@ -3962,6 +3962,12 @@ IrNodePtr Lowerer::build_global_ctor_construct(
                 break;                  // lvalue — copy-construct
             case IrKind::UnaryOp:
                 if (arg_irs[0]->un_op == UnOp::Deref) break;
+                // #3202 — `static_cast<M&&>(h1)` lowers to an `AddrOf`
+                // typed `M&&`: an XVALUE, which names `h1` and is moved
+                // from, never a prvalue whose result object is `h3`.
+                if (ternary_arm_category(*arg_irs[0])
+                    != TernaryArmCategory::PRValue)
+                    break;
                 return nullptr;
             case IrKind::Ternary:
                 // #3184 — a class PRVALUE conditional every arm of which
@@ -3992,6 +3998,15 @@ IrNodePtr Lowerer::build_global_ctor_construct(
                 if (is_glvalue_ternary(*arg_irs[0])) break;
                 return nullptr;
             default:
+                // #3202 — only a PRVALUE's result object is the variable
+                // ([dcl.init.general]/16.6.1). An XVALUE of the class
+                // (`std::move(h1)`: a call returning `M&&`) is a glvalue
+                // the constructor reads, as at block scope, where only
+                // `same_class_prvalue` elides; declining it stored the
+                // bitwise image of `h1` with no `M(M&&)` run.
+                if (ternary_arm_category(*arg_irs[0])
+                    != TernaryArmCategory::PRValue)
+                    break;
                 return nullptr;         // prvalue — elide
         }
     }

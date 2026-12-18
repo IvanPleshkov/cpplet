@@ -1,0 +1,26 @@
+// #3202 — namespace-scope std containers and smart pointers initialised
+// from `std::move` of another global run their move constructors: the
+// source is left empty and the destination owns the one buffer (before,
+// the bitwise image made both own it, and exit-time destruction freed it
+// twice).
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+std::string s1 = "a string long enough to live on the heap";
+std::string s2 = std::move(s1);
+std::vector<int> v1{1, 2, 3};
+std::vector<int> v2 = std::move(v1);
+std::vector<int> v3(std::move(v2));
+std::unique_ptr<int> p1 = std::make_unique<int>(7);
+std::unique_ptr<int> p2 = std::move(p1);
+std::unique_ptr<int> p3(std::move(p2));
+int main() {
+  if (s2 != "a string long enough to live on the heap") return 50;
+  if (!s1.empty()) return 51;
+  if (v3.size() != 3 || v3[2] != 3) return 52;
+  if (!v1.empty() || !v2.empty()) return 53;
+  if (!p3 || *p3 != 7) return 54;
+  if (p1 || p2) return 55;
+  return 42;
+}

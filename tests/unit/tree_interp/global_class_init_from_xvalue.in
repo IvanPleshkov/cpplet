@@ -1,0 +1,61 @@
+// #3202 — a namespace-scope class variable initialised from an XVALUE of
+// its own class runs the constructor overload resolution picks, as at
+// block scope: only a PRVALUE's result object is the variable
+// ([dcl.init.general]/16.6.1). The global route used to treat every
+// non-lvalue IR shape as a prvalue: `M h2 = mv(h1);` stored `h1`'s image
+// (no `M(M&&)`) and `M h3(static_cast<M&&>(h1));` stored `&h1`.
+template<class T> T&& mv(T& t) { return static_cast<T&&>(t); }
+struct M { int v; M(int x) : v(x) {} M(const M& o) : v(o.v + 100) {} M(M&& o) : v(o.v + 1000) {} };
+struct X { M m{1}; };
+M mk(int x) { return M(x); }
+M h1{1};
+M h2 = mv(h1);                        // M(M&&): 1001
+M h3(static_cast<M&&>(h1));           // M(M&&): 1001
+M h4 = h1;                            // M(const M&): 101
+X g1;
+X g2 = mv(g1);                        // X's implicit move -> M(M&&): 1001
+X g3 = static_cast<X&&>(g1);          // 1001
+M a{1}, b{2};
+bool c = true;
+M t1 = c ? mv(a) : mv(b);             // xvalue conditional: 1001
+M t2 = mk(5);                         // prvalue: elided, 5
+M t3 = M(6);                          // prvalue: 6
+M t4 = c ? M(7) : mk(8);              // prvalue conditional: 7
+M& ra = a;
+M t5 = mv(ra);                        // xvalue through a reference: 1001
+M t6 = static_cast<M&&>(M(9));        // xvalue of a temporary: 1009
+M t7{mv(b)};                          // 1002
+const M cm{4};
+M t8 = static_cast<const M&&>(cm);    // const M&& -> M(const M&): 104
+struct A { int x; M m; };
+A ag1{1, M(3)};
+A ag2 = mv(ag1);                      // aggregate's implicit move: 1003
+struct E { int v; E(int x) : v(x) {} E(const E& o) : v(o.v + 100) {} explicit E(E&& o) : v(o.v + 1000) {} };
+E e1{1};
+E e2 = mv(e1);                        // copy-init skips the explicit move: 101
+E e3(mv(e1));                         // direct-init: 1001
+struct C { int v; C(int x) : v(x) {} C(const C& o) : v(o.v + 100) {} };
+C c1{1};
+C c2 = mv(c1);                        // no move ctor: copy, 101
+int main() {
+  M l1{1}; M l2 = mv(l1);
+  if (l2.v != 1001) return 50;
+  if (h4.v != 101) return 51;
+  if (h2.v != 1001) return 52;
+  if (h3.v != 1001) return 53;
+  if (g2.m.v != 1001) return 54;
+  if (g3.m.v != 1001) return 55;
+  if (t1.v != 1001) return 56;
+  if (t2.v != 5) return 57;
+  if (t3.v != 6) return 58;
+  if (t4.v != 7) return 59;
+  if (t5.v != 1001) return 60;
+  if (t6.v != 1009) return 61;
+  if (t7.v != 1002) return 62;
+  if (t8.v != 104) return 63;
+  if (ag2.m.v != 1003 || ag2.x != 1) return 64;
+  if (e2.v != 101) return 65;
+  if (e3.v != 1001) return 66;
+  if (c2.v != 101) return 67;
+  return 42;
+}

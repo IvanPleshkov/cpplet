@@ -1,0 +1,8 @@
+// #3202 — the move constructor overload resolution picks for `D d2 = std::move(d1);`
+// is deleted: the namespace-scope route reports it as the block-scope one does
+// (before, the bitwise image of `d1` was stored and the program ran).
+#include <utility>
+struct D { int v; D(int x) : v(x) {} D(const D& o) : v(o.v) {} D(D&&) = delete; };
+D d1{1};
+D d2 = std::move(d1);
+int main() { return d2.v + 41; }
