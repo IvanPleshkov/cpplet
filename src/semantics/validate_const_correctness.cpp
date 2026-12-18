@@ -472,6 +472,44 @@ struct Checker {
         diag.error(loc_of(*src), "cannot bind non-const reference to a const lvalue");
     }
 
+    // #2542 — `T& r = e;` / `T&& r = e;` with a WRITTEN reference type
+    // outside any template: the binding a call argument gets at a
+    // parameter of that type, judged by the same proven verdict
+    // (`reference_init_provably_ill_formed`, refbind S4) — a temporary
+    // for a reference that cannot bind one (`unsigned& r = int_lv;`,
+    // `const volatile unsigned& r = int_lv;`, [dcl.init.ref]/5.2), an
+    // rvalue reference to a related lvalue (/5.4.4), a dropped cv
+    // (/5.1). Run after the resolver, so the initializer's calls and
+    // operators are pinned. A brace initializer, a lambda's original
+    // body and a template body are not judged.
+    void check_reference_init(const Node& var, Scope* s) const {
+        if (var.children.size() != 3 || lambda_depth_ > 0 || scope_inside_template(s))
+            return;
+        const Node* type = child_at(var, 0);
+        const Node* name = child_at(var, 1);
+        const Node* init = child_at(var, 2);
+        // A tuple-like structured binding's synthesized `r_i`
+        // ([dcl.struct.bind]/4) and a compiler-named variable (`__sb_K`,
+        // `__range`) are not the user's declarations.
+        if (!type || !name || !init || type->kind != NodeKind::ReferenceType
+            || name->kind != NodeKind::NameRef || name->text.empty()
+            || name->text.substr(0, 2) == "__" || var.is_tuple_like_binding
+            || init->kind == NodeKind::InitList) {
+            return;
+        }
+        const Declaration* d = name->resolved_decl;
+        if (!d) d = sole(name->text, s, name->tu_order);
+        if (!d || d->kind != DeclKind::Variable || d->ast_node != &var) return;
+        std::string why;
+        if (!reference_init_provably_ill_formed(*type, *init, *d, st, s, why)) return;
+        // One report per declaration (`check_deduced_binding` reads the
+        // unparenthesised initializer).
+        const Node* bare = ast_helpers::peel_parens(init);
+        if (diag.has_error_at(loc_of(*init)) || (bare && diag.has_error_at(loc_of(*bare))))
+            return;
+        diag.error(loc_of(*init), why);
+    }
+
     // #1797 — a block-scope `const T x;` / `constexpr T x;` with no
     // initializer, `T` a built-in scalar or a pointer: a const object of
     // non-class type is never const-default-constructible ([dcl.init]/7,
@@ -848,6 +886,7 @@ struct Checker {
                     check_uninitialized_const(n, s, modifiers_);
                 } else {
                     check_deduced_binding(n, s);
+                    check_reference_init(n, s);
                 }
                 break;
             case NodeKind::CallExpr:

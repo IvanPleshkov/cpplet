@@ -25834,6 +25834,19 @@ bool expression_object_provably_const(const Node& expr, SymbolTable& st, const S
     return cv == RecvCv::Const || cv == RecvCv::ConstVolatile;
 }
 
+bool reference_init_provably_ill_formed(const Node& ref_type, const Node& init,
+                                        const Declaration& var, SymbolTable& st,
+                                        const Scope* scope, std::string& why) {
+    if (ref_type.kind != NodeKind::ReferenceType
+        || tree_has_dependent_name_ref(ref_type)
+        || tree_has_dependent_name_ref(init)) {
+        return false;
+    }
+    NodePtr at = infer_operand_type(init, st, scope, st.instance_registry());
+    if (!at || tree_has_dependent_name_ref(*at)) return false;
+    return arg_provably_cannot_bind(ref_type, *at, init, var, st, scope, why);
+}
+
 bool compound_assignment_provably_ambiguous(const Node& expr, SymbolTable& st,
                                               const Scope* scope) {
     if (expr.kind != NodeKind::BinaryOp || expr.children.size() != 2

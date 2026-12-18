@@ -748,6 +748,18 @@ const char* implicit_conversion_access_error(const Node& argument, const Node& t
 // exceptions. False includes an unknown receiver.
 bool expression_object_provably_const(const Node& expr, SymbolTable& st, const Scope* scope);
 
+// #2542 — the call argument's reference-binding verdict (refbind S4)
+// for a reference DECLARATION `T& r = init;` / `T&& r = init;` of the
+// variable `var` in `scope`: a parameter is copy-initialised from its
+// argument exactly as a variable from its initializer
+// ([dcl.init.general]/15, [dcl.init.ref]/5 is one rule for both). True
+// only on a PROVEN refusal, with `why` in words; `ref_type` must be the
+// written declarator type (no alias, no `auto`, nothing dependent —
+// anything the verdict cannot read is silence).
+bool reference_init_provably_ill_formed(const Node& ref_type, const Node& init,
+                                        const Declaration& var, SymbolTable& st,
+                                        const Scope* scope, std::string& why);
+
 // #1483 — no conversion function ([class.conv.fct]) anywhere in `cls`
 // or its bases, so a call through an object of the class has no
 // surrogate call function ([over.call.object]/2). A closure (a

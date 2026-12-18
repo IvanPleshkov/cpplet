@@ -1,0 +1,10 @@
+<unknown>:11:35: error: cannot bind volatile lvalue reference 'const volatile unsigned int&' to a value of type 'int'
+<unknown>:12:20: error: cannot bind non-const lvalue reference 'unsigned int&' to a value of type 'int'
+<unknown>:13:16: error: cannot bind non-const lvalue reference 'long int&' to a value of type 'int'
+<unknown>:14:18: error: cannot bind non-const lvalue reference 'double&' to a value of type 'float'
+<unknown>:15:15: error: cannot bind non-const lvalue reference 'int&' to a value of type 'E'
+<unknown>:16:15: error: cannot bind non-const lvalue reference 'int&' to an rvalue of type 'int'
+<unknown>:17:30: error: cannot bind volatile lvalue reference 'const volatile int&' to an rvalue of type 'int'
+<unknown>:18:16: error: cannot bind rvalue reference 'int&&' to an lvalue of type 'int'
+<unknown>:19:13: error: cannot bind non-const lvalue reference 'S&' to an rvalue of type 'S'
+<unknown>:20:14: error: binding reference 'S&' to an lvalue of type 'const S' discards qualifiers

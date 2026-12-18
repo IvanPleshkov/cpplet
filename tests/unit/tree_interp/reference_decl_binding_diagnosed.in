@@ -1,0 +1,22 @@
+// #2542 — a reference DECLARATION gets the binding verdict a call
+// argument gets at a parameter of the same type ([dcl.init.ref]/5).
+// Each declaration below is ill-formed (g++ and clang reject each one).
+struct S { int v; };
+enum E { A };
+int main() {
+    int i = 1;
+    float f = 1;
+    E e = A;
+    const S cs{2};
+    const volatile unsigned& r1 = i;   // a volatile reference takes no temporary
+    unsigned& r2 = i;                  // not reference-related: needs a temporary
+    long& r3 = i;
+    double& r4 = f;
+    int& r5 = e;
+    int& r6 = 5;                       // an rvalue
+    const volatile int& r7 = 5;
+    int&& r8 = i;                      // an lvalue to a related rvalue reference
+    S& r9 = S{};
+    S& r10 = cs;                       // drops const
+    return 42;
+}

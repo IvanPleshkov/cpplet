@@ -1,0 +1,64 @@
+// #2542 — the valid neighbours of reference_decl_binding_diagnosed: every
+// declaration below binds (g++ and clang accept the program and it exits
+// 42).
+#include <vector>
+#include <utility>
+struct B { int v = 1; };
+struct D : B {};
+struct W { operator int&() { static int z = 6; return z; } };
+struct M { int n = 2; mutable int m = 3; int get() const { return id(); } int id() const { return n; } };
+struct N { int k = 4; int inc() { return ++k; } int via() const { N o; return o.inc(); } };
+template <class T> T& pick(T& a) { T& r = a; return r; }
+int g() { return 7; }
+int gi = 3;
+int& gr = gi;
+const int& gc = 5;
+const long& gl = gi;
+int main() {
+    int i = 1;
+    const int ci = 9;
+    volatile int& r1 = i;
+    const volatile int& r2 = i;
+    long&& r3 = i;
+    const long& r4 = i;
+    D d;
+    B& r5 = d;
+    const B& r6 = D{};
+    B&& r7 = D{};
+    int* p = &i;
+    int*& r8 = p;
+    int* const& r9 = &i;
+    W w;
+    int& r10 = w;
+    const char (&r11)[3] = "ab";
+    int& r12 = (i);
+    int& r13 = ++i;
+    int& r14 = true ? i : gi;
+    int&& r15 = static_cast<int&&>(i);
+    int&& r16 = g();
+    const int& r17 = g();
+    float fl = 2;
+    const double& r18 = fl;
+    double&& r19 = fl;
+    int& r20 = const_cast<int&>(ci);
+    const M cm;
+    int& r21 = cm.m;
+    auto& r22 = ci;
+    const int& r23 = pick(ci);
+    std::vector<const int*> vp{&ci};
+    const int*& r24 = vp[0];
+    const int* const& r25 = vp.front();
+    int& r26 = pick(i);
+    if (r1 != 2 || r2 != 2 || r3 != 1 || r4 != 1 || r5.v != 1 || r6.v != 1 || r7.v != 1)
+        return 50;
+    if (*r8 != 2 || *r9 != 2 || r10 != 6 || r11[1] != 'b' || r12 != 2 || r13 != 2)
+        return 51;
+    if (r14 != 2 || r15 != 2 || r16 != 7 || r17 != 7 || r18 != 2 || r19 != 2)
+        return 52;
+    if (&r20 != &ci || r21 != 3 || r22 != 9 || r23 != 9 || *r24 != 9 || *r25 != 9)
+        return 53;
+    r21 = 8;
+    if (cm.m != 8 || cm.get() != 2 || N{}.via() != 5 || r26 != 2) return 54;
+    if (gr != 3 || gc != 5 || gl != 3) return 55;
+    return 42;
+}

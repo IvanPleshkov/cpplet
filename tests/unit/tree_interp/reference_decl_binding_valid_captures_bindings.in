@@ -1,0 +1,31 @@
+// #2542 — the reference declarations a lambda body and a structured
+// binding produce (a by-reference capture, a mutable by-copy capture, an
+// init-capture, tuple-like and aggregate bindings, a range-for over a
+// map) still bind: none is refused by the declaration verdict.
+#include <tuple>
+#include <utility>
+#include <map>
+struct P { int a; int b; };
+int main() {
+    int x = 1, y = 2;
+    auto l1 = [&x]() { int& r = x; r = 5; return r; };
+    auto l2 = [x]() mutable { int& r = x; r = 6; return r; };
+    auto l3 = [&]() { int& r = y; return r; };
+    auto l4 = [&r = x]() { int& q = r; return q; };
+    if (l1() != 5 || l2() != 6 || l3() != 2 || l4() != 5) return 50;
+    std::pair<int, int> pr{3, 4};
+    auto [a, b] = pr;
+    auto& [c, d] = pr;
+    auto&& [e, f] = std::make_pair(7, 8);
+    const auto& [g, h] = pr;
+    std::tuple<int, long> tp{9, 10};
+    auto& [i1, i2] = tp;
+    P p{11, 12};
+    auto& [pa, pb] = p;
+    std::map<int, int> m{{1, 2}};
+    for (auto& [k, v] : m) v += k;
+    for (const auto& kv : m) { const int& kk = kv.first; int vv = kv.second; if (kk != 1 || vv != 3) return 51; }
+    int& ra = a; int& rc = c; int&& re = static_cast<int&&>(e); const int& rg = g; int& ri = i1; long& ri2 = i2; int& rpa = pa;
+    if (ra != 3 || rc != 3 || re != 7 || rg != 3 || ri != 9 || ri2 != 10 || rpa != 11) return 52;
+    return 42;
+}
