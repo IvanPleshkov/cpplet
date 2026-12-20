@@ -7125,6 +7125,10 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     block->type = ref_type ? ref_type : class_t;
     auto vd = make_node(IrKind::VarDecl, src);
     vd->var_ref = tmp;
+    // #787 — bare storage: the constructor called below applies the
+    // default member initializers ([class.base.init]/9), so the storage
+    // build must not, or each ran twice.
+    vd->ctor_init_storage = true;
     block->children.push_back(std::move(vd));
 
     auto tmp_ref = make_node(IrKind::VarRef, src);

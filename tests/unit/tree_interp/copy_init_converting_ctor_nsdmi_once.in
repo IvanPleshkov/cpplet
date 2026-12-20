@@ -1,0 +1,109 @@
+// Copy-initialisation through a converting constructor builds one object,
+// and the constructor applies its default member initializers once
+// ([class.base.init]/9): the temporary's storage build must not run them
+// too. `made` counts the member `D d{4};`, `live` must return to zero.
+int made = 0, live = 0;
+struct D {
+    int v;
+    D(int a) : v(a) { ++made; ++live; }
+    D(const D& o) : v(o.v) { ++made; ++live; }
+    ~D() { --live; }
+};
+int calls = 0;
+int next() { return ++calls; }
+struct X {
+    D d{4};
+    int n = next();
+    int p;
+    X(int q) : p(q) {}
+};
+struct Y {                      // a mem-initializer replaces the NSDMI
+    D d{4};
+    int p;
+    Y(int q) : d(9), p(q) {}
+};
+struct T {                      // a converting constructor TEMPLATE
+    D d{4};
+    int p;
+    template<class U> T(const U& u) : p(static_cast<int>(u.k)) {}
+    T(int q) : p(q) {}
+};
+struct Src { int k; };
+struct Conv { operator X() const { return X(7); } };
+struct H {                      // member initialised by copy-initialisation
+    X x = 5;
+    X y;
+    H() : y(6) {}
+};
+struct A { X a; X b; };         // aggregate elements
+struct B : X { B() : X(3) {} }; // base
+struct L { X x[2] = {1, 2}; };  // array member
+struct Op { int s = 0; Op& operator+=(const X& x) { s += x.p; return *this; } };
+struct OpT { int s = 0; OpT& operator+=(const T& x) { s += x.p; return *this; } };
+int operator*(const X& a, const X& b) { return a.p * b.p; }
+int by_value(X x) { return x.p + x.d.v; }
+int by_cref(const X& x) { return x.p + x.d.v; }
+int by_rref(X&& x) { return x.p + x.d.v; }
+int by_template(T t) { return t.p; }
+X ret(int q) { return q; }
+X gx = 8;
+int at_start = made;
+int g_calls = calls;
+bool once(int want) {
+    bool ok = made == want && calls == want && live == 1;   // gx lives
+    made = 0;
+    calls = 0;
+    return ok;
+}
+int main() {
+    if (at_start != 1 || g_calls != 1) return 50;
+    made = calls = 0;
+    { X one = 1; if (one.p != 1 || one.d.v != 4) return 51; }
+    if (!once(1)) return 52;
+    { X one(1); X two{2}; }
+    if (!once(2)) return 53;
+    if (by_value(1) != 5) return 54;
+    if (!once(1)) return 55;
+    if (by_cref(1) != 5 || by_rref(2) != 6) return 56;
+    if (!once(2)) return 57;
+    { X c[2] = {1, 2}; if (c[0].p != 1 || c[1].p != 2) return 58; }
+    if (!once(2)) return 59;
+    { X c[3] = {X(1), 2, {3}}; if (c[2].p != 3) return 60; }
+    if (!once(3)) return 61;
+    { X r = ret(3); if (r.p != 3) return 62; }
+    if (!once(1)) return 63;
+    { H h; if (h.x.p != 5 || h.y.p != 6) return 64; }
+    if (!once(2)) return 65;
+    { A a = {1, 2}; A b{3, X(4)}; if (a.b.p != 2 || b.a.p != 3) return 66; }
+    if (!once(4)) return 67;
+    { X* p = new X(1); delete p; }
+    if (!once(1)) return 68;
+    { X* p = new X[2]{1, 2}; int s = p[0].p + p[1].p; delete[] p; if (s != 3) return 69; }
+    if (!once(2)) return 70;
+    { B b; if (b.p != 3) return 71; }
+    if (!once(1)) return 72;
+    { Conv c; X x = c; if (x.p != 7) return 73; }
+    if (!once(1)) return 74;
+    { L l; if (l.x[0].p + l.x[1].p != 3) return 75; }
+    if (!once(2)) return 76;
+    { Op o; o += 5; if (o.s != 5) return 77; }
+    if (!once(1)) return 78;
+    { X one(2); if (one * 21 != 42) return 79; }
+    if (!once(2)) return 80;
+    { X v(1); v = 6; if (v.p != 6) return 81; }
+    if (!once(2)) return 82;
+    { X x = true ? X(1) : X(2); const X& r = X(3); if (x.p + r.p != 4) return 83; }
+    if (!once(2)) return 84;
+    { Y y = 1; if (y.d.v != 9) return 85; }
+    if (made != 1 || live != 1) return 86;
+    made = 0;
+    { Src s{6}; OpT o; o += s; if (o.s != 6) return 87; }
+    if (made != 1 || live != 1) return 88;
+    made = 0;
+    { Src s{6}; if (by_template(s) != 6) return 89; T t = s; if (t.p != 6) return 90; }
+    if (made != 2 || live != 1) return 91;
+    made = 0;
+    { static X s = 4; if (s.p != 4) return 92; }
+    if (made != 1 || live != 2) return 93;
+    return 42;
+}

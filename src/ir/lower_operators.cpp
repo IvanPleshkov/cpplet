@@ -456,6 +456,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
                 {
                     auto vd = make_node(IrKind::VarDecl, n);
                     vd->var_ref = tmp_var;
+                    vd->ctor_init_storage = true;  // the ctor below (#787)
                     eb->children.push_back(std::move(vd));
                 }
                 {
