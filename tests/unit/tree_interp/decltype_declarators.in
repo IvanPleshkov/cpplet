@@ -1,0 +1,66 @@
+// #2547: `decltype(expr)` starts a declaration like any other type. Its
+// pointer, reference, array, parenthesised and braced declarators are the
+// declarators of that type, whatever the operand is.
+struct S { int v; int g() { return v; } };
+int twice(int x) { return x * 2; }
+int k = 5;
+decltype(k)* gp = &k;
+decltype(k)& gr{k};
+decltype(k + 1) *gq = &k, gn = 7, ga[2] = {3, 4};
+
+template <class T> struct D {
+    decltype(T() * 2)* p = nullptr;
+    decltype(T())& r;
+    D(decltype(T())& x) : r(x) {}
+};
+template <class T> int in_template(T x) {
+    decltype(x)& r{x};
+    decltype(x) a[2] = {30, 1};
+    decltype(x)* p = &a[1];
+    r = a[0] + *p;
+    return x;
+}
+
+int main() {
+    if (*gp != 5 || &gr != &k) return 50;
+    if (gq != &k || gn != 7 || ga[1] != 4) return 51;
+
+    int b = 1;
+    decltype(b)* p = &b;
+    decltype(b)* const* pp = &p;                // two pointer layers
+    **pp = 42;
+    if (b != 42) return 52;
+    decltype(b)& r{b};                          // braced reference
+    r = 3;
+    if (b != 3) return 53;
+    decltype(b) (*q) = &b;                      // parenthesised declarators
+    decltype(b) (&s) = b;
+    decltype(b) (z);
+    z = 9;
+    if (*q != 3 || &s != &b || z != 9) return 54;
+    decltype(b)* arr[2] = {&b, &z};             // array of pointers
+    if (*arr[1] != 9) return 55;
+    decltype(twice)* fps[2] = {&twice, &twice};
+    if (fps[1](4) != 8) return 56;
+
+    int a = 40;                                 // an operand that folds late
+    decltype(a + b) c = a, &cr{c}, *cp(&c), (w)(2), two[2]{1, 2};
+    if (cr != 40 || cp != &c || w != 2 || two[1] != 2) return 57;
+    S o{6};
+    decltype(o.g())* gpv = &o.v;
+    decltype((o.v)) ref{o.v};                   // `int&`
+    decltype(o.v)* ptr{&o.v};
+    ref = 8;
+    if (*gpv != 8 || *ptr != 8) return 58;
+    decltype(a, b)&& comma = b;                 // a comma operand, `int&`
+    if (&comma != &b) return 59;
+    const decltype(b)* const cpc = &b;
+    volatile decltype(b)& vr = b;
+    if (*cpc != 3 || vr != 3) return 60;
+
+    D<int> d(b);
+    if (d.p != nullptr || &d.r != &b) return 61;
+    if (in_template(1) != 31) return 62;
+    if (decltype(b)(b) * decltype(b){2} != 6) return 63;  // still casts
+    return 42;
+}

@@ -85,6 +85,13 @@ public:
             return {1, std::move(rep), {}, {}};
         }
         if (!is_expr_kind(g->children[0]->kind)) return {};
+        // The operand group of a `decltype` composed before its operand
+        // folded (decltype_expr.cpp): the parentheses are the
+        // specifier's, not the expression's ([dcl.type.decltype]/1).
+        if (p.kind == NodeKind::DecltypeExpr && p.is_pack) {
+            p.is_pack = false;
+            return {1, std::move(p.children[i]->children[0]), {}, {}};
+        }
         // #728 — a lambda's declarator parens are a param list, not an
         // expression; leave them for `lambda-expr` however many passes
         // it needs.

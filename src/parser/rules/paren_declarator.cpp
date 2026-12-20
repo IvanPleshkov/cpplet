@@ -34,7 +34,8 @@ namespace {
 //
 // One-sided, like every declaration-vs-expression decision here:
 //  * the type is one no expression can spell as a callee — a builtin
-//    or cv-qualified type, or a composed pointer / reference type —
+//    or cv-qualified type, a composed pointer / reference type or a
+//    `decltype(e)` (not `decltype(auto)`) —
 //    so `f(x);` / `N::f(x);` / `f<T>(x);` stay calls (a name that
 //    denotes a type needs lookup, which the parser has not got) unless
 //    an earlier declarator of the same list proves the type
@@ -74,9 +75,14 @@ public:
         return is_unambiguous_type(k) || k == NodeKind::NameRef
             || k == NodeKind::QualifiedName || k == NodeKind::TemplateId;
     }
+    static bool is_auto(const Node* t) {
+        return t && t->kind == NodeKind::BuiltinType
+            && t->keyword_id == KeywordId::Auto;
+    }
     static bool is_unambiguous_type(NodeKind k) {
         return k == NodeKind::BuiltinType || k == NodeKind::QualifiedType
-            || k == NodeKind::PointerType || k == NodeKind::ReferenceType;
+            || k == NodeKind::PointerType || k == NodeKind::ReferenceType
+            || k == NodeKind::DecltypeExpr;
     }
     bool accepts_second_kind(NodeKind k) const override {
         return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup
@@ -92,8 +98,9 @@ public:
         const Node* t = peek(p, i);
         if (!t || !accepts_first_kind(t->kind)) return {};
         if ((!is_unambiguous_type(t->kind)
-             || (t->kind == NodeKind::BuiltinType
-                 && t->keyword_id == KeywordId::Auto))
+             || is_auto(t)
+             || (t->kind == NodeKind::DecltypeExpr && !t->children.empty()
+                 && is_auto(t->children[0].get())))
             && !type_continues_declaration(p, i)) {
             return {};
         }

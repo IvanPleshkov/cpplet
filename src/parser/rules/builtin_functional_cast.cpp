@@ -442,7 +442,6 @@ public:
                 const Node* after = peek(p, i, 2);
                 const bool declares =
                     pk == NodeKind::ParenGroup && is_statement_header(p)
-                    && !is_decltype
                     && type_node->keyword_id != KeywordId::Auto
                     && tail_is_paren_expr
                     && tail->children.size() == 1

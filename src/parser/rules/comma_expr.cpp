@@ -95,6 +95,12 @@ public:
         for (auto& c : p.children[i]->children[0]->children) {
             comma->children.push_back(std::move(c));
         }
+        // `decltype(a, b)` composed before its operand folded: the
+        // parentheses are the specifier's (see paren-expr).
+        if (p.kind == NodeKind::DecltypeExpr && p.is_pack) {
+            p.is_pack = false;
+            return {1, std::move(comma)};
+        }
         auto pe = fresh(NodeKind::ParenExpr, *pg, *pg);
         pe->children.push_back(std::move(comma));
         return {1, std::move(pe)};

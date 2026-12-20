@@ -109,6 +109,7 @@ struct ComposerRules {
     RulePtr member_func_pointer_type;
     RulePtr array_return_declarator;
     RulePtr abstract_array_ptr_template_arg;
+    RulePtr decltype_expr;
 };
 
 const ComposerRules& composer_rules() {
@@ -137,6 +138,7 @@ const ComposerRules& composer_rules() {
         make_member_func_pointer_type_composer_rule(),
         make_array_return_declarator_rule(),
         make_abstract_array_ptr_template_arg_rule(),
+        make_decltype_expr_rule(/*pending_operand=*/true),
     };
     return r;
 }
@@ -278,6 +280,9 @@ void compose_types_at_scope(Node& parent) {
         // ParamList case is left to the main fixpoint since ParamList
         // doesn't exist yet during the skeleton pass.
         cr.elaborated_type_spec.get(),
+        // `decltype ( … )` is a type whatever its operand: ahead of every
+        // composer that wraps one (#2547).
+        cr.decltype_expr.get(),
         // `constrained-auto` folds `Concept auto` into one type node
         // BEFORE the cv / ptr / ref composers run — all three key on
         // a type-shaped LEFT sibling, and an unfolded `C auto const&`
