@@ -1,0 +1,48 @@
+// Pins for shapes whose issues were open while the parser already folded
+// them: #739 (a range-for over a braced temporary), #974 (several
+// initialised declarators in a for head), #1298 items 1-3 (two declarators
+// after a local class body, C-style casts to a typedef name, a local class
+// defined inside a controlled statement).
+#include <vector>
+typedef unsigned long u64;
+typedef unsigned uint_t;
+typedef int MyInt;
+struct P { int a; int b; };
+struct R { int a[2]; int* begin() { return a; } int* end() { return a + 2; } };
+struct It {
+    int v;
+    It(int x) : v(x) {}
+    bool operator!=(It o) { return v != o.v; }
+    It& operator++() { ++v; return *this; }
+};
+struct Out { int v; Out(int x) : v(x) {} } o1(40), o2(2);
+
+int main() {
+    int s = 0;
+    for (auto p : std::vector<int>{}) { s += p + 1; }
+    if (s != 0) return 50;
+    for (auto p : std::vector<int>{40, 2}) { s += p; }
+    for (auto p : std::vector{1, 2}) s += p;
+    if (s != 45) return 51;
+    for (auto p : R{{40, 2}}) { s += p; }
+    for (auto& [x, y] : std::vector<P>{{1, 40}, {1, 2}}) s += x * y;
+    if (s != 129) return 52;
+
+    int n = 0;
+    for (int i(0), e(3); i < e; ++i) n += 1;
+    for (int i = 0, e(3); i < e; ++i) n += 10;
+    for (int i{0}, e{4}; i != e; ++i) n += 100;
+    for (It i{0}, e{4}; i != e; ++i) n += 1000;
+    for (It i(0), e(4); i != e; ++i) n += 10000;
+    if (n != 44433) return 53;
+
+    struct G { int v; G(int x) : v(x) {} } a(40), b(2), *q = &a;
+    if (a.v + b.v != 42 || q->v != 40 || o1.v + o2.v != 42) return 54;
+    (u64)(uint_t)n;
+    if ((MyInt)-1 != -1 || (u64)(uint_t)3 != 3) return 55;
+    if (n) { struct L { int v; L(int x) : v(x) {} }; L g(5); L h{6}; s = g.v + h.v; }
+    for (int i = 0; i < 1; ++i) { struct L { int v; L(int x) : v(x) {} }; L g{7}; s += g.v; }
+    while (true) { struct L { int v; L(int x) : v(x) {} }; L g(8); s += g.v; break; }
+    if (s != 26) return 56;
+    return 42;
+}
