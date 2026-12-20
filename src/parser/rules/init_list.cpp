@@ -82,6 +82,7 @@ public:
                 && is_assign_punct(prev->punct_id)) ok = true;
             else if (is_punct(prev, PunctuatorId::Comma)) ok = true;
             else if (is_kw(prev, KeywordId::Return)) ok = true;
+            else if (is_mem_initializer_brace(p, i)) ok = true;
             // `auto [a, b]{e};` ([dcl.pre]/6) — #2554.
             else if (is_binding_identifier_list(
                          p, index_alive_offset(p, i, -1))) ok = true;

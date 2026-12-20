@@ -3582,5 +3582,59 @@ inline bool is_constructor_mem_init_colon(const Node& p, std::size_t i) {
     return true;
 }
 
+// Is the brace group at `i` the initializer of a mem-initializer
+// ([class.base.init]/1) — `S::S(int x) : a{x}, n::B{2}, C<T>{3} { … }` at
+// namespace scope, in a class body, after a function-try-block's `try`
+// (#3177)? Walks the list left, one `Name ( … )` / `Name { … }` pair at a
+// time, to the colon, and that colon has to be a constructor's. The body
+// of the constructor is no initializer: an argument group precedes it,
+// not a name. Nor is an enum's or a class's body (`enum class E : T {`,
+// `struct D : B {`): no parameter clause stands before their colon.
+inline bool is_mem_initializer_brace(const Node& p, std::size_t i) {
+    constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    if (!is_decl_scope_kind(p.kind) && p.kind != NodeKind::ClassBody) {
+        return false;
+    }
+    std::size_t at = i;  // an initializer's argument group
+    while (true) {
+        std::size_t name = index_alive_offset(p, at, -1);
+        std::size_t sep = npos;
+        // The components of a qualified name may still be loose.
+        while (true) {
+            if (name == npos) return false;
+            const NodeKind k = p.children[name]->kind;
+            if (k != NodeKind::NameRef && k != NodeKind::QualifiedName
+                && k != NodeKind::TemplateId) {
+                return false;
+            }
+            sep = index_alive_offset(p, name, -1);
+            if (sep == npos) return false;
+            if (!is_punct(p.children[sep].get(),
+                          PunctuatorId::ScopeResolution)) {
+                break;
+            }
+            name = index_alive_offset(p, sep, -1);
+        }
+        if (is_punct(p.children[sep].get(), PunctuatorId::Colon)) {
+            return is_constructor_mem_init_colon(p, sep);
+        }
+        if (!is_punct(p.children[sep].get(), PunctuatorId::Comma)) {
+            return false;
+        }
+        at = index_alive_offset(p, sep, -1);
+        // `Bs{bs}..., k{1}` — the expansion of the previous initializer.
+        if (at != npos
+            && is_punct(p.children[at].get(), PunctuatorId::Ellipsis)) {
+            at = index_alive_offset(p, at, -1);
+        }
+        if (at == npos) return false;
+        const NodeKind args = p.children[at]->kind;
+        if (args != NodeKind::ParenGroup && args != NodeKind::ParenExpr
+            && args != NodeKind::Block && args != NodeKind::InitList) {
+            return false;
+        }
+    }
+}
+
 }  // namespace rules
 

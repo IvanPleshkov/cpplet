@@ -1,0 +1,62 @@
+// A braced mem-initializer ([class.base.init]/1) of a constructor defined
+// outside its class, or after a function-try-block's `try` (#3177).
+struct D { int s; int t; D(); D(int a); };
+D::D() : s{42}, t{} {}
+D::D(int a) : s{a + 1}, t(a) { s -= 1; }
+
+namespace n {
+struct B { int v; B(int x) : v{x} {} };
+struct P { int a, b; };
+struct Q { P p; int m[2]; Q(); };
+Q::Q() : p{20, 22}, m{1, 2} {}
+}
+template<class T> struct TB { T w; TB(T x) : w{x} {} };
+
+struct E : n::B, TB<int> { int k; E(); };
+E::E() : n::B{1}, TB<int>{2}, k{3} {}
+bool c = true;
+int g() { return 3; }
+struct F : TB<int>, n::B { int k; F() noexcept(false); F(int); };
+F::F() noexcept(false) : TB<int>{c ? 1 : 2}, ::n::B{g()}, k{g() * 2} {}
+F::F(int q) : F{} { k += q; }
+
+template<class T> struct X { T a; int b; X(); X(T x, int y) noexcept; };
+template<class T> X<T>::X() : a{40}, b{2} {}
+template<class T> X<T>::X(T x, int y) noexcept : a{x}, b{y} {}
+template<class A, class B> struct M : A, B { int z; M(); };
+template<class A, class B> M<A, B>::M() : A{1}, B{2}, z{3} {}
+
+struct H { n::P p; H(int x) try : p{1, x} {} catch (...) {} };
+struct J { n::P p; int q; J(int x); };
+J::J(int x) try : p{1, x}, q{x} {} catch (...) {}
+
+struct O { struct I { int i; I(int); }; int o; explicit O(int); };
+O::I::I(int x) : i{x} {}
+O::O(int q) : o{[&] { int r = q; return r + 1; }()} {}
+
+// Neighbours whose brace after a `: Name` or a `, Name` is no initializer.
+enum class id : int { x, y };
+struct Plain : n::B { Plain() : B(4) {} };
+int cnt{7}, other{8};
+
+int main() {
+    D d, d3(3);
+    if (d.s != 42 || d.t != 0 || d3.s != 3 || d3.t != 3) return 50;
+    n::Q q;
+    if (q.p.a + q.p.b != 42 || q.m[1] != 2) return 51;
+    E e;
+    if (e.v != 1 || e.w != 2 || e.k != 3) return 52;
+    F f, f2(4);
+    if (f.w != 1 || f.v != 3 || f.k != 6 || f2.k != 10) return 53;
+    X<int> x; X<long> y(40, 2);
+    if (x.a + x.b != 42 || y.a + y.b != 42) return 54;
+    M<n::B, TB<int>> m;
+    if (m.v != 1 || m.w != 2 || m.z != 3) return 55;
+    H h(5); J j(6);
+    if (h.p.a != 1 || h.p.b != 5) return 56;
+    if (j.p.b != 6 || j.q != 6) return 57;
+    O::I i(3); O o(4);
+    if (i.i != 3 || o.o != 5) return 58;
+    if (static_cast<int>(id::y) != 1 || Plain().v != 4 || cnt + other != 15) return 59;
+    return 42;
+}
