@@ -37,10 +37,12 @@ namespace {
 //    or cv-qualified type, a composed pointer / reference type or a
 //    `decltype(e)` (not `decltype(auto)`) —
 //    so `f(x);` / `N::f(x);` / `f<T>(x);` stay calls (a name that
-//    denotes a type needs lookup, which the parser has not got) unless
-//    an earlier declarator of the same list proves the type
-//    (`S a, (b);`, `type_continues_declaration`); `auto` is left alone
-//    alike (`auto(x)` is a C++23 decay-copy);
+//    denotes a type needs lookup, which the parser has not got: the
+//    scope builder's `reread_call_as_declaration` decides) unless an
+//    earlier declarator of the same list proves the type (`S a, (b);`,
+//    `type_continues_declaration`) or the statement stands at namespace
+//    scope; `auto` needs an `=` after the group (`auto(x)` is a C++23
+//    decay-copy);
 //  * the type starts the statement (`type_starts_statement`), so
 //    `x = int(y), z;` / `return int(y);` keep their functional cast;
 //  * the group holds a declarator silhouette (`is_folded_declarator`
@@ -97,11 +99,16 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !accepts_first_kind(t->kind)) return {};
-        if ((!is_unambiguous_type(t->kind)
-             || is_auto(t)
-             || (t->kind == NodeKind::DecltypeExpr && !t->children.empty()
-                 && is_auto(t->children[0].get())))
-            && !type_continues_declaration(p, i)) {
+        // `auto (x) = e;` declares; `auto(x)` with nothing after it would
+        // need an initializer to.
+        const bool auto_head = is_auto(t)
+            || (t->kind == NodeKind::DecltypeExpr && !t->children.empty()
+                && is_auto(t->children[0].get()));
+        if (auto_head ? !is_punct(peek(p, i, 2), PunctuatorId::Assign)
+                            && !type_continues_declaration(p, i)
+                      : !is_unambiguous_type(t->kind)
+                            && !type_continues_declaration(p, i)
+                            && !only_a_declaration_fits(p, i)) {
             return {};
         }
         const Node* g = peek(p, i, 1);

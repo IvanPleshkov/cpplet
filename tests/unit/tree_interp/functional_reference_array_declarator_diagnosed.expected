@@ -1,2 +1,1 @@
-cpplet: cps-interp: lvalue kind not yet supported: Placeholder "call target unresolved: R (1 args: <SubscriptExpr>)" (at 3:33)
-  #0 main called from <entry>
+<unknown>:3:33: error: redefinition of 'a'

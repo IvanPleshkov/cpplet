@@ -2982,6 +2982,79 @@ inline bool type_continues_declaration(const Node& p, std::size_t t) {
         && (b->kind == NodeKind::VarDecl || b->kind == NodeKind::FuncDecl);
 }
 
+// Does the group hold one parenthesised declarator: a name, or a `*` / `&`
+// declarator, raw or folded? `struct G { … } (g);`, `S (*p) = &s;`.
+inline bool is_paren_group_declarator(const Node* n) {
+    if (!n || (n->kind != NodeKind::ParenGroup && n->kind != NodeKind::ParenExpr)) {
+        return false;
+    }
+    const Node* first = nullptr;
+    std::size_t alive = 0;
+    for (const auto& c : n->children) {
+        if (!c) continue;
+        if (!first) first = c.get();
+        ++alive;
+    }
+    return first && ((alive == 1 && (first->kind == NodeKind::NameRef
+                                     || first->kind == NodeKind::UnaryOp))
+                     || is_punct(first, PunctuatorId::Star)
+                     || is_punct(first, PunctuatorId::Amp));
+}
+
+inline bool type_starts_statement(const Node& p, std::size_t t);
+
+// Can the name at `t`, standing before a parenthesised declarator, only be
+// the type of a declaration? The parser has no lookup, so it answers for the
+// places where no expression fits:
+//  * at namespace scope, where no expression statement lives: `S (gs);`,
+//    `S (*gp) = &gs;`, `n::S (a), b;` (#3132). A constructor's definition
+//    has a body, `= default` or `= delete` after its parameters, a deduction
+//    guide `->`;
+//  * after a decl-specifier in a block: `static S (s);`;
+//  * behind the body the name was split from: `struct G { … } (g), h;`, in
+//    a block or a class (#1298);
+//  * before a braced initializer in a block: `S (s){42};`, a call followed
+//    by a block and a `;`.
+// Every other `S (s);` in a block is the scope builder's to decide
+// (`reread_call_as_declaration`).
+inline bool only_a_declaration_fits(const Node& p, std::size_t t) {
+    if (!is_paren_group_declarator(peek(p, t, 1))) return false;
+    const Node* after = peek(p, t, 2);
+    const bool braced = after && (after->kind == NodeKind::Block
+                                  || after->kind == NodeKind::InitList);
+    bool proven = p.kind == NodeKind::Root || p.kind == NodeKind::NamespaceBody;
+    if (p.kind == NodeKind::Block || p.kind == NodeKind::ClassBody) {
+        const Node* b = peek(p, t, -1);
+        const Node* head = peek(p, t);
+        proven = b && head
+            && (b->kind == NodeKind::ClassDecl || b->kind == NodeKind::EnumDecl)
+            && !b->children.empty() && b->children[0]
+            && b->children[0]->kind == NodeKind::NameRef
+            && head->kind == NodeKind::NameRef
+            && b->children[0]->text == head->text;
+        if (p.kind == NodeKind::Block) {
+            proven = proven || is_declarator_specifier_kw(b) || braced;
+        }
+    }
+    if (!proven || !after) return false;
+    if (braced) {
+        const Node* end = peek(p, t, 3);
+        if (p.kind != NodeKind::Block
+            || (!is_punct(end, PunctuatorId::Semicolon)
+                && !is_punct(end, PunctuatorId::Comma))) return false;
+    } else if (is_punct(after, PunctuatorId::Assign)) {
+        const Node* v = peek(p, t, 3);
+        if (is_kw(v, KeywordId::Default) || is_kw(v, KeywordId::Delete)) return false;
+    } else if (!is_punct(after, PunctuatorId::Semicolon)
+               && !is_punct(after, PunctuatorId::Comma)
+               && after->kind != NodeKind::ParenGroup
+               && after->kind != NodeKind::ParenExpr
+               && after->kind != NodeKind::BracketGroup) {
+        return false;
+    }
+    return type_starts_statement(p, t);
+}
+
 // #2646 — the slot right of a declaration's type, when the declarator
 // there is PARENTHESISED: the `(*p)` of `int (*p)()`, the `(*ops[2])`
 // / `(*ops[])` of an array of function pointers, the `(&r)` of

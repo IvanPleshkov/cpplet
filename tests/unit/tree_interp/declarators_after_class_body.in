@@ -1,0 +1,41 @@
+// #1298: a class or enum body may be followed by a parenthesised
+// declarator, alone or in a list.
+// #968: `int h(void (T));` with `T` a type declares a function taking a
+// `void(T)`.
+struct T { int v; };
+struct A { int v; } (a) = {1}, (*pa) = &a, (arr)[2] = {{2}, {3}};
+enum C { X = 4 } (c) = X;
+typedef struct B { int w; } (BT);
+struct { int w; } (anon);
+
+int h(void (T));
+int k(int (T), int (T));
+void sink(T t) { a.v = t.v; }
+int get(T t) { return t.v; }
+int twice(T t) { return 2 * t.v; }
+typedef int Int;
+Int one() { return 40; }
+
+int main() {
+    if (pa->v != 1 || arr[1].v != 3 || c != X) return 50;
+    anon.w = 7;
+    if (anon.w != 7) return 51;
+    struct L { int q; } (l) = {5}, (*pl) = &l;
+    struct G { int v; G(int x) : v(x) {} } (gg)(6), hh(7);
+    enum class K { Z = 8 } (z) = K::Z;
+    struct M { struct N { int q = 9; } (n); } m;
+    if (pl->q != 5 || gg.v != 6 || hh.v != 7 || z != K::Z || m.n.q != 9) return 52;
+    BT b{14};
+    if (b.w != 14) return 53;
+
+    int local(void (T));
+    if (h(sink) != 40 || a.v != 11) return 54;
+    if (k(get, twice) != 36 || local(sink) != 41) return 55;
+    Int (*fp)(), n;
+    fp = one;
+    n = 2;
+    return fp() + n;
+}
+int h(void (*f)(T)) { f(T{11}); return 40; }
+int k(int (*f)(T), int (*q)(T)) { return f(T{12}) + q(T{12}); }
+int local(void (*f)(T)) { f(T{1}); return 41; }

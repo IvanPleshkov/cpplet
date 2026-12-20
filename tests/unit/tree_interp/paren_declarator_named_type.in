@@ -1,0 +1,90 @@
+// #2747, #3132: [stmt.ambig]/1, a statement that can be a declaration is
+// one, whatever names the type: a class, a qualified name, a template-id,
+// a typedef or a template parameter. The same spelling over a function or
+// an object stays an expression.
+struct S { int v; S(int x) : v(x) {} S() : v(5) {} };
+struct A { int a, b; };
+namespace n {
+struct Q { int v = 7; };
+Q (nq);
+Q (&nr) = nq;
+template <class T> struct TQ { T v; TQ(T x) : v(x) {} };
+}
+template <class T> struct W { T v; W(T x) : v(x) {} W(const W&); W() : v(3) {} };
+template <class T> W(T) -> W<T>;                // a deduction guide is none
+template <class T> W<T>::W(const W& o) : v(o.v) {}
+struct B {};
+struct C { C(B); C(const C&); C() = default; int v = 6; };
+C::C(B) : v(8) {}                               // nor is a constructor
+C::C(const C&) = default;
+typedef S TS;
+
+S (gs);
+S (*gp) = &gs, gt(9);
+S (ga) = 4;
+S (gd)(8);
+n::Q (gq);
+
+int calls = 0;
+int f(int x) { ++calls; return x; }
+int f2(int* x) { ++calls; return *x; }
+template <class T> int in_template() {
+    T(x);
+    x = 40;
+    T (*p) = &x, (y)(2);
+    T (arr)[2] = {1, 2};
+    return *p + y + arr[0] - 1;
+}
+template <class T> struct Holder {
+    int get() { T (t); T (u) = 9; return t.v + u.v; }
+};
+
+int main() {
+    if (gs.v != 5 || gp != &gs || gt.v != 9 || ga.v != 4 || gd.v != 8) return 50;
+    if (gq.v != 7 || &n::nr != &n::nq) return 51;
+    S(s);
+    if (s.v != 5) return 52;
+    S (a)(2), b(3), *p = &a;                    // initializers and lists
+    S (c) = 6;
+    S (d){7};
+    if (a.v != 2 || b.v != 3 || p != &a || c.v != 6 || d.v != 7) return 53;
+    S (*q) = &b;
+    S (&r) = *p;
+    S (two[2]), (last);
+    if (q->v != 3 || r.v != 2 || two[1].v != 5 || last.v != 5) return 54;
+    A (agg)[2] = {{1, 2}, {3, 4}};
+    A (one) = {5, 6};
+    if (agg[1].a != 3 || one.b != 6) return 55;
+    n::Q(nq);
+    W<int>(w);
+    TS(ts);
+    if (nq.v != 7 || w.v != 3 || ts.v != 5) return 56;
+    static S (st);
+    auto (au) = 12;
+    if (st.v != 5 || au != 12) return 57;
+
+    int y = 1;
+    {
+        S(y);                                   // hides the outer `y`
+        if (y.v != 5) return 58;
+    }
+    switch (y) { case 1: S(z); if (z.v != 5) return 59; }
+    int* py = &y;
+    f(y);                                       // functions are called
+    f(*py), f(y);
+    f2(&y);
+    if (calls != 4) return 60;
+    auto lam = [&](int k) { calls += k; };
+    lam(y);                                     // and so are objects
+    if (calls != 5) return 61;
+    if (in_template<int>() != 42 || Holder<S>().get() != 14) return 62;
+    auto body = [&] { S(in); S (w30)(30); return in.v + w30.v; };
+    if (body() != 35) return 64;
+    n::TQ<int> (tq)(6);
+    if (tq.v != 6) return 65;
+    B bb;
+    C cb(bb);
+    C cc(cb);
+    if (cc.v != 8) return 63;
+    return 42;
+}

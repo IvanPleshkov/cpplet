@@ -160,7 +160,8 @@ bool starts_declarator_before_compose(const Node* n) {
     if (n->kind == NodeKind::NameRef || n->kind == NodeKind::TokenId) {
         return true;
     }
-    return is_punct(n, PunctuatorId::Star)
+    return is_paren_group_declarator(n)
+        || is_punct(n, PunctuatorId::Star)
         || is_punct(n, PunctuatorId::Amp)
         || is_punct(n, PunctuatorId::LogicalAnd);
 }
