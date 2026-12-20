@@ -3785,6 +3785,17 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                        pack_mapping, st, scope);
         return {!r.satisfied, r.failed_at, r.undecided};
     }
+    // `c ? a : b` is the value of the arm `c` selects ([expr.cond]/1), so
+    // a trait whose base reads `bool_constant<N ? X<T>::value : Y<T>::value>`
+    // answers instead of staying undecided.
+    if (expr.kind == NodeKind::TernaryExpr && expr.children.size() == 3
+        && expr.children[0] && expr.children[1] && expr.children[2]) {
+        const auto c = evaluate_constraint(*expr.children[0], mapping,
+                                           pack_mapping, st, scope);
+        if (c.undecided) return {true, nullptr, true};
+        return evaluate_constraint(*expr.children[c.satisfied ? 1 : 2], mapping,
+                                   pack_mapping, st, scope);
+    }
     // #2943 — an atom holding a `noexcept(e)` its template's pattern left
     // unfolded (`concept NT = noexcept(T());`, `requires (noexcept(T()))`):
     // [temp.constr.atomic]/3 checks it after substitution, so it is the

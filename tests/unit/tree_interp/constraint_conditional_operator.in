@@ -1,0 +1,33 @@
+// #2872 — [temp.constr.atomic]/3: an atomic constraint whose value is
+// `c ? a : b` is the arm `c` selects ([expr.cond]/1), so it decides the
+// candidate. It stayed undecided: satisfied whatever it said, and a
+// trait asked through such a constructor was not a constant.
+template<bool B> struct bc { static constexpr bool value = B; };
+template<bool Strict, class T> struct fits
+    : bc<(Strict ? __is_same(T, int) : __is_constructible(int, T))> {};
+template<bool Strict, class T> constexpr bool fits_v = Strict ? __is_same(T, int) : __is_constructible(int, T);
+struct N {};
+template<bool Strict> struct W {
+    int which;
+    template<class T> requires (fits<Strict, T>::value) W(T) : which(1) {}
+};
+template<bool Strict> struct V {
+    template<class T> requires fits_v<Strict, T> V(T) {}
+};
+static_assert(__is_constructible(W<true>, int) && !__is_constructible(W<true>, char));
+static_assert(__is_constructible(W<false>, char) && !__is_constructible(W<false>, N));
+static_assert(__is_constructible(V<true>, int) && !__is_constructible(V<true>, char));
+static_assert(__is_constructible(V<false>, char) && !__is_constructible(V<false>, N));
+int o(W<true>) { return 1; }
+int o(N) { return 2; }
+template<class T> requires (sizeof(T) == 1 ? false : fits_v<false, T>) int h(T) { return 1; }
+template<class T> int h(T) { return 2; }
+int main() {
+    if (W<true>(1).which != 1) return 50;
+    if (W<false>('a').which != 1) return 51;
+    if (o(1) != 1) return 52;
+    if (h(1L) != 1) return 53;
+    if (h('a') != 2) return 54;
+    if (h(N{}) != 2) return 55;
+    return 42;
+}
