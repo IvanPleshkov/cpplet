@@ -21350,7 +21350,8 @@ void walk(SymbolTable& st,
                     || callee.kind == NodeKind::LambdaExpr
                     || callee.kind == NodeKind::ParenExpr
                     || callee.kind == NodeKind::NamedCast
-                    || callee.kind == NodeKind::CastExpr) {
+                    || callee.kind == NodeKind::CastExpr
+                    || callee.kind == NodeKind::SubscriptExpr) {
             resolve_object_expression_call(st, registry, diagnostics,
                                            node, callee, here, args);
             // #1940 — an object of class type called through its
@@ -21358,6 +21359,9 @@ void walk(SymbolTable& st,
             // functional cast, the function of a call result) never
             // describes the outer call. This also holds when the result
             // is a function pointer (#2381): it has no operator() pin.
+            // An overloaded subscript (`m["+"](40, 2)`) is the same
+            // shape: its `operator[]` pin used to be copied onto the
+            // call, whose arguments were then checked against it.
         } else {
             resolve_callee(st, registry, diagnostics, callee, here, args);
             if (callee.resolved_decl) {

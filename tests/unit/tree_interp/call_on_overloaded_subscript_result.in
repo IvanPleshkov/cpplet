@@ -1,0 +1,32 @@
+// A call whose postfix-expression is an overloaded subscript calls the
+// RESULT's `operator()` ([over.call.object]); the subscript's own
+// `operator[]` pin is not the call's — `m["+"](40, 2)` was checked
+// against `operator[]` and refused as "too many arguments".
+struct F { int k; int operator()(int a, int b) const { return a + b + k; } };
+struct M {
+    F f{0};
+    F& operator[](const char*) { return f; }
+    const F& operator[](int) const { return f; }
+};
+struct Vis { M ops; M* pm; };
+int twice(int a) { return 2 * a; }
+struct T { int (*fp)(int) = twice; int (*operator[](int) const)(int) { return fp; } };
+int main() {
+    M m;
+    if (m["+"](40, 2) != 42) return 50;
+    Vis v{M{}, &m};
+    if (v.ops["+"](40, 2) != 42) return 51;
+    if (v.pm->operator[]("x")(40, 2) != 42) return 52;
+    if ((*v.pm)["x"](40, 2) != 42) return 53;
+    const M& cm = m;
+    if (cm[0](40, 2) != 42) return 54;
+    F arr[2] = {{1}, {2}};
+    if (arr[1](20, 20) != 42) return 55;
+    int (*fps[1])(int) = {twice};
+    if (fps[0](21) != 42) return 56;
+    T t;
+    if (t[0](21) != 42) return 57;
+    M ms[1];
+    if (ms[0]["+"](40, 2) != 42) return 58;
+    return 42;
+}
