@@ -1,0 +1,12 @@
+// #3206 — [except.terminate]/(1.5): the destructor of an object with thread
+// storage duration that exits by an exception calls std::terminate.
+struct D { int v; ~D() noexcept(false) { if (v == 3) throw 1; } };
+thread_local D g{3};
+int main() {
+    try {
+        if (g.v != 3) return 50;
+    } catch (int) {
+        return 51;
+    }
+    return 42;
+}

@@ -4178,8 +4178,8 @@ static void extend_closure_reference_capture_temps(const IrNode& decl) {
 // Destruction goes on `Module::static_local_dtors` instead of the
 // enclosing block's cleanup list — a static outlives the call that
 // built it, so its dtor belongs at program exit, in reverse order of
-// the constructions the backend actually observed. `thread_local`
-// objects are left out: per-thread termination is not modelled.
+// the constructions the backend actually observed — at its thread's
+// exit for a `thread_local` object (#3206).
 // #1145 — see the call in `wrap_static_local_once`. Finds the Block in
 // `n` holding `VarDecl arr` and the run of statements right after it that
 // build `arr`'s elements (an `Assign` to, or a constructor `Call` on, an
@@ -4299,10 +4299,8 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     const bool needs_guard =
         !(decl->kind == IrKind::VarDecl && decl_locals.empty());
     if (!needs_guard) {
-        if (!has_thread_local) {
-            if (auto d = emit_local_dtor_call(obj, src))
-                module_->static_local_dtors.push_back({obj, std::move(d), nullptr});
-        }
+        if (auto d = emit_local_dtor_call(obj, src))
+            module_->static_local_dtors.push_back({obj, std::move(d), nullptr});
         return decl;
     }
 
@@ -4318,10 +4316,8 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     Variable* gp = guard.get();
     current_fn_->locals.push_back(std::move(guard));
 
-    if (!has_thread_local) {
-        if (auto d = emit_local_dtor_call(obj, src))
-            module_->static_local_dtors.push_back({obj, std::move(d), gp});
-    }
+    if (auto d = emit_local_dtor_call(obj, src))
+        module_->static_local_dtors.push_back({obj, std::move(d), gp});
 
     auto guard_read = [&]() {
         auto ref = make_node(IrKind::VarRef, src);
@@ -4377,7 +4373,7 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
             // #1184 progress marks are per activation) — those are
             // left undestroyed rather than destroying an unbuilt one.
             const bool ref_temp = obj_is_ref;
-            if (!has_thread_local && (!ref_temp || ref_exit_dtors)) {
+            if (!ref_temp || ref_exit_dtors) {
                 if (auto d = emit_local_dtor_call(*it, src)) {
                     module_->static_local_dtors.push_back(
                         {ref_temp ? obj : *it, std::move(d), gp});

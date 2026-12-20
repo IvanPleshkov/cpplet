@@ -1,0 +1,52 @@
+// #3206 — the main thread's thread_local objects are destroyed when main
+// returns: after its locals, before any static, the last constructed first.
+#include <iostream>
+struct D {
+    int id;
+    D(int i) : id(i) {}
+    ~D();
+};
+D& late() { thread_local D o(90); return o; }
+D::~D() {
+    std::cout << "~D" << id << "\n";
+    if (id == 10) std::cout << "late " << late().id << "\n";   // built here, destroyed in its turn
+}
+struct H {                       // members after the body, last first
+    D a;
+    D b;
+    H() : a(20), b(21) {}
+    ~H() { std::cout << "~H\n"; }
+};
+D g1(1);
+static D g2(2);
+D& f() { static D s(3); return s; }
+thread_local D ta(10);
+thread_local D tb(11);
+namespace n { thread_local D arr[2] = {D(12), D(13)}; }
+
+int fails = 0;
+struct T {
+    T() { if (fails++ == 0) throw 1; }
+    ~T() { std::cout << "~T\n"; }
+};
+T& t() { thread_local T x; return x; }
+D mk(int i) { return D(i); }
+
+int use() {
+    thread_local H h;
+    static thread_local D k(30);
+    thread_local const D& r = mk(31);
+    return h.a.id + k.id + r.id;
+}
+
+int main() {
+    f();
+    D l(5);
+    if (use() != 81 || use() != 81) return 50;
+    if (ta.id != 10) return 51;           // the group: ta, tb, arr
+    try { t(); } catch (int) { std::cout << "caught\n"; }
+    t();                                  // the retry constructs it, once
+    if (fails == 9) { thread_local D never(99); }
+    std::cout << "main ends\n";
+    return 42;
+}

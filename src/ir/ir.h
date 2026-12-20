@@ -2446,8 +2446,11 @@ struct Module {
     // exit-time sequence, one reverse order of completed construction
     // across both kinds ([basic.start.term]/3). A backend records a
     // global once its initialisation completes; one never initialised
-    // is never destroyed. `thread_local`s are left out (per-thread
-    // termination is not modelled).
+    // is never destroyed.
+    //
+    // #3206 — a `thread_local` object (block-scope or namespace-scope) files
+    // its entry here too: each thread destroys the ones IT constructed when
+    // it ends, main's before any static ([basic.start.term]/1, /2).
     struct StaticLocalDtor {
         Variable* object = nullptr;
         IrNodePtr stmt;

@@ -1015,6 +1015,12 @@ public:
     // Read a lowered once-flag without materialising its cell: a guard
     // that was never reached has no entry and reads false (#651).
     bool guard_is_set(const Variable* g) {
+        if (g && g->is_thread_local && var_in_bytes(g)) {   // #3206
+            const auto& blocks = tls_host().thread_local_bytes_;
+            auto b = blocks.find(g);
+            if (b == blocks.end()) return false;
+            return to_bool(gmem().load(g->type, b->second, boom_fail()));
+        }
         if (var_in_bytes(g)) {   // #2300 T7b — a static in bytes
             auto b = shared_->static_bytes.find(g);
             if (b == shared_->static_bytes.end()) return false;
@@ -1065,6 +1071,42 @@ public:
                 if (unwinding_ && uw_.kind == Unwind::Throw)
                     terminate_after_throw(uw_.thrown_type);
                 pop_activation();
+            }
+        }
+    }
+
+    // [basic.start.term]/1, /2 (#3206) — the thread this Machine runs has
+    // left its entry function: destroy the `thread_local` objects it
+    // constructed, the last completed first, before the thread is done (a
+    // `join` waits for them; main's go before any static is destroyed).
+    // Each destruction is one statement of the thread, so it may block or
+    // be preempted as any other: the scheduler calls this again when the
+    // machine has finished, until nothing is left (false). An object a
+    // destructor constructs on the way is destroyed in its turn. One that
+    // exits by an exception leaves the machine `terminated_by_throw`.
+    bool start_next_thread_local_dtor() {
+        if (tls_exit_env_) {
+            pop_activation();
+            tls_exit_env_ = false;
+        }
+        for (;;) {
+            while (tls_exit_next_ < tls_exit_stmts_.size()) {
+                const Module::StaticLocalDtor& d = *tls_exit_stmts_[tls_exit_next_++];
+                if (d.guard && !guard_is_set(d.guard)) continue;   // #651
+                envs_.push_back({});
+                tls_exit_env_ = true;
+                push_node(Ctrl::ExecStmt, d.stmt.get());
+                return true;
+            }
+            if (!module_ || thread_local_init_order_.empty()) return false;
+            const void* key = thread_local_init_order_.back();
+            thread_local_init_order_.pop_back();
+            tls_exit_stmts_.clear();
+            tls_exit_next_ = 0;
+            for (const auto& d : module_->static_local_dtors) {
+                const void* filed = d.global ? static_cast<const void*>(d.global)
+                                             : static_cast<const void*>(d.object);
+                if (d.stmt && filed == key) tls_exit_stmts_.push_back(&d);
             }
         }
     }
@@ -1200,6 +1242,14 @@ private:
     // one block each, zero-initialised on the thread's first access.
     std::unordered_map<const Variable*, GuestAddr> thread_local_bytes_;
     std::unordered_map<const GlobalVar*, GuestAddr> thread_local_global_bytes_;
+    // #3206 — the thread's `Shared::static_init_order`: its thread_local
+    // objects in the order their construction completed, and the exit
+    // sequence over them (`start_next_thread_local_dtor`): the statements
+    // filed under the object being destroyed, whether one has an env open.
+    std::vector<const void*> thread_local_init_order_;
+    std::vector<const Module::StaticLocalDtor*> tls_exit_stmts_;
+    std::size_t tls_exit_next_ = 0;
+    bool tls_exit_env_ = false;
     GuestAddr wait_mutex_word_;              // the mutex word to acquire (or 0)
     TypePtr wait_mutex_t_ = nullptr;
     // The frame pointer `__cpplet_current_frame()` answers (its
@@ -1749,8 +1799,10 @@ private:
             fresh = true;
         }
         out = byte_place(it->second, g->type);
-        if (fresh && !g->init && !global_is_reference(g))   // #2300 T7c
+        if (fresh && !g->init && !global_is_reference(g)) {   // #2300 T7c
             init_bytes_nsdmi_static(out.gaddr(), g->type);
+            note_completed(h.thread_local_init_order_, g);
+        }
         if (g->init && h.thread_local_global_inited_.insert(g).second) {
             Machine sub(*this, Nested{});
             if (g->is_constinit) sub.set_constant_evaluation(true);
@@ -1767,6 +1819,7 @@ private:
                 store_var_bytes(out, std::move(v));
                 keep_static_zero(out);   // #2408
             }
+            note_completed(h.thread_local_init_order_, g);
         }
         return true;
     }
@@ -1835,13 +1888,11 @@ private:
     // the per-thread gate for a `thread_local` (also when it is `static`
     // too), the shared one and the exit-destruction record otherwise.
     void undo_block_scope_init(const Variable* v) {
-        if (v->is_thread_local) {
-            tls_host().thread_local_inited_.erase(v);
-        } else if (v->is_static) {
-            shared_->static_inited.erase(v);
-            auto& ord = shared_->static_init_order;
-            ord.erase(std::remove(ord.begin(), ord.end(), v), ord.end());
-        }
+        if (!v->is_thread_local && !v->is_static) return;
+        if (v->is_thread_local) tls_host().thread_local_inited_.erase(v);
+        else shared_->static_inited.erase(v);
+        auto& ord = init_order_of(v);
+        ord.erase(std::remove(ord.begin(), ord.end(), v), ord.end());
     }
     // The default member initialisers of a block-scope `static` /
     // `thread_local` declared with no initializer (#2508 review): one
@@ -1954,7 +2005,15 @@ private:
     // to the end of `static_init_order` (filed there when its declaration
     // was reached, or not yet at all for a global).
     void note_static_completed(const void* key) {
-        auto& ord = shared_->static_init_order;
+        note_completed(shared_->static_init_order, key);
+    }
+    // The record a block-scope `static` / `thread_local` is filed in: the
+    // process's, or its thread's (#3206).
+    std::vector<const void*>& init_order_of(const Variable* v) {
+        return v->is_thread_local ? tls_host().thread_local_init_order_
+                                  : shared_->static_init_order;
+    }
+    void note_completed(std::vector<const void*>& ord, const void* key) {
         auto it = std::find(ord.begin(), ord.end(), key);
         if (it != ord.end()) ord.erase(it);
         ord.push_back(key);
@@ -1979,7 +2038,7 @@ private:
         }
         auto g = keys.find(guard);
         if (g == keys.end()) return;
-        auto& ord = shared_->static_init_order;
+        auto& ord = init_order_of(guard);
         std::vector<const void*> moved;
         for (auto it = ord.begin(); it != ord.end();) {
             if (std::find(g->second.begin(), g->second.end(), *it) != g->second.end()) {
@@ -8764,11 +8823,11 @@ private:
 
                 case Ctrl::KVarBind: {
                     drop_result_lends(c.lend_mark);   // #2300 T7c-2c
-                    // #2385 — a block-scope static's initializer completed
-                    // (a thread_local's destruction is not modelled).
+                    // #2385, #3206 — a block-scope static's / thread_local's
+                    // initializer completed.
                     if (const Variable* sv = c.node ? c.node->var_ref : nullptr;
-                        sv && sv->is_static && !sv->is_thread_local)
-                        note_static_completed(sv);
+                        sv && (sv->is_static || sv->is_thread_local))
+                        note_completed(init_order_of(sv), sv);
                     // #1050 B5 — an in-place initializer (`idx` set at the
                     // VarDecl gate) already built the object in the
                     // variable's own cell: no store, or a class pointing
@@ -10142,12 +10201,15 @@ private:
                              .insert(n.var_ref).second) {
                         break;
                     }
+                    init_order_of(n.var_ref).push_back(n.var_ref);   // #3206
                     if (Place bp; !var_bytes(n.var_ref, bp)) {   // #2300 T7b
                         // #2300 T7e — a reference's block is bound by its
                         // initializer (`KVarBind`); nothing else lacks bytes.
                         if (!is_binding(n.var_ref)) refuse_variable(n.var_ref);
-                    } else if (n.children.empty() || !n.children[0])
+                    } else if (n.children.empty() || !n.children[0]) {
                         init_bytes_nsdmi_block_scope(n, bp.gaddr(), bp.btype());   // #2300 T7c
+                        note_completed(init_order_of(n.var_ref), n.var_ref);   // #3206
+                    }
                     if (!n.children.empty() && n.children[0]) {
                         // The Ctrl is ALWAYS pushed: its unwind arm resets `static_inited` /
                         // `thread_local_inited_` when the initializer throws ([stmt.dcl]/4,
@@ -10641,9 +10703,11 @@ private:
             }
             case IrKind::Assign: {
                 // #2385 — `__static_guard_N = true` of a guarded static
-                // local: the second one ends its initialisation.
+                // (or thread_local, #3206) local: the second one ends its
+                // initialisation.
                 if (const IrNode* gl = n.children.empty() ? nullptr : n.children[0].get();
-                    gl && gl->kind == IrKind::VarRef && gl->var_ref && gl->var_ref->is_static
+                    gl && gl->kind == IrKind::VarRef && gl->var_ref
+                    && (gl->var_ref->is_static || gl->var_ref->is_thread_local)
                     && n.children.size() > 1 && n.children[1]
                     && n.children[1]->kind == IrKind::BoolConst && n.children[1]->bool_value)
                     note_static_guard_set(gl->var_ref);
@@ -11098,8 +11162,14 @@ public:
                     m->terminate_uncaught();
                 }
                 if (m->finished_ok()) {
+                    // #3206 — [basic.start.term]: the thread's thread_locals
+                    // are destroyed on the thread, whose result is latched.
+                    if (!t_after->exiting) {
+                        t_after->exiting = true;
+                        t_after->result = m->result_value();
+                    }
+                    if (m->start_next_thread_local_dtor()) continue;
                     t_after->done = true;
-                    t_after->result = m->result_value();
                     // #2300 T7b — a spawned thread's thread_locals end
                     // with it ([basic.stc.thread]/1): a pointer to one
                     // used afterwards is a use after free. (Main's live
@@ -11129,6 +11199,7 @@ private:
     struct Thread {
         std::unique_ptr<Machine> machine;
         Value result;
+        bool exiting = false;   // its entry function has returned
         bool done = false;
     };
     const Module* module_;

@@ -4171,7 +4171,7 @@ void Lowerer::lower_global_dtors() {
     const std::size_t n = module_->globals.size();
     for (std::size_t i = 0; i < n; ++i) {
         GlobalVar* gv = module_->globals[i].get();
-        if (!gv || !gv->ast_back || gv->is_thread_local || !gv->type) continue;
+        if (!gv || !gv->ast_back || !gv->type) continue;
         const Node& src = *gv->ast_back;
         // The destruction is part of the variable's own unit: a static
         // member instance's runs only when the member is used (on-use
