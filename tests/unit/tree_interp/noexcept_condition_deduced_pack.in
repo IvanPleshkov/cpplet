@@ -1,0 +1,31 @@
+// #780 — [expr.unary.noexcept]: the exception condition of the function
+// template a call selects is read for the call's own arguments when it
+// expands a deduced pack, when the template is `constexpr`, when the
+// callee is named through a namespace and an unrelated class has a member
+// of that name, and when the callee is `(x.*pm)`.
+struct T1 { T1() noexcept {} T1(const T1&) noexcept {} T1(T1&&) noexcept {} };
+struct T2 { T2() {} T2(const T2&) {} T2(T2&&) {} };
+T1 a;
+T2 b;
+template<class... A> constexpr bool all = (__is_nothrow_constructible(A, A) && ...);
+template<class... A> int f(A&...) noexcept(all<A...>) { return 1; }
+template<class... A> constexpr int g(A&...) noexcept(all<A...>) { return 1; }
+template<class A> constexpr int h(A&) noexcept(__is_nothrow_constructible(A, A)) { return 1; }
+static_assert(noexcept(f(a)) && noexcept(f(a, a)) && !noexcept(f(a, b)) && noexcept(f()));
+static_assert(noexcept(g(a)) && noexcept(g(a, a)) && !noexcept(g(b, a)));
+static_assert(noexcept(h(a)) && !noexcept(h(b)));
+
+namespace n { int run(int) noexcept { return 1; } int walk(int) { return 1; } }
+struct Runner { int run(int) { return 2; } int walk(int) noexcept { return 2; } };
+static_assert(noexcept(n::run(1)) && !noexcept(n::walk(1)));
+static_assert(!noexcept(Runner().run(1)) && noexcept(::n::run(1)));
+
+struct S { int v = 4; int q() noexcept { return 1; } int t() { return 1; } };
+S s;
+static_assert(noexcept((s.*&S::q)()) && !noexcept((s.*&S::t)()));
+static_assert(noexcept((&s->*&S::q)()) && !noexcept((&s->*&S::t)()));
+static_assert(noexcept(s.*&S::v));
+template<class T> T&& dv() noexcept;
+static_assert(noexcept((dv<S&>().*dv<int (S::*)() noexcept>())()));
+static_assert(!noexcept((dv<S&>().*dv<int (S::*)()>())()));
+int main() { return f(a) + g(a, b) + h(a) == 3 ? 42 : 50; }

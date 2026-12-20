@@ -12,6 +12,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
+#include "semantics/lookup.h"
 #include "semantics/scope.h"
 #include "semantics/scope_predicates.h"
 #include "semantics/specialize.h"
@@ -2806,12 +2807,15 @@ struct IndexedDecl {
     // A member of a class template: the class's parameter list and name.
     const Node* class_params = nullptr;
     std::string_view class_name;
+    // Declared in a class body: never what `N::f(…)` calls for a
+    // namespace `N`.
+    bool in_class = false;
 };
 
 class NoexceptIndex {
 public:
     NoexceptIndex(const Node& root, SymbolTable* st) : st_(st) {
-        scan(root, st ? &st->root() : nullptr, nullptr, nullptr, {});
+        scan(root, st ? &st->root() : nullptr, nullptr, nullptr, {}, false);
     }
 
     // Every declaration indexed under `name`, or null when unknown.
@@ -2887,7 +2891,7 @@ private:
     }
 
     void scan(const Node& n, const Scope* scope, const Node* template_decl,
-              const Node* class_params, std::string_view class_name) {
+              const Node* class_params, std::string_view class_name, bool in_class) {
         if (st_) {
             if (const Scope* s = st_->scope_for(&n)) scope = s;
         }
@@ -2896,7 +2900,8 @@ private:
             std::string_view name = declared_name(n);
             if (!name.empty()) {
                 by_name_[std::string(name)].push_back(
-                    {&n, scope, template_params, template_decl, class_params, class_name});
+                    {&n, scope, template_params, template_decl, class_params, class_name,
+                     in_class});
             }
         }
         // A destructor, keyed apart by its CLASS's name (its first
@@ -2968,10 +2973,15 @@ private:
         if (n.kind == NodeKind::TemplateDecl && !n.children.empty() && n.children[0]
             && n.children[0]->kind == NodeKind::TemplateParamList) {
             template_for_children = &n;
+        } else if (n.kind == NodeKind::DeclModifierList) {
+            // `template<class A> constexpr int f(A&&) noexcept(c)`: the
+            // specifiers sit between the template and its declaration.
+            template_for_children = template_decl;
         }
         // `template<class T> struct C { … }`: its members' conditions
         // are decided per specialisation named at a call.
         if (n.kind == NodeKind::ClassDecl) {
+            in_class = true;
             class_params = template_params;
             class_name = {};
             if (class_params && !n.children.empty() && n.children[0]
@@ -2980,7 +2990,7 @@ private:
             }
         }
         for (const auto& c : n.children) {
-            if (c) scan(*c, scope, template_for_children, class_params, class_name);
+            if (c) scan(*c, scope, template_for_children, class_params, class_name, in_class);
         }
     }
 
@@ -3151,6 +3161,9 @@ NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
     const bool is_ctor = d.fn->kind == NodeKind::CtorDecl || d.fn->kind == NodeKind::CtorDef;
     const Node* written = callee_template_args(callee);
     SubstitutionMap mapping;
+    // The deduced packs too: `noexcept(is_nothrow_invocable_v<F, Args...>)`
+    // left `Args...` unexpanded and never decided (#2872).
+    SubstitutionPackMap packs;
     std::vector<NodePtr> owned;
     if (d.class_params) {
         const Node* class_args = is_ctor ? written : object_template_args(callee, d.class_name);
@@ -3167,7 +3180,6 @@ NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
             // [temp.deduct.call]/4: a parameter that names no deducible
             // parameter of THIS template (a class template's `T` in
             // `template<class U> D(T, U)`) takes no part in deduction.
-            SubstitutionPackMap packs;
             if (!deduce_template_args(*d.template_decl, *call.children[1], st,
                                       call_scope ? call_scope : &st.root(), mapping, packs,
                                       owned, /*ignore_non_deduced_params=*/true)) {
@@ -3175,7 +3187,7 @@ NodePtr substituted_condition(const IndexedDecl& d, const Node& call,
             }
         }
     }
-    SubstitutionResult sub = substitute(*spec->children[0], mapping, st.target_info());
+    SubstitutionResult sub = substitute(*spec->children[0], mapping, packs, st.target_info());
     if (!sub.tree) return nullptr;
     if (!sub.ok) {
         if (!ill_formed) return nullptr;
@@ -3371,6 +3383,30 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
                 }
             }
         }
+    } else if (callee.kind == NodeKind::BinaryOp
+               && (callee.punct_id == PunctuatorId::DotStar
+                   || callee.punct_id == PunctuatorId::ArrowStar)
+               && callee.children.size() == 2 && callee.children[1]) {
+        // #2872 — `(x.*pm)(…)` / `(p->*pm)(…)`: the member function type
+        // `pm` points to ([except.spec]/6).
+        if (!st) return Throws::Undecided;
+        const NodePtr pm = infer_unevaluated_type(*callee.children[1], *st, scope);
+        const Node* t = pm ? through_pinned_aliases(pm.get()) : nullptr;
+        while (t && (t->kind == NodeKind::ReferenceType || t->kind == NodeKind::QualifiedType)
+               && !t->children.empty()) {
+            t = through_pinned_aliases(t->children[0].get());
+        }
+        if (t && t->kind == NodeKind::MemberPointerType && !t->children.empty()) {
+            t = through_pinned_aliases(t->children[0].get());
+        }
+        if (!t || t->kind != NodeKind::FunctionType) {
+            return settle ? Throws::No : Throws::Undecided;
+        }
+        switch (spec_state(*t)) {
+            case SpecState::Nothrow: return Throws::No;
+            case SpecState::Throwing: return Throws::Yes;
+            case SpecState::Undecided: return settle ? Throws::No : Throws::Undecided;
+        }
     } else if (callee.kind == NodeKind::CallExpr && !callee.children.empty()
                && callee.children[0]) {
         // Before pins nothing names the inner call's function; the
@@ -3442,8 +3478,36 @@ Throws call_may_throw(const Node& call, const NoexceptIndex& index, SymbolTable*
         }
     }
     if (name.empty()) return Throws::No;
-    const auto* decls = index.lookup(name);
-    if (!decls) return Throws::No;
+    const auto* indexed = index.lookup(name);
+    if (!indexed) return Throws::No;
+    // #2872 — `std::invoke(…)` names a namespace member, so a class's
+    // member function `invoke` elsewhere in the TU is no candidate.
+    std::vector<IndexedDecl> non_members;
+    const std::vector<IndexedDecl>* decls = indexed;
+    if (callee.kind == NodeKind::QualifiedName && callee.children.size() >= 2) {
+        const Node* q = callee.children[callee.children.size() - 2].get();
+        const Declaration* ns = q ? q->resolved_decl : nullptr;
+        if (!ns && q && q->kind == NodeKind::NameRef && st && scope
+            && callee.children.size() == 2) {
+            LookupRequest req;
+            req.path = {q->text};
+            req.from_scope = const_cast<Scope*>(scope);
+            req.kind = LookupKind::Ordinary;
+            const LookupResult res = ::lookup(*st, req);
+            if (!res.is_ambiguous && !res.candidates.empty()) ns = res.candidates.front();
+        }
+        if (ns && ns->kind == DeclKind::Namespace) {
+            for (const IndexedDecl& d : *indexed) {
+                if (!d.in_class) non_members.push_back(d);
+            }
+            decls = &non_members;
+        } else if (!st && !ns) {
+            // Before pins the qualifier may name either.
+            bool member = false, other = false;
+            for (const IndexedDecl& d : *indexed) (d.in_class ? member : other) = true;
+            if (member && other) return Throws::Undecided;
+        }
+    }
     std::optional<std::size_t> nargs = call_arg_count(call);
     // #3166 — empty braces value-initialise through a default
     // constructor when the class has one ([dcl.init.list]/3.5): `T{}`
