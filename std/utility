@@ -163,14 +163,38 @@ struct pair {
     T1 first;
     T2 second;
 
-    constexpr pair() : first(), second() {}
-    constexpr pair(const T1& x, const T2& y) : first(x), second(y) {}
+    // [pairs.pair]/2-12: each constructor takes part only when both members
+    // are constructible from what it gives them — so a deleted move
+    // constructor of `T1` leaves `pair(T1(1), 2)` to the const& one (#1273)
+    // and `map<int, int>::emplace(1)` has no constructor to call (#1310) —
+    // and is `explicit` when either conversion is.
+    constexpr pair()
+        requires (is_default_constructible_v<T1> && is_default_constructible_v<T2>)
+        : first(), second() {}
+    constexpr explicit(!is_convertible_v<const T1&, T1> || !is_convertible_v<const T2&, T2>)
+    pair(const T1& x, const T2& y)
+        requires (is_copy_constructible_v<T1> && is_copy_constructible_v<T2>)
+        : first(x), second(y) {}
+    template<class U1 = T1, class U2 = T2>
+        requires (is_constructible_v<T1, U1> && is_constructible_v<T2, U2>)
+    constexpr explicit(!is_convertible_v<U1, T1> || !is_convertible_v<U2, T2>)
+    pair(U1&& x, U2&& y) : first(static_cast<U1&&>(x)), second(static_cast<U2&&>(y)) {}
     template<class U1, class U2>
-    constexpr pair(U1&& x, U2&& y) : first(static_cast<U1&&>(x)), second(static_cast<U2&&>(y)) {}
+        requires (is_constructible_v<T1, U1&> && is_constructible_v<T2, U2&>)
+    constexpr explicit(!is_convertible_v<U1&, T1> || !is_convertible_v<U2&, T2>)
+    pair(pair<U1, U2>& p) : first(p.first), second(p.second) {}
     template<class U1, class U2>
-    constexpr pair(const pair<U1, U2>& p) : first(p.first), second(p.second) {}
+        requires (is_constructible_v<T1, const U1&> && is_constructible_v<T2, const U2&>)
+    constexpr explicit(!is_convertible_v<const U1&, T1> || !is_convertible_v<const U2&, T2>)
+    pair(const pair<U1, U2>& p) : first(p.first), second(p.second) {}
     template<class U1, class U2>
-    constexpr pair(pair<U1, U2>&& p) : first(static_cast<U1&&>(p.first)), second(static_cast<U2&&>(p.second)) {}
+        requires (is_constructible_v<T1, U1> && is_constructible_v<T2, U2>)
+    constexpr explicit(!is_convertible_v<U1, T1> || !is_convertible_v<U2, T2>)
+    pair(pair<U1, U2>&& p) : first(static_cast<U1&&>(p.first)), second(static_cast<U2&&>(p.second)) {}
+    // [pairs.pair]/17 `pair(piecewise_construct_t, tuple<A1...>,
+    // tuple<A2...>)` is not declared yet (#1310): its delegation
+    // `pair(a, b, index_sequence_for<A1...>{}, index_sequence_for<A2...>{})`
+    // is left unresolved in an instance, and the object unwritten.
     // [pairs.pair] spells the two same-type constructors `= default`,
     // not by hand. #1338: the hand-written bodies were
     // UNCONDITIONAL, so `pair<int, unique_ptr<int>>` got a copy

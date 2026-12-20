@@ -1,0 +1,65 @@
+// #1273 — [pairs.pair]/2-12: pair's constructors take part only when both
+// members are constructible from what they pass, and are `explicit` when
+// either conversion is: a type whose move constructor is deleted is
+// copied, overloads on pair types are told apart, and
+// `pair<const int, int>(1)` does not exist (#1310).
+#include <utility>
+#include <string>
+#include <memory>
+#include <vector>
+#include <type_traits>
+using namespace std;
+struct NC { int v; NC(int x) : v(x) {} NC(const NC& o) : v(o.v + 100) {} NC(NC&&) = delete; };
+struct Ex { int v; explicit Ex(int x) : v(x) {} };
+struct RV { int v; RV(int&& x) : v(x) {} };
+struct ND { ND(int) {} };
+struct N {};
+using P = pair<int, int>;
+static_assert(!is_constructible_v<pair<const int, int>, int>);
+static_assert(is_constructible_v<P, int, int> && !is_constructible_v<P, int> && !is_constructible_v<P, int, N>);
+static_assert(!is_constructible_v<P, N, int> && !is_constructible_v<P, int*, int> && is_constructible_v<P, long, char>);
+static_assert(is_convertible_v<pair<char, short>, P> && !is_convertible_v<pair<N, short>, P> && !is_constructible_v<P, pair<int*, int>>);
+static_assert(is_constructible_v<pair<Ex, int>, int, int> && !is_convertible_v<pair<int, int>, pair<Ex, int>> && is_constructible_v<pair<Ex, int>, pair<int, int>>);
+static_assert(is_default_constructible_v<P> && !is_default_constructible_v<pair<ND, int>>);
+static_assert(is_constructible_v<pair<unique_ptr<int>, int>, unique_ptr<int>, int> && !is_constructible_v<pair<unique_ptr<int>, int>, unique_ptr<int>&, int>);
+static_assert(is_constructible_v<pair<RV, int>, int, int> && !is_constructible_v<pair<RV, int>, int&, int>);
+static_assert(is_constructible_v<pair<int&, int>, int&, int> && !is_constructible_v<pair<int&, int>, int, int>);
+int over(pair<int, int>) { return 1; }
+int over(pair<string, int>) { return 2; }
+int main() {
+    pair<NC, int> a(NC(1), 2);
+    if (a.first.v != 101 || a.second != 2) return 50;
+    pair<int, NC> b(1, NC(5));
+    if (b.second.v != 105) return 51;
+    if (over(pair<const char*, int>("x", 1)) != 2) return 52;
+    if (over(make_pair(1, 2)) != 1) return 53;
+    if (over({"a", 3}) != 2) return 54;
+    if (over({4, 3}) != 1) return 55;
+    pair<string, vector<int>> c{"k", {1, 2, 3}};
+    if (c.second.size() != 3 || c.first != "k") return 56;
+    pair<unique_ptr<int>, int> d(make_unique<int>(4), 1);
+    auto e = move(d);
+    if (*e.first != 4 || d.first) return 57;
+    pair<Ex, int> f(3, 4);
+    if (f.first.v != 3) return 58;
+    pair<const string, int> g = make_pair("abc", 7);
+    if (g.first != "abc") return 59;
+    int x = 1; pair<int&, const int&> h(x, x); h.first = 9;
+    if (x != 9 || h.second != 9) return 60;
+    pair<long, long> i = pair<int, int>(3, 4);
+    if (i.first != 3) return 61;
+    pair<int, int> z; if (z.first || z.second) return 62;
+    pair<int*, int> np(nullptr, 1); pair<int*, int> np2 = {nullptr, 1}; if (np.first || np2.first) return 63;
+    pair w(1, 'c'); static_assert(is_same_v<decltype(w), pair<int, char>>);
+    const int c1 = 3; const string cs = "q";
+    pair<int, int> r1 = {c1, c1};
+    vector<pair<string, int>> vp{{cs, c1}, {"w", 2}};
+    vp.push_back({cs, c1});
+    vp.emplace_back(cs, c1);
+    if (r1.first != 3 || vp.size() != 4 || vp[2].first != "q") return 64;
+    auto mk = [&]() -> pair<string, int> { return {cs, c1}; };
+    if (mk().second != 3) return 65;
+    if (over({cs, c1}) != 2 || over({4, c1}) != 1) return 66;
+    pair<string, int> as; as = {cs, c1}; if (as.first != "q") return 67;
+    return 42;
+}
