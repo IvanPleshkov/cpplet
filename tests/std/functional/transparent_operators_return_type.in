@@ -1,0 +1,18 @@
+// [arithmetic.operations], [comparisons], [logical.operations],
+// [bitwise.operations]: the `<void>` functors' operator() is declared
+// `-> decltype(std::forward<T>(t) + std::forward<U>(u))`, so the type of
+// the call is known without its body.
+#include <functional>
+int main() {
+    static_assert(std::is_invocable_r_v<bool, std::plus<>, int, int>);
+    static_assert(std::is_invocable_r_v<int, std::negate<>, short>);
+    static_assert(!std::is_invocable_r_v<int*, std::plus<>, int, int>);
+    static_assert(!std::is_invocable_v<std::plus<>, int>);
+    if (std::plus<>{}(2, 3L) != 5) return 50;
+    if (!std::less<>{}(2, 3L)) return 51;
+    if (std::bit_not<>{}(0) != -1) return 52;
+    if (std::logical_not<>{}(3)) return 53;
+    std::function<int(int, int)> g = std::multiplies<>{};
+    if (g(4, 5) != 20) return 54;
+    return 42;
+}
