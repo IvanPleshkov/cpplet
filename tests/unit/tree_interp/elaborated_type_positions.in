@@ -1,0 +1,60 @@
+// #1826: `struct S` / `enum E` names a type wherever a type-specifier can
+// stand ([dcl.type.elab]): after an attribute, with template arguments, as
+// a template argument, in a cast, as a return type, in a block declaration
+// with any initializer, in an alias and in a new-expression.
+#include <new>
+struct S { int a; S(int x) : a(x) {} };
+struct Agg { int v; };
+enum E { A = 1, B = 2 };
+namespace n { struct Q { int v; Q(int x, int y) : v(x + y) {} }; }
+template <class T> struct X { T v; };
+template <class T> struct X<T*> { T* v; int w = 3; };       // definitions stay
+template <class A, class B2 = X<struct Agg>> struct P { A a; B2 b; };
+template <template <class> class C, class D> struct R { C<D> c; };
+template <class T> int size() { return sizeof(T); }
+
+int f([[maybe_unused]] struct S s, [[maybe_unused]] enum E e) { return s.a + e; }
+int g(struct X<int>* p, const struct X<int>& r) { return p->v + r.v; }
+struct S mk(int x) { return S{x}; }
+enum E next(enum E) { return B; }
+using AS = struct Agg;
+typedef struct Agg TA;
+struct Tree { X<struct Tree*> link; int v; };
+
+int main() {
+    X<int> x{2};
+    void* vp = &x;
+    if (f(S(3), B) != 5 || g(&x, x) != 4) return 50;
+    if (mk(7).a != 7 || next(A) != B) return 51;
+    if (((struct X<int>*)vp)->v != 2) return 52;
+    if (static_cast<struct X<int>*>(vp)->v != 2) return 53;
+    if (static_cast<enum E>(2) != B) return 54;
+    if (size<struct Agg>() != sizeof(int)) return 55;
+    struct S s{4};
+    struct Agg ag{5};
+    struct X<int> xi{6};
+    struct n::Q nq{3, 4};
+    if (s.a != 4 || ag.v != 5 || xi.v != 6 || nq.v != 7) return 56;
+    P<int> p{1, {{8}}};
+    R<X, struct S*> r{};
+    if (p.b.v.v != 8 || r.c.w != 3) return 57;
+    AS as{9};
+    TA ta{10};
+    if (as.v != 9 || ta.v != 10) return 58;
+    Tree t1{{nullptr}, 1};
+    if (t1.link.w != 3) return 59;
+    struct S* p1 = new struct S(11);
+    S* p2 = new (struct S)(12);
+    int* p3 = new (int)(13);
+    n::Q* p4 = new (n::Q)(7, 7);
+    X<int>* p5 = new (struct X<int>){15};
+    struct Agg* p6 = new struct Agg;
+    p6->v = 16;
+    alignas(S) char buf[sizeof(S)];
+    S* p7 = new (buf) S(17);
+    if (p1->a != 11 || p2->a != 12 || *p3 != 13) return 60;
+    if (p4->v != 14 || p5->v != 15 || p6->v != 16 || p7->a != 17) return 61;
+    delete p1; delete p2; delete p3; delete p4; delete p5; delete p6;
+    auto l = []<class T>(T v) { return v + 1; };            // a parameter
+    return l(41);
+}

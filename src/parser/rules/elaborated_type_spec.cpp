@@ -1,5 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
+#include "parser/angle_disambig.h"
 
 using namespace rules;
 
@@ -17,6 +18,49 @@ namespace {
 // shape of a class definition (`{` / ClassBody), forward declaration
 // (`;`), or base-spec colon (`:`) — those are class-decl's territory.
 class ElaboratedTypeSpecRule : public Rule {
+    // Does the class-key at `i` open a template ARGUMENT — `tp<struct S>`,
+    // `pair<int, struct S*>`, `static_cast<struct S*>(p)` — not a template
+    // parameter (`template<class T, class U>`, `[]<class T>`)? The skeleton
+    // sees raw angles: walk left to the `<` that is open here and ask what
+    // stands before it.
+    static bool opens_template_argument(const Node& p, std::size_t i) {
+        if (!is_punct(peek(p, i, -1), PunctuatorId::Less)
+            && !is_punct(peek(p, i, -1), PunctuatorId::Comma)) return false;
+        int depth = 0;
+        for (long k = -1; k > -64; --k) {
+            const Node* b = peek(p, i, k);
+            if (!b || is_punct(b, PunctuatorId::Semicolon)) return false;
+            if (is_punct(b, PunctuatorId::Greater)) ++depth;
+            if (is_punct(b, PunctuatorId::RightShift)) depth += 2;
+            if (!is_punct(b, PunctuatorId::Less)) continue;
+            if (depth-- > 0) continue;
+            const Node* head = peek(p, i, k - 1);
+            return head && (head->kind == NodeKind::NameRef
+                            || is_kw(head, KeywordId::StaticCast)
+                            || is_kw(head, KeywordId::ReinterpretCast)
+                            || is_kw(head, KeywordId::ConstCast)
+                            || is_kw(head, KeywordId::DynamicCast));
+        }
+        return false;
+    }
+
+    // `struct X<int> g{42};` at a statement start: a declarator follows the
+    // list. A specialization has a body, a base clause or a `;` there —
+    // and can look like a statement start behind a requires-expression
+    // (`template <class T> requires requires { … } struct X<T> { … };`).
+    static bool declares_with_template_id(const Node& p, std::size_t i) {
+        if (!type_starts_statement(p, i)) return false;
+        const std::size_t lt = index_alive_offset(p, i, 2);
+        const angle::Match m =
+            angle::match_forward(p, lt, angle::kFwdTemplateIdClose);
+        if (!m.matched || m.split_close) return false;
+        const Node* next = peek(p, m.close_idx, 1);
+        return next && ((next->kind == NodeKind::NameRef && next->text != "final")
+                        || is_punct(next, PunctuatorId::Star)
+                        || is_punct(next, PunctuatorId::Amp)
+                        || is_kw(next, KeywordId::Const));
+    }
+
 public:
     std::string_view name() const override { return "elaborated-type-spec"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
@@ -75,9 +119,15 @@ public:
                 const Node* b = peek(p, i, k);
                 if (!b || is_punct(b, PunctuatorId::Comma)) break;
                 if (is_kw(b, KeywordId::Const) || is_kw(b, KeywordId::Volatile)
-                    || b->kind == NodeKind::AttributeList) {
+                    || b->kind == NodeKind::AttributeList
+                    // `[[…]]`, not folded yet in the skeleton.
+                    || (b->kind == NodeKind::BracketGroup
+                        && b->children.size() == 1 && b->children[0]
+                        && b->children[0]->kind == NodeKind::BracketGroup)) {
                     continue;
                 }
+                // `sort<int, struct S>(a)` as an argument or a parameter.
+                if (opens_template_argument(p, i)) break;
                 return {};
             }
         }
@@ -121,7 +171,11 @@ public:
             if (after->kind == NodeKind::ClassBody) return {};
             // `enum E { … }` before enum-decl folded it.
             if (after->kind == NodeKind::Block) return {};
-            if (is_punct(after, PunctuatorId::Semicolon)) return {};
+            // `using T = struct S;`, `new struct S;` name the type; a bare
+            // `struct S;` declares it.
+            if (is_punct(after, PunctuatorId::Semicolon)
+                && !is_punct(peek(p, i, -1), PunctuatorId::Assign)
+                && !is_kw(peek(p, i, -1), KeywordId::New)) return {};
             if (is_punct(after, PunctuatorId::Colon)) return {};
             if (after->kind == NodeKind::BaseSpec
                 || after->kind == NodeKind::BaseSpecList) return {};
@@ -132,8 +186,12 @@ public:
             // `struct Foo<args> : Base { … };` once template-id-typed
             // has wrapped `Foo<args>` into a TemplateId. Eating the
             // `struct` here would orphan the trailing brace/colon and
-            // leave the spec un-registered. CB-50.
-            if (is_punct(after, PunctuatorId::Less)) return {};
+            // leave the spec un-registered. CB-50. In a parameter, a cast
+            // or a template argument no specialization can be defined, and
+            // a statement may start with `struct X<int> g;` (#1826).
+            if (is_punct(after, PunctuatorId::Less) && !in_paren
+                && !opens_template_argument(p, i)
+                && !declares_with_template_id(p, i)) return {};
         }
         // Refuse to fire in contexts that own the `class T` /
         // `struct T` shape:
@@ -146,12 +204,11 @@ public:
         // left of us.
         if (i > 0) {
             const Node* before = peek(p, i, -1);
-            if (is_punct(before, PunctuatorId::Less)) return {};
-            // A comma in a PAREN separates parameters (the slot-start
-            // rule above); elsewhere it is a template-parameter list.
-            if (!in_paren && is_punct(before, PunctuatorId::Comma)) {
-                return {};
-            }
+            if ((is_punct(before, PunctuatorId::Less)
+                 // A comma in a PAREN separates parameters (the slot-start
+                 // rule above); elsewhere it is a template-parameter list.
+                 || (!in_paren && is_punct(before, PunctuatorId::Comma)))
+                && !opens_template_argument(p, i)) return {};
             if (is_kw(before, KeywordId::Friend)) return {};
             // `enum class Name` / `enum struct Name` — the `class` /
             // `struct` here is part of the enum-key, not an
@@ -176,12 +233,17 @@ public:
         // [basic.scope.pdecl]/7 — `struct W` that names no visible type
         // DECLARES the class. `enum` is not marked: an opaque enum
         // cannot be declared by an elaborated-type-specifier.
-        if (out->kind == NodeKind::NameRef
-            && kw->keyword_id != KeywordId::Enum) {
+        // Neither marker goes on the head of `struct n::S` or
+        // `struct X<int>`: that name is not the class the key introduces.
+        const Node* next = peek(p, i, 2);
+        const bool whole_name = out->kind == NodeKind::NameRef
+            && !is_punct(next, PunctuatorId::ScopeResolution)
+            && !is_punct(next, PunctuatorId::Less);
+        if (whole_name && kw->keyword_id != KeywordId::Enum) {
             out->keyword_id = kw->keyword_id;
         }
         // #3071 — the lasting marker, for `enum` too (NodePayload).
-        if (out->kind == NodeKind::NameRef) out->is_elaborated_type = true;
+        if (whole_name) out->is_elaborated_type = true;
         return {name_idx + 1 - i, std::move(out)};
     }
 };

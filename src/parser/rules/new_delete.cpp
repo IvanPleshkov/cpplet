@@ -194,12 +194,18 @@ public:
             // bare name / dependent template param — CB-68 original
             // shape) or a TemplateId head (`new Wrap<int>(w)` with a
             // class-template specialisation — CB-137).
-            const bool head_is_type =
-                call_n->children.size() == 2
-                && call_n->children[0]
-                && (call_n->children[0]->kind == NodeKind::NameRef
-                     || call_n->children[0]->kind == NodeKind::TemplateId
-                     || call_n->children[0]->kind == NodeKind::QualifiedName);
+            // `new (T)(args)` — the parenthesised type-id of a name folds
+            // as the callee `(T)` (#1826).
+            const Node* head = call_n->children.size() == 2
+                ? call_n->children[0].get() : nullptr;
+            if (head && head->kind == NodeKind::ParenExpr
+                && head->children.size() == 1) {
+                head = head->children[0].get();
+            }
+            const bool head_is_type = head
+                && (head->kind == NodeKind::NameRef
+                     || head->kind == NodeKind::TemplateId
+                     || head->kind == NodeKind::QualifiedName);
             if (head_is_type
                 && call_n->children[1]
                 && call_n->children[1]->kind == NodeKind::ArgList) {
@@ -225,6 +231,10 @@ public:
                 }
                 if (!call_inner) return {};
                 auto type_n = std::move(call_inner->children[0]);
+                if (type_n->kind == NodeKind::ParenExpr) {
+                    NodePtr bare = std::move(type_n->children[0]);
+                    type_n = std::move(bare);
+                }
                 auto args_n = std::move(call_inner->children[1]);
                 auto rep = fresh(NodeKind::NewExpr, *k, *args_n);
                 rep->children.push_back(std::move(type_n));
@@ -233,6 +243,19 @@ public:
                 return {index_alive_offset(p, i, base_offset) + 1 - i,
                         std::move(rep)};
             }
+        }
+        // `new (int)(3)` — the same over a builtin type folds as the cast
+        // `(int)(3)`. A new-expression allocates a type, never the value
+        // of a cast.
+        if (ty && ty->kind == NodeKind::CastExpr && ty->children.size() == 2
+            && ty->children[0] && is_type_kind(ty->children[0]->kind)
+            && ty->children[1] && ty->children[1]->kind == NodeKind::ParenExpr) {
+            const std::size_t at = index_alive_offset(p, i, base_offset);
+            auto rep = fresh(NodeKind::NewExpr, *k, *ty);
+            rep->children.push_back(std::move(p.children[at]->children[0]));
+            rep->children.push_back(std::move(p.children[at]->children[1]));
+            attach_placement(rep);
+            return {at + 1 - i, std::move(rep)};
         }
         // A parenthesized type-id is the allocated type, not placement
         // arguments, when no following type supplied the placement form.
