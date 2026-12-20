@@ -109,32 +109,47 @@ any make_any(initializer_list<U> il, Args&&... args) { return any(in_place_type<
 //
 // Type-checked via the per-T tag. Pointer variants return nullptr
 // on mismatch; value variants throw bad_any_cast.
+//
+// [any.nonmembers]/9: the pointer forms compare `typeid(T)`, which ignores
+// top-level cv, so `any_cast<const int>(&a)` finds an `int` holder — the tag
+// and the holder are named through `remove_cv_t<T>`.
 template<class T> const T* any_cast(const any* operand) noexcept {
+    static_assert(!is_void_v<T>, "std::any_cast: T must not be void");
     if (!operand || !operand->__ptr()) return nullptr;
-    const void* want = reinterpret_cast<const void*>(&__any_tag<T>::run);
+    const void* want = reinterpret_cast<const void*>(&__any_tag<remove_cv_t<T>>::run);
     if (operand->__ptr()->__tag() != want) return nullptr;
-    return __builtin_addressof(static_cast<const __any_holder<T>*>(operand->__ptr())->val);  // #2765
+    return __builtin_addressof(static_cast<const __any_holder<remove_cv_t<T>>*>(operand->__ptr())->val);  // #2765
 }
 template<class T> T* any_cast(any* operand) noexcept {
+    static_assert(!is_void_v<T>, "std::any_cast: T must not be void");
     if (!operand || !operand->__ptr()) return nullptr;
-    const void* want = reinterpret_cast<const void*>(&__any_tag<T>::run);
+    const void* want = reinterpret_cast<const void*>(&__any_tag<remove_cv_t<T>>::run);
     if (operand->__ptr()->__tag() != want) return nullptr;
-    return __builtin_addressof(static_cast<__any_holder<T>*>(operand->__ptr())->val);  // #2765
+    return __builtin_addressof(static_cast<__any_holder<remove_cv_t<T>>*>(operand->__ptr())->val);  // #2765
 }
+// [any.nonmembers]/5-7: with `U = remove_cvref_t<T>`, the value forms return
+// `static_cast<T>(*any_cast<U>(&operand))` — through `std::move` for the
+// rvalue form — so `T` may be `U&`, `const U&` or `U&&` (#2441).
 template<class T> T any_cast(const any& operand) {
-    const T* p = any_cast<T>(&operand);
+    using U = remove_cvref_t<T>;
+    static_assert(is_constructible_v<T, const U&>, "std::any_cast: T must be constructible from const U&");
+    const U* p = any_cast<U>(&operand);
     if (!p) throw bad_any_cast();
-    return *p;
+    return static_cast<T>(*p);
 }
 template<class T> T any_cast(any& operand) {
-    T* p = any_cast<T>(&operand);
+    using U = remove_cvref_t<T>;
+    static_assert(is_constructible_v<T, U&>, "std::any_cast: T must be constructible from U&");
+    U* p = any_cast<U>(&operand);
     if (!p) throw bad_any_cast();
-    return *p;
+    return static_cast<T>(*p);
 }
 template<class T> T any_cast(any&& operand) {
-    T* p = any_cast<T>(&operand);
+    using U = remove_cvref_t<T>;
+    static_assert(is_constructible_v<T, U>, "std::any_cast: T must be constructible from U");
+    U* p = any_cast<U>(&operand);
     if (!p) throw bad_any_cast();
-    return static_cast<T&&>(*p);
+    return static_cast<T>(static_cast<U&&>(*p));
 }
 
 }  // namespace std

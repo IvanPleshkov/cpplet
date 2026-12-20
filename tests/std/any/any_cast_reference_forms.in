@@ -1,0 +1,76 @@
+// #2441: `any_cast<T>(any&/const any&/any&&)` asks for the holder of
+// `remove_cvref_t<T>` and returns `static_cast<T>` of the held object
+// ([any.nonmembers]/5), so T may be a reference; the pointer forms ignore
+// top-level cv ([any.nonmembers]/9: `typeid(T)`).
+#include <any>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+int copies = 0, moves = 0;
+struct C {
+    int v;
+    explicit C(int x) : v(x) {}
+    C(const C& o) : v(o.v) { ++copies; }
+    C(C&& o) noexcept : v(o.v) { o.v = -1; ++moves; }
+};
+
+static_assert(std::is_same_v<decltype(std::any_cast<int&>(std::declval<std::any&>())), int&>);
+static_assert(std::is_same_v<decltype(std::any_cast<const int&>(std::declval<const std::any&>())), const int&>);
+static_assert(std::is_same_v<decltype(std::any_cast<int&&>(std::declval<std::any>())), int&&>);
+static_assert(std::is_same_v<decltype(std::any_cast<int>(std::declval<std::any&>())), int>);
+static_assert(std::is_same_v<decltype(std::any_cast<const int>(std::declval<std::any*>())), const int*>);
+
+int main() {
+    // T& refers to the held object.
+    std::any a = std::string("hi");
+    std::string& r = std::any_cast<std::string&>(a);
+    if (r != "hi") return 50;
+    r += "!";
+    if (std::any_cast<const std::string&>(a) != "hi!") return 51;
+    if (&std::any_cast<std::string&>(a) != std::any_cast<std::string>(&a)) return 52;
+    std::string m = std::any_cast<std::string&&>(std::move(a));
+    if (m != "hi!") return 53;
+
+    // Through a const any.
+    const std::any ca = 7;
+    const int& cr = std::any_cast<const int&>(ca);
+    if (cr != 7 || &cr != std::any_cast<int>(&ca)) return 54;
+    if (std::any_cast<const int>(ca) != 7) return 55;
+
+    // Scalars: a write through T& is seen by the by-value form.
+    std::any n = 1;
+    std::any_cast<int&>(n) = 5;
+    if (std::any_cast<int>(n) != 5) return 56;
+    ++*std::any_cast<int>(&n);
+    if (std::any_cast<const int&>(n) != 6) return 57;
+
+    // The pointer forms ignore top-level cv.
+    if (!std::any_cast<const int>(&n) || *std::any_cast<const int>(&n) != 6) return 58;
+    if (std::any_cast<long>(&n) != nullptr) return 59;
+    if (std::any_cast<int>(static_cast<std::any*>(nullptr)) != nullptr) return 60;
+
+    // A mismatch throws for every reference form; the any keeps its value.
+    int caught = 0;
+    try { std::any_cast<long&>(n); } catch (const std::bad_any_cast&) { ++caught; }
+    try { std::any_cast<const long&>(n); } catch (const std::bad_any_cast&) { ++caught; }
+    try { std::any_cast<long&&>(std::move(n)); } catch (const std::bad_any_cast&) { ++caught; }
+    std::any empty;
+    try { std::any_cast<int&>(empty); } catch (const std::bad_any_cast&) { ++caught; }
+    if (caught != 4) return 61;
+    if (std::any_cast<int>(n) != 6) return 62;
+
+    // Which constructor runs: none for a reference, the copy for T from an
+    // lvalue any, the move for T from an rvalue any.
+    std::any c = C(3);
+    copies = moves = 0;
+    C& lr = std::any_cast<C&>(c);
+    const C& clr = std::any_cast<const C&>(c);
+    C&& rr = std::any_cast<C&&>(std::move(c));
+    if (copies != 0 || moves != 0 || &lr != &clr || &rr != &lr) return 63;
+    C byval = std::any_cast<C>(c);
+    if (copies != 1 || moves != 0 || byval.v != 3 || lr.v != 3) return 64;
+    C moved = std::any_cast<C>(std::move(c));
+    if (copies != 1 || moves != 1 || moved.v != 3 || lr.v != -1) return 65;
+    return 42;
+}
