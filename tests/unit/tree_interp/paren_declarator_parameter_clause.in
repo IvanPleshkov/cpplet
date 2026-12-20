@@ -1,0 +1,70 @@
+// Repairs 44cd4ca5: a parenthesised list of types after `S (*p)` / `S (f)`
+// is a parameter clause, not the initializer ([dcl.ambig.res]/1).
+struct S { int v = 1; S(int k = 1) : v(k) {} };
+struct T { int w = 3; };
+S by_value(T) { return 2; }
+S by_ref(T& t) { return t.w; }
+S mixed(T&, const T*, int n) { return n; }
+S* by_pointer(T t) { static S s; s.v = t.w; return &s; }
+S h(T) { return 4; }
+S none() { return 5; }
+typedef int I;
+I twice(I a) { return 2 * a; }
+int effects = 0;
+struct E { E() { ++effects; } E(int) { effects += 100; } };
+
+template <class U> U same(U a) { return a; }
+template <class U> int pointers() {
+    U (*p)(U);
+    U (*q)(U) = same<U>, r = 3;
+    U (*s)(U), u;
+    p = same<U>;
+    s = p;
+    u = s(20) + q(19);
+    return u + r;
+}
+struct Member {
+    int run() { S (*p)(T), s; p = by_value; return p(T{}).v + s.v; }
+};
+
+int main() {
+    T t;
+    S (*p)(T);
+    p = by_value;
+    if (p(t).v != 2) return 50;
+    S (*q)(T) = by_value, s(7), (*z)() = none;
+    if (q(t).v + s.v + z().v != 14) return 51;
+    S (*r)(T& a);
+    S (*m)(T&, const T*, int);
+    S (o), *(*b)(T) = by_pointer;
+    r = by_ref;
+    m = mixed;
+    if (r(t).v + m(t, &t, 8).v + b(t)->v + o.v != 15) return 52;
+    S (*table[2])(T) = {by_value, h};
+    if (table[0](t).v + table[1](t).v != 6) return 53;
+    {
+        S (h)(T), (none)();
+        if (h(t).v + none().v != 9) return 54;
+    }
+    {
+        S h(T);
+        S k, none();
+        if (h(t).v + none().v + k.v != 10) return 55;
+    }
+    I (*i)(I);
+    I (*j)(I) = twice, n = 3;
+    i = twice;
+    if (i(10) + j(5) + n != 33) return 56;
+    if (pointers<int>() != 42) return 57;
+    if (Member{}.run() != 3) return 58;
+    {
+        // Functions taking a function and an `E`: nothing is constructed.
+        E (f)(E());
+        E (g)(E(x));
+    }
+    if (effects != 0) return 59;
+    int y = 40;
+    S (c)(y), (d)(int(2)), e(y);
+    if (c.v + d.v + e.v != 82) return 60;
+    return 42;
+}

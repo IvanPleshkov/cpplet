@@ -1,0 +1,112 @@
+// Repairs 44cd4ca5: `S(x);` in a member body or a lambda is a call when `S`
+// means a member or a local there, even though an outer TYPE `S` exists and
+// the member is declared later in the class ([basic.scope.class]/1).
+int g = 0;
+struct S {
+    int v = 5;
+    S() {}
+    S(int) { g += 1000; }
+};
+void add(int k) { g += k; }
+int take() { int r = g; g = 0; return r; }
+
+struct Method { int x = 7; void run() { S(x); S(x), g += 1; } void S(int k) { g += k; } };
+struct Static { static void run(int x) { S(x), S(x); } static void S(int k) { g += k; } };
+struct Field { void run(int x) { S(x); } void (*S)(int) = add; };
+struct Ctor { Ctor(int x) { S(x); } ~Ctor() { S(2); } void S(int k) { g += k; } };
+struct Pattern { int x = 7; template <class T> void run(T) { S(x); } void S(int k) { g += k; } };
+template <class T> struct Template { void run(T x) { S(x); } void S(T k) { g += k; } };
+struct Outer {
+    struct Inner { void run(int x) { S(x); } };
+    static void S(int k) { g += k; }
+};
+struct Base { void S(int k) { g += k; } };
+struct Derived : Base { void run(int x) { S(x); auto l = [&] { S(x); }; l(); } };
+struct Friend {
+    friend void run_friend(Friend&, int x) { S(x); }
+    static void S(int k) { g += k; }
+};
+struct Initializer {
+    int x = 7;
+    int a = [this] { S(x); return 1; }();
+    void S(int k) { g += k; }
+};
+struct Branches {
+    void run(int x) {
+        if (x) { S(x); }
+        for (int i = 0; i < 2; ++i) S(x);
+        auto l = [=, this] { S(x); };
+        l();
+    }
+    void S(int k) { g += k; }
+};
+
+struct Functor { void operator()(int k) const { g += k; } };
+void lambda_parameter(Functor S) { int y = 7; auto l = [&] { S(y); }; l(); }
+template <class F> void lambda_template_parameter(F S) {
+    int y = 7;
+    auto l = [&] { S(y); };
+    l();
+}
+
+// `S` is the outer type in all of these.
+struct Declares {
+    int plain() { S(x); return x.v; }
+    int later_local() { S(x); int S = 1; return x.v + S; }
+    int nested_member() { S(x); return x.v; }
+    struct Unrelated { int S; };
+    int lambda() { auto l = [] { S(x), (y); return x.v + y.v; }; return l(); }
+    template <class T> int both(T) { T(x); S(y); return x.v + y.v; }
+    friend int friend_declares(Declares&) { S(x); return x.v; }
+};
+struct MemberType { int run() { S(x); return x.w; } struct S { int w = 6; }; };
+
+int main() {
+    Method m; m.run();
+    if (take() != 15) return 50;
+    Static::run(7);
+    if (take() != 14) return 51;
+    Field f; f.run(7);
+    if (take() != 7) return 52;
+    { Ctor c(7); }
+    if (take() != 9) return 53;
+    Pattern p; p.run(1);
+    if (take() != 7) return 54;
+    Template<int> t; t.run(7);
+    if (take() != 7) return 55;
+    Outer::Inner i; i.run(7);
+    if (take() != 7) return 56;
+    Derived d; d.run(7);
+    if (take() != 14) return 57;
+    Friend fr; run_friend(fr, 7);
+    if (take() != 7) return 58;
+    Initializer in;
+    if (take() != 7 || in.a != 1) return 59;
+    Branches b; b.run(7);
+    if (take() != 28) return 60;
+    struct Local { void run(int x) { S(x); } void S(int k) { g += k; } };
+    Local l; l.run(7);
+    if (take() != 7) return 61;
+    lambda_parameter(Functor{});
+    lambda_template_parameter(add);
+    if (take() != 14) return 62;
+    {
+        int y = 7;
+        auto S = [&](int k) { g += k; };
+        auto outer = [&] { auto inner = [&] { S(y); }; inner(); };
+        outer();
+        S(y);
+    }
+    if (take() != 14) return 63;
+    Declares k;
+    if (k.plain() != 5) return 64;
+    if (k.later_local() != 6) return 65;
+    if (k.nested_member() != 5) return 66;
+    if (k.lambda() != 10) return 67;
+    if (k.both(S{}) != 10) return 68;
+    if (friend_declares(k) != 5) return 69;
+    MemberType mt;
+    if (mt.run() != 6) return 70;
+    if (take() != 0) return 71;
+    return 42;
+}

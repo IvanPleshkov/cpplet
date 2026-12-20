@@ -634,80 +634,6 @@ NodePtr node_at(NodeKind kind, const Node& from) {
     return n;
 }
 
-// One declarator of `T(D) …, D2 …;` read out of the expression it folded
-// as (see `reread_call_as_declaration`).
-struct ReadDeclarator {
-    NodePtr type;
-    NodePtr name;
-    NodePtr init;      // may be null
-};
-
-// `* & [n] ( )` layers over a name: the tree nests the way the declarator
-// binds, so each layer wraps the type built so far.
-bool read_declarator(NodePtr d, NodePtr type, ReadDeclarator& out) {
-    while (d) {
-        if (d->kind == NodeKind::NameRef) {
-            out.type = std::move(type);
-            out.name = std::move(d);
-            return true;
-        }
-        NodePtr layer;
-        if (d->kind == NodeKind::ParenExpr && d->children.size() == 1) {
-            // redundant parentheses
-        } else if (d->kind == NodeKind::UnaryOp && d->children.size() == 1
-                   && d->punct_id == PunctuatorId::Star) {
-            layer = node_at(NodeKind::PointerType, *d);
-        } else if (d->kind == NodeKind::UnaryOp && d->children.size() == 1
-                   && d->punct_id == PunctuatorId::Amp) {
-            layer = node_at(NodeKind::ReferenceType, *d);
-            layer->punct_id = PunctuatorId::Amp;
-        } else if (d->kind == NodeKind::SubscriptExpr
-                   && d->children.size() == 2) {
-            layer = node_at(NodeKind::ArrayType, *d);
-        } else {
-            return false;
-        }
-        if (layer) {
-            layer->children.push_back(std::move(type));
-            if (layer->kind == NodeKind::ArrayType) {
-                layer->children.push_back(std::move(d->children[1]));
-            }
-            type = std::move(layer);
-        }
-        NodePtr inner = std::move(d->children[0]);
-        d = std::move(inner);
-    }
-    return false;
-}
-
-// The arguments of a call read as the `( expression-list )` initializer,
-// in the shape the parser gives it. Null for a parameter clause: `()`
-// and `(int)` declare functions.
-NodePtr read_direct_init(Node& args) {
-    if (args.kind != NodeKind::ArgList || args.children.empty()) return nullptr;
-    for (const auto& a : args.children) {
-        if (!a) return nullptr;
-        switch (a->kind) {
-            case NodeKind::BuiltinType: case NodeKind::PointerType:
-            case NodeKind::ReferenceType: case NodeKind::QualifiedType:
-            case NodeKind::ArrayType: case NodeKind::FunctionType:
-            case NodeKind::ParamDecl:
-                return nullptr;
-            default: break;
-        }
-    }
-    if (args.children.size() == 1) {
-        auto init = node_at(NodeKind::ParenExpr, args);
-        init->children.push_back(std::move(args.children[0]));
-        return init;
-    }
-    auto list = node_at(NodeKind::ArgList, args);
-    for (auto& a : args.children) list->children.push_back(std::move(a));
-    auto init = node_at(NodeKind::ParenGroup, args);
-    init->children.push_back(std::move(list));
-    return init;
-}
-
 bool is_call_node(const Node* n) {
     return n && n->kind == NodeKind::CallExpr && n->children.size() == 2
         && n->children[0] && n->children[1]
@@ -754,10 +680,68 @@ struct OpenTemplateHead {
     OpenTemplateHead& operator=(const OpenTemplateHead&) = delete;
 };
 
+// Is the point where `current` is open inside a class: in a member body, or
+// in the body of a lambda (its closure class was hoisted to the top)? What a
+// name means there is settled only when the whole tree is registered: a
+// member declared LATER is visible in the body ([basic.scope.class]/1), and
+// a closure body is walked before the function it was written in. The scope
+// of a friend defined in a class is put under the class only after its walk
+// (#1202), so the friend arm of `visit` counts itself in.
+thread_local int g_open_friend_definitions = 0;
+
+bool stands_in_class(const Scope* current) {
+    if (g_open_friend_definitions > 0) return true;
+    for (const Scope* s = current; s; s = s->parent) {
+        if (s->kind == ScopeKind::Class) return true;
+        if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) {
+            return false;
+        }
+    }
+    return false;
+}
+
+// The expression statements `reread_call_as_declaration` may not decide yet,
+// because they stand in a class (see `stands_in_class`). `build_scopes` asks
+// again, with `complete` set, when every declaration is registered.
+struct CallRereads {
+    struct Pending {
+        const Node* block;
+        const Node* stmt;
+        Scope* current;
+    };
+    std::vector<Pending> pending;
+    // Where each lambda is written, by its closure's name: a closure from a
+    // member initializer has no `lambda_enclosing` block to reach the class.
+    std::vector<std::pair<std::string_view, Scope*>> lambda_sites;
+    bool complete = false;
+};
+CallRereads* g_call_rereads = nullptr;     // set while `build_scopes` runs
+
+// For a closure around `current` that no `lambda_enclosing` edge links to
+// its block: the scope it was written in, into `site`. False when that is not
+// known (a lambda in a default argument or a mem-initializer is not walked).
+bool unlinked_lambda_site(const Scope* current, Scope*& site) {
+    for (const Scope* s = current; s;
+         s = s->lambda_enclosing ? s->lambda_enclosing : s->parent) {
+        if (s->kind != ScopeKind::Class || s->lambda_enclosing
+            || !s->owning_decl
+            || s->owning_decl->name.rfind("__lambda_", 0) != 0) continue;
+        for (const auto& [name, scope] : g_call_rereads->lambda_sites) {
+            if (name == s->owning_decl->name) site = scope;
+        }
+        return site != nullptr;
+    }
+    return true;
+}
+
+bool is_name_node(const Node* n) {
+    return n && (n->kind == NodeKind::NameRef
+                 || n->kind == NodeKind::QualifiedName
+                 || n->kind == NodeKind::TemplateId);
+}
+
 // Does lookup find only TYPES for the name a declaration would start with?
-// `unknown` is set when it finds nothing at all.
-bool names_a_type_only(SymbolTable& st, const Node& spelled, Scope* current,
-                       bool* unknown = nullptr) {
+bool names_a_type_only(SymbolTable& st, const Node& spelled, Scope* current) {
     // `std::vector<int>` is a TemplateId over the qualified name.
     const Node& t = spelled.kind == NodeKind::TemplateId
                         && !spelled.children.empty() && spelled.children[0]
@@ -795,122 +779,325 @@ bool names_a_type_only(SymbolTable& st, const Node& spelled, Scope* current,
     req.from_scope = current;
     req.kind = LookupKind::Ordinary;
     req.tu = t.tu_index;
+    // What the name means where it is WRITTEN: a local a lambda does not
+    // capture hides an outer type all the same, and so does a parameter of
+    // an enclosing template.
+    req.lambda_template_stop = false;
+    req.unevaluated_operand = true;
     apply_global_qualifier(st, t, req);
-    const LookupResult res = lookup(st, req);
-    if (unknown) *unknown = res.candidates.empty();
-    return !res.is_ambiguous && res.is_type_only();
+    auto type_only = [&] {
+        const LookupResult res = lookup_visible_at(st, req, t.tu_order);
+        return !res.is_ambiguous && res.is_type_only();
+    };
+    if (!type_only()) return false;
+    Scope* site = nullptr;
+    if (!unlinked_lambda_site(current, site)) return false;
+    req.from_scope = site;
+    return !site || type_only();
 }
 
-// A statement `reread_call_as_declaration` could not decide because its
-// head named nothing yet: `lower_lambdas` hoists a closure class in front
-// of the declarations its body uses. `build_scopes` asks again when every
-// declaration is registered.
-struct PendingCallReread {
-    const Node* block;
-    const Node* stmt;
-    Scope* current;
-};
-std::vector<PendingCallReread>* g_pending_call_rereads = nullptr;
+// What the parenthesised list after a declarator is ([dcl.ambig.res]/1): a
+// parameter clause when every entry can be a parameter, an initializer when
+// none of them is a type, and nothing a declaration can hold otherwise.
+enum class ParenList { Params, Init, Neither };
 
-// #968 — [dcl.ambig.res]/3: `int h(void (T));` with `T` a type declares a
-// function taking a `void(T)` (adjusted to a pointer, [dcl.fct]/5). The
-// parser folds the group as the functional cast `void(T)` of a value and
-// the whole as a variable with that initializer; only lookup can tell. Each
-// argument must be such a "cast" of one type name for the rewrite.
+bool is_type_operand(SymbolTable& st, const Node* n, Scope* current) {
+    if (!n) return false;
+    switch (n->kind) {
+        case NodeKind::BuiltinType: case NodeKind::PointerType:
+        case NodeKind::ReferenceType: case NodeKind::QualifiedType:
+        case NodeKind::ArrayType: case NodeKind::FunctionType:
+            return true;
+        default:
+            return is_name_node(n) && names_a_type_only(st, *n, current);
+    }
+}
+
+// `T* a`, `T& a`, `T&& a` of a named type, folded as a binary operation.
+bool is_ptr_operator_param(SymbolTable& st, const Node& n, Scope* current) {
+    return n.kind == NodeKind::BinaryOp && n.children.size() == 2
+        && (n.punct_id == PunctuatorId::Star || n.punct_id == PunctuatorId::Amp
+            || n.punct_id == PunctuatorId::LogicalAnd)
+        && is_type_operand(st, n.children[0].get(), current)
+        && is_declarator_shape(n.children[1].get());
+}
+
+ParenList classify_paren_list(SymbolTable& st, const Node& args,
+                              Scope* current) {
+    bool only_params = true;
+    bool any_type = false;
+    for (const auto& a : args.children) {
+        if (!a) return ParenList::Neither;
+        const Node* t = a->kind == NodeKind::PackExpansion
+                && a->children.size() == 1
+            ? a->children[0].get() : a.get();
+        if (a->kind == NodeKind::ParamDecl || is_type_operand(st, t, current)
+            || is_ptr_operator_param(st, *a, current)) {
+            any_type = true;
+        } else if (is_call_node(a.get())
+                   && is_type_operand(st, a->children[0].get(), current)
+                   && (a->children[1]->children.empty()
+                       || (a->children[1]->children.size() == 1
+                           && is_declarator_shape(
+                                  a->children[1]->children[0].get())))) {
+            // `T()` and `T(a)` can be either.
+        } else {
+            only_params = false;
+        }
+    }
+    if (only_params) return ParenList::Params;
+    return any_type ? ParenList::Neither : ParenList::Init;
+}
+
+// One declarator of `T(D) …, D2 …;` read out of the expression it folded
+// as (see `reread_call_as_declaration`).
+struct ReadDeclarator {
+    NodePtr type;
+    NodePtr name;
+    NodePtr init;      // may be null
+};
+
+bool read_declarator(SymbolTable& st, Scope* current, NodePtr d, NodePtr type,
+                     bool opens, ReadDeclarator& out);
+
+// The parameter clause that `classify_paren_list` found in `args`.
+NodePtr read_params(SymbolTable& st, Scope* current, Node& args) {
+    auto params = node_at(NodeKind::ParamList, args);
+    for (auto& a : args.children) {
+        if (a->kind == NodeKind::ParamDecl) {
+            params->children.push_back(std::move(a));
+            continue;
+        }
+        auto pd = node_at(NodeKind::ParamDecl, *a);
+        if (is_call_node(a.get())) {
+            Node& list = *a->children[1];
+            const Node* inner = list.children.empty()
+                ? nullptr : list.children[0].get();
+            while (inner && inner->kind == NodeKind::ParenExpr
+                   && inner->children.size() == 1) {
+                inner = inner->children[0].get();
+            }
+            if (!inner || is_type_operand(st, inner, current)) {
+                // `T()` / `T(U)` — a function, adjusted to a pointer
+                // ([dcl.fct]/5).
+                auto fn = node_at(NodeKind::FunctionType, *a);
+                fn->children.push_back(std::move(a->children[0]));
+                auto own = node_at(NodeKind::ParamList, list);
+                if (inner) {
+                    auto one = node_at(NodeKind::ParamDecl, list);
+                    one->children.push_back(deep_copy(*inner));
+                    own->children.push_back(std::move(one));
+                }
+                fn->children.push_back(std::move(own));
+                auto ptr = node_at(NodeKind::PointerType, *a);
+                ptr->children.push_back(std::move(fn));
+                pd->children.push_back(std::move(ptr));
+            } else {
+                ReadDeclarator rd;
+                NodePtr t = std::move(a->children[0]);
+                NodePtr d = std::move(list.children[0]);
+                if (!read_declarator(st, current, std::move(d), std::move(t),
+                                     false, rd) || rd.init) {
+                    return nullptr;
+                }
+                pd->children.push_back(std::move(rd.type));
+                pd->children.push_back(std::move(rd.name));
+            }
+        } else if (a->kind == NodeKind::BinaryOp) {
+            auto t = node_at(a->punct_id == PunctuatorId::Star
+                                 ? NodeKind::PointerType
+                                 : NodeKind::ReferenceType, *a);
+            if (t->kind == NodeKind::ReferenceType) t->punct_id = a->punct_id;
+            t->children.push_back(std::move(a->children[0]));
+            ReadDeclarator rd;
+            NodePtr d = std::move(a->children[1]);
+            if (!read_declarator(st, current, std::move(d), std::move(t),
+                                 false, rd) || rd.init) {
+                return nullptr;
+            }
+            pd->children.push_back(std::move(rd.type));
+            pd->children.push_back(std::move(rd.name));
+        } else if (a->kind == NodeKind::PackExpansion) {
+            pd->is_pack = true;
+            pd->children.push_back(std::move(a->children[0]));
+        } else {
+            pd->children.push_back(std::move(a));
+        }
+        params->children.push_back(std::move(pd));
+    }
+    return params;
+}
+
+// The arguments of a call as the `( expression-list )` initializer, in the
+// shape the parser gives it.
+NodePtr read_direct_init(Node& args) {
+    if (args.children.size() == 1) {
+        auto init = node_at(NodeKind::ParenExpr, args);
+        init->children.push_back(std::move(args.children[0]));
+        return init;
+    }
+    auto list = node_at(NodeKind::ArgList, args);
+    for (auto& a : args.children) list->children.push_back(std::move(a));
+    auto init = node_at(NodeKind::ParenGroup, args);
+    init->children.push_back(std::move(list));
+    return init;
+}
+
+// Peel the declarator `d` over `type`: `* & [n] ( ) (params)` layers over a
+// name, and the initializer, which stands outside all of them but the
+// leading `*` / `&`. The tree nests the way the declarator binds, so each
+// layer wraps the type built so far. With `opens` the innermost callee is
+// the declaration's own type, `T(D)`, whose group holds the rest.
+bool read_declarator(SymbolTable& st, Scope* current, NodePtr d, NodePtr type,
+                     bool opens, ReadDeclarator& out) {
+    bool may_init = !out.init;
+    while (d) {
+        if (d->kind == NodeKind::NameRef) {
+            if (opens) return false;
+            out.type = std::move(type);
+            out.name = std::move(d);
+            return true;
+        }
+        NodePtr layer;
+        if (d->kind == NodeKind::ParenExpr && d->children.size() == 1) {
+            may_init = false;
+        } else if (d->kind == NodeKind::UnaryOp && d->children.size() == 1
+                   && d->punct_id == PunctuatorId::Star) {
+            layer = node_at(NodeKind::PointerType, *d);
+        } else if (d->kind == NodeKind::UnaryOp && d->children.size() == 1
+                   && d->punct_id == PunctuatorId::Amp) {
+            layer = node_at(NodeKind::ReferenceType, *d);
+            layer->punct_id = PunctuatorId::Amp;
+        } else if (d->kind == NodeKind::SubscriptExpr
+                   && d->children.size() == 2) {
+            layer = node_at(NodeKind::ArrayType, *d);
+            may_init = false;
+        } else if (d->kind == NodeKind::CallExpr && d->children.size() == 2
+                   && d->children[0] && d->children[1]) {
+            Node& list = *d->children[1];
+            if (opens && is_name_node(d->children[0].get())) {
+                if (list.kind != NodeKind::ArgList
+                    || list.children.size() != 1) return false;
+                opens = false;
+                may_init = false;
+                NodePtr inner = std::move(list.children[0]);
+                d = std::move(inner);
+                continue;
+            }
+            if (list.kind == NodeKind::InitList) {
+                if (!may_init) return false;
+                out.init = std::move(d->children[1]);
+            } else if (list.kind != NodeKind::ArgList) {
+                return false;
+            } else {
+                const ParenList what = classify_paren_list(st, list, current);
+                if (what == ParenList::Neither) return false;
+                if (what == ParenList::Params) {
+                    layer = node_at(NodeKind::FunctionType, *d);
+                } else if (may_init) {
+                    out.init = read_direct_init(list);
+                } else {
+                    return false;
+                }
+            }
+            may_init = false;
+        } else {
+            return false;
+        }
+        if (layer) {
+            const NodeKind k = layer->kind;
+            layer->children.push_back(std::move(type));
+            if (k == NodeKind::ArrayType) {
+                layer->children.push_back(std::move(d->children[1]));
+            } else if (k == NodeKind::FunctionType) {
+                NodePtr params = read_params(st, current, *d->children[1]);
+                if (!params) return false;
+                layer->children.push_back(std::move(params));
+            }
+            type = std::move(layer);
+        }
+        NodePtr inner = std::move(d->children[0]);
+        d = std::move(inner);
+    }
+    return false;
+}
+
+// #968 — [dcl.ambig.res]/1, /3: `int h(T);` and `int h(void (T));` with `T`
+// a type declare functions; the second takes a `void(T)` (adjusted to a
+// pointer, [dcl.fct]/5). The parser folds the group as the initializer of a
+// variable, `void(T)` as the functional cast of a value; only lookup can
+// tell. Every argument must be a type or such a "cast" of a type name. In a
+// class the name may still turn out to be a later member (`stands_in_class`):
+// only `void(T)`, which cannot initialize anything, is read there. Not for
+// `S *h(T)`: the parser gives `S (*h)(T)` in a list the same tree.
 void reread_cast_as_function_parameter(SymbolTable& st, const Node& parent,
                                        std::size_t idx, Scope* current) {
+    if (!g_call_rereads) return;
     Node* decl = parent.children[idx].get();
     if (decl && decl->kind == NodeKind::DeclModifierList) {
         decl = decl->children.empty() ? nullptr : decl->children.back().get();
     }
     if (!decl || decl->kind != NodeKind::VarDecl || decl->children.size() != 3
-        || !decl->children[2] || decl->children[2]->children.size() != 1) return;
-    Node& group = *decl->children[2];
-    std::vector<NodePtr*> args;
-    if (group.kind == NodeKind::ParenExpr) {
-        args.push_back(&group.children[0]);
-    } else if (group.kind == NodeKind::ParenGroup && group.children[0]
-               && group.children[0]->kind == NodeKind::ArgList) {
-        for (auto& a : group.children[0]->children) args.push_back(&a);
+        || !decl->children[0] || !decl->children[2]
+        || decl->children[2]->children.size() != 1) return;
+    Node* args = decl->children[2].get();
+    if (args->kind == NodeKind::ParenGroup && args->children[0]
+        && args->children[0]->kind == NodeKind::ArgList) {
+        args = args->children[0].get();
+    } else if (args->kind != NodeKind::ParenExpr) {
+        return;
     }
-    if (args.empty()) return;
-    for (const NodePtr* a : args) {
-        const Node* c = a->get();
-        if (!is_call_node(c) || c->children[0]->kind != NodeKind::BuiltinType
-            || c->children[1]->children.size() != 1
-            || !c->children[1]->children[0]) return;
-        const Node& t = *c->children[1]->children[0];
-        if ((t.kind != NodeKind::NameRef && t.kind != NodeKind::QualifiedName
-             && t.kind != NodeKind::TemplateId)
-            || !names_a_type_only(st, t, current)) return;
+    const bool in_class = stands_in_class(current);
+    const bool bare = !in_class
+        && decl->children[0]->kind != NodeKind::PointerType
+        && decl->children[0]->kind != NodeKind::ReferenceType;
+    for (const auto& a : args->children) {
+        if (!a) return;
+        if (is_call_node(a.get())
+            && a->children[0]->kind == NodeKind::BuiltinType) {
+            if ((in_class && a->children[0]->keyword_id != KeywordId::Void)
+                || a->children[1]->children.size() != 1
+                || !is_name_node(a->children[1]->children[0].get())
+                || !names_a_type_only(st, *a->children[1]->children[0],
+                                      current)) return;
+        } else if (!bare || !is_type_operand(st, a.get(), current)) {
+            return;
+        }
     }
-    auto params = node_at(NodeKind::ParamList, group);
-    for (NodePtr* a : args) {
-        Node& c = **a;
-        auto inner = node_at(NodeKind::ParamDecl, c);
-        inner->children.push_back(std::move(c.children[1]->children[0]));
-        auto list = node_at(NodeKind::ParamList, c);
-        list->children.push_back(std::move(inner));
-        auto fn = node_at(NodeKind::FunctionType, c);
-        fn->children.push_back(std::move(c.children[0]));
-        fn->children.push_back(std::move(list));
-        auto ptr = node_at(NodeKind::PointerType, c);
-        ptr->children.push_back(std::move(fn));
-        auto pd = node_at(NodeKind::ParamDecl, c);
-        pd->children.push_back(std::move(ptr));
-        params->children.push_back(std::move(pd));
-    }
+    if (args->children.empty()) return;
+    NodePtr params = read_params(st, current, *args);
+    if (!params) return;
     decl->kind = NodeKind::FuncDecl;
     decl->children[2] = std::move(params);
 }
 
-// #2747 / #3132 — [stmt.ambig]/1: a statement that can be a declaration IS
-// one. `S(s);`, `S (*p), t;`, `S (s)(42);`, `S(a)[2] = {…};` declare when
-// `S` names a type, and are expressions when it names a function or an
-// object. The parser has no lookup, so it folds them all as expressions
-// (for a builtin type, which no expression can call, its
-// `paren-declarator` rule decides). Here, at the point of the statement,
-// the name is looked up; if it finds only types and every part of the
-// expression reads as a declarator, the statement is rewritten into the
-// VarDecls the parser builds for the same declaration without the
-// parentheses, one per declarator.
-void reread_call_as_declaration(SymbolTable& st, const Node& parent,
-                                std::size_t idx, Scope* current) {
-    const Node* stmt = parent.children[idx].get();
-    if (!stmt || stmt->kind != NodeKind::ExprStmt || stmt->children.size() != 1) {
-        return;
+// The name that must be a type for an expression statement whose first item
+// is `first` to be a declaration: the `T` of `T(D)`, under its `[n]`,
+// `(params)`, `(init)` and `= init`. Null when it opens none.
+const Node* declaration_type_name(const Node* first) {
+    if (first && first->kind == NodeKind::BinaryOp
+        && first->punct_id == PunctuatorId::Assign
+        && first->children.size() == 2) {
+        first = first->children[0].get();
     }
-    // Find the leftmost `T(D)` before anything is copied.
-    const Node* head = stmt->children[0].get();
-    while (head && head->kind == NodeKind::CommaExpr && !head->children.empty()) {
-        head = head->children[0].get();
+    while (first && !is_declaring_call(first)) {
+        const bool postfix = first->children.size() == 2
+            && (first->kind == NodeKind::SubscriptExpr
+                || (first->kind == NodeKind::CallExpr && first->children[1]
+                    && (first->children[1]->kind == NodeKind::ArgList
+                        || first->children[1]->kind == NodeKind::InitList)));
+        if (!postfix) return nullptr;
+        first = first->children[0].get();
     }
-    if (head && head->kind == NodeKind::BinaryOp
-        && head->punct_id == PunctuatorId::Assign && head->children.size() == 2) {
-        head = head->children[0].get();
-    }
-    if (is_call_node(head) && !is_declaring_call(head)) {
-        head = head->children[0].get();
-    } else if (is_call_node(head)
-               && is_declaring_call(head->children[0].get())) {
-        head = head->children[0].get();
-    }
-    while (head && head->kind == NodeKind::SubscriptExpr
-           && head->children.size() == 2) {
-        head = head->children[0].get();
-    }
-    if (!is_declaring_call(head)) return;
-    bool unknown = false;
-    if (!names_a_type_only(st, *head->children[0], current, &unknown)) {
-        if (unknown && g_pending_call_rereads) {
-            g_pending_call_rereads->push_back({&parent, stmt, current});
-        }
-        return;
-    }
+    return first ? first->children[0].get() : nullptr;
+}
 
-    const NodePtr base = deep_copy(*head->children[0]);
-    NodePtr whole = deep_copy(*stmt->children[0]);
-    std::vector<NodePtr> items;
+// Read `whole`, an expression that opens a declaration, into the
+// declarations the parser builds for it, one per declarator. False, with
+// `whole` consumed, when some part of it is no declarator.
+bool read_declaration(SymbolTable& st, Scope* current, NodePtr whole,
+                      const Node& stmt, std::vector<NodePtr>& decls) {
+    std::vector<NodePtr> items;                 // last declarator first
     while (whole->kind == NodeKind::CommaExpr && !whole->children.empty()) {
         for (std::size_t k = whole->children.size(); k-- > 1;) {
             items.push_back(std::move(whole->children[k]));
@@ -918,68 +1105,84 @@ void reread_call_as_declaration(SymbolTable& st, const Node& parent,
         NodePtr first = std::move(whole->children[0]);
         whole = std::move(first);
     }
-    items.push_back(std::move(whole));          // last declarator first
+    items.push_back(std::move(whole));
 
-    std::vector<NodePtr> decls;
+    const Node* const named = declaration_type_name(items.back().get());
+    if (!named) return false;
+    const NodePtr base = deep_copy(*named);
     for (std::size_t k = items.size(); k-- > 0;) {
-        const bool opens = k + 1 == items.size();
+        const bool first = k + 1 == items.size();
         NodePtr e = std::move(items[k]);
         ReadDeclarator rd;
-        NodePtr spelled;     // the type in front of this declarator
         if (e->kind == NodeKind::BinaryOp && e->punct_id == PunctuatorId::Assign
             && e->children.size() == 2) {
             rd.init = std::move(e->children[1]);
             NodePtr lhs = std::move(e->children[0]);
             e = std::move(lhs);
         }
-        // `*p(&x)` — the initializer stands under the pointer layers.
-        NodePtr* at = &e;
-        while ((*at)->kind == NodeKind::UnaryOp && (*at)->children.size() == 1) {
-            at = &(*at)->children[0];
+        if (!read_declarator(st, current, std::move(e), deep_copy(*base),
+                             first, rd)) return false;
+        NodePtr decl;
+        if (rd.type->kind == NodeKind::FunctionType) {
+            // `T (f)(U);` declares a function.
+            if (rd.init) return false;
+            decl = node_at(NodeKind::FuncDecl, stmt);
+            decl->children.push_back(std::move(rd.type->children[0]));
+            decl->children.push_back(std::move(rd.name));
+            decl->children.push_back(std::move(rd.type->children[1]));
+        } else {
+            decl = node_at(NodeKind::VarDecl, stmt);
+            decl->children.push_back(std::move(rd.type));
+            decl->children.push_back(std::move(rd.name));
+            if (rd.init) decl->children.push_back(std::move(rd.init));
         }
-        if (is_call_node(at->get())
-            && (!opens || !is_declaring_call(at->get())
-                || is_declaring_call((*at)->children[0].get()))) {
-            if (opens && is_declaring_call((*at)->children[0].get())
-                && (*at)->children[1]->children.empty()) {
-                // `T (*p)(), x;` — a pointer to function. `T (f)();`
-                // declares a function; that is left alone.
-                const Node& inner =
-                    *(*at)->children[0]->children[1]->children[0];
-                if (inner.kind != NodeKind::UnaryOp) return;
-                auto fn = node_at(NodeKind::FunctionType, **at);
-                fn->children.push_back(deep_copy(*base));
-                fn->children.push_back(node_at(NodeKind::ParamList, **at));
-                spelled = std::move(fn);
-            } else {
-                if (rd.init) return;
-                rd.init = read_direct_init(*(*at)->children[1]);
-                if (!rd.init) return;
-            }
-            NodePtr callee = std::move((*at)->children[0]);
-            *at = std::move(callee);
-        }
-        if (opens) {
-            // `T(D)[2]` — drop the type: the group holds the declarator.
-            at = &e;
-            while ((*at)->kind == NodeKind::SubscriptExpr) {
-                at = &(*at)->children[0];
-            }
-            if (!is_declaring_call(at->get())) return;
-            NodePtr inner = std::move((*at)->children[1]->children[0]);
-            *at = std::move(inner);
-        }
-        const Node& from = *stmt;
-        if (!spelled) spelled = deep_copy(*base);
-        if (!read_declarator(std::move(e), std::move(spelled), rd)) return;
-        auto vd = node_at(NodeKind::VarDecl, from);
-        vd->children.push_back(std::move(rd.type));
-        vd->children.push_back(std::move(rd.name));
-        if (rd.init) vd->children.push_back(std::move(rd.init));
-        vd->declaration_continues = k != 0;
-        decls.push_back(std::move(vd));
+        decl->declaration_continues = k != 0;
+        decls.push_back(std::move(decl));
     }
+    return true;
+}
+
+// #2747 / #3132 — [stmt.ambig]/1: a statement that can be a declaration IS
+// one. `S(s);`, `S (*p), t;`, `S (s)(42);` and `S(a)[2] = {…};` declare when
+// `S` names a type, and are expressions when it names a function or an
+// object. The parser has no lookup, so it folds them all as expressions (for
+// a builtin type, which no expression can call, its own rules decide). Here the name is looked up as of the
+// statement; if it finds only types and every part of the expression reads
+// as a declarator, the statement is rewritten into the declarations the
+// parser builds without the parentheses, one per declarator. In a class the
+// answer waits for the end of `build_scopes` (`stands_in_class`). Outside `build_scopes` there is nothing to decide:
+// an instance is a copy of a pattern that was read already, and it is walked
+// before its own later members are registered.
+void reread_call_as_declaration(SymbolTable& st, const Node& parent,
+                                std::size_t idx, Scope* current) {
+    const Node* stmt = parent.children[idx].get();
+    if (!stmt || stmt->kind != NodeKind::ExprStmt || stmt->children.size() != 1) {
+        return;
+    }
+    const Node* first = stmt->children[0].get();
+    while (first && first->kind == NodeKind::CommaExpr
+           && !first->children.empty()) {
+        first = first->children[0].get();
+    }
+    const Node* const named = declaration_type_name(first);
+    if (!named) return;
+    if (!g_call_rereads) return;
+    if (!g_call_rereads->complete && stands_in_class(current)) {
+        g_call_rereads->pending.push_back({&parent, stmt, current});
+        return;
+    }
+    if (!names_a_type_only(st, *named, current)) return;
+
+    // Try on a copy; the rewrite itself then MOVES the operands, so a node
+    // the first walk bound to a scope keeps its identity.
+    std::vector<NodePtr> decls;
+    if (!read_declaration(st, current, deep_copy(*stmt->children[0]), *stmt,
+                          decls)) return;
+    decls.clear();
     Node& mut = const_cast<Node&>(parent);
+    Node& old = *mut.children[idx];
+    if (!read_declaration(st, current, std::move(old.children[0]), old,
+                          decls)) return;
     for (std::size_t k = decls.size(); k-- > 1;) {
         mut.children.insert(mut.children.begin()
                                 + static_cast<std::ptrdiff_t>(idx + 1),
@@ -2271,6 +2474,9 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
 
     Scope* inner = st.make_scope(ScopeKind::Function, parent, &le);
     st.bind_node_scope(&le, inner);
+    if (g_call_rereads && !le.text.empty()) {
+        g_call_rereads->lambda_sites.emplace_back(le.text, parent);
+    }
 
     // Captures — name binds in the inner scope; the init expression
     // (when present) is evaluated in `parent`.
@@ -5505,7 +5711,9 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 // see, so it hoists its own modifiers (#385).
                 register_var_decl(st, inner, visit_target, &node);
             } else {
+                g_open_friend_definitions += inline_friend ? 1 : 0;
                 visit(st, inner, visit_target);
+                g_open_friend_definitions -= inline_friend ? 1 : 0;
             }
             if (inline_friend) {
                 // #1202 — a friend DEFINED inside a class body is a
@@ -6602,12 +6810,11 @@ void build_scopes(SymbolTable& st, const Node& root) {
     st.bind_node_scope(&root, &st.root());
     std::vector<PendingUsing> pending;
     g_pending_using = &pending;
-    std::vector<PendingCallReread> pending_rereads;
-    std::vector<PendingCallReread>* const saved_rereads = g_pending_call_rereads;
-    g_pending_call_rereads = &pending_rereads;
+    CallRereads rereads;
+    CallRereads* const saved_rereads = g_call_rereads;
+    g_call_rereads = &rereads;
     visit_children(st, root, &st.root());
     g_pending_using = nullptr;
-    g_pending_call_rereads = nullptr;
     // #848 — second chance for the using-directives / namespace
     // aliases whose target had not been walked yet. Every declaration
     // in the tree is registered by now, so a directive that was ahead
@@ -6675,20 +6882,31 @@ void build_scopes(SymbolTable& st, const Node& root) {
         synthesize_elaborated_classes(st, *pe.block, idx, pe.decl,
                                       pe.names, pe.current);
     }
-    // #2747 — the `S(s);` statements of the hoisted closure bodies, now
-    // that `S` is registered and the closure reaches its enclosing block.
-    for (const PendingCallReread& pr : pending_rereads) {
+    // #2747 — the `S(s);` statements in member bodies and closures, now that
+    // every member is registered and every closure reaches its enclosing
+    // block. In source order: a name one of them declares is in scope for
+    // the next.
+    rereads.complete = true;
+    std::stable_sort(rereads.pending.begin(), rereads.pending.end(),
+                     [](const CallRereads::Pending& a,
+                        const CallRereads::Pending& b) {
+                         if (a.stmt->tu_index != b.stmt->tu_index) {
+                             return a.stmt->tu_index < b.stmt->tu_index;
+                         }
+                         return a.stmt->tu_order < b.stmt->tu_order;
+                     });
+    for (const CallRereads::Pending& pr : rereads.pending) {
         std::size_t idx = 0;
         while (idx < pr.block->children.size()
                && pr.block->children[idx].get() != pr.stmt) ++idx;
         if (idx == pr.block->children.size()) continue;
         const std::size_t before = pr.block->children.size();
         reread_call_as_declaration(st, *pr.block, idx, pr.current);
-        if (pr.block->children[idx]->kind != NodeKind::VarDecl) continue;
+        if (pr.block->children[idx]->kind == NodeKind::ExprStmt) continue;
         const std::size_t end = idx + 1 + (pr.block->children.size() - before);
         for (; idx < end; ++idx) visit(st, *pr.block->children[idx], pr.current);
     }
-    g_pending_call_rereads = saved_rereads;
+    g_call_rereads = saved_rereads;
     // C-1a (#1067) / C-1b (#992) — an alias, nested type or member
     // declared inside a template's scope chain whose meaning depends on
     // a template parameter is itself dependent. Runs last: the fixpoint
