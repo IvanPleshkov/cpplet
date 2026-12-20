@@ -1,0 +1,33 @@
+// #3207 (1) — a function-try-block on a destructor: the members and bases are
+// destroyed before a handler is entered, an exception out of their destructors
+// is caught by it, and control reaching its end rethrows ([except.handle]/13);
+// a `return;` in it does not.
+int n = 0, lg[32], k = 0;
+struct D { int id; ~D() { lg[k++] = id; } };
+struct TD { int id; ~TD() noexcept(false) { lg[k++] = id; if (id > 90) throw id; } };
+struct B { D d{1}; };
+struct A1 : B { D m{2}; ~A1() noexcept(false) try { D l{3}; lg[k++] = 4; throw 5; } catch (int e) { lg[k++] = e; } };
+struct A2 : B { D m{2}; ~A2() noexcept(false) try { D l{3}; lg[k++] = 4; throw 5; } catch (int e) { lg[k++] = e; return; } };
+struct A3 : B { TD m{95}; D z{6}; ~A3() noexcept(false) try { lg[k++] = 4; return; } catch (int e) { lg[k++] = e + 100; } };
+struct A4 : B { D m{2}; ~A4() try { lg[k++] = 4; } catch (...) { lg[k++] = 99; } };
+struct A5 : B { D m{2}; ~A5() noexcept(false) try { throw 5; } catch (int e) { throw 6; } };
+struct A6 : B { D m{2}; ~A6() noexcept(false) try { throw 5; } catch (char) { lg[k++] = 1; } catch (int) { lg[k++] = 77; } catch (...) { lg[k++] = 3; } };
+struct V { D d{8}; }; struct A7 : virtual V { D m{2}; ~A7() noexcept(false); };
+A7::~A7() noexcept(false) try { throw 5; } catch (int e) { lg[k++] = e; }
+struct DA6 : A6 { D q{9}; ~DA6() noexcept(false) {} };
+template<class T> struct A8 { T m; ~A8() noexcept(false) try { throw 5; } catch (int e) { lg[k++] = e; } };
+int chk(int m, const int* e) { if (k != m) return 1; for (int i = 0; i < m; i++) if (lg[i] != e[i]) return 2; k = 0; return 0; }
+template<class T> int run() { int r = 0; try { T t; } catch (int e) { r = e; } return r; }
+int main() {
+  if (run<A1>() != 5) return 50; { int e[] = {4,3,2,1,5}; if (chk(5,e)) return 51; }
+  if (run<A2>() != 0) return 52; { int e[] = {4,3,2,1,5}; if (chk(5,e)) return 53; }
+  if (run<A3>() != 95) return 54; { int e[] = {4,6,95,1,195}; if (chk(5,e)) return 55; }
+  if (run<A4>() != 0) return 56; { int e[] = {4,2,1}; if (chk(3,e)) return 57; }
+  if (run<A5>() != 6) return 58; { int e[] = {2,1}; if (chk(2,e)) return 59; }
+  if (run<A6>() != 5) return 60; { int e[] = {2,1,77}; if (chk(3,e)) return 61; }
+  if (run<A7>() != 5) return 62; if (k != 3) return 63; k = 0;
+  if (run<DA6>() != 5) return 64; { int e[] = {9,2,1,77}; if (chk(4,e)) return 65; }
+  { int r = 0; try { A8<D> a{{7}}; } catch (int e) { r = e; } if (r != 5) return 66; int e[] = {7,5}; if (chk(2,e)) return 67; }
+  { int r = 0; A6* p = new A6; try { delete p; } catch (int e) { r = e; } if (r != 5) return 68; int e[] = {2,1,77}; if (chk(3,e)) return 69; }
+  return 42;
+}

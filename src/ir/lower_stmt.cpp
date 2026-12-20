@@ -3658,6 +3658,17 @@ void Lowerer::emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue,
     }
 }
 
+IrNodePtr Lowerer::guard_with_unwind_cleanup(IrNodePtr guarded, IrNodePtr cleanup,
+                                             const Node& src) {
+    auto landing = make_node(IrKind::Catch, src);
+    landing->int_value = kUnwindCleanupCatch;
+    landing->children.push_back(std::move(cleanup));
+    auto out = make_node(IrKind::Try, src);
+    out->children.push_back(std::move(guarded));
+    out->children.push_back(std::move(landing));
+    return out;
+}
+
 // Build the complete destruction sequence for a class-typed
 // local. The local is the most-derived object of its scope, so
 // after `Call(~T)` we emit one `Call(~V)` per virtual base

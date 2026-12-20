@@ -1691,7 +1691,7 @@ private:
     void append_member_destruction_to_dtors();
 
     // [except.ctor]/3 (#764) — rebuild every constructor body as the
-    // nested try/rethrow cleanup ladder that destroys the bases and
+    // nested unwind-cleanup ladder that destroys the bases and
     // members already constructed when a later step throws. Reads the
     // `IrNodePayload::ctor_inits_slot` stamps the two prologue
     // builders leave. Must run AFTER `append_member_destruction_to_
@@ -1699,7 +1699,7 @@ private:
     // and after body lowering (the ladder rewrites the finished body).
     void wrap_ctors_for_subobject_unwind();
     // #2483 — [except.ctor]/4: a delegating constructor's body runs
-    // under a handler that invokes the destructor (lower_collect.cpp).
+    // under an unwind cleanup that invokes the destructor (lower_collect.cpp).
     bool wrap_delegating_ctor_for_unwind(Function& fn, Class& cls,
                                          Variable& this_var);
     // #2483 — the ladder of the Phase-1 virtual-base block itself: a
@@ -2124,6 +2124,10 @@ private:
     // populates one for every class, so a null here points at a
     // synthesis miss.
     IrNodePtr emit_local_dtor_call(Variable* local, const Node& src);
+    // `guarded`, with `cleanup` run when an exception leaves it: a Try
+    // whose one Catch is a landing-pad cleanup (ir.h, #3207).
+    IrNodePtr guard_with_unwind_cleanup(IrNodePtr guarded, IrNodePtr cleanup,
+                                        const Node& src);
 
     // #652 — lower the controlling expression of an `if` / `while` /
     // `for` / `do` as its own full-expression: class temporaries born
@@ -3512,7 +3516,7 @@ private:
     // `block` (statements `[first, end)` initialise `v` member by
     // member): rewrite them into a cleanup ladder — after the last
     // statement of each direct element whose destruction runs code, a
-    // `Try` whose wildcard handler destroys that element and rethrows,
+    // `Try` whose landing-pad cleanup destroys that element,
     // recursively for a nested aggregate / array element — and append a
     // statement marking `v` constructed (#696), so its scope-exit
     // destructor runs only once every element was built. Returns false

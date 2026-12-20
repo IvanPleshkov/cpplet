@@ -173,22 +173,20 @@
                   (VarRef aa))))
             (Try
               (Block)
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~Alo<int>
                       (UnaryOp AddrOf
                         (FieldAccess Set<int, Cmp<int>, Alo<int>>.a
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~Cmp<int>
                   (UnaryOp AddrOf
                     (FieldAccess Set<int, Cmp<int>, Alo<int>>.c
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Entry main))

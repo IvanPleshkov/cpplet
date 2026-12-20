@@ -105,24 +105,22 @@
                       (VarRef this))))))
             (Try
               (Block)
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~M
                       (UnaryOp AddrOf
                         (FieldAccess R.b
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~M
                   (UnaryOp AddrOf
                     (FieldAccess R.a
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function R::~R
     (Returns (Void))
     (Param this (Pointer (Struct R)))

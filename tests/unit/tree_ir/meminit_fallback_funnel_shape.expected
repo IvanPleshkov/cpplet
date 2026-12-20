@@ -35,15 +35,14 @@
                     (VarRef this)))
                 (LValueToRValue
                   (VarRef k)))))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~F
                   (UnaryOp AddrOf
                     (FieldAccess H.f
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function H::H
     (Returns (Void))
     (Param this (Pointer (Struct H)))
@@ -69,15 +68,14 @@
                 (LValueToRValue
                   (FieldAccess H.n
                     (VarRef o))))))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~F
                   (UnaryOp AddrOf
                     (FieldAccess H.f
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function main
     (Returns (Int int))
     (Local a (Struct H))

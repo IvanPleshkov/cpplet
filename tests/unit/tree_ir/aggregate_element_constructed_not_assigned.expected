@@ -116,15 +116,14 @@
                 (VarRef __other)))))
         (Try
           (Block)
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~T
                   (UnaryOp AddrOf
                     (FieldAccess Box.t
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Box::operator= deleted
     (Returns (Reference (Struct Box)))
     (Param this (Pointer (Struct Box)))

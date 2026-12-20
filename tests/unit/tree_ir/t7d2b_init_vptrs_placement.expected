@@ -54,15 +54,14 @@
             (IntConst 1)))
         (Try
           (Block)
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~M
                   (UnaryOp AddrOf
                     (FieldAccess R.m
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function R::f virtual
     (Returns (Int int))
     (Param this (Pointer (Struct R)))
@@ -108,24 +107,22 @@
                 (IntConst 2)))
             (Try
               (Block)
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~M
                       (UnaryOp AddrOf
                         (FieldAccess B.n
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~R
                   (UnaryOp AddrOf
                     (FieldAccess B.R
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function B::f virtual
     (Returns (Int int))
     (Param this (Pointer (Struct B)))
@@ -177,15 +174,14 @@
               (Block
                 (InitVPtrs D
                   (VarRef this)))
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~B
                       (UnaryOp AddrOf
                         (FieldAccess D.B
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
+                            (VarRef this))))))))))
           (Catch
             (Block
               (Throw)))))))
@@ -206,15 +202,14 @@
           (Block
             (InitVPtrs Del
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~R
                   (UnaryOp AddrOf
                     (FieldAccess Del.R
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Del::Del
     (Returns (Void))
     (Param this (Pointer (Struct Del)))
@@ -332,15 +327,14 @@
                 (LValueToRValue
                   (FieldAccess R.m
                     (VarRef __other))))))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~M
                   (UnaryOp AddrOf
                     (FieldAccess R.m
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function R::operator=
     (Returns (Reference (Struct R)))
     (Param this (Pointer (Struct R)))
@@ -385,7 +379,7 @@
                 (LValueToRValue
                   (FieldAccess B.n
                     (VarRef __other))))))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~M
@@ -398,8 +392,7 @@
                   (UnaryOp AddrOf
                     (FieldAccess B.R
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function B::operator=
     (Returns (Reference (Struct B)))
     (Param this (Pointer (Struct B)))
@@ -445,15 +438,14 @@
           (Block
             (InitVPtrs D
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~B
                   (UnaryOp AddrOf
                     (FieldAccess D.B
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function D::D
     (Returns (Void))
     (Param this (Pointer (Struct D)))
@@ -473,15 +465,14 @@
           (Block
             (InitVPtrs D
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~B
                   (UnaryOp AddrOf
                     (FieldAccess D.B
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function D::operator=
     (Returns (Reference (Struct D)))
     (Param this (Pointer (Struct D)))
@@ -537,15 +528,14 @@
           (Block
             (InitVPtrs Del
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~R
                   (UnaryOp AddrOf
                     (FieldAccess Del.R
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Del::Del
     (Returns (Void))
     (Param this (Pointer (Struct Del)))
@@ -565,15 +555,14 @@
           (Block
             (InitVPtrs Del
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~R
                   (UnaryOp AddrOf
                     (FieldAccess Del.R
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Del::operator=
     (Returns (Reference (Struct Del)))
     (Param this (Pointer (Struct Del)))
@@ -626,15 +615,14 @@
           (Block
             (InitVPtrs Inh
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~B
                   (UnaryOp AddrOf
                     (FieldAccess Inh.B
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Inh::Inh
     (Returns (Void))
     (Param this (Pointer (Struct Inh)))
@@ -654,15 +642,14 @@
           (Block
             (InitVPtrs Inh
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~B
                   (UnaryOp AddrOf
                     (FieldAccess Inh.B
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Inh::Inh
     (Returns (Void))
     (Param this (Pointer (Struct Inh)))
@@ -682,15 +669,14 @@
           (Block
             (InitVPtrs Inh
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~B
                   (UnaryOp AddrOf
                     (FieldAccess Inh.B
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Inh::operator=
     (Returns (Reference (Struct Inh)))
     (Param this (Pointer (Struct Inh)))

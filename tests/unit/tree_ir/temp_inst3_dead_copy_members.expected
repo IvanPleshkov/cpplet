@@ -138,15 +138,14 @@
               (VarRef t))))
         (Try
           (Block)
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~M
                   (UnaryOp AddrOf
                     (FieldAccess Box<M>.v
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Box<M>::get
     (Returns (Reference (Struct M)))
     (Param this (Pointer (Struct Box<M>)))

@@ -49,15 +49,14 @@
                   (UnaryOp Deref
                     (VarRef this)))
                 (IntConst 2))))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~Del
                   (UnaryOp AddrOf
                     (FieldAccess Mv.d
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Dflt::Dflt
     (Returns (Void))
     (Param this (Pointer (Struct Dflt)))

@@ -1,0 +1,5 @@
+// #3207 (2) — [except.terminate]/(1.4): `~Bomb` exits by an exception while
+// the exception of `H()` unwinds.
+struct Bomb { ~Bomb() noexcept(false) { throw 2; } };
+struct H { Bomb b; int x; H() : b(), x(0) { throw 1; } };
+int main() { try { H h; } catch (...) { return 50; } return 51; }

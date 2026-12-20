@@ -6390,8 +6390,8 @@ void Lowerer::synthesize_implicit_constructors() {
                     // the unrolled form's ladder (`collect_member_element_
                     // inits`) cannot see into a loop. `__arr_n` counts the
                     // elements built, in the same row-major order; the
-                    // loop's handler destroys `[0, __arr_n)` last first and
-                    // rethrows.
+                    // loop's unwind cleanup destroys `[0, __arr_n)` last
+                    // first.
                     Function* edtor =
                         class_needs_destruction(elem->class_def)
                             ? find_dtor(elem->class_def) : nullptr;
@@ -6536,14 +6536,8 @@ void Lowerer::synthesize_implicit_constructors() {
                             wloop->children.push_back(std::move(wbody));
                             auto hbody = make_node(IrKind::Block, *anchor);
                             hbody->children.push_back(std::move(wloop));
-                            hbody->children.push_back(
-                                make_node(IrKind::Throw, *anchor));
-                            auto handler = make_node(IrKind::Catch, *anchor);
-                            handler->children.push_back(std::move(hbody));
-                            auto guarded = make_node(IrKind::Try, *anchor);
-                            guarded->children.push_back(std::move(inner));
-                            guarded->children.push_back(std::move(handler));
-                            inner = std::move(guarded);
+                            inner = guard_with_unwind_cleanup(
+                                std::move(inner), std::move(hbody), *anchor);
                         }
                         auto seq = make_node(IrKind::Block, *anchor);
                         seq->children.push_back(std::move(init_n));
@@ -8545,6 +8539,25 @@ void Lowerer::append_member_destruction_to_dtors() {
                                  ? nullptr
                                  : fn->params.front().get();
         if (!this_var) continue;
+        // #3207 — a FUNCTION-TRY-BLOCK body (`~X() try { … } catch (…) { … }`)
+        // is a bare Try. The members and bases are destroyed inside the
+        // guarded region, before a handler is entered ([except.ctor]/3,
+        // [except.handle]/11), so the tail built below becomes a cleanup of
+        // the try block; and control reaching the end of a handler rethrows
+        // ([except.handle]/13) — a `return;` in it does not.
+        IrNodePtr function_try;
+        if (fn->body->kind == IrKind::Try) {
+            const Node* src = cls->ast_back ? cls->ast_back : this_var->ast_back;
+            if (!src || fn->body->children.empty() || !fn->body->children[0]) continue;
+            function_try = std::move(fn->body);
+            for (std::size_t k = 1; k < function_try->children.size(); ++k) {
+                IrNode* h = function_try->children[k].get();
+                if (h && h->kind == IrKind::Catch && !h->children.empty()
+                    && h->children[0] && h->children[0]->kind == IrKind::Block)
+                    h->children[0]->children.push_back(make_node(IrKind::Throw, *src));
+            }
+            fn->body = std::move(function_try->children[0]);
+        }
         // The body's own TOP-LEVEL automatic objects are its Block's
         // `cleanup`, which runs when that Block exits — AFTER trailing
         // statements, so a trailing tail destroyed the members FIRST
@@ -8559,7 +8572,7 @@ void Lowerer::append_member_destruction_to_dtors() {
         // interpreter runs a Block's pending cleanup on that exception,
         // [except.ctor]/2). A non-throwing destructor's exception ends
         // in std::terminate whatever its tail.
-        const bool early_exit = ir_subtree_has_return(fn->body.get())
+        const bool early_exit = function_try || ir_subtree_has_return(fn->body.get())
                                 || !fn->body->cleanup.empty()
                                 || !fn->is_noexcept;
         const std::size_t tail_begin = fn->body->children.size();
@@ -8674,6 +8687,13 @@ void Lowerer::append_member_destruction_to_dtors() {
             outer->children.push_back(std::move(fn->body));
             fn->body = std::move(outer);
         }
+        if (function_try) {
+            auto wrap = make_node(IrKind::Block,
+                                  cls->ast_back ? *cls->ast_back : *this_var->ast_back);
+            function_try->children[0] = std::move(fn->body);
+            wrap->children.push_back(std::move(function_try));
+            fn->body = std::move(wrap);
+        }
     }
 }
 
@@ -8713,9 +8733,9 @@ bool subtree_declares(const IrNode& n, const Variable* v) {
 // leaks.
 //
 // The shape emitted is the cleanup LADDER a real ABI unwinder builds,
-// expressed purely in existing IR — `Try` / wildcard `Catch` / operand-
-// less `Throw` (a rethrow) — so the interpreter needs no new machinery
-// and, more importantly, no runtime progress bookkeeping: WHICH
+// expressed as nested `Try`s whose `Catch` is a landing-pad cleanup
+// (`guard_with_unwind_cleanup`; #3207: the exception is not caught by it,
+// and one leaving it terminates). No runtime progress bookkeeping: WHICH
 // subobjects are live is encoded in WHERE the throw came from.
 //
 //     Block {                      // outermost
@@ -8817,8 +8837,8 @@ void Lowerer::insert_vptr_stores() {
 // function-body of a delegating constructor for an object exits via an
 // exception, the object's destructor is invoked." Once the target
 // constructor returned, the object IS constructed, so the rest of the
-// body runs under a handler that calls `~X` on it — its body, then its
-// members and bases — and rethrows; the per-subobject rungs the general
+// body runs under an unwind cleanup that calls `~X` on it — its body, then
+// its members and bases; the per-subobject rungs the general
 // ladder would give the delegation boundary destroyed the subobjects
 // but never ran `~X`'s own body. Entered as a base subobject (the
 // runtime `__most_derived` is false) the destructor is the base-object
@@ -8884,10 +8904,6 @@ bool Lowerer::wrap_delegating_ctor_for_unwind(Function& fn, Class& cls,
     } else {
         handler_body->children.push_back(dtor_call(false));
     }
-    // Operand-less Throw = rethrow.
-    handler_body->children.push_back(make_node(IrKind::Throw, *src));
-    auto handler = make_node(IrKind::Catch, *src);
-    handler->children.push_back(std::move(handler_body));
 
     // Statements through the delegation stay outside; the body's rest —
     // and the scope-exit destruction of what it declares, so a body
@@ -8910,10 +8926,8 @@ bool Lowerer::wrap_delegating_ctor_for_unwind(Function& fn, Class& cls,
     }
     for (std::size_t j = 0; j <= deleg; ++j)
         if (stmts[j]) target->children.push_back(std::move(stmts[j]));
-    auto guarded = make_node(IrKind::Try, *src);
-    guarded->children.push_back(std::move(inner));
-    guarded->children.push_back(std::move(handler));
-    target->children.push_back(std::move(guarded));
+    target->children.push_back(
+        guard_with_unwind_cleanup(std::move(inner), std::move(handler_body), *src));
     return true;
 }
 
@@ -8925,7 +8939,7 @@ bool Lowerer::wrap_delegating_ctor_for_unwind(Function& fn, Class& cls,
 // that block carries its slot (`build_ctor_mem_init_prologue`); here the
 // block's own statements get a ladder of their own: after the virtual
 // base `V` whose destruction runs code, the rest of the block runs under
-// a handler that destroys `V` and rethrows. Inside the block this
+// an unwind cleanup that destroys `V`. Inside the block this
 // constructor is the most-derived one, so no runtime guard is needed.
 // Once the block completes, the ladder's shared boundary takes over.
 void Lowerer::ladder_vbase_block(Function& fn, Class& cls, Variable& this_var,
@@ -8979,13 +8993,8 @@ void Lowerer::ladder_vbase_block(Function& fn, Class& cls, Variable& this_var,
                 stamp_complete_vbase_slots(*d, &cls);
                 auto handler_body = make_node(IrKind::Block, *src);
                 handler_body->children.push_back(std::move(d));
-                handler_body->children.push_back(make_node(IrKind::Throw, *src));
-                auto handler = make_node(IrKind::Catch, *src);
-                handler->children.push_back(std::move(handler_body));
-                auto guarded = make_node(IrKind::Try, *src);
-                guarded->children.push_back(std::move(inner));
-                guarded->children.push_back(std::move(handler));
-                outer->children.push_back(std::move(guarded));
+                outer->children.push_back(guard_with_unwind_cleanup(
+                    std::move(inner), std::move(handler_body), *src));
             } else {
                 for (auto& c : inner->children) outer->children.push_back(std::move(c));
             }
@@ -9272,16 +9281,10 @@ void Lowerer::wrap_ctors_for_subobject_unwind() {
                 }
                 handler_body->children.push_back(std::move(d));
             }
-            // Operand-less Throw = rethrow: the next handler out sees
-            // the same exception and adds its own subobjects.
-            handler_body->children.push_back(make_node(IrKind::Throw, *src));
-            // `type` / `class_ref` / `var_ref` all null is the
-            // wildcard `catch (...)`.
-            auto handler = make_node(IrKind::Catch, *src);
-            handler->children.push_back(std::move(handler_body));
-            auto guarded = make_node(IrKind::Try, *src);
-            guarded->children.push_back(std::move(inner));
-            guarded->children.push_back(std::move(handler));
+            // The exception goes on: the next cleanup out adds its own
+            // subobjects.
+            auto guarded = guard_with_unwind_cleanup(std::move(inner),
+                                                     std::move(handler_body), *src);
 
             auto outer = make_node(IrKind::Block, *src);
             const std::size_t from = (i == 0) ? 0 : levels[i - 1].first;

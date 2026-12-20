@@ -44,15 +44,14 @@
                     (VarRef this)))
                 (LValueToRValue
                   (VarRef v)))))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~view_iface<used<int>::value_type>
                   (UnaryOp AddrOf
                     (FieldAccess used<int>::value_type.view_iface<used<int>::value_type>
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function used<int>::value_type::value
     (Returns (Int int))
     (Param this (Pointer (Struct used<int>::value_type)))

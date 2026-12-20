@@ -1524,20 +1524,15 @@ IrNodePtr Lowerer::lower_init_store(const Node& n) {
         // already constructed are destroyed, in reverse order, before the
         // exception leaves the declaration. `x` has no scope-exit
         // destructor (the member owns it), so the declaration is guarded:
-        // `try { <decl> } catch (...) { <x's element dtors>; throw; }` —
+        // a landing-pad cleanup (ir.h, `Catch`) running <x's element dtors> —
         // the element dtors carry the declaration's construction progress
         // (#696), so only the built elements run theirs.
         if (class_elements) {
             if (IrNodePtr dtors = emit_local_dtor_call(x, init_n)) {
                 auto handler_body = make_node(IrKind::Block, init_n);
                 handler_body->children.push_back(std::move(dtors));
-                handler_body->children.push_back(make_node(IrKind::Throw, init_n));
-                auto handler = make_node(IrKind::Catch, init_n);
-                handler->children.push_back(std::move(handler_body));
-                auto guarded = make_node(IrKind::Try, init_n);
-                guarded->children.push_back(std::move(decl));
-                guarded->children.push_back(std::move(handler));
-                decl = std::move(guarded);
+                decl = guard_with_unwind_cleanup(std::move(decl), std::move(handler_body),
+                                                 init_n);
             }
         }
         auto eb = make_node(IrKind::ExprBlock, n);

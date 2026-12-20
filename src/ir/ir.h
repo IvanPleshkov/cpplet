@@ -891,6 +891,9 @@ const char* scalar_kind_spelling(TypePtr t);
 // IR nodes — tree of expressions / statements inside a Function body
 // =============================================================================
 
+// `IrKind::Catch`'s `int_value` marking a landing-pad cleanup (see there).
+inline constexpr long long kUnwindCleanupCatch = 1;
+
 enum class IrKind {
     // ----- Expression nodes -----
     IntConst,        // payload: int_value
@@ -1159,6 +1162,15 @@ enum class IrKind {
                      //     [except.handle]/3.3 admits a pointer
                      //     conversion only for `cv T` / `const T&`, so
                      //     it matches its exact pointer type only.
+                     //   - `int_value` == kUnwindCleanupCatch — not a
+                     //     handler of the program but a landing-pad
+                     //     cleanup the lowering built (#3207): the body
+                     //     destroys the subobjects built so far while
+                     //     the exception unwinds ([except.ctor]/3). No
+                     //     exception is caught or currently handled; it
+                     //     goes on when the body ends, and one leaving
+                     //     the body calls std::terminate
+                     //     ([except.terminate]/(1.4)).
     ExprStmt,        // children: [expr]
     VarDecl,         // children: [(init?)], payload: var_ref
     // C++26 / P2900 — contract check. Children = [cond]. Payload:

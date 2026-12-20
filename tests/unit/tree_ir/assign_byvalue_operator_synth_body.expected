@@ -184,24 +184,22 @@
                       (VarRef this))))))
             (Try
               (Block)
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~B
                       (UnaryOp AddrOf
                         (FieldAccess D.b
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~Base
                   (UnaryOp AddrOf
                     (FieldAccess D.Base
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function D::D
     (Returns (Void))
     (Param this (Pointer (Struct D)))
@@ -236,24 +234,22 @@
                     (VarRef __other)))))
             (Try
               (Block)
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~B
                       (UnaryOp AddrOf
                         (FieldAccess D.b
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~Base
                   (UnaryOp AddrOf
                     (FieldAccess D.Base
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function D::D
     (Returns (Void))
     (Param this (Pointer (Struct D)))
@@ -288,24 +284,22 @@
                     (VarRef __other)))))
             (Try
               (Block)
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~B
                       (UnaryOp AddrOf
                         (FieldAccess D.b
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~Base
                   (UnaryOp AddrOf
                     (FieldAccess D.Base
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function D::operator=
     (Returns (Reference (Struct D)))
     (Param this (Pointer (Struct D)))

@@ -9353,6 +9353,14 @@ private:
                 for (std::size_t i = 1; i < tn.children.size(); ++i) {
                     const IrNode* cc = tn.children[i].get();
                     if (!cc || cc->kind != IrKind::Catch) continue;
+                    // #3207 — the destruction of already-built subobjects
+                    // (ir.h): no handler is entered, the exception stays in
+                    // flight under it, as for a scope's cleanup.
+                    if (cc->int_value == kUnwindCleanupCatch) {
+                        if (!cc->children.empty() && cc->children[0])
+                            run_cleanup_under_throw(cc->children[0].get());
+                        break;
+                    }
                     if (!catch_matches(uw_.thrown_type, *cc)) continue;
                     const bool by_ref = (cc->var_ref && cc->var_ref->type
                         && cc->var_ref->type->kind == TypeKind::Reference);

@@ -195,15 +195,14 @@
             (IntConst 7)))
         (Try
           (Block)
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~U
                   (UnaryOp AddrOf
                     (FieldAccess HasMemInit.m_
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function main
     (Returns (Int int))
     (Local a (Struct HasBrace))

@@ -8510,17 +8510,11 @@ bool Lowerer::ladder_aggregate_init(IrNode& block, std::size_t first,
                 body->children = std::move(tail);
                 auto handler_body = make_node(IrKind::Block, src);
                 handler_body->children.push_back(std::move(d));
-                // Operand-less Throw = rethrow: the next handler out sees
-                // the same exception and destroys the elements before.
-                handler_body->children.push_back(make_node(IrKind::Throw, src));
-                // A null type / class_ref / var_ref is `catch (...)`.
-                auto handler = make_node(IrKind::Catch, src);
-                handler->children.push_back(std::move(handler_body));
-                auto guarded = make_node(IrKind::Try, src);
-                guarded->children.push_back(std::move(body));
-                guarded->children.push_back(std::move(handler));
+                // The exception goes on: the next cleanup out destroys the
+                // elements before.
                 tail.clear();
-                tail.push_back(std::move(guarded));
+                tail.push_back(guard_with_unwind_cleanup(
+                    std::move(body), std::move(handler_body), src));
             }
             for (auto& t : tail) mine.push_back(std::move(t));
             tail = std::move(mine);

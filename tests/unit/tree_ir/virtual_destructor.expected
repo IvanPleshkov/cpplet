@@ -73,15 +73,14 @@
           (Block
             (InitVPtrs B
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~A
                   (UnaryOp AddrOf
                     (FieldAccess B.A
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function B::B
     (Returns (Void))
     (Param this (Pointer (Struct B)))
@@ -101,15 +100,14 @@
           (Block
             (InitVPtrs B
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~A
                   (UnaryOp AddrOf
                     (FieldAccess B.A
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function B::operator=
     (Returns (Reference (Struct B)))
     (Param this (Pointer (Struct B)))

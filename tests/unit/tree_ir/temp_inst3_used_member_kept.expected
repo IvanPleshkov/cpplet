@@ -140,15 +140,14 @@
                   (VarRef this))))))
         (Try
           (Block)
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~M
                   (UnaryOp AddrOf
                     (FieldAccess Holder<M>.v
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function Holder<M>::operator= deleted
     (Returns (Reference (Struct Holder<M>)))
     (Param this (Pointer (Struct Holder<M>)))

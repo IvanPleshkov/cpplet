@@ -240,6 +240,9 @@ void dump_node(std::ostream& out, const IrNode& n, int indent,
         case IrKind::MemberOffsetConst:
             out << ' ' << n.int_value;
             break;
+        case IrKind::Catch:
+            if (n.int_value == kUnwindCleanupCatch) out << " cleanup";
+            break;
         case IrKind::FloatConst:
             out << ' ' << n.float_value;
             break;

@@ -194,15 +194,14 @@
                 (VarRef __other)))))
         (Try
           (Block)
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~Copyable
                   (UnaryOp AddrOf
                     (FieldAccess __lambda_0.d
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function __lambda_0::__lambda_0
     (Returns (Void))
     (Param this (Pointer (Struct __lambda_0)))
@@ -226,15 +225,14 @@
                 (VarRef __other)))))
         (Try
           (Block)
-          (Catch
+          (Catch cleanup
             (Block
               (ExprStmt
                 (Call ~Copyable
                   (UnaryOp AddrOf
                     (FieldAccess __lambda_0.d
                       (UnaryOp Deref
-                        (VarRef this))))))
-              (Throw)))))))
+                        (VarRef this))))))))))))
   (Function __lambda_0::operator= deleted
     (Returns (Reference (Struct __lambda_0)))
     (Param this (Pointer (Struct __lambda_0)))

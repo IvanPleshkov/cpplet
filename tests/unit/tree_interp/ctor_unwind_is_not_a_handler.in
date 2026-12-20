@@ -1,0 +1,26 @@
+// #3207 (2) — the subobjects a throwing constructor already built are destroyed
+// while its exception unwinds: it is not caught meanwhile
+// (`uncaught_exceptions()` counts it, `current_exception()` is the enclosing
+// handler's or null), each is destroyed once, and it goes on afterwards.
+#include <exception>
+int lg[32], k = 0;
+struct D { int id; D(int i):id(i){} ~D() { lg[k++] = id * 10 + std::uncaught_exceptions() + (std::current_exception() ? 5 : 0); } };
+struct X { X(int v) { if (v) throw v; } };
+struct H { D a; D b; X x; H() : a(1), b(2), x(3) {} };
+struct V1 { D d{1}; }; struct V2 { V2() { throw 4; } };
+struct W : virtual V1, virtual V2 { W() {} };
+struct Del { D d; Del(int) : d(3) {} Del() : Del(1) { throw 6; } ~Del() { lg[k++] = 70 + std::uncaught_exceptions(); } };
+struct E { D d; E(int i) : d(i) { if (i == 3) throw 8; } };
+struct Agg { D p; E q; };
+int chk(int m, const int* e) { if (k != m) return 1; for (int i = 0; i < m; i++) if (lg[i] != e[i]) return 2; k = 0; return 0; }
+int main() {
+  try { H h; return 50; } catch (int) {} { int e[] = {21,11}; if (chk(2,e)) return 51; }
+  try { W w; return 52; } catch (int) {} { int e[] = {11}; if (chk(1,e)) return 53; }
+  try { Del w; return 54; } catch (int) {} { int e[] = {71,31}; if (chk(2,e)) return 55; }
+  try { E a[4] = {1,2,3,4}; return 56; } catch (int) {} { int e[] = {31,21,11}; if (chk(3,e)) return 57; }
+  try { Agg a{D(5), E(3)}; return 58; } catch (int) {} { int e[] = {31,51}; if (chk(2,e)) return 59; }
+  try { try { throw 1; } catch (int) { H h; } return 60; } catch (int) {} { int e[] = {26,16}; if (chk(2,e)) return 61; }
+  try { new H; return 62; } catch (int) {} { int e[] = {21,11}; if (chk(2,e)) return 63; }
+  if (std::uncaught_exceptions() != 0) return 64;
+  return 42;
+}

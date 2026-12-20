@@ -1,0 +1,36 @@
+// #3212's neighbour — the elements a coroutine's array local already built are
+// destroyed while the exception of a later element's constructor unwinds: it
+// is not caught meanwhile.
+#include <coroutine>
+#include <exception>
+struct Gen {
+    struct promise_type {
+        Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        std::suspend_always yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() { throw; }
+    };
+    std::coroutine_handle<promise_type> h;
+    ~Gen() { if (h) h.destroy(); }
+};
+int lg[8], k = 0;
+struct C {
+    int id;
+    C(int i) : id(i) { if (i == 99) throw i; }
+    ~C() { lg[k++] = id * 100 + std::uncaught_exceptions() * 10 + (std::current_exception() ? 1 : 0); }
+};
+Gen g() { co_yield 0; C a[3] = {C(1), C(2), C(99)}; co_yield a[0].id; }
+int main() {
+    int r = 0;
+    {
+        Gen x = g();
+        x.h.resume();
+        try { x.h.resume(); } catch (int e) { r = e; }
+    }
+    if (r != 99) return 50;
+    if (k != 2) return 51;
+    if (lg[0] != 210 || lg[1] != 110) return 52;
+    return 42;
+}

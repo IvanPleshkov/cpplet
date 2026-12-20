@@ -67,16 +67,15 @@
               (Block
                 (InitVPtrs D
                   (VarRef this)))
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~A
                       (UnaryOp AddrOf
                         (FieldAccess D.A
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -86,8 +85,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess D.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function D::D
     (Returns (Void))
     (Param this (Pointer (Struct D)))
@@ -125,16 +123,15 @@
               (Block
                 (InitVPtrs G
                   (VarRef this)))
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~A
                       (UnaryOp AddrOf
                         (FieldAccess G.A
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -144,8 +141,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess G.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function G::G
     (Returns (Void))
     (Param this (Pointer (Struct G)))
@@ -270,7 +266,7 @@
           (Block
             (InitVPtrs A
               (VarRef this)))
-          (Catch
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -280,8 +276,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess A.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function A::A
     (Returns (Void))
     (Param this (Pointer (Struct A)))
@@ -313,7 +308,7 @@
                 (LValueToRValue
                   (FieldAccess A.a
                     (VarRef __other))))))
-          (Catch
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -323,8 +318,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess A.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function A::A
     (Returns (Void))
     (Param this (Pointer (Struct A)))
@@ -356,7 +350,7 @@
                 (LValueToRValue
                   (FieldAccess A.a
                     (VarRef __other))))))
-          (Catch
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -366,8 +360,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess A.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function A::operator=
     (Returns (Reference (Struct A)))
     (Param this (Pointer (Struct A)))
@@ -454,16 +447,15 @@
               (Block
                 (InitVPtrs D
                   (VarRef this)))
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~A
                       (UnaryOp AddrOf
                         (FieldAccess D.A
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -473,8 +465,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess D.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function D::D
     (Returns (Void))
     (Param this (Pointer (Struct D)))
@@ -509,16 +500,15 @@
               (Block
                 (InitVPtrs D
                   (VarRef this)))
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~A
                       (UnaryOp AddrOf
                         (FieldAccess D.A
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -528,8 +518,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess D.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function D::operator=
     (Returns (Reference (Struct D)))
     (Param this (Pointer (Struct D)))
@@ -618,16 +607,15 @@
               (Block
                 (InitVPtrs G
                   (VarRef this)))
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~A
                       (UnaryOp AddrOf
                         (FieldAccess G.A
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -637,8 +625,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess G.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function G::G
     (Returns (Void))
     (Param this (Pointer (Struct G)))
@@ -673,16 +660,15 @@
               (Block
                 (InitVPtrs G
                   (VarRef this)))
-              (Catch
+              (Catch cleanup
                 (Block
                   (ExprStmt
                     (Call ~A
                       (UnaryOp AddrOf
                         (FieldAccess G.A
                           (UnaryOp Deref
-                            (VarRef this))))))
-                  (Throw)))))
-          (Catch
+                            (VarRef this))))))))))
+          (Catch cleanup
             (Block
               (If
                 (VarRef __most_derived)
@@ -692,8 +678,7 @@
                       (UnaryOp AddrOf
                         (FieldAccess G.V complete
                           (UnaryOp Deref
-                            (VarRef this))))))))
-              (Throw)))))))
+                            (VarRef this))))))))))))))
   (Function G::operator=
     (Returns (Reference (Struct G)))
     (Param this (Pointer (Struct G)))
