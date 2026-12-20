@@ -147,6 +147,15 @@ std::optional<bool> enum_values_fit_resolved(const Declaration& ed,
 bool derived_to_base_convertible(const Declaration* derived,
                                  const Declaration* base);
 
+// The access and `virtual` marker of each base specifier of `cls`, one
+// entry per slot of `Declaration::bases` (and of `concrete_member_bases`,
+// which keeps the positions).
+struct BaseSpecifierFacts {
+    bool is_public = true;
+    bool is_virtual = false;
+};
+std::vector<BaseSpecifierFacts> base_specifier_facts(const Declaration* cls);
+
 // No public path reaches this base. Unknown graphs return false; unlike
 // a conversion this does not require a unique subobject (static access).
 // The caller must first prove its context has no member/friend privilege.

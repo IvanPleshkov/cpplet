@@ -1,0 +1,45 @@
+// [class.member.lookup] for the operator() `is_invocable` finds: one
+// subobject reached along two paths, two unrelated bases (ambiguous), a
+// hidden virtual base, a static member of two subobjects, access.
+#include <type_traits>
+struct A1 { int operator()(int) const; };
+struct A2 { int operator()(const char*) const; };
+struct Vi : virtual A1 {}; struct Vj : virtual A1 {}; struct Vk : Vi, Vj {};
+struct Two : A1, A2 {};
+struct B1 : A1 {}; struct B2 : A1 {}; struct Dia : B1, B2 {};
+struct Hd1 : virtual A1 { int operator()(int) const; };
+struct Hd2 : virtual A1 {};
+struct Hd : Hd1, Hd2 {};
+struct St { static int operator()(int); };
+struct S1 : St {}; struct S2 : St {}; struct Sd : S1, S2 {};
+struct Prv : private A1 {};
+class PrvClass : A1 {};
+struct Mid : Prv {};
+struct Use : private A1 { using A1::operator(); };
+struct Prot { protected: int operator()(int) const; };
+struct UseProt : private Prot { using Prot::operator(); };
+struct Ob { int operator()(this const Ob&, int) noexcept; int operator()(this Ob&&, const char*); };
+struct Ob2 { template<class Self> int operator()(this Self&&, int) noexcept; };
+template<class F> constexpr int one = std::is_invocable_v<F, int>;
+int main() {
+    if (!std::is_invocable_v<Vk, int>) return 50;
+    if (std::is_invocable_v<Two, int>) return 51;
+    if (std::is_invocable_v<Two, const char*>) return 52;
+    if (std::is_invocable_v<Dia, int>) return 53;
+    if (!std::is_invocable_v<Hd, int>) return 54;
+    if (!std::is_invocable_v<Sd, int>) return 55;
+    if (std::is_invocable_v<Prv, int>) return 56;
+    if (std::is_invocable_v<PrvClass, int>) return 57;
+    if (std::is_invocable_v<Mid, int>) return 58;
+    if (!std::is_invocable_v<Use, int>) return 59;
+    if (std::is_invocable_v<Prot, int>) return 60;
+    if (!std::is_invocable_v<UseProt, int>) return 61;
+    if (!std::is_invocable_v<Ob, int>) return 62;
+    if (!std::is_nothrow_invocable_v<Ob&, int>) return 63;
+    if (std::is_invocable_v<Ob&, const char*>) return 64;
+    if (!std::is_invocable_v<Ob, const char*>) return 65;
+    if (!std::is_nothrow_invocable_v<Ob2&, int>) return 66;
+    if (std::is_invocable_v<Ob2>) return 67;
+    if (one<Vk> != 1 || one<Two> != 0 || one<Prv> != 0) return 68;
+    return 42;
+}

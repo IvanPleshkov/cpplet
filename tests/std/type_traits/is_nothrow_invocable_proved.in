@@ -1,0 +1,57 @@
+// [meta.rel]: "known not to throw" covers every call the INVOKE
+// expression makes: the destructor of the result and of a parameter, a
+// default argument, the copy into a pack's parameter, the conversion to a
+// surrogate call function.
+#include <functional>
+#include <string>
+struct Td { Td(); Td(int) noexcept; Td(const Td&) noexcept; ~Td() noexcept(false); };
+Td by_value() noexcept; Td& by_reference() noexcept;
+void takes(Td) noexcept; void takes_ref(const Td&) noexcept;
+int boom() { throw 1; }
+struct Throwing { int operator()(int a, int b = boom()) const noexcept { return a + b; } };
+struct Text { int operator()(int, std::string = "x") const noexcept; };
+enum E { e0 }; enum class Ec { a };
+struct Plain { int operator()(int, E = e0, const char* = "x", int* = nullptr, double = -1.5) const noexcept; };
+struct Scoped { int operator()(int, Ec = Ec::a) const noexcept; };
+struct Cp { int v; Cp(int x) : v(x) {} Cp(const Cp& o) : v(o.v) { throw 2; } };
+struct Sur { using fp = int (*)(int) noexcept; operator fp() const; };
+struct SurN { using fp = int (*)(int) noexcept; operator fp() const noexcept; };
+struct Au { template<class T> auto operator()(T t) const noexcept { return t; } };
+void ell(int, ...) noexcept;
+struct R { ~R() noexcept(false) { throw 1; } };
+R make_r() noexcept { return R(); }
+int main() {
+    using std::is_nothrow_invocable_v;
+    using std::is_nothrow_invocable_r_v;
+    auto pack = [](auto... x) noexcept { return (x.v + ...); };
+    auto ints = [](auto... x) noexcept { return 1; };
+    if (is_nothrow_invocable_v<decltype(by_value)>) return 50;
+    if (!is_nothrow_invocable_v<decltype(by_reference)>) return 51;
+    if (is_nothrow_invocable_v<decltype(takes), Td&>) return 52;
+    if (!is_nothrow_invocable_v<decltype(takes_ref), Td&>) return 53;
+    if (is_nothrow_invocable_v<decltype(takes_ref), int>) return 54;
+    if (is_nothrow_invocable_v<decltype(takes_ref), int&>) return 55;
+    if (is_nothrow_invocable_v<Throwing, int>) return 56;
+    if (!is_nothrow_invocable_v<Throwing, int, int>) return 57;
+    if (is_nothrow_invocable_v<Text, int>) return 58;
+    if (!is_nothrow_invocable_v<Plain, int>) return 59;
+    if (!is_nothrow_invocable_v<Scoped, int>) return 60;
+    if (is_nothrow_invocable_v<decltype(pack), Cp&, Cp&>) return 61;
+    if (is_nothrow_invocable_v<decltype(pack)&, Cp&>) return 62;
+    if (!is_nothrow_invocable_v<decltype(ints), int, long>) return 63;
+    if (is_nothrow_invocable_v<Sur, int>) return 64;
+    if (!is_nothrow_invocable_v<SurN, int>) return 65;
+    if (is_nothrow_invocable_v<Au, std::string&>) return 66;
+    if (!is_nothrow_invocable_v<Au, std::string>) return 67;
+    if (!is_nothrow_invocable_v<decltype(ell), int, int, const char*>) return 68;
+    if (!is_nothrow_invocable_r_v<std::string, std::string (*)() noexcept>) return 69;
+    if (is_nothrow_invocable_r_v<std::string, const char* (*)() noexcept>) return 70;
+    // The wrong `true` was std::terminate in a noexcept std::invoke.
+    int caught = 0;
+    try { std::invoke_r<void>(make_r); } catch (int) { ++caught; }
+    try { std::invoke(Throwing{}, 1); } catch (int) { ++caught; }
+    Cp c(1), d(2);
+    try { std::invoke(pack, c, d); } catch (int) { ++caught; }
+    if (caught != 3) return 71;
+    return 42;
+}

@@ -1,0 +1,44 @@
+// [func.require]/2, [meta.rel]: INVOKE<R> — the result's type and value
+// category against `R`; a reference `R` never binds to a temporary, and a
+// prvalue of `R`'s own class needs no constructor but its destructor.
+#include <functional>
+struct S { int v; mutable int m; int f(int) &; long h() const noexcept; void w(); };
+struct D : S {};
+int g = 3;
+const int& cr() { return g; } int& lr() { return g; } int&& rr(); D& dr();
+struct Nc { Nc(const Nc&) = delete; }; Nc mknc();
+struct NoD { ~NoD() = delete; }; NoD nod();
+struct Rw { operator const int&() const; }; Rw mkrw();
+struct Rv { operator int() const; }; Rv mkrv();
+struct Au { template<class T> auto operator()(T t) const { return t; } };
+int main() {
+    using std::is_invocable_r_v;
+    using std::reference_converts_from_temporary_v;
+    if (!is_invocable_r_v<const int&, const int& (*)()>) return 50;
+    if (!is_invocable_r_v<int&&, int&& (*)()>) return 51;
+    if (!is_invocable_r_v<const int&, decltype(cr)>) return 52;
+    if (!is_invocable_r_v<const int&, decltype(rr)>) return 53;
+    if (!is_invocable_r_v<const S&, decltype(dr)>) return 54;
+    if (is_invocable_r_v<int&, decltype(cr)>) return 55;
+    if (is_invocable_r_v<const long&, decltype(lr)>) return 56;
+    if (is_invocable_r_v<const int&, int (*)()>) return 57;
+    if (!is_invocable_r_v<int&, int S::*, S&>) return 58;
+    if (is_invocable_r_v<int&, int S::*, const S&>) return 59;
+    if (!is_invocable_r_v<int&&, int S::*, S>) return 60;
+    if (is_invocable_r_v<int&, int S::*, S>) return 61;
+    if (!is_invocable_r_v<int&, int S::*, std::reference_wrapper<S>>) return 62;
+    if (!is_invocable_r_v<const int&, int S::*, S*>) return 63;
+    if (is_invocable_r_v<int, decltype(&S::w), D&>) return 64;
+    if (!is_invocable_r_v<void, decltype(&S::w), D&>) return 65;
+    if (!is_invocable_r_v<Nc, decltype(mknc)>) return 66;
+    if (!std::is_invocable_v<decltype(nod)>) return 67;
+    if (is_invocable_r_v<NoD, decltype(nod)>) return 68;
+    if (!is_invocable_r_v<const int&, decltype(mkrw)>) return 69;
+    if (is_invocable_r_v<const int&, decltype(mkrv)>) return 70;
+    if (!is_invocable_r_v<int, Au, int>) return 71;
+    if (is_invocable_r_v<int[3], int (*)()>) return 72;
+    if (reference_converts_from_temporary_v<const int&, std::invoke_result_t<decltype(cr)>>) return 73;
+    if (reference_converts_from_temporary_v<const int&, std::reference_wrapper<int>>) return 74;
+    if (!reference_converts_from_temporary_v<const int&, int>) return 75;
+    return 42;
+}

@@ -1,0 +1,46 @@
+// [func.wrap.func.con]/5-7, [func.require]/2: a callable returning a
+// reference is Lvalue-Callable for a reference result it binds to
+// directly, and the reference names the same object.
+#include <functional>
+#include <map>
+#include <string>
+int g = 5;
+int& fir() { return g; }
+const int& fcr() { return g; }
+int&& frr() { return static_cast<int&&>(g); }
+struct Reg {
+    std::map<int, std::string> names{{1, "one"}};
+    const std::string& name(int k) const { return names.at(k); }
+};
+struct Item { std::string key; int v; };
+template<class T, class K> struct Tab {
+    std::function<const K&(const T&)> key;
+    const T* find(const T* b, const T* e, const K& k) {
+        for (; b != e; ++b) if (key(*b) == k) return b;
+        return nullptr;
+    }
+};
+int main() {
+    std::function<const int&()> f = fir;
+    g = 9;
+    if (f() != 9) return 50;
+    if (&f() != &g) return 51;
+    if (&std::invoke_r<const int&>(fir) != &g) return 52;
+    if (&std::invoke_r<const int&>(fcr) != &g) return 53;
+    std::function<int&&()> x = frr;
+    if (x() != 9) return 54;
+    Reg r;
+    std::function<const std::string&(const Reg&, int)> n = &Reg::name;
+    if (n(r, 1).size() != 3) return 55;
+    std::function<const std::string&(int)> look =
+        [&](int k) -> std::string& { return r.names[k]; };
+    if (look(1) != "one") return 56;
+    Tab<Item, std::string> t;
+    t.key = [](const Item& i) -> const std::string& { return i.key; };
+    Item items[2] = {{"a", 1}, {"b", 2}};
+    const Item* hit = t.find(items, items + 2, "b");
+    if (!hit || hit->v != 2) return 57;
+    std::function<const int&(int*)> w = [](int* p) { return std::ref(*p); };
+    if (&w(&g) != &g) return 58;
+    return 42;
+}

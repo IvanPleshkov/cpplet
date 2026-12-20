@@ -676,32 +676,13 @@ template<class Fn, class... Args> using invoke_result_t = typename invoke_result
 // INVOKE<R> ([func.require]/2): discarded for a cv `void` `R`, otherwise
 // implicitly converted to `R` — a result of `R`'s own type (a prvalue)
 // initialises it without a conversion ([dcl.init.general]/16.6.1) — and
-// never bound to a temporary.
-namespace __invoke_detail {
-template<bool Dangles, bool Nothrow, class From, class To>
-struct converts : bool_constant<is_same_v<remove_cv_t<From>, remove_cv_t<To>>
-    || is_convertible_v<From, To>> {};
-template<class From, class To> struct converts<false, true, From, To>
-    : bool_constant<is_same_v<remove_cv_t<From>, remove_cv_t<To>>
-        || is_nothrow_convertible_v<From, To>> {};
-template<bool Nothrow, class From, class To> struct converts<true, Nothrow, From, To> : false_type {};
-
-template<bool Ok, bool Nothrow, class R, class Fn, class... Args>
-struct result_converts : false_type {};
-template<bool Nothrow, class R, class Fn, class... Args>
-struct result_converts<true, Nothrow, R, Fn, Args...>
-    : bool_constant<is_void_v<R> || converts<
-          reference_converts_from_temporary_v<R, invoke_result_t<Fn, Args...>>,
-          Nothrow, invoke_result_t<Fn, Args...>, R>::value> {};
-}  // namespace __invoke_detail
+// never bound to a temporary. cpplet's own builtins.
 template<class R, class Fn, class... Args> struct is_invocable_r
-    : bool_constant<__invoke_detail::result_converts<
-          __is_invocable(Fn, Args...), false, R, Fn, Args...>::value> {};
+    : bool_constant<__is_invocable_r(R, Fn, Args...)> {};
 template<class R, class Fn, class... Args> struct is_nothrow_invocable_r
-    : bool_constant<__invoke_detail::result_converts<
-          __is_nothrow_invocable(Fn, Args...), true, R, Fn, Args...>::value> {};
-template<class R, class Fn, class... Args> constexpr bool is_invocable_r_v = is_invocable_r<R, Fn, Args...>::value;
-template<class R, class Fn, class... Args> constexpr bool is_nothrow_invocable_r_v = is_nothrow_invocable_r<R, Fn, Args...>::value;
+    : bool_constant<__is_nothrow_invocable_r(R, Fn, Args...)> {};
+template<class R, class Fn, class... Args> constexpr bool is_invocable_r_v = __is_invocable_r(R, Fn, Args...);
+template<class R, class Fn, class... Args> constexpr bool is_nothrow_invocable_r_v = __is_nothrow_invocable_r(R, Fn, Args...);
 
 // `_v` aliases that route directly to the cpplet structural intrinsic
 // when one exists. Skipping the class-template `<T>::value` indirection

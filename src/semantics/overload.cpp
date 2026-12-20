@@ -25093,6 +25093,151 @@ NodePtr declval_expression(const Node& type) {
     return cast;
 }
 
+// Is `type`, behind its references, cv and aliases, PROVED not to be a
+// class: a built-in or pointer type, or an enumeration?
+static bool proved_not_a_class(const Node& type, SymbolTable& st) {
+    NodePtr reduced = deep_copy(type);
+    reduce_inferred_alias_ids(reduced, st);
+    const Node* t = reduced.get();
+    for (int hop = 0; t && hop < 32; ++hop) {
+        t = &strip_cv_ref(*t);
+        const Node* next = value_category::alias_hop_through_pin(t);
+        if (!next) break;
+        t = next;
+    }
+    if (!t) return false;
+    if (t->kind == NodeKind::BuiltinType || t->kind == NodeKind::PointerType
+        || t->kind == NodeKind::MemberPointerType) {
+        return true;
+    }
+    return t->kind == NodeKind::NameRef && t->resolved_decl
+        && t->resolved_decl->ast_node
+        && t->resolved_decl->ast_node->kind == NodeKind::EnumDecl;
+}
+
+// Is evaluating the default argument of `param` — the expression and its
+// conversion to the parameter — PROVED not to throw ([expr.unary.noexcept],
+// [except.spec]/6)? Proved only for an expression of literals and names of
+// built-in type that initialises a parameter of non-class type: nothing in
+// it calls a function.
+static bool default_argument_proved_nothrow(const Node& param, SymbolTable& st,
+                                            const Scope* scope) {
+    if (param.children.size() < 3 || !param.children[0] || !param.children[2]) {
+        return false;
+    }
+    if (!proved_not_a_class(*param.children[0], st)) return false;
+    auto calls_nothing = [&](auto& self, const Node& e) -> bool {
+        switch (e.kind) {
+        case NodeKind::IntegerLit:
+        case NodeKind::FloatLit:
+        case NodeKind::BoolLit:
+        case NodeKind::CharLit:
+        case NodeKind::StringLit:
+        case NodeKind::NullPtrLit:
+            return true;
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            const Node& leaf = e.kind == NodeKind::QualifiedName && !e.children.empty()
+                    && e.children.back() ? *e.children.back() : e;
+            const Declaration* d = leaf.resolved_decl ? leaf.resolved_decl
+                                                      : e.resolved_decl;
+            // An operator on an enumeration may be a user's function.
+            if (d && d->kind == DeclKind::Enumerator) return &e == param.children[2].get();
+            const NodePtr t = infer_unevaluated_type(e, st, scope);
+            const Node* core = t ? &strip_cv_ref(*t) : nullptr;
+            return core && (core->kind == NodeKind::BuiltinType
+                            || core->kind == NodeKind::PointerType);
+        }
+        case NodeKind::ParenExpr:
+        case NodeKind::UnaryOp:
+        case NodeKind::BinaryOp:
+            for (const auto& c : e.children) {
+                if (c && !self(self, *c)) return false;
+            }
+            return true;
+        default:
+            return false;
+        }
+    };
+    return calls_nothing(calls_nothing, *param.children[2]);
+}
+
+// One class subobject member lookup reached ([class.member.lookup]/3):
+// the class that declares the name, and the base path from the last
+// virtual edge on, which is what tells two subobjects of one class apart.
+struct MemberSubobject {
+    const Declaration* cls = nullptr;
+    std::vector<const Declaration*> path;
+    bool through_virtual = false;
+    bool accessible = true;
+    const std::vector<Declaration*>* members = nullptr;
+};
+
+// The subobjects of `cls` whose class declares `name`, with those a
+// more derived one hides removed ([class.member.lookup]/4-7): more than
+// one left is an ambiguous lookup. False when a class on the way is not
+// readable yet.
+static bool find_member_subobjects(const Declaration* cls, std::string_view name,
+                                   SymbolTable& st,
+                                   std::vector<MemberSubobject>& out) {
+    const InstanceRegistry* registry = st.instance_registry();
+    auto visit = [&](auto& self, const Declaration* c,
+                     std::vector<const Declaration*>& chain, bool through_virtual,
+                     bool accessible, int depth) -> bool {
+        const Scope* cs = c && depth <= 32 ? class_scope_of(*c) : nullptr;
+        if (!cs) return false;
+        if (const auto* hit = cs->find_direct(name)) {
+            for (MemberSubobject& seen : out) {
+                if (seen.path == chain) {
+                    seen.accessible = seen.accessible || accessible;
+                    return true;
+                }
+            }
+            out.push_back({c, chain, through_virtual, accessible, hit});
+            return true;
+        }
+        const auto bases = concrete_member_bases(c, st, registry);
+        const auto facts = semantics::base_specifier_facts(c);
+        for (std::size_t i = 0; i < bases.size(); ++i) {
+            const bool is_virtual = i < facts.size() && facts[i].is_virtual;
+            const bool is_public = i >= facts.size() || facts[i].is_public;
+            std::vector<const Declaration*> next;
+            if (!is_virtual) next = chain;
+            next.push_back(bases[i]);
+            if (!self(self, bases[i], next, through_virtual || is_virtual,
+                      accessible && is_public, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    std::vector<const Declaration*> chain{cls};
+    if (!visit(visit, cls, chain, false, true, 0)) return false;
+    // A subobject below a virtual base `v` is hidden by one whose class
+    // has that same `v` as a virtual base.
+    auto has_virtual_base = [&](auto& self, const Declaration* c,
+                                const Declaration* v, int depth) -> bool {
+        if (!c || depth > 32) return false;
+        const auto bases = concrete_member_bases(c, st, registry);
+        const auto facts = semantics::base_specifier_facts(c);
+        for (std::size_t i = 0; i < bases.size(); ++i) {
+            if (bases[i] == v && i < facts.size() && facts[i].is_virtual) return true;
+            if (self(self, bases[i], v, depth + 1)) return true;
+        }
+        return false;
+    };
+    for (std::size_t i = 0; i < out.size();) {
+        bool hidden = false;
+        for (std::size_t j = 0; out[i].through_virtual && !hidden && j < out.size(); ++j) {
+            hidden = j != i && has_virtual_base(has_virtual_base, out[j].cls,
+                                                out[i].path.front(), 0);
+        }
+        if (hidden) out.erase(out.begin() + static_cast<std::ptrdiff_t>(i));
+        else ++i;
+    }
+    return true;
+}
+
 // #2872 — see overload.h.
 CallOperatorPick pick_call_operator_of_type(
         const Node& object_type, const std::vector<const Node*>& arg_types,
@@ -25102,55 +25247,90 @@ CallOperatorPick pick_call_operator_of_type(
     const NodePtr object = declval_expression(object_type);
     const Node& core = strip_cv_ref(*object->children[0]);
     const Declaration* cls = class_instance_for_type(core, st, scope, registry);
-    if (!cls || cls->is_template || cls->template_decl_node) {
+    std::vector<MemberSubobject> found;
+    if (!cls || cls->is_template || cls->template_decl_node
+        || !find_member_subobjects(cls, op, st, found)) {
         out.kind = CallOperatorPick::Undecided;
         return out;
     }
-    // [class.member.lookup]: a declaration in the class hides its bases'.
+    auto function_of = [](const Declaration* d) -> const Node* {
+        const Node* fn = d ? d->ast_node : nullptr;
+        return fn && fn->kind == NodeKind::TemplateDecl ? template_wrapped_decl(*fn) : fn;
+    };
     std::vector<const Declaration*> ops;
-    std::vector<const Declaration*> level{cls};
-    for (int depth = 0; ops.empty() && !level.empty() && depth < 64; ++depth) {
-        std::vector<const Declaration*> next;
-        for (const Declaration* c : level) {
-            const Scope* cs = c ? class_scope_of(*c) : nullptr;
-            if (!cs) {
-                out.kind = CallOperatorPick::Undecided;
-                return out;
-            }
-            if (const auto* hit = cs->find_direct(op)) {
-                ops.insert(ops.end(), hit->begin(), hit->end());
-            }
-            for (const Declaration* b : concrete_member_bases(c, st, registry)) {
-                next.push_back(b);
+    if (!found.empty()) {
+        ops.assign(found[0].members->begin(), found[0].members->end());
+        // [class.member.lookup]/6, /11: two subobjects are ambiguous,
+        // unless they are of one class and the members are static.
+        bool accessible = found[0].accessible;
+        for (std::size_t i = 1; i < found.size(); ++i) {
+            if (found[i].cls != found[0].cls) return out;
+            accessible = accessible || found[i].accessible;
+        }
+        if (found.size() > 1) {
+            for (const Declaration* d : ops) {
+                if (!d || !d->is_static_member) return out;
             }
         }
-        level = std::move(next);
+        // [class.access.base]/5: the member named in `cls` is accessible
+        // only along a public path.
+        if (!accessible) return out;
+    }
+    std::size_t explicit_objects = 0;
+    for (const Declaration* d : ops) {
+        const Node* fn = function_of(d);
+        if (fn && ast_helpers::has_explicit_object_parameter(*fn)) ++explicit_objects;
+    }
+    // An explicit object parameter takes the object as an ordinary first
+    // argument ([over.match.funcs.general]/3); the picker does not rank it
+    // beside an implicit one.
+    if (explicit_objects && explicit_objects != ops.size()) {
+        out.kind = CallOperatorPick::Undecided;
+        return out;
     }
     UnevaluatedOperandScope unevaluated(const_cast<Scope*>(scope));
     ObjectArg object_arg;
-    const bool object_known =
-        expression_object_arg(*object, scope, object_arg, &st);
+    const bool object_known = !explicit_objects
+        && expression_object_arg(*object, scope, object_arg, &st);
     auto collect_conversions = [&]() {
         std::vector<const Declaration*> todo{cls};
+        std::vector<std::string_view> named;
         for (std::size_t i = 0; i < todo.size() && i < 64; ++i) {
             const Scope* cs = class_scope_of(*todo[i]);
             if (!cs) continue;
             for (const auto& kv : cs->by_name) {
-                if (kv.first.rfind("operator ", 0) != 0) continue;
+                // A conversion function hides one to the same type in a
+                // base ([class.conv.fct]/6).
+                if (kv.first.rfind("operator ", 0) != 0
+                    || std::find(named.begin(), named.end(), kv.first) != named.end()) {
+                    continue;
+                }
+                named.push_back(kv.first);
                 for (const Declaration* d : kv.second) {
                     if (!d || d->kind != DeclKind::Function || d->is_template
-                        || d->is_explicit || !d->ast_node
+                        || d->is_explicit || !d->ast_node || decl_is_deleted(d)
+                        || d->access == Declaration::Access::Private
+                        || d->access == Declaration::Access::Protected
                         || d->ast_node->children.empty()
                         || !d->ast_node->children[0]
                         || (object_known
                             && object_param_rank(*d, object_arg) == kRankIncompat)) {
                         continue;
                     }
-                    out.conversions.push_back(deep_copy(*d->ast_node->children[0]));
+                    bool undecided = false;
+                    const bool nothrow = function_is_nothrow(
+                        *d->ast_node, st, d->owning_scope, &undecided);
+                    out.conversions.push_back({deep_copy(*d->ast_node->children[0]),
+                                               nothrow && !undecided});
                 }
             }
-            for (const Declaration* b : concrete_member_bases(todo[i], st, registry)) {
-                if (b) todo.push_back(b);
+            const auto bases = concrete_member_bases(todo[i], st, registry);
+            const auto facts = semantics::base_specifier_facts(todo[i]);
+            for (std::size_t k = 0; k < bases.size(); ++k) {
+                if (bases[k] && (k >= facts.size() || facts[k].is_public)
+                    && std::find(todo.begin(), todo.end(), bases[k]) == todo.end()) {
+                    todo.push_back(bases[k]);
+                }
             }
         }
     };
@@ -25161,6 +25341,7 @@ CallOperatorPick pick_call_operator_of_type(
     }
     std::vector<NodePtr> owned;
     std::vector<const Node*> args;
+    if (explicit_objects) args.push_back(object.get());
     for (const Node* t : arg_types) {
         owned.push_back(declval_expression(*t));
         args.push_back(owned.back().get());
@@ -25175,50 +25356,86 @@ CallOperatorPick pick_call_operator_of_type(
         if (!probe.ambiguous) collect_conversions();
         return out;
     }
+    // A member a using-declaration brought into the class has that
+    // declaration's access ([namespace.udecl]/16), not the one it was
+    // declared with.
+    const Scope* home = winner->owning_scope;
+    while (home && home->kind != ScopeKind::Class) home = home->parent;
+    const bool republished = !home || home->owning_decl != found[0].cls;
     if (decl_is_deleted(winner)
-        || winner->access == Declaration::Access::Private
-        || winner->access == Declaration::Access::Protected) {
+        || (!republished && (winner->access == Declaration::Access::Private
+                             || winner->access == Declaration::Access::Protected))) {
         return out;
     }
     // The picker ranks the object parameter between viable candidates;
     // a lone one that cannot take the object at all is not viable
     // ([over.match.funcs.general]/4-5).
-    const Node* fn = winner->ast_node;
-    if (fn && fn->kind == NodeKind::TemplateDecl) fn = template_wrapped_decl(*fn);
+    const Node* fn = function_of(winner);
     if (!fn) {
         out.kind = CallOperatorPick::Undecided;
         return out;
     }
-    if (object_known && !ast_helpers::has_explicit_object_parameter(*fn)
-        && object_param_rank(*winner, object_arg) == kRankIncompat) {
+    if (object_known && object_param_rank(*winner, object_arg) == kRankIncompat) {
         return out;
     }
     out.kind = CallOperatorPick::Winner;
+    // The type a parameter declared `type` has in the selected function;
+    // `element`: of a pack's element, each pack the pattern names read
+    // at that position.
+    auto spelled = [&](const Node& type, std::optional<std::size_t> element) -> NodePtr {
+        if (pick.concrete) return element ? nullptr : deep_copy(type);
+        SubstitutionMap mapping = pick.template_mapping;
+        SubstitutionPackMap packs;
+        for (const auto& [name, elements] : pick.template_pack_mapping) {
+            if (!element) {
+                packs.emplace(name, elements);
+            } else if (*element < elements.size() && elements[*element]) {
+                mapping[name] = elements[*element];
+            }
+        }
+        SubstitutionResult sub = substitute(type, mapping, packs, st.target_info());
+        return sub.ok && sub.tree && !tree_has_dependent_name_ref(*sub.tree)
+            ? std::move(sub.tree) : nullptr;
+    };
     const Node* params = nullptr;
     for (const auto& c : fn->children) {
         if (c && c->kind == NodeKind::ParamList) { params = c.get(); break; }
     }
-    const std::size_t first =
-        ast_helpers::has_explicit_object_parameter(*fn) ? 1 : 0;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const Node* p = params && i + first < params->children.size()
-            ? params->children[i + first].get() : nullptr;
-        if (!p || p->kind != NodeKind::ParamDecl || p->is_pack
-            || p->children.empty() || !p->children[0]) {
+    const std::size_t count = params ? params->children.size() : 0;
+    std::size_t i = 0;   // into `args`
+    for (std::size_t p = 0; p < count; ++p) {
+        const Node* param = params->children[p].get();
+        if (!param || param->kind != NodeKind::ParamDecl || param->children.empty()
+            || !param->children[0]) {
             break;
         }
-        if (pick.concrete) {
-            out.params.push_back(deep_copy(*p->children[0]));
-            continue;
+        if (param->is_pack) {
+            // A trailing pack takes every argument left.
+            if (p + 1 != count) break;
+            const Node* pattern = param->children[0].get();
+            if (pattern->kind == NodeKind::PackExpansion && !pattern->children.empty()
+                && pattern->children[0]) {
+                pattern = pattern->children[0].get();
+            }
+            for (std::size_t k = 0; i < args.size(); ++i, ++k) {
+                out.params.push_back(spelled(*pattern, k));
+            }
+            break;
         }
-        SubstitutionResult sub = substitute(*p->children[0], pick.template_mapping,
-                                            pick.template_pack_mapping,
-                                            st.target_info());
-        out.params.push_back(sub.ok && sub.tree
-                                     && !tree_has_dependent_name_ref(*sub.tree)
-                                 ? std::move(sub.tree) : nullptr);
+        if (i < args.size()) {
+            NodePtr type = spelled(*param->children[0], std::nullopt);
+            if (explicit_objects && i == 0) out.object_param = std::move(type);
+            else out.params.push_back(std::move(type));
+            ++i;
+        } else if (!default_argument_proved_nothrow(*param, st, winner->owning_scope)) {
+            out.defaults_nothrow = false;
+        }
     }
-    out.params.resize(args.size());
+    out.params.resize(arg_types.size());
+    if (!fn->children.empty() && fn->children[0]
+        && !type_contains_auto_anchor(*fn->children[0])) {
+        out.result = spelled(*fn->children[0], std::nullopt);
+    }
     out.nothrow = function_is_nothrow(
         *fn, st, winner->owning_scope, &out.nothrow_undecided,
         pick.concrete ? nullptr : &pick.template_mapping,

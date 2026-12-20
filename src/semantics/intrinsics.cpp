@@ -2373,6 +2373,14 @@ bool derived_to_base_convertible(const Declaration* derived,
     return derived_to_base_convertible_impl(derived, base);
 }
 
+std::vector<BaseSpecifierFacts> base_specifier_facts(const Declaration* cls) {
+    std::vector<BaseSpecifierFacts> out;
+    for (const BaseEdge& e : base_edges(cls)) {
+        out.push_back({e.is_public, e.is_virtual});
+    }
+    return out;
+}
+
 std::optional<target::IntKind> resolved_int_kind(const Node& type,
                                                  SymbolTable& st,
                                                  const Scope* scope) {
@@ -5166,8 +5174,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // member pointer's class against the first argument) and whether
     // each argument copy-initialises its parameter, which is
     // `__is_convertible_to` / `__is_nothrow_convertible` of the two.
-    if (name == "__is_invocable" || name == "__is_nothrow_invocable") {
-        const bool nothrow = name == "__is_nothrow_invocable";
+    //
+    // `__is_invocable_r(R, Fn, Args...)` and its nothrow form ask
+    // INVOKE<R> ([func.require]/2): the same, and the result converts to
+    // `R`. They are cpplet's own: std::function's constructor asks the
+    // question for every callable, and the library spelling of it
+    // (`invoke_result` over the forms) instantiates seven templates each
+    // time. "Known not to throw" is proved or denied, never assumed.
+    if (name == "__is_invocable" || name == "__is_nothrow_invocable"
+        || name == "__is_invocable_r" || name == "__is_nothrow_invocable_r") {
+        const bool nothrow = name == "__is_nothrow_invocable"
+            || name == "__is_nothrow_invocable_r";
+        const bool converts = name == "__is_invocable_r"
+            || name == "__is_nothrow_invocable_r";
         if (args.children.empty() || !args.children[0]) return nullptr;
         std::vector<NodePtr> types;
         for (const auto& a : args.children) {
@@ -5176,6 +5195,15 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             reduce_inferred_alias_ids(types.back(), st);
             if (!types.back()) return nullptr;
         }
+        NodePtr wanted;   // `R`
+        if (converts) {
+            wanted = std::move(types.front());
+            types.erase(types.begin());
+            if (types.empty()) return nullptr;
+        }
+        // The type of the INVOKE expression, set where a form answers Yes;
+        // null when it is not known.
+        NodePtr result;
         auto ask = [&](const char* trait, const Node& from,
                        const Node* to) -> std::optional<bool> {
             Node probe;
@@ -5197,6 +5225,41 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (!v || v->kind != NodeKind::BoolLit) return std::nullopt;
             return v->keyword_id == KeywordId::True;
         };
+        auto core_of = [&](const Node* t) -> const Node* {
+            t = peel_type_alias_global(t);
+            while (t && (t->kind == NodeKind::ReferenceType
+                         || t->kind == NodeKind::QualifiedType)
+                   && !t->children.empty() && t->children[0]) {
+                t = peel_type_alias_global(t->children[0].get());
+            }
+            return t;
+        };
+        auto is_reference = [&](const Node& t) {
+            const Node* p = peel_type_alias_global(&t);
+            return p && p->kind == NodeKind::ReferenceType;
+        };
+        // Does destroying an object of type `t` count against "known not
+        // to throw"? A temporary or a parameter of a class type runs its
+        // destructor in the same full-expression ([expr.unary.noexcept],
+        // [except.spec]/6).
+        // The class is asked under the name it was written with: a peeled
+        // alias target (`basic_string<char>` for std::string) is not the
+        // completed template-id the instance is filed under. A question
+        // without an answer yet makes a "no" wait for a later fold.
+        bool waits = false;
+        auto destroys_quietly = [&](const Node& t) -> bool {
+            const Node* object = &t;
+            for (const Node* p = peel_type_alias_global(object);
+                 p && (p->kind == NodeKind::ReferenceType
+                       || p->kind == NodeKind::QualifiedType)
+                 && !p->children.empty() && p->children[0];
+                 p = peel_type_alias_global(object)) {
+                object = p->children[0].get();
+            }
+            const auto quiet = ask("__is_nothrow_destructible", *object, nullptr);
+            if (!quiet && !t_final_fold) waits = true;
+            return quiet.value_or(false);
+        };
         // An argument of type `from` initialises a parameter declared
         // `to`: [dcl.fct]/5 adjusts an array or function parameter to a
         // pointer first.
@@ -5217,7 +5280,26 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             const auto v = ask(nothrow ? "__is_nothrow_convertible"
                                        : "__is_convertible_to",
                                from, param);
-            return !v ? Invocable::Undecided : *v ? Invocable::Yes : Invocable::No;
+            if (!v) return Invocable::Undecided;
+            if (!*v) return Invocable::No;
+            // The parameter object, or the temporary a reference parameter
+            // binds to, is destroyed. The argument is an xvalue unless it
+            // is declared `T&`.
+            if (nothrow && !destroys_quietly(*param)) {
+                if (!is_reference(*param)) return Invocable::No;
+                const NodePtr glvalue = std::move(
+                    declval_expression(from)->children[0]);
+                if (ask("__reference_converts_from_temporary", *param, glvalue.get())
+                        .value_or(true)) {
+                    return Invocable::No;
+                }
+            }
+            return Invocable::Yes;
+        };
+        auto passes_ellipsis_quietly = [&](const Node& from) {
+            const Node* core = core_of(&from);
+            return core && classify(*core, st, scope).kind != ClassFlavour::ClassOrStruct
+                && classify(*core, st, scope).kind != ClassFlavour::Union;
         };
         // A call through function type `fn` with the arguments
         // `types[first..]`.
@@ -5254,6 +5336,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 if (v == Invocable::No) return Invocable::No;
                 if (v == Invocable::Undecided) all = v;
             }
+            // [expr.call]/12: an argument of the ellipsis is copied.
+            for (std::size_t i = params.size(); nothrow && i < n; ++i) {
+                if (!passes_ellipsis_quietly(*types[first + i])) return Invocable::No;
+            }
+            if (!fn.children.empty() && fn.children[0]) {
+                result = deep_copy(*fn.children[0]);
+            }
             return all;
         };
         auto function_behind = [&](const Node* t) -> const Node* {
@@ -5273,15 +5362,6 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 }
             }
             return nullptr;
-        };
-        auto core_of = [&](const Node* t) -> const Node* {
-            t = peel_type_alias_global(t);
-            while (t && (t->kind == NodeKind::ReferenceType
-                         || t->kind == NodeKind::QualifiedType)
-                   && !t->children.empty() && t->children[0]) {
-                t = peel_type_alias_global(t->children[0].get());
-            }
-            return t;
         };
         // [func.require]/1.1-1.6 — a pointer to member: `t1` is the
         // object, a reference_wrapper of it, or something `*` yields it
@@ -5362,6 +5442,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 object = infer_unevaluated_type(deref, st, scope);
                 if (object) reduce_inferred_alias_ids(object, st);
                 if (!object) return Invocable::No;
+                if (nothrow && !is_reference(*object) && !destroys_quietly(*object)) {
+                    return Invocable::No;
+                }
             }
             const Node* ref = peel_type_alias_global(object.get());
             const bool lvalue = ref && ref->kind == NodeKind::ReferenceType
@@ -5391,7 +5474,32 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (oc && mc && oc != mc && !derived_to_base_convertible(oc, mc)) {
                 return Invocable::No;
             }
-            if (!function) return Invocable::Yes;
+            if (!function) {
+                // [expr.mptr.oper]/6: the member's type with the object's
+                // cv, in the object's value category; a member of
+                // reference type is an lvalue of its referent.
+                if (what->kind == NodeKind::ReferenceType) {
+                    result = deep_copy(*what);
+                    result->punct_id = PunctuatorId::Amp;
+                } else {
+                    NodePtr member_type = deep_copy(*what);
+                    for (const auto& [bit, key] :
+                         {std::pair{2u, KeywordId::Volatile}, std::pair{1u, KeywordId::Const}}) {
+                        if (!(cv & bit)) continue;
+                        auto qualified = std::make_unique<Node>();
+                        qualified->kind = NodeKind::QualifiedType;
+                        qualified->keyword_id = key;
+                        qualified->children.push_back(std::move(member_type));
+                        member_type = std::move(qualified);
+                    }
+                    result = std::make_unique<Node>();
+                    result->kind = NodeKind::ReferenceType;
+                    result->punct_id = lvalue ? PunctuatorId::Amp
+                                              : PunctuatorId::LogicalAnd;
+                    result->children.push_back(std::move(member_type));
+                }
+                return Invocable::Yes;
+            }
             // [expr.mptr.oper]/5-6, [dcl.fct]/6 — the object's cv and
             // category against the member function type's qualifiers.
             if ((cv & 1u) && what->keyword_id != KeywordId::Const) return Invocable::No;
@@ -5429,33 +5537,122 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             for (std::size_t i = 1; i < types.size(); ++i) {
                 given.push_back(types[i].get());
             }
-            const CallOperatorPick pick =
+            CallOperatorPick pick =
                 pick_call_operator_of_type(*types[0], given, st, scope);
             if (pick.kind == CallOperatorPick::Undecided) return Invocable::Undecided;
             if (pick.kind != CallOperatorPick::Winner) {
-                // [over.call.object]/2 — a surrogate call function.
+                // [over.call.object]/2 — a surrogate call function: the
+                // conversion function runs, then the function it returns
+                // is called. Which of two viable ones is better is not
+                // ranked, so the nothrow form asks all of them.
                 Invocable best = Invocable::No;
-                for (const NodePtr& to : pick.conversions) {
-                    const Node* fn = function_behind(to.get());
-                    const Invocable v = fn ? calls(*fn, 1) : Invocable::No;
-                    if (v == Invocable::Yes) return v;
-                    if (v == Invocable::Undecided) best = v;
+                std::size_t viable = 0;
+                for (const CallOperatorPick::Conversion& to : pick.conversions) {
+                    const Node* fn = function_behind(to.type.get());
+                    if (!fn) continue;
+                    const Invocable v = calls(*fn, 1);
+                    if (v == Invocable::No) {
+                        if (nothrow) return v;
+                        continue;
+                    }
+                    if (nothrow && !to.nothrow) return Invocable::No;
+                    if (v == Invocable::Yes) ++viable;
+                    if (v == Invocable::Undecided || best == Invocable::No) best = v;
                 }
+                if (viable > 1) result = nullptr;
                 return best;
-            }
-            if (nothrow && !pick.nothrow) {
-                return pick.nothrow_undecided ? Invocable::Undecided : Invocable::No;
             }
             Invocable all = Invocable::Yes;
             for (std::size_t i = 0; i < given.size(); ++i) {
-                if (!pick.params[i]) continue;
+                if (!pick.params[i]) {
+                    // An ellipsis, or a parameter type that could not be
+                    // spelled: the pick found it viable.
+                    if (nothrow && !passes_ellipsis_quietly(*given[i])) {
+                        return Invocable::No;
+                    }
+                    continue;
+                }
                 const Invocable v = passes(*given[i], *pick.params[i]);
                 if (v == Invocable::No) return Invocable::No;
                 if (v == Invocable::Undecided) all = v;
             }
+            if (nothrow) {
+                if (!pick.nothrow) {
+                    return pick.nothrow_undecided ? Invocable::Undecided : Invocable::No;
+                }
+                if (!pick.defaults_nothrow) return Invocable::No;
+                if (pick.object_param
+                    && passes(*types[0], *pick.object_param) != Invocable::Yes) {
+                    return Invocable::No;
+                }
+            }
+            result = std::move(pick.result);
+            if (!result && (nothrow || converts)) {
+                Node expr;
+                expr.kind = NodeKind::CallExpr;
+                expr.start_loc = call.start_loc;
+                expr.end_loc = call.end_loc;
+                expr.children.push_back(declval_expression(*types[0]));
+                auto list = std::make_unique<Node>();
+                list->kind = NodeKind::ArgList;
+                for (const Node* g : given) list->children.push_back(declval_expression(*g));
+                expr.children.push_back(std::move(list));
+                result = infer_unevaluated_type(expr, st, scope);
+            }
+            if (result) reduce_inferred_alias_ids(result, st);
             return all;
         };
-        const Invocable v = invoke();
+        Invocable v = invoke();
+        if (v == Invocable::No && waits) return nullptr;
+        if (v != Invocable::No && (nothrow || converts)) {
+            if (!result) return nullptr;
+            const Node* bare = peel_type_alias_global(result.get());
+            while (bare && bare->kind == NodeKind::QualifiedType
+                   && !bare->children.empty()) {
+                bare = peel_type_alias_global(bare->children[0].get());
+            }
+            const bool is_void = bare && bare->kind == NodeKind::BuiltinType
+                && bare->keyword_id == KeywordId::Void;
+            // The result object of a prvalue call is destroyed.
+            if (nothrow && !is_void && !is_reference(*result)
+                && !destroys_quietly(*result)) {
+                return waits ? nullptr : make_bool_lit(false, call);
+            }
+            const Node* to = wanted ? peel_type_alias_global(wanted.get()) : nullptr;
+            while (to && to->kind == NodeKind::QualifiedType && !to->children.empty()) {
+                to = peel_type_alias_global(to->children[0].get());
+            }
+            const bool discarded = to && to->kind == NodeKind::BuiltinType
+                && to->keyword_id == KeywordId::Void;
+            if (converts && !discarded) {
+                if (is_void) return make_bool_lit(false, call);
+                // [func.require]/2: implicitly converted to `R`, never
+                // bound to a temporary. A prvalue of `R`'s own class
+                // initialises it directly ([dcl.init.general]/16.6.1),
+                // and only its destructor is asked.
+                std::optional<bool> ok;
+                if (is_reference(*wanted)) {
+                    ok = ask("__reference_converts_from_temporary", *wanted,
+                             result.get());
+                    if (ok) ok = !*ok;
+                } else {
+                    ok = ask("__is_destructible", *wanted, nullptr);
+                }
+                if (ok && *ok) {
+                    const bool same = !is_reference(*result) && to && bare
+                        && ask("__is_same", *bare, to).value_or(false);
+                    if (!same) {
+                        ok = ask(nothrow ? "__is_nothrow_convertible"
+                                         : "__is_convertible_to", *result, wanted.get());
+                    }
+                    if (nothrow && ok && *ok && !is_reference(*wanted)) {
+                        ok = destroys_quietly(*wanted);
+                    }
+                }
+                if (ok && !*ok) return waits ? nullptr : make_bool_lit(false, call);
+                if (!ok) v = Invocable::Undecided;
+            }
+        }
         return v == Invocable::Undecided ? nullptr : make_bool_lit(v == Invocable::Yes, call);
     }
     if (name == "__is_assignable"
@@ -5507,7 +5704,27 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     if ((name == "__reference_constructs_from_temporary"
          || name == "__reference_converts_from_temporary")
         && args.children.size() >= 2) {
-        const Node* t = peel_type_alias(args.children[0].get());
+        // The types the arguments DENOTE: `invoke_result_t<F>` is the
+        // reference (or not) its alias reduces to.
+        NodePtr to_type = denoted_type(*args.children[0]);
+        NodePtr from_type = denoted_type(*args.children[1]);
+        reduce_inferred_alias_ids(to_type, st);
+        reduce_inferred_alias_ids(from_type, st);
+        if (!to_type || !from_type) return nullptr;
+        // A name that denotes no type yet says nothing about being a
+        // reference.
+        auto unread = [&](const Node* n) {
+            const Node* core = unwrap_type(peel_type_alias(n));
+            if (!core) return true;
+            if (core->kind == NodeKind::DecltypeExpr) return true;
+            if (core->kind != NodeKind::NameRef && core->kind != NodeKind::QualifiedName
+                && core->kind != NodeKind::TemplateId) {
+                return false;
+            }
+            return classify(*core, st, scope).kind == ClassFlavour::None;
+        };
+        if (unread(to_type.get()) || unread(from_type.get())) return nullptr;
+        const Node* t = peel_type_alias(to_type.get());
         if (!t || t->kind != NodeKind::ReferenceType || t->children.empty()) {
             return make_bool_lit(false, call);
         }
@@ -5518,10 +5735,37 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             && refd_q->keyword_id == KeywordId::Const;
         if (!rvalue_ref && !const_ref) return make_bool_lit(false, call);
         const Node* refd = unwrap_type(refd_q);
-        const Node* u = peel_type_alias(args.children[1].get());
+        const Node* u = peel_type_alias(from_type.get());
         const bool u_is_glvalue = u
             && u->kind == NodeKind::ReferenceType
             && !u->children.empty();
+        // [dcl.init.ref]/5.1.2, /5.3.2: a conversion function of `U` to a
+        // reference-compatible lvalue (or xvalue, for `T&&`) binds `T` to
+        // what it returns — reference_wrapper<int> to `const int&`.
+        if (refd && classify(*u, st, scope).kind == ClassFlavour::ClassOrStruct) {
+            // No member has an empty name: the pick lists the conversion
+            // functions.
+            const CallOperatorPick pick =
+                pick_call_operator_of_type(*from_type, {}, st, scope, "");
+            if (pick.kind == CallOperatorPick::Undecided && !t_final_fold) {
+                return nullptr;
+            }
+            for (const CallOperatorPick::Conversion& c : pick.conversions) {
+                const Node* r = peel_type_alias(c.type.get());
+                if (!r || r->kind != NodeKind::ReferenceType || r->children.empty()
+                    || (rvalue_ref && r->punct_id != PunctuatorId::LogicalAnd)) {
+                    continue;
+                }
+                const Node* rr = unwrap_type(peel_type_alias(r->children[0].get()));
+                if (!rr) continue;
+                const Declaration* xd = resolve_type_name(*refd, st, nullptr);
+                const Declaration* yd = resolve_type_name(*rr, st, nullptr);
+                if (xd && yd ? xd == yd || is_derived_from(yd, xd)
+                             : types_equal(*refd, *rr)) {
+                    return make_bool_lit(false, call);
+                }
+            }
+        }
         if (!u_is_glvalue) return make_bool_lit(true, call);
         const Node* uref =
             unwrap_type(peel_type_alias(u->children[0].get()));

@@ -1,0 +1,23 @@
+// A callable whose operator() is inherited: from a plain base, from a
+// virtual base reached along two paths, through a using-declaration.
+#include <functional>
+struct A1 { int k = 1; int operator()(int x) const { return x + k; } };
+struct Pad { long p = 7; };
+struct Dv : Pad, A1 {};
+struct Vi : virtual A1 {};
+struct Vj : virtual A1 {};
+struct Vk : Vi, Vj {};
+template<class... L> struct Over : L... { using L::operator()...; };
+template<class... L> Over(L...) -> Over<L...>;
+int main() {
+    std::function<int(int)> f = Dv{};
+    if (f(5) != 6) return 50;
+    std::function<int(int)> v = Vk{};
+    if (v(5) != 6) return 51;
+    if (std::invoke(Vk{}, 1) != 2) return 52;
+    if (std::invoke(Dv{}, 2) != 3) return 53;
+    std::function<int(const char*)> o =
+        Over{[](int i) { return i; }, [](const char* s) { return int(s[0]) * 2; }};
+    if (o("A") != 130) return 54;
+    return 42;
+}

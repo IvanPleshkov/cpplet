@@ -613,16 +613,29 @@ struct CallOperatorPick {
     };
     Kind kind = None;
     // Winner only. The parameter types the conversions go to, the
-    // deduced template arguments substituted; null where the parameter
-    // is a pack (its argument was deduced from) or an ellipsis. One
-    // entry per argument.
+    // deduced template arguments substituted, a pack's one entry per
+    // element; null where the parameter is an ellipsis or could not be
+    // spelled. One entry per argument.
     std::vector<NodePtr> params;
+    // Winner with an explicit object parameter: that parameter's type.
+    NodePtr object_param;
+    // Winner: its return type, the template arguments substituted; null
+    // while it is a placeholder (`auto`) or could not be spelled.
+    NodePtr result;
+    // The winner's own exception specification, and whether evaluating
+    // the default arguments the call leaves to it is proved not to throw.
     bool nothrow = false;
     bool nothrow_undecided = false;
-    // Without a winner: the types the non-explicit conversion functions
-    // usable on the object return — one to a pointer or reference to
-    // function is a surrogate call function ([over.call.object]/2).
-    std::vector<NodePtr> conversions;
+    bool defaults_nothrow = true;
+    // Without a winner: the non-explicit conversion functions usable on
+    // the object — one to a pointer or reference to function is a
+    // surrogate call function ([over.call.object]/2), and the call runs
+    // the conversion function too.
+    struct Conversion {
+        NodePtr type;
+        bool nothrow = false;
+    };
+    std::vector<Conversion> conversions;
 };
 CallOperatorPick pick_call_operator_of_type(
         const Node& object_type, const std::vector<const Node*>& arg_types,
