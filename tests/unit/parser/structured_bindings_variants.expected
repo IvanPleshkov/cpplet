@@ -2009,136 +2009,6 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (ClassDecl struct
-          (NameRef is_invocable)
-          (BaseSpec
-            (NameRef false_type))
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef R))
-          (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (ClassDecl struct
-          (NameRef is_invocable_r)
-          (BaseSpec
-            (NameRef false_type))
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (ClassDecl struct
-          (NameRef is_nothrow_invocable)
-          (BaseSpec
-            (NameRef false_type))
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef R))
-          (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (ClassDecl struct
-          (NameRef is_nothrow_invocable_r)
-          (BaseSpec
-            (NameRef false_type))
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (DeclModifierList
-          (TokenKw constexpr)
-          (VarDecl
-            (BuiltinType bool)
-            (NameRef is_invocable_v)
-            (QualifiedName
-              (TemplateId
-                (NameRef is_invocable)
-                (TemplateArgList
-                  (NameRef Fn)
-                  (PackExpansion
-                    (NameRef Args))))
-              (NameRef value)))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef R))
-          (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (DeclModifierList
-          (TokenKw constexpr)
-          (VarDecl
-            (BuiltinType bool)
-            (NameRef is_invocable_r_v)
-            (QualifiedName
-              (TemplateId
-                (NameRef is_invocable_r)
-                (TemplateArgList
-                  (NameRef R)
-                  (NameRef Fn)
-                  (PackExpansion
-                    (NameRef Args))))
-              (NameRef value)))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (DeclModifierList
-          (TokenKw constexpr)
-          (VarDecl
-            (BuiltinType bool)
-            (NameRef is_nothrow_invocable_v)
-            (QualifiedName
-              (TemplateId
-                (NameRef is_nothrow_invocable)
-                (TemplateArgList
-                  (NameRef Fn)
-                  (PackExpansion
-                    (NameRef Args))))
-              (NameRef value)))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef R))
-          (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (DeclModifierList
-          (TokenKw constexpr)
-          (VarDecl
-            (BuiltinType bool)
-            (NameRef is_nothrow_invocable_r_v)
-            (QualifiedName
-              (TemplateId
-                (NameRef is_nothrow_invocable_r)
-                (TemplateArgList
-                  (NameRef R)
-                  (NameRef Fn)
-                  (PackExpansion
-                    (NameRef Args))))
-              (NameRef value)))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
             (NameRef T)))
         (ClassDecl struct
           (NameRef remove_const)
@@ -4812,49 +4682,6 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (ClassDecl struct
-          (NameRef invoke_result)
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (DecltypeExpr
-                (CallExpr
-                  (CallExpr
-                    (TemplateId
-                      (NameRef declval)
-                      (TemplateArgList
-                        (NameRef Fn)))
-                    (ArgList))
-                  (ArgList
-                    (PackExpansion
-                      (CallExpr
-                        (TemplateId
-                          (NameRef declval)
-                          (TemplateArgList
-                            (NameRef Args)))
-                        (ArgList))))))))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef Fn))
-          (TemplateTypeParam class pack
-            (NameRef Args)))
-        (UsingAliasDecl
-          (NameRef invoke_result_t)
-          (QualifiedName
-            (TemplateId
-              (NameRef invoke_result)
-              (TemplateArgList
-                (NameRef Fn)
-                (PackExpansion
-                  (NameRef Args))))
-            (NameRef type))))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateTypeParam class
             (NameRef T)))
         (ClassDecl class
           (NameRef reference_wrapper)))
@@ -5120,6 +4947,961 @@
               (NameRef T)))
           (NameRef declval)
           (ParamList)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (NameRef is_invocable)
+          (BaseSpec
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (CallExpr
+                  (NameRef __is_invocable)
+                  (ArgList
+                    (NameRef Fn)
+                    (PackExpansion
+                      (NameRef Args)))))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (NameRef is_nothrow_invocable)
+          (BaseSpec
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (CallExpr
+                  (NameRef __is_nothrow_invocable)
+                  (ArgList
+                    (NameRef Fn)
+                    (PackExpansion
+                      (NameRef Args)))))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef is_invocable_v)
+            (CallExpr
+              (NameRef __is_invocable)
+              (ArgList
+                (NameRef Fn)
+                (PackExpansion
+                  (NameRef Args)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef is_nothrow_invocable_v)
+            (CallExpr
+              (NameRef __is_nothrow_invocable)
+              (ArgList
+                (NameRef Fn)
+                (PackExpansion
+                  (NameRef Args)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl class
+          (NameRef reference_wrapper)))
+      (NamespaceDecl
+        (NameRef __invoke_detail)
+        (NamespaceBody
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T)))
+            (ClassDecl struct
+              (NameRef is_ref_wrapper)
+              (BaseSpec
+                (NameRef false_type))
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef T)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef is_ref_wrapper)
+                (TemplateArgList
+                  (TemplateId
+                    (NameRef reference_wrapper)
+                    (TemplateArgList
+                      (NameRef T)))))
+              (BaseSpec
+                (NameRef true_type))
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateNonTypeParam
+                (BuiltinType bool)
+                (NameRef Ok))
+              (TemplateTypeParam class
+                (NameRef F))
+              (TemplateTypeParam class pack
+                (NameRef Args)))
+            (ClassDecl struct
+              (NameRef form)
+              (BaseSpec
+                (TemplateId
+                  (NameRef integral_constant)
+                  (TemplateArgList
+                    (BuiltinType int)
+                    (TernaryExpr
+                      (NameRef Ok)
+                      (IntegerLit 0)
+                      (UnaryOp -
+                        (IntegerLit 1))))))
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef M))
+              (TemplateTypeParam class
+                (NameRef C))
+              (TemplateTypeParam class
+                (NameRef T1))
+              (TemplateTypeParam class pack
+                (NameRef Args)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef form)
+                (TemplateArgList
+                  (BoolLit true)
+                  (MemberPointerType
+                    (NameRef M)
+                    (NameRef C))
+                  (NameRef T1)
+                  (PackExpansion
+                    (NameRef Args))))
+              (BaseSpec
+                (TemplateId
+                  (NameRef integral_constant)
+                  (TemplateArgList
+                    (BuiltinType int)
+                    (BinaryOp +
+                      (ParenExpr
+                        (TernaryExpr
+                          (TemplateId
+                            (NameRef is_function_v)
+                            (TemplateArgList
+                              (NameRef M)))
+                          (IntegerLit 4)
+                          (IntegerLit 1)))
+                      (ParenExpr
+                        (TernaryExpr
+                          (BinaryOp ||
+                            (TemplateId
+                              (NameRef is_same_v)
+                              (TemplateArgList
+                                (NameRef C)
+                                (TemplateId
+                                  (NameRef remove_cvref_t)
+                                  (TemplateArgList
+                                    (NameRef T1)))))
+                            (TemplateId
+                              (NameRef is_base_of_v)
+                              (TemplateArgList
+                                (NameRef C)
+                                (TemplateId
+                                  (NameRef remove_cvref_t)
+                                  (TemplateArgList
+                                    (NameRef T1))))))
+                          (IntegerLit 0)
+                          (TernaryExpr
+                            (QualifiedName
+                              (TemplateId
+                                (NameRef is_ref_wrapper)
+                                (TemplateArgList
+                                  (TemplateId
+                                    (NameRef remove_cvref_t)
+                                    (TemplateArgList
+                                      (NameRef T1)))))
+                              (NameRef value))
+                            (IntegerLit 1)
+                            (IntegerLit 2))))))))
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class pack
+                (NameRef Args)))
+            (DeclModifierList
+              (TokenKw inline)
+              (TokenKw constexpr)
+              (VarDecl
+                (BuiltinType int)
+                (NameRef form_v)
+                (QualifiedName
+                  (TemplateId
+                    (NameRef form)
+                    (TemplateArgList
+                      (CallExpr
+                        (NameRef __is_invocable)
+                        (ArgList
+                          (NameRef Fn)
+                          (PackExpansion
+                            (NameRef Args))))
+                      (TemplateId
+                        (NameRef remove_cvref_t)
+                        (TemplateArgList
+                          (NameRef Fn)))
+                      (PackExpansion
+                        (NameRef Args))))
+                  (NameRef value)))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateNonTypeParam
+                (BuiltinType int)
+                (NameRef Form))
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class pack
+                (NameRef Args)))
+            (ClassDecl struct
+              (NameRef result)
+              (ClassBody struct)))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class pack
+                (NameRef Args)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef result)
+                (TemplateArgList
+                  (IntegerLit 0)
+                  (NameRef Fn)
+                  (PackExpansion
+                    (NameRef Args))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (DecltypeExpr
+                    (CallExpr
+                      (CallExpr
+                        (TemplateId
+                          (NameRef declval)
+                          (TemplateArgList
+                            (NameRef Fn)))
+                        (ArgList))
+                      (ArgList
+                        (PackExpansion
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef Args)))
+                            (ArgList))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class
+                (NameRef T1)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef result)
+                (TemplateArgList
+                  (IntegerLit 1)
+                  (NameRef Fn)
+                  (NameRef T1)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (DecltypeExpr
+                    (BinaryOp .*
+                      (CallExpr
+                        (TemplateId
+                          (NameRef declval)
+                          (TemplateArgList
+                            (NameRef T1)))
+                        (ArgList))
+                      (CallExpr
+                        (TemplateId
+                          (NameRef declval)
+                          (TemplateArgList
+                            (NameRef Fn)))
+                        (ArgList))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class
+                (NameRef T1)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef result)
+                (TemplateArgList
+                  (IntegerLit 2)
+                  (NameRef Fn)
+                  (NameRef T1)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (DecltypeExpr
+                    (BinaryOp .*
+                      (CallExpr
+                        (MemberAccess .
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef T1)))
+                            (ArgList))
+                          (NameRef get))
+                        (ArgList))
+                      (CallExpr
+                        (TemplateId
+                          (NameRef declval)
+                          (TemplateArgList
+                            (NameRef Fn)))
+                        (ArgList))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class
+                (NameRef T1)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef result)
+                (TemplateArgList
+                  (IntegerLit 3)
+                  (NameRef Fn)
+                  (NameRef T1)))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (DecltypeExpr
+                    (BinaryOp .*
+                      (ParenExpr
+                        (UnaryOp *
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef T1)))
+                            (ArgList))))
+                      (CallExpr
+                        (TemplateId
+                          (NameRef declval)
+                          (TemplateArgList
+                            (NameRef Fn)))
+                        (ArgList))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class
+                (NameRef T1))
+              (TemplateTypeParam class pack
+                (NameRef Args)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef result)
+                (TemplateArgList
+                  (IntegerLit 4)
+                  (NameRef Fn)
+                  (NameRef T1)
+                  (PackExpansion
+                    (NameRef Args))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (DecltypeExpr
+                    (CallExpr
+                      (ParenExpr
+                        (BinaryOp .*
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef T1)))
+                            (ArgList))
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef Fn)))
+                            (ArgList))))
+                      (ArgList
+                        (PackExpansion
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef Args)))
+                            (ArgList))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class
+                (NameRef T1))
+              (TemplateTypeParam class pack
+                (NameRef Args)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef result)
+                (TemplateArgList
+                  (IntegerLit 5)
+                  (NameRef Fn)
+                  (NameRef T1)
+                  (PackExpansion
+                    (NameRef Args))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (DecltypeExpr
+                    (CallExpr
+                      (ParenExpr
+                        (BinaryOp .*
+                          (CallExpr
+                            (MemberAccess .
+                              (CallExpr
+                                (TemplateId
+                                  (NameRef declval)
+                                  (TemplateArgList
+                                    (NameRef T1)))
+                                (ArgList))
+                              (NameRef get))
+                            (ArgList))
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef Fn)))
+                            (ArgList))))
+                      (ArgList
+                        (PackExpansion
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef Args)))
+                            (ArgList))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateTypeParam class
+                (NameRef Fn))
+              (TemplateTypeParam class
+                (NameRef T1))
+              (TemplateTypeParam class pack
+                (NameRef Args)))
+            (ClassDecl struct
+              (TemplateId
+                (NameRef result)
+                (TemplateArgList
+                  (IntegerLit 6)
+                  (NameRef Fn)
+                  (NameRef T1)
+                  (PackExpansion
+                    (NameRef Args))))
+              (ClassBody struct
+                (UsingAliasDecl
+                  (NameRef type)
+                  (DecltypeExpr
+                    (CallExpr
+                      (ParenExpr
+                        (BinaryOp .*
+                          (ParenExpr
+                            (UnaryOp *
+                              (CallExpr
+                                (TemplateId
+                                  (NameRef declval)
+                                  (TemplateArgList
+                                    (NameRef T1)))
+                                (ArgList))))
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef Fn)))
+                            (ArgList))))
+                      (ArgList
+                        (PackExpansion
+                          (CallExpr
+                            (TemplateId
+                              (NameRef declval)
+                              (TemplateArgList
+                                (NameRef Args)))
+                            (ArgList))))))))))
+          (TemplateDecl
+            (TemplateParamList
+              (TemplateNonTypeParam
+                (BuiltinType int)
+                (NameRef Form)))
+            (ClassDecl struct
+              (NameRef call)
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef R))
+                    (TemplateTypeParam class
+                      (NameRef Fn))
+                    (TemplateTypeParam class pack
+                      (NameRef Args)))
+                  (DeclModifierList
+                    (TokenKw static)
+                    (TokenKw constexpr)
+                    (FuncDef
+                      (NameRef R)
+                      (NameRef run)
+                      (ParamList
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef Fn))
+                          (NameRef f))
+                        (ParamDecl pack
+                          (ReferenceType
+                            (NameRef Args))
+                          (NameRef args)))
+                      (Block
+                        (ReturnStmt
+                          (CallExpr
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef Fn))
+                              (NameRef f))
+                            (ArgList
+                              (PackExpansion
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef Args))
+                                  (NameRef args)))))))))))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef call)
+                (TemplateArgList
+                  (IntegerLit 1)))
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef R))
+                    (TemplateTypeParam class
+                      (NameRef Fn))
+                    (TemplateTypeParam class
+                      (NameRef T1)))
+                  (DeclModifierList
+                    (TokenKw static)
+                    (TokenKw constexpr)
+                    (FuncDef
+                      (NameRef R)
+                      (NameRef run)
+                      (ParamList
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef Fn))
+                          (NameRef f))
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef T1))
+                          (NameRef t1)))
+                      (Block
+                        (ReturnStmt
+                          (BinaryOp .*
+                            (NamedCast static_cast
+                              (ReferenceType
+                                (NameRef T1))
+                              (NameRef t1))
+                            (NameRef f))))))))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef call)
+                (TemplateArgList
+                  (IntegerLit 2)))
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef R))
+                    (TemplateTypeParam class
+                      (NameRef Fn))
+                    (TemplateTypeParam class
+                      (NameRef T1)))
+                  (DeclModifierList
+                    (TokenKw static)
+                    (TokenKw constexpr)
+                    (FuncDef
+                      (NameRef R)
+                      (NameRef run)
+                      (ParamList
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef Fn))
+                          (NameRef f))
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef T1))
+                          (NameRef t1)))
+                      (Block
+                        (ReturnStmt
+                          (BinaryOp .*
+                            (CallExpr
+                              (MemberAccess .
+                                (NameRef t1)
+                                (NameRef get))
+                              (ArgList))
+                            (NameRef f))))))))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef call)
+                (TemplateArgList
+                  (IntegerLit 3)))
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef R))
+                    (TemplateTypeParam class
+                      (NameRef Fn))
+                    (TemplateTypeParam class
+                      (NameRef T1)))
+                  (DeclModifierList
+                    (TokenKw static)
+                    (TokenKw constexpr)
+                    (FuncDef
+                      (NameRef R)
+                      (NameRef run)
+                      (ParamList
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef Fn))
+                          (NameRef f))
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef T1))
+                          (NameRef t1)))
+                      (Block
+                        (ReturnStmt
+                          (BinaryOp .*
+                            (ParenExpr
+                              (UnaryOp *
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef T1))
+                                  (NameRef t1))))
+                            (NameRef f))))))))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef call)
+                (TemplateArgList
+                  (IntegerLit 4)))
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef R))
+                    (TemplateTypeParam class
+                      (NameRef Fn))
+                    (TemplateTypeParam class
+                      (NameRef T1))
+                    (TemplateTypeParam class pack
+                      (NameRef Args)))
+                  (DeclModifierList
+                    (TokenKw static)
+                    (TokenKw constexpr)
+                    (FuncDef
+                      (NameRef R)
+                      (NameRef run)
+                      (ParamList
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef Fn))
+                          (NameRef f))
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef T1))
+                          (NameRef t1))
+                        (ParamDecl pack
+                          (ReferenceType
+                            (NameRef Args))
+                          (NameRef args)))
+                      (Block
+                        (ReturnStmt
+                          (CallExpr
+                            (ParenExpr
+                              (BinaryOp .*
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef T1))
+                                  (NameRef t1))
+                                (NameRef f)))
+                            (ArgList
+                              (PackExpansion
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef Args))
+                                  (NameRef args)))))))))))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef call)
+                (TemplateArgList
+                  (IntegerLit 5)))
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef R))
+                    (TemplateTypeParam class
+                      (NameRef Fn))
+                    (TemplateTypeParam class
+                      (NameRef T1))
+                    (TemplateTypeParam class pack
+                      (NameRef Args)))
+                  (DeclModifierList
+                    (TokenKw static)
+                    (TokenKw constexpr)
+                    (FuncDef
+                      (NameRef R)
+                      (NameRef run)
+                      (ParamList
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef Fn))
+                          (NameRef f))
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef T1))
+                          (NameRef t1))
+                        (ParamDecl pack
+                          (ReferenceType
+                            (NameRef Args))
+                          (NameRef args)))
+                      (Block
+                        (ReturnStmt
+                          (CallExpr
+                            (ParenExpr
+                              (BinaryOp .*
+                                (CallExpr
+                                  (MemberAccess .
+                                    (NameRef t1)
+                                    (NameRef get))
+                                  (ArgList))
+                                (NameRef f)))
+                            (ArgList
+                              (PackExpansion
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef Args))
+                                  (NameRef args)))))))))))))
+          (TemplateDecl
+            (TemplateParamList)
+            (ClassDecl struct
+              (TemplateId
+                (NameRef call)
+                (TemplateArgList
+                  (IntegerLit 6)))
+              (ClassBody struct
+                (TemplateDecl
+                  (TemplateParamList
+                    (TemplateTypeParam class
+                      (NameRef R))
+                    (TemplateTypeParam class
+                      (NameRef Fn))
+                    (TemplateTypeParam class
+                      (NameRef T1))
+                    (TemplateTypeParam class pack
+                      (NameRef Args)))
+                  (DeclModifierList
+                    (TokenKw static)
+                    (TokenKw constexpr)
+                    (FuncDef
+                      (NameRef R)
+                      (NameRef run)
+                      (ParamList
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef Fn))
+                          (NameRef f))
+                        (ParamDecl
+                          (ReferenceType
+                            (NameRef T1))
+                          (NameRef t1))
+                        (ParamDecl pack
+                          (ReferenceType
+                            (NameRef Args))
+                          (NameRef args)))
+                      (Block
+                        (ReturnStmt
+                          (CallExpr
+                            (ParenExpr
+                              (BinaryOp .*
+                                (ParenExpr
+                                  (UnaryOp *
+                                    (NamedCast static_cast
+                                      (ReferenceType
+                                        (NameRef T1))
+                                      (NameRef t1))))
+                                (NameRef f)))
+                            (ArgList
+                              (PackExpansion
+                                (NamedCast static_cast
+                                  (ReferenceType
+                                    (NameRef Args))
+                                  (NameRef args)))))))))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (NameRef invoke_result)
+          (BaseSpec
+            (TemplateId
+              (QualifiedName
+                (NameRef __invoke_detail)
+                (NameRef result))
+              (TemplateArgList
+                (TemplateId
+                  (QualifiedName
+                    (NameRef __invoke_detail)
+                    (NameRef form_v))
+                  (TemplateArgList
+                    (NameRef Fn)
+                    (PackExpansion
+                      (NameRef Args))))
+                (NameRef Fn)
+                (PackExpansion
+                  (NameRef Args)))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (UsingAliasDecl
+          (NameRef invoke_result_t)
+          (QualifiedName
+            (TemplateId
+              (NameRef invoke_result)
+              (TemplateArgList
+                (NameRef Fn)
+                (PackExpansion
+                  (NameRef Args))))
+            (NameRef type))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef R))
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (NameRef is_invocable_r)
+          (BaseSpec
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (CallExpr
+                  (NameRef __is_invocable_r)
+                  (ArgList
+                    (NameRef R)
+                    (NameRef Fn)
+                    (PackExpansion
+                      (NameRef Args)))))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef R))
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (ClassDecl struct
+          (NameRef is_nothrow_invocable_r)
+          (BaseSpec
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (CallExpr
+                  (NameRef __is_nothrow_invocable_r)
+                  (ArgList
+                    (NameRef R)
+                    (NameRef Fn)
+                    (PackExpansion
+                      (NameRef Args)))))))
+          (ClassBody struct)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef R))
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef is_invocable_r_v)
+            (CallExpr
+              (NameRef __is_invocable_r)
+              (ArgList
+                (NameRef R)
+                (NameRef Fn)
+                (PackExpansion
+                  (NameRef Args)))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef R))
+          (TemplateTypeParam class
+            (NameRef Fn))
+          (TemplateTypeParam class pack
+            (NameRef Args)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (VarDecl
+            (BuiltinType bool)
+            (NameRef is_nothrow_invocable_r_v)
+            (CallExpr
+              (NameRef __is_nothrow_invocable_r)
+              (ArgList
+                (NameRef R)
+                (NameRef Fn)
+                (PackExpansion
+                  (NameRef Args)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

@@ -138,6 +138,18 @@
     (Methods ~std::__make_unsigned_by_size<wchar_t> ~std::make_unsigned<wchar_t>))
   (Class std::__make_unsigned_by_size<wchar_t>
     (Methods ~std::__make_unsigned_by_size<wchar_t>))
+  (Class std::__invoke_detail::call<1>
+    (Methods ~std::__invoke_detail::call<1>))
+  (Class std::__invoke_detail::call<2>
+    (Methods ~std::__invoke_detail::call<2>))
+  (Class std::__invoke_detail::call<3>
+    (Methods ~std::__invoke_detail::call<3>))
+  (Class std::__invoke_detail::call<4>
+    (Methods ~std::__invoke_detail::call<4>))
+  (Class std::__invoke_detail::call<5>
+    (Methods ~std::__invoke_detail::call<5>))
+  (Class std::__invoke_detail::call<6>
+    (Methods ~std::__invoke_detail::call<6>))
   (Class std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>
     (Methods ~std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>))
   (Class std::__cmp_detail::__weaker<std::strong_ordering, std::weak_ordering>
@@ -1979,6 +1991,36 @@
   (Function std::__make_unsigned_by_size<wchar_t>::~std::__make_unsigned_by_size<wchar_t>
     (Returns (Void))
     (Param this (Pointer (Struct std::__make_unsigned_by_size<wchar_t>)))
+    (Body
+      (Block)))
+  (Function std::__invoke_detail::call<1>::~std::__invoke_detail::call<1>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__invoke_detail::call<1>)))
+    (Body
+      (Block)))
+  (Function std::__invoke_detail::call<2>::~std::__invoke_detail::call<2>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__invoke_detail::call<2>)))
+    (Body
+      (Block)))
+  (Function std::__invoke_detail::call<3>::~std::__invoke_detail::call<3>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__invoke_detail::call<3>)))
+    (Body
+      (Block)))
+  (Function std::__invoke_detail::call<4>::~std::__invoke_detail::call<4>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__invoke_detail::call<4>)))
+    (Body
+      (Block)))
+  (Function std::__invoke_detail::call<5>::~std::__invoke_detail::call<5>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__invoke_detail::call<5>)))
+    (Body
+      (Block)))
+  (Function std::__invoke_detail::call<6>::~std::__invoke_detail::call<6>
+    (Returns (Void))
+    (Param this (Pointer (Struct std::__invoke_detail::call<6>)))
     (Body
       (Block)))
   (Function std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>::~std::__cmp_detail::__weaker<std::strong_ordering, std::strong_ordering>
