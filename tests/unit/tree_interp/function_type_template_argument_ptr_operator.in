@@ -1,0 +1,38 @@
+// #2555: a template argument that is a function type returning a
+// reference or a pointer, `F<E&(E)>`, in a declaration at block and at
+// namespace scope.
+enum Num : unsigned { One = 1, Two = 2 };
+template <class F> struct Fn;
+template <class R, class... A> struct Fn<R(A...)> {
+    R (*p)(A...);
+    Fn(R (*q)(A...)) : p(q) {}
+    R operator()(A... a) { return p(a...); }
+    static constexpr int arity = sizeof...(A);
+};
+template <int N> struct V { static constexpr int value = N; };
+Num g = One;
+Num& pick(Num) { return g; }
+Num* both(Num a, Num b) { g = b; return &g; }
+Num&& move_out(Num) { return static_cast<Num&&>(g); }
+Fn<Num&(Num)> at_namespace_scope = pick;
+constexpr int six = 6, three = 3;
+
+int main() {
+    Fn<Num&(Num)> sf = pick;
+    sf(One) = Two;
+    if (g != Two) return 50;
+    Fn<Num*(Num, Num)> two(both);
+    if (*two(Two, One) != One || two.arity != 2) return 51;
+    if (at_namespace_scope(One) != One) return 52;
+    Fn<Num&&(Num)> rv = move_out;
+    if (rv(One) != One) return 53;
+    Fn<Num&(Num)> braced{pick};
+    if (braced(One) != One) return 54;
+    V<six & (three)> bits;                      // values stay values
+    V<six * (three)> product;
+    if (bits.value != 2 || product.value != 18) return 55;
+    int x = 1, y = 2, r = 3;
+    bool cmp = x < y & (y) > r;                 // still two comparisons
+    if (cmp) return 56;
+    return 42;
+}

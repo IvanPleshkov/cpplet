@@ -28,6 +28,26 @@ bool is_pure_builtin_type_spec(const Node& n) {
     return false;
 }
 
+// #2555 — is the whole list between `<` and `>` one function type with a
+// ptr-operator, `E&(E)` / `n::E*(A, B)`? Read as an expression, the
+// statement `F < E & (E) > f;` compares twice, combines the results and
+// discards them; a type-id is what a template argument written like that
+// is ([temp.arg]/3), so the declaration is taken in a block too.
+bool holds_function_type_silhouette(const Node& p, std::size_t lt,
+                                    std::size_t close) {
+    const Node* ret = peek(p, lt, 1);
+    const Node* op = peek(p, lt, 2);
+    const Node* params = peek(p, lt, 3);
+    return index_alive_offset(p, lt, 4) == close
+        && ret && (ret->kind == NodeKind::NameRef
+                   || ret->kind == NodeKind::QualifiedName)
+        && (is_punct(op, PunctuatorId::Amp)
+            || is_punct(op, PunctuatorId::Star)
+            || is_punct(op, PunctuatorId::LogicalAnd))
+        && params && (params->kind == NodeKind::ParenGroup
+                      || params->kind == NodeKind::ParenExpr);
+}
+
 // #2986 — does the `<` at raw index `lt` open the template-argument
 // list of a DECLARATION, `X<1 && 2> x;`? Its head is a name that starts
 // a statement, and its matching `>` is followed by a declarator name
@@ -45,6 +65,7 @@ bool is_pure_builtin_type_spec(const Node& n) {
 //    `a < b ? x : y > d, e;` and `a < b && c > D{};` (a functional cast)
 //    are valid expression statements and stay comparisons — so the
 //    block-scope `X<1 && 2> x;` / `x{}` / `x, y;` is left unfolded.
+//    The exception is `F<E&(E)> f;` (`holds_function_type_silhouette`).
 // Not in a ParenGroup: a `for` condition (`i < n && j > k;`) follows a
 // `;` too. A nested list (`X<Y<1 && 2>> x;`) is not covered: its inner
 // head starts nothing.
@@ -72,8 +93,9 @@ bool opens_declaration_template_list(const Node& p, std::size_t lt) {
     const Node* name = p.children[name_idx].get();
     const Node* term = peek(p, name_idx, 1);
     if (!name || name->kind != NodeKind::NameRef || !term) return false;
-    if (p.kind == NodeKind::Block) {
-        return is_punct(term, PunctuatorId::Assign);
+    if (p.kind == NodeKind::Block && !is_punct(term, PunctuatorId::Assign)
+        && !holds_function_type_silhouette(p, lt, m.close_idx)) {
+        return false;
     }
     return (is_punct(term, PunctuatorId::Semicolon)
             || is_punct(term, PunctuatorId::Assign)
