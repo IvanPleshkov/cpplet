@@ -1,0 +1,34 @@
+// #1273 — [over.ics.list], [dcl.fct.spec]/4: a braced argument ranks
+// against a constructor template declared `explicit(c)` by the selected
+// specialisation's condition, and a string literal in the braces binds
+// `U&&` as an array lvalue, so overloads on two specialisations of one
+// class template are told apart.
+struct Str { Str(const char*) {} };
+template<class T1, class T2> struct pr {
+    T1 a; T2 b;
+    template<class U1 = T1, class U2 = T2> requires (__is_constructible(T1, U1) && __is_constructible(T2, U2))
+    constexpr explicit(!__is_constructible(T1, U1) || sizeof(U2) == 1) pr(U1&& x, U2&& y)
+        : a(static_cast<U1&&>(x)), b(static_cast<U2&&>(y)) {}
+};
+template<class T> struct mem {
+    T a; T b;
+    explicit(!__is_constructible(T, const T&)) mem(const T& x, const T& y) : a(x), b(y) {}
+};
+struct N {};
+int q(mem<int>) { return 4; }
+int q(N*) { return 5; }
+int o(pr<int, int>) { return 1; }
+int o(pr<N*, int>) { return 2; }
+int o(pr<Str, int>) { return 3; }
+int main() {
+    N n;
+    if (o({1, 2}) != 1) return 50;
+    if (o({&n, 2}) != 2) return 51;
+    if (o({"a", 2}) != 3) return 52;
+    const char buf[3] = "ab";
+    if (o({buf, 2}) != 3) return 53;
+    const int c = 3;
+    if (q({c, c}) != 4) return 54;
+    if (o({c, c}) != 1) return 55;
+    return 42;
+}

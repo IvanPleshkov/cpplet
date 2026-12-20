@@ -9904,6 +9904,43 @@ const Node* initializer_list_element(const Node& type, SymbolTable& st,
 
 bool verdict_is_closure_class(const Declaration* cls);
 
+// [dcl.fct.spec]/4 — `explicit(c)` on a constructor that is not a template
+// but a member of a class template instance (`explicit(!is_convertible_v<
+// const T1&, T1>) pair(const T1&, const T2&)`): `c` is written over the
+// instance's types. The bit on the declaration was stamped when the
+// instance's scopes were built, before any trait folded, so only a
+// literal condition had cleared it.
+bool member_constructor_is_explicit(const Node& body, const Declaration& ctor,
+                                    SymbolTable& st, bool* undecided) {
+    for (const auto& member : body.children) {
+        if (!member || member->kind != NodeKind::DeclModifierList) continue;
+        const Node* condition = nullptr;
+        const Node* inner = member.get();
+        while (inner && inner->kind == NodeKind::DeclModifierList && !inner->children.empty()) {
+            for (std::size_t k = 0; k + 2 < inner->children.size(); ++k) {
+                const Node* kw = inner->children[k].get();
+                if (kw && kw->kind == NodeKind::TokenKw
+                    && kw->keyword_id == KeywordId::Explicit) {
+                    condition = inner->children[k + 1].get();
+                }
+            }
+            inner = inner->children.back().get();
+        }
+        if (inner != ctor.ast_node) continue;
+        while (condition && condition->children.size() == 1 && condition->children[0]
+               && (condition->kind == NodeKind::ParenExpr
+                   || condition->kind == NodeKind::ParenGroup)) {
+            condition = condition->children[0].get();
+        }
+        if (!condition) return true;
+        const ConstraintResult v = evaluate_constraint(*condition, {}, {}, st,
+                                                       ctor.owning_scope);
+        if (v.undecided) *undecided = true;
+        return v.undecided || v.satisfied;
+    }
+    return true;
+}
+
 ListConversion list_conversion(const Node& list, const Node& target,
                                SymbolTable& st, const Scope* scope,
                                const Scope* target_scope,
@@ -9970,9 +10007,17 @@ ListConversion list_conversion(const Node& list, const Node& target,
         if (arg.kind == NodeKind::InitList)
             return list_conversion(arg, param, st, scope, ps, registry);
         const Node* parameter_core = list_type_core(&param, st, ps, registry);
-        if (arg.kind == NodeKind::StringLit && parameter_core && parameter_core->kind == NodeKind::ArrayType)
+        // `char a[3] = "ab"` is string initialization, not judged here; a
+        // reference to an array binds the literal ([dcl.init.ref]/5).
+        const Node* declared = peel_type_alias_chain(&param, st, ps, registry);
+        if (arg.kind == NodeKind::StringLit && parameter_core && parameter_core->kind == NodeKind::ArrayType
+            && !(declared && declared->kind == NodeKind::ReferenceType))
             return unknown;
-        NodePtr source = infer_operand_type(arg, st, scope, registry);
+        // There it keeps its array type: `infer_operand_type` decays it.
+        const bool literal_to_array = arg.kind == NodeKind::StringLit && parameter_core
+            && parameter_core->kind == NodeKind::ArrayType;
+        NodePtr source = literal_to_array ? string_literal_array_type(arg)
+                                          : infer_operand_type(arg, st, scope, registry);
         if (!source) return unknown;
         const Node* a = source.get();
         const Node* p = &param;
@@ -10178,7 +10223,21 @@ ListConversion list_conversion(const Node& list, const Node& target,
     const Declaration* ctor = pick.concrete ? pick.concrete : pick.template_decl;
     if (!ctor) return result;
     result.rank = kRankUserConversion;
-    if (ctor->is_explicit) result.error = "explicit constructor in a copy-list-initialized argument";
+    // `explicit(c)` is `c`'s value for the selected specialisation, or for
+    // the instance the constructor is a member of ([dcl.fct.spec]/4), not
+    // the pattern's bit.
+    bool is_explicit = ctor->is_explicit;
+    bool undecided = false;
+    if (is_explicit && pick.template_decl && pick.template_decl->template_decl_node) {
+        is_explicit = template_specialization_is_explicit(
+            *pick.template_decl->template_decl_node, /*written_explicit=*/true,
+            pick.template_mapping, pick.template_pack_mapping, st,
+            pick.template_decl->owning_scope, &undecided);
+    } else if (is_explicit && pick.concrete) {
+        is_explicit = member_constructor_is_explicit(*body, *pick.concrete, st, &undecided);
+    }
+    if (undecided) return unknown;
+    if (is_explicit) result.error = "explicit constructor in a copy-list-initialized argument";
     if (ctor->is_deleted) result.error = "deleted constructor in a braced argument";
     for (std::size_t i = 0; i < args.size(); ++i) {
         const Node* pt = param_type_at(*ctor, static_cast<int>(i));

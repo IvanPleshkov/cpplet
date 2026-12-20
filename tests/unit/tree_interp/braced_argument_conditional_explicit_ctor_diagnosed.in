@@ -1,0 +1,12 @@
+// [over.ics.list]/7, [dcl.fct.spec]/4: `explicit(c)` with `c` true for the
+// selected specialisation is an explicit constructor, ill-formed in
+// copy-list-initialization.
+template<class T1, class T2> struct pr {
+    T1 a; T2 b;
+    template<class U1 = T1, class U2 = T2>
+    constexpr explicit(sizeof(U2) == 1) pr(U1&& x, U2&& y) : a(x), b(y) {}
+};
+struct N {};
+int o(pr<int, int>) { return 1; }
+int o(N*) { return 2; }
+int main() { return o({1, 'c'}); }
