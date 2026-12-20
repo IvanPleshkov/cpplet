@@ -1,0 +1,115 @@
+// #2475: [util.smartptr.shared.cast] — each cast shares the ownership of
+// its argument through the aliasing constructor; `dynamic_pointer_cast`
+// with a null `dynamic_cast` returns an empty shared_ptr, and its rvalue
+// form then leaves the argument untouched. Object counts are checked: no
+// cast constructs or destroys an object.
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+int live = 0, dead = 0;
+struct B { int b = 1; B() { ++live; } B(const B&) = delete; virtual ~B() { ++dead; } };
+struct Side { int s = 2; virtual ~Side() {} };
+struct D : B { int v = 5; };
+struct M : Side, B { int m = 7; };      // B is not the first base
+struct Other : B { int o = 9; };
+struct VB : virtual B { int w = 11; };  // only dynamic_cast gets down from B
+
+static_assert(std::is_same_v<decltype(std::dynamic_pointer_cast<D>(std::declval<const std::shared_ptr<B>&>())), std::shared_ptr<D>>);
+static_assert(std::is_same_v<decltype(std::const_pointer_cast<B>(std::declval<std::shared_ptr<const B>>())), std::shared_ptr<B>>);
+static_assert(noexcept(std::dynamic_pointer_cast<D>(std::declval<std::shared_ptr<B>>())));
+static_assert(noexcept(std::static_pointer_cast<D>(std::declval<const std::shared_ptr<B>&>())));
+
+int main() {
+    {
+        // dynamic, from an lvalue: shared ownership.
+        std::shared_ptr<B> b = std::make_shared<D>();
+        std::shared_ptr<D> d = std::dynamic_pointer_cast<D>(b);
+        if (!d || d->v != 5 || b.use_count() != 2 || d.use_count() != 2) return 50;
+        if (static_cast<B*>(d.get()) != b.get()) return 51;
+
+        // A failed cast: empty, the source keeps its one reference.
+        std::shared_ptr<Other> o = std::dynamic_pointer_cast<Other>(b);
+        if (o || o.get() != nullptr || o.use_count() != 0 || b.use_count() != 2) return 52;
+
+        // A failed cast from an rvalue leaves the source untouched.
+        std::shared_ptr<Other> o2 = std::dynamic_pointer_cast<Other>(std::move(b));
+        if (o2 || o2.use_count() != 0) return 53;
+        if (!b || b.use_count() != 2 || b->b != 1) return 54;
+
+        // A successful one takes the reference over.
+        B* raw = b.get();
+        std::shared_ptr<D> d2 = std::dynamic_pointer_cast<D>(std::move(b));
+        if (b || b.get() != nullptr || b.use_count() != 0) return 55;
+        if (d2.use_count() != 2 || static_cast<B*>(d2.get()) != raw) return 56;
+        if (dead != 0) return 57;
+        d.reset();
+        if (dead != 0 || d2.use_count() != 1) return 58;
+    }
+    if (live != 1 || dead != 1) return 59;
+
+    {
+        // The pointer is adjusted, and the last owner deletes the whole object.
+        std::shared_ptr<B> b(new M);
+        std::shared_ptr<M> m = std::static_pointer_cast<M>(b);
+        if (m->m != 7 || m->s != 2 || m->b != 1 || b.use_count() != 2) return 60;
+        std::shared_ptr<Side> cross = std::dynamic_pointer_cast<Side>(b);   // a cross cast
+        if (!cross || cross->s != 2 || cross.get() != static_cast<Side*>(m.get()) || m.use_count() != 3) return 61;
+        b.reset();
+        m.reset();
+        if (dead != 1 || cross.use_count() != 1) return 62;
+        std::shared_ptr<M> back = std::dynamic_pointer_cast<M>(std::move(cross));
+        if (cross || back.use_count() != 1 || back->m != 7) return 63;
+        std::shared_ptr<B> up = std::static_pointer_cast<B>(std::move(back));
+        if (back || up.use_count() != 1 || up->b != 1) return 64;
+    }
+    if (live != 2 || dead != 2) return 65;
+
+    {
+        // From a virtual base.
+        std::shared_ptr<B> b = std::make_shared<VB>();
+        std::shared_ptr<VB> v = std::dynamic_pointer_cast<VB>(b);
+        if (!v || v->w != 11 || v.use_count() != 2) return 66;
+    }
+    if (live != 3 || dead != 3) return 67;
+
+    {
+        // const_pointer_cast, both forms.
+        std::shared_ptr<const D> c = std::make_shared<D>();
+        std::shared_ptr<D> d = std::const_pointer_cast<D>(c);
+        d->v = 6;
+        if (c->v != 6 || c.use_count() != 2) return 68;
+        std::shared_ptr<D> d2 = std::const_pointer_cast<D>(std::move(c));
+        if (c || d2.get() != d.get() || d2.use_count() != 2) return 69;
+        // static_pointer_cast to void and back.
+        std::shared_ptr<void> e = std::static_pointer_cast<void>(d);
+        std::shared_ptr<D> f = std::static_pointer_cast<D>(e);
+        if (f.get() != d.get() || f.use_count() != 4) return 70;
+    }
+    if (live != 4 || dead != 4) return 71;
+
+    {
+        // reinterpret_pointer_cast, both forms.
+        std::shared_ptr<int> i = std::make_shared<int>(0x41414141);
+        std::shared_ptr<unsigned char> uc = std::reinterpret_pointer_cast<unsigned char>(i);
+        if (*uc != 0x41 || i.use_count() != 2) return 72;
+        std::shared_ptr<int> j = std::reinterpret_pointer_cast<int>(std::move(uc));
+        if (uc || j.get() != i.get() || j.use_count() != 2) return 73;
+    }
+
+    {
+        // An empty source gives an empty result.
+        std::shared_ptr<B> n;
+        if (std::dynamic_pointer_cast<D>(n) || std::static_pointer_cast<D>(n)) return 74;
+        if (std::dynamic_pointer_cast<D>(std::move(n)).use_count() != 0) return 75;
+        // An aliasing source: the null result does not share its count.
+        auto own = std::make_shared<int>(1);
+        std::shared_ptr<B> alias(own, static_cast<B*>(nullptr));
+        if (own.use_count() != 2) return 76;
+        std::shared_ptr<D> r = std::dynamic_pointer_cast<D>(alias);
+        if (r.use_count() != 0 || own.use_count() != 2) return 77;
+        std::shared_ptr<D> s = std::static_pointer_cast<D>(alias);
+        if (s || s.use_count() != 3) return 78;
+    }
+    return 42;
+}

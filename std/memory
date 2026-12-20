@@ -1215,39 +1215,40 @@ template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& 
 // is a full owner — the ctrl block's deleter destroys the original
 // object whichever owner happens to be last (#329).
 //
-// `dynamic_pointer_cast` requires RTTI / virtual destructors and
-// stays stubbed until cpplet grows polymorphic dispatch.
+// [util.smartptr.shared.cast]: the pointer is cast to
+// `shared_ptr<T>::element_type*` (not `T*` — `T` may be an array), and a
+// `dynamic_pointer_cast` whose `dynamic_cast` is null returns an EMPTY
+// shared_ptr; its rvalue form then leaves `r` as it was (#2475).
 template<class T, class U> shared_ptr<T> static_pointer_cast(const shared_ptr<U>& r) noexcept {
-    T* p = static_cast<T*>(r.get());
-    shared_ptr<T> out(r, p);
-    return out;
-}
-template<class T, class U> shared_ptr<T> dynamic_pointer_cast(const shared_ptr<U>& r) noexcept { throw 0; }
-template<class T, class U> shared_ptr<T> const_pointer_cast(const shared_ptr<U>& r) noexcept {
-    T* p = const_cast<T*>(r.get());
-    shared_ptr<T> out(r, p);
-    return out;
-}
-template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(const shared_ptr<U>& r) noexcept {
-    T* p = reinterpret_cast<T*>(r.get());
-    shared_ptr<T> out(r, p);
-    return out;
+    return shared_ptr<T>(r, static_cast<typename shared_ptr<T>::element_type*>(r.get()));
 }
 template<class T, class U> shared_ptr<T> static_pointer_cast(shared_ptr<U>&& r) noexcept {
-    T* p = static_cast<T*>(r.get());
-    shared_ptr<T> out(static_cast<shared_ptr<U>&&>(r), p);
-    return out;
+    auto* p = static_cast<typename shared_ptr<T>::element_type*>(r.get());
+    return shared_ptr<T>(static_cast<shared_ptr<U>&&>(r), p);
 }
-template<class T, class U> shared_ptr<T> dynamic_pointer_cast(shared_ptr<U>&& r) noexcept { throw 0; }
+template<class T, class U> shared_ptr<T> dynamic_pointer_cast(const shared_ptr<U>& r) noexcept {
+    if (auto* p = dynamic_cast<typename shared_ptr<T>::element_type*>(r.get()))
+        return shared_ptr<T>(r, p);
+    return shared_ptr<T>();
+}
+template<class T, class U> shared_ptr<T> dynamic_pointer_cast(shared_ptr<U>&& r) noexcept {
+    if (auto* p = dynamic_cast<typename shared_ptr<T>::element_type*>(r.get()))
+        return shared_ptr<T>(static_cast<shared_ptr<U>&&>(r), p);
+    return shared_ptr<T>();
+}
+template<class T, class U> shared_ptr<T> const_pointer_cast(const shared_ptr<U>& r) noexcept {
+    return shared_ptr<T>(r, const_cast<typename shared_ptr<T>::element_type*>(r.get()));
+}
 template<class T, class U> shared_ptr<T> const_pointer_cast(shared_ptr<U>&& r) noexcept {
-    T* p = const_cast<T*>(r.get());
-    shared_ptr<T> out(static_cast<shared_ptr<U>&&>(r), p);
-    return out;
+    auto* p = const_cast<typename shared_ptr<T>::element_type*>(r.get());
+    return shared_ptr<T>(static_cast<shared_ptr<U>&&>(r), p);
+}
+template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(const shared_ptr<U>& r) noexcept {
+    return shared_ptr<T>(r, reinterpret_cast<typename shared_ptr<T>::element_type*>(r.get()));
 }
 template<class T, class U> shared_ptr<T> reinterpret_pointer_cast(shared_ptr<U>&& r) noexcept {
-    T* p = reinterpret_cast<T*>(r.get());
-    shared_ptr<T> out(static_cast<shared_ptr<U>&&>(r), p);
-    return out;
+    auto* p = reinterpret_cast<typename shared_ptr<T>::element_type*>(r.get());
+    return shared_ptr<T>(static_cast<shared_ptr<U>&&>(r), p);
 }
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/get_deleter
