@@ -953,6 +953,18 @@ inline bool is_lvalue_expr_shape(const Node& e,
             // `operator=` / `operatorX=` answered above by its return
             // type.) `g(x = 2)` against `g(int&)` / `g(int&&)` picked the
             // rvalue overload.
+            //
+            // #780 — [expr.mptr.oper]/6: `E1->*E2` is an lvalue and
+            // `E1.*E2` has E1's category, for EVERY data member E2 may
+            // point to (there is no pointer to a static or a reference
+            // member), so neither needs a `MemberProof`.
+            if (e.punct_id == PunctuatorId::ArrowStar) {
+                return !e.resolved_decl;
+            }
+            if (e.punct_id == PunctuatorId::DotStar) {
+                return e.children.size() == 2 && e.children[0]
+                    && is_lvalue_expr_shape(*e.children[0], proof.nested());
+            }
             return rules::is_assign_punct(e.punct_id);
         case NodeKind::ParenExpr:
             // The proof was taken from the LOWERED value, and a paren
@@ -1352,6 +1364,12 @@ inline bool is_rvalue_expr_shape_proven(const Node& e) {
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
             return !e.children.empty() && rvalue_type(e.children[0].get());
+        case NodeKind::BinaryOp:
+            // #780 — [expr.mptr.oper]/6: a data member of a proven
+            // rvalue object is an xvalue (`S{}.*pm`).
+            return e.punct_id == PunctuatorId::DotStar
+                && e.children.size() == 2 && e.children[0]
+                && is_rvalue_expr_shape_proven(*e.children[0]);
         default:
             return false;
     }

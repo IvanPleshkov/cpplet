@@ -1,0 +1,41 @@
+// #780 — [expr.mptr.oper]: `E1.*E2` has the value category of `E1` (an
+// xvalue for an rvalue object), `E1->*E2` is an lvalue, both read the
+// object through an accessible base, and the operands may be calls that
+// return through an alias template (std::declval is such a call).
+template<class T> struct rr { using type = T; };
+template<class T> struct rr<T&> { using type = T&; };
+template<class T> struct rr<T&&> { using type = T&&; };
+template<class T> struct arr { using type = T&&; };
+template<class T> using arr_t = typename arr<T>::type;
+template<class T> arr_t<T> dv() noexcept;
+template<class A, class B> constexpr bool same = __is_same(A, B);
+struct S { int v = 4; const int cv = 5; int twice() const { return v * 2; } int rq() && { return 1; } int lq() & noexcept { return 2; } int& r() { return v; } };
+struct D : S {};
+using T1 = decltype(dv<S>().*dv<int S::*>());
+using T2 = decltype(dv<S&>().*dv<int S::*>());
+using T3 = decltype(dv<const S&>().*dv<int S::*>());
+using T4 = decltype((dv<S&>().*dv<int (S::*)() const>())());
+using T5 = decltype((dv<S&>().*dv<int& (S::*)()>())());
+using T6 = decltype(dv<D&>().*dv<int S::*>());
+using T7 = decltype((*dv<S*>()).*dv<int S::*>());
+static_assert(same<T1, int&&>);
+static_assert(same<T2, int&>);
+static_assert(same<T3, const int&>);
+static_assert(same<T4, int>);
+static_assert(same<T5, int&>);
+static_assert(same<T6, int&>);
+static_assert(same<T7, int&>);
+static_assert(noexcept(dv<S&>().*dv<int S::*>()));
+template<class F, class T> auto g(F f, T&& t) -> decltype((static_cast<T&&>(t).*f)()) { return (static_cast<T&&>(t).*f)(); }
+template<class F, class T> auto h(F f, T&& t) -> decltype(static_cast<T&&>(t).*f) { return static_cast<T&&>(t).*f; }
+int main() {
+  S s; D d;
+  if (g(&S::twice, s) != 8) return 50;
+  if (g(&S::twice, d) != 8) return 51;
+  h(&S::v, s) = 7;
+  if (s.v != 7) return 52;
+  if (h(&S::v, S{}) != 4) return 53;
+  static_assert(same<decltype(h(&S::v, S{})), int&&>);
+  static_assert(same<decltype(h(&S::v, s)), int&>);
+  return 42;
+}

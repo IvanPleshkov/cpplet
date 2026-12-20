@@ -314,6 +314,8 @@ bool operator_expr_is_builtin_or_lvalue(const Node& e,
 }
 
 bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx);
+value_category::OpCallCategory conditional_arm_category(
+        const Node& x, const DecltypeCategoryContext& ctx);
 bool ternary_arms_share_glvalue(const Node& e, const DecltypeCategoryContext& ctx,
                                 value_category::OpCallCategory category);
 
@@ -375,6 +377,15 @@ bool is_lvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
             return !d || d->kind != DeclKind::Enumerator;
         }
         case NodeKind::BinaryOp:
+            // #780 — [expr.mptr.oper]/6: `E1.*E2` (a data member) has
+            // E1's category and `E1->*E2` is an lvalue. E1 is read by
+            // this classifier, not by the shape one: `declval<T&>()` is
+            // a call whose reference hides behind an alias.
+            if (e.punct_id == PunctuatorId::DotStar && e.children.size() == 2
+                && e.children[0] && ctx.st) {
+                return conditional_arm_category(*e.children[0], ctx)
+                    == value_category::OpCallCategory::LValue;
+            }
             // #1688 — [expr.ass]/1: a built-in assignment, simple or
             // compound, is an lvalue referring to its left operand, so
             // `decltype((g = h))` and `decltype(x *= 2)` are `int&` and
@@ -461,6 +472,13 @@ bool is_xvalue_expr(const Node& e, const DecltypeCategoryContext& ctx) {
     }
     if (e.kind == NodeKind::MemberAccess && e.punct_id == PunctuatorId::Dot
         && ctx.st && member_access_field_decl(e, *ctx.st, ctx.scope, ctx.registry)) {
+        return !is_lvalue_expr(e, ctx);
+    }
+    // #780 — [expr.mptr.oper]/6: `E1.*E2` naming a data member of an
+    // rvalue object is an xvalue (the caller has typed it, so `E2` is
+    // not a member function's, which names no object).
+    if (e.kind == NodeKind::BinaryOp && e.punct_id == PunctuatorId::DotStar
+        && ctx.st) {
         return !is_lvalue_expr(e, ctx);
     }
     // #2372: two xvalue arms of the same type keep their category.

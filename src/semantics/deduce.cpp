@@ -6967,10 +6967,12 @@ NodePtr infer_type(const Node& expr,
                 && callee_bare->children[0] && callee_bare->children[1]) {
                 const bool arrow =
                     callee_bare->punct_id == PunctuatorId::ArrowStar;
-                NodePtr l = infer_type(*callee_bare->children[0], st, scope,
-                                       registry);
-                NodePtr r = infer_type(*callee_bare->children[1], st, scope,
-                                       registry);
+                // #780 — the operand forms, which read through an alias
+                // template in a call's return type (`std::declval`).
+                NodePtr l = infer_operand_type(*callee_bare->children[0], st,
+                                               scope, registry);
+                NodePtr r = infer_operand_type(*callee_bare->children[1], st,
+                                               scope, registry);
                 auto peel_ref_cv = [&](const Node* t) {
                     t = t ? peel_type_alias_chain(t, st, scope, registry)
                           : nullptr;
@@ -7675,6 +7677,13 @@ NodePtr infer_type(const Node& expr,
                 }
                 NodePtr l = infer_type(*expr.children[0], st, scope, registry);
                 NodePtr r = infer_type(*expr.children[1], st, scope, registry);
+                // #780 — `.*` / `->*` read their operands as OPERANDS: a
+                // `declval<T>()` returns through an alias template.
+                if (expr.punct_id == PunctuatorId::DotStar
+                    || expr.punct_id == PunctuatorId::ArrowStar) {
+                    l = infer_operand_type(*expr.children[0], st, scope, registry);
+                    r = infer_operand_type(*expr.children[1], st, scope, registry);
+                }
                 // #2193: these built-in operators preserve an object's type,
                 // including cv. An unbound class assignment / operator->*
                 // is not evidence for the builtin interpretation.
@@ -7773,10 +7782,16 @@ NodePtr infer_type(const Node& expr,
                             const Declaration* object_class = resolve_class_decl_for_type(
                                 object, st, scope, registry);
                             // A member pointer's owner is part of the builtin
-                            // operation's validity. Derived-object support also
-                            // needs accessible, unambiguous base proof; do not
-                            // turn a merely structural match into a type answer.
-                            if (!owner || object_class != owner) return nullptr;
+                            // operation's validity: the object is of its class
+                            // or of one it is an accessible, unambiguous base
+                            // of ([expr.mptr.oper]/3). Do not turn a merely
+                            // structural match into a type answer.
+                            if (!owner || !object_class
+                                || (object_class != owner
+                                    && !semantics::derived_to_base_convertible(
+                                        object_class, owner))) {
+                                return nullptr;
+                            }
                             NodePtr result = deep_copy(*member->children[0]);
                             for (KeywordId qualifier : {KeywordId::Const, KeywordId::Volatile}) {
                                 if (!value_category::is_cv_qualified_type(object, qualifier, {})
